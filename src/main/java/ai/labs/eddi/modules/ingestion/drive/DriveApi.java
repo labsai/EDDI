@@ -70,6 +70,15 @@ final class DriveApi {
             + "md5Checksum,headRevisionId,version,modifiedTime,webViewLink,lastModifyingUser(displayName),"
             + "shortcutDetails(targetId,targetMimeType),capabilities(canListChildren))";
 
+    /**
+     * What a change-feed page carries: each file as the listing describes it, plus
+     * where it is now — its parents, whether it is in the trash, and its drive.
+     */
+    private static final String CHANGE_FIELDS = "nextPageToken,newStartPageToken,changes(changeType,removed,fileId,"
+            + "file(id,name,mimeType,size,md5Checksum,headRevisionId,version,modifiedTime,webViewLink,"
+            + "lastModifyingUser(displayName),shortcutDetails(targetId,targetMimeType),capabilities(canListChildren),"
+            + "parents,trashed,driveId))";
+
     private static final Set<String> THROTTLE_REASONS = Set.of("rateLimitExceeded", "userRateLimitExceeded",
             "dailyLimitExceeded", "sharingRateLimitExceeded", "quotaExceeded");
 
@@ -357,6 +366,69 @@ final class DriveApi {
 
     private static boolean validId(JsonNode id) {
         return id.isTextual() && GoogleDriveSource.DRIVE_ID.matcher(id.asText()).matches();
+    }
+
+    /**
+     * {@code changes.getStartPageToken} for the Shared Drive: where the change feed
+     * starts. Taken before a full listing, so nothing that changes while the
+     * listing runs is missed.
+     */
+    String getStartPageToken(String driveId) throws SourceException {
+        Map<String, String> query = new LinkedHashMap<>();
+        query.put("driveId", driveId);
+        query.put("supportsAllDrives", "true");
+        query.put("fields", "startPageToken");
+        JsonNode answer = json(call(BASE + "/changes/startPageToken?" + queryString(query), MAX_JSON_BYTES,
+                DriveQuota.LIST_UNITS));
+        String token = answer.path("startPageToken").asText(null);
+        if (token == null || token.isBlank()) {
+            throw new SourceException(new SourceError.Rejected("Google Drive returned no start page token"));
+        }
+        return token;
+    }
+
+    /**
+     * One page of {@code changes.list} for the Shared Drive, removals included.
+     *
+     * @throws SourceException
+     *             {@link SourceError.CursorInvalid} when Drive refuses the page
+     *             token itself — expired, or not one of this drive's — so the
+     *             caller lists in full from a new start token; otherwise as Drive
+     *             answered
+     */
+    ChangePage listChanges(String driveId, String pageToken) throws SourceException {
+        Map<String, String> query = new LinkedHashMap<>();
+        query.put("pageToken", pageToken);
+        query.put("driveId", driveId);
+        query.put("includeItemsFromAllDrives", "true");
+        query.put("supportsAllDrives", "true");
+        query.put("includeRemoved", "true");
+        query.put("pageSize", "1000");
+        query.put("fields", CHANGE_FIELDS);
+        JsonNode page;
+        try {
+            page = json(call(BASE + "/changes?" + queryString(query), MAX_JSON_BYTES, DriveQuota.LIST_UNITS));
+        } catch (DriveApiException e) {
+            int status = e.status();
+            if (e.error().kind() != SourceError.Kind.THROTTLED && e.error().kind() != SourceError.Kind.AUTH
+                    && (status == 400 || status == 404 || status == 410)) {
+                // The token is the only caller input on this request, so a client error
+                // means Drive no longer accepts it. Listing in full is the safe answer.
+                throw new SourceException(new SourceError.CursorInvalid(e.error().reason()), e);
+            }
+            throw e;
+        }
+        List<Change> changes = new ArrayList<>();
+        for (JsonNode change : page.path("changes")) {
+            JsonNode file = change.path("file");
+            changes.add(new Change(change.path("changeType").asText("file"), change.path("fileId").asText(null),
+                    change.path("removed").asBoolean(false),
+                    file.isObject() ? DriveFile.of(file) : null));
+        }
+        String next = page.path("nextPageToken").asText(null);
+        String newStart = page.path("newStartPageToken").asText(null);
+        return new ChangePage(changes, next == null || next.isBlank() ? null : next,
+                newStart == null || newStart.isBlank() ? null : newStart);
     }
 
     /** {@code files.export}: a Google-native file in another format. */
@@ -686,12 +758,38 @@ final class DriveApi {
     }
 
     /**
+     * One entry of the change feed.
+     *
+     * @param file
+     *            the file as it is now; null when it was removed, or for a change
+     *            to the drive itself
+     */
+    record Change(String changeType, String fileId, boolean removed, DriveFile file) {
+    }
+
+    /**
+     * One page of the change feed: {@code nextPageToken} while there is more, and
+     * {@code newStartPageToken} — where the next run starts — once there is not.
+     */
+    record ChangePage(List<Change> changes, String nextPageToken, String newStartPageToken) {
+    }
+
+    /**
      * A file as a listing describes it — enough to filter it, to know whether it
-     * changed, and to cite it, without downloading anything.
+     * changed, and to cite it, without downloading anything. A change-feed entry
+     * adds where it is now: its first parent, whether it is in the trash, and its
+     * drive (null from a listing, which asks for none of them).
      */
     record DriveFile(String id, String name, String mimeType, Long size, String md5Checksum, String headRevisionId,
             Long version, String modifiedTime, String webViewLink, String author, String shortcutTargetId,
-            String shortcutTargetMimeType, Boolean canListChildren) {
+            String shortcutTargetMimeType, Boolean canListChildren, String parent, boolean trashed, String driveId) {
+
+        DriveFile(String id, String name, String mimeType, Long size, String md5Checksum, String headRevisionId,
+                Long version, String modifiedTime, String webViewLink, String author, String shortcutTargetId,
+                String shortcutTargetMimeType, Boolean canListChildren) {
+            this(id, name, mimeType, size, md5Checksum, headRevisionId, version, modifiedTime, webViewLink, author,
+                    shortcutTargetId, shortcutTargetMimeType, canListChildren, null, false, null);
+        }
 
         DriveFile(String id, String name, String mimeType, Long size, String md5Checksum, String headRevisionId,
                 Long version, String modifiedTime, String webViewLink, String author, String shortcutTargetId,
@@ -702,11 +800,14 @@ final class DriveApi {
 
         static DriveFile of(JsonNode node) {
             JsonNode shortcut = node.path("shortcutDetails");
+            JsonNode parents = node.path("parents");
+            String parent = parents.isArray() && !parents.isEmpty() ? parents.get(0).asText(null) : null;
             return new DriveFile(text(node, "id"), text(node, "name"), text(node, "mimeType"),
                     number(node, "size"), text(node, "md5Checksum"), text(node, "headRevisionId"),
                     number(node, "version"), text(node, "modifiedTime"), text(node, "webViewLink"),
                     text(node.path("lastModifyingUser"), "displayName"), text(shortcut, "targetId"),
-                    text(shortcut, "targetMimeType"), flag(node.path("capabilities"), "canListChildren"));
+                    text(shortcut, "targetMimeType"), flag(node.path("capabilities"), "canListChildren"),
+                    parent, node.path("trashed").asBoolean(false), text(node, "driveId"));
         }
 
         private static Boolean flag(JsonNode node, String field) {

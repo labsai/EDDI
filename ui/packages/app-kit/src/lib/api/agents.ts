@@ -139,13 +139,34 @@ export interface StrictWriteDiscipline {
 
 /**
  * Engine-owned: a save keeps the stored identity whatever the draft holds. Keys
- * change only through `generateAgentSigningKey` and `revokeAgentSigningKey`.
+ * change only through `generateAgentSigningKey`, `supersedeAgentSigningKey`
+ * and `revokeAgentSigningKey`.
  */
 export interface AgentIdentity {
   agentDid?: string;
   publicKey?: string;
+  /**
+   * When an admin superseded the legacy `publicKey` (key version 0), in epoch
+   * milliseconds. Absent while it is in use.
+   */
+  publicKeySupersededAtMs?: number;
   /** Versioned key list for rotation. Falls back to publicKey when empty. */
   keys?: AgentPublicKey[];
+}
+
+/**
+ * The signature algorithms an agent key can use, weakest first — the order a
+ * minimum-algorithm floor compares by. `Ed25519` is the default for a new key.
+ */
+export const SIGNATURE_ALGORITHMS = ["Ed25519", "ML-DSA-65", "ML-DSA-87"] as const;
+export type SignatureAlgorithm = (typeof SIGNATURE_ALGORITHMS)[number];
+
+/**
+ * Where `algorithm` ranks in {@link SIGNATURE_ALGORITHMS}. An absent one is
+ * Ed25519 (keys stored before algorithms were recorded); an unknown one is -1.
+ */
+export function signatureAlgorithmRank(algorithm: string | undefined | null): number {
+  return SIGNATURE_ALGORITHMS.indexOf((algorithm ?? "Ed25519") as SignatureAlgorithm);
 }
 
 export interface AgentPublicKey {
@@ -155,6 +176,16 @@ export interface AgentPublicKey {
   validUntilMs?: number;
   /** Revoked by an admin: valid at no time, whatever its window says. */
   revoked?: boolean;
+  /**
+   * The key's signature algorithm, as the backend read it from the key itself.
+   * Absent on keys stored before algorithms were recorded, which are Ed25519.
+   */
+  algorithm?: string;
+  /**
+   * When an admin superseded the key, in epoch milliseconds: retired without
+   * distrusting what it signed. Absent while the key is in use.
+   */
+  supersededAtMs?: number;
 }
 
 export interface SecurityConfig {
@@ -165,6 +196,13 @@ export interface SecurityConfig {
    */
   signInterAgentMessages?: boolean;
   requirePeerVerification?: boolean;
+  /**
+   * The weakest signature algorithm accepted from this agent. A save can raise
+   * it and never lowers it: lowering or removing it is the audited admin call
+   * `setAgentMinimumSignatureAlgorithm`. Absent means no floor of the agent's
+   * own (the deployment may still set one).
+   */
+  minimumSignatureAlgorithm?: string;
 }
 
 export interface Capability {
@@ -461,10 +499,46 @@ export function updateAgent(
  */
 export function generateAgentSigningKey(
   id: string,
+  version: number,
+  algorithm?: SignatureAlgorithm
+): Promise<AgentPublicKey & { location?: string }> {
+  // Left out for the default, so the request is the one every backend knows.
+  const query = algorithm && algorithm !== "Ed25519" ? `&algorithm=${encodeURIComponent(algorithm)}` : "";
+  return api.post<AgentPublicKey & { location?: string }>(
+    `/agentstore/agents/${seg(id)}/signing-keys?version=${version}${query}`
+  );
+}
+
+/**
+ * Supersedes one of the agent's signing keys (eddi-admin only): retires it in a
+ * NEW agent version, named by `location`, without distrusting what it signed.
+ * Audit entries it signed are then reported as a legacy key, where a revoked
+ * key's are reported as revoked. Refused with 409 unless a newer key is
+ * current. `keyVersion` 0 is the legacy `identity.publicKey`.
+ */
+export function supersedeAgentSigningKey(
+  id: string,
+  keyVersion: number,
   version: number
 ): Promise<AgentPublicKey & { location?: string }> {
   return api.post<AgentPublicKey & { location?: string }>(
-    `/agentstore/agents/${seg(id)}/signing-keys?version=${version}`
+    `/agentstore/agents/${seg(id)}/signing-keys/${keyVersion}/supersede?version=${version}`
+  );
+}
+
+/**
+ * Sets the agent's minimum signature algorithm (eddi-admin only), in a NEW
+ * agent version named by `location`. The only way to LOWER the floor or remove
+ * it (`"none"`): a save of the agent can raise it but never lowers it. The
+ * value is part of the path so the audit ledger's record of the call shows it.
+ */
+export function setAgentMinimumSignatureAlgorithm(
+  id: string,
+  algorithm: SignatureAlgorithm | "none",
+  version: number
+): Promise<{ minimumSignatureAlgorithm?: string; location?: string }> {
+  return api.post<{ minimumSignatureAlgorithm?: string; location?: string }>(
+    `/agentstore/agents/${seg(id)}/minimum-signature-algorithm/${seg(algorithm)}?version=${version}`
   );
 }
 

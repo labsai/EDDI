@@ -55,7 +55,9 @@ import java.util.Set;
  * pause, and an approver's teams never count, so an approval by an
  * administrator, or one that arrives without the user's own token, cannot add.
  * And the file: the one added must be the root the approval was bound to
- * ({@link AddAuthority#approvedRoot}).
+ * ({@link AddAuthority#isApprovedFile}), by the fingerprint pinned at the
+ * pause, so neither a changed listing nor an amended argument adds another
+ * file.
  *
  * @since 6.8.0
  */
@@ -80,10 +82,10 @@ public class LibraryTeamAddTool {
     public interface AddAuthority {
 
         /**
-         * The root the approval of this add was bound to; empty when it was bound to
-         * none.
+         * Whether the approved call executing now was pinned to this team and root;
+         * {@code false} when it was pinned to none.
          */
-        Optional<String> approvedRoot(TeamSpace team, String file);
+        boolean isApprovedFile(TeamSpace team, String rootRef);
 
         /** Whether the conversation's user is a member of {@code team} now. */
         boolean contributorIsMember(TeamSpace team);
@@ -145,7 +147,7 @@ public class LibraryTeamAddTool {
             return lookup.refusal();
         }
         ConversationListing.Entry root = lookup.root();
-        if (!authority.approvedRoot(target.get().space(), file).map(root.rootRef()::equals).orElse(false)) {
+        if (!authority.isApprovedFile(target.get().space(), root.rootRef())) {
             return library.refuse(Reason.NOT_CONFIRMED, "Not added: '" + LibraryTools.echo(file) + "' is not, or could not be shown to "
                     + "be, the file the approval named. Call addToTeamLibrary again so the user can confirm the file.").getMessage();
         }

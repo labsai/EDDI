@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.documents;
 
+import ai.labs.eddi.engine.documents.library.LibraryRetention;
 import org.eclipse.microprofile.config.Config;
 import org.eclipse.microprofile.config.ConfigProvider;
 import org.jboss.logging.Logger;
@@ -76,6 +77,11 @@ public final class DocumentBounds {
     public static final String BRIDGE_MAX_COST_PER_TURN_PROPERTY = "eddi.documents.bridge.max-cost-per-turn.max";
     // --- end WP-8.2 ---
 
+    // --- WP-5a.4: library retention ---
+    /** Bound on {@code library.retentionDays}; built-in 730. */
+    public static final String MAX_RETENTION_DAYS_PROPERTY = "eddi.documents.library.retention-days.max";
+    // --- end WP-5a.4 ---
+
     /**
      * Designer path → the operator property that bounds it. <b>Append-only</b>:
      * each package that ships a bounded key adds its line in a delimited block.
@@ -99,6 +105,9 @@ public final class DocumentBounds {
             // --- WP-5a.3: memory cards ---
             Map.entry("library.maxCardsRecalled", MAX_CARDS_RECALLED_PROPERTY),
             // --- end WP-5a.3 ---
+            // --- WP-5a.4: library retention ---
+            Map.entry("library.retentionDays", MAX_RETENTION_DAYS_PROPERTY),
+            // --- end WP-5a.4 ---
             // --- WP-8.2 ---
             Map.entry("bridge.maxCostPerTurn", BRIDGE_MAX_COST_PER_TURN_PROPERTY)
     // --- end WP-8.2 ---
@@ -125,6 +134,9 @@ public final class DocumentBounds {
             // --- WP-5a.3: memory cards ---
             Map.entry("library.maxCardsRecalled", "5"),
             // --- end WP-5a.3 ---
+            // --- WP-5a.4: library retention ---
+            Map.entry("library.retentionDays", "" + LibraryRetention.DEFAULT_MAX_RETENTION_DAYS),
+            // --- end WP-5a.4 ---
             // --- WP-8.2 ---
             Map.entry("bridge.maxCostPerTurn", "1.00")
     // --- end WP-8.2 ---
@@ -226,6 +238,9 @@ public final class DocumentBounds {
             // --- WP-5a.3 ---
             case MAX_CARDS_RECALLED_PROPERTY -> config.getOptionalValue(MAX_CARDS_RECALLED_PROPERTY, String.class);
             // --- end WP-5a.3 ---
+            // --- WP-5a.4 ---
+            case MAX_RETENTION_DAYS_PROPERTY -> config.getOptionalValue(MAX_RETENTION_DAYS_PROPERTY, String.class);
+            // --- end WP-5a.4 ---
             // --- WP-8.2 ---
             case BRIDGE_MAX_COST_PER_TURN_PROPERTY -> config.getOptionalValue(BRIDGE_MAX_COST_PER_TURN_PROPERTY, String.class);
             // --- end WP-8.2 ---

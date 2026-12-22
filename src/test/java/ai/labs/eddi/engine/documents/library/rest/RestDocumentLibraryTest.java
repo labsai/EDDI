@@ -138,7 +138,9 @@ class RestDocumentLibraryTest {
         Instance<DocumentJobService> jobInstance = mock(Instance.class);
         jobs = jobInstance;
         when(jobs.isResolvable()).thenReturn(false);
-        rest = new RestDocumentLibrary(stores, new DocumentLibraryService(store, null), guard, memoryStore,
+        var libraryService = new DocumentLibraryService(store, null);
+        libraryService.useConversationStore(memoryStore);
+        rest = new RestDocumentLibrary(stores, libraryService, guard, memoryStore,
                 DocumentSettings.of(Map.of(), null), jobs);
     }
 
@@ -266,6 +268,28 @@ class RestDocumentLibraryTest {
             conversations.get(ALICE_CONV).setConversationState(ConversationState.IN_PROGRESS);
 
             assertEquals(503, status(() -> add(ALICE_CONV, PDF, null, null)));
+            assertNull(store.libraryEntries().get(PDF));
+        }
+
+        @Test
+        @DisplayName("a file of a conversation an A2A peer reached never reaches the library: 409, and nothing moves")
+        void a2aPeerConversation() {
+            conversations.get(ALICE_CONV).setA2aPeer(true);
+
+            var e = assertThrows(WebApplicationException.class, () -> add(ALICE_CONV, PDF, null, null));
+            assertEquals(409, e.getResponse().getStatus());
+            assertEquals("A2A_CONVERSATION", code(e));
+            assertNull(store.libraryEntries().get(PDF));
+        }
+
+        @Test
+        @DisplayName("a peer mark stored after the memory was loaded is still a 409, and nothing moves")
+        void a2aPeerMarkStoredMeanwhile() {
+            when(memoryStore.isA2aPeer(ALICE_CONV)).thenReturn(true);
+
+            var e = assertThrows(WebApplicationException.class, () -> add(ALICE_CONV, PDF, null, null));
+            assertEquals(409, e.getResponse().getStatus());
+            assertEquals("A2A_CONVERSATION", code(e));
             assertNull(store.libraryEntries().get(PDF));
         }
 
@@ -543,6 +567,15 @@ class RestDocumentLibraryTest {
         void expires() {
             var view = rest.readDocument(PDF, null);
             assertEquals(view.lastAccessedAt().plus(Duration.ofDays(365)), view.expiresAt());
+        }
+
+        @Test
+        @DisplayName("a removed document expires when the purge deletes it: its removal plus the grace days")
+        void removedExpiresAfterGrace() {
+            var removed = rest.removeDocument(PDF, null);
+            assertEquals(removed.removedAt().plus(Duration.ofDays(30)), removed.expiresAt());
+            var restored = rest.restoreDocument(PDF, null);
+            assertEquals(restored.lastAccessedAt().plus(Duration.ofDays(365)), restored.expiresAt(), "restoring brings retention back");
         }
 
         @Test

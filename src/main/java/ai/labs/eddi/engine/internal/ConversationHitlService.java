@@ -71,6 +71,7 @@ import ai.labs.eddi.engine.hitl.context.RenderedApprovalContext;
 import ai.labs.eddi.secrets.sanitize.SecretRedactionFilter;
 import ai.labs.eddi.engine.security.ResolutionPrincipal;
 import ai.labs.eddi.engine.security.ResolutionPrincipalContext;
+import ai.labs.eddi.engine.security.SendOutGrant;
 import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.model.PendingApprovalSummary;
 import io.micrometer.core.instrument.Counter;
@@ -2703,7 +2704,9 @@ class ConversationHitlService {
      * {@code expiry}, whatever the agent's {@code toolApprovals} or rules say. Any
      * other pause of a mail turn keeps the agent's policy, except that it never
      * auto-approves: an {@code AUTO_APPROVE} becomes {@code AUTO_REJECT}. A turn
-     * without an email gate is left as it is.
+     * without an email gate is left as it is — except a paused send-out
+     * ({@code sendMail}, email plan v3 §10.3), which is {@code AUTO_REJECT} after
+     * {@code expiry} even on a target whose policy is {@code none}.
      */
     static void applyEmailGateTimeout(IConversationMemory memory, String expiry) {
         // Reply review (email plan v3 §8.2) whatever the target's approvalPolicy, so
@@ -2714,17 +2717,19 @@ class ConversationHitlService {
             memory.setHitlPauseReason(EmailReplyReview.reasonOf(memory));
             return;
         }
+        PendingToolCallBatch batch = memory.getHitlPendingToolCalls();
+        boolean toolPause = ConversationPauseException.PauseOrigin.TOOL_CALL.name().equals(memory.getHitlPauseType());
+        boolean sendOut = toolPause && batch != null && batch.getCalls() != null
+                && batch.getCalls().stream().anyMatch(SendOutGrant::isSendOutCall);
         EmailApprovalGate.Policy gate = EmailApprovalGate.of(memory);
-        if (gate == null) {
+        if (gate == null && !sendOut) {
             return;
         }
         var step = memory.getCurrentStep();
-        boolean preRun = step != null && step.getData(EmailApprovalGate.PRE_RUN_MARKER) != null;
-        PendingToolCallBatch batch = memory.getHitlPendingToolCalls();
-        boolean toolPause = ConversationPauseException.PauseOrigin.TOOL_CALL.name().equals(memory.getHitlPauseType());
-        boolean gatedByEmail = toolPause && batch != null && batch.getCalls() != null
+        boolean preRun = gate != null && step != null && step.getData(EmailApprovalGate.PRE_RUN_MARKER) != null;
+        boolean gatedByEmail = gate != null && toolPause && batch != null && batch.getCalls() != null
                 && batch.getCalls().stream().anyMatch(call -> EmailApprovalGate.GATE_REASON.equals(call.getGateReason()));
-        if (preRun || gatedByEmail) {
+        if (preRun || gatedByEmail || sendOut) {
             memory.setHitlTimeoutPolicy(HitlTimeoutPolicy.AUTO_REJECT);
             memory.setHitlApprovalTimeout(expiry);
             if (preRun) {

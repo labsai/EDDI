@@ -168,15 +168,15 @@ class EffectiveDocumentsConfigTest {
         @DisplayName("every design key set to a non-default value is ignored while not live")
         void everythingIgnored() throws Exception {
             var e = EffectiveDocumentsConfig.resolve(parse("""
-                    {"library":{"retentionDays":30},
-                     "index":{"rag":"x"},"large":{"summary":{"maxCostPerDocument":99.0,"llm":"y"}},"bridge":{}}
+                    {"index":{"rag":"x"},"large":{"summary":{"maxCostPerDocument":99.0,"llm":"y"}},"bridge":{}}
                     """), DocumentSettings.none());
             assertDesignDefaults(e);
             // structure=AUTO_EXPAND and unitForm are live since WP-2b.3, library.memoryCard
             // since WP-5a.3, tables.format and tables.maxInlineRows since WP-8.3,
-            // library.scopes=team since WP-5b.2; an empty bridge block sets nothing
+            // library.scopes=team since WP-5b.2, library.retentionDays since WP-5a.4; an
+            // empty bridge block sets nothing
             // since WP-8.2.
-            assertEquals(4, e.clampWarnings().size(), e.clampWarnings().toString());
+            assertEquals(3, e.clampWarnings().size(), e.clampWarnings().toString());
         }
 
         @Test
@@ -210,10 +210,10 @@ class EffectiveDocumentsConfigTest {
             var withTeam = EffectiveDocumentsConfig.resolve(parse("""
                     {"library":{"enabled":true,"scopes":["self","team"],"memoryCard":false,"maxCardsRecalled":2,"retentionDays":30}}
                     """), DocumentSettings.none());
-            // The team scope is live since WP-5b.2; retentionDays is not and is ignored.
-            assertEquals(new EffectiveDocumentsConfig.Library(true, Promote.TOOL, List.of("self", "team"), List.of(), false, 2, null),
+            // The team scope is live since WP-5b.2, retentionDays since WP-5a.4.
+            assertEquals(new EffectiveDocumentsConfig.Library(true, Promote.TOOL, List.of("self", "team"), List.of(), false, 2, 30),
                     withTeam.library());
-            assertEquals(1, withTeam.clampWarnings().size(), withTeam.clampWarnings().toString());
+            assertEquals(0, withTeam.clampWarnings().size(), withTeam.clampWarnings().toString());
         }
 
         @Test

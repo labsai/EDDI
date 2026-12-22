@@ -980,11 +980,12 @@ The personal document library and its tools ([document-handover.md → The perso
 eddi_document_library_documents_total       # Documents put into a library; tag: scope (self, global)
 eddi_document_library_refused_total         # Library operations refused; tag: reason (not_found, ambiguous, withheld, not_owned, library_full, scope_not_offered, turn_limit, unavailable)
 eddi_document_library_audit_lost_total      # Team library operations done without an audit record, because the ledger did not take it; no tag
+eddi_document_library_reaped_total          # Library documents the reaper deleted; tag: reason (expired, removed)
 ```
 
 `eddi_document_library_audit_lost_total` should stay at zero. Above it, the [team library audit trail](audit-ledger.md#team-library-records) has gaps.
 
-`eddi_document_library_documents_total` is a counter of saves, not a gauge of what the libraries hold: the attachment store has no deployment-wide count of library documents, and a count kept per node would be wrong after a restart and across nodes. A rising `library_full` rate means users hit `eddi.documents.library.max-per-user` or `.max-total-bytes-per-user`; `withheld` counts files of a turn an input guardrail refused that an agent tried to save or open. No tag carries a title, a document name, a reference or a user id.
+`eddi_document_library_documents_total` is a counter of saves, not a gauge of what the libraries hold: the attachment store has no deployment-wide count of library documents, and a count kept per node would be wrong after a restart and across nodes. A rising `library_full` rate means users hit `eddi.documents.library.max-per-user` or `.max-total-bytes-per-user`; `withheld` counts files of a turn an input guardrail refused that an agent tried to save or open. `eddi_document_library_reaped_total` counts deletions by the hourly `document-library-reaper` ([scheduling.md](scheduling.md#document-library-reaper)): `expired` for retention, `removed` for soft-removed documents purged after the grace period. No tag carries a title, a document name, a reference or a user id.
 
 ### Outbound HTTP Metrics
 
@@ -1644,7 +1645,7 @@ removes what that listing no longer saw.
 The cursor resets also carry a `reason`:
 `invalid` (the provider rejected the cursor, so the partition was listed again in the same
 run), `resync` (`fullResyncEveryDays` passed), `partition_removed` (the source stopped listing
-a partition), or `operator` (`POST …/sources/{sourceId}/reset-cursor`). A source whose cursor is
+a partition), `drain-failure` (a queued document could not be settled after the feed moved past it, so the next run lists in full), or `operator` (`POST …/sources/{sourceId}/reset-cursor`). A source whose cursor is
 held on every run has a document that fails transiently each time; see
 [rag.md](rag.md#source-connectors-for-contributors).
 

@@ -4,7 +4,9 @@
  */
 package ai.labs.eddi.modules.llm.tools;
 
+import ai.labs.eddi.engine.a2a.A2AConversations;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.DynamicAgentConfig;
+import ai.labs.eddi.engine.a2a.A2AConversations;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.api.IConversationService.ConversationResult;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
@@ -16,6 +18,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 
 import java.util.Map;
 
@@ -27,6 +30,8 @@ import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -58,6 +63,7 @@ class ConverseWithAgentToolDepthPropagationTest {
         // tests continue conversations the bound user owns.
         var ownSnapshot = new ConversationMemorySnapshot();
         ownSnapshot.setUserId("user-1");
+        ownSnapshot.setAgentId("agent-b");
         lenient().when(conversationService.getConversationMemorySnapshot(anyString())).thenReturn(ownSnapshot);
         lenient().when(conversationService.startConversation(any(), anyString(), any(), any()))
                 .thenReturn(new ConversationResult("conv-b", null));
@@ -94,6 +100,18 @@ class ConverseWithAgentToolDepthPropagationTest {
         Context depth = turnContext.get(ConverseWithAgentTool.CONTEXT_DELEGATION_DEPTH);
         assertNotNull(depth, "delegationDepth missing from the message turn");
         assertEquals("2", String.valueOf(depth.getValue()));
+    }
+
+    @Test
+    @DisplayName("an A2A mark stored after the tool was assembled still rides on the delegated turn")
+    void peerMarkIsReadAtDelegationTime() throws Exception {
+        boolean[] marked = {false};
+        var tool = new ConverseWithAgentTool(conversationService, "user-1", permissive(), 1).markPeerOrigin(() -> marked[0]);
+        marked[0] = true;
+
+        tool.converseWithAgent("agent-b", "hello", null);
+
+        assertNotNull(capturedInputData().getContext().get(A2AConversations.CONTEXT_PEER));
     }
 
     @Test
@@ -175,5 +193,70 @@ class ConverseWithAgentToolDepthPropagationTest {
                 .converseWithAgent("agent-b", "hello", null);
 
         assertTrue(refused.contains("Maximum delegation depth (1)"), refused);
+    }
+
+    @Test
+    @DisplayName("a delegation from an A2A peer's conversation marks the child as a peer on the start and the turn")
+    void peerMarkRidesOnStartAndTurn() throws Exception {
+        new ConverseWithAgentTool(conversationService, "user-1", permissive(), 0).markPeerOrigin(() -> true)
+                .converseWithAgent("agent-b", "hi", null);
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, Context>> captor = ArgumentCaptor.forClass(Map.class);
+        verify(conversationService).startConversation(eq(Environment.production), eq("agent-b"), eq("user-1"), captor.capture());
+        assertTrue(A2AConversations.isPeerContext(captor.getValue()));
+        assertTrue(A2AConversations.isPeerContext(capturedInputData().getContext()));
+    }
+
+    @Test
+    @DisplayName("a peer's delegation into an existing conversation stores the mark before the message is sent")
+    void continuedConversationIsMarkedBeforeTheTurn() throws Exception {
+        new ConverseWithAgentTool(conversationService, "user-1", permissive(), 0).markPeerOrigin(() -> true)
+                .converseWithAgent("agent-b", "hi", "conv-own");
+
+        InOrder order = inOrder(conversationService);
+        order.verify(conversationService).markA2aPeer("conv-own");
+        order.verify(conversationService).say(any(), eq("agent-b"), eq("conv-own"), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(),
+                any());
+    }
+
+    @Test
+    @DisplayName("the same user's conversation with another agent is refused: not marked, nothing sent")
+    void anotherAgentsConversationIsNeitherMarkedNorSent() throws Exception {
+        String result = new ConverseWithAgentTool(conversationService, "user-1", permissive(), 0).markPeerOrigin(() -> true)
+                .converseWithAgent("agent-c", "hi", "conv-own");
+
+        assertTrue(result.contains("is not a conversation with agent 'agent-c'"), result);
+        verify(conversationService, never()).markA2aPeer(anyString());
+        verify(conversationService, never()).say(any(), anyString(), anyString(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(),
+                any());
+    }
+
+    @Test
+    @DisplayName("a peer mark that cannot be stored sends nothing")
+    void nothingIsSentWithoutTheMark() throws Exception {
+        doThrow(new IllegalStateException("store down")).when(conversationService).markA2aPeer("conv-own");
+
+        new ConverseWithAgentTool(conversationService, "user-1", permissive(), 0).markPeerOrigin(() -> true)
+                .converseWithAgent("agent-b", "hi", "conv-own");
+
+        verify(conversationService, never()).say(any(), anyString(), anyString(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(),
+                any());
+    }
+
+    @Test
+    @DisplayName("an ordinary conversation's delegation into an existing one stores no mark")
+    void noStoredMarkWithoutAPeer() throws Exception {
+        new ConverseWithAgentTool(conversationService, "user-1", permissive(), 0).converseWithAgent("agent-b", "hi", "conv-own");
+
+        verify(conversationService, never()).markA2aPeer(anyString());
+    }
+
+    @Test
+    @DisplayName("a delegation from an ordinary conversation carries no peer mark")
+    void noPeerMarkWithoutAPeer() throws Exception {
+        new ConverseWithAgentTool(conversationService, "user-1", permissive(), 0).converseWithAgent("agent-b", "hi", null);
+
+        assertTrue(!A2AConversations.isPeerContext(capturedInputData().getContext()));
     }
 }

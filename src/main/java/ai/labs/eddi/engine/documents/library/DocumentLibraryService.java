@@ -6,6 +6,7 @@ package ai.labs.eddi.engine.documents.library;
 
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.audit.AuditLedgerService;
+import ai.labs.eddi.engine.memory.IConversationMemoryStore;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentAccessDeniedException;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentNotFoundException;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentQuotaExceededException;
@@ -248,6 +249,17 @@ public class DocumentLibraryService {
     /** CDI: the memory card writer (WP-5a.3). */
     @Inject
     Instance<DocumentCardWriter> cardWriterInstance;
+    /** CDI: asked whether an A2A peer reached the saving conversation. */
+    @Inject
+    Instance<IConversationMemoryStore> conversationStoreInstance;
+    /** Tests: that store, or {@code null} for none. */
+    private IConversationMemoryStore directConversationStore;
+
+    /** Tests: the conversation store {@link #save} asks for the A2A peer mark. */
+    public void useConversationStore(IConversationMemoryStore store) {
+        this.directConversationStore = store;
+    }
+
     /** Tests: the memory card writer, or {@code null} for none. */
     private DocumentCardWriter directCardWriter;
 
@@ -364,6 +376,7 @@ public class DocumentLibraryService {
      * and {@code scope}; at most {@code maxShown} of them.
      */
     public Listing list(Caller caller, String query, Scope scopeOrNull, int maxShown) throws LibraryRefusal {
+        requireNoA2aPeer(caller.conversationId(), NO_LIBRARY_FOR_PEERS);
         String q = query == null ? "" : query.strip().toLowerCase(Locale.ROOT);
         Scan scan = scan(caller);
         List<LibraryEntry> shown = new ArrayList<>();
@@ -398,6 +411,7 @@ public class DocumentLibraryService {
             throw refuse(Reason.NOT_FOUND, "Name a document of the library: a name listLibraryDocuments shows, such as mine/annual-report.");
         }
         String text = name.strip();
+        requireNoA2aPeer(caller.conversationId(), NO_LIBRARY_FOR_PEERS);
         List<LibraryEntry> visible = scan(caller).entries();
         if (QualifiedName.isQualified(text)) {
             Optional<QualifiedName> parsed = QualifiedName.parse(text);
@@ -459,6 +473,44 @@ public class DocumentLibraryService {
         return save(caller, rootRef, withheldRootRefs, scope, title, fileName, true, null);
     }
 
+    private static final String NO_LIBRARY_FOR_PEERS = "This conversation was started or continued by an A2A peer: "
+            + "there is no document library in it.";
+
+    /**
+     * Refuses a library read or save from a conversation an A2A peer reached, by
+     * the stored mark: a turn's memory, loaded before a peer's message, does not
+     * carry it yet. The mark is stored before the peer's files and turn.
+     */
+    private void requireNoA2aPeer(String conversationId, String refusal) throws LibraryRefusal {
+        if (reachedByA2aPeer(conversationId)) {
+            throw refuse(Reason.NOT_OWNED, refusal);
+        }
+    }
+
+    /**
+     * Whether the stored conversation carries the A2A peer mark
+     * ({@link IConversationMemoryStore#isA2aPeer}). Ask after the file is known to
+     * exist: the mark is stored before a peer's file is.
+     *
+     * @throws LibraryRefusal
+     *             {@code UNAVAILABLE} when it cannot be checked
+     */
+    public boolean reachedByA2aPeer(String conversationId) throws LibraryRefusal {
+        // Without CDI (direct construction in tests) there is no store to ask.
+        if (conversationId == null || (directConversationStore == null && conversationStoreInstance == null)) {
+            return false;
+        }
+        try {
+            IConversationMemoryStore conversations = directConversationStore != null
+                    ? directConversationStore
+                    : conversationStoreInstance.get();
+            return conversations.isA2aPeer(conversationId);
+        } catch (RuntimeException e) {
+            LOGGER.warnf("Could not check a conversation before a library save: %s", e.getClass().getSimpleName());
+            throw refuse(Reason.UNAVAILABLE, "The file could not be saved to the library right now.");
+        }
+    }
+
     /**
      * {@link #save(Caller, String, Set, Scope, String, String)}, saying whether the
      * document gets a memory card: the agent's {@code library.memoryCard}.
@@ -471,6 +523,22 @@ public class DocumentLibraryService {
     public LibraryEntry save(Caller caller, String rootRef, Set<String> withheldRootRefs, Scope scope, String title, String fileName,
                              boolean memoryCard, String origin)
             throws LibraryRefusal {
+        return save(caller, rootRef, withheldRootRefs, scope, title, fileName, memoryCard, origin, null);
+    }
+
+    /**
+     * {@link #save(Caller, String, Set, Scope, String, String, boolean, String)},
+     * with the document's own retention (WP-5a.4).
+     *
+     * @param retentionDays
+     *            what {@code DocumentSettings#libraryRetentionFor} made of the
+     *            agent's {@code library.retentionDays}: days after the last
+     *            opening, {@code 0} to keep it until removed, {@code null} for the
+     *            deployment's retention
+     */
+    public LibraryEntry save(Caller caller, String rootRef, Set<String> withheldRootRefs, Scope scope, String title, String fileName,
+                             boolean memoryCard, String origin, Integer retentionDays)
+            throws LibraryRefusal {
         if (withheldRootRefs == null) {
             throw new IllegalArgumentException("The withheld roots of the acting conversation are required");
         }
@@ -481,6 +549,8 @@ public class DocumentLibraryService {
             throw refuse(Reason.WITHHELD, "This file was part of a message that was refused, so it cannot be saved to the library.");
         }
         IAttachmentStore store = requireStore();
+        requireNoA2aPeer(caller.conversationId(),
+                "This conversation was started or continued by an A2A peer: its files cannot be saved to a library.");
         Scope effectiveScope = scope != null ? scope : Scope.SELF;
         String cleanTitle = sanitizeTitle(title);
         boolean fromFileName = cleanTitle.isEmpty();
@@ -494,7 +564,7 @@ public class DocumentLibraryService {
         LibraryEntry saved;
         try {
             LibraryMeta meta = new LibraryMeta(cleanTitle, QualifiedName.slugOf(slugSource),
-                    effectiveScope == Scope.SELF ? caller.agentId() : null, null);
+                    effectiveScope == Scope.SELF ? caller.agentId() : null, retentionDays);
             saved = store.promote(rootRef, caller.conversationId(), caller.user().owner(), meta);
         } catch (AttachmentNotFoundException e) {
             throw notFound();
@@ -683,6 +753,7 @@ public class DocumentLibraryService {
      * search — the count, never the query.
      */
     public Listing listTeam(Caller caller, TeamSpace team, String query, int maxShown, Surface surface) throws LibraryRefusal {
+        requireNoA2aPeer(caller.conversationId(), NO_LIBRARY_FOR_PEERS);
         requireTeam(team);
         String q = query == null ? "" : query.strip().toLowerCase(Locale.ROOT);
         Scan scan = scan(team.ownerKey(), null, caller.conversationId());
@@ -714,6 +785,7 @@ public class DocumentLibraryService {
      * them that team's).
      */
     public LibraryEntry resolveTeam(Caller caller, TeamSpace team, String name) throws LibraryRefusal {
+        requireNoA2aPeer(caller.conversationId(), NO_LIBRARY_FOR_PEERS);
         requireTeam(team);
         if (name == null || name.isBlank()) {
             throw teamNotFound();
@@ -815,6 +887,8 @@ public class DocumentLibraryService {
             throw refuse(Reason.WITHHELD, "This file was part of a message that was refused, so it cannot be added to a team library.");
         }
         IAttachmentStore store = requireStore();
+        requireNoA2aPeer(caller.conversationId(),
+                "This conversation was started or continued by an A2A peer: its files cannot be saved to a library.");
         String cleanTitle = sanitizeTitle(title);
         boolean fromFileName = cleanTitle.isEmpty();
         if (fromFileName) {

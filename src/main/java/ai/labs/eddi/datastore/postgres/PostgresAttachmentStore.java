@@ -292,7 +292,7 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
     private static final String LINEAGE_COLUMNS = "a.storage_ref, a.filename, a.mime_type, a.size_bytes, a.root_ref, a.parent_ref, a.kind, "
             + "a.unit_id, a.page, a.sha256, r.storage_ref AS lineage_root, r.conversation_id, r.tenant_id AS root_tenant_id, "
             + "r.user_id AS root_user_id, r.owner_scope AS root_owner_scope, COALESCE(r.owner_key, r.conversation_id) AS root_owner_key, "
-            + "r.page_count AS root_page_count, r.grants, "
+            + "r.page_count AS root_page_count, r.removed_at AS root_removed_at, r.grants, "
             + "EXISTS (SELECT 1 FROM attachment_grants g WHERE g.storage_ref = r.storage_ref AND g.conversation_id = ?) AS granted";
     private static final String LINEAGE_JOIN = " FROM attachments a JOIN attachments r "
             + "ON r.storage_ref = COALESCE(a.root_ref, a.storage_ref) AND r.root_ref IS NULL";
@@ -1828,8 +1828,25 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
      * check.
      */
     private void requireNoPendingBlobs(String ownerKey) {
-        if (pendingTombstones(ownerKey) == 0) {
+        if (!sweepOwnerTombstones(ownerKey)) {
             return;
+        }
+        long pending = pendingTombstones(ownerKey);
+        if (pending > 0) {
+            throw new IllegalStateException(
+                    "Erasure of the attachments of '%s' is incomplete: %d blob(s) could not yet be deleted from their blob backend; retry"
+                            .formatted(sanitize(ownerKey), pending));
+        }
+    }
+
+    /**
+     * Makes the owner's blob tombstones due and sweeps them, batch by batch.
+     *
+     * @return whether the owner had any tombstone to begin with
+     */
+    private boolean sweepOwnerTombstones(String ownerKey) {
+        if (pendingTombstones(ownerKey) == 0) {
+            return false;
         }
         try (Connection conn = dataSourceInstance.get().getConnection();
                 PreparedStatement ps = conn.prepareStatement(
@@ -1843,12 +1860,7 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
             // The owner's markers only, so those of others cannot use up the batch; until
             // it comes back short.
         }
-        long pending = pendingTombstones(ownerKey);
-        if (pending > 0) {
-            throw new IllegalStateException(
-                    "Erasure of the attachments of '%s' is incomplete: %d blob(s) could not yet be deleted from their blob backend; retry"
-                            .formatted(sanitize(ownerKey), pending));
-        }
+        return true;
     }
 
     /** Work run by {@link #inTransaction}. */
@@ -2852,28 +2864,40 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
         if (!roots.isEmpty()) {
             LOGGER.debugf("Deleted %d library documents", roots.size());
         }
+        // A retried erasure reaches the owner's backed-off tombstones here, as on
+        // MongoDB.
+        if (storageRef == null) {
+            try {
+                sweepOwnerTombstones(ownerKey);
+            } catch (RuntimeException e) {
+                LOGGER.debugf("Sweeping the library owner's tombstones failed: %s", e.getClass().getSimpleName());
+            }
+        }
         return roots.size();
     }
 
     @Override
-    public List<LibraryEntry> expired(Instant now, int limit) {
+    public List<LibraryEntry> expired(Instant now, int offset, int limit) {
         if (now == null) {
             throw new IllegalArgumentException("Expiry is decided at a given time");
         }
         // Retention counts from the last access; a document without its own retention
         // has the deployment's, and zero (its own or the default) never runs out.
         int fallback = Math.max(0, libraryRetentionDays);
-        return entriesWhere(" AND COALESCE(retention_days, ?) > 0 "
+        // A soft-removed document is the purge's (removedBefore): its grace period
+        // keeps it restorable whatever its retention. A team's document is not expired
+        // here: its retention is the team's, which the store does not know.
+        return entriesWhere(" AND owner_scope = 'USER' AND removed_at IS NULL AND COALESCE(retention_days, ?) > 0 "
                 + "AND COALESCE(last_accessed_at, saved_at) + COALESCE(retention_days, ?) * INTERVAL '1 day' <= ?",
-                "COALESCE(last_accessed_at, saved_at), storage_ref", limit, 0, fallback, fallback, now);
+                "COALESCE(last_accessed_at, saved_at), storage_ref", limit, offset, fallback, fallback, now);
     }
 
     @Override
-    public List<LibraryEntry> removedBefore(Instant cutoff, int limit) {
+    public List<LibraryEntry> removedBefore(Instant cutoff, int offset, int limit) {
         if (cutoff == null) {
             throw new IllegalArgumentException("A purge needs its cutoff");
         }
-        return entriesWhere(" AND removed_at IS NOT NULL AND removed_at < ?", "removed_at, storage_ref", limit, 0, cutoff);
+        return entriesWhere(" AND removed_at IS NOT NULL AND removed_at < ?", "removed_at, storage_ref", limit, offset, cutoff);
     }
 
     @Override
@@ -2927,6 +2951,33 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
             return openLocated(locator, offset, length);
         } catch (IOException e) {
             throw new AttachmentStoreException("Failed to open the attachment's bytes in its blob backend", e);
+        }
+    }
+
+    @Override
+    public List<ViewSummary> libraryViews(String ownerKey, String storageRef) {
+        if (ownerKey == null || storageRef == null) {
+            return List.of();
+        }
+        ensureSchema();
+        // One statement: the views of the root only if ownerKey owns it as a library
+        // document.
+        String sql = "SELECT COALESCE(v.kind, 'UNKNOWN') AS view_kind, COUNT(*), COALESCE(SUM(v.size_bytes), 0) FROM attachments v "
+                + "WHERE v.root_ref = (SELECT storage_ref FROM attachments WHERE storage_ref = ? AND owner_key = ? AND " + LIBRARY_ROOT + ") "
+                + "GROUP BY view_kind ORDER BY view_kind";
+        try (Connection conn = dataSourceInstance.get().getConnection();
+                PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, storageRef);
+            ps.setString(2, ownerKey);
+            List<ViewSummary> views = new ArrayList<>();
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    views.add(new ViewSummary(rs.getString(1), rs.getLong(2), rs.getLong(3)));
+                }
+            }
+            return views;
+        } catch (SQLException e) {
+            throw new RuntimeException("Failed to read the views of a library document", e);
         }
     }
 
@@ -3121,13 +3172,30 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
             throw new AttachmentNotFoundException("Attachment not found: " + storageRef);
         }
         if (OwnerScope.fromStored(rs.getString("root_owner_scope")) != OwnerScope.CONVERSATION) {
+            if (isRemovedLibraryRoot(rs)) {
+                // Hidden while removed, from the conversations that opened it too.
+                throw new AttachmentNotFoundException("Attachment not found: " + storageRef);
+            }
             throw new AttachmentAccessDeniedException("Access denied: this library document has not been opened in this conversation");
         }
         // The owner is not named: see GridFsAttachmentStore#authorize.
         throw new AttachmentAccessDeniedException("Cross-conversation access denied: requested from '%s'".formatted(requester));
     }
 
+    /** A soft-removed library document: no grant reads it until it is restored. */
+    private static boolean isRemovedLibraryRoot(ResultSet rs) throws SQLException {
+        return rs.getTimestamp("root_removed_at") != null && OwnerScope.fromStored(rs.getString("root_owner_scope")) != OwnerScope.CONVERSATION;
+    }
+
+    /**
+     * Owner or grantee of the row's root. A soft-removed library document is read
+     * by nobody through its grants, which stay, so a restore gives the
+     * conversations that opened it their access back.
+     */
     private static boolean mayRead(ResultSet rs, String rawRequester) throws SQLException {
+        if (isRemovedLibraryRoot(rs)) {
+            return false;
+        }
         // the row holds what the sanitizing data source stored, so compare the same
         // text
         String requester = PostgresText.text(rawRequester);

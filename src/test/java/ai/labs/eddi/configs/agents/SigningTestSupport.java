@@ -8,6 +8,7 @@ import ai.labs.eddi.secrets.ISecretProvider;
 import ai.labs.eddi.secrets.model.SecretReference;
 import io.micrometer.core.instrument.MeterRegistry;
 
+import java.time.Duration;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -58,6 +59,19 @@ public final class SigningTestSupport {
     /** The service as the container builds it, metrics included. */
     public static AgentSigningService signingService(ISecretProvider vault, MeterRegistry meterRegistry) {
         AgentSigningService service = new AgentSigningService(vault, meterRegistry);
+        service.initMetrics();
+        return service;
+    }
+
+    /**
+     * As {@link #signingService(ISecretProvider, MeterRegistry)}, with the
+     * deployment's signing policy set: {@code minimumAlgorithm} is
+     * {@code eddi.agents.signing.minimum-algorithm} ({@code "none"} for no minimum)
+     * and {@code retiredKeyGrace} is {@code eddi.agents.signing.retired-key-grace}.
+     */
+    public static AgentSigningService signingService(ISecretProvider vault, MeterRegistry meterRegistry, String minimumAlgorithm,
+                                                     Duration retiredKeyGrace) {
+        AgentSigningService service = new AgentSigningService(vault, meterRegistry, minimumAlgorithm, retiredKeyGrace);
         service.initMetrics();
         return service;
     }

@@ -37,6 +37,7 @@ import ai.labs.eddi.engine.lifecycle.model.HitlDecision.HitlVerdict;
 import ai.labs.eddi.engine.memory.ConversationMemory;
 import ai.labs.eddi.engine.memory.ConversationMemoryUtilities;
 import ai.labs.eddi.engine.memory.IConversationMemory;
+import ai.labs.eddi.engine.memory.IConversationMemoryStore;
 import ai.labs.eddi.engine.memory.model.PendingToolCallBatch;
 import ai.labs.eddi.engine.memory.MemoryKeys;
 import ai.labs.eddi.engine.memory.model.Attachment;
@@ -208,10 +209,15 @@ class TeamLibraryToolsTest {
 
     private static String approvedRun(ToolContribution contribution, ToolExecutionRequest request, MandatoryApprovalAttribution by,
                                       boolean byPerson) {
-        // As the resume does: the pinned request is resolved again before the call
-        // runs.
-        resolve(contribution, request);
-        return ApprovedCallScope.run(Protection.ofAgent(AGENT), CONV, by, byPerson, () -> run(contribution, request));
+        return approvedRun(contribution, request, by, byPerson, resolve(contribution, request));
+    }
+
+    /** As the resume runs an approved call, pinned to {@code pinned}. */
+    private static String approvedRun(ToolContribution contribution, ToolExecutionRequest request, MandatoryApprovalAttribution by,
+                                      boolean byPerson, ResolvedRequest pinned) {
+        var call = new ApprovedCallScope.ApprovedCall(request.name(), request.id(), request.arguments(),
+                pinned == null ? null : pinned.fingerprint(), false);
+        return ApprovedCallScope.run(Protection.ofAgent(AGENT), CONV, by, call, byPerson, () -> run(contribution, request));
     }
 
     /** The request an approval of {@code request} is pinned to. */
@@ -379,12 +385,11 @@ class TeamLibraryToolsTest {
         }
 
         @Test
-        @DisplayName("a call that no resolution bound to a file is refused by the tool itself")
+        @DisplayName("an approved call that was not pinned to a file is refused by the tool itself")
         void unboundCallRefused() {
             ToolContribution contribution = contribute(provider(), memory, teamTask(), null);
-            String result = ApprovedCallScope.run(Protection.ofAgent(AGENT), CONV,
-                    new MandatoryApprovalAttribution("alice", null, ActingAs.USER), true,
-                    () -> run(contribution, addCall("handbook.pdf", TEAM)));
+            String result = approvedRun(contribution, addCall("handbook.pdf", TEAM),
+                    new MandatoryApprovalAttribution("alice", null, ActingAs.USER), true, null);
             assertTrue(result.startsWith("Not added: 'handbook.pdf' is not, or could not be shown to be"), result);
             assertEquals(OwnerScope.CONVERSATION, ownerScope());
         }
@@ -394,10 +399,9 @@ class TeamLibraryToolsTest {
         void listingChangedAfterTheCheck() {
             ToolContribution contribution = contribute(provider(), memory, teamTask(), null);
             ToolExecutionRequest call = addCall("1", TEAM);
-            resolve(contribution, call);
+            ResolvedRequest pinned = resolve(contribution, call);
             swapListing();
-            String result = ApprovedCallScope.run(Protection.ofAgent(AGENT), CONV,
-                    new MandatoryApprovalAttribution("alice", null, ActingAs.USER), true, () -> run(contribution, call));
+            String result = approvedRun(contribution, call, new MandatoryApprovalAttribution("alice", null, ActingAs.USER), true, pinned);
             assertTrue(result.startsWith("Not added"), result);
             assertFalse(store.getLibraryEntry(ENG.ownerKey(), OTHER_FILE).isPresent(), "the other file stays out");
         }
@@ -568,7 +572,7 @@ class TeamLibraryToolsTest {
                     .contribute(new ToolAssemblyContext(restored, teamTask(), null, null, "alice", AGENT, null));
             assertEquals(pinned.fingerprint(), resolve(resumed, call).fingerprint(), "the unchanged file passes the pin");
             var accepted = attribution;
-            String result = ApprovedCallScope.run(Protection.ofAgent(AGENT), CONV, accepted, true, () -> run(resumed, call));
+            String result = approvedRun(resumed, call, accepted, true, pinned);
             assertTrue(result.startsWith("Added"), result);
             LibraryEntry entry = store.getLibraryEntry(ENG.ownerKey(), FILE).orElseThrow();
             assertEquals("alice", entry.approvedBy());
@@ -751,6 +755,19 @@ class TeamLibraryToolsTest {
             String opened = run(contribution, call("openLibraryDocument", "{\"name\":\"team:engineering/handbook\"}"));
             assertTrue(opened.startsWith("No document of that name"), opened);
             assertFalse(moving.isGranted(FILE, CONV_2), "no grant under the new owner");
+        }
+
+        @Test
+        @DisplayName("a conversation an A2A peer reached lists, opens and adds nothing of a team library")
+        void a2aPeerConversation() {
+            addAsAlice();
+            var conversations = mock(IConversationMemoryStore.class);
+            when(conversations.isA2aPeer(CONV_2)).thenReturn(true);
+            library.useConversationStore(conversations);
+            ToolContribution contribution = contribute(provider(), memory(CONV_2, "alice"), teamTask(), null);
+            assertFalse(run(contribution, call("listLibraryDocuments", "{\"scope\":\"team\"}")).contains("handbook"));
+            assertFalse(run(contribution, call("openLibraryDocument", "{\"name\":\"team:engineering/handbook\"}")).startsWith("Opened"));
+            assertFalse(store.isGranted(FILE, CONV_2));
         }
 
         @Test

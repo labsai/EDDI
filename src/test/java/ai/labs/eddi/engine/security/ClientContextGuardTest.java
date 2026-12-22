@@ -38,7 +38,7 @@ class ClientContextGuardTest {
     @ValueSource(strings = {"groupId", "groupConversationId", "groupDepth", "groupTranscript", "dynamicAgentConfig",
             "dynamicCreatedAgentIds", "delegationDepth", "selfContinuation", "delegationMaxCostUsd", "scheduleFireId",
             "scheduleMaxCostPerFire", "turnOrigin", "attachmentShareDepth", "emailIntegration", "emailApproval", "emailToolCeiling",
-            "emailReplyReview"})
+            "emailReplyReview", "emailSendOut"})
     void reservedKeyIsRemoved(String key) {
         Map<String, Context> context = new HashMap<>();
         context.put(key, str("x"));
@@ -53,7 +53,7 @@ class ClientContextGuardTest {
     @Test
     @DisplayName("every reserved key is covered by the parameterized test above")
     void reservedSetIsExactlyTheDocumentedOnes() {
-        assertEquals(17, ClientContextGuard.RESERVED_KEYS.size());
+        assertEquals(18, ClientContextGuard.RESERVED_KEYS.size());
     }
 
     @Test

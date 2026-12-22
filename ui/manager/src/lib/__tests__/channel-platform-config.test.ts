@@ -75,6 +75,33 @@ describe("platformConfigForType", () => {
   });
 });
 
+describe("adoptStoredVersion — the send-out settings are applied on their own", () => {
+  const cfg = (emailControl: Record<string, unknown>) => ({ name: "n", platformConfig: {} as Record<string, string>, emailControl });
+
+  it("keeps the stored recipients when another emailControl field was edited meanwhile", () => {
+    const base = cfg({ sendOut: { outboundRecipients: ["a@x.com", "b@x.com"] } });
+    const draft = cfg({ sendOut: { outboundRecipients: ["a@x.com", "b@x.com"] }, replyReview: { x: 1 } });
+    const stored = cfg({ sendOut: { outboundRecipients: ["a@x.com"] } });
+
+    const merged = adoptStoredVersion(draft, base, stored) as unknown as { emailControl: Record<string, unknown> };
+
+    expect(merged.emailControl.sendOut).toEqual({ outboundRecipients: ["a@x.com"] });
+    expect(merged.emailControl.replyReview).toEqual({ x: 1 });
+  });
+
+  it("keeps an internal-domains edit the user made since the seed, and adopts the stored list when it is untouched", () => {
+    const base = cfg({ internalDomains: ["a.com"], sendOut: { outboundRecipients: [] } });
+    const stored = cfg({ internalDomains: ["a.com", "stored.com"], sendOut: { outboundRecipients: ["x@y.com"] } });
+
+    const edited = adoptStoredVersion(cfg({ internalDomains: ["a.com", "mine.com"], sendOut: { outboundRecipients: [] } }), base, stored);
+    expect(edited.emailControl.internalDomains).toEqual(["a.com", "mine.com"]);
+    expect(edited.emailControl.sendOut).toEqual({ outboundRecipients: ["x@y.com"] });
+
+    const untouched = adoptStoredVersion(cfg({ internalDomains: ["a.com"], sendOut: { outboundRecipients: [] }, replyReview: { x: 1 } }), base, stored);
+    expect(untouched.emailControl.internalDomains).toEqual(["a.com", "stored.com"]);
+  });
+});
+
 describe("adoptStoredVersion", () => {
   const cfg = (host: string, lists: string, name = "n") => ({
     name,

@@ -25,6 +25,7 @@ import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.IConversationMemory.IWritableConversationStep;
 import ai.labs.eddi.engine.memory.IData;
 import ai.labs.eddi.engine.memory.model.Data;
+import ai.labs.eddi.engine.hitl.tools.ApprovedCallScope;
 import ai.labs.eddi.modules.apicalls.impl.ResolvedRequest;
 import ai.labs.eddi.modules.llm.tools.spi.ToolRequestResolver;
 import ai.labs.eddi.engine.security.CallerIdentity;
@@ -100,7 +101,8 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * <b>The approval is bound to one file.</b> The call gets a
  * {@link ToolRequestResolver} whose fingerprint names the conversation, the
  * team and the file's root: the resume refuses a call whose argument now names
- * another file, and the tool adds only the root that check resolved.
+ * another file, and the tool adds only a root whose fingerprint is the one the
+ * approved call carries ({@link ApprovedCallScope#approvedCall}).
  *
  * @since 6.8.0
  */
@@ -118,8 +120,8 @@ class LibraryToolsProvider implements ToolSourceProvider {
 
     /**
      * The file each team add of this assembly was asked about, so the approver's
-     * sentence, the pinned fingerprint and the file added are one resolution. An
-     * instance lives for one assembly: a resume resolves anew, and compares.
+     * sentence and the pinned fingerprint are one resolution. An instance lives for
+     * one assembly: a resume resolves anew, and compares.
      */
     private final Map<AddKey, Optional<AddFile>> addFiles = new ConcurrentHashMap<>();
 
@@ -369,15 +371,16 @@ class LibraryToolsProvider implements ToolSourceProvider {
             Set<Scope> offered = DocumentLibraryService.offeredScopes(config, effectiveSettings.libraryAllowedScopes());
             if (!offered.isEmpty()) {
                 tools.add(new LibrarySaveTool(memory, attachmentStore, library, caller, offered, changes, maxChanges, config.memoryCard(),
-                        origin));
+                        origin, effectiveSettings.libraryRetentionFor(config.retentionDays())));
             }
             if (!teams.addable().isEmpty()) {
                 tools.add(new LibraryTeamAddTool(memory, attachmentStore, library, caller, teams, changes, maxChanges,
                         new LibraryTeamAddTool.AddAuthority() {
                             @Override
-                            public Optional<String> approvedRoot(TeamSpace team, String file) {
-                                Optional<AddFile> bound = addFiles.get(new AddKey(team.ownerKey(), file));
-                                return bound == null ? Optional.empty() : bound.map(AddFile::rootRef);
+                            public boolean isApprovedFile(TeamSpace team, String rootRef) {
+                                ApprovedCallScope.ApprovedCall call = ApprovedCallScope.approvedCall(memory.getConversationId());
+                                return call != null && call.requestFingerprint() != null && call.requestFingerprint()
+                                        .equals(fingerprint(memory.getConversationId(), team.ownerKey(), rootRef));
                             }
 
                             @Override

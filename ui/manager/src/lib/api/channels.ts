@@ -152,6 +152,8 @@ export interface ChannelTarget {
   readOnlyTools?: string[];
   /** Email only: what a sender is told when an approver rejects a held mail. */
   rejectedReply?: string;
+  /** Email AGENT targets only: this target's agent gets `sendMail` (send-out to third parties). */
+  sendOutTarget?: boolean;
 }
 
 /**
@@ -163,6 +165,7 @@ export function withoutEmailApproval(target: ChannelTarget): ChannelTarget {
   delete copy.approvalPolicy;
   delete copy.readOnlyTools;
   delete copy.rejectedReply;
+  delete copy.sendOutTarget;
   return copy;
 }
 
@@ -198,7 +201,9 @@ export interface EmailControl {
   rolePolicies?: Record<string, EmailRolePolicy>;
   /** Which replies wait for review before they are sent (conversation mode only). */
   replyReview?: ReplyReviewMode;
-  /** Domains whose addresses count as internal for `replyReview: external`. */
+  /** Send-out to third parties (email plan v3 §10); absent: off. */
+  sendOut?: EmailSendOutSettings;
+  /** Domains whose addresses count as internal: for `replyReview: external` and for send-out approval. */
   internalDomains?: string[];
   /** What happens to a mail refused for a reviewable reason (email channel v3 section 7). */
   onRefused?: { notAllowlisted?: EmailRefusalAction; unauthenticated?: EmailRefusalAction; notAddressed?: EmailRefusalAction };
@@ -451,12 +456,68 @@ export interface EmailRolePolicy {
   targets?: string[];
   /** The only tool names the role's turns may call; absent for no restriction. */
   tools?: string[];
-  /** Reserved for the approval gate; only `none` is accepted today. */
+  /** The email approval gate the role asks for at least; the stricter of it and the target's applies. */
   approvalPolicy?: string;
-  /** Reserved for send-out; only `false` is accepted today. */
+  /** Whether the role's mail may have a send-out target mail a third party; never for `anonymous`. */
   sendOut?: boolean;
   /** At most the integration's `maxTurnsPerSenderPerDay`; absent inherits it. */
   maxTurnsPerSenderPerDay?: number;
+}
+
+// ─── Email send-out ──────────────────────────────────────────────
+
+/** `emailControl.sendOut` (email plan v3 §10.2). Every field but `outboundRecipients` has a default. */
+export interface EmailSendOutSettings {
+  enabled?: boolean;
+  /** The only addresses a send-out agent may mail: user@domain, *@domain, *@*.domain. */
+  outboundRecipients?: string[];
+  /** Fixed at `every`. */
+  approveExternal?: "every";
+  approveInternal?: "every" | "new" | "never";
+  maxPerDay?: number;
+  copyRequester?: boolean;
+  allowReplies?: boolean;
+  /** ISO-8601 duration, at most P90D. */
+  replyWindow?: string;
+}
+
+/** An email integration's send-out settings, as of one version. */
+export interface EmailSendOutView {
+  version: number;
+  sendOut: EmailSendOutSettings | null;
+  internalDomains: string[];
+}
+
+/** The body of `PUT /channelstore/channels/{id}/email-send-out`: replaces both; the roles are kept. */
+export interface EmailSendOutChange {
+  expectedVersion: number;
+  sendOut: EmailSendOutSettings | null;
+  internalDomains: string[] | null;
+  reason?: string;
+}
+
+/** What a send-out change answers. */
+export interface EmailSendOutChangeResult {
+  previousVersion: number;
+  version: number;
+  changed: boolean;
+  sendOut: EmailSendOutSettings | null;
+  internalDomains: string[];
+  changes: string[];
+  warnings: string[];
+}
+
+/** The current send-out settings of an email integration. */
+export function getEmailSendOut(id: string): Promise<EmailSendOutView> {
+  return api.get<EmailSendOutView>(`/channelstore/channels/${seg(id)}/email-send-out`);
+}
+
+/**
+ * Replaces the send-out settings without rewriting the integration: a new
+ * version, audited. A stale `expectedVersion` is refused with 409.
+ */
+export function updateEmailSendOut(id: string, change: EmailSendOutChange): Promise<EmailSendOutChangeResult> {
+  return api.put<EmailSendOutChangeResult>(`/channelstore/channels/${seg(id)}/email-send-out`, change);
 }
 
 /** An email integration's sender roles, as of one version. */

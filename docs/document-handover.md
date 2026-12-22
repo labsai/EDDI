@@ -341,12 +341,12 @@ A document can outlive its conversation: the agent saves it to the user's **pers
 | `library.teams` | `[]` | The team libraries this agent may use: `team:<path>` (or the bare group path). Adding needs the team here; reading needs it here, or the agent filed in the team's space |
 | `library.memoryCard` | `true` | Whether a document this agent saves gets a **memory card**, and whether this agent's conversations recall the cards — see [Memory cards](#memory-cards) |
 | `library.maxCardsRecalled` | `5` | Most cards recalled at the start of a conversation. At most `eddi.documents.library.max-cards-recalled` (5); `0` recalls none |
+| `library.retentionDays` | unset | Days after its last opening that a document this agent saves with its library tools is kept (a file saved through the REST API keeps the deployment's retention). It can only **shorten** the deployment's `eddi.documents.library.retention-days` (365): a value at or above it keeps the deployment's. At most `eddi.documents.library.retention-days.max` (730). `0` keeps the documents until they are removed, and is refused at save unless the operator sets `eddi.documents.library.retention.allow-unlimited=true` — see [Retention and removal](#retention-and-removal) |
 
-`library.retentionDays` is reserved for a later version and refused at save.
 
 ### Who has a library
 
-Only a **verified** user. The conversation's user id must have been produced by an authenticated identity; a user id a client merely asserted — the `/v1` adapter's `X-OpenWebUI-User-Id` behind one shared key (`eddi.openai-compat.trust-user-headers`, on by default), an anonymous session, a conversation created before provenance was recorded — gets **no library tool at all**, so nobody can open another user's library by claiming their id. An operator of a trusted single-tenant gateway may opt in with `eddi.documents.library.allow-self-asserted=true`.
+Only a **verified** user. The conversation's user id must have been produced by an authenticated identity; a user id a client merely asserted — the `/v1` adapter's `X-OpenWebUI-User-Id` behind one shared key (`eddi.openai-compat.trust-user-headers`, on by default), an anonymous session, a conversation created before provenance was recorded — gets **no library tool at all**, so nobody can open another user's library by claiming their id. Nor does a conversation an A2A peer started or continued, whatever id the peer authenticated with ([A2A → File parts](a2a-protocol.md)). An operator of a trusted single-tenant gateway may opt in with `eddi.documents.library.allow-self-asserted=true`.
 
 ### The tools
 
@@ -367,7 +367,7 @@ Titles were written by a user or an agent, possibly in another conversation, so 
 
 **Per-turn caps.** At most `eddi.documents.library.tools.max-changes-per-turn` (3) saves and removals together, and `eddi.documents.library.tools.max-opens-per-turn` (5) opens, per conversation turn.
 
-**Quotas.** A saved document leaves the conversation's upload quota and counts against the user's library (`eddi.documents.library.max-per-user`, 50 documents; `.max-total-bytes-per-user`, 2 GiB). A full library refuses with both numbers and never evicts. See [Attachments → Library documents](attachments-guide.md#library-documents).
+**Quotas.** A saved document leaves the conversation's upload quota and counts against the user's library (`eddi.documents.library.max-per-user`, 50 documents; `.max-total-bytes-per-user`, 2 GiB). A full library refuses with both numbers and never evicts. A removed document keeps counting until the `document-library-reaper` purges it, `eddi.documents.library.removal-grace-days` (30) after its removal ([Retention and removal](#retention-and-removal)); then its room is free again. See [Attachments → Library documents](attachments-guide.md#library-documents).
 
 ### Team libraries in a conversation
 
@@ -385,6 +385,10 @@ Where workspaces are enforced and `eddi.documents.team-library.enabled=true`, an
 - **Audit.** Adds, opens, searches (the number of matches, never the query), downloads, removals, restores, moves and settings changes of team libraries are recorded in the [audit ledger](audit-ledger.md#team-library-records).
 
 Opening a library document and then sending it on — to a delegate, later to an A2A peer — follows the same rules as any file of the conversation. One difference from an upload: on later turns the model's prompt does not repeat a reminder of an opened document (it is recorded like a part, not as input); `listAttachments` lists it.
+
+### Retention and removal
+
+A library document is kept until its **retention** runs out: the deployment's `eddi.documents.library.retention-days` (365), or the shorter `library.retentionDays` of the agent that saved it, counted from the last time the document was opened — every `openLibraryDocument` starts the count again. `removeFromLibrary` only hides a document; it can be restored for `eddi.documents.library.removal-grace-days` (30) days, during which retention does not delete it, and is deleted for good after that. The hourly `document-library-reaper` system schedule does both ([Scheduling → Document library reaper](scheduling.md#document-library-reaper)). Deleting a document deletes its views, the grants on it, its memory card and its background jobs (the job records best effort: one left behind by a lost cleanup does nothing, and stays until the user is erased). When a user is erased, their whole library goes, and the export lists it as metadata ([GDPR](gdpr-compliance.md)).
 
 ### Memory cards
 
@@ -428,7 +432,7 @@ A user — or the Manager on their behalf — reaches the same personal library 
 | `POST /documentlibrary/documents/{ref}/restore` | Undoes a removal |
 | `GET /documentlibrary/documents/{ref}/content` | Downloads the document. A single `Range` (`bytes=a-b`, `a-`, `-n`) answers `206`; a range that starts past the end `416` with `Content-Range: bytes */<size>`; several ranges or a malformed header the whole document. A removed document is `404` until restored. A download is not an opening: retention does not restart |
 
-A document is shown as `{ ref, name, title, scope, team, agentId, mimeType, sizeBytes, pageCount, processingState, savedAt, lastAccessedAt, removedAt, expiresAt, contributedBy }` — never its owner key, a tenant or the reference of a derived view. `name` is the owner-qualified name the tools use (`mine/<slug>`); `processingState` is the newest background job's state or `none`; `expiresAt` is the last opening plus the retention (`null` for none). Empty fields are left out.
+A document is shown as `{ ref, name, title, scope, team, agentId, mimeType, sizeBytes, pageCount, processingState, savedAt, lastAccessedAt, removedAt, expiresAt, contributedBy }` — never its owner key, a tenant or the reference of a derived view. `name` is the owner-qualified name the tools use (`mine/<slug>`); `processingState` is the newest background job's state or `none`; `expiresAt` is the last opening plus the retention (`null` for none); for a removed document it is the removal plus `eddi.documents.library.removal-grace-days`, when the purge deletes it. Empty fields are left out.
 
 **Not yours and not there look the same.** A document of another user, an unknown reference, a conversation that is not the caller's, and a caller without a library all answer `404` with one body (`{"error":"Not found","code":"NOT_FOUND"}`); the resource never answers `403`. Two checks come before it: a request without credentials answers `401` (authorization enabled), and a caller holding none of `eddi-admin`, `eddi-editor` and `eddi-user` answers `403` from the role check. A caller has a library only with a verified identity: with authorization disabled every path answers `404`, unless the operator set `eddi.documents.library.allow-self-asserted=true` and the request still names a principal.
 
@@ -531,6 +535,9 @@ Tools: describeDocument("manual.pdf") shows its chapters (units) with their page
 | `eddi.documents.library.tools.max-changes-per-turn` | `3` | Saves and removals per conversation turn |
 | `eddi.documents.library.tools.max-opens-per-turn` | `5` | Opens per conversation turn |
 | `eddi.documents.library.max-cards-recalled` | `5` | Bound on `library.maxCardsRecalled`: most memory cards recalled at the start of a conversation |
+| `eddi.documents.library.retention-days.max` | `730` | Bound on `library.retentionDays` |
+| `eddi.documents.library.retention.allow-unlimited` | `false` | Whether an agent may keep documents until they are removed (`library.retentionDays: 0`) |
+| `eddi.documents.library.removal-grace-days` | `30` | Days a removed document stays restorable before it is deleted |
 
 ## Background jobs for large documents
 
@@ -573,4 +580,4 @@ A job reads a file owned by a conversation, as that conversation. A library docu
 - **Tool names.** The tools are local, built-in tools: an HTTP call, MCP or A2A tool also named `describeDocument`, `readDocumentUnit`, `searchDocument` or one of the four library tools is not offered to the model while those tools are assembled, and each such turn logs a WARN naming the collision. Rename it at its source.
 - **The structure is computed once per file and split** and kept as a derived file of the PDF, owned by the PDF's owner and deleted with it ([Derived files](attachments-guide.md#derived-files)).
 - **A client that sends a unit without pages** (`attachment_0: {storageRef, unit: "u2"}`) gets it resolved at turn intake by the deployment's split (`eddi.documents.defaults.split.*`), not by the agent's own `split` block: the intake runs before any task is known. Clients that need a stable part send `pages`.
-- **Not yet:** structural table detection (tables as Markdown, CSV or JSON), the library's REST surface and Documents page, retention and the team library follow in later versions; until then, edit the JSON.
+- **Not yet:** structural table detection (tables as Markdown, CSV or JSON), the library's Documents page in the Manager, and the team library follow in later versions; until then, edit the JSON.
