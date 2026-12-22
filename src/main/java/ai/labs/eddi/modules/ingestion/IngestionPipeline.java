@@ -3711,7 +3711,10 @@ public class IngestionPipeline {
                 }
                 // Processed here, so nothing queued replaces a deletion the document may
                 // still have: it is live, and the deletion is withdrawn before the drain.
-                withdrawDeletion(item);
+                // Withdrawn before the fetch, so that a fetch that fails to answer cannot let
+                // the drain remove a file discovery has just reported; put back below when the
+                // fetch says the file is not there.
+                boolean withdrawn = withdrawDeletion(item);
                 // After the unchanged check, not before it: a document that has not
                 // changed needs no provider call, so it is unchanged, not throttled. One
                 // that has changed is not fetched once the provider has said no: asking
@@ -3730,6 +3733,11 @@ public class IngestionPipeline {
                 try {
                     document = connector.fetch(item, context);
                 } catch (SourceException e) {
+                    if (withdrawn && notFound(e)) {
+                        // Deleted, or no longer readable: the deletion queued before is right
+                        // after all, and the drain of this run applies it.
+                        restoreDeletion(item);
+                    }
                     if (e.error() instanceof SourceError.NotFound) {
                         // Gone between discovery and fetch. Not an error and not a miss:
                         // the next run will see it gone and reconcile it properly.
@@ -3806,20 +3814,49 @@ public class IngestionPipeline {
             return true;
         }
 
-        /** See {@link IngestionWorkQueue#cancelQueuedDeletion}. */
-        private void withdrawDeletion(WorkItem item) {
+        /**
+         * See {@link IngestionWorkQueue#cancelQueuedDeletion}.
+         *
+         * @return whether there was a deletion, queued or still buffered, to withdraw
+         */
+        private boolean withdrawDeletion(WorkItem item) {
             if (mode != Mode.INGEST || draining) {
-                return;
+                return false;
             }
             String documentId = item.documentId();
-            if (bufferedDeletes.remove(documentId)) {
+            boolean buffered = bufferedDeletes.remove(documentId);
+            if (buffered) {
                 pendingWork.removeIf(request -> request.documentId().equals(documentId)
                         && IngestionWorkQueue.DELETE_TOKEN.equals(request.versionToken()));
             }
             if (stateStore.cancelQueuedDeletion(sourceKey, documentId, runId)) {
                 // The deletion may have rewritten the row's folder chain.
                 stateStore.lookup(sourceKey, documentId).ifPresent(known -> recordFolderChain(known, item));
+                return true;
             }
+            return buffered;
+        }
+
+        /** Queues a withdrawn deletion again, written at once. */
+        private void restoreDeletion(WorkItem item) {
+            WorkItem deletion = new WorkItem(item.documentId(), null, WorkItem.Action.DELETE, item.partitionId(), Map.of(),
+                    null);
+            if (enqueue(deletion)) {
+                flushQueue();
+            } else {
+                onDeleted(item.documentId());
+            }
+        }
+
+        /**
+         * Whether a fetch says the file is not there: the source's own not-found,
+         * directly or behind a connector that reports it as a failure to look (Google
+         * Drive, whose 404 also means "no longer readable by this account"). A refused
+         * credential says nothing about the file.
+         */
+        private boolean notFound(SourceException failure) {
+            return failure.error() instanceof SourceError.NotFound
+                    || failure.getCause() instanceof SourceException cause && cause.error() instanceof SourceError.NotFound;
         }
 
         /**

@@ -223,6 +223,15 @@ class IngestionPipelineCursorTest {
         int throttleAtPage = -1;
         /** Documents whose download the provider throttles past every retry. */
         final Set<String> throttledIds = new HashSet<>();
+        /** Documents whose download says they are not there. */
+        final Set<String> goneIds = new HashSet<>();
+        /**
+         * Documents whose download answers as Google Drive's does for a 404: a failure
+         * to look, caused by not-found.
+         */
+        final Set<String> unreadableIds = new HashSet<>();
+        /** Documents whose download the credential itself is refused for. */
+        final Set<String> refusedIds = new HashSet<>();
         /** Every document fetched, in order. */
         final List<String> fetched = new ArrayList<>();
 
@@ -290,6 +299,16 @@ class IngestionPipelineCursorTest {
             fetched.add(item.documentId());
             if (throttledIds.contains(item.documentId())) {
                 throw new SourceException(new SourceError.Throttled("429 on the download", Duration.ofSeconds(30)));
+            }
+            if (goneIds.contains(item.documentId())) {
+                throw new SourceException(new SourceError.NotFound("404"));
+            }
+            if (unreadableIds.contains(item.documentId())) {
+                throw new SourceException(new SourceError.Auth("no longer served (404)"),
+                        new SourceException(new SourceError.NotFound("404")));
+            }
+            if (refusedIds.contains(item.documentId())) {
+                throw new SourceException(new SourceError.Auth("credential refused"));
             }
             if (transientIds.contains(item.documentId())) {
                 throw new SourceException(new SourceError.Transient("timeout"));
@@ -831,6 +850,63 @@ class IngestionPipelineCursorTest {
 
         assertFalse(embeddingStore.segmentsOf("a").isEmpty());
         assertEquals(0, stateStore.workCounts(key(), Instant.now()).outstanding());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"gone,false", "gone,true", "unreadable,false", "unreadable,true"})
+    @DisplayName("a live item too large to queue that the source no longer serves keeps the deletion queued before it")
+    void anInlineItemNoLongerServedKeepsItsDeletion(String how, boolean samePage) {
+        var feed = new Feed().page("default", Entry.upsert("a"));
+        run(feed);
+        if (samePage) {
+            feed.page("default", Entry.delete("a"), Entry.upsert("a"));
+        } else {
+            feed.page("default", Entry.delete("a")).page("default", Entry.upsert("a"));
+        }
+        feed.hugeIds.add("a");
+        ("gone".equals(how) ? feed.goneIds : feed.unreadableIds).add("a");
+
+        run(feed);
+
+        assertTrue(embeddingStore.segmentsOf("a").isEmpty(), "deleted or revoked at the source: withdrawn in this run");
+        assertTrue(tombstoned("a"));
+        assertEquals(0, stateStore.workCounts(key(), Instant.now()).outstanding());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"transient", "throttled", "refused"})
+    @DisplayName("a fetch that says nothing about the file leaves the live item's chunks, and no deletion behind")
+    void anInlineItemThatCouldNotBeFetchedKeepsItsChunks(String how) {
+        var feed = new Feed().page("default", Entry.upsert("a"));
+        run(feed);
+        feed.page("default", Entry.delete("a"), Entry.upsert("a"));
+        feed.hugeIds.add("a");
+        switch (how) {
+            case "transient" -> feed.transientIds.add("a");
+            case "throttled" -> feed.throttledIds.add("a");
+            default -> feed.refusedIds.add("a");
+        }
+
+        run(feed);
+
+        assertFalse(embeddingStore.segmentsOf("a").isEmpty());
+        assertFalse(tombstoned("a"));
+        assertEquals(0, stateStore.workCounts(key(), Instant.now()).outstanding());
+    }
+
+    @Test
+    @DisplayName("a live item too large to queue that is gone, with no deletion queued, is left to the listing")
+    void anInlineItemGoneWithoutAQueuedDeletionIsLeftAlone() {
+        var feed = new Feed().page("default", Entry.upsert("a"));
+        run(feed);
+        feed.page("default", Entry.upsert("a"));
+        feed.hugeIds.add("a");
+        feed.goneIds.add("a");
+
+        run(feed);
+
+        assertFalse(embeddingStore.segmentsOf("a").isEmpty());
+        assertFalse(tombstoned("a"));
     }
 
     @Test

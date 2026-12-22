@@ -1,4 +1,4 @@
-## fix(ingestion): stale media schedules, oversize image replacements (2026-12-22)
+## fix(ingestion): stale media schedules, oversize image replacements, a deletion that outlives a failed fetch (2026-12-22)
 
 **Repo:** EDDI (`feat/ingestion-multimodal-m1`)
 
@@ -12,3 +12,12 @@
   media switched off.
 - **A companion model named by a variable** (`modelName`, `model` or `deploymentName`) is hashed by
   its value, so changing the variable captions the images again. Credentials stay hashed as written.
+- **A live item too large for the work table** still withdraws the deletion queued before it. When
+  its fetch then answers not-found (for Google Drive, also "no longer readable by the service
+  account"), the deletion is queued again and applied in the same run. A timeout, a throttle or a
+  refused credential says nothing about the file, so its chunks stay.
+
+### Design decisions
+
+- The withdrawal is not moved behind the fetch: a fetch that fails to answer would leave the DELETE
+  queued, and the drain would remove a file discovery had just reported as present.

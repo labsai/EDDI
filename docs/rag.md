@@ -2413,8 +2413,8 @@ orientation is applied to the pixels first. An upload only reads the header on t
 after `maxMediaBytes`; the pixels are decoded by the run. Indexing stores nothing but text, vectors
 and metadata — never the image. An upload source does keep the uploaded file itself, as it was
 received (EXIF and GPS included), until the file is deleted or its source is removed; turning media
-off does not delete it. An image replaced by one over `maxMediaBytes` leaves search, and so does
-the earlier picture's entry. The decoding uses only `ImageIO` and `BufferedImage`, which need no
+off does not delete it. When an upload is replaced by an image over `maxMediaBytes`, the new one is
+skipped and the entries of the earlier picture are removed. The decoding uses only `ImageIO` and `BufferedImage`, which need no
 display: the container image runs the JDK's headless runtime and sets no `DISPLAY`, under which Java
 is headless by default (`-Djava.awt.headless=true` makes it explicit; neither the Dockerfile nor
 `application.properties` sets it, and it is not needed).
