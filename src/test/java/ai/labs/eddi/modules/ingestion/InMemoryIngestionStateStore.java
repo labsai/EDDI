@@ -706,7 +706,8 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
                 run.stopReason() != null ? run.stopReason() : existing.stopReason(),
                 run.trigger() != null ? run.trigger() : existing.trigger(),
                 run.documentsThrottled(), run.resumeAfter(),
-                run.changeFeed() != null ? run.changeFeed() : existing.changeFeed(), run.changesSeen()));
+                run.changeFeed() != null ? run.changeFeed() : existing.changeFeed(), run.changesSeen(),
+                run.media()));
     }
 
     @Override
@@ -720,7 +721,8 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
                 progress.documentsUnchanged(), progress.documentsFailed(), progress.documentsTombstoned(),
                 progress.segmentsStored(), progress.costUsd(), existing.error(), progress.documentsSkipped(),
                 existing.stopReason(), progress.trigger() != null ? progress.trigger() : existing.trigger(),
-                progress.documentsThrottled(), existing.resumeAfter()));
+                progress.documentsThrottled(), existing.resumeAfter(), existing.changeFeed(), existing.changesSeen(),
+                progress.media()));
     }
 
     @Override
@@ -756,7 +758,9 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
         }
         runs.put(runId, new IngestionRun(run.runId(), run.sourceId(), run.status(), startedAt, run.finishedAt(),
                 run.documentsSeen(), run.documentsIngested(), run.documentsUnchanged(), run.documentsFailed(),
-                run.documentsTombstoned(), run.segmentsStored(), run.costUsd(), run.error()));
+                run.documentsTombstoned(), run.segmentsStored(), run.costUsd(), run.error(), run.documentsSkipped(),
+                run.stopReason(), run.trigger(), run.documentsThrottled(), run.resumeAfter(), run.changeFeed(),
+                run.changesSeen(), run.media()));
     }
 
     /**
@@ -784,7 +788,9 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
                         run.startedAt(), Instant.now(), run.documentsSeen(), run.documentsIngested(),
                         run.documentsUnchanged(), run.documentsFailed(), run.documentsTombstoned(),
                         run.segmentsStored(), run.costUsd(),
-                        "Run abandoned — no completion recorded before the stale threshold"));
+                        "Run abandoned — no completion recorded before the stale threshold",
+                        run.documentsSkipped(), run.stopReason(), run.trigger(), run.documentsThrottled(), run.resumeAfter(),
+                        run.changeFeed(), run.changesSeen(), run.media()));
                 reaped.add(run.runId());
             }
         }

@@ -5,6 +5,7 @@
 package ai.labs.eddi.modules.ingestion.files;
 
 import ai.labs.eddi.configs.rag.model.IngestionSource;
+import ai.labs.eddi.configs.rag.model.MediaModality;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.modules.ingestion.IIngestionStateStore;
 import ai.labs.eddi.modules.ingestion.IIngestionStateStore.DocumentState;
@@ -12,6 +13,8 @@ import ai.labs.eddi.modules.ingestion.IngestionPipeline;
 import ai.labs.eddi.modules.ingestion.extract.DocumentExtractors;
 import ai.labs.eddi.modules.ingestion.extract.ExtractionLimits;
 import ai.labs.eddi.modules.ingestion.extract.UnreadableDocumentException;
+import ai.labs.eddi.modules.ingestion.media.ImageSegmenter;
+import ai.labs.eddi.modules.ingestion.media.MediaTypes;
 import ai.labs.eddi.utils.LogSanitizer;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Tags;
@@ -28,6 +31,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.stream.Stream;
 
 /**
@@ -126,6 +130,27 @@ public class IngestedFileService {
      * by what the replaced file used to take.
      */
     public UploadOutcome upload(String ragConfigId, IngestionSource source, List<IncomingFile> incoming) {
+        return upload(ragConfigId, source, incoming, Set.of());
+    }
+
+    /**
+     * As above, on a source whose {@code settings.media} reads {@code media}: a
+     * file of one of those modalities is confirmed from its bytes and stored
+     * without a text probe; any other image is refused with "enable media on this
+     * source".
+     */
+    public UploadOutcome upload(String ragConfigId, IngestionSource source, List<IncomingFile> incoming,
+                                Set<MediaModality> media) {
+        return upload(ragConfigId, source, incoming, media,
+                source.settings().mediaOrDefault().maxMediaBytesOrDefault());
+    }
+
+    /**
+     * As above, under {@code maxMediaBytes} for media, which may be smaller than
+     * the source's own limit.
+     */
+    public UploadOutcome upload(String ragConfigId, IngestionSource source, List<IncomingFile> incoming,
+                                Set<MediaModality> media, long maxMediaBytes) {
         String sourceKey = IngestionPipeline.stateKey(ragConfigId, source);
         IngestionSource.UploadSource limits = source.upload();
 
@@ -173,6 +198,50 @@ public class IngestedFileService {
             }
 
             String mimeType;
+            String mediaType = MediaTypes.detect(content);
+            if (mediaType != null && readsAsDocument(fileName, content)) {
+                // A Markdown file that starts with "GIF8" is text under its name, as the
+                // extractor registry decides first.
+                mediaType = null;
+            }
+            if (mediaType != null) {
+                MediaModality modality = MediaTypes.modalityOf(mediaType);
+                if (!media.contains(modality)) {
+                    // Refused, not accepted and then failed by every run: a run fails an
+                    // unreadable file definitively, which retires its chunks.
+                    rejected.add(new RejectedFile(fileName, "This is an image (" + mediaType + "). Images are "
+                            + "indexed only on a source with media enabled: set settings.media on this source and "
+                            + "multimodal on its knowledge base, in the current version of the knowledge base."));
+                    continue;
+                }
+                if (content.length > maxMediaBytes) {
+                    rejected.add(new RejectedFile(fileName, "This image is larger than settings.media.maxMediaBytes ("
+                            + maxMediaBytes + " bytes)."));
+                    continue;
+                }
+                try {
+                    // The header only — format, dimensions, sample depth — on the request
+                    // thread: a bomb or a mislabelled file is refused here, and the pixels
+                    // are decoded by the run, under its decode limit.
+                    ImageSegmenter.probe(content, mediaType);
+                } catch (UnreadableDocumentException e) {
+                    rejected.add(new RejectedFile(fileName, e.getMessage()));
+                    continue;
+                }
+                mimeType = mediaType;
+                try {
+                    RejectedFile refused = storeWithinLimits(sourceKey, source, fileName, fileId, mimeType, content,
+                            accepted);
+                    if (refused != null) {
+                        rejected.add(refused);
+                    }
+                } catch (IIngestedFileStore.IngestedFileStoreException e) {
+                    LOGGER.errorf(e, "Could not store an uploaded file for source '%s'",
+                            LogSanitizer.sanitize(source.getName()));
+                    rejected.add(new RejectedFile(fileName, "This file could not be stored. Try again."));
+                }
+                continue;
+            }
             try {
                 mimeType = extractors.resolveMimeType(fileName, content);
                 // Resolved and then checked: a type this build can name but has no
@@ -227,6 +296,16 @@ public class IngestedFileService {
         meterRegistry.counter("eddi.ingestion.files.stored", tags).increment(accepted.size());
         meterRegistry.counter("eddi.ingestion.files.rejected", tags).increment(rejected.size());
         return new UploadOutcome(accepted, rejected);
+    }
+
+    /** Whether the extractors read the file as a document of their own. */
+    private boolean readsAsDocument(String fileName, byte[] content) {
+        try {
+            extractors.resolveMimeType(fileName, content);
+            return true;
+        } catch (UnreadableDocumentException e) {
+            return false;
+        }
     }
 
     /**

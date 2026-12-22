@@ -1,5 +1,6 @@
 import { api, apiErrorFromResponse } from "@eddi/app-kit/lib/api-client";
 import { seg } from "@eddi/app-kit/lib/api/path-segment";
+import type { MediaCounts, MediaSourceSettings } from "@/lib/media-status";
 
 /**
  * Ingestion sources — where a knowledge base pulls its own documents from.
@@ -146,6 +147,8 @@ export interface IngestionSettings {
   fullResyncEveryDays?: number;
   maxBytesPerPage?: number;
   timeBudgetMinutes?: number;
+  /** The source's opt-in to media (images); off when absent. */
+  media?: MediaSourceSettings;
 }
 
 export interface IngestionSource {
@@ -206,6 +209,8 @@ export interface IngestionRun {
   changeFeed?: IngestionChangeFeed | null;
   /** The change-feed entries the run read. */
   changesSeen?: number;
+  /** What the run did with media files; absent from older servers. */
+  media?: MediaCounts | null;
 }
 
 /**

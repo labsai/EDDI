@@ -18,6 +18,7 @@ import { Badge } from "@eddi/ui";
 import { Button } from "@eddi/ui";
 import type { IngestionRun, SourceWork } from "@/lib/api/ingestion-sources";
 import { formatUpcomingTime } from "@/lib/date-format";
+import { hasMediaActivity, mediaCallsText, mediaCountsText } from "@/lib/media-status";
 
 /** How many runs the history shows before "Show more". */
 const COLLAPSED_RUNS = 5;
@@ -231,6 +232,20 @@ function RunDetails({ run, testId }: { run: IngestionRun; testId: string }) {
             label={t("ragEditor.runs.stopReason", "How it ended")}
             value={stopReasonText(t, run.stopReason, run.resumeAfter)}
             testId={`${testId}-stop-reason`}
+          />
+        )}
+        {hasMediaActivity(run.media) && (
+          <Detail
+            label={t("ragEditor.runs.media", "Media")}
+            value={mediaCountsText(t, run.media)}
+            testId={`${testId}-media`}
+          />
+        )}
+        {hasMediaActivity(run.media) && mediaCallsText(t, run.media) && (
+          <Detail
+            label={t("ragEditor.runs.mediaCallsLabel", "Media calls")}
+            value={mediaCallsText(t, run.media) ?? ""}
+            testId={`${testId}-media-calls`}
           />
         )}
         {run.changeFeed && (

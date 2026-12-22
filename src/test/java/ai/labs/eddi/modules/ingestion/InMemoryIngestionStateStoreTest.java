@@ -21,7 +21,8 @@ class InMemoryIngestionStateStoreTest
             IngestionStateStoreContract,
             IngestionWorkQueueContract,
             IngestionChangeFeedContract,
-            IngestionCursorStoreContract {
+            IngestionCursorStoreContract,
+            IngestionMediaContract {
 
     @Override
     public void forceClaimedBy(String sourceId, String documentId, String claimer) {
