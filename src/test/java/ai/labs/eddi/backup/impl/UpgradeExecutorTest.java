@@ -972,6 +972,8 @@ class UpgradeExecutorTest {
         @DisplayName("a reordered pipeline is written, not counted as skipped")
         void reorderedStepsAreApplied() throws Exception {
             var sourceWfConfig = twoStepWorkflow(true);
+            // The written workflow is scanned for the export placeholder too.
+            sourceWfConfig.getWorkflowSteps().getFirst().getConfig().put("note", "${vault:REDACTED}");
             var extensionKeys = WorkflowExtensions.scan(sourceWfConfig).stream()
                     .map(WorkflowExtensions.ExtensionRef::key).toList();
 
@@ -1025,6 +1027,8 @@ class UpgradeExecutorTest {
             assertFalse(result.hasFailures(), result.failures().toString());
             assertEquals(1, result.updated(), "the workflow itself was written");
             assertTrue(result.agentUpdated(), "the agent must point at the new workflow version");
+            assertEquals(1, result.warnings().size(), result.warnings().toString());
+            assertTrue(result.warnings().getFirst().endsWith("(Workflow 1, " + WF_ID + ")"), result.warnings().toString());
 
             var agentCaptor = ArgumentCaptor.forClass(AgentConfiguration.class);
             verify(agentStore).updateAgent(eq("target-1"), eq(1), agentCaptor.capture(), any());

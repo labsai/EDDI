@@ -34,7 +34,6 @@ import ai.labs.eddi.secrets.ResolvedCredentials;
 import ai.labs.eddi.secrets.sanitize.SecretRedactionFilter;
 import ai.labs.eddi.utils.JsonStringField;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.opentelemetry.api.GlobalOpenTelemetry;
 import io.opentelemetry.api.trace.Span;
 import io.opentelemetry.api.trace.StatusCode;
@@ -155,130 +154,21 @@ public class LifecycleManager implements ILifecycleManager {
      * string {@code error}) field — {@code {"type":"error","error":{"type":
      * "invalid_request_error","message":"..."},"request_id":"..."}} becomes just
      * the message. A body without one is dropped rather than passed through.
-     * <p>
-     * A span is judged from a {@code {} not preceded by {@code $} to its matching
-     * brace (counted outside JSON strings). The span from the first {@code {} to
-     * the last {@code }} used to be taken instead, and EDDI's own refusal texts
-     * carry braces that are not a provider body &mdash; a {@code ${vault:name}}
-     * reference, the {@code {"allowedHosts": [...]}} of the fix they name &mdash;
-     * so the reference, the destination, the allow-list and the fix were all
-     * replaced by {@code (details omitted)}. Now:
-     * <ul>
-     * <li>a span that parses as a JSON object is replaced by its message;</li>
-     * <li>one that does not parse but holds a {@code :} &mdash; a Python-repr body
-     * ({@code {'error': {...}}}), JSON with {@code NaN}, bad escapes or unquoted
-     * keys &mdash; is dropped as well, unless it is one of EDDI's own fix shapes
-     * ({@link #EDDI_OWN_BRACE_TEXT}): such a body can echo request content that the
-     * pattern redaction afterwards does not recognise;</li>
-     * <li>a span without a {@code :} ({@code {properties.x}} in a template error)
-     * is kept;</li>
-     * <li>a body cut off before its closing brace is dropped from where it opens
-     * when a quote follows the brace, after any whitespace ({@code {"}, {@code {'},
-     * a pretty-printed <code>{\n    "error"</code>).</li>
-     * </ul>
      */
     static String replaceJsonErrorBody(String msg) {
-        int from = 0;
-        while (true) {
-            int start = nextJsonOpening(msg, from);
-            if (start < 0) {
-                return msg;
-            }
-            int end = matchingBrace(msg, start);
-            if (end < 0) {
-                // Unterminated: a provider body cut short. Drop it rather than pass it on.
-                if (opensQuotedMember(msg, start)) {
-                    return (msg.substring(0, start) + "(details omitted)").trim();
-                }
-                from = start + 1;
-                continue;
-            }
-            String body = msg.substring(start, end + 1);
-            if (!isJsonObject(body) && (body.indexOf(':') < 0 || EDDI_OWN_BRACE_TEXT.matcher(body).matches())) {
-                from = end + 1;
-                continue;
-            }
-            // message first: {"error":"invalid_request_error","message":"Unsupported
-            // model"} carries the actionable text in message, the category in error.
-            var message = JSON_MESSAGE.matcher(body);
-            var error = JSON_ERROR_STRING.matcher(body);
-            String replacement = message.find() ? message.group(1) : error.find() ? error.group(1) : "(details omitted)";
-            String prefix = msg.substring(0, start);
-            msg = (prefix + replacement + msg.substring(end + 1)).trim();
-            from = Math.min(msg.length(), prefix.stripLeading().length() + replacement.length());
+        int start = msg.indexOf('{');
+        int end = msg.lastIndexOf('}');
+        if (start < 0 || end <= start) {
+            return msg;
         }
-    }
-
-    private static final ObjectMapper ERROR_BODY_MAPPER = new ObjectMapper();
-
-    /**
-     * Brace text EDDI writes into its own refusals, kept by
-     * {@link #replaceJsonErrorBody}: the {@code {"allowedHosts": [...]}} body of
-     * the grant call an allowedHosts refusal names.
-     */
-    static final Pattern EDDI_OWN_BRACE_TEXT = Pattern.compile("\\{\"allowedHosts\": \\[\\.\\.\\.]}");
-
-    /** Whether a quote follows the brace at {@code start}, after any whitespace. */
-    private static boolean opensQuotedMember(String msg, int start) {
-        int i = start + 1;
-        while (i < msg.length() && Character.isWhitespace(msg.charAt(i))) {
-            i++;
-        }
-        return i < msg.length() && (msg.charAt(i) == '"' || msg.charAt(i) == '\'');
-    }
-
-    /**
-     * The next {@code {} at or after {@code from} that is not a {@code ${…}}
-     * reference.
-     */
-    private static int nextJsonOpening(String msg, int from) {
-        for (int i = msg.indexOf('{', from); i >= 0; i = msg.indexOf('{', i + 1)) {
-            if (i == 0 || msg.charAt(i - 1) != '$') {
-                return i;
-            }
-        }
-        return -1;
-    }
-
-    /**
-     * The index of the brace closing the one at {@code start}, braces inside quoted
-     * strings not counted; {@code -1} when it never closes. A single quote opens a
-     * string only where a Python-repr value or key can start (after {@code {},
-     * {@code [}, {@code ,} or {@code :}), so an apostrophe in prose is not taken
-     * for one.
-     */
-    private static int matchingBrace(String msg, int start) {
-        int depth = 0;
-        char quote = 0;
-        char previous = 0;
-        for (int i = start; i < msg.length(); i++) {
-            char c = msg.charAt(i);
-            if (quote != 0) {
-                if (c == '\\') {
-                    i++;
-                } else if (c == quote) {
-                    quote = 0;
-                }
-            } else if (c == '"' || (c == '\'' && (previous == '{' || previous == '[' || previous == ',' || previous == ':'))) {
-                quote = c;
-            } else if (c == '{') {
-                depth++;
-            } else if (c == '}' && --depth == 0) {
-                return i;
-            }
-            if (!Character.isWhitespace(c)) {
-                previous = c;
-            }
-        }
-        return -1;
-    }
-
-    private static boolean isJsonObject(String candidate) {
-        try {
-            return ERROR_BODY_MAPPER.readTree(candidate).isObject();
-        } catch (Exception notJson) {
-            return false;
-        }
+        String body = msg.substring(start, end + 1);
+        // message first: {"error":"invalid_request_error","message":"Unsupported
+        // model"}
+        // carries the actionable text in message, the category in error.
+        var message = JSON_MESSAGE.matcher(body);
+        var error = JSON_ERROR_STRING.matcher(body);
+        String replacement = message.find() ? message.group(1) : error.find() ? error.group(1) : "(details omitted)";
+        return (msg.substring(0, start) + replacement + msg.substring(end + 1)).trim();
     }
 
     // Cached Micrometer meters keyed by "taskId|taskType" to avoid per-invocation

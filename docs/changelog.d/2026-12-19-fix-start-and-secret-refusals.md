@@ -18,17 +18,12 @@ Each was replayed against the product image on MongoDB and PostgreSQL before and
   editor who may only use the agent) gets the code with a generic sentence.
   This also applies to the existing httpcall `agent_misconfigured` answer. `SecretChangingException` extends the refusal class, so the marker
   interface was deliberately not put on the base class.
-- **EDDI's own refusal texts survive the provider-body redactor.** `LifecycleManager.replaceJsonErrorBody`
-  took the span from the first `{` to the last `}` as a provider JSON body, so `${vault:…}` and the
-  `{"allowedHosts": [...]}` of the fix turned the reference, destination, allow-list and fix into
-  `$(details omitted)`. It now replaces only a span that opens at a `{` not preceded by `$`, closes at its
-  matching brace (outside JSON strings) and parses as a JSON object; a body cut off before its closing
-  brace is still dropped, also when it opens pretty-printed (`{` + whitespace + `"`) or with a single quote.
-  A balanced span that does not parse but holds a `:` (a Python-repr body, JSON with `NaN`, a bad escape or
-  unquoted keys) is dropped too, unless it is EDDI's own `{"allowedHosts": [...]}` text; brace text without a
-  `:` (a template expression) is kept. Not changed: the 200-character digest cap still cuts the long grant refusal
-  before its fix call. The start answer (`403 secret_not_granted` etc.) and the server log of the start carry the refusal bounded to `MAX_REFUSAL_MESSAGE_CHARS`, (1000 characters). A grant refusal that long would lose the fix call it ends with; the refusals the engine writes are a few hundred characters.
-- **Review follow-ups.** An import's `${vault:REDACTED}` warning names the document it is in, so two documents with the placeholder at one path each get a warning; an upgrade reports the placeholder for every document type it writes, not only LLM configurations and workflows; the redactor's brace matching tracks single-quoted Python-repr values (a `}` inside one no longer ends the body early); the export scrubber judges a string inside an array like a scalar under that name in its container (an array under `id` in a query-parameter map is no longer taken for a resource id).
+- **Task errors of a turn are unchanged.** An attempt to keep the refusal texts intact in `taskErrors` was
+  dropped in review: it showed vault references, the allow-list and the fix to anyone who may talk to the
+  agent. The provider-body redactor behaves as before, so that text still reads `$(details omitted)`; the
+  server log has the full refusal. An MCP conversation tool answers an unwrapped configuration refusal
+  with a generic sentence.
+- **Review follow-ups.** An import's `${vault:REDACTED}` warning names the document it is in, so two documents with the placeholder at one path each get a warning; an upgrade reports the placeholder for every document type it writes, not only LLM configurations and workflows; the export scrubber judges a string inside an array like a scalar under that name in its container (an array under `id` in a query-parameter map is no longer taken for a resource id).
 - **Start refusals no longer claim nothing was called.** A start refusal stops the turn at the secret, so an earlier task of the `CONVERSATION_START` turn may already have called an external service: the REST reference and the operator's guidance now say so (a 503 retry may repeat those calls). The export's `persistentConversationId` is documented as not transferable.
 - **A grant-append dry run reports the secret's `allowedHosts`.** `VaultGrantService.withGrant` used the
   constructor without hosts, so a dry run answered `allowedHosts: []` (= any host) for a host-restricted
@@ -67,10 +62,10 @@ Each was replayed against the product image on MongoDB and PostgreSQL before and
 
 **Tests.** `SecretScrubberResourceIdTest` (uses a UUID the live export scrubbed, and first asserts that the
 entropy heuristic flags it outside an id field, so the test cannot pass on a low-scoring value),
-`RestAgentEngineConfigurationRefusalTest` (403/422/503), `LifecycleManagerTest` (both refusal
-texts verbatim, provider body after a reference, truncated body), `VaultGrantServiceTest.dryRunKeepsAllowedHosts`,
+`RestAgentEngineConfigurationRefusalTest` (403/422/503), `LifecycleManagerTest` (the client digest
+omits refusal detail), `VaultGrantServiceTest.dryRunKeepsAllowedHosts`,
 `DataLayoutGuardTest` (no read, no sleep on an unknown type), `RestImportServiceUnresolvableReferenceTest`
 (non-admin import of a scrubbed httpcall path), `ImportVaultReferencesTest`, `ChannelConnectorMigrationTest`,
 `RestTenantQuotaTest` (body through Jackson). Mutation check: nine mutants, one per fix, each killed by its
-test (the F2 mutant accepts any brace span as JSON). The operator prompt-size test was not run locally (no
+test. The operator prompt-size test was not run locally (no
 `node_modules` in the worktree); the prompt grew by about 130 characters.
