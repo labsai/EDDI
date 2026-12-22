@@ -1072,8 +1072,9 @@ public class RagSourceIngestionService {
         }
         // Media the newest version no longer lets this source read must not reach a
         // provider through a schedule that still carries the old permission.
-        if (!now.mediaModalities(current.get().getMultimodal(), pipeline.requirePaidTierAck)
-                .containsAll(scheduled.mediaModalities(scheduledKnowledgeBase.getMultimodal(), pipeline.requirePaidTierAck))) {
+        boolean paidTier = pipeline.requiresPaidTierAck();
+        if (!now.mediaModalities(current.get().getMultimodal(), paidTier)
+                .containsAll(scheduled.mediaModalities(scheduledKnowledgeBase.getMultimodal(), paidTier))) {
             return "Source no longer reads all of its media in " + newest + " (scheduled version " + version
                     + "); the schedule is stale";
         }

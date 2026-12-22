@@ -350,6 +350,14 @@ public class IngestionPipeline {
     boolean requirePaidTierAck = false;
 
     /**
+     * Asked by method, not by field: another bean holds this one through a client
+     * proxy, whose fields are never configured.
+     */
+    boolean requiresPaidTierAck() {
+        return requirePaidTierAck;
+    }
+
+    /**
      * The companion parameters that name the model: a {@code ${vars:…}} one is
      * expanded before it is hashed, so changing the variable re-captions. The
      * others are hashed as written — a rotated credential must not re-embed every

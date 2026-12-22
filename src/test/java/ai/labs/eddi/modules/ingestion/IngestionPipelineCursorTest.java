@@ -895,6 +895,21 @@ class IngestionPipelineCursorTest {
     }
 
     @Test
+    @DisplayName("a deletion reported after a live item whose fetch failed still removes the document")
+    void aDeletionAfterAFailedInlineFetchRemovesTheDocument() {
+        var feed = new Feed().page("default", Entry.upsert("a"));
+        run(feed);
+        feed.page("default", Entry.upsert("a"), Entry.delete("a"));
+        feed.hugeIds.add("a");
+        feed.transientIds.add("a");
+
+        run(feed);
+
+        assertTrue(embeddingStore.segmentsOf("a").isEmpty());
+        assertTrue(tombstoned("a"));
+    }
+
+    @Test
     @DisplayName("a live item too large to queue that is gone, with no deletion queued, is left to the listing")
     void anInlineItemGoneWithoutAQueuedDeletionIsLeftAlone() {
         var feed = new Feed().page("default", Entry.upsert("a"));

@@ -942,6 +942,19 @@ class RagSourceIngestionServiceTest {
             assertEquals(IngestionReport.Outcome.STARTED, service.processScheduledFire(KB_ID, 1, SOURCE_ID).outcome());
         }
 
+        @Test
+        @DisplayName("with the paid-tier acknowledgement required, withdrawing only that one stops the fire too")
+        void aWithdrawnPaidTierAcknowledgementStopsTheFire() throws Exception {
+            when(pipeline.requiresPaidTierAck()).thenReturn(true);
+            RagConfiguration acknowledged = mediaKnowledgeBase(true);
+            acknowledged.findSource(SOURCE_ID).settings().getMedia().setAcknowledgePaidTier(true);
+            when(ragStore.read(KB_ID, 1)).thenReturn(acknowledged);
+            newestVersionIs(mediaKnowledgeBase(true));
+
+            assertEquals(IngestionReport.Outcome.SKIPPED, service.processScheduledFire(KB_ID, 1, SOURCE_ID).outcome());
+            verify(pipeline, never()).reserveRun(anyString(), any());
+        }
+
         private IngestionSource sharePointSource(String site, Long maxFileBytes) {
             var library = new IngestionSource.Microsoft365FilesSource();
             library.setConnection("graph-app");
