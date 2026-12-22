@@ -40,6 +40,7 @@ import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -56,6 +57,8 @@ class ConfigurationOwnershipErasureParityTest extends MongoTestBase {
     private static final JsonSerialization SERIALIZATION = new JsonSerialization(new PersistenceMapperProducer().persistenceMapper());
     private static final String PRINCIPAL = "erased-editor-7f3a";
     private static final String PSEUDONYM = "gdpr-erased:k1:0123abcd";
+    private static final String SECOND = "erased-grantee-9c2b";
+    private static final String SECOND_PSEUDONYM = "gdpr-erased:k1:4567cdef";
 
     /**
      * A backend: a factory, a fresh id, and every stored row of the collection as
@@ -142,6 +145,83 @@ class ConfigurationOwnershipErasureParityTest extends MongoTestBase {
         assertEquals("colleague", deleted.getData().getOwnerId());
 
         assertEquals("colleague", store.readDescriptor(other, 1).getOwnerId());
+    }
+
+    /**
+     * Two erasures of different people named on the same rows. The second runs to
+     * completion between the first one's read of a row and its write, once for the
+     * current row and once for a history row; neither changes the version or the
+     * stamp. Neither person may be restored.
+     */
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("backends")
+    void concurrentErasuresDoNotRestoreEachOther(Backend backend) throws Exception {
+        for (int readToInterrupt : List.of(1, 2)) {
+            String collection = "ownership" + SEQ.incrementAndGet();
+            var store = new DescriptorStore<>(backend.factory(), new DocumentBuilder(SERIALIZATION), DocumentDescriptor.class, collection);
+            String id = backend.newId().get();
+            List<ResourceGrant> grants = List.of(new ResourceGrant(Subjects.user(SECOND), "VIEW", PRINCIPAL, new Date()));
+            store.createDescriptor(id, 1, descriptor(id, 1, PRINCIPAL, Subjects.teamSpace("ops"), grants));
+            store.updateDescriptor(id, 1, descriptor(id, 2, PRINCIPAL, Subjects.teamSpace("ops"), grants));
+
+            AtomicInteger reads = new AtomicInteger();
+            store.rewriteMatching(matches(PRINCIPAL), d -> {
+                if (reads.incrementAndGet() == readToInterrupt) {
+                    try {
+                        store.rewriteMatching(matches(SECOND),
+                                other -> ConfigurationOwnershipGdprParticipant.pseudonymize(other, SECOND, SECOND_PSEUDONYM));
+                    } catch (Exception e) {
+                        throw new IllegalStateException(e);
+                    }
+                }
+                return ConfigurationOwnershipGdprParticipant.pseudonymize(d, PRINCIPAL, PSEUDONYM);
+            });
+
+            for (String row : backend.rawRows().apply(collection)) {
+                assertFalse(row.contains(PRINCIPAL), backend + ": the first person is back: " + row);
+                assertFalse(row.contains(SECOND), backend + ": the second person is back: " + row);
+            }
+            assertEquals(PSEUDONYM, store.readDescriptor(id, 2).getOwnerId());
+            assertEquals(Subjects.user(SECOND_PSEUDONYM), store.readDescriptorWithHistory(id, 1).getGrants().get(0).getSubject());
+        }
+    }
+
+    /**
+     * The conditional history write refuses a row whose deleted flag changed since
+     * the read, and a row that was removed, which it does not create again.
+     */
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("backends")
+    void conditionalHistoryReplaceNeitherOverwritesNorRecreates(Backend backend) throws Exception {
+        String collection = "ownership" + SEQ.incrementAndGet();
+        var builder = new DocumentBuilder(SERIALIZATION);
+        var store = new DescriptorStore<>(backend.factory(), builder, DocumentDescriptor.class, collection);
+        IResourceStorage<DocumentDescriptor> raw = backend.factory().create(collection, builder, DocumentDescriptor.class);
+        String id = backend.newId().get();
+        store.createDescriptor(id, 1, descriptor(id, 1, PRINCIPAL, Subjects.teamSpace("ops"), List.of()));
+        store.updateDescriptor(id, 1, descriptor(id, 2, PRINCIPAL, Subjects.teamSpace("ops"), List.of()));
+        var read = raw.readHistory(id, 1);
+        var replacement = raw.newHistoryResourceFor(raw.newResource(id, 1, read.getData()), false);
+
+        assertTrue(raw.replaceHistoryIfUnchanged(replacement, read), "an unchanged row is replaced");
+
+        var beforeFlip = raw.readHistory(id, 1);
+        assertTrue(raw.replaceHistory(raw.newHistoryResourceFor(raw.newResource(id, 1, beforeFlip.getData()), true)));
+        assertFalse(raw.replaceHistoryIfUnchanged(replacement, beforeFlip), "the deleted flag changed since the read");
+        assertTrue(raw.readHistory(id, 1).isDeleted());
+
+        var beforeRemoval = raw.readHistory(id, 1);
+        raw.removeAllPermanently(id);
+        assertFalse(raw.replaceHistoryIfUnchanged(replacement, beforeRemoval));
+        assertNull(raw.readHistory(id, 1), "a removed row is not created again");
+    }
+
+    private static Map<String, List<String>> matches(String principal) {
+        return Map.of(
+                ConfigurationOwnershipGdprParticipant.FIELD_OWNER_ID, List.of(principal),
+                ConfigurationOwnershipGdprParticipant.FIELD_SPACE_ID, List.of(Subjects.user(principal)),
+                ConfigurationOwnershipGdprParticipant.FIELD_GRANT_SUBJECT, List.of(Subjects.user(principal)),
+                ConfigurationOwnershipGdprParticipant.FIELD_GRANTED_BY, List.of(principal));
     }
 
     private static DocumentDescriptor descriptor(String id, int version, String owner, String space, List<ResourceGrant> grants) {

@@ -11,13 +11,11 @@ import org.jboss.logging.Logger;
 
 import java.io.IOException;
 import java.util.Collection;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.function.Function;
 import java.util.function.UnaryOperator;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
@@ -360,47 +358,33 @@ public class DescriptorStore<T> implements IDescriptorStore<T> {
      * {@code grants.subject}). {@code rewrite} returns the new content, or
      * {@code null} to leave a row alone.
      * <p>
-     * Current rows first, version-checked, then history rows (a history row keeps
-     * its deleted flag) — and the whole round is repeated until one rewrites
-     * nothing. A row that moved into history between the lookup and the write is
-     * found by the history pass; a new current version saved meanwhile (by anyone:
-     * an update carries the owner over) is found by the next round, which looks the
-     * rows up again. After {@value #MAX_REWRITE_ROUNDS} rounds that still found
-     * work the store is refused, so a caller such as GDPR erasure reports its step
-     * incomplete and is re-run rather than reporting success. Used by GDPR erasure,
-     * which must reach every row that names a person, not only the readable ones.
+     * Current rows first, then history rows (a history row keeps its deleted flag)
+     * — and the whole round is repeated until one rewrites nothing. A row that
+     * moved into history between the lookup and the write is found by the history
+     * pass; a new current version saved meanwhile (by anyone: an update carries the
+     * owner over) is found by the next round, which looks the rows up again. After
+     * {@value #MAX_REWRITE_ROUNDS} rounds that still found work the store is
+     * refused, so a caller such as GDPR erasure reports its step incomplete and is
+     * re-run rather than reporting success. Used by GDPR erasure, which must reach
+     * every row that names a person, not only the readable ones.
+     * <p>
+     * Every write, current and history, lands only while the stored row is still
+     * the one that was read ({@link IResourceStorage#replaceIfUnchanged}). A
+     * version or a {@value #FIELD_LAST_MODIFIED} check is not enough: two erasures
+     * of different people named on one row change neither, and the second
+     * replacement, built from the older snapshot, would put the first person back —
+     * unnoticed, because each erasure only looks for its own person. The same holds
+     * for a share revoked while the row was being rewritten. A row that changed is
+     * counted as pending, and the next round reads it again and applies
+     * {@code rewrite} to what is stored now.
      *
      * @return how many rows were rewritten
      */
     public long rewriteMatching(Map<String, ? extends Collection<String>> fieldValues, UnaryOperator<T> rewrite)
             throws IResourceStore.ResourceStoreException {
-        return rewriteMatching(fieldValues, rewrite, null);
-    }
-
-    /**
-     * As {@link #rewriteMatching(Map, UnaryOperator)}, with the current-row write
-     * made a compare-and-set on the row's {@value #FIELD_LAST_MODIFIED} stamp.
-     * <p>
-     * A version check alone is not enough for a descriptor: a share or an unshare,
-     * a descriptor PATCH and any other in-place write replace the whole row at the
-     * version they read, so a revocation that lands between this rewrite's read and
-     * its write leaves the version as it was, and the replacement, built from the
-     * older snapshot, would put the revoked grant back. Every such writer stamps
-     * {@value #FIELD_LAST_MODIFIED} (and a new version stamps it as well), so the
-     * write lands only while the stamp still holds the value read. When it moved,
-     * the row is counted as moved on and the next round reads it again and applies
-     * {@code rewrite} to what is stored now.
-     *
-     * @param stamp
-     *            the row's {@value #FIELD_LAST_MODIFIED} in epoch milliseconds, or
-     *            {@code null} when it has none; a {@code null} function falls back
-     *            to the version check
-     */
-    public long rewriteMatching(Map<String, ? extends Collection<String>> fieldValues, UnaryOperator<T> rewrite, Function<T, Long> stamp)
-            throws IResourceStore.ResourceStoreException {
         long rewritten = 0;
         for (int round = 1; round <= MAX_REWRITE_ROUNDS; round++) {
-            long[] work = rewriteRound(fieldValues, rewrite, stamp);
+            long[] work = rewriteRound(fieldValues, rewrite);
             rewritten += work[0];
             if (work[0] == 0 && work[1] == 0) {
                 return rewritten;
@@ -421,7 +405,7 @@ public class DescriptorStore<T> implements IDescriptorStore<T> {
      *
      * @return rows rewritten, and rows that moved on before they could be written
      */
-    private long[] rewriteRound(Map<String, ? extends Collection<String>> fieldValues, UnaryOperator<T> rewrite, Function<T, Long> stamp)
+    private long[] rewriteRound(Map<String, ? extends Collection<String>> fieldValues, UnaryOperator<T> rewrite)
             throws IResourceStore.ResourceStoreException {
         long rewritten = 0;
         long movedOn = 0;
@@ -437,17 +421,11 @@ public class DescriptorStore<T> implements IDescriptorStore<T> {
                     if (replacement == null) {
                         continue;
                     }
-                    try {
-                        IResourceStorage.IResource<T> written = resourceStorage.newResource(id.getId(), id.getVersion(), replacement);
-                        if (stamp == null) {
-                            resourceStorage.storeIfCurrentVersion(written, id.getVersion());
-                        } else {
-                            storeIfStampUnchanged(written, stamp.apply(current.getData()));
-                        }
+                    if (resourceStorage.replaceIfUnchanged(resourceStorage.newResource(id.getId(), id.getVersion(), replacement), current)) {
                         rewritten++;
-                    } catch (IResourceStore.ResourceModifiedException | IResourceStore.ResourceNotFoundException e) {
-                        // Archived since the lookup: the history pass below finds it there,
-                        // and the next round finds the version that replaced it.
+                    } else {
+                        // Changed, or archived since the lookup: the history pass below
+                        // finds an archived one there, and the next round reads it again.
                         movedOn++;
                     }
                 }
@@ -465,8 +443,12 @@ public class DescriptorStore<T> implements IDescriptorStore<T> {
                     }
                     var rewrittenRow = resourceStorage.newHistoryResourceFor(resourceStorage.newResource(id.getId(), id.getVersion(), replacement),
                             history.isDeleted());
-                    if (resourceStorage.replaceHistory(rewrittenRow)) {
+                    if (resourceStorage.replaceHistoryIfUnchanged(rewrittenRow, history)) {
                         rewritten++;
+                    } else {
+                        // Changed or removed since the read: the next round looks again,
+                        // and a removed row is simply not found then.
+                        movedOn++;
                     }
                 }
             }
@@ -474,22 +456,6 @@ public class DescriptorStore<T> implements IDescriptorStore<T> {
             throw new IResourceStore.ResourceStoreException(e.getLocalizedMessage(), e);
         }
         return new long[]{rewritten, movedOn};
-    }
-
-    /**
-     * Replaces the current row only while its {@value #FIELD_LAST_MODIFIED} still
-     * holds {@code expected}, evaluated inside the one atomic write; {@code null}
-     * means the row had no stamp, so it must still have none.
-     */
-    private void storeIfStampUnchanged(IResourceStorage.IResource<T> written, Long expected)
-            throws IResourceStore.ResourceModifiedException, IResourceStore.ResourceNotFoundException {
-        if (expected != null) {
-            resourceStorage.storeIfFieldEquals(written, FIELD_LAST_MODIFIED, expected.longValue());
-        } else {
-            Map<String, String> unstamped = new HashMap<>();
-            unstamped.put(FIELD_LAST_MODIFIED, null);
-            resourceStorage.storeIfFieldsEqual(written, unstamped);
-        }
     }
 
     /**

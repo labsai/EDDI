@@ -76,11 +76,13 @@ once (one mutant per fix, 11 together) each of these tests fails. The streaming 
   like `discuss`: REST `continue` returns 409 with the amounts and `Location` (it returned 502), and
   `continue_group_discussion` returns `CONFLICT` with `groupConversationId` (it returned `INTERNAL`). The
   document states that this covers the discussion's own refusal only, not a nested child's.
-- Erasure's descriptor rewrite is a compare-and-set on the row's `lastModifiedOn` stamp
-  (`DescriptorStore.rewriteMatching(…, stamp)`; `storeIfFieldEquals` on both backends), not only on the
-  version: a share revoked, or a PATCH saved, between the rewrite's read and its write moves the stamp, the
-  write is refused, and the next round re-reads the row. The same class in the sharing and PATCH writers
-  themselves is tracked in #1736.
+- Erasure's descriptor rewrite replaces a row, current or history, only while the stored content is still what
+  it read (`IResourceStorage.replaceIfUnchanged` / `replaceHistoryIfUnchanged`; whole-document comparison on
+  MongoDB, `jsonb` equality on PostgreSQL). A version or `lastModifiedOn` check did not do: two erasures of
+  different people named on one descriptor change neither, so the second write restored the first person's
+  identifiers. A row that changed is re-read and rewritten in the next round. A share revoked between read and
+  write is covered the same way. The sharing and PATCH writers, which can still overwrite an erasure that
+  finished first, are tracked in #1736.
 - The router signal after a channel integration save is documented as best effort: a lookup between the
   resource write and the descriptor write can still serve the previous settings until the next refresh
   (60 s). `docs/slack-integration.md` says so.

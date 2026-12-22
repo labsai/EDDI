@@ -207,10 +207,7 @@ public class DocumentDescriptorStore implements IDocumentDescriptorStore {
         // Conversation descriptors share the collection: never rewritten through this
         // shape, for the reason requireOwnShape gives.
         return descriptorStore.rewriteMatching(fieldValues, descriptor -> descriptor == null || descriptor.getResource() != null
-                && descriptor.getResource().toString().startsWith(IConversationDescriptorStore.resourceUri) ? null : rewrite.apply(descriptor),
-                // Compare-and-set on the stamp every descriptor writer bumps, so a share
-                // revoked while this row was being rewritten is not put back.
-                descriptor -> descriptor.getLastModifiedOn() == null ? null : descriptor.getLastModifiedOn().getTime());
+                && descriptor.getResource().toString().startsWith(IConversationDescriptorStore.resourceUri) ? null : rewrite.apply(descriptor));
     }
 
     @Override
