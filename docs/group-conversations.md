@@ -1409,7 +1409,15 @@ The model accepts the keys, so a client may send the full shape.
    the discussion already spent exceeds `protocol.maxCostPerDiscussion` (for a nested group, the tighter of its own
    and what its parent had left), the discussion fails before any member turn, with both numbers in an `ERROR`
    transcript entry: *"Document split refused before any model call: the 18 chapter tasks are
-   estimated at $6.20, above protocol.maxCostPerDiscussion of $5.00"*. A member whose model has no price
+   estimated at $6.20, above protocol.maxCostPerDiscussion of $5.00"*. The caller is told the same
+   sentence with the id of the discussion (stored `FAILED`, or `COMPLETED` when a continued discussion had already answered in an earlier round): `POST /groups/{groupId}/conversations` answers
+   **409** (text body, `Location` naming the discussion), the streaming endpoint sends it as the
+   `group_error` event, and the MCP tool `discuss_with_group` answers `errorCode: CONFLICT` with
+   `details.groupConversationId`. `continue` answers the same way when the continuation's PLAN phase refuses on the
+   cumulative cost (REST 409 with `Location`, the MCP tool `continue_group_discussion` `CONFLICT`). Only the discussion's
+   *own* refusal is answered this way: a nested child group that refuses propagates through the parent's member turn
+   and surfaces as an execution failure (REST 5xx, the generic "The group discussion failed." stream event), without the
+   child's discussion id. A member whose model has no price
    makes the estimate "unknown" for it; the run proceeds and the note says so. Only the chapter turns are
    estimated, not a synthesis or verification turn after them; and the estimate is made at the PLAN phase, so in a
    `CUSTOM` group, phases before it have already run. The split may file more tasks than `protocol.maxTurns`

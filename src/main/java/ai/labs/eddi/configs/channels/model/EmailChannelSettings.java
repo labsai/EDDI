@@ -1114,8 +1114,8 @@ public record EmailChannelSettings(
             refusalAction(errors, "unauthenticated", onRefused.getUnauthenticated());
             String notAddressed = blankToNull(onRefused.getNotAddressed());
             if (notAddressed != null && !EmailControl.OnRefused.DROP.equalsIgnoreCase(notAddressed.trim())) {
-                errors.add("emailControl.onRefused.notAddressed can only be 'drop' for now: holding mail that does not address the "
-                        + "integration needs addressing (email channel v2 phase 3), which this version does not have.");
+                errors.add("emailControl.onRefused.notAddressed can only be 'drop': mail refused not_addressed (actWhen: addressed) "
+                        + "cannot be held for review in this version. Leave it out or set 'drop'.");
             }
         }
         EmailControl.Review review = emailControl.getReview();

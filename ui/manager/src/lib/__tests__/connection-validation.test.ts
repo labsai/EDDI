@@ -477,16 +477,18 @@ describe("validateConnection", () => {
   });
 
   it("bounds the token-endpoint timeout, and lets null mean the default", () => {
-    expect(validateConnection({ ...STATIC_OK, timeoutMs: null }).timeoutMs).toBeUndefined();
-    expect(validateConnection({ ...STATIC_OK, timeoutMs: 8000 }).timeoutMs).toBeUndefined();
-    expect(validateConnection({ ...STATIC_OK, timeoutMs: 60000 }).timeoutMs).toBeUndefined();
-    expect(validateConnection({ ...STATIC_OK, timeoutMs: 0 }).timeoutMs).toBe("timeoutRange");
-    expect(validateConnection({ ...STATIC_OK, timeoutMs: 60001 }).timeoutMs).toBe(
+    expect(validateConnection({ ...OAUTH_OK, timeoutMs: null }).timeoutMs).toBeUndefined();
+    expect(validateConnection({ ...OAUTH_OK, timeoutMs: 8000 }).timeoutMs).toBeUndefined();
+    expect(validateConnection({ ...OAUTH_OK, timeoutMs: 60000 }).timeoutMs).toBeUndefined();
+    expect(validateConnection({ ...OAUTH_OK, timeoutMs: 0 }).timeoutMs).toBe("timeoutRange");
+    expect(validateConnection({ ...OAUTH_OK, timeoutMs: 60001 }).timeoutMs).toBe(
       "timeoutRange",
     );
-    expect(validateConnection({ ...STATIC_OK, timeoutMs: 1.5 }).timeoutMs).toBe(
+    expect(validateConnection({ ...OAUTH_OK, timeoutMs: 1.5 }).timeoutMs).toBe(
       "timeoutRange",
     );
+    // A stale value on a type that has no such field is not judged.
+    expect(validateConnection({ ...STATIC_OK, timeoutMs: 0 }).timeoutMs).toBeUndefined();
   });
 
   it("requires a non-empty allowlist", () => {

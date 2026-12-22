@@ -93,6 +93,7 @@
     "newConversation": "새 대화",
     "endConversation": "대화 종료",
     "streaming": "스트리밍",
+    "streamingOffByAgent": "이 에이전트는 스트리밍 없이 응답합니다",
     "thinking": "생각 중...",
     "usingTools": "도구 사용 중",
     "connectionError": "연결 오류입니다. 다시 시도해 주세요.",
@@ -346,6 +347,10 @@
     "fullscreenDescription": "전체 화면 편집기. Escape로 닫습니다."
   },
   "secrets": {
+    "hideValue": "값 숨기기",
+    "showValue": "값 표시",
+    "multiLineValue": "여러 줄 값",
+    "multiLineValueHint": "(줄 바꿈 유지, 예: PEM 키와 인증서)",
     "createTitle": "Secret 추가",
     "keyNameLabel": "키 이름",
     "keyNamePlaceholder": "예: apiKey, dbPassword",

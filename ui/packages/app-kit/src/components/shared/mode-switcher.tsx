@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { useLocation } from "react-router-dom";
 import { Settings2, Briefcase } from "lucide-react";
 import { cn } from "../../lib/utils";
+import { useCan } from "../../hooks/use-auth";
 
 // ─── Constants ──────────────────────────────────────────────────
 
@@ -30,6 +31,9 @@ interface ModeSwitcherProps {
 export function ModeSwitcher({ collapsed = false }: ModeSwitcherProps) {
   const { t } = useTranslation();
   const location = useLocation();
+  // Workforce reads /catalog/*, which a dedicated eddi-viewer or eddi-approver
+  // may not: offering it led to "Couldn't load your workspace", which no retry fixes.
+  const mayUseWorkforce = useCan("workforce.use");
 
   // Helper for mode labels
   function getModeLabel(key: string): string {
@@ -42,6 +46,9 @@ export function ModeSwitcher({ collapsed = false }: ModeSwitcherProps) {
   const activeKey = location.pathname.startsWith("/workforce")
     ? "workforce"
     : "manager";
+
+  // Nothing to switch to.
+  if (!mayUseWorkforce && activeKey === "manager") return null;
 
   // ── Collapsed: icon-only link to the other mode ──
   if (collapsed) {

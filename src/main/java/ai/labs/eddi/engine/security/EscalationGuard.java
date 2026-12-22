@@ -113,6 +113,9 @@ public final class EscalationGuard {
             List.of("connectionstore", "**"),
             List.of("connections", "*", "authorize", "**"),
             List.of("connections", "*", "grant", "**"),
+            // A dedicated mailbox's grant: linking starts a flow that creates one,
+            // unlinking deletes it (and stops the channels polling that mailbox).
+            List.of("connections", "*", "mailbox-grants", "**"),
             // Workspace settings (who may do what in a workspace).
             List.of("workspaces", "settings", "**"));
 

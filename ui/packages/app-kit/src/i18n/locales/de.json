@@ -93,6 +93,7 @@
     "newConversation": "Neues Gespräch",
     "endConversation": "Gespräch beenden",
     "streaming": "Streaming",
+    "streamingOffByAgent": "Dieser Agent antwortet ohne Streaming",
     "thinking": "Denkt nach...",
     "usingTools": "Werkzeuge werden verwendet",
     "connectionError": "Verbindungsfehler. Bitte erneut versuchen.",
@@ -346,6 +347,10 @@
     "fullscreenDescription": "Vollbild-Inhaltseditor. Escape zum Schließen."
   },
   "secrets": {
+    "hideValue": "Wert ausblenden",
+    "showValue": "Wert anzeigen",
+    "multiLineValue": "Mehrzeiliger Wert",
+    "multiLineValueHint": "(behält Zeilenumbrüche, z. B. für PEM-Schlüssel und -Zertifikat)",
     "createTitle": "Secret hinzufügen",
     "keyNameLabel": "Schlüsselname",
     "keyNamePlaceholder": "z.B. apiKey, dbPassword",

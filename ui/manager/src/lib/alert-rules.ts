@@ -103,6 +103,8 @@ export function ruleProblems(rule: AlertRule): string[] {
     if (!any) problems.push("condition");
   } else if (rule.source === "OUTPUT_MATCH") {
     if (outputMatchProblems(rule.condition).length > 0) problems.push("condition");
+  } else if (rule.source === "HEALTH") {
+    if (!rule.condition.healthTriggers?.length) problems.push("condition");
   } else if (!rule.condition.errorKinds?.length) {
     problems.push("condition");
   }
