@@ -854,7 +854,7 @@ describe("ChatInput — large files, links and the server's limits", () => {
     });
     renderInput({ conversationId: "conv-1" });
     fireEvent.click(await screen.findByRole("button", { name: "Add PDF by link" }));
-    const field = screen.getByLabelText("Link to the file");
+    const field = await screen.findByLabelText("Link to the file");
     expect(field).toHaveFocus();
     fireEvent.change(field, { target: { value: "nope" } });
     fireEvent.click(screen.getByTestId("attach-link-add"));
@@ -865,7 +865,7 @@ describe("ChatInput — large files, links and the server's limits", () => {
     fireEvent.keyDown(field, { key: "Enter" });
     expect(uploadAttachmentFromUrl).toHaveBeenCalledWith("conv-1", "https://files.example/report.pdf");
     const chip = await screen.findByTestId("attachment-chip");
-    expect(chip).toHaveTextContent("Waiting to be read");
+    await waitFor(() => expect(chip).toHaveTextContent("Waiting to be read"));
     expect(screen.queryByTestId("attachment-warn")).not.toBeInTheDocument();
   });
 });

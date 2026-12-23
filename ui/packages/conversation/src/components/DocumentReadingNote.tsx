@@ -77,6 +77,7 @@ export function DocumentReadingNote({
         setStatus(next);
       },
       stateRef.current,
+      () => document.visibilityState === "hidden",
     );
   }, [conversationId, storageRef, sent]);
 

@@ -70,13 +70,15 @@ const MAX_FAILURES = 4;
 
 /**
  * Follow a document until its reading ends. Asks every 3 s at first and every
- * 15 s later, not at all while the tab is hidden, and gives up after repeated
- * failures or when reading does not start. Returns the function that stops it.
+ * 15 s later, not at all while `isHidden` says nobody is looking, and gives up
+ * after repeated failures or when reading does not start. Returns the function
+ * that stops it.
  */
 export function watchDocument(
   read: () => Promise<DocumentStatus>,
   onStatus: (status: DocumentStatus) => void,
   initialState: string,
+  isHidden: () => boolean = () => false,
 ): () => void {
   let stopped = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -92,7 +94,7 @@ export function watchDocument(
     delay = Math.min(MAX_DELAY_MS, delay * 1.5);
   };
   const ask = async () => {
-    if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+    if (isHidden()) {
       schedule();
       return;
     }

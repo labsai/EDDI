@@ -4,6 +4,8 @@
    ────────────────────────────────────────────── */
 
 import {
+  lazy,
+  Suspense,
   useState,
   useRef,
   useCallback,
@@ -33,9 +35,13 @@ import {
   type AttachmentResult,
 } from "@eddi/core";
 import { ApiError, errorPayload } from "@eddi/core";
-import { AttachLinkRow } from "./AttachLinkRow";
 import { describeAttachmentFailure, describeSizeProblem } from "./attachment-text";
-import { DocumentReadingNote } from "./DocumentReadingNote";
+
+// Only where the server takes large files: not in the widget's first load.
+const AttachLinkRow = lazy(() => import("./AttachLinkRow").then((m) => ({ default: m.AttachLinkRow })));
+const DocumentReadingNote = lazy(() =>
+  import("./DocumentReadingNote").then((m) => ({ default: m.DocumentReadingNote })),
+);
 
 /** Delay before the one retry of a failed background attachment delete. */
 export const DISCARD_RETRY_MS = 2_000;
@@ -586,7 +592,11 @@ export function Composer({
                 <X size="1em" />
               </button>
               {/* Last, so it takes its own row below the name — see the CSS. */}
-              {reading && <DocumentReadingNote document={reading} className="chat-attachments__reading" />}
+              {reading && (
+                <Suspense fallback={null}>
+                  <DocumentReadingNote document={reading} className="chat-attachments__reading" />
+                </Suspense>
+              )}
               {tooLarge && (
                 <span
                   id={`warn-${a.storageRef}`}
@@ -651,7 +661,11 @@ export function Composer({
           })}
         </div>
       )}
-      {linkShown && <AttachLinkRow onAdd={handleAddLink} onClose={closeLink} />}
+      {linkShown && (
+        <Suspense fallback={null}>
+          <AttachLinkRow onAdd={handleAddLink} onClose={closeLink} />
+        </Suspense>
+      )}
     <div className="chat-input">
       {attachments && (
       <>

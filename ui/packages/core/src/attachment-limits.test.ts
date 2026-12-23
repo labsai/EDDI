@@ -126,6 +126,17 @@ describe("watchDocument", () => {
     expect(read).not.toHaveBeenCalled();
   });
 
+  it("does not ask while nobody is looking, and goes on afterwards", async () => {
+    let hidden = true;
+    const read = vi.fn(async () => ({ state: "ready" }));
+    watchDocument(read, vi.fn(), "running", () => hidden);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(read).not.toHaveBeenCalled();
+    hidden = false;
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
   it("gives up after repeated failures, and on a document nobody starts to read", async () => {
     const broken = vi.fn(() => Promise.reject(new Error("404")));
     watchDocument(broken, vi.fn(), "running");
