@@ -9,14 +9,15 @@
 - **The Mail control sections are held while a saved version loads.** They would write against the version before it and be
   refused as someone else's change. No section asks to "save first" when there is nothing to save, and Settings keeps
   its pointer to the tab instead of plain sender inputs.
-- **Two silent decisions are now said.** A notice names a target whose approval value set in Settings gave way to one
-  stored meanwhile. An unapplied approval edit whose target was removed, renamed or given another agent stays visible as
-  unresolved until it is discarded. The notice on targets an edited routing still holds also covers those cases correctly.
+- **Two silent decisions are now said.** A notice names the target and the approval field when a value set in Settings
+  gave way to one stored meanwhile. An unapplied approval edit whose target was removed, renamed or given another agent
+  stays visible, with its fields, until it is discarded or those fields are set again on the target that took its place. The notice on targets an edited routing still holds also covers those cases correctly.
 - **A stored restriction is not loosened by an unsaved routing edit.** After another editor removed a target, the ones
   behind it were no longer recognised on a second load, so the draft's older approval policy came back on save. Targets
-  are now matched by name, type and agent, not by position. A target's own `allowedSenders` also follow the stored
-  version unless they were edited in Settings, so a revoked sender does not return while the stored version still has
-  the target, and the card shows the list that applies now.
+  are now matched by name, type and agent, not by position, and a card renamed to the name of a target that was already
+  there does not take over that target's policy. A target's own `allowedSenders` also follow the stored
+  version unless they were edited in Settings, so a revoked sender does not return while the target
+  is still found in the stored version, and the card shows the list that applies now.
 - **The exemption of a send-out answer is named where the rule is stated:** a target's `allowedSenders` do not apply to a
   recipient's answer. The policy summary says it with its send-out statements, and so do the hint on the target card (11
   languages) and the channel MCP tools' description, as the guide and the mail pipeline already did.
@@ -24,3 +25,5 @@
   changes to the other fields of a kept target (`triggers`, `mentions`, `addresses`, `consultable`) and to the default
   target. When both sides changed one target's `allowedSenders`, the edit made in Settings wins without a notice. A target
   removed in one stored version and added again in a later one is not matched to the draft's card any more.
+  When both sides remove a target and give its name to another one, the draft keeps its own policy (the notice names it);
+  when both swap the names of two targets of one agent, that cannot be told from swapped policies.

@@ -702,7 +702,7 @@ describe("ChannelDetailPage — email integration", () => {
     const tab = screen.getByTestId("mail-control-tab");
     await user.selectOptions(within(tab).getByTestId("target-approval-policy-0"), "everyTurn");
     await user.click(screen.getByTestId("mail-control-approval-apply"));
-    await waitFor(() => expect(screen.getByText(/^v2 ·/)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByTestId("channel-version")).toHaveTextContent("v2 ·"));
     expect(screen.getByTestId("mail-control-gate-budget")).toHaveValue("3");
   });
 
@@ -861,7 +861,7 @@ describe("ChannelDetailPage — email integration", () => {
     await user.click(screen.getByTestId("save-channel-btn"));
     await user.type(screen.getByTestId("channel-name-input"), "X");
     await settle(2);
-    await waitFor(() => expect(screen.getByText(/^v2 ·/)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByTestId("channel-version")).toHaveTextContent("v2 ·"));
     // Undone: the form is what was stored.
     await user.type(screen.getByTestId("channel-name-input"), "{Backspace}");
 
@@ -875,7 +875,7 @@ describe("ChannelDetailPage — email integration", () => {
     await user.type(screen.getByTestId("target-name-0"), "2");
     await settle(3);
     expect((versions[2]!.targets as Record<string, unknown>[])[0]).toMatchObject({ name: "urgent", approvalPolicy: "everyTurn" });
-    await waitFor(() => expect(screen.getByText(/^v3 ·/)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByTestId("channel-version")).toHaveTextContent("v3 ·"));
 
     // The next save must not write the policy from before the Apply back.
     await waitFor(() => expect(screen.getByTestId("save-channel-btn")).toBeEnabled());
@@ -903,14 +903,44 @@ describe("ChannelDetailPage — email integration", () => {
     await user.click(await screen.findByTestId("channel-tab-mail-control"));
     await user.type(await screen.findByTestId("email-senders-allow-input"), "alice@partner.com{Enter}");
     await user.click(screen.getByTestId("email-senders-apply"));
-    await waitFor(() => expect(screen.getByText(/^v2 ·/)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByTestId("channel-version")).toHaveTextContent("v2 ·"));
     // The new version is still loading; the editor changes the routing in Settings.
     await user.click(screen.getByTestId("channel-tab-settings"));
     await user.type(screen.getByTestId("target-name-0"), "-desk");
     release();
 
-    expect(await screen.findByText(/Removed, renamed or given another agent.*urgent/)).toBeInTheDocument();
+    expect(await screen.findByTestId("channel-adoption-removed")).toHaveTextContent("urgent");
     expect(screen.getByTestId("target-name-1")).toHaveValue("urgent");
+  });
+
+  it("names the target and the approval field when a stored value replaced the one set in Settings", async () => {
+    const withPolicy = (approvalPolicy: string) => ({
+      ...emailChannel,
+      targets: [{ ...emailChannel.targets[0], approvalPolicy }, ...emailChannel.targets.slice(1)],
+    });
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    installHandlers(
+      http.get("*/channelstore/channels/:id", async ({ request }) => {
+        if (new URL(request.url).searchParams.get("version") !== "2") return HttpResponse.json(withPolicy("none"));
+        await held;
+        return HttpResponse.json(withPolicy("everyTurn"));
+      }),
+    );
+    withOwnDescriptor();
+    renderChannelDetail("mail1", 1, true);
+    const user = userEvent.setup();
+    await user.click(await screen.findByTestId("channel-tab-mail-control"));
+    await user.type(await screen.findByTestId("email-senders-allow-input"), "alice@partner.com{Enter}");
+    await user.click(screen.getByTestId("email-senders-apply"));
+    await waitFor(() => expect(screen.getByTestId("channel-version")).toHaveTextContent("v2 ·"));
+    await user.click(screen.getByTestId("channel-tab-settings"));
+    const card = within(screen.getByTestId("target-card-0"));
+    await user.selectOptions(card.getByTestId("target-approval-policy-0"), "actions");
+    release();
+
+    expect(await screen.findByTestId("channel-adoption-replaced")).toHaveTextContent(`${emailChannel.targets[0]!.name} – Approval before acting`);
+    expect(card.getByTestId("target-approval-policy-0")).toHaveValue("everyTurn");
   });
 
   it("shows a revoked sender as gone on the target card, so editing the list does not bring it back", async () => {
@@ -935,7 +965,7 @@ describe("ChannelDetailPage — email integration", () => {
     await user.click(await screen.findByTestId("channel-tab-mail-control"));
     await user.type(await screen.findByTestId("email-senders-allow-input"), "alice@partner.com{Enter}");
     await user.click(screen.getByTestId("email-senders-apply"));
-    await waitFor(() => expect(screen.getByText(/^v2 ·/)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByTestId("channel-version")).toHaveTextContent("v2 ·"));
     await user.click(screen.getByTestId("channel-tab-settings"));
     expect(screen.getByTestId("email-target-allowed-senders-0")).toHaveValue("eve@x.com, bob@x.com");
     await user.type(screen.getByTestId("target-name-0"), "-desk");
@@ -968,7 +998,7 @@ describe("ChannelDetailPage — email integration", () => {
     renderPage(
       "/manage/channels/mail1?version=1",
       <>
-        <Link to="/manage/channels/mail1?version=2">second version</Link>
+        <Link to="/manage/channels/mail1?version=2" data-testid="second-version">second version</Link>
         <ChannelDetailPage />
       </>,
       "/manage/channels/:id",
@@ -976,18 +1006,18 @@ describe("ChannelDetailPage — email integration", () => {
     const user = userEvent.setup();
     await screen.findByTestId("channel-name-input");
     await user.click(screen.getByTestId("save-channel-btn"));
-    await waitFor(() => expect(screen.getByText(/^v2 ·/)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByTestId("channel-version")).toHaveTextContent("v2 ·"));
     // Version 2 never loads before the next save writes version 3, edited meanwhile.
     await waitFor(() => expect(screen.getByTestId("save-channel-btn")).toBeEnabled());
     await user.click(screen.getByTestId("save-channel-btn"));
     await waitFor(() => expect(puts).toEqual(["1", "2"]));
     await user.type(screen.getByTestId("channel-name-input"), "X");
     releasePut();
-    await waitFor(() => expect(screen.getByText(/^v3 ·/)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByTestId("channel-version")).toHaveTextContent("v3 ·"));
 
-    await user.click(screen.getByRole("link", { name: "second version" }));
+    await user.click(screen.getByTestId("second-version"));
     releaseV2();
-    await waitFor(() => expect(screen.getByText(/^v2 ·/)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByTestId("channel-version")).toHaveTextContent("v2 ·"));
     await waitFor(() => expect(screen.getByTestId("channel-name-input")).toHaveValue(emailChannel.name));
   });
 
@@ -1511,7 +1541,7 @@ describe("ChannelDetailPage — switching the channel type", () => {
     const mailbox = { "email-address": "in@example.com", "email-host": "imap.example.com", "email-connection": "mailbox" };
     fill({ ...mailbox, "email-sender-allowlist": "bob@partner.com" });
     await user.click(screen.getByTestId("save-channel-btn"));
-    await waitFor(() => expect(screen.getByText(/^v2 ·/)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByTestId("channel-version")).toHaveTextContent("v2 ·"));
     // The lists are stored now: no plain input whose text the loading version would drop.
     expect(screen.getByTestId("email-mail-control-pointer")).toBeInTheDocument();
     expect(screen.queryByTestId("email-sender-allowlist")).toBeNull();
@@ -1520,7 +1550,7 @@ describe("ChannelDetailPage — switching the channel type", () => {
     await user.selectOptions(screen.getByTestId("channel-type-select"), "email");
     fill(mailbox);
     await user.click(screen.getByTestId("save-channel-btn"));
-    expect(await screen.findByText("Remove the last allowed sender?")).toBeInTheDocument();
+    expect(await screen.findByTestId("alert-dialog-confirm")).toBeInTheDocument();
     expect(puts).toHaveLength(1);
   });
 });

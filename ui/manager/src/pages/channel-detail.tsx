@@ -53,7 +53,7 @@ import {
 import { EmailReplyReviewSection } from "@/components/channels/email-reply-review";
 import { EmailHeldMailFields } from "@/components/channels/email-held-settings";
 import { platformConfigForType, adoptStoredVersion, adoptionConflicts, carriedBaseKeys, emptiesSenderAllowlist } from "@/lib/channel-platform-config";
-import { emailControlProblemMessage, emailProblemMessage, toastChannelWarnings } from "@/lib/email-channel-messages";
+import { approvalConflictList, emailControlProblemMessage, emailProblemMessage, toastChannelWarnings } from "@/lib/email-channel-messages";
 import { EmailSelfTestPanel } from "@/components/channels/email-self-test";
 import {
   CHANNEL_TYPES, DEFAULT_EMAIL_APPROVAL_POLICY, withoutEmailApproval,
@@ -516,17 +516,17 @@ export function ChannelDetailPage() {
               defaultValue:
                 "Removed, renamed or given another agent in the stored version, but still in your unsaved Settings: {{targets}}. Saving writes your version back; check them first.",
             }),
-            { duration: 20_000 },
+            { duration: 20_000, testId: "channel-adoption-removed" },
           );
         }
         if (conflicts.replaced.length > 0) {
           toast.warning(
             tRef.current("mailControl.approvalReplaced", {
-              targets: conflicts.replaced.join(", "),
+              targets: approvalConflictList(conflicts.replaced, tRef.current),
               defaultValue:
                 "An approval value stored meanwhile replaced the different one you had set in Settings for: {{targets}}. Check them in the Mail control tab.",
             }),
-            { duration: 20_000 },
+            { duration: 20_000, testId: "channel-adoption-replaced" },
           );
         }
         setDraft(adopted);
@@ -950,7 +950,7 @@ export function ChannelDetailPage() {
         <Button variant="ghost" size="icon" onClick={() => navigate("/manage/channels")} aria-label={t("common.back", "Back")}><ArrowLeft className="h-4 w-4 rtl:rotate-180" /></Button>
         <div className="min-w-0 flex-1 basis-48">
           <h1 className="text-xl font-bold tracking-tight truncate">{draft.name || t("channelDetail.untitledChannel", "Untitled Channel")}</h1>
-          <p className="text-xs text-muted-foreground">v{version} · {draft.channelType}</p>
+          <p className="text-xs text-muted-foreground" data-testid="channel-version">v{version} · {draft.channelType}</p>
         </div>
         <Button variant="outline" size="sm" className="text-destructive" onClick={() => setDeleteOpen(true)} data-testid="delete-channel-btn">
           <Trash2 className="h-4 w-4 me-1" /> {t("common.delete")}

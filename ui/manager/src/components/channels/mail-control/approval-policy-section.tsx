@@ -4,23 +4,49 @@ import { toast } from "sonner";
 import { Button } from "@eddi/ui";
 import { EmailApprovalFields } from "@/components/channels/email-approval-fields";
 import { emailTargetProblems } from "@/lib/email-channel";
-import { emailProblemMessage } from "@/lib/email-channel-messages";
+import { approvalConflictList, emailProblemMessage } from "@/lib/email-channel-messages";
+import { changedApprovalFields, type ApprovalConflict } from "@/lib/channel-platform-config";
 import { changesSomething, rebaseList } from "@/lib/rebase-draft";
 import type { ChannelTarget } from "@/lib/api/channels";
 import { useIntegrationSectionSave } from "./use-integration-section-save";
 import type { MailControlContext } from "./types";
+
+/** An edit that found no stored target any more, and the targets stored when it was made. */
+interface Unmatched extends ApprovalConflict {
+  type: string;
+  targetId: string;
+  known: string[];
+}
 
 interface Edit {
   draft: ChannelTarget[];
   /** The stored targets the edit was made against. */
   base: ChannelTarget[];
   /** Targets whose edit found no stored target any more, from an earlier version. */
-  unmatched: string[];
+  unmatched: Unmatched[];
 }
 
 // The agent is part of the identity: an edit made for one agent must never carry over to
 // another that took the same target name meanwhile.
 const targetKey = (target: ChannelTarget) => `${target.name}|${target.type}|${target.targetId}`;
+
+/**
+ * What is still unresolved once `applied` was saved over `stored`: a field the user set again on
+ * the target that replaced the edited one is settled. That is the target with its name (another
+ * agent), or one with its agent that was not there before (renamed). When several could be it,
+ * nothing is settled: only the user knows which one it is.
+ */
+function stillUnmatched(unmatched: Unmatched[], applied: ChannelTarget[], stored: ChannelTarget[]): Unmatched[] {
+  return unmatched
+    .map((entry) => {
+      const candidates = stored.flatMap((target, i) =>
+        target.name === entry.name || (target.type === entry.type && target.targetId === entry.targetId && !entry.known.includes(targetKey(target))) ? [i] : [],
+      );
+      const settled = candidates.length === 1 ? changedApprovalFields(applied[candidates[0]!]!, stored[candidates[0]!]) : [];
+      return { ...entry, fields: entry.fields.filter((field) => !settled.includes(field)) };
+    })
+    .filter((entry) => entry.fields.length > 0);
+}
 
 /**
  * The email approval gate of every saved AGENT target (email plan v3 §8.1),
@@ -44,8 +70,11 @@ export function ApprovalPolicySection({ ctx }: { ctx: MailControlContext }) {
     ? [
         ...edit.unmatched,
         ...edit.draft
-          .filter((target, i) => changesSomething(target, edit.base[i]) && !stored.some((now) => targetKey(now) === targetKey(target)))
-          .map((target) => target.name),
+          .map((target, i) => ({
+            name: target.name, type: target.type, targetId: target.targetId,
+            fields: changedApprovalFields(target, edit.base[i]), known: edit.base.map(targetKey),
+          }))
+          .filter((entry, i) => entry.fields.length > 0 && !stored.some((now) => targetKey(now) === targetKey(edit.draft[i]!))),
       ]
     : [];
   const editable = ctx.access.canEdit && !ctx.disabled;
@@ -68,8 +97,9 @@ export function ApprovalPolicySection({ ctx }: { ctx: MailControlContext }) {
     }
     // Kept after a refusal or a 409 (the reload re-applies it); dropped once saved.
     if ((await save((config) => ({ ...config, targets }))) === "saved") {
-      // What was not applied stays unresolved until it is discarded.
-      setEdit(unmatched.length > 0 ? { draft: stored, base: stored, unmatched } : null);
+      // What was not applied, nor set again on the target that took its place, stays unresolved.
+      const open = stillUnmatched(unmatched, targets, stored);
+      setEdit(open.length > 0 ? { draft: stored, base: stored, unmatched: open } : null);
     }
   };
 
@@ -96,7 +126,7 @@ export function ApprovalPolicySection({ ctx }: { ctx: MailControlContext }) {
       {unmatched.length > 0 && (
         <p role="alert" className="rounded-lg border border-warning/40 bg-warning/5 px-3 py-2 text-xs" data-testid="mail-control-approval-unmatched">
           {t("mailControl.approval.unmatched", {
-            targets: unmatched.join(", "),
+            targets: approvalConflictList(unmatched, t),
             defaultValue: "Your unapplied approval changes no longer fit a stored target, because it was renamed, removed or given another agent: {{targets}}. Make the change again on the current target, or discard.",
           })}
         </p>
