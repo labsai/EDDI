@@ -5,7 +5,7 @@ import { LibraryBig, Plus } from "lucide-react";
 import { Button } from "@eddi/ui";
 import { cn } from "@eddi/app-kit/lib/utils";
 import { LibraryBrowser } from "@eddi/app-kit/components/library/library-browser";
-import { useLibraryAvailable, useMyTeams } from "@eddi/app-kit/hooks/use-document-library";
+import { useLibraryAvailable, useLibraryTeams } from "@eddi/app-kit/hooks/use-document-library";
 import { teamLabel } from "@eddi/app-kit/lib/api/document-library";
 import { useWorkforceAccess } from "@eddi/app-kit/hooks/use-workforce-access";
 import { AddDocumentDialog } from "@/components/workforce/add-document-dialog";
@@ -23,7 +23,7 @@ export function WorkforceDocuments() {
   const { t } = useTranslation();
   const [searchParams, setSearchParams] = useSearchParams();
   const { isAdmin } = useWorkforceAccess();
-  const { teams, isLoading: teamsLoading } = useMyTeams();
+  const { teams, isLoading: teamsLoading } = useLibraryTeams();
   const { data: agents } = useCatalogAgents();
   const available = useLibraryAvailable();
   const [adding, setAdding] = useState(false);
@@ -36,6 +36,8 @@ export function WorkforceDocuments() {
   // A link to a team the person is no longer in still opens it: the library then
   // says so, instead of quietly showing their own documents.
   const team = wanted ? (teams.find((s) => s.id === wanted) ?? { id: wanted, label: teamLabel(wanted) }) : null;
+  // An administrator reaches any team's library, but only its members add to it.
+  const canAddHere = available && (team === null || teams.some((s) => s.id === team.id));
   const spaces = [{ id: "", label: t("documentLibrary.mine") }, ...teams];
 
   const select = (id: string) => setSearchParams(id ? { team: id } : {});
@@ -93,7 +95,7 @@ export function WorkforceDocuments() {
           isAdmin={isAdmin}
           agentNames={agentNames}
           emptyAction={
-            available ? (
+            canAddHere ? (
               <Button variant="outline" size="sm" onClick={() => setAdding(true)}>
                 {t("documentLibrary.add")}
               </Button>

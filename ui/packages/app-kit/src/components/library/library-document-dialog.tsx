@@ -11,6 +11,8 @@ interface LibraryDocumentDialogProps {
   doc: LibraryDocument;
   agentName: string | null;
   isAdmin: boolean;
+  /** The person has a team library, so the way to share a personal document is worth naming. */
+  hasTeams: boolean;
   busy: boolean;
   onClose: () => void;
   onDownload: () => void;
@@ -24,6 +26,7 @@ export function LibraryDocumentDialog({
   doc,
   agentName,
   isAdmin,
+  hasTeams,
   busy,
   onClose,
   onDownload,
@@ -41,7 +44,10 @@ export function LibraryDocumentDialog({
     [t("documentLibrary.fields.saved"), date(doc.savedAt)],
     [t("documentLibrary.fields.lastOpened"), date(doc.lastAccessedAt)],
     [t("documentLibrary.fields.removed"), date(doc.removedAt)],
-    [t("documentLibrary.fields.deleted"), date(doc.expiresAt)],
+    // An active document's date moves on with every opening; a removed one's is final.
+    doc.removedAt
+      ? [t("documentLibrary.fields.deleted"), date(doc.expiresAt)]
+      : [t("documentLibrary.fields.keptUntil"), doc.expiresAt ? t("documentLibrary.fields.keptUntilValue", { date: date(doc.expiresAt) }) : null],
     [t("documentLibrary.fields.type"), doc.mimeType],
     [t("documentLibrary.fields.size"), formatBytes(doc.sizeBytes)],
     [t("documentLibrary.fields.pages"), doc.pageCount],
@@ -69,13 +75,15 @@ export function LibraryDocumentDialog({
               </div>
             ))}
         </dl>
-        <p className="rounded-lg bg-muted/50 p-3 text-xs text-muted-foreground">
-          {isTeam
-            ? isAdmin
-              ? t("documentLibrary.adminNote")
-              : t("documentLibrary.contributorOnly")
-            : t("documentLibrary.personalNote")}
-        </p>
+        {(isTeam || hasTeams) && (
+          <p className="rounded-lg bg-muted/50 p-3 text-xs text-muted-foreground">
+            {isTeam
+              ? isAdmin
+                ? t("documentLibrary.adminNote")
+                : t("documentLibrary.contributorOnly")
+              : t("documentLibrary.personalNote")}
+          </p>
+        )}
         <div className="flex flex-wrap justify-end gap-2">
           {doc.removedAt ? (
             <Button size="sm" onClick={onRestore} disabled={busy}>

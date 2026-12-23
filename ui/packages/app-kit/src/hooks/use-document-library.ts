@@ -162,6 +162,29 @@ export function useMyTeams(): { teams: SpaceInfo[]; enforced: boolean; isLoading
   return { teams, enforced: data?.enabled === true, isLoading, error };
 }
 
+/**
+ * The caller's teams, where this deployment has team libraries. Workspaces can
+ * be on while team libraries are off (the default), and nothing but a team's
+ * listing tells: it answers 404 to a member only when they are off. One switch
+ * covers every team, so the first one answers for all. When the answer cannot
+ * be had, the teams are offered and the library explains itself.
+ */
+export function useLibraryTeams(): { teams: SpaceInfo[]; isLoading: boolean } {
+  const { teams, isLoading } = useMyTeams();
+  const first = teams[0]?.id ?? null;
+  const probe = useQuery({
+    queryKey: [...documentLibraryKeys.available, first],
+    queryFn: () => listLibraryDocuments({ team: first }, { limit: 1 }),
+    enabled: first !== null,
+    staleTime: 5 * 60 * 1000,
+    retry: retryTransient,
+    refetchOnWindowFocus: false,
+  });
+  const off = isApiError(probe.error) && probe.error.status === 404;
+  const pending = isLoading || (first !== null && probe.isPending);
+  return { teams: pending || off ? NO_TEAMS : teams, isLoading: pending };
+}
+
 /** Teams by name, beyond the caller's own (administrators and editors only). */
 export function useTeamSearch(query: string, enabled: boolean) {
   return useQuery({

@@ -4,7 +4,7 @@ import { toast } from "sonner";
 import { Button } from "@eddi/ui";
 import { AccessibleDialog } from "../ui/accessible-dialog";
 import { Input } from "../ui/input";
-import { useAddLibraryDocument, useMyTeams } from "../../hooks/use-document-library";
+import { useAddLibraryDocument, useLibraryTeams } from "../../hooks/use-document-library";
 import { MAX_DOCUMENT_TITLE_CHARS, type LibraryDocument } from "../../lib/api/document-library";
 import { libraryErrorText } from "../../lib/document-library-text";
 
@@ -27,7 +27,7 @@ export function SaveToLibraryDialog({ conversationId, file, agentName, initialTe
   const { t } = useTranslation();
   const titleId = useId();
   const groupName = useId();
-  const { teams } = useMyTeams();
+  const { teams } = useLibraryTeams();
   const [title, setTitle] = useState(file.fileName);
   const [destination, setDestination] = useState<string>(initialTeam ?? "self");
   const [error, setError] = useState<string | null>(null);

@@ -309,6 +309,7 @@ export function LibraryBrowser({ team, teams, isAdmin, agentNames = NO_NAMES, em
           doc={open}
           agentName={agentNameOf(open)}
           isAdmin={isAdmin}
+          hasTeams={teams.length > 0}
           busy={downloading === open.ref || restore.isPending}
           onClose={() => setOpen(null)}
           onDownload={() => void download(open)}

@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { screen, waitFor, within } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
+import { toast } from "sonner";
 import { renderWithProviders, userEvent } from "@eddi/app-kit/test/test-utils";
 import { server } from "@eddi/app-kit/test/mocks/server";
 import { resetDocumentLibraryMock } from "@eddi/app-kit/test/mocks/document-library-handlers";
@@ -34,7 +35,10 @@ const bubble = () =>
   );
 
 describe("saving a chat's file to the library", () => {
-  beforeEach(() => resetDocumentLibraryMock());
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetDocumentLibraryMock();
+  });
 
   it("offers it under the sent file, saves it, and stops offering it", async () => {
     const files = listing("attachment-1");
@@ -48,6 +52,29 @@ describe("saving a chat's file to the library", () => {
     await user.click(within(dialog).getByTestId("save-to-library-submit"));
     await waitFor(() => expect(screen.queryByTestId("save-to-library-dialog")).not.toBeInTheDocument());
     await waitFor(() => expect(screen.queryByTestId("attachment-save")).not.toBeInTheDocument());
+    // The file left the list before the dialog closed: the confirmation still has to come.
+    expect(toast.success).toHaveBeenCalledWith("Saved “document.pdf” to the library");
+  });
+
+  it("offers no team while team libraries are off, though the person is in one", async () => {
+    listing("attachment-1");
+    let asked = false;
+    server.use(
+      http.get("*/workspaces", () =>
+        HttpResponse.json({ enabled: true, principal: "alice", defaultSpace: "user:alice", spaces: [{ id: "team:engineering", kind: "team", label: "engineering" }], seesEverything: false }),
+      ),
+      http.get("*/documentlibrary/documents", ({ request }) => {
+        if (!new URL(request.url).searchParams.get("team")) return undefined;
+        asked = true;
+        return HttpResponse.json({ error: "Not found", code: "NOT_FOUND" }, { status: 404 });
+      }),
+    );
+    const user = userEvent.setup();
+    bubble();
+    await user.click(await screen.findByTestId("attachment-save"));
+    await waitFor(() => expect(asked).toBe(true));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(screen.getAllByRole("radio")).toHaveLength(2);
   });
 
   it("does not offer it for a file the chat no longer lists", async () => {

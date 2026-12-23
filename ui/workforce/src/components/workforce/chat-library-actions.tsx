@@ -6,7 +6,7 @@ import { BookmarkPlus, Paperclip } from "lucide-react";
 import { AccessibleDialog } from "@eddi/app-kit/components/ui/accessible-dialog";
 import { ConversationFiles } from "@eddi/app-kit/components/library/conversation-files";
 import { SaveToLibraryDialog } from "@eddi/app-kit/components/library/save-to-library-dialog";
-import { useConversationFiles } from "@eddi/app-kit/hooks/use-document-library";
+import { useConversationFiles, type ConversationFile } from "@eddi/app-kit/hooks/use-document-library";
 import type { MessageAttachment } from "@eddi/app-kit/lib/api/chat";
 
 /**
@@ -24,7 +24,9 @@ export function AttachmentSaveAction({
 }) {
   const { t } = useTranslation();
   const { data: files } = useConversationFiles(conversationId);
-  const [open, setOpen] = useState(false);
+  // The file itself, not a flag: saving takes it off the chat's list, and the
+  // dialog has to outlive that to confirm the save.
+  const [saving, setSaving] = useState<ConversationFile | null>(null);
   const file = files?.find((f) => f.storageRef === attachment.storageRef);
 
   return (
@@ -32,7 +34,7 @@ export function AttachmentSaveAction({
       {file && (
         <button
           type="button"
-          onClick={() => setOpen(true)}
+          onClick={() => setSaving(file)}
           className="inline-flex items-center gap-1 self-start rounded px-1 py-0.5 text-xs underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-current"
           aria-label={t("documentLibrary.saveNamed", { title: file.fileName })}
           data-testid="attachment-save"
@@ -42,10 +44,9 @@ export function AttachmentSaveAction({
         </button>
       )}
       {/* Out of the bubble, which has its own text colour. */}
-      {open &&
-        file &&
+      {saving &&
         createPortal(
-          <SaveToLibraryDialog conversationId={conversationId} file={file} agentName={agentName} onClose={() => setOpen(false)} />,
+          <SaveToLibraryDialog conversationId={conversationId} file={saving} agentName={agentName} onClose={() => setSaving(null)} />,
           document.body,
         )}
     </>

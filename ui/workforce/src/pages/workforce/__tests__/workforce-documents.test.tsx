@@ -64,14 +64,18 @@ describe("Workforce: Documents", () => {
   });
 
   it("shows the details of a document, and that a personal one cannot move to a team", async () => {
+    withTeams();
     const user = userEvent.setup();
     asUser();
     await user.click(await screen.findByText("Annual Report 2025"));
     const dialog = await screen.findByTestId("library-document-dialog");
+    // Not removed: the date is a retention that every opening extends, not a deletion.
+    expect(within(dialog).getByText(/The time starts again whenever an agent opens it/)).toBeInTheDocument();
+    expect(within(dialog).queryByText("Deleted for good on")).not.toBeInTheDocument();
     expect(within(dialog).getByText("mine/annual-report-2025")).toBeInTheDocument();
     expect(within(dialog).getByText("84")).toBeInTheDocument();
     expect(within(dialog).getByText("Read completely")).toBeInTheDocument();
-    expect(within(dialog).getByText(/cannot be moved to a team/)).toBeInTheDocument();
+    expect(await within(dialog).findByText(/cannot be moved to a team/)).toBeInTheDocument();
     expect(within(dialog).queryByTestId("library-move")).not.toBeInTheDocument();
   });
 
@@ -114,7 +118,7 @@ describe("Workforce: Documents", () => {
     asUser();
     await user.click(await screen.findByRole("button", { name: "engineering" }));
     const doc = await row("Network diagram");
-    expect(within(doc).getByTestId("library-visibility")).toHaveTextContent("Everyone in engineering");
+    expect(within(doc).getByTestId("library-visibility")).toHaveTextContent("Everyone in engineering and administrators");
     expect(doc).toHaveTextContent("added by Bob Builder");
     expect(screen.getByTestId("library-audience")).toHaveTextContent("Everyone in engineering and administrators can see and download these documents.");
     expect(screen.queryByTestId("library-scope")).not.toBeInTheDocument();
@@ -142,10 +146,27 @@ describe("Workforce: Documents", () => {
     expect(within(dialog).getAllByRole("radio")).toHaveLength(1);
     expect(within(dialog).queryByRole("searchbox")).not.toBeInTheDocument();
     await user.click(within(dialog).getByRole("radio", { name: "sales" }));
-    expect(within(dialog).getByTestId("library-move-effect")).toHaveTextContent("Everyone in sales will see it. engineering will no longer see it.");
+    expect(within(dialog).getByTestId("library-move-effect")).toHaveTextContent("Everyone in sales and administrators will see it. engineering will no longer see it, but chats that already opened it can still read it.");
     await user.click(within(dialog).getByRole("button", { name: "Move" }));
     await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Moved “Onboarding handbook” to sales"));
     await waitFor(() => expect(screen.queryByText("Onboarding handbook")).not.toBeInTheDocument());
+  });
+
+  it("offers no team while team libraries are off, though the person is in two", async () => {
+    withTeams();
+    let asked = false;
+    server.use(
+      http.get("*/documentlibrary/documents", ({ request }) => {
+        if (!new URL(request.url).searchParams.get("team")) return undefined;
+        asked = true;
+        return HttpResponse.json({ error: "Not found", code: "NOT_FOUND" }, { status: 404 });
+      }),
+    );
+    asUser();
+    expect(await screen.findByText("Annual Report 2025")).toBeInTheDocument();
+    await waitFor(() => expect(asked).toBe(true));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(screen.queryByTestId("library-spaces")).not.toBeInTheDocument();
   });
 
   it("says why a team's documents cannot be opened", async () => {
@@ -173,7 +194,7 @@ describe("Workforce: Documents", () => {
     await user.click((await screen.findAllByTestId("add-document-chat"))[0]!);
     await user.click(await screen.findByTestId("conversation-file-save"));
     const dialog = await screen.findByTestId("save-to-library-dialog");
-    expect(within(dialog).getByRole("radio", { name: "Everyone in engineering" })).toBeChecked();
+    expect(within(dialog).getByRole("radio", { name: "Everyone in engineering and administrators" })).toBeChecked();
     const title = within(dialog).getByLabelText("Title");
     await user.clear(title);
     await user.type(title, "Quarterly plan");
