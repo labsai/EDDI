@@ -1956,13 +1956,21 @@ public class ChannelTargetRouter {
         // briefly observe a mixed snapshot (e.g., new integrationMap with old
         // signingSecretsByType). This is acceptable: the data converges within
         // nanoseconds, and stale reads only affect a single request at worst.
-        Map<String, Set<String>> frozenSecrets = secretsByType(pooledSecrets);
+        Map<String, Set<String>> frozenSecrets;
         synchronized (publishLock) {
+            // Reading took time: what passed the limit meanwhile is not published at all.
+            long publishedAt = clock.getAsLong();
+            Retention read = Retention.of(integrationExpiry, legacyExpiry, List.copyOf(pooledSecrets));
+            newIntegrationMap.values().removeIf(config -> read.expired(config, publishedAt));
+            newResourceIds.keySet().removeIf(config -> read.expired(config, publishedAt));
+            newLegacyMap.keySet().removeIf(channelId -> read.expiredLegacy(channelId, publishedAt));
+            Retention remaining = read.at(publishedAt);
+            frozenSecrets = secretsByType(remaining.secrets());
             resourceIds = Collections.unmodifiableMap(newResourceIds);
             integrationMap = Map.copyOf(newIntegrationMap);
             legacyMap = Map.copyOf(newLegacyMap);
             signingSecretsByType = frozenSecrets;
-            retention = Retention.of(integrationExpiry, legacyExpiry, List.copyOf(pooledSecrets));
+            retention = remaining;
         }
         integrationsRead |= integrations.complete() || !integrations.all().isEmpty();
         loadedIntegrations = integrations.all();

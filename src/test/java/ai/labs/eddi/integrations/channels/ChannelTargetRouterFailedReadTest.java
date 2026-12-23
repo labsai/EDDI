@@ -267,6 +267,40 @@ class ChannelTargetRouterFailedReadTest {
         }
 
         @Test
+        @DisplayName("an entry that passes the limit while the refresh is still reading is not published")
+        void expiredDuringTheRefreshIsNotPublished() throws Exception {
+            integration(ID_A, "ops", "C_OPS", "sign-ops");
+            assertTrue(serves("C_OPS"));
+            var published = ChannelTargetRouter.class.getDeclaredField("integrationMap");
+            published.setAccessible(true);
+            Object before = published.get(router);
+            var publishedLater = new ArrayList<Map<?, ?>>();
+            router.clock = () -> {
+                try {
+                    Object map = published.get(router);
+                    if (map != before) {
+                        publishedLater.add((Map<?, ?>) map);
+                    }
+                } catch (IllegalAccessException e) {
+                    throw new AssertionError(e);
+                }
+                return now.get();
+            };
+            listingFailure = new ResourceStoreException("down");
+            // The integration is retained first; then the deployments take so long that it
+            // passes the limit.
+            when(agentAdmin.readAllDeploymentStatuses(any())).thenAnswer(inv -> {
+                afterSeconds(30);
+                return List.of();
+            });
+            afterSeconds(880);
+
+            assertFalse(serves("C_OPS"));
+            assertFalse(publishedLater.isEmpty(), "the refresh published its maps");
+            assertTrue(publishedLater.stream().noneMatch(map -> map.containsKey("slack:C_OPS")), "never published once expired");
+        }
+
+        @Test
         @DisplayName("what was read just now stays when a retained entry next to it passes the limit")
         void onlyTheRetainedEntryExpires() throws Exception {
             integration(ID_A, "ops", "C_OPS", "sign-shared");
