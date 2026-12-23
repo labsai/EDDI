@@ -385,8 +385,8 @@ export interface SecretKeyView {
 
 export interface SecretKeyListing {
   keys: SecretKeyView[];
-  /** Locked keys may exist but were left out, so an unlisted key is not a missing one. */
-  lockedHidden: boolean;
+  /** Keys may exist that are not listed, so an unlisted key is not a missing one. */
+  incomplete: boolean;
 }
 
 /**

@@ -925,7 +925,7 @@ All endpoints in this table are under the base path `/secretstore/secrets` and r
     { "keyName": "billing-key", "state": "AGENT_NOT_GRANTED" },
     { "keyName": "old-key", "state": "NO_HOST_LIMIT" }
   ],
-  "lockedHidden": false
+  "incomplete": false
 }
 ```
 
@@ -937,8 +937,10 @@ All endpoints in this table are under the base path `/secretstore/secrets` and r
 
 - It never returns a value, a grant list or a host list. The description comes only with an `AVAILABLE` key.
 - `agentId` counts only if the caller may edit that agent.
-- With [workspaces](workspaces.md) enforced, a non-administrator does not get the locked keys, and `lockedHidden` is `true`.
-- Secrets that users typed into a conversation are never listed, and neither are a space's own secrets, which its members see on the space endpoints.
+- With [workspaces](workspaces.md) enforced, a non-administrator gets neither the locked keys nor the ones agent setup named after an agent (`setup.<agent>.….apiKey`).
+- Never listed: secrets that users typed into a conversation, agents' private signing keys, and a space's own secrets, which its members see on the space endpoints.
+- `incomplete` is `true` when keys may exist that are not in the answer. A client must not call such a key missing.
+- `AGENT_NOT_GRANTED` appears only while `eddi.vault.grant-enforcement` is `enforce`. In the other modes a grant refuses nobody.
 - The state is advice for the person choosing a key, not a control. A reference typed by hand is still checked at deploy time and whenever it is resolved, by the rules above.
 
 ### Response Examples

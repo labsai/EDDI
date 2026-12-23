@@ -51,7 +51,9 @@ export function useSecretKeys(agentId: string | undefined, options: { enabled?: 
     queryKey: secretKeys.keys(agentId ?? ""),
     queryFn: () => listSecretKeys(agentId),
     enabled: options.enabled ?? true,
-    retry: false,
+    // A refusal, a missing endpoint or a missing vault will not change on a retry.
+    retry: (failures, error) =>
+      failures < 2 && !(error instanceof SecretsError && error.status !== undefined && (error.status < 500 || error.status === 503)),
   });
 }
 

@@ -21,6 +21,7 @@ import { getAgentDescriptors } from "../../lib/api/agents";
 import { agentKeys } from "../../lib/query-keys";
 import {
   SecretsError,
+  VAULT_NOT_CONFIGURED,
   SECRET_EXISTS,
   grantsAllAgents,
   ALL_AGENTS,
@@ -520,7 +521,7 @@ interface VaultPopupProps {
   lockedSecret?: PickerSecret;
   agentId?: string;
   /** Some keys were left out of the list, so an empty one is not an empty vault. */
-  lockedHidden: boolean;
+  incomplete: boolean;
   /**
    * The keys to show, already filtered — by the parent, which also owns
    * `highlightedIndex`.
@@ -566,7 +567,7 @@ function VaultPopup({
   onFocusLeave,
   lockedSecret,
   agentId,
-  lockedHidden,
+  incomplete,
 }: VaultPopupProps) {
   const { t } = useTranslation();
   const filterRef = useRef<HTMLInputElement>(null);
@@ -703,7 +704,7 @@ function VaultPopup({
               ? t("secretPicker.noMatch", 'No keys matching "{{filter}}"', {
                   filter,
                 })
-              : lockedHidden
+              : incomplete
                 ? t("secretPicker.noneAvailable", "No keys are shared with you yet. Ask an administrator.")
                 : t("secretPicker.emptyVault", "No secrets stored yet")}
           </div>
@@ -851,8 +852,10 @@ export function SecretKeyPicker({
   const {
     data: keyListing,
     isLoading: keysLoading,
-    isError: keysFailed,
+    error: keysError,
   } = useSecretKeys(agentId, { enabled: authorView });
+  // A failed refresh keeps the list it had; only a list that never came is a failure.
+  const keysFailed = keysError !== null && !keyListing;
   const secretsLoading = authorView ? keysLoading : storeLoading;
 
   const vaultAvailable = authorView ? !keysFailed : vaultHealth?.available !== false;
@@ -962,7 +965,7 @@ export function SecretKeyPicker({
   //
   // The author's list can leave keys out, covers the shared tenant only, and may
   // not have loaded: only a complete one can say that a key is missing.
-  const listIsComplete = !authorView || (keyListing?.lockedHidden === false && refTenant === undefined);
+  const listIsComplete = !authorView || (keyListing?.incomplete === false && refTenant === undefined);
   const currentKeyExists = !pointsAtVault || !listIsComplete || secretKeyNames.has(currentBareKey);
   const currentSecret =
     hasVaultRef && pointsAtVault
@@ -1474,10 +1477,15 @@ export function SecretKeyPicker({
         >
           <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />
           <span>
-            {t(
-              "secretPicker.mustBeReference",
-              "This field takes a vault reference, not the secret itself. Pick a key, or store the value in the vault first.",
-            )}
+            {authorView
+              ? t(
+                  "secretPicker.mustBeReferenceAuthor",
+                  "This field takes a reference to a stored key, not the secret itself. Pick a key, or ask an administrator to store it.",
+                )
+              : t(
+                  "secretPicker.mustBeReference",
+                  "This field takes a vault reference, not the secret itself. Pick a key, or store the value in the vault first.",
+                )}
           </span>
         </p>
       )}
@@ -1495,10 +1503,15 @@ export function SecretKeyPicker({
           <p className="flex items-start gap-1">
             <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />
             <span>
-              {t(
-                "secretPicker.literalNudge",
-                "This looks like a secret typed in plain text. It would be saved in the configuration, its version history and exports. Store it in the vault and reference it instead.",
-              )}
+              {authorView
+                ? t(
+                    "secretPicker.literalNudgeAuthor",
+                    "This looks like a secret typed in plain text. It would be saved in the configuration, its version history and exports. Pick a stored key, or ask an administrator to store this one.",
+                  )
+                : t(
+                    "secretPicker.literalNudge",
+                    "This looks like a secret typed in plain text. It would be saved in the configuration, its version history and exports. Store it in the vault and reference it instead.",
+                  )}
             </span>
           </p>
           <div className="mt-1.5 flex flex-wrap gap-2">
@@ -1532,11 +1545,15 @@ export function SecretKeyPicker({
           there, and nobody could tell why. */}
       {authorView && keysFailed && !readOnly && (
         <p className="mt-1 text-[11px] text-muted-foreground" data-testid={`${testId}-keys-unavailable`}>
-          {t("secretPicker.keysUnavailable", {
-            example: "${vault:key-name}",
-            defaultValue:
-              "The list of stored keys is not available to you. Ask an administrator for the key's name and type {{example}}.",
-          })}
+          {keysError instanceof SecretsError && keysError.code === VAULT_NOT_CONFIGURED
+            ? t("secretPicker.noVault", "No API keys can be stored on this system yet. Ask an administrator to set up the vault.")
+            : keysError instanceof SecretsError && (keysError.status ?? 500) < 500
+              ? t("secretPicker.keysUnavailable", {
+                  example: "${vault:key-name}",
+                  defaultValue:
+                    "The list of stored keys is not available to you. Ask an administrator for the key's name and type {{example}}.",
+                })
+              : t("secretPicker.keysLoadFailed", "The stored keys could not be loaded. Reload the page to try again.")}
         </p>
       )}
 
@@ -1565,7 +1582,7 @@ export function SecretKeyPicker({
           }
           lockedSecret={secretList.find((s) => s.keyName === lockedKey)}
           agentId={agentId}
-          lockedHidden={authorView && keyListing?.lockedHidden === true}
+          incomplete={authorView && keyListing?.incomplete === true}
           vaultError={vaultError}
           popupRef={popupRef}
           onFocusLeave={handlePopupFocusLeave}

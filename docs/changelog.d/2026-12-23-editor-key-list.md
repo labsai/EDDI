@@ -20,6 +20,7 @@ admin-only secret store. The store answered 403 and the dropdown disappeared wit
 - Editors see the names of locked keys, except when workspaces are enforced: there a name can tell one team what another works on.
 - A key without `allowedHosts` counts as locked, because any configuration could send it anywhere. This is advice in the picker; what
   a hand-typed reference may do is unchanged.
-- Secrets typed into conversations are left out, because their names carry a hash of the user's id.
+- Secrets typed into conversations are left out, because their names carry a hash of the user's id. Agents' signing keys are left out
+  too, since no reference may resolve them. With workspaces enforced, so are keys that agent setup named after an agent.
 
 **Next:** opening the setup wizard to editors, then sending the request to administrators inside EDDI.

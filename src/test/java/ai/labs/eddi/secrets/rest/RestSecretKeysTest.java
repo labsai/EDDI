@@ -41,7 +41,7 @@ class RestSecretKeysTest {
     private final ISecretProvider provider = mock(ISecretProvider.class);
     private final ResourceAccessGuard guard = mock(ResourceAccessGuard.class);
     private final WorkspaceSettings settings = mock(WorkspaceSettings.class);
-    private final RestSecretKeys rest = new RestSecretKeys(provider, guard);
+    private final RestSecretKeys rest = new RestSecretKeys(provider, guard, "enforce");
 
     @BeforeEach
     void setUp() {
@@ -65,7 +65,7 @@ class RestSecretKeysTest {
         assertEquals(List.of(new SecretKeyView("anywhere", State.NO_HOST_LIMIT, null), new SecretKeyView("legacy", State.NO_HOST_LIMIT, null),
                 new SecretKeyView("open", State.AVAILABLE, "note on open"), new SecretKeyView("restricted", State.AGENT_NOT_GRANTED, null)),
                 list(null).keys());
-        assertFalse(list(null).lockedHidden());
+        assertFalse(list(null).incomplete());
     }
 
     @Test
@@ -89,16 +89,16 @@ class RestSecretKeysTest {
 
     @Test
     @DisplayName("with workspaces enforced an editor does not learn the names of locked keys")
-    void lockedHiddenWhenEnforcing() throws Exception {
+    void lockedKeysHiddenWhenEnforcing() throws Exception {
         when(settings.isEnforcing()).thenReturn(true);
         stored(key("restricted", List.of(OTHER_AGENT), HOST), key("anywhere", ALL, null), key("open", ALL, HOST));
 
         assertEquals(List.of("open"), list(null).keys().stream().map(SecretKeyView::keyName).toList());
-        assertTrue(list(null).lockedHidden());
+        assertTrue(list(null).incomplete());
 
         when(guard.isAdmin()).thenReturn(true);
         assertEquals(3, list(null).keys().size());
-        assertFalse(list(null).lockedHidden());
+        assertFalse(list(null).incomplete());
     }
 
     @Test
@@ -106,9 +106,44 @@ class RestSecretKeysTest {
     void conversationSecrets() throws Exception {
         when(guard.hasAccess(AGENT, AccessLevel.EDIT)).thenReturn(true);
         stored(key(AutoVaultedSecrets.newSlotName(AGENT, "user-1", "token"), List.of(AGENT), HOST), key(AGENT + ".token", List.of(AGENT), HOST),
-                key("open", ALL, HOST));
+                key(AGENT + ".widened", ALL, HOST), key("0f8fad5b-d9cb-469f-a165-70867728950e.token", ALL, HOST), key("open", ALL, HOST));
 
         assertEquals(List.of("open"), list(AGENT).keys().stream().map(SecretKeyView::keyName).toList());
+        assertTrue(list(AGENT).incomplete(), "a reference to one of them must not be reported as missing");
+    }
+
+    @Test
+    @DisplayName("agents' private signing keys are never listed, not even to an administrator or with hosts set")
+    void signingKeys() throws Exception {
+        when(guard.hasAccess(AGENT, AccessLevel.EDIT)).thenReturn(true);
+        when(guard.isAdmin()).thenReturn(true);
+        stored(key("agent-signing-key:" + AGENT, List.of(AGENT), HOST), key("agent-signing-key:" + AGENT + ":v1", List.of(AGENT), null));
+
+        assertEquals(List.of(), list(AGENT).keys());
+    }
+
+    @Test
+    @DisplayName("a key agent setup named after an agent is hidden with workspaces enforced, and its description always")
+    void setupKeys() throws Exception {
+        String generated = "setup.project-x.1766500000000-0a1b2c3d.apiKey";
+        stored(new SecretMetadata("default", generated, Instant.EPOCH, null, null, null, "Auto-vaulted by AgentSetupService for agent: Project X",
+                ALL,
+                HOST), key("setup.shared", ALL, HOST));
+
+        assertEquals(new SecretKeyView(generated, State.AVAILABLE, null), list(null).keys().getFirst());
+
+        when(settings.isEnforcing()).thenReturn(true);
+        assertEquals(List.of("setup.shared"), list(null).keys().stream().map(SecretKeyView::keyName).toList());
+    }
+
+    @Test
+    @DisplayName("where grants are not enforced, a grant does not lock a key")
+    void grantsNotEnforced() throws Exception {
+        stored(key("restricted", List.of(OTHER_AGENT), HOST));
+        for (String mode : List.of("warn", "off")) {
+            var response = new RestSecretKeys(provider, guard, mode).listKeys(null);
+            assertEquals(State.AVAILABLE, ((SecretKeyView.Listing) response.getEntity()).keys().getFirst().state(), mode);
+        }
     }
 
     @Test

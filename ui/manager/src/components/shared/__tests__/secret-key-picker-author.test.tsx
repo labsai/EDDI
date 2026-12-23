@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { http, HttpResponse } from "msw";
 import { renderWithProviders, userEvent } from "@eddi/app-kit/test/test-utils";
 import { server } from "@eddi/app-kit/test/mocks/server";
@@ -30,8 +31,8 @@ describe("SecretKeyPicker — for an editor", () => {
     );
   });
 
-  function listing(keys: unknown[], lockedHidden = false) {
-    return http.get("*/secretstore/keys", () => HttpResponse.json({ keys, lockedHidden }));
+  function listing(keys: unknown[], incomplete = false) {
+    return http.get("*/secretstore/keys", () => HttpResponse.json({ keys, incomplete }));
   }
 
   function renderPicker(props: { value?: string; agentId?: string } = {}, roles = ["eddi-editor"]) {
@@ -112,6 +113,36 @@ describe("SecretKeyPicker — for an editor", () => {
     renderPicker();
     expect(await screen.findByTestId("secret-key-picker-keys-unavailable")).toHaveTextContent("${vault:key-name}");
     expect(screen.queryByTestId("secret-key-picker-vault-btn")).not.toBeInTheDocument();
+  });
+
+  it("says so when there is no vault, instead of sending the user for a key name", async () => {
+    server.use(http.get("*/secretstore/keys", () => new HttpResponse(null, { status: 503 })));
+    renderPicker();
+    expect(await screen.findByTestId("secret-key-picker-keys-unavailable")).toHaveTextContent(/set up the vault/i);
+  });
+
+  it("keeps the dropdown when a later refresh fails", async () => {
+    const client = new QueryClient();
+    render(
+      <QueryClientProvider client={client}>
+        <AuthContext.Provider value={{ ...GUEST_CONTEXT, method: "keycloak", roles: ["eddi-editor"] }}>
+          <SecretKeyPicker value="" onChange={onChange} />
+        </AuthContext.Provider>
+      </QueryClientProvider>,
+    );
+    await open();
+    await screen.findByTestId("vault-key-open-key");
+    server.use(http.get("*/secretstore/keys", () => new HttpResponse(null, { status: 403 })));
+    await client.refetchQueries({ queryKey: ["secrets", "keys"] });
+    expect(client.getQueryState(["secrets", "keys", ""])?.status).toBe("error");
+    expect(screen.getByTestId("secret-key-picker-vault-btn")).toBeInTheDocument();
+    expect(screen.queryByTestId("secret-key-picker-keys-unavailable")).not.toBeInTheDocument();
+    expect(screen.getByTestId("vault-key-open-key")).toBeInTheDocument();
+  });
+
+  it("does not tell an editor to store a typed key themselves", async () => {
+    renderPicker({ value: "sk-fixturefixturefixture" });
+    expect(await screen.findByTestId("secret-key-picker-literal-nudge")).toHaveTextContent(/ask an administrator to store/i);
   });
 
   it("falls back to the key list for a token without EDDI roles that the store refuses", async () => {

@@ -36,10 +36,10 @@ public record SecretKeyView(String keyName, State state, String description) {
      *
      * @param keys
      *            the keys, by name
-     * @param lockedHidden
-     *            true when locked keys may exist but were left out, so a client
-     *            must not report a key it does not find here as missing
+     * @param incomplete
+     *            true when keys may exist that are not listed here, so a client
+     *            must not report one it does not find as missing
      */
-    public record Listing(List<SecretKeyView> keys, boolean lockedHidden) {
+    public record Listing(List<SecretKeyView> keys, boolean incomplete) {
     }
 }
