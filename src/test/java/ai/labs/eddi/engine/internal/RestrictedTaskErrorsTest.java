@@ -229,7 +229,7 @@ class RestrictedTaskErrorsTest {
         RestrictedTaskErrors.strip(raw);
         assertTrue(MAPPER.writeValueAsString(raw.getConversationOutputs()).contains(reason));
         assertTrue(MAPPER.writeValueAsString(raw.getConversationSteps()).contains(reason));
-        assertFalse(MAPPER.writeValueAsString(raw).contains("taskErrors:restricted"));
+        assertFalse(MAPPER.writeValueAsString(raw).contains(MemoryKeys.RESTRICTED_TASK_ERRORS.key()));
     }
 
     @Test

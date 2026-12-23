@@ -232,6 +232,9 @@ class RestrictedProviderPointingTest {
         assertThrows(LifecycleException.class, () -> executor.execute(cascade, messages, "sys", Map.of(), task,
                 mock(IConversationMemory.class), mock(AgentOrchestrator.class), Map.of(), false, false, false));
         assertEquals(0, builds.get());
+        // Resume, revision and reprompt of a cascade step resolve it through this.
+        assertThrows(RestrictedProviderPointing.SteerableException.class,
+                () -> executor.resolveStepModel(step, task, Map.of(), Map.of(), mock(IConversationMemory.class), "Cascade step"));
     }
 
     @ParameterizedTest

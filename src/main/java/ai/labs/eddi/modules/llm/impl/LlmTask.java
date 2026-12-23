@@ -4234,16 +4234,18 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
                 ? CascadingModelExecutor.toolTranscript(agentSystemMessage, chatMessagesWithoutSystem, agentResult.toolExchange())
                 : requestMessages;
         RepromptCircuit circuit = circuitBreakers == null ? RepromptCircuit.NONE : new RepromptCircuit(() -> {
-            var stepModel = cascadingModelExecutor.resolveStepModel(step, task, processedParams, templateDataObjects, memory, "Cascade step");
+            // Only names the circuit; no model is built from this.
+            var stepModel = cascadingModelExecutor.mergeStepModel(step, task, processedParams, templateDataObjects, memory, "Cascade step");
             String modelName = globalVariableResolver.resolveValue(resolveModelName(stepModel.params(), stepModel.modelType()));
             return circuitBreakers.acquire(
                     new LlmCircuitBreakers.Key(memory.getAgentId(), memory.getAgentVersion(), stepModel.modelType(), modelName),
                     task.getCircuitBreaker());
         }, processedParams, jsonMode);
         return reprompter(base, (msgs, maxTokens) -> {
-            var stepModel = cascadingModelExecutor.resolveStepModel(step, task, processedParams, templateDataObjects, memory, "Cascade step");
+            CascadingModelExecutor.StepModel stepModel;
             ChatModel stepChat;
             try {
+                stepModel = cascadingModelExecutor.resolveStepModel(step, task, processedParams, templateDataObjects, memory, "Cascade step");
                 stepChat = chatModelRegistry.getOrCreate(stepModel.modelType(), stepModel.params(), secretAccessOf(memory));
             } catch (ChatModelRegistry.UnsupportedLlmTaskException | SecretResolver.SecretNotGrantedException e) {
                 // A refused key (#1179) goes through the reprompt's failure path like any

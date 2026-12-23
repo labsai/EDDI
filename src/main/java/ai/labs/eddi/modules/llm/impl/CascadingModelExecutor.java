@@ -588,7 +588,7 @@ class CascadingModelExecutor {
                 }
             }
 
-            StepModel stepModel = resolveStepModel(step, task, baseParams, templateDataObjects, memory, "Cascade step " + i);
+            StepModel stepModel = mergeStepModel(step, task, baseParams, templateDataObjects, memory, "Cascade step " + i);
             String modelType = stepModel.modelType();
             Map<String, String> mergedParams = stepModel.params();
             String modelName = resolveVariables(resolveModelName(mergedParams, modelType));
@@ -754,9 +754,7 @@ class CascadingModelExecutor {
                         : Math.min(stepDeadline - clock.getAsLong(), remainingForStep);
                 ChatModel chatModel = lookupWithin(lookupBudgetMs == Long.MAX_VALUE ? null : lookupBudgetMs,
                         () -> {
-                            // On the configured text: the rendered one no longer shows a variable.
-                            registry.requireNotSteeredByTemplate(modelType, mergeParams(task.getParameters(), step.getParameters(),
-                                    task.getType() != null ? globalVariableResolver.resolveValue(task.getType()) : null, modelType));
+                            requireNotSteered(step, task, modelType);
                             return registry.getOrCreate(modelType, modelParams, LlmTask.secretAccessOf(memory));
                         });
                 if (streamingModel == null) {
@@ -1283,10 +1281,27 @@ class CascadingModelExecutor {
     /**
      * Resolve one step's model exactly as the cascade does, for the cascade itself
      * and for the HITL resume of a pause raised inside that step — two copies of
-     * this would drift, and the resume is the one nobody tests by hand.
+     * this would drift, and the resume is the one nobody tests by hand. Refuses a
+     * restricted provider an editor's template points; the cascade does that inside
+     * its step, so that a refused step escalates.
      */
     StepModel resolveStepModel(CascadeStep step, LlmConfiguration.Task task, Map<String, String> baseParams,
-                               Map<String, Object> templateDataObjects, IConversationMemory memory, String what) {
+                               Map<String, Object> templateDataObjects, IConversationMemory memory, String what)
+            throws ChatModelRegistry.UnsupportedLlmTaskException {
+        StepModel stepModel = mergeStepModel(step, task, baseParams, templateDataObjects, memory, what);
+        requireNotSteered(step, task, stepModel.modelType());
+        return stepModel;
+    }
+
+    // On the configured text: the rendered one no longer shows a variable.
+    private void requireNotSteered(CascadeStep step, LlmConfiguration.Task task, String modelType)
+            throws ChatModelRegistry.UnsupportedLlmTaskException {
+        registry.requireNotSteeredByTemplate(modelType, mergeParams(task.getParameters(), step.getParameters(),
+                task.getType() != null ? globalVariableResolver.resolveValue(task.getType()) : null, modelType));
+    }
+
+    StepModel mergeStepModel(CascadeStep step, LlmConfiguration.Task task, Map<String, String> baseParams,
+                             Map<String, Object> templateDataObjects, IConversationMemory memory, String what) {
         // #8: resolve step type through global variables (parity with the standard
         // path).
         String rawType = step.getType() != null ? step.getType() : task.getType();
