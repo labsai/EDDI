@@ -1,0 +1,33 @@
+## Team libraries: leavers, contributor erasure, orphaned teams (2026-12-23)
+
+**Repo:** EDDI (`feat/doc-team-library-lifecycle`) — WP-5b.3 of the document plan.
+
+**What changed**
+
+- **Startup guard.** `eddi.documents.team-library.on-contributor-erasure` = `keep` or `delete`, without a default.
+  With the team library on and the value missing or invalid, EDDI does not start and names the property and both
+  values. With the team library off (the default) nothing is checked.
+- **Erasure of a contributor.** `TeamContributionsGdprParticipant`: `keep` leaves the documents with the team and
+  pseudonymizes the contributor (`teamDocumentsRetained`); `delete` deletes them (`teamDocumentsDeleted`). In both, the
+  person also goes as approver, as the one a document was added for, and as the uploader the file and its views record.
+- **`reviewItems`.** `IGdprParticipant` can list what it kept; `GdprDeletionResult` and the MCP tool `delete_user_data`
+  return the list. The compliance entry records only how many there are.
+- **Leavers.** The grants a conversation holds on documents of a team its user has left are withdrawn when the user's
+  own token next reaches the conversation: before an LLM task, and before a file is downloaded.
+- **Orphaned teams.** Team libraries are now registered with their team. When the team no longer exists the documents
+  are for administrators only, and are deleted after `eddi.documents.team-library.orphan-grace-days` (90).
+- **Team retention.** The team setting `retentionDays` (and the operator's bound) is enforced by the
+  `document-library-reaper`; an active team document shows its `expiresAt`.
+
+**Not in this change:** erasure of the workspace handoff records (WP-7.4), and what the Platform Operator says about
+team libraries (WP-5b.5).
+
+See [GDPR](../gdpr-compliance.md#documents-added-to-a-teams-library) and
+[Workspaces](../workspaces.md#team-document-libraries).
+
+```decision-log
+| 2026-12-23 | `on-contributor-erasure` has no default; the team library does not start without it | Keeping and deleting a leaver's documents are both defensible, and neither can be undone for the other | Defaulting to `keep`: a deployment would hold leavers' documents without anybody having decided it |
+| 2026-12-23 | Review items are found again by the stored pseudonym, not remembered by the participant | Participants are singletons: nothing leaks between concurrent erasures, and a repeated erasure lists the same documents | Collecting the items during the erase |
+| 2026-12-23 | A team counts as gone only when a working user directory that knows other teams knows nobody in it | The only evidence of a team is people's sign-in; an outage or a broken claim mapping must not delete a library | Also counting agents or groups filed in the space as proof that the team exists: they outlive a team |
+| 2026-12-23 | Grants of leavers are withdrawn on the user's own token only | A turn of an approver or a schedule has no teams, which means unknown, not left | Pruning from the user directory's last-seen teams |
+```

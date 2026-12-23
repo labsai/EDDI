@@ -53,7 +53,7 @@ the cascade actually finished:
 > steps that did not run. Some of the user's data is still there: re-run the
 > erasure and do not report it to the data subject as done. A cascade in which
 > every step succeeded answers **200** with an empty `failedSteps`.
-> Besides the step names above, `failedSteps` can also name `clusterStop`, `erasureTombstone`, `asyncWriteDrain`, `asyncWriteConversations`, `asyncWritePending`, `autoVaultedSecrets`, `deadLetters`, `logBuffer` and a participant by its name (`alerts`, `personalSpaceResources`, `configurationOwnership`, `conversationRatings`, `toolQuotas`, `documentSpend`, `documentJobs`, `libraryDocuments`, `libraryPendingBlobDeletes`, `groupOutcomes`, ...). The dead-letter purge runs in single-node mode too, not only in a cluster.
+> Besides the step names above, `failedSteps` can also name `clusterStop`, `erasureTombstone`, `asyncWriteDrain`, `asyncWriteConversations`, `asyncWritePending`, `autoVaultedSecrets`, `deadLetters`, `logBuffer` and a participant by its name (`alerts`, `personalSpaceResources`, `configurationOwnership`, `conversationRatings`, `toolQuotas`, `documentSpend`, `documentJobs`, `libraryDocuments`, `libraryPendingBlobDeletes`, `teamDocumentsRetained`, `teamDocumentsDeleted`, `groupOutcomes`, ...). `teamDocumentsRetainedReviewItems` means that the documents were pseudonymized but their review list could not be read: re-run the erasure to get it. The dead-letter purge runs in single-node mode too, not only in a cluster.
 >
 > The step names are `auditRewrite`, `inFlightConversations`, `runningGroupDiscussions`,
 > `userMemories`, `restrictionCache`, `conversationIdLookup`,
@@ -67,6 +67,14 @@ the cascade actually finished:
 > see: the id resolution the per-conversation sweeps depend on failed, so those
 > sweeps ran over nothing and their zero counts mean "not attempted", not
 > "nothing to do".
+
+> **Work through `reviewItems`.** It lists what the erasure **kept** and what can still be about the
+> person, one line per item: today the documents they added to a team's library, as
+> `team:<path>/<slug> (document kept; contributor pseudonymized)`. Nobody but a human can tell whether such a
+> document holds their data. An item changes neither `complete` nor the status code. It names no user id, but
+> a document's name can itself name a person, so treat the response as personal data. The compliance entry in
+> the audit ledger holds only the number of items (`reviewItemsCount`). See
+> [Documents added to a team's library](#documents-added-to-a-teams-library).
 
 > **Read `notices` too.** A notice is data a step deliberately did not reach,
 > with the remedy; it is not a failure, so it changes neither `complete` nor the
@@ -535,6 +543,41 @@ each of their conversations, and every node drains its asynchronous writers — 
     also carries a notice saying the sweeper retries them; the notice is left out when the pending count
     cannot be read at that moment. Re-run the erasure once the sweep has finished; it then
     reports `0` and completes
+
+#### Documents added to a team's library
+
+A document a person adds to a [team's library](workspaces.md#team-document-libraries) belongs to the team. What an
+erasure does with it is the operator's decision, and it has **no default**: with
+`eddi.documents.team-library.enabled=true`, EDDI does not start until
+`eddi.documents.team-library.on-contributor-erasure` is one of
+
+| Value | What an erasure does | In the result |
+| --- | --- | --- |
+| `keep` (**recommended**) | The document and everything derived from it stay with the team. The person is replaced by their erasure pseudonym as the contributor | `additionalDeleted.teamDocumentsRetained` counts the documents, and `reviewItems` lists each one |
+| `delete` | Every document the person added to any team is permanently deleted, soft-removed ones included, with everything derived from it, its jobs and the grants on it | `additionalDeleted.teamDocumentsDeleted` counts them |
+
+**Why `keep` is recommended.** A handbook or a contract does not stop being the team's because the person who
+uploaded it is gone, and `delete` cannot be undone. The price of `keep` is work: a kept document can still be
+*about* the person — their CV, a letter to them — and its title or file name can name them. So an erasure under
+`keep` is finished only when somebody has looked at every line of `reviewItems` and removed the documents that hold
+the person's data (`DELETE /documentlibrary/documents/{ref}?team=…` as an administrator; it is purged after the
+grace period).
+
+In both cases the person also goes from documents **other people** added: as the approver, as the one a document
+was added for, and as the uploader recorded on the file and its views. These are not counted or listed.
+
+- **Repeatable.** A second erasure under `keep` counts and lists the same documents again, found by the pseudonym.
+  After the audit signing key was rotated the pseudonym is a new one, and documents of earlier erasures are no longer listed.
+  Changing the value to `delete` and erasing again also deletes what an earlier erasure kept, within the same limit.
+- **Partial failure.** Under `delete`, a document that cannot be deleted, or whose bytes still wait in a blob
+  backend, makes `teamDocumentsDeleted` a failed step; the others are deleted all the same. Retry the erasure. The
+  retry finds the documents that are left; it no longer sees bytes of documents already deleted, which the hourly
+  [reaper](scheduling.md#document-library-reaper) finishes.
+- **Background jobs** the person started or requested on a team's document are cancelled and deleted
+  (`documentJobs`); under `delete`, so are other members' jobs on the deleted document.
+- **Feature switched off.** Documents left in a library are still erased. Without the property the step
+  `teamDocuments` fails, and says so, when the person added any.
+- **Not exported.** The export does not list documents a person gave to a team.
 
 #### The erasure guarantee for asynchronously written data
 
