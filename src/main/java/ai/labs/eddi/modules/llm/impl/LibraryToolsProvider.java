@@ -21,6 +21,7 @@ import ai.labs.eddi.engine.hitl.tools.MandatoryApproval;
 import ai.labs.eddi.engine.hitl.tools.MandatoryApprovalRule;
 import ai.labs.eddi.engine.attachments.ConversationListing;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
+import ai.labs.eddi.engine.memory.AttachmentContextExtractor.WithheldFiles;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.IConversationMemory.IWritableConversationStep;
 import ai.labs.eddi.engine.memory.IData;
@@ -232,8 +233,12 @@ class LibraryToolsProvider implements ToolSourceProvider {
         if (attachmentStore == null) {
             return Optional.empty();
         }
-        Set<String> withheld = AttachmentContextExtractor.withheldStorageRefsIncludingCurrentStep(offer.memory());
-        ConversationListing listing = ConversationListing.of(offer.memory().getConversationId(), attachmentStore, withheld,
+        WithheldFiles withheld = AttachmentContextExtractor.withheldFiles(offer.memory(), attachmentStore);
+        if (withheld.unresolved()) {
+            // Not known to be clear of a refused turn: no file is named to the approver.
+            return Optional.empty();
+        }
+        ConversationListing listing = ConversationListing.of(offer.memory().getConversationId(), attachmentStore, withheld.refs(),
                 AttachmentContextExtractor.recordedDerived(offer.memory()));
         ConversationListing.Entry root = LibrarySaveTool.lookup(null, file, listing, "Not added").root();
         return root == null ? Optional.empty() : Optional.of(new AddFile(root.rootRef(), root.displayName(), root.sizeBytes()));
@@ -373,7 +378,7 @@ class LibraryToolsProvider implements ToolSourceProvider {
         // so
         // its listing and opening ask again; a 1:1 turn's facts are its own token's.
         Supplier<TeamLibraryTurn> readTeams = groupConversationId != null && !groupConversationId.isBlank() ? decideTeams : () -> teams;
-        tools.add(new LibraryTools(memory, library, caller, changes, maxChanges, TurnCounter.onStep(memory, LibraryTools.KEY_OPENS),
+        tools.add(new LibraryTools(memory, attachmentStore, library, caller, changes, maxChanges, TurnCounter.onStep(memory, LibraryTools.KEY_OPENS),
                 effectiveSettings.libraryMaxOpensPerTurn(), config.memoryCard(), origin, readTeams));
         if (config.promote() == EffectiveDocumentsConfig.Promote.TOOL) {
             Set<Scope> offered = DocumentLibraryService.offeredScopes(config, effectiveSettings.libraryAllowedScopes());
