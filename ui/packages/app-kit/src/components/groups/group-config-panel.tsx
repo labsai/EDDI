@@ -826,6 +826,7 @@ export function GroupConfigPanel({
             )}
             {config.documentSplit?.enabled === true && (
               <InfoRow
+                testId="group-summary-document-split"
                 label={t("groups.documentSplit.title", "Split a document across the team")}
                 value={t("groups.documentSplit.summary", "one task per chapter, {{perMember}} per member", {
                   perMember: config.documentSplit.maxUnitsPerMember ?? DOCUMENT_SPLIT_DEFAULTS.maxUnitsPerMember,
@@ -834,6 +835,7 @@ export function GroupConfigPanel({
             )}
             {config.attachmentConfig?.allowMemberSharing === true && (
               <InfoRow
+                testId="group-summary-member-sharing"
                 label={t("groups.attachmentConfig.title", "Members may share files")}
                 value={t("groups.attachmentConfig.summary", "max {{n}} files/discussion", {
                   n: config.attachmentConfig.maxSharedPerDiscussion ?? MEMBER_SHARING_DEFAULT_MAX,
@@ -943,9 +945,9 @@ export function GroupConfigPanel({
   );
 }
 
-function InfoRow({ label, value }: { label: string; value: string }) {
+function InfoRow({ label, value, testId }: { label: string; value: string; testId?: string }) {
   return (
-    <div className="flex items-center justify-between text-xs">
+    <div className="flex items-center justify-between text-xs" data-testid={testId}>
       <span className="text-muted-foreground">{label}</span>
       <span className="font-medium text-foreground">{value}</span>
     </div>

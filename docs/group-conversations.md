@@ -1418,7 +1418,8 @@ The model accepts the keys, so a client may send the full shape.
 merge, chapters per member, parallel chapters, the cost ceiling per chapter and the failure policy, plus the
 capacity rule for the group's members. A field left empty is not written, so the default applies; `split.*`,
 `waitForStructure` and `retryOnOtherMember` have no control and are kept as stored. Turning the switch off removes
-the block. The estimate is not shown there: there is no endpoint for it, and a run above the ceiling is refused when
+the block. Two blocks stay, because their split still decides how configured tasks' file parts resolve: one that sets
+`split` is saved with `enabled: false`, and one that was already off when loaded is kept as stored. The estimate is not shown there: there is no endpoint for it, and a run above the ceiling is refused when
 it starts.
 
 **How it runs.** At the PLAN phase (or an EXECUTE phase with no PLAN before it), after the configured `tasks`:

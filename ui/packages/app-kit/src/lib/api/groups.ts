@@ -263,10 +263,22 @@ export function getGroupCurrentVersion(id: string): Promise<number> {
   return api.get<number>(`/groupstore/groups/${seg(id)}/currentversion`);
 }
 
+/**
+ * Member roles trimmed, a blank one removed: the backend compares a member's role
+ * as stored, but strips the name after `ROLE:`, so a padded role matches nothing.
+ */
+function withTrimmedRoles(config: AgentGroupConfiguration): AgentGroupConfiguration {
+  if (!config.members) return config;
+  return {
+    ...config,
+    members: config.members.map((m) => (typeof m?.role === "string" ? { ...m, role: m.role.trim() || null } : m)),
+  };
+}
+
 export function createGroup(
   config: AgentGroupConfiguration
 ): Promise<{ location: string }> {
-  return api.post<{ location: string }>("/groupstore/groups", config);
+  return api.post<{ location: string }>("/groupstore/groups", withTrimmedRoles(config));
 }
 
 export function updateGroup(
@@ -274,7 +286,7 @@ export function updateGroup(
   version: number,
   config: AgentGroupConfiguration
 ): Promise<{ location: string }> {
-  return api.put(`/groupstore/groups/${seg(id)}?version=${version}`, config);
+  return api.put(`/groupstore/groups/${seg(id)}?version=${version}`, withTrimmedRoles(config));
 }
 
 /**

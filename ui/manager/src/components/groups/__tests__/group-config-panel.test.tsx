@@ -438,8 +438,8 @@ describe("GroupConfigPanel", () => {
       );
 
       expect(screen.queryByTestId("group-advanced-none")).not.toBeInTheDocument();
-      expect(screen.getByText("one task per chapter, 6 per member")).toBeInTheDocument();
-      expect(screen.getByText("max 4 files/discussion")).toBeInTheDocument();
+      expect(screen.getByTestId("group-summary-document-split")).toHaveTextContent("one task per chapter, 6 per member");
+      expect(screen.getByTestId("group-summary-member-sharing")).toHaveTextContent("max 4 files/discussion");
     });
 
     it("keeps the advanced editor open when another editor is requested", async () => {

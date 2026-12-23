@@ -64,17 +64,43 @@ export function withSplitValue(block: DocumentSplitConfig | null | undefined, pa
   return copy as DocumentSplitConfig;
 }
 
+/** One code point's simple case mapping, as Java's `Character` methods give it. */
+function simpleCase(char: string, map: (c: string) => string): string {
+  const mapped = map(char);
+  const first = String.fromCodePoint(mapped.codePointAt(0)!);
+  // A multi-character result has no simple upper case (ß); the one multi-character
+  // lower case (İ) starts with its simple one.
+  return first === mapped ? mapped : map === toLower ? first : char;
+}
+const toUpper = (c: string) => c.toUpperCase();
+const toLower = (c: string) => c.toLowerCase();
+
+/** Java's `String.equalsIgnoreCase`, which is how the backend matches a role. */
+export function sameRole(a: string, b: string): boolean {
+  const left = Array.from(a);
+  const right = Array.from(b);
+  return (
+    left.length === right.length &&
+    left.every((c, i) => {
+      const u = simpleCase(c, toUpper);
+      const v = simpleCase(right[i]!, toUpper);
+      return u === v || simpleCase(u, toLower) === simpleCase(v, toLower);
+    })
+  );
+}
+
 /**
  * How many members take chapters — the backend's `DocumentSplitSource.takers`:
- * for `ROLE:<name>` the non-HUMAN members of that role (case-insensitive); else
+ * for `ROLE:<name>` the non-HUMAN members of that role (case-insensitive; the
+ * member's role is read trimmed, as `createGroup`/`updateGroup` send it); else
  * every non-HUMAN member without the moderator, unless no one else is left.
  */
 export function chapterTakers(config: Pick<AgentGroupConfiguration, "members" | "moderatorAgentId">, assign: string | null | undefined): number {
   const agents = (config.members ?? []).filter((m) => m && m.memberType !== "HUMAN" && m.agentId);
   const ids = new Set<string>();
   if (assign?.startsWith(ROLE_PREFIX)) {
-    const role = assign.slice(ROLE_PREFIX.length).trim().toLowerCase();
-    for (const m of agents) if (role && (m.role ?? "").toLowerCase() === role) ids.add(m.agentId);
+    const role = assign.slice(ROLE_PREFIX.length).trim();
+    for (const m of agents) if (role && sameRole((m.role ?? "").trim(), role)) ids.add(m.agentId);
     return ids.size;
   }
   for (const m of agents) if (m.agentId !== config.moderatorAgentId) ids.add(m.agentId);
@@ -87,7 +113,7 @@ export function memberRoles(config: Pick<AgentGroupConfiguration, "members">): s
   const roles: string[] = [];
   for (const m of config.members ?? []) {
     const role = m?.memberType !== "HUMAN" ? m?.role?.trim() : undefined;
-    if (role && !roles.some((r) => r.toLowerCase() === role.toLowerCase())) roles.push(role);
+    if (role && !roles.some((r) => sameRole(r, role))) roles.push(role);
   }
   return roles;
 }

@@ -24,9 +24,10 @@ import {
  * Writes are minimal: a field the designer did not touch stays absent (the
  * placeholder shows the default), and keys the panel does not render
  * (`split.*`, `waitForStructure`, `retryOnOtherMember`) ride along untouched.
- * Turning the switch off removes the block — unless the stored block was
- * not enabled to begin with, in which case it comes back exactly as stored
- * (a stored `split` still decides how configured tasks' file parts resolve).
+ * Turning the switch off removes the block, with two exceptions, both because a
+ * `split` decides how configured tasks' file parts resolve: a block with a
+ * `split` stays, with `enabled: false`; a stored block that was not enabled to
+ * begin with comes back exactly as stored.
  *
  * The cost estimate is the server's: there is no endpoint for it, so the help
  * text says what happens instead of computing a number here.
@@ -60,7 +61,8 @@ export function GroupDocumentSplitSection({
     if (on) onChange({ ...(droppedRef.current ?? value ?? {}), enabled: true });
     else {
       droppedRef.current = value;
-      onChange(stored?.enabled === true ? undefined : stored);
+      if (stored?.enabled !== true) onChange(stored);
+      else onChange(value?.split ? { ...value, enabled: false } : undefined);
     }
   };
 
@@ -77,7 +79,7 @@ export function GroupDocumentSplitSection({
   /** A stored value the select does not offer: shown and kept, never coerced. */
   const storedOption = (current: string | null | undefined, offered: readonly string[]) =>
     current && !offered.includes(current) ? (
-      <option value={current}>
+      <option value={current} data-testid="split-stored-option">
         {t("groups.documentSplit.storedValue", "{{value}} (stored; not offered in this version)", { value: current })}
       </option>
     ) : null;
@@ -254,7 +256,7 @@ export function GroupDocumentSplitSection({
                         {r}
                       </option>
                     ))}
-                    {storedRole && !roles.some((r) => r.toLowerCase() === storedRole.toLowerCase()) && (
+                    {storedRole && !roles.includes(storedRole) && (
                       <option value={storedRole}>{storedRole}</option>
                     )}
                   </select>

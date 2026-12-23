@@ -156,6 +156,19 @@ describe("GroupDocumentSplitSection", () => {
     expect("documentSplit" in savedConfig()).toBe(false);
   });
 
+  it("keeps a custom split, with enabled false, when an enabled block is switched off", () => {
+    // Configured tasks' file parts resolve under the block's split, so removing it
+    // would renumber the units they name.
+    render(makeConfig({ documentSplit: { enabled: true, split: { strategy: "PAGES", pagesPerUnit: 5 }, maxUnitsPerMember: 3 } }));
+    fireEvent.click(screen.getByTestId("split-enable"));
+    save();
+    expect(savedConfig().documentSplit).toEqual({
+      enabled: false,
+      split: { strategy: "PAGES", pagesPerUnit: 5 },
+      maxUnitsPerMember: 3,
+    });
+  });
+
   it("brings every key back when switched off and on again", () => {
     const config = makeConfig({
       documentSplit: { enabled: true, split: { strategy: "PAGES" }, waitForStructure: false, maxUnitsPerMember: 3 },
@@ -195,7 +208,7 @@ describe("GroupDocumentSplitSection", () => {
     expect([...assign.options].map((o) => o.value)).toEqual(["", "ROUND_ROBIN", "ROLE", "BID"]);
     expect([...merge.options].map((o) => o.value)).toEqual(["", "MODERATOR_SYNTHESIS", "CONCATENATE", "HIERARCHICAL"]);
     expect(assign.value).toBe("BID");
-    expect(within(assign).getByText(/stored; not offered/)).toBeInTheDocument();
+    expect(within(assign).getByTestId("split-stored-option")).toHaveTextContent(/stored; not offered/);
     save();
     expect(savedConfig().documentSplit).toEqual({ enabled: true, assign: "BID", merge: { strategy: "HIERARCHICAL" } });
   });
@@ -217,6 +230,40 @@ describe("GroupDocumentSplitSection", () => {
     expect((screen.getByTestId("split-role") as HTMLSelectElement).value).toBe("Gone");
     expect(screen.getByTestId("split-error-members")).toBeInTheDocument();
     expect(screen.getByTestId("adv-save")).toBeDisabled();
+  });
+
+  it("offers a stored role in its own casing and keeps it selected", () => {
+    render(makeConfig({ documentSplit: { enabled: true, assign: "ROLE:reviewer" } }));
+    const role = screen.getByTestId("split-role") as HTMLSelectElement;
+    expect([...role.options].map((o) => o.value)).toEqual(["Lead", "Reviewer", "Writer", "reviewer"]);
+    expect(role.value).toBe("reviewer");
+    expect(screen.queryByTestId("split-error-members")).not.toBeInTheDocument();
+  });
+
+  it("compares roles as the backend's equalsIgnoreCase does", () => {
+    const takers = (role: string, assigned: string) =>
+      chapterTakers({ members: [member("a", role)], moderatorAgentId: "" }, `ROLE:${assigned}`);
+    expect(takers("\u0130", "i")).toBe(1); // Turkish dotted capital I
+    expect(takers("\u03a3", "\u03c2")).toBe(1); // Greek final sigma
+    expect(takers("\u00df", "SS")).toBe(0);
+  });
+
+  it("counts a padded member role, which the save trims", () => {
+    const config = { members: [member("a", " Reviewer ")], moderatorAgentId: "" };
+    expect(chapterTakers(config, "ROLE:Reviewer")).toBe(1);
+  });
+
+  it("does not hold back sharing switched off for a split the server accepts", () => {
+    const config = makeConfig({
+      members: [...MEMBERS, member("d", "\u0130")],
+      documentSplit: { enabled: true, assign: "ROLE:i" },
+      attachmentConfig: { allowMemberSharing: true },
+    });
+    render(config);
+    fireEvent.click(screen.getByTestId("sharing-enable"));
+    save();
+    expect("attachmentConfig" in savedConfig()).toBe(false);
+    expect(savedConfig().documentSplit).toBe(config.documentSplit);
   });
 
   it("states the capacity rule with the members the backend hands chapters to", () => {
