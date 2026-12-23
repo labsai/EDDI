@@ -7,6 +7,7 @@ import { server } from "@eddi/app-kit/test/mocks/server";
 import { resetDocumentLibraryMock } from "@eddi/app-kit/test/mocks/document-library-handlers";
 import { ChatMessage } from "@eddi/app-kit/components/chat/chat-message";
 import type { MessageAttachment } from "@eddi/app-kit/lib/api/chat";
+import { useLibraryDocuments } from "@eddi/app-kit/hooks/use-document-library";
 import { AttachmentSaveAction, ChatFilesButton } from "@/components/workforce/chat-library-actions";
 
 vi.mock("sonner", () => ({
@@ -34,6 +35,12 @@ const bubble = () =>
     />,
   );
 
+/** An open list of library documents, which a save refreshes too. */
+function OpenLibrary() {
+  const { data } = useLibraryDocuments({ team: null });
+  return data ? <p>library read</p> : null;
+}
+
 describe("saving a chat's file to the library", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -53,6 +60,40 @@ describe("saving a chat's file to the library", () => {
     await waitFor(() => expect(screen.queryByTestId("save-to-library-dialog")).not.toBeInTheDocument());
     await waitFor(() => expect(screen.queryByTestId("attachment-save")).not.toBeInTheDocument());
     expect(toast.success).toHaveBeenCalledWith("Saved “document.pdf” to the library");
+  });
+
+  it("confirms the save although the chat's list drops the file before the library list is read again", async () => {
+    const files = listing("attachment-1");
+    let saved = false;
+    let releaseLibrary = () => {};
+    const libraryHeld = new Promise<void>((resolve) => (releaseLibrary = resolve));
+    server.use(
+      http.get("*/documentlibrary/documents", async () => {
+        if (saved) await libraryHeld;
+        return undefined;
+      }),
+      http.post("*/documentlibrary/documents", () => {
+        saved = true;
+        files.clear();
+        return undefined;
+      }),
+    );
+    const user = userEvent.setup();
+    renderWithProviders(
+      <>
+        <OpenLibrary />
+        <AttachmentSaveAction conversationId="c1" attachment={FILE} agentName="Support" />
+      </>,
+    );
+    await screen.findByText("library read");
+    await user.click(await screen.findByTestId("attachment-save"));
+    await user.click(await screen.findByTestId("save-to-library-submit"));
+    // The file has left the chat's list; the save itself is not settled yet.
+    await waitFor(() => expect(screen.queryByTestId("attachment-save")).not.toBeInTheDocument());
+    expect(toast.success).not.toHaveBeenCalled();
+    releaseLibrary();
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Saved “document.pdf” to the library"));
+    expect(screen.queryByTestId("save-to-library-dialog")).not.toBeInTheDocument();
   });
 
   it("offers no team while team libraries are off, though the person is in one", async () => {
