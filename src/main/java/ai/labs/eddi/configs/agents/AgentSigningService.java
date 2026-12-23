@@ -325,10 +325,10 @@ public class AgentSigningService {
 
     /**
      * As {@link #generateKey(String, String, int, SignatureAlgorithm)}, with the
-     * default algorithm, Ed25519.
+     * default algorithm, {@link SignatureAlgorithm#DEFAULT_FOR_NEW_KEYS}.
      */
     public GeneratedKey generateKey(String tenantId, String agentId, int fromVersion) throws AgentSigningException {
-        return generateKey(tenantId, agentId, fromVersion, SignatureAlgorithm.ED25519);
+        return generateKey(tenantId, agentId, fromVersion, SignatureAlgorithm.DEFAULT_FOR_NEW_KEYS);
     }
 
     /**

@@ -188,8 +188,8 @@ public interface IRestAgentStore extends IRestVersionInfo {
     @Produces(MediaType.APPLICATION_JSON)
     @RolesAllowed("eddi-admin")
     @Operation(operationId = "createAgentSigningKey", summary = "Generate a signing key for this agent",
-               description = "Creates a key pair for the agent: Ed25519 unless algorithm says ML-DSA-65 or ML-DSA-87 (FIPS 204, "
-                       + "post-quantum; signatures of 3,309 and 4,627 bytes against 64). A key weaker than the agent's minimum "
+               description = "Creates a key pair for the agent: ML-DSA-65 unless algorithm says ML-DSA-87 (both FIPS 204, "
+                       + "post-quantum; signatures of 3,309 and 4,627 bytes) or Ed25519 (classical, 64 bytes). A key weaker than the agent's minimum "
                        + "signature algorithm (security.minimumSignatureAlgorithm, or the deployment's "
                        + "eddi.agents.signing.minimum-algorithm) or than the agent's newest key is refused, so one Ed25519 key "
                        + "cannot quietly downgrade an agent. Generating a key also gives the key it replaces an expiry "
@@ -220,7 +220,7 @@ public interface IRestAgentStore extends IRestVersionInfo {
                                          description = "The agent's current version; 0 means current.")
                               @QueryParam("version") Integer version,
                               @Parameter(name = "algorithm", example = "ML-DSA-65",
-                                         description = "Ed25519 (the default when absent), ML-DSA-65 or ML-DSA-87.")
+                                         description = "ML-DSA-65 (the default when absent), ML-DSA-87 or Ed25519.")
                               @QueryParam("algorithm") String algorithm);
 
     @POST

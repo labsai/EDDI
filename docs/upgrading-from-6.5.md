@@ -634,6 +634,22 @@ path, where the missing agent is refused, and, after `eddi.schedule.max-retries`
   `audit-checkpoints` without being the server's row blocks creation: EDDI logs a warning and writes no
   checkpoints until you rename or delete it.
 
+### New agent signing keys are ML-DSA-65: generate them only after every node runs 6.8
+
+Agent signing keys can use a post-quantum algorithm from 6.8 on, and that is now the default:
+**Generate signing key** in the Manager, and `POST /agentstore/agents/{id}/signing-keys` without
+`algorithm`, create an `ML-DSA-65` key. Up to 6.7 every key was Ed25519. Existing keys keep signing and
+verifying, and nothing is rotated by the upgrade.
+
+- **Rollout order.** A node older than 6.8 reads an ML-DSA key as malformed and refuses to save that agent
+  with `400`. Finish the rolling upgrade before you generate a key for any agent. If a key is needed
+  while old nodes are left, ask for `algorithm=Ed25519`.
+- **Rolling back.** An agent whose newest key is ML-DSA cannot be saved by a pre-6.8 node either.
+- **Storage.** A signing agent writes about 13 KB more audit data per turn with ML-DSA-65 than unsigned,
+  and its group transcripts reach MongoDB's 16 MB document limit sooner. See
+  [Agent Signing → Storage](agent-signing.md#storage).
+- **Scripts** that generate keys and expect an Ed25519 public key must now pass `algorithm=Ed25519`.
+
 ### Slack channels still declared on an agent
 
 Applies only if a deployed agent still carries the deprecated `channels` list

@@ -5,6 +5,7 @@
 package ai.labs.eddi.configs.agents;
 
 import ai.labs.eddi.configs.agents.crypto.AgentPublicKey;
+import ai.labs.eddi.configs.agents.crypto.SignatureAlgorithm;
 import ai.labs.eddi.configs.agents.crypto.SignedEnvelope;
 import ai.labs.eddi.secrets.ISecretProvider;
 import ai.labs.eddi.secrets.model.SecretMetadata;
@@ -875,7 +876,7 @@ class AgentSigningServiceTest {
 
     @Test
     void isEd25519PublicKey_acceptsOnlyAnEd25519PublicKey() throws Exception {
-        var generated = signingService.generateKey("tenant-1", "agent-1", 1);
+        var generated = signingService.generateKey("tenant-1", "agent-1", 1, SignatureAlgorithm.ED25519);
         String rsaPublicKey = Base64.getEncoder().encodeToString(KeyPairGenerator.getInstance("RSA").generateKeyPair().getPublic().getEncoded());
 
         assertTrue(AgentSigningService.isEd25519PublicKey(generated.publicKeyB64()));

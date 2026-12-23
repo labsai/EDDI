@@ -45,7 +45,7 @@ function optionNamed(select: HTMLElement, name: string): HTMLOptionElement {
 }
 
 describe("SecurityIdentitySection — signature algorithm of a new key", () => {
-  it("generates Ed25519 by default, and the algorithm chosen when one is", async () => {
+  it("generates ML-DSA-65 by default, and the algorithm chosen when one is", async () => {
     const user = userEvent.setup();
     const action = actions();
     renderSection({ identity: {} }, action);
@@ -53,6 +53,10 @@ describe("SecurityIdentitySection — signature algorithm of a new key", () => {
     await user.click(screen.getByText(/Security & Identity/i));
 
     await user.click(await screen.findByTestId("generate-signing-key"));
+    expect(action.onGenerate).toHaveBeenLastCalledWith("ML-DSA-65");
+
+    await user.selectOptions(screen.getByTestId("signing-key-algorithm-select"), "Ed25519");
+    await user.click(screen.getByTestId("generate-signing-key"));
     expect(action.onGenerate).toHaveBeenLastCalledWith("Ed25519");
 
     await user.selectOptions(screen.getByTestId("signing-key-algorithm-select"), "ML-DSA-87");
@@ -254,7 +258,7 @@ describe("AgentDetailPage — signing-key requests", () => {
     );
   }
 
-  it("sends the chosen algorithm, and leaves the parameter out for the default", async () => {
+  it("sends the algorithm shown, the default included", async () => {
     recordKeyRequests();
     const user = userEvent.setup();
     renderPage("/manage/agentview/agent1", <AgentDetailPage />, "/manage/agentview/:id");
@@ -264,13 +268,13 @@ describe("AgentDetailPage — signing-key requests", () => {
     await user.click(button);
     await waitFor(() => expect(requests).toHaveLength(1));
     expect(requests[0]!.pathname).toMatch(/\/agentstore\/agents\/agent1\/signing-keys$/);
-    expect(requests[0]!.searchParams.has("algorithm")).toBe(false);
+    expect(requests[0]!.searchParams.get("algorithm")).toBe("ML-DSA-65");
 
     await waitFor(() => expect(screen.getByTestId("generate-signing-key")).toBeEnabled());
-    await user.selectOptions(screen.getByTestId("signing-key-algorithm-select"), "ML-DSA-65");
+    await user.selectOptions(screen.getByTestId("signing-key-algorithm-select"), "Ed25519");
     await user.click(screen.getByTestId("generate-signing-key"));
     await waitFor(() => expect(requests).toHaveLength(2));
-    expect(requests[1]!.searchParams.get("algorithm")).toBe("ML-DSA-65");
+    expect(requests[1]!.searchParams.get("algorithm")).toBe("Ed25519");
     expect(requests[1]!.searchParams.get("version")).toBeTruthy();
   });
 

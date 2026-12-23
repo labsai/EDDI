@@ -156,10 +156,13 @@ export interface AgentIdentity {
 
 /**
  * The signature algorithms an agent key can use, weakest first — the order a
- * minimum-algorithm floor compares by. `Ed25519` is the default for a new key.
+ * minimum-algorithm floor compares by.
  */
 export const SIGNATURE_ALGORITHMS = ["Ed25519", "ML-DSA-65", "ML-DSA-87"] as const;
 export type SignatureAlgorithm = (typeof SIGNATURE_ALGORITHMS)[number];
+
+/** The algorithm offered for a new key, and the backend's default when none is sent. */
+export const DEFAULT_SIGNATURE_ALGORITHM: SignatureAlgorithm = "ML-DSA-65";
 
 /**
  * Where `algorithm` ranks in {@link SIGNATURE_ALGORITHMS}. An absent one is
@@ -502,8 +505,9 @@ export function generateAgentSigningKey(
   version: number,
   algorithm?: SignatureAlgorithm
 ): Promise<AgentPublicKey & { location?: string }> {
-  // Left out for the default, so the request is the one every backend knows.
-  const query = algorithm && algorithm !== "Ed25519" ? `&algorithm=${encodeURIComponent(algorithm)}` : "";
+  // Always sent when chosen: which algorithm an absent one means is the backend's
+  // default, which has changed before.
+  const query = algorithm ? `&algorithm=${encodeURIComponent(algorithm)}` : "";
   return api.post<AgentPublicKey & { location?: string }>(
     `/agentstore/agents/${seg(id)}/signing-keys?version=${version}${query}`
   );
