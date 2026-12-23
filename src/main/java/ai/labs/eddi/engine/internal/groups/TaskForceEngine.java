@@ -2060,15 +2060,18 @@ public class TaskForceEngine {
 
     /**
      * Whether a decoded array element looks like a verification verdict: an object
-     * that names a task ({@code subject}, or the {@code id} of one of
-     * {@code tasks}); {@code passed} and {@code feedback} are optional
-     * ({@code passed} defaults to true). Decoding succeeding says nothing about
-     * shape - a {@code Sources: [{"title": ...}]} list in the same reply is a map
-     * too, and counting it made the reply ambiguous, which auto-verified every task
-     * instead of applying the failed verdict.
+     * that names a task by its {@code subject}, or decides ({@code passed}) on the
+     * {@code id} of one of {@code tasks}; {@code feedback} is optional, and so is
+     * {@code passed} beside a subject (it defaults to true). An id alone only
+     * refers to a task: an array of such references beside the verdict must not
+     * make the reply ambiguous. Decoding succeeding says nothing about shape - a
+     * {@code Sources: [{"title": ...}]} list in the same reply is a map too, and
+     * counting it made the reply ambiguous, which auto-verified every task instead
+     * of applying the failed verdict.
      */
     private static boolean isVerdictShaped(Object item, List<TaskItem> tasks) {
-        return item instanceof Map<?, ?> map && (map.get("subject") != null || taskById(tasks, map.get("id")) != null);
+        return item instanceof Map<?, ?> map
+                && (map.get("subject") != null || map.containsKey("passed") && taskById(tasks, map.get("id")) != null);
     }
 
     /**

@@ -35,6 +35,7 @@ import ai.labs.eddi.modules.templating.ITemplatingEngine;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
@@ -619,6 +620,29 @@ class TaskForceEngineTest {
         assertEquals(SharedTaskList.TaskStatus.FAILED, gc.getTaskList().findById(only.id()).status(),
                 "a rejection by id alone must not fall through to auto-verify");
         assertTrue(engine.formatVerificationForDisplay("[{}]", false, List.of(only)).contains("❌ **Review logs**: Failed"));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"PASS, true", "PASS, false", "FAIL, true", "FAIL, false"})
+    void anArrayOfTaskReferencesDoesNotHideTheVerdict(AgentGroupConfiguration.UnparseableVerdictPolicy policy, boolean referencesFirst)
+            throws Exception {
+        var gc = taskGc();
+        var rejected = completedTask(gc, "Review logs");
+        var accepted = completedTask(gc, "Ship it");
+        var engine = engine();
+        var mapper = new ObjectMapper();
+        when(jsonSerialization.deserialize(anyString(), eq(List.class))).thenAnswer(inv -> mapper.readValue((String) inv.getArgument(0), List.class));
+        // Names tasks by id, decides nothing about them.
+        String references = "[{\"id\":\"" + rejected.id() + "\",\"evidence\":\"app.log\"}]";
+        String verdict = "[{\"id\":\"" + rejected.id() + "\",\"passed\":false,\"feedback\":\"thin\"},{\"id\":\"" + accepted.id()
+                + "\",\"passed\":true}]";
+        String reply = referencesFirst ? "Read " + references + "\n\nVerdict: " + verdict : "Verdict: " + verdict + "\n\nRead " + references;
+
+        engine.parseAndApplyVerification(gc, List.of(rejected, accepted), reply, null, policy);
+
+        assertEquals(SharedTaskList.TaskStatus.FAILED, statusOf(gc, rejected));
+        assertEquals("thin", gc.getTaskList().findById(rejected.id()).verificationNote());
+        assertEquals(SharedTaskList.TaskStatus.VERIFIED, statusOf(gc, accepted));
     }
 
     @Test

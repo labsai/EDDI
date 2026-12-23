@@ -54,7 +54,8 @@ of a task under review settles that task, so two tasks with the same label can b
 label name different tasks approves neither, and fails both when it rejects; when several entries name a task and one
 of them does so by id, a rejection wins in either order. An entry without a known
 id is matched by its label exactly as before, fail-closed for a shared one. Custom prompts keep working unchanged and
-may use `{task.id}`. See [Group conversations](../group-conversations.md).
+may use `{task.id}`. An entry with a task's id and no label counts only when it carries `passed`: an array that
+merely refers to tasks by id, beside the verdict, does not make the reply ambiguous. See [Group conversations](../group-conversations.md).
 
 ## fix(cluster): a full nonce cache no longer loses an erasure mark (2026-12-23)
 
