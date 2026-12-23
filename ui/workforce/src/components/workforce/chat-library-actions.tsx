@@ -2,7 +2,7 @@ import { useState } from "react";
 import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
 import { useTranslation } from "react-i18next";
-import { BookmarkPlus, Paperclip } from "lucide-react";
+import { BookmarkPlus, Files } from "lucide-react";
 import { AccessibleDialog } from "@eddi/app-kit/components/ui/accessible-dialog";
 import { ConversationFiles } from "@eddi/app-kit/components/library/conversation-files";
 import { SaveToLibraryDialog } from "@eddi/app-kit/components/library/save-to-library-dialog";
@@ -67,7 +67,7 @@ export function ChatFilesButton({ conversationId, agentName }: { conversationId:
         title={t("documentLibrary.chatFiles")}
         data-testid="chat-files"
       >
-        <Paperclip className="h-4 w-4" aria-hidden="true" />
+        <Files className="h-4 w-4" aria-hidden="true" />
       </button>
       {open && (
         <AccessibleDialog open onClose={() => setOpen(false)} title={t("documentLibrary.chatFiles")} testId="chat-files-dialog">
