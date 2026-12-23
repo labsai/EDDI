@@ -59,8 +59,9 @@ somebody else leaves the sources out. What was not changed is listed under known
   can change, so the owner's images could be sent to another server. Refused, as for the embedding model and the store.
 - An import without sources kept the stored ones but not the `multimodal` block that a source reading images needs, and
   was refused. The block is kept with them.
-- `acknowledgedBy` is a user id: it no longer leaves with an export of any knowledge base, and an archive's or a
-  copied one's is not taken over.
+- `acknowledgedBy` is a user id: it no longer leaves with an export of any knowledge base, ordinary ones included. A
+  knowledge base created by an import, an upgrade or a copy records whoever makes it, as a normal create does, instead
+  of the name in the archive or the original.
 
 **Known limits:** against a pgvector server that drops packets instead of refusing them, a borrow can wait 2 seconds
 for each idle pooled connection. A credential of no known shape pasted into a source's folder or filter field leaves

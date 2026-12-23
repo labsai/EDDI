@@ -45,6 +45,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -333,20 +334,23 @@ class KnowledgeBaseOwnerGuardTest {
     }
 
     @Test
-    @DisplayName("who agreed to send images to a provider is not taken from an archive or a copied knowledge base")
-    void acknowledgerIsNotCopied() {
+    @DisplayName("whoever imports or copies a knowledge base is recorded as having agreed to send images to a provider")
+    void acknowledgerIsTheImporter() {
         signIn("bob");
         RagConfiguration personal = PersonalKnowledgeBases.withImages(PersonalKnowledgeBases.ownedBy("alice"));
         guard.adopt(personal);
-        assertNull(PersonalKnowledgeBases.mediaOf(personal).getAcknowledgedBy());
-        assertNull(PersonalKnowledgeBases.mediaOf(personal).getAcknowledgedAt());
-        assertTrue(PersonalKnowledgeBases.mediaOf(personal).isAcknowledgeProviderProcessing());
+        assertEquals("bob", PersonalKnowledgeBases.mediaOf(personal).getAcknowledgedBy());
+        assertNotEquals("2026-12-23T00:00:00Z", PersonalKnowledgeBases.mediaOf(personal).getAcknowledgedAt());
 
         RagConfiguration ordinary = PersonalKnowledgeBases.withImages(PersonalKnowledgeBases.ownedBy(null));
         ordinary.setAudience(null);
         ordinary.getSources().removeFirst();
         guard.adopt(ordinary);
-        assertNull(PersonalKnowledgeBases.mediaOf(ordinary).getAcknowledgedBy());
+        assertEquals("bob", PersonalKnowledgeBases.mediaOf(ordinary).getAcknowledgedBy());
+
+        PersonalKnowledgeBases.mediaOf(ordinary).setEnabled(false);
+        guard.adopt(ordinary);
+        assertNull(PersonalKnowledgeBases.mediaOf(ordinary).getAcknowledgedBy(), "nothing is sent, so nobody agreed to anything");
     }
 
     @Test

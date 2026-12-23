@@ -2484,7 +2484,7 @@ save rather than accepted and ignored.
 | `settings.media.maxMediaBytes` | 20 MB (at most 50 MB) | Larger images are skipped and counted. |
 | `settings.media.acknowledgeProviderProcessing` | `false` | Required. Every image leaves the deployment: it goes to the embedding provider and to the companion model. |
 | `settings.media.acknowledgePaidTier` | `false` | The second acknowledgement (§9 of the plan): required when the deployment sets `eddi.rag.multimodal.require-paid-tier-ack=true`, on save and at run time — the provider keys are on a paid tier, whose terms do not use the content to improve the model. |
-| `settings.media.acknowledgedBy`, `acknowledgedAt` | — | Stamped by the server on the save that gave the acknowledgement — the caller's principal and the time — and kept by later saves while it stands; a value in the request is replaced. Cleared when the acknowledgement is withdrawn. Left out of exports, and not taken over by an import that creates the knowledge base or by a copy; the next save records it. |
+| `settings.media.acknowledgedBy`, `acknowledgedAt` | — | Stamped by the server on the save that gave the acknowledgement — the caller's principal and the time — and kept by later saves while it stands; a value in the request is replaced. Cleared when the acknowledgement is withdrawn. Left out of exports. An import that creates the knowledge base, and a copy, record whoever makes it. |
 
 **Two vectors per image by default.** Under `BOTH` every image is stored as two entries: its native
 image embedding, and its caption embedded as text. Both carry the same text, the same metadata and

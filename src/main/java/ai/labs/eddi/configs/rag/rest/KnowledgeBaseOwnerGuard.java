@@ -9,6 +9,7 @@ import ai.labs.eddi.configs.connections.model.Binding;
 import ai.labs.eddi.configs.rag.IRagStore;
 import ai.labs.eddi.configs.rag.model.IngestionSource;
 import ai.labs.eddi.configs.rag.model.KnowledgeBaseAudience;
+import ai.labs.eddi.configs.rag.model.MediaSourceSettings;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.configs.workflows.model.WorkflowConfiguration;
 import ai.labs.eddi.configs.workflows.rest.RestWorkflowStore;
@@ -29,6 +30,7 @@ import jakarta.ws.rs.ForbiddenException;
 import org.jboss.logging.Logger;
 
 import java.net.URI;
+import java.time.Instant;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -93,8 +95,8 @@ public class KnowledgeBaseOwnerGuard {
 
     /**
      * Drops who acknowledged that media goes to a provider, and when. The server
-     * records it for one deployment and one person, so it neither leaves with an
-     * export nor is taken from an archive or a copied knowledge base.
+     * records it for one deployment and one person, so it does not leave with an
+     * export.
      */
     public static void forgetMediaAcknowledger(RagConfiguration config) {
         if (config == null || config.getSources() == null) {
@@ -104,6 +106,26 @@ public class KnowledgeBaseOwnerGuard {
             if (source != null && source.getSettings() != null && source.getSettings().getMedia() != null) {
                 source.getSettings().getMedia().setAcknowledgedBy(null);
                 source.getSettings().getMedia().setAcknowledgedAt(null);
+            }
+        }
+    }
+
+    /**
+     * Whoever imports or copies a knowledge base that sends media to a provider is
+     * the one who acknowledged that here, as for one they create: what the archive
+     * or the original says about it names somebody else.
+     */
+    private void recordMediaAcknowledger(RagConfiguration config) {
+        forgetMediaAcknowledger(config);
+        if (config.getSources() == null) {
+            return;
+        }
+        String caller = verifiedCaller().orElse("anonymous");
+        for (IngestionSource source : config.getSources()) {
+            MediaSourceSettings media = source == null || source.getSettings() == null ? null : source.getSettings().getMedia();
+            if (media != null && media.isEnabled() && media.isAcknowledgeProviderProcessing()) {
+                media.setAcknowledgedBy(caller);
+                media.setAcknowledgedAt(Instant.now().toString());
             }
         }
     }
@@ -175,8 +197,8 @@ public class KnowledgeBaseOwnerGuard {
             return;
         }
         config.setOwner(null);
-        forgetMediaAcknowledger(config);
         requireEligible(config);
+        recordMediaAcknowledger(config);
         if (!KnowledgeBaseAudience.isOwnerOnly(config)) {
             return;
         }
