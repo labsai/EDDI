@@ -19,6 +19,10 @@
 - **Team retention.** The team setting `retentionDays` (and the operator's bound) is enforced by the
   `document-library-reaper`; an active team document shows its `expiresAt`.
 
+- **Fixed:** on MongoDB, listing the known teams without a search text failed as soon as one person in the user
+  directory was in no team. No team could then ever be told to be gone, and an administrator's empty team search found
+  nothing.
+
 **Not in this change:** erasure of the workspace handoff records (WP-7.4), and what the Platform Operator says about
 team libraries (WP-5b.5).
 
