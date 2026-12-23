@@ -13,8 +13,10 @@ import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.documents.index.DocumentIndexJobs;
 import ai.labs.eddi.engine.documents.job.DocumentJob;
 import ai.labs.eddi.engine.documents.job.DocumentJobService;
+import ai.labs.eddi.engine.documents.job.DocumentProcessing;
 import ai.labs.eddi.engine.documents.library.DocumentLibraryService;
 import ai.labs.eddi.engine.documents.library.LibraryIdentity;
+import ai.labs.eddi.engine.documents.summary.DocumentSummaryService;
 import ai.labs.eddi.engine.memory.ConversationMemory;
 import ai.labs.eddi.engine.memory.ConversationMemoryUtilities;
 import ai.labs.eddi.engine.memory.IConversationMemoryStore;
@@ -54,6 +56,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 
+import static org.mockito.ArgumentMatchers.eq;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -586,7 +589,7 @@ class RestDocumentLibraryTest {
             DocumentJobService service = mock(DocumentJobService.class);
             DocumentJob job = mock(DocumentJob.class);
             when(job.state()).thenReturn(DocumentJob.State.RUNNING);
-            when(service.statusOfRoot(PDF)).thenReturn(List.of(job));
+            when(service.statusOfRootWithout(PDF, DocumentProcessing.NOT_READING)).thenReturn(List.of(job));
             when(jobs.isResolvable()).thenReturn(true);
             when(jobs.get()).thenReturn(service);
             assertEquals("running", rest.readDocument(PDF, null).processingState());
@@ -595,9 +598,26 @@ class RestDocumentLibraryTest {
             DocumentJob index = mock(DocumentJob.class);
             when(index.stages()).thenReturn(DocumentIndexJobs.STAGES);
             when(index.state()).thenReturn(DocumentJob.State.FAILED);
-            when(service.statusOfRoot(PDF)).thenReturn(List.of(index, job));
+            when(service.statusOfRootWithout(PDF, DocumentProcessing.NOT_READING)).thenReturn(List.of(job));
             assertEquals("running", rest.readDocument(PDF, null).processingState());
-            when(service.statusOfRoot(PDF)).thenReturn(List.of(index));
+            when(service.statusOfRootWithout(PDF, DocumentProcessing.NOT_READING)).thenReturn(List.of());
+            assertEquals("none", rest.readDocument(PDF, null).processingState());
+        }
+
+        @Test
+        @DisplayName("a failed summary, newest, does not make the document look failed")
+        void failedSummaryIsNotTheDocuments() {
+            DocumentJobService service = mock(DocumentJobService.class);
+            DocumentJob reading = mock(DocumentJob.class);
+            when(reading.state()).thenReturn(DocumentJob.State.READY);
+            DocumentJob summary = mock(DocumentJob.class);
+            when(summary.stages()).thenReturn(DocumentSummaryService.STAGES);
+            when(summary.state()).thenReturn(DocumentJob.State.FAILED);
+            when(service.statusOfRootWithout(PDF, DocumentProcessing.NOT_READING)).thenReturn(List.of(reading));
+            when(jobs.isResolvable()).thenReturn(true);
+            when(jobs.get()).thenReturn(service);
+            assertEquals("ready", rest.readDocument(PDF, null).processingState());
+            when(service.statusOfRootWithout(PDF, DocumentProcessing.NOT_READING)).thenReturn(List.of());
             assertEquals("none", rest.readDocument(PDF, null).processingState());
         }
 
@@ -605,7 +625,7 @@ class RestDocumentLibraryTest {
         @DisplayName("a failing job store leaves processingState out and does not fail the listing")
         void failingJobStore() {
             DocumentJobService service = mock(DocumentJobService.class);
-            when(service.statusOfRoot(any())).thenThrow(new IllegalStateException("job store down"));
+            when(service.statusOfRootWithout(any(), any())).thenThrow(new IllegalStateException("job store down"));
             when(jobs.isResolvable()).thenReturn(true);
             when(jobs.get()).thenReturn(service);
             var page = rest.listDocuments(null, null, null, null, null, null);

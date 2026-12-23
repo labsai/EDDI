@@ -10,6 +10,7 @@ import dev.langchain4j.data.message.UserMessage;
 import dev.langchain4j.model.chat.ChatModel;
 import ai.labs.eddi.modules.llm.impl.orchestration.ToolContextBudget;
 import ai.labs.eddi.configs.shared.RetryConfiguration;
+import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.modules.llm.bootstrap.LlmModule;
 import ai.labs.eddi.secrets.SecretAccess;
 import dev.langchain4j.model.chat.request.ChatRequest;
@@ -24,6 +25,7 @@ import org.jboss.logging.Logger;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -179,6 +181,16 @@ public class SummarizationService {
     }
 
     /**
+     * {@code type} with global variables resolved as an LLM task resolves them
+     * ({@link ProviderTypes}); empty when it reaches a restricted provider only
+     * through a variable.
+     */
+    public static Optional<String> resolveProviderType(GlobalVariableResolver resolver, String type) {
+        ProviderTypes.Resolution resolution = ProviderTypes.resolveChecked(resolver, type);
+        return resolution.refused() ? Optional.empty() : Optional.ofNullable(resolution.type());
+    }
+
+    /**
      * The parameter key under which {@code provider}'s builder reads the model.
      * <p>
      * The model used to be written as {@code modelName} for every provider — but
@@ -188,7 +200,7 @@ public class SummarizationService {
      * rolling summary with its own {@code llmModel} silently ran on the parent's
      * model instead. Mirrors the keys {@code AgentSetupService} writes.
      */
-    static String modelParameterKey(String provider) {
+    public static String modelParameterKey(String provider) {
         if (provider == null) {
             return "modelName";
         }

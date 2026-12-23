@@ -32,6 +32,7 @@ public final class AlertErrors {
      * {@code eddi.alerts.max-rules-per-agent}.
      */
     public static final String RULE_LIMIT_REACHED = "RULE_LIMIT_REACHED";
+    public static final String RULE_MODIFIED = "RULE_MODIFIED";
     public static final String EVENT_NOT_FOUND = "EVENT_NOT_FOUND";
     /**
      * The caller may not act on this event (an agent-less digest is an

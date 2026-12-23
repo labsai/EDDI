@@ -38,6 +38,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * PostgreSQL {@link IDocumentJobStore}: one row per job in
@@ -227,7 +229,7 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
         ensureSchema();
         String sql = "UPDATE document_jobs SET state = 'QUEUED', attempts = 0, claimed_by = NULL, heartbeat_at = NULL, reason = NULL, "
                 + "acting_user_id = ?, acting_teams = ?, acting_tenant_id = ?, requested_by = ?, windows_done = 0, failed_windows = '{}', "
-                + "pages_done = 0, pages_total = NULL, cost_usd = 0, updated_at = ? WHERE id = ? AND state IN ('FAILED', 'CANCELLED') "
+                + "pages_done = 0, pages_total = NULL, updated_at = ? WHERE id = ? AND state IN ('FAILED', 'CANCELLED') "
                 + "RETURNING " + COLUMNS;
         try (Connection connection = dataSourceInstance.get().getConnection(); PreparedStatement ps = connection.prepareStatement(sql)) {
             ps.setString(1, acting.userId());
@@ -427,6 +429,19 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
             return List.of();
         }
         return query("SELECT " + COLUMNS + " FROM document_jobs WHERE root_ref = ? ORDER BY created_at DESC, id DESC LIMIT ?", rootRef, max);
+    }
+
+    @Override
+    public List<DocumentJob> findByRootWithout(String rootRef, Set<Stage> excluded, int max) {
+        if (max <= 0) {
+            return List.of();
+        }
+        // The stages are stored as their names joined; no name is part of another, and
+        // a
+        // name is an enum constant, never input.
+        String without = excluded.stream().map(stage -> " AND stages NOT LIKE '%" + stage.name() + "%'").collect(Collectors.joining());
+        return query("SELECT " + COLUMNS + " FROM document_jobs WHERE root_ref = ?" + without + " ORDER BY created_at DESC, id DESC LIMIT ?",
+                rootRef, max);
     }
 
     @Override

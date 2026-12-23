@@ -317,6 +317,7 @@
     "deleteReload": "Reload the current version",
     "deleteOpenConversations": "It was not deleted: the agent is deployed and has {{n}} active conversation(s). Deleting it ends them; conversations waiting for a human approval are left alone. This cannot be undone.",
     "deleteOpenConversationsNoCount": "It was not deleted: the agent is deployed and has active conversations. Deleting it ends them; conversations waiting for a human approval are left alone. This cannot be undone.",
+    "deletedConversationsLeftOpen": "The agent was deleted, but some of its conversations could not be ended. End them with the API: list them with GET /conversationstore/conversations/active/{{id}} and send that list to POST /conversationstore/conversations/end. Leave out entries in state AWAITING_HUMAN to keep them waiting for approval.",
     "deleteEndConversationsConfirm": "End conversations and delete"
   },
   "agentDetail": {
@@ -6770,6 +6771,9 @@
     "replyRatings": "Rated replies: {{n}} (shown at their steps below)"
   },
   "alerts": {
+    "outdated": "This rule was changed by someone else while you were editing it, so your version was not saved. Loading the current rule replaces your changes here.",
+    "loadCurrent": "Load the current rule",
+    "reloadFailed": "The current rule could not be loaded. It may have been deleted.",
     "acknowledge": "Acknowledge",
     "acknowledgeAll": "Acknowledge everything here",
     "acknowledgeFailed": "The alert could not be acknowledged.",

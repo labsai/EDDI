@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.internal;
 
+import ai.labs.eddi.engine.memory.RestrictedTaskErrors;
 import ai.labs.eddi.configs.hitl.HitlTimeoutPolicy;
 import ai.labs.eddi.configs.agents.AgentConfigurationCache;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
@@ -51,6 +52,7 @@ import ai.labs.eddi.engine.model.Deployment.Environment;
 import ai.labs.eddi.engine.model.InputData;
 import ai.labs.eddi.engine.model.TurnError;
 import ai.labs.eddi.engine.security.ClientContextGuard;
+import ai.labs.eddi.engine.security.ConfigurationDetailAudience;
 import ai.labs.eddi.engine.security.ConversationAccessGuard;
 import ai.labs.eddi.engine.security.OwnershipValidator;
 import ai.labs.eddi.engine.security.ReservedPrincipals;
@@ -301,7 +303,8 @@ public class RestAgentEngine implements IRestAgentEngine {
      * already answers its 503 with, so a client reads the code and shows the
      * sentence. The message is the refusal's own — written to name the call and the
      * reference, never a value — redacted again and bounded, with no stack trace. A
-     * say turn already reports the same sentence in its {@code taskErrors}.
+     * say turn reports the same sentence in its {@code taskErrors}, to the same
+     * audience ({@link ConfigurationDetailAudience}).
      */
     static Response configurationRefused(String agentId, Throwable refusal) {
         return configurationRefused(agentId, refusal, true);
@@ -358,6 +361,16 @@ public class RestAgentEngine implements IRestAgentEngine {
             LOGGER.warnf("Could not check view access to agent %s for a refused start: %s", sanitize(agentId), sanitize(e.getMessage()));
             return false;
         }
+    }
+
+    /**
+     * Who the caller is for the detail of a refused turn.
+     * {@link #startConversation} asks on the request thread
+     * ({@link #callerSeesConfigurationDetail}); a turn's answer is written on the
+     * pipeline's.
+     */
+    private ConfigurationDetailAudience detailAudience() {
+        return ConfigurationDetailAudience.of(identity, resourceAccessGuard);
     }
 
     private static String boundedRefusalMessage(Throwable refusal) {
@@ -532,7 +545,7 @@ public class RestAgentEngine implements IRestAgentEngine {
             if (snapshot != null) {
                 snapshot.setAgentName(agentDisplayNameResolver.resolve(snapshot.getAgentId(), snapshot.getAgentVersion()));
             }
-            return snapshot;
+            return detailAudience().render(snapshot);
         } catch (ResourceStoreException e) {
             LOGGER.error(e.getLocalizedMessage(), e);
             throw new InternalServerErrorException("Failed to read conversation");
@@ -738,6 +751,9 @@ public class RestAgentEngine implements IRestAgentEngine {
             }
         }
 
+        // Captured here: the answer is written on the pipeline's thread.
+        var audience = detailAudience();
+
         // onSkipped: the queued turn was dropped without consuming the input
         // (pause/busy committed after the request was accepted) — answer honestly
         // with 409 instead of letting the request run into the timeout handler.
@@ -753,6 +769,7 @@ public class RestAgentEngine implements IRestAgentEngine {
                     response.resume(notStoredResponse(error));
                     return;
                 }
+                snapshot = audience.render(snapshot);
                 Long retryAfterSeconds = error != null ? error.retryAfterSeconds() : null;
                 if (retryAfterSeconds != null) {
                     response.resume(Response.ok(snapshot).header("Retry-After", retryAfterSeconds).build());
@@ -1100,10 +1117,12 @@ public class RestAgentEngine implements IRestAgentEngine {
                 || (returningFields != null && !returningFields.isEmpty());
         ConversationResponseHandler handler = null;
         if (wantsReply) {
+            var audience = detailAudience();
             handler = new ConversationResponseHandler() {
                 @Override
                 public void onComplete(SimpleConversationMemorySnapshot snapshot) {
                     TurnError error = snapshot.getError();
+                    snapshot = audience.render(snapshot);
                     Long retryAfterSeconds = error != null ? error.retryAfterSeconds() : null;
                     if (retryAfterSeconds != null) {
                         response.resume(Response.ok(snapshot).header("Retry-After", retryAfterSeconds).build());
@@ -1307,6 +1326,12 @@ public class RestAgentEngine implements IRestAgentEngine {
                 // pause stored before a filter improvement stops leaking.
                 // See ConversationMemoryUtilities#sanitizePendingToolCallsForApprover.
                 var sanitized = ConversationMemoryUtilities.sanitizePendingToolCallsForApprover(snapshot);
+                // Why a configuration was refused (vault references, a steered provider)
+                // is for the configuration's audience only, as on the raw read. Before
+                // stripAuditData, which removes the record strip() judges entries by.
+                if (!ConfigurationDetailAudience.of(identity, resourceAccessGuard).sees(snapshot.getAgentId())) {
+                    RestrictedTaskErrors.strip(sanitized);
+                }
                 // The compiled system prompt is the agent's configuration: an owner or
                 // approver without VIEW on the agent gets the snapshot without it, as on
                 // the raw conversation read.

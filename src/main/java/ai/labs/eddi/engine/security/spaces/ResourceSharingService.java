@@ -12,6 +12,7 @@ import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.configs.descriptors.model.ResourceGrant;
 import ai.labs.eddi.configs.descriptors.model.ResourceVisibility;
 import ai.labs.eddi.datastore.IResourceStore.ResourceNotFoundException;
+import ai.labs.eddi.datastore.IResourceStore.ResourceModifiedException;
 import ai.labs.eddi.datastore.IResourceStore.ResourceStoreException;
 import ai.labs.eddi.engine.security.spaces.directory.DirectoryUser;
 import ai.labs.eddi.engine.security.spaces.directory.UserDirectory;
@@ -31,6 +32,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
@@ -60,6 +62,9 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 public class ResourceSharingService {
 
     private static final Logger LOGGER = Logger.getLogger(ResourceSharingService.class);
+
+    /** How often a change follows a descriptor that moves on under it. */
+    private static final int WRITE_ATTEMPTS = 5;
 
     private static final String RESOURCE_TYPE = "resource";
 
@@ -444,13 +449,13 @@ public class ResourceSharingService {
                     skipped.add(new ShareTarget(id, null));
                     continue;
                 }
-                DocumentDescriptor descriptor = loaded.descriptor();
-                descriptor.setOwnerId(owner);
-                descriptor.setSpaceId(newSpaceId == null || newSpaceId.isBlank() ? Subjects.personalSpace(owner) : newSpaceId.trim());
                 if (!dryRun) {
-                    writeBack(id, descriptor, loaded.version());
+                    writeBack(id, configTypes::isConfigDescriptor, descriptor -> {
+                        descriptor.setOwnerId(owner);
+                        descriptor.setSpaceId(newSpaceId == null || newSpaceId.isBlank() ? Subjects.personalSpace(owner) : newSpaceId.trim());
+                    });
                 }
-                updated.add(new ShareTarget(id, descriptor.getName()));
+                updated.add(new ShareTarget(id, loaded.descriptor().getName()));
             } catch (Exception e) {
                 LOGGER.warnf("Could not transfer ownership of %s: %s", sanitize(id), e.getMessage());
                 skipped.add(new ShareTarget(id, null));
@@ -573,7 +578,6 @@ public class ResourceSharingService {
             skipped.add(new ShareTarget(id, accessGuard.canAccess(descriptor, AccessLevel.VIEW) ? descriptor.getName() : null));
             return;
         }
-        change.accept(descriptor);
         if (dryRun) {
             // Everything up to the write — including the ownership check that decides
             // updated versus skipped — runs for a preview, so a preview and the real
@@ -582,7 +586,7 @@ public class ResourceSharingService {
             return;
         }
         try {
-            writeBack(id, descriptor, loaded.version());
+            writeBack(id, stored -> configTypes.isConfigDescriptor(stored) && accessGuard.mayManageSharing(stored), change);
             updated.add(new ShareTarget(id, descriptor.getName()));
         } catch (Exception e) {
             LOGGER.warnf("Could not write sharing change to %s: %s", sanitize(id), e.getMessage());
@@ -591,45 +595,51 @@ public class ResourceSharingService {
     }
 
     /**
-     * Writes the descriptor back at the version it was read from.
+     * Applies {@code change} to the descriptor as it is stored now.
      * <p>
-     * <b>Not</b> at whatever the current version happens to be at write time. The
-     * descriptor object in hand was read at version N; if a {@code PUT} on the
-     * resource lands in between, {@code DocumentDescriptorFilter} creates version
-     * N+1 with {@code resource} re-pointed at it — and writing our stale object
-     * over N+1 would leave the descriptor naming the wrong version of its own
-     * resource.
+     * The write lands only while the row is still the one {@code change} was
+     * applied to ({@link IDocumentDescriptorStore#modifyDescriptor}), so of two
+     * people sharing one resource in the same instant neither undoes the other.
+     * When a {@code PUT} on the resource moves the descriptor on in between, the
+     * change is applied to the new current version instead; after
+     * {@value #WRITE_ATTEMPTS} such moves the target is reported as skipped and the
+     * caller can retry.
      * <p>
-     * {@code setDescriptor} writes in place rather than creating a version, because
-     * sharing is metadata about the resource rather than a new revision of it;
-     * versioning it would make every share look like a config change in the
-     * resource's history.
-     * <p>
-     * Concurrent shares of the same resource still race — the store offers no
-     * compare-and-set on this path — so the last write wins on the grant list. Two
-     * people re-sharing one resource in the same instant is not a case worth a
-     * lock; two people sharing <em>different</em> resources, which is the common
-     * one, does not interact at all.
-     * <p>
-     * What is checked is that version N was still current once the write landed.
-     * When a {@code PUT} moved the descriptor on in between, the change went into
-     * the history row of N and the live descriptor never carried it — a share that
-     * was reported as applied and did nothing. That is now a failure, so the target
-     * is reported as skipped and the caller can retry.
+     * In place rather than as a new version, because sharing is metadata about the
+     * resource rather than a new revision of it; versioning it would make every
+     * share look like a config change in the resource's history.
+     *
+     * @param permitted
+     *            decided again on every row a change is applied to: ownership may
+     *            have moved since the caller's own check
      */
-    private void writeBack(String id, DocumentDescriptor descriptor, int version) throws ResourceStoreException, ResourceNotFoundException {
-        accessGuard.stampModification(descriptor);
-        documentDescriptorStore.setDescriptor(id, version, descriptor, ChangeKind.SHARING);
-        var current = documentDescriptorStore.getCurrentResourceId(id);
-        if (current != null && current.getVersion() != null && current.getVersion() != version) {
-            throw new ResourceStoreException("The descriptor of '" + id + "' moved from version " + version + " to "
-                    + current.getVersion() + " while it was being shared; the change did not reach the current version");
+    private void writeBack(String id, Predicate<DocumentDescriptor> permitted, Consumer<DocumentDescriptor> change)
+            throws ResourceStoreException, ResourceNotFoundException, ResourceModifiedException {
+        for (int attempt = 1;; attempt++) {
+            int version = documentDescriptorStore.getCurrentResourceId(id).getVersion();
+            try {
+                DocumentDescriptor written = documentDescriptorStore.modifyDescriptor(id, version, descriptor -> {
+                    if (!permitted.test(descriptor)) {
+                        return null;
+                    }
+                    change.accept(descriptor);
+                    accessGuard.stampModification(descriptor);
+                    return descriptor;
+                }, ChangeKind.SHARING);
+                if (written == null) {
+                    throw new ResourceStoreException("The caller may no longer change the sharing of '" + id + "'");
+                }
+                return;
+            } catch (ResourceModifiedException e) {
+                if (attempt >= WRITE_ATTEMPTS) {
+                    throw e;
+                }
+            }
         }
     }
 
     /**
-     * A descriptor and the version it was read at, so a write can go back to
-     * exactly that version rather than to whatever is current by then.
+     * A descriptor and the version it was read at.
      */
     private record VersionedDescriptor(DocumentDescriptor descriptor, int version) {
     }

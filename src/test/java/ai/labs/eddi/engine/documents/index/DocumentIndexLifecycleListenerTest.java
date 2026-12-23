@@ -39,6 +39,7 @@ import org.junit.jupiter.api.Test;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Set;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -96,7 +97,7 @@ class DocumentIndexLifecycleListenerTest {
             RagConfiguration b = config();
             when(directory.cached()).thenReturn(List.of(new Index(INDEX_A, a)));
             when(directory.read(INDEX_B)).thenReturn(new Index(INDEX_B, b));
-            when(jobs.findByRoot(eq(ROOT), anyInt())).thenReturn(List.of(indexJob(INDEX_B, CONV)));
+            when(jobs.findByRootWithout(eq(ROOT), eq(Set.of(DocumentJob.Stage.SUMMARY)), anyInt())).thenReturn(List.of(indexJob(INDEX_B, CONV)));
             when(ingestion.deleteByDocumentId(anyString(), any(), anyString())).thenReturn(DeleteOutcome.DELETED);
 
             listener.onRootDeleted(new AttachmentRootDeleted(ROOT, OwnerScope.CONVERSATION, CONV, "user-1"));
@@ -111,7 +112,7 @@ class DocumentIndexLifecycleListenerTest {
         void busyIsRetried() {
             RagConfiguration a = config();
             when(directory.cached()).thenReturn(List.of(new Index(INDEX_A, a)));
-            when(jobs.findByRoot(eq(ROOT), anyInt())).thenReturn(List.of());
+            when(jobs.findByRootWithout(eq(ROOT), eq(Set.of(DocumentJob.Stage.SUMMARY)), anyInt())).thenReturn(List.of());
             when(ingestion.deleteByDocumentId(INDEX_A, a, ROOT)).thenReturn(DeleteOutcome.BUSY, DeleteOutcome.DELETED);
 
             listener.onRootDeleted(new AttachmentRootDeleted(ROOT, OwnerScope.CONVERSATION, CONV, "user-1"));
@@ -124,7 +125,7 @@ class DocumentIndexLifecycleListenerTest {
         void ownerChangedReindexes() {
             RagConfiguration a = config();
             when(directory.cached()).thenReturn(List.of(new Index(INDEX_A, a)));
-            when(jobs.findByRoot(eq(ROOT), anyInt())).thenReturn(List.of(indexJob(INDEX_A, CONV)));
+            when(jobs.findByRootWithout(eq(ROOT), eq(Set.of(DocumentJob.Stage.SUMMARY)), anyInt())).thenReturn(List.of(indexJob(INDEX_A, CONV)));
             when(ingestion.deleteByDocumentId(anyString(), any(), anyString())).thenReturn(DeleteOutcome.DELETED);
 
             listener.onOwnerChanged(new AttachmentOwnerChanged(ROOT, CONV, "conv-2", OwnerScope.CONVERSATION));
@@ -141,7 +142,7 @@ class DocumentIndexLifecycleListenerTest {
             RagConfiguration b = config();
             when(directory.cached()).thenReturn(List.of(new Index(INDEX_A, a)));
             when(directory.read(INDEX_B)).thenThrow(new IllegalStateException("store down")).thenReturn(new Index(INDEX_B, b));
-            when(jobs.findByRoot(eq(ROOT), anyInt())).thenReturn(List.of(indexJob(INDEX_B, CONV)));
+            when(jobs.findByRootWithout(eq(ROOT), eq(Set.of(DocumentJob.Stage.SUMMARY)), anyInt())).thenReturn(List.of(indexJob(INDEX_B, CONV)));
             when(ingestion.deleteByDocumentId(anyString(), any(), anyString())).thenReturn(DeleteOutcome.DELETED);
 
             listener.onRootDeleted(new AttachmentRootDeleted(ROOT, OwnerScope.TEAM, "t.engineering", "user-1"));
@@ -155,7 +156,7 @@ class DocumentIndexLifecycleListenerTest {
         void failedListingIsRetried() {
             RagConfiguration a = config();
             when(directory.cached()).thenThrow(new IllegalStateException("store down")).thenReturn(List.of(new Index(INDEX_A, a)));
-            when(jobs.findByRoot(eq(ROOT), anyInt())).thenReturn(List.of());
+            when(jobs.findByRootWithout(eq(ROOT), eq(Set.of(DocumentJob.Stage.SUMMARY)), anyInt())).thenReturn(List.of());
             when(ingestion.deleteByDocumentId(INDEX_A, a, ROOT)).thenReturn(DeleteOutcome.DELETED);
 
             listener.onRootDeleted(new AttachmentRootDeleted(ROOT, OwnerScope.USER, "tenant-x", "user-1"));
@@ -167,7 +168,7 @@ class DocumentIndexLifecycleListenerTest {
         @DisplayName("an observer never throws, even when the index listing fails")
         void neverThrows() {
             when(directory.cached()).thenThrow(new IllegalStateException("store down"));
-            when(jobs.findByRoot(eq(ROOT), anyInt())).thenReturn(List.of());
+            when(jobs.findByRootWithout(eq(ROOT), eq(Set.of(DocumentJob.Stage.SUMMARY)), anyInt())).thenReturn(List.of());
 
             listener.onRootDeleted(new AttachmentRootDeleted(ROOT, OwnerScope.CONVERSATION, CONV, "user-1"));
             listener.onOwnerChanged(new AttachmentOwnerChanged(ROOT, CONV, "tenant-x", OwnerScope.USER));
@@ -209,7 +210,7 @@ class DocumentIndexLifecycleListenerTest {
             when(directory.cached()).thenReturn(List.of(new Index(INDEX_A, index)));
             when(directory.all()).thenReturn(List.of(new Index(INDEX_A, index)));
             var jobs = mock(IDocumentJobStore.class);
-            when(jobs.findByRoot(eq(ROOT), anyInt())).thenReturn(List.of(indexJob(INDEX_A, CONV)));
+            when(jobs.findByRootWithout(eq(ROOT), eq(Set.of(DocumentJob.Stage.SUMMARY)), anyInt())).thenReturn(List.of(indexJob(INDEX_A, CONV)));
             var listener = new DocumentIndexLifecycleListener(directory, ingestion, jobs, mock(DocumentIndexing.class), Runnable::run,
                     Duration.ZERO);
             var participant = new DocumentIndexGdprParticipant(directory, ingestion);

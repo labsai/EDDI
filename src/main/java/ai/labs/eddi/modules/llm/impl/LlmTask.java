@@ -670,7 +670,7 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
             effectiveToolApprovals = AutonomyOverlayService.resolveEffective(autonomyOverlay, memory, task.getToolApprovals());
         }
 
-        var processedParams = runTemplateEngineOnParams(task.getParameters(), templateDataObjects, memory);
+        var processedParams = runTemplateEngineOnParams(task, templateDataObjects, memory);
 
         // Parse history parameters
         String systemMessage = processedParams.getOrDefault(KEY_SYSTEM_MESSAGE, "");
@@ -2725,7 +2725,7 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
         final int revisionQuickRepliesMark = outputListSize(currentStep, MemoryKeys.QUICK_REPLIES_PREFIX);
 
         // === Rebuild the chat model for THIS task only (normal-path parity) ===
-        Map<String, String> processedParams = runTemplateEngineOnParams(task.getParameters(), templateDataObjects, memory);
+        Map<String, String> processedParams = runTemplateEngineOnParams(task, templateDataObjects, memory);
         var resolvedType = ProviderTypes.resolve(globalVariableResolver, task.getType());
         // M-L1: a pause raised inside a cascade step resumes on THAT step's model.
         // Rebuilding the task's base model continued an escalated step's tool loop
@@ -2824,6 +2824,8 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
                         : createToolLoopStreamingBridge(textObserver != null ? textObserver : memory.getEventSink(), outputSuppressed,
                                 resolvedType, processedParams, task, memory, liveAnswer);
             } catch (SecretResolver.SecretNotGrantedException refused) {
+                throw UnrecordedToolTrace.attach(refused, batch.getTraceSoFar());
+            } catch (ChatModelRegistry.UnsupportedLlmTaskException refused) {
                 throw UnrecordedToolTrace.attach(refused, batch.getTraceSoFar());
             }
             result = agentOrchestrator.resumeToolLoop(resumeBridge != null ? resumeBridge : chatModel, task, memory, batch, resumeDecision,
@@ -3320,7 +3322,7 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
                     sanitize(task.getId()), sanitize(memory.getConversationId()));
             return null;
         }
-        Map<String, String> processedParams = runTemplateEngineOnParams(task.getParameters(), templateDataObjects, memory);
+        Map<String, String> processedParams = runTemplateEngineOnParams(task, templateDataObjects, memory);
         String resolvedType = ProviderTypes.resolve(globalVariableResolver, task.getType());
         // The answer came from a cascade step: the revision goes to that step's model.
         Integer stepIndex = candidate.getCascadeStepIndex();
@@ -3680,9 +3682,15 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
      *             caller or global-variable reference its configured template does
      *             not
      */
-    private HashMap<String, String> runTemplateEngineOnParams(Map<String, String> parameters, Map<String, Object> templateDataObjects,
+    private HashMap<String, String> runTemplateEngineOnParams(LlmConfiguration.Task task, Map<String, Object> templateDataObjects,
                                                               IConversationMemory memory)
             throws LifecycleException {
+        Map<String, String> parameters = task.getParameters();
+        try {
+            chatModelRegistry.requireNotSteeredByTemplate(task.getType(), parameters);
+        } catch (RestrictedProviderPointing.SteerableException e) {
+            throw new LifecycleException(e.getMessage(), e);
+        }
 
         var processedParams = new HashMap<>(parameters);
         processedParams.forEach((key, value) -> {
@@ -4291,16 +4299,18 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
                 ? CascadingModelExecutor.toolTranscript(agentSystemMessage, chatMessagesWithoutSystem, agentResult.toolExchange())
                 : requestMessages;
         RepromptCircuit circuit = circuitBreakers == null ? RepromptCircuit.NONE : new RepromptCircuit(() -> {
-            var stepModel = cascadingModelExecutor.resolveStepModel(step, task, processedParams, templateDataObjects, memory, "Cascade step");
+            // Only names the circuit; no model is built from this.
+            var stepModel = cascadingModelExecutor.mergeStepModel(step, task, processedParams, templateDataObjects, memory, "Cascade step");
             String modelName = globalVariableResolver.resolveValue(resolveModelName(stepModel.params(), stepModel.modelType()));
             return circuitBreakers.acquire(
                     new LlmCircuitBreakers.Key(memory.getAgentId(), memory.getAgentVersion(), stepModel.modelType(), modelName),
                     task.getCircuitBreaker());
         }, processedParams, jsonMode);
         return reprompter(base, (msgs, maxTokens) -> {
-            var stepModel = cascadingModelExecutor.resolveStepModel(step, task, processedParams, templateDataObjects, memory, "Cascade step");
+            CascadingModelExecutor.StepModel stepModel;
             ChatModel stepChat;
             try {
+                stepModel = cascadingModelExecutor.resolveStepModel(step, task, processedParams, templateDataObjects, memory, "Cascade step");
                 stepChat = chatModelRegistry.getOrCreate(stepModel.modelType(), stepModel.params(), secretAccessOf(memory));
             } catch (ChatModelRegistry.UnsupportedLlmTaskException | SecretResolver.SecretNotGrantedException e) {
                 // A refused key (#1179) goes through the reprompt's failure path like any

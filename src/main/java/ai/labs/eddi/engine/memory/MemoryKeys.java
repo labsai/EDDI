@@ -437,6 +437,19 @@ public final class MemoryKeys {
     public static final MemoryKey<List<Map<String, Object>>> RERUN_FAILED_TASKS = MemoryKey.of("rerun:failedTasks");
 
     /**
+     * Step data with the full text of the {@link #TASK_ERRORS} entries whose
+     * caller-facing text is a generic sentence, because the agent's configuration
+     * was refused: {@code [{entry, text, message}]}. An entry whose text every
+     * caller may read is only marked as judged: {@code [{entry, taskId}]}. Never
+     * part of a response; see {@link RestrictedTaskErrors}.
+     * <p>
+     * Named {@code audit:*} on purpose: a node on an older release, which does not
+     * know this key, already withholds that prefix from its detailed view and, for
+     * a caller without VIEW on the agent, from its raw read.
+     */
+    public static final MemoryKey<List<Map<String, Object>>> RESTRICTED_TASK_ERRORS = MemoryKey.of("audit:restricted_task_errors");
+
+    /**
      * Output key saying why a turn's model answer is not a plain complete answer:
      * {@code length} (cut off at the token limit), {@code content_filter} (filtered
      * by the provider) or {@code empty} (the model returned no text). Absent for a

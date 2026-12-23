@@ -288,6 +288,7 @@
     "deleteReload": "Recarregar a versão atual",
     "deleteOpenConversations": "Não foi excluído: o agente está implantado e tem {{n}} conversa(s) ativa(s). Excluí-lo as encerra; as conversas que aguardam uma aprovação humana não são afetadas. Esta ação não pode ser desfeita.",
     "deleteOpenConversationsNoCount": "Não foi excluído: o agente está implantado e tem conversas ativas. Excluí-lo as encerra; as conversas que aguardam uma aprovação humana não são afetadas. Esta ação não pode ser desfeita.",
+    "deletedConversationsLeftOpen": "O agente foi excluído, mas não foi possível encerrar algumas das suas conversas. Encerre-as pela API: liste-as com GET /conversationstore/conversations/active/{{id}} e envie essa lista para POST /conversationstore/conversations/end. Deixe de fora as entradas no estado AWAITING_HUMAN para que continuem aguardando aprovação.",
     "deleteEndConversationsConfirm": "Encerrar conversas e excluir"
   },
   "agentDetail": {
@@ -6826,6 +6827,9 @@
     "replyRatings": "Respostas avaliadas: {{n}} (mostradas nas etapas abaixo)"
   },
   "alerts": {
+    "outdated": "Esta regra foi alterada por outra pessoa enquanto você a editava, por isso sua versão não foi salva. Carregar a regra atual substitui as alterações feitas aqui.",
+    "loadCurrent": "Carregar a regra atual",
+    "reloadFailed": "Não foi possível carregar a regra atual. Ela pode ter sido excluída.",
     "acknowledge": "Confirmar",
     "acknowledgeAll": "Confirmar tudo aqui",
     "acknowledgeFailed": "Não foi possível confirmar o alerta.",

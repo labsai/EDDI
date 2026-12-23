@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.engine.internal;
 
+import ai.labs.eddi.modules.llm.impl.RestrictedProviderPointing;
+import ai.labs.eddi.engine.security.LlmProviderAuthorPolicy;
 import ai.labs.eddi.configs.descriptors.model.AccessLevel;
 import ai.labs.eddi.datastore.IResourceStore.ResourceStoreException;
 import ai.labs.eddi.engine.api.IConversationService;
@@ -113,6 +115,24 @@ class RestAgentEngineConfigurationRefusalTest {
         @SuppressWarnings("unchecked")
         var body = (Map<String, Object>) response.getEntity();
         assertTrue(((String) body.get("message")).contains("allowedHosts [api.example]"));
+    }
+
+    @Test
+    @DisplayName("a restricted provider an editor's variable points: 422, with the parameter named for who may read the configuration only")
+    @SuppressWarnings("unchecked")
+    void steerableProviderIs422() throws Exception {
+        var refusal = new RestrictedProviderPointing.SteerableException("Provider \"bedrock\" is restricted, and its parameter \"modelId\" "
+                + LlmProviderAuthorPolicy.STEERED);
+        when(conversationService.startConversation(any(), anyString(), any(), any())).thenThrow(startTurnFailure(refusal));
+
+        Response response = start();
+
+        assertEquals(422, response.getStatus());
+        var body = (Map<String, Object>) response.getEntity();
+        assertEquals(RestAgentEngine.AGENT_MISCONFIGURED, body.get("error"));
+        assertTrue(((String) body.get("message")).contains("modelId"));
+        var chatUser = (Map<String, Object>) RestAgentEngine.configurationRefused("agent-1", refusal, false).getEntity();
+        assertEquals(RestAgentEngine.GENERIC_MISCONFIGURED_MESSAGE, chatUser.get("message"));
     }
 
     @Test

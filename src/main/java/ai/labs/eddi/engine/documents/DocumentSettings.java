@@ -490,6 +490,80 @@ public class DocumentSettings {
         }
     }
 
+    // --- WP-4b.2: the background summary ---
+
+    /** Most {@code summarizeDocument} calls one LLM task may make in one turn. */
+    public static final String SUMMARY_MAX_CALLS_PER_TURN = "eddi.documents.summary.max-calls-per-turn";
+
+    /** {@link #SUMMARY_MAX_CALLS_PER_TURN} unless set. */
+    public static final int DEFAULT_SUMMARY_MAX_CALLS_PER_TURN = 1;
+
+    /** Most summary jobs started for one document per UTC day. */
+    public static final String SUMMARY_MAX_CALLS_PER_DOCUMENT_PER_DAY = "eddi.documents.summary.max-calls-per-document-per-day";
+
+    /** {@link #SUMMARY_MAX_CALLS_PER_DOCUMENT_PER_DAY} unless set. */
+    public static final int DEFAULT_SUMMARY_MAX_CALLS_PER_DOCUMENT_PER_DAY = 3;
+
+    /**
+     * Tokens one page is estimated at before a document's structure is known (the
+     * rough summary estimate).
+     */
+    public static final String ESTIMATE_TOKENS_PER_PAGE = "eddi.documents.estimate.tokens-per-page";
+
+    /** {@link #ESTIMATE_TOKENS_PER_PAGE} unless set. */
+    public static final int DEFAULT_ESTIMATE_TOKENS_PER_PAGE = 500;
+
+    /**
+     * {@link #SUMMARY_MAX_CALLS_PER_TURN}. A CDI instance reads the deployment's
+     * configuration on every call, and a value that is not a positive number falls
+     * back to the default; explicit settings return the default.
+     */
+    public int summaryMaxCallsPerTurn() {
+        if (explicit) {
+            return DEFAULT_SUMMARY_MAX_CALLS_PER_TURN;
+        }
+        try {
+            return ConfigProvider.getConfig().getOptionalValue(SUMMARY_MAX_CALLS_PER_TURN, Integer.class).filter(calls -> calls > 0)
+                    .orElse(DEFAULT_SUMMARY_MAX_CALLS_PER_TURN);
+        } catch (IllegalArgumentException notANumber) {
+            return DEFAULT_SUMMARY_MAX_CALLS_PER_TURN;
+        }
+    }
+
+    /**
+     * {@link #SUMMARY_MAX_CALLS_PER_DOCUMENT_PER_DAY}. A CDI instance reads the
+     * deployment's configuration on every call, and a value that is not a positive
+     * number falls back to the default; explicit settings return the default.
+     */
+    public int summaryMaxCallsPerDocumentPerDay() {
+        if (explicit) {
+            return DEFAULT_SUMMARY_MAX_CALLS_PER_DOCUMENT_PER_DAY;
+        }
+        try {
+            return ConfigProvider.getConfig().getOptionalValue(SUMMARY_MAX_CALLS_PER_DOCUMENT_PER_DAY, Integer.class).filter(calls -> calls > 0)
+                    .orElse(DEFAULT_SUMMARY_MAX_CALLS_PER_DOCUMENT_PER_DAY);
+        } catch (IllegalArgumentException notANumber) {
+            return DEFAULT_SUMMARY_MAX_CALLS_PER_DOCUMENT_PER_DAY;
+        }
+    }
+
+    /**
+     * {@link #ESTIMATE_TOKENS_PER_PAGE}. A CDI instance reads the deployment's
+     * configuration on every call, and a value that is not a positive number falls
+     * back to the default; explicit settings return the default.
+     */
+    public int estimateTokensPerPage() {
+        if (explicit) {
+            return DEFAULT_ESTIMATE_TOKENS_PER_PAGE;
+        }
+        try {
+            return ConfigProvider.getConfig().getOptionalValue(ESTIMATE_TOKENS_PER_PAGE, Integer.class).filter(tokens -> tokens > 0)
+                    .orElse(DEFAULT_ESTIMATE_TOKENS_PER_PAGE);
+        } catch (IllegalArgumentException notANumber) {
+            return DEFAULT_ESTIMATE_TOKENS_PER_PAGE;
+        }
+    }
+
     // --- WP-4.3a: background document jobs ---
 
     /**

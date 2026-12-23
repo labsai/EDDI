@@ -161,6 +161,21 @@ public class PostgresDocumentSpendStore implements IDocumentSpendStore {
     }
 
     @Override
+    public void removeCall(SubjectKind kind, String subject, long epochDay) {
+        createSchema();
+        try (Connection connection = dataSourceInstance.get().getConnection();
+                PreparedStatement statement = connection.prepareStatement(
+                        "UPDATE document_spend_days SET calls = calls - 1 WHERE subject_kind = ? AND subject = ? AND day = ? AND calls > 0")) {
+            statement.setString(1, kind.name());
+            statement.setString(2, subject);
+            statement.setLong(3, epochDay);
+            statement.executeUpdate();
+        } catch (SQLException e) {
+            throw new DocumentSpendStoreException("Could not give back a counted call", e);
+        }
+    }
+
+    @Override
     public long deleteBySubject(SubjectKind kind, String subject) {
         createSchema();
         try (Connection connection = dataSourceInstance.get().getConnection();

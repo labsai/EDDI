@@ -27,6 +27,7 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Supplier;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
@@ -309,6 +310,14 @@ public class DocumentJobService {
      */
     public List<DocumentJob> statusOfRoot(String rootRef) {
         return rootRef == null ? List.of() : store.findByRoot(rootRef, MAX_STATUS);
+    }
+
+    /**
+     * As {@link #statusOfRoot}, without the jobs that have one of {@code excluded}
+     * among their stages, however many there are.
+     */
+    public List<DocumentJob> statusOfRootWithout(String rootRef, Set<Stage> excluded) {
+        return rootRef == null ? List.of() : store.findByRootWithout(rootRef, excluded, MAX_STATUS);
     }
 
     // --------------------------------------------------------- guarded writes

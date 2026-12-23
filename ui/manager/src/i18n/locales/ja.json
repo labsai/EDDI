@@ -287,6 +287,7 @@
     "deleteReload": "現在のバージョンを再読み込み",
     "deleteOpenConversations": "削除されていません: このエージェントはデプロイ済みで、アクティブな会話が {{n}} 件あります。削除するとそれらは終了します。人による承認を待っている会話はそのまま残ります。この操作は元に戻せません。",
     "deleteOpenConversationsNoCount": "削除されていません: このエージェントはデプロイ済みで、アクティブな会話があります。削除するとそれらは終了します。人による承認を待っている会話はそのまま残ります。この操作は元に戻せません。",
+    "deletedConversationsLeftOpen": "エージェントは削除されましたが、一部の会話を終了できませんでした。API で終了してください。GET /conversationstore/conversations/active/{{id}} で一覧を取得し、その一覧を POST /conversationstore/conversations/end に送信します。状態が AWAITING_HUMAN の項目は、除外すれば承認待ちのままになります。",
     "deleteEndConversationsConfirm": "会話を終了して削除"
   },
   "agentDetail": {
@@ -6770,6 +6771,9 @@
     "replyRatings": "評価された返答：{{n}}（下の各ステップに表示）"
   },
   "alerts": {
+    "outdated": "編集中にほかのユーザーがこのルールを変更したため、あなたの変更は保存されませんでした。現在のルールを読み込むと、ここでの変更は置き換えられます。",
+    "loadCurrent": "現在のルールを読み込む",
+    "reloadFailed": "現在のルールを読み込めませんでした。削除された可能性があります。",
     "acknowledge": "確認済みにする",
     "acknowledgeAll": "ここをすべて確認済みにする",
     "acknowledgeFailed": "アラートを確認済みにできませんでした。",

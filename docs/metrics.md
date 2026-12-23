@@ -939,7 +939,7 @@ eddi_attachment_share_refused_total         # Share requests refused; tag: reaso
 eddi_attachment_blob_bytes_total            # Bytes a blob backend of large files wrote (direction=in) or handed out (direction=out); tags: backend, direction
 eddi_attachment_blob_tombstones_total       # Cumulative failed immediate blob discards (a delete, or an upload that failed), left to the tombstone sweep; never reduced by a sweep, see pendingTombstones for the backlog; tag: backend
 eddi_document_images_extracted_total        # Images taken from a PDF into a part's blocks and stored as IMAGE files; one found again under its own id is not counted, a second draw of identical bytes is (the store keeps one copy); tag: origin (EMBEDDED, PAGE_RENDER for a page rendered whole, REGION_RENDER for a rendered figure or table; EMBEDDED_AUDIO counts embedded audio files stored as AUDIO files the same way)
-eddi_document_refused_total                 # Document content refused or left out; tag: reason (IMAGE_UNSUPPORTED_FORMAT, IMAGE_TOO_MANY_PIXELS, IMAGE_DERIVED_CAP, IMAGE_QUOTA, IMAGE_PER_DOCUMENT_CAP, AUDIO_TOO_LONG, RENDER_TIMEOUT when a read's page renders were abandoned at eddi.documents.render.deadline-seconds and rendering was disabled for the document, TABLE_DERIVED_CAP, TABLE_QUOTA, TABLE_NOT_STORED when a table file was not stored, …)
+eddi_document_refused_total                 # Document content refused or left out; tag: reason (IMAGE_UNSUPPORTED_FORMAT, IMAGE_TOO_MANY_PIXELS, IMAGE_DERIVED_CAP, IMAGE_QUOTA, IMAGE_PER_DOCUMENT_CAP, AUDIO_TOO_LONG, RENDER_TIMEOUT when a read's page renders were abandoned at eddi.documents.render.deadline-seconds and rendering was disabled for the document, TABLE_DERIVED_CAP, TABLE_QUOTA, TABLE_NOT_STORED when a table file was not stored, BRIDGE_CONFIGURATION when a bridge model's restricted provider is pointed by a variable an editor can write, …)
 eddi_document_structure_duration_seconds    # Timer: working out a document's structure (its units) when it is not stored yet; tag: strategy (OUTLINE, HEADINGS, PAGES)
 eddi_document_blocks_total                  # Blocks put into a message as text and figures; tag: type (TEXT, NOTE, IMAGE, IMAGE_NAMED, IMAGE_OMITTED, TABLE)
 ```
@@ -961,7 +961,7 @@ eddi_document_jobs_queued                   # Jobs waiting, deployment-wide, as 
 eddi_document_jobs_running                  # Jobs running, deployment-wide, as the last sweep on this node counted them (gauge)
 eddi_document_job_requeued_total            # Running jobs put back in the queue because their heartbeat went stale (a node crashed or stalled)
 eddi_document_job_refused_total             # Job requests refused; tag: reason (queued_per_user, queued_deployment, processing_restricted, root_not_found, invalid, unavailable)
-eddi_document_job_duration_seconds          # How long one stage of one run of a job took, however it ended (timer); tag: stage (outline, structure)
+eddi_document_job_duration_seconds          # How long one stage of one run of a job took, however it ended (timer); tag: stage (outline, structure, summary)
 ```
 
 A steady `eddi_document_job_requeued_total` rate means runners keep dying or stalling mid-window; jobs that run out of `eddi.documents.processing.max-attempts` end `FAILED`. No tag carries a file name, a reference or a user id.
@@ -969,6 +969,13 @@ A steady `eddi_document_job_requeued_total` rate means runners keep dying or sta
 ```text
 eddi_document_search_total                  # searchDocument calls that searched a document; tag: mode (lexical, or semantic when a document index answered)
 ```
+
+```text
+eddi_document_summary_cost_total            # Dollars spent on background document summary calls, at the model's prices (unpriced calls add 0)
+eddi_document_summary_partial_total         # Summary runs that stopped early (a ceiling, the job's time, a failed call), leaving a partial summary
+```
+
+The summary meters are recorded by the `SUMMARY` stage ([document-handover.md → summarizeDocument](document-handover.md#summarizedocumentfile-instruction-units)). A summary served from the cache costs nothing and is not counted. No tag carries a file, a user or the focus.
 
 `eddi_document_search_total` is recorded by `LexicalDocumentSearch` (`mode=lexical`) or `SemanticDocumentSearch` (`mode=semantic`) each time `searchDocument` searches a document's text ([document-handover.md → searchDocument](document-handover.md#searchdocumentfile-query-maxresults)), whether or not anything matched; a call refused before the text is read (the per-turn cap, a query that is too long) is not counted. Neither the query nor the file is ever a tag.
 

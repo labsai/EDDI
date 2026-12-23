@@ -288,6 +288,7 @@
     "deleteReload": "Recargar la versión actual",
     "deleteOpenConversations": "No se eliminó: el agente está desplegado y tiene {{n}} conversación(es) activa(s). Eliminarlo las finaliza; las conversaciones que esperan una aprobación humana no se tocan. Esta acción no se puede deshacer.",
     "deleteOpenConversationsNoCount": "No se eliminó: el agente está desplegado y tiene conversaciones activas. Eliminarlo las finaliza; las conversaciones que esperan una aprobación humana no se tocan. Esta acción no se puede deshacer.",
+    "deletedConversationsLeftOpen": "El agente se eliminó, pero no se pudieron finalizar algunas de sus conversaciones. Finalícelas con la API: obtenga la lista con GET /conversationstore/conversations/active/{{id}} y envíela a POST /conversationstore/conversations/end. Omita las entradas en estado AWAITING_HUMAN para que sigan esperando la aprobación.",
     "deleteEndConversationsConfirm": "Finalizar conversaciones y eliminar"
   },
   "agentDetail": {
@@ -6826,6 +6827,9 @@
     "replyRatings": "Respuestas valoradas: {{n}} (se muestran abajo en sus pasos)"
   },
   "alerts": {
+    "outdated": "Otra persona cambió esta regla mientras la editaba, por lo que su versión no se guardó. Al cargar la regla actual se reemplazan los cambios que hizo aquí.",
+    "loadCurrent": "Cargar la regla actual",
+    "reloadFailed": "No se pudo cargar la regla actual. Es posible que se haya eliminado.",
     "acknowledge": "Confirmar",
     "acknowledgeAll": "Confirmar todo lo que hay aquí",
     "acknowledgeFailed": "No se pudo confirmar la alerta.",
