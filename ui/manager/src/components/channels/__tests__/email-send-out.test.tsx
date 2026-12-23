@@ -74,6 +74,65 @@ describe("EmailSendOutEditor", () => {
     expect(screen.getByTestId("email-send-out-apply")).not.toBeDisabled();
   });
 
+  it("does not write an edit over send-out settings another administrator changed meanwhile, until they were shown", async () => {
+    let version = 1;
+    let recipients = ["jane@customer-a.com", "bob@customer-a.com"];
+    const sent: number[] = [];
+    server.use(
+      http.get("*/channelstore/channels/:id/email-send-out", () =>
+        HttpResponse.json({ version, sendOut: { enabled: true, outboundRecipients: recipients }, internalDomains: ["contoso.com"] }),
+      ),
+      http.put("*/channelstore/channels/:id/email-send-out", async ({ request }) => {
+        const change = (await request.json()) as { expectedVersion: number };
+        sent.push(change.expectedVersion);
+        return change.expectedVersion === version
+          ? HttpResponse.json({ previousVersion: version, version: version + 1, changed: true, sendOut: null, internalDomains: [], changes: [], warnings: [] })
+          : HttpResponse.json({ version }, { status: 409 });
+      }),
+    );
+    const onChanged = vi.fn();
+    const { queryClient } = renderWithProviders(<EmailSendOutEditor integrationId="mail1" onChanged={onChanged} />);
+    const user = userEvent.setup();
+    const field = await screen.findByTestId("email-send-out-recipients");
+    fireEvent.change(field, { target: { value: "jane@customer-a.com\nbob@customer-a.com\ncarol@customer-a.com" } });
+
+    // Another administrator revokes a recipient; a refetch brings that version in.
+    version = 2;
+    recipients = ["jane@customer-a.com"];
+    await queryClient.invalidateQueries();
+    await waitFor(() => expect(screen.getByTestId("email-send-out-summary").textContent).toContain("1"));
+
+    await user.click(screen.getByTestId("email-send-out-apply"));
+    // Sent against the version the edit started from, so it is refused.
+    await waitFor(() => expect(sent).toEqual([1]));
+    expect(onChanged).not.toHaveBeenCalled();
+    // The reload was shown; applying again is the editor's decision.
+    await waitFor(() => expect(screen.getByTestId("email-send-out-apply")).toBeEnabled());
+    await user.click(screen.getByTestId("email-send-out-apply"));
+    await waitFor(() => expect(sent).toEqual([1, 2]));
+  });
+
+  it("applies against the newer version when it left the send-out settings as the edit found them", async () => {
+    let version = 1;
+    const sent: number[] = [];
+    server.use(
+      http.get("*/channelstore/channels/:id/email-send-out", () =>
+        HttpResponse.json({ version, sendOut: { enabled: true, outboundRecipients: ["jane@customer-a.com"] }, internalDomains: ["contoso.com"] }),
+      ),
+      http.put("*/channelstore/channels/:id/email-send-out", async ({ request }) => {
+        sent.push(((await request.json()) as { expectedVersion: number }).expectedVersion);
+        return HttpResponse.json({ previousVersion: version, version: version + 1, changed: true, sendOut: null, internalDomains: [], changes: [], warnings: [] });
+      }),
+    );
+    const { queryClient } = renderWithProviders(<EmailSendOutEditor integrationId="mail1" onChanged={vi.fn()} />);
+    const user = userEvent.setup();
+    fireEvent.change(await screen.findByTestId("email-send-out-recipients"), { target: { value: "*@customer-b.de" } });
+    version = 2;
+    await queryClient.invalidateQueries();
+    await user.click(screen.getByTestId("email-send-out-apply"));
+    await waitFor(() => expect(sent).toEqual([2]));
+  });
+
   it("takes no edit while Apply is pending, so no draft can outlive the version it was built on", async () => {
     let release: () => void = () => {};
     const held = new Promise<void>((resolve) => {

@@ -194,6 +194,27 @@ public class IngestionSource {
         return upload == null ? new UploadSource() : upload;
     }
 
+    /**
+     * The media this source reads at run time: none for a source type that does not
+     * read media, and none without the acknowledgements — whatever validation a
+     * stored configuration skipped (an import).
+     *
+     * @param requirePaidTierAck
+     *            {@code eddi.rag.multimodal.require-paid-tier-ack}: the second
+     *            acknowledgement is required too
+     */
+    public Set<MediaModality> mediaModalities(MultimodalSettings knowledgeBase, boolean requirePaidTierAck) {
+        String sourceType = typeOrDefault();
+        if (!TYPE_UPLOAD.equals(sourceType) && !TYPE_GOOGLE_DRIVE.equals(sourceType)) {
+            return Set.of();
+        }
+        MediaSourceSettings media = settings().mediaOrDefault();
+        if (requirePaidTierAck && !media.isAcknowledgePaidTier()) {
+            return Set.of();
+        }
+        return media.modalitiesWithin(knowledgeBase);
+    }
+
     /** Whether this source's documents come from uploaded files. */
     public boolean isUpload() {
         return TYPE_UPLOAD.equals(type);
@@ -1862,6 +1883,18 @@ public class IngestionSource {
          */
         private Double maxCostPerMonthUsd;
 
+        static final double DEFAULT_MEDIA_COST_PER_ITEM_USD = 0.01;
+
+        /**
+         * What one paid media call (a native image embedding, or a caption with its
+         * text embedding) is taken to cost, in USD, when the provider reports no token
+         * count for it. Gates and counts media against {@link #maxCostPerMonthUsd} and
+         * the tenant's budget. A pair under {@code BOTH} is two calls. Unset means
+         * {@value #DEFAULT_MEDIA_COST_PER_ITEM_USD}: deliberately on the high side, so
+         * a capped source stops early rather than late.
+         */
+        private Double mediaCostPerItemUsd;
+
         /** Cap on a single response body. */
         private Long maxBytesPerPage = 5L * 1024 * 1024;
 
@@ -1892,6 +1925,9 @@ public class IngestionSource {
          * OCR'd scan's only text.
          */
         private Boolean visibleTextOnly;
+
+        /** The source's opt-in to media; absent means off. */
+        private MediaSourceSettings media;
 
         void validate(String sourceName) {
             validate(sourceName, true);
@@ -1924,6 +1960,10 @@ public class IngestionSource {
             }
             if (maxCostPerMonthUsd != null && (!Double.isFinite(maxCostPerMonthUsd) || maxCostPerMonthUsd < 0)) {
                 throw new IllegalArgumentException("maxCostPerMonthUsd of ingestion source '" + sourceName
+                        + "' must be a finite amount, zero or more");
+            }
+            if (mediaCostPerItemUsd != null && (!Double.isFinite(mediaCostPerItemUsd) || mediaCostPerItemUsd < 0)) {
+                throw new IllegalArgumentException("mediaCostPerItemUsd of ingestion source '" + sourceName
                         + "' must be a finite amount, zero or more");
             }
             if (fullResyncEveryDays != null && (fullResyncEveryDays < 1 || fullResyncEveryDays > 365)) {
@@ -2043,6 +2083,19 @@ public class IngestionSource {
             this.maxBytesPerPage = maxBytesPerPage;
         }
 
+        /** Never null — an absent media block means media is off. */
+        public MediaSourceSettings mediaOrDefault() {
+            return media == null ? new MediaSourceSettings() : media;
+        }
+
+        public MediaSourceSettings getMedia() {
+            return media;
+        }
+
+        public void setMedia(MediaSourceSettings media) {
+            this.media = media;
+        }
+
         public Integer getTimeBudgetMinutes() {
             return timeBudgetMinutes;
         }
@@ -2057,6 +2110,18 @@ public class IngestionSource {
 
         public void setCostPerMillionTokens(Double costPerMillionTokens) {
             this.costPerMillionTokens = costPerMillionTokens;
+        }
+
+        public Double getMediaCostPerItemUsd() {
+            return mediaCostPerItemUsd;
+        }
+
+        public void setMediaCostPerItemUsd(Double mediaCostPerItemUsd) {
+            this.mediaCostPerItemUsd = mediaCostPerItemUsd;
+        }
+
+        public double mediaCostPerItemUsdOrDefault() {
+            return mediaCostPerItemUsd == null ? DEFAULT_MEDIA_COST_PER_ITEM_USD : mediaCostPerItemUsd;
         }
 
         public Double getMaxCostPerMonthUsd() {

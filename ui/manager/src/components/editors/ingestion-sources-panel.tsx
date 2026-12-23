@@ -42,6 +42,8 @@ import { DriveFolderScope } from "@/components/editors/drive-folder-scope";
 import { describeCron } from "@/lib/ingestion-schedule";
 import { GOOGLE_DRIVE_FORMATS } from "@/lib/api/ingestion-sources";
 import type { IngestionReport, IngestionSource, WebSource } from "@/lib/api/ingestion-sources";
+import { MediaStatusLine } from "@/components/editors/ingestion-media-status";
+import { mediaStatus, type KnowledgeBaseMedia } from "@/lib/media-status";
 
 export interface IngestionSourcesPanelProps {
   sources: IngestionSource[];
@@ -58,6 +60,11 @@ export interface IngestionSourcesPanelProps {
   hasUnsavedChanges?: boolean;
   /** Only its owner reads this knowledge base, so a source may read the owner's own OneDrive. */
   ownerOnly?: boolean;
+  /**
+   * The knowledge base's multimodal block and embedding model, from which each
+   * file source's media status is worked out.
+   */
+  knowledgeBase?: KnowledgeBaseMedia;
 }
 
 /** What a web and a sitemap source share. */
@@ -105,6 +112,7 @@ export function IngestionSourcesPanel({
   readOnly,
   hasUnsavedChanges,
   ownerOnly,
+  knowledgeBase,
 }: IngestionSourcesPanelProps) {
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState<string | null>(null);
@@ -208,6 +216,7 @@ export function IngestionSourcesPanel({
             readOnly={readOnly}
             hasUnsavedChanges={hasUnsavedChanges}
             ownerOnly={ownerOnly}
+            knowledgeBase={knowledgeBase}
             testId={`ingestion-source-${index}`}
           />
         );
@@ -239,6 +248,7 @@ function SourceCard({
   readOnly,
   hasUnsavedChanges,
   ownerOnly,
+  knowledgeBase,
   testId,
 }: {
   source: IngestionSource;
@@ -256,6 +266,7 @@ function SourceCard({
   readOnly?: boolean;
   hasUnsavedChanges?: boolean;
   ownerOnly?: boolean;
+  knowledgeBase?: KnowledgeBaseMedia;
   testId: string;
 }) {
   const { t } = useTranslation();
@@ -1059,6 +1070,14 @@ function SourceCard({
             </>
           )}
 
+          {!isWeb && !isSitemap && (
+            <MediaStatusLine
+              media={source.settings?.media}
+              knowledgeBase={knowledgeBase}
+              testId={`${testId}-media`}
+            />
+          )}
+
           {(isWeb || isSitemap) && (
             <Field
               label={t("ragEditor.sources.excludePatterns", "Exclude patterns")}
@@ -1102,6 +1121,7 @@ function SourceCard({
 
           {isUpload && (
             <IngestionFilesPanel
+              acceptImages={mediaStatus(source.settings?.media, knowledgeBase).state === "active"}
               kbId={kbId}
               sourceId={source.id}
               version={version}

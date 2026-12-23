@@ -324,6 +324,9 @@ public class RagConfiguration {
             throw new IllegalArgumentException("chunkOverlap must be between 0 and half the chunk size ("
                     + chunkSizeOrDefault() / 2 + "), was " + chunkOverlap);
         }
+        if (multimodal != null) {
+            multimodal.validate(name, embeddingProvider, embeddingParameters);
+        }
         if (sources != null) {
             Set<String> keys = new HashSet<>();
             for (IngestionSource source : sources) {
@@ -333,6 +336,9 @@ public class RagConfiguration {
                     throw new IllegalArgumentException("The sources list contains a null entry");
                 }
                 source.validate();
+                // Here rather than in the source: it needs the knowledge base's multimodal
+                // block, which a source cannot see.
+                source.settings().mediaOrDefault().validate(source.getName(), source.typeOrDefault(), multimodal);
                 // Ingestion state is keyed by this. Two sources sharing it would share
                 // one document history, so each run would tombstone the other's pages.
                 if (!keys.add(source.effectiveId())) {
@@ -387,6 +393,27 @@ public class RagConfiguration {
             changed = true;
         }
         return changed;
+    }
+
+    // --- Media ---
+
+    /**
+     * How media is indexed — see {@link MultimodalSettings}. Absent means no media:
+     * a source's {@code settings.media} is refused until this is enabled.
+     */
+    private MultimodalSettings multimodal;
+
+    public MultimodalSettings getMultimodal() {
+        return multimodal;
+    }
+
+    public void setMultimodal(MultimodalSettings multimodal) {
+        this.multimodal = multimodal;
+    }
+
+    /** Whether media is indexed at all. */
+    public boolean multimodalEnabled() {
+        return multimodal != null && multimodal.isEnabled();
     }
 
     // --- Ingestion sources ---

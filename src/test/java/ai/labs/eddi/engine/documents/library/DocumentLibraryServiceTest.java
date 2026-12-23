@@ -414,7 +414,7 @@ class DocumentLibraryServiceTest {
             var e = assertThrows(LibraryRefusal.class, () -> service.open(caller(AGENT, CONV_2), "mine/annual-report", Set.of(REPORT)));
             assertEquals(Reason.WITHHELD, e.reason());
             assertFalse(store.isGranted(REPORT, CONV_2));
-            verify(store, never()).grantAccess(anyString(), anyString());
+            verify(store, never()).grantAccessIfOwnedBy(anyString(), anyString(), anyString());
         }
 
         @Test

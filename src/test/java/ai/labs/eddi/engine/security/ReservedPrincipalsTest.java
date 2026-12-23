@@ -103,6 +103,7 @@ class ReservedPrincipalsTest {
             Map.entry("rev:", "Google Drive stored-file revision token (GoogleDriveSourceConnector), a validator and never a principal"),
             Map.entry("v:", "Google Drive native-file version token (GoogleDriveSourceConnector), a validator and never a principal"),
             Map.entry("drive-filters:", "Google Drive listing-filter fingerprint (GoogleDriveSourceConnector), a digest and never a principal"),
+            Map.entry("page:", "media segment locator id of one PDF page (MediaSegment.Locator.Page), never a principal"),
             Map.entry("drive:",
                     "Microsoft Graph concurrency key of a drive (Microsoft365FilesSourceConnector via GraphCall.service), names a drive, never a principal"),
             Map.entry("etag:", "Microsoft 365 stored-file eTag version token (Microsoft365FilesSourceConnector), a validator and never a principal"),

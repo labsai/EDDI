@@ -562,6 +562,20 @@ public interface IngestionWorkQueueContract {
     }
 
     @Test
+    @DisplayName("a deletion withdrawn and queued again by the same run is claimable again")
+    default void aWithdrawnDeletionCanBeQueuedAgain() {
+        String run = runWithRow("doc-a", true);
+        WorkRequest delete = request("doc-a", IngestionWorkQueue.DELETE_TOKEN);
+        store().enqueueWork(WORK_SOURCE, run, delete, now());
+        assertTrue(store().cancelQueuedDeletion(WORK_SOURCE, "doc-a", run));
+
+        assertEquals(EnqueueOutcome.QUEUED, store().enqueueWork(WORK_SOURCE, run, delete, now()));
+
+        assertEquals(List.of("doc-a"),
+                claimAll(WORK_SOURCE, run, now().plusSeconds(1)).stream().map(WorkClaim::documentId).toList());
+    }
+
+    @Test
     @DisplayName("an oversized payload is refused even when a later request would replace it")
     default void everyPayloadIsValidated() {
         String run = openRun(WORK_SOURCE);

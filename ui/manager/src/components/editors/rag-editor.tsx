@@ -32,6 +32,7 @@ import { getSourceRuns, type IngestionSource } from "@/lib/api/ingestion-sources
 import { ingestionKeys } from "@/hooks/use-ingestion-sources";
 import { embeddingChanges, type EmbeddingChange } from "@/lib/rag-embedding-change";
 import { useQueries } from "@tanstack/react-query";
+import type { MultimodalSettings } from "@/lib/media-status";
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -57,6 +58,8 @@ export interface RagConfig {
   minScore?: number;
   /** Where this knowledge base pulls its own documents from. */
   sources?: IngestionSource[];
+  /** How media (images) is indexed; absent means no media. */
+  multimodal?: MultimodalSettings;
 }
 
 // ─── Constants ───────────────────────────────────────────────────────────────
@@ -1610,6 +1613,11 @@ export function RagEditor({
           readOnly={readOnly}
           hasUnsavedChanges={isDirty}
           ownerOnly={data.audience === "OWNER"}
+          knowledgeBase={{
+            multimodal: data.multimodal,
+            embeddingProvider: data.embeddingProvider,
+            embeddingParameters: data.embeddingParameters,
+          }}
         />
       </Section>
 

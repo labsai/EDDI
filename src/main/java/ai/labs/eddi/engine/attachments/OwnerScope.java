@@ -12,8 +12,8 @@ import java.util.Locale;
  * Every upload is {@link #CONVERSATION}-owned. A file put into a personal
  * library ({@code IAttachmentStore.promote}) becomes {@link #USER}-owned with
  * its whole lineage. A {@link #TEAM}-owned document (a team library) is one
- * moved there from another library ({@code IAttachmentStore.moveOwner}); a file
- * does not enter a team library from a conversation yet (WP-5b.2).
+ * added by the team add (WP-5b.2, {@code promote} with the contributor) or
+ * moved there from another library ({@code IAttachmentStore.moveOwner}).
  *
  * @since 6.8.0
  */
