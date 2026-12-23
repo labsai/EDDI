@@ -521,6 +521,10 @@ single deterministic skip condition) ⑤ *Synthesis*.
 "negotiationConfig": { "maxConcessionsPerMove": 5, "maxLedgerConcessions": 50, "maxRenderedConcessions": 20 }
 ```
 
+In the Manager the limits are under the team's collaboration settings, for a team that negotiates: "Custom
+negotiation limits". Unticked, the form names the defaults that apply. It refuses a number above its ceiling;
+the API accepts one and lowers it to the ceiling.
+
 ## Retro → group memory
 
 A `RETRO` phase stops discussions from evaporating: the group reviews how it
@@ -699,7 +703,9 @@ is legitimate for a team whose approver really is always available.
 **A paused run need not hold the team.** By the rule above, one run waiting on a
 person blocks every later fire of that team until somebody decides or the claim
 TTL reclaims it — and the reclaim then returns all its work to `PENDING`. Two
-group switches change that, both off by default:
+group switches change that, both off by default. In the Manager they are on the group page under **Human
+Approval**, **Edit**, "Standing team: scheduled runs"; they need no approval phase, because a run can also wait
+for a human member, fail or be cancelled:
 
 ```json
 "hitlConfig": {
@@ -1417,9 +1423,9 @@ The model accepts the keys, so a client may send the full shape.
 
 **In the Manager.** A TASK_FORCE or CUSTOM group's collaboration settings (the group page, **Edit**) hold the panel
 "Split a document across the team": the switch, the instruction with its three placeholders as buttons, assignment,
-merge, chapters per member, parallel chapters, the cost ceiling per chapter and the failure policy, plus the
-capacity rule for the group's members. A field left empty is not written, so the default applies; `split.*`,
-`waitForStructure` and `retryOnOtherMember` have no control and are kept as stored. Turning the switch off removes
+merge, chapters per member, parallel chapters, the cost ceiling per chapter, the failure policy and the retry on
+another member, plus the capacity rule for the group's members. A field left empty is not written, so the default
+applies; `split.*` and `waitForStructure` have no control and are kept as stored. Turning the switch off removes
 the block. Two blocks stay, because their split still decides how configured tasks' file parts resolve: one that sets
 `split` is saved with `enabled: false`, and one that was already off when loaded is kept as stored. The estimate is not shown there: there is no endpoint for it, and a run above the ceiling is refused when
 it starts.
@@ -2667,6 +2673,12 @@ A standalone conversation (no group policy) never gets the tool: it has no
 |---|---|---|
 | `allowedGroupTargets` | `null` (none: the tool is absent) | Group ids this group's members may start a discussion with. At most 50 entries and no blank ids, checked at save. A group stored before the field existed keeps working unchanged: no tool |
 
+**In the UI.** Two places edit the list, both by picking teams by name: the team's settings in Workforce
+(**Dynamic Agents**, below the delegation limits, where the two switches are as well) and the collaboration
+settings of the group page in the Manager. A stored team that no longer exists, or that you cannot see, stays
+in the list, marked, until you remove it. The form warns when `delegationTimeoutSeconds` is not shorter than
+the member's own turn.
+
 When the model calls it, the tool checks, in this order: dynamic agents and delegation enabled;
 the group is on `allowedGroupTargets`; it is not the group of the discussion the
 turn belongs to; the conversation's user may **use** the group (the same USE check
@@ -2694,6 +2706,9 @@ with its status, never as an answer. The wait also runs inside the calling membe
 own turn, which the calling group bounds with `protocol.agentTimeoutSeconds` (180 s by
 default): keep `delegationTimeoutSeconds` below it, or the member's turn ends before
 the tool can answer.
+
+The discussion views of the Manager and Workforce mark such a discussion as started by a member of another team
+(`delegated: true`); the record does not say which team.
 
 A delegated discussion runs one level deep, so it is a nested discussion for user events: a pause for approval or human input emits no event to the user and cannot be continued or followed up as a nested child; the tool's PAUSED answer is the only signal, and a person must act on it through the group conversation itself.
 
