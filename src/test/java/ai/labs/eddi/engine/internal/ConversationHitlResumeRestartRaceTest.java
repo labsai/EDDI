@@ -877,6 +877,81 @@ class ConversationHitlResumeRestartRaceTest {
 
     // ─── automatic decisions that cannot be applied ───
 
+    // ─── a cancel against a claim, and a refused resume against its successor ───
+
+    @Test
+    @DisplayName("a cancel cannot land between a resume's check for one and its claim: it is not confirmed and then run over")
+    void aCancelCannotSlipBetweenTheCheckAndTheClaim() throws Exception {
+        statefulStore();
+        var live = new AtomicReference<IConversationMemory>();
+        stubOutage((memory, renderer) -> live.set(memory));
+        conversationService.resumeConversation(CONVERSATION_ID, timeoutDecision(), mock(ConversationResponseHandler.class));
+        submittedResume().call();
+        assertEquals(1, deferred.size(), "the pause of the failed resume is still owed");
+        // The restore committed although it was reported as failed: the pause is open.
+        storeDown.set(false);
+        stored.set(ConversationState.AWAITING_HUMAN);
+
+        // The interleaving: the second decision has checked for a cancel and is about
+        // to
+        // claim; the cancel runs now. It either finishes, or waits for the claim.
+        var outcome = new AtomicReference<CancelOutcome>();
+        var cancel = new Thread(() -> {
+            try {
+                outcome.set(conversationService.cancelLocalTurn(CONVERSATION_ID, live.get(), "user"));
+            } catch (Exception e) {
+                throw new AssertionError(e);
+            }
+        });
+        doAnswer(inv -> {
+            cancel.start();
+            long giveUp = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            while (cancel.isAlive() && cancel.getState() != Thread.State.BLOCKED && System.nanoTime() < giveUp) {
+                Thread.onSpinWait();
+            }
+            return cas(inv.getArgument(1), inv.getArgument(2));
+        }).when(conversationMemoryStore).compareAndSetState(CONVERSATION_ID, ConversationState.AWAITING_HUMAN,
+                ConversationState.IN_PROGRESS);
+        clearInvocations(conversationCoordinator);
+
+        conversationService.resumeConversation(CONVERSATION_ID, timeoutDecision(), mock(ConversationResponseHandler.class));
+        cancel.join(10_000);
+
+        verify(conversationCoordinator).submitInOrder(eq(CONVERSATION_ID), any());
+        assertEquals(CancelOutcome.NOTHING_TO_CANCEL, outcome.get(), "the decision runs, so the cancel must not be confirmed");
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    @DisplayName("cluster: a resume refused because another node holds the conversation leaves that node's IN_PROGRESS alone")
+    void aRefusedResumeDoesNotWriteOverItsSuccessor(boolean cancelled) throws Exception {
+        statefulStore();
+        stubPipeline((memory, renderer) -> fail("must not run"));
+        conversationService.resumeConversation(CONVERSATION_ID, timeoutDecision(), mock(ConversationResponseHandler.class));
+        if (cancelled) {
+            doThrow(OUTAGE).when(conversationMemoryStore).getConversationState(CONVERSATION_ID);
+            assertThrows(RuntimeException.class,
+                    () -> conversationService.cancelConversation(CONVERSATION_ID, ControlSignal.CANCEL_GRACEFUL, "user"));
+            doAnswer(inv -> stored.get()).when(conversationMemoryStore).getConversationState(CONVERSATION_ID);
+        }
+        // Another node took the conversation over: its fence is higher, so the store
+        // admits no write under this resume's, and IN_PROGRESS is its turn's.
+        LeaseHandle lease = mock(LeaseHandle.class);
+        when(lease.fence()).thenReturn(7L);
+        when(lease.fenceEstablished()).thenReturn(true);
+        doReturn(9L).when(conversationMemoryStore).raiseFence(CONVERSATION_ID, 7L);
+        doReturn(false).when(conversationMemoryStore).compareAndSetStateFenced(eq(CONVERSATION_ID), any(), any(), anyLong());
+        Callable<Void> task = submittedResume();
+        ((ILeaseAwareTask) task).bindLease(lease);
+
+        task.call();
+
+        assertEquals(ConversationState.IN_PROGRESS, stored.get(), history.toString());
+        verify(conversationMemoryStore, never()).compareAndSetState(eq(CONVERSATION_ID), eq(ConversationState.IN_PROGRESS), any());
+        verify(conversationMemoryStore).compareAndSetStateFenced(CONVERSATION_ID, ConversationState.IN_PROGRESS,
+                cancelled ? ConversationState.EXECUTION_INTERRUPTED : ConversationState.AWAITING_HUMAN, 7L);
+    }
+
     private double notApplied(String reason) {
         return meters.find("eddi_hitl_decision_not_applied").tag("reason", reason).counters().stream().mapToDouble(c -> c.count()).sum();
     }

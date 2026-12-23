@@ -4,6 +4,11 @@
  */
 package ai.labs.eddi.modules.llm.impl;
 
+import jakarta.enterprise.inject.Instance;
+import ai.labs.eddi.engine.pricing.SpendSinks;
+import ai.labs.eddi.engine.tenancy.TurnCostMeter;
+import ai.labs.eddi.engine.audit.model.AuditEntry;
+import java.lang.reflect.Field;
 import ai.labs.eddi.engine.hitl.oversight.autonomy.AutonomyOverlayService;
 import ai.labs.eddi.engine.hitl.tools.ApprovedCallScope;
 import ai.labs.eddi.modules.llm.tools.spi.ToolRequestResolver;
@@ -989,6 +994,24 @@ class AgentOrchestratorResumeToolLoopTest {
         verify(journalStore, times(2)).markExecuted(any(), any(), any(), any());
     }
 
+    @Test
+    @DisplayName("an approved call the loop refuses is not recorded as carried out: its claim is given up")
+    void aRefusedCallIsNotRecordedAsExecuted() throws Exception {
+        when(journalStore.tryClaim(any(), any(), any(), any(), any())).thenReturn(true);
+        when(tenantQuotaService.checkCostBudget(any(), anyDouble())).thenReturn(QuotaCheckResult.denied("the monthly budget is spent"));
+        ChatModel chatModel = mock(ChatModel.class);
+        var captor = ArgumentCaptor.forClass(ChatRequest.class);
+        when(chatModel.chat(captor.capture())).thenReturn(text("refused"));
+
+        orchestrator.resumeToolLoop(chatModel, twoToolTask(), memory, twoCallBatch(), approveAll(), true);
+
+        verify(calculatorTool, never()).calculate(anyString());
+        verify(journalStore, never()).markExecuted(any(), any(), any(), any());
+        verify(journalStore).releaseClaim("conv-1", "epoch-1", "c1");
+        verify(journalStore).releaseClaim("conv-1", "epoch-1", "c2");
+        assertTrue(toolResults(captor.getValue()).get(0).contains("budget"), "the model is still told why");
+    }
+
     private static IHitlToolJournalStore.JournalEntry entry(String callId, IHitlToolJournalStore.Status status, String result) {
         return new IHitlToolJournalStore.JournalEntry("conv-1", "epoch-1", callId, "calculate", status, result, Instant.now(), "reviewer-1");
     }
@@ -1036,8 +1059,22 @@ class AgentOrchestratorResumeToolLoopTest {
         Instant pausedAt = Instant.now();
         ChatModel chatModel = mock(ChatModel.class);
         when(chatModel.chat(any(ChatRequest.class))).thenReturn(text("The answers are 42 and 4."));
-        when(calculatorTool.calculate("6*7")).thenReturn("42");
-        when(calculatorTool.calculate("2+2")).thenReturn("4");
+        // Every run of the calculator costs, on one tracker across both resumes.
+        var toolSpend = new AtomicReference<>(0.0);
+        ToolCostTracker tracker = mock(ToolCostTracker.class);
+        var metrics = mock(ToolCostTracker.ConversationCostMetrics.class);
+        when(metrics.getTotalCost()).thenAnswer(inv -> toolSpend.get());
+        when(tracker.getConversationCosts("conv-1")).thenReturn(metrics);
+        when(toolExecutionService.getCostTracker()).thenReturn(tracker);
+        when(tenantQuotaService.recordCost(any(), anyDouble())).thenReturn(QuotaCheckResult.OK);
+        when(calculatorTool.calculate("6*7")).thenAnswer(inv -> {
+            toolSpend.accumulateAndGet(0.25, Double::sum);
+            return "42";
+        });
+        when(calculatorTool.calculate("2+2")).thenAnswer(inv -> {
+            toolSpend.accumulateAndGet(0.5, Double::sum);
+            return "4";
+        });
         var ran = new AtomicReference<String>();
         var journalDown = new AtomicReference<>(true);
         when(journalStore.tryClaim(any(), any(), eq("c1"), any(), any())).thenAnswer(inv -> ran.get() == null);
@@ -1100,7 +1137,14 @@ class AgentOrchestratorResumeToolLoopTest {
         });
         IConversationCoordinator coordinator = mock(IConversationCoordinator.class);
         doAnswer(inv -> ((Callable<Void>) inv.getArgument(1)).call()).when(coordinator).submitInOrder(any(), any());
-        var service = conversationService(agentFactory, store, coordinator);
+        var auditLedger = mock(AuditLedgerService.class);
+        when(auditLedger.isEnabled()).thenReturn(true);
+        var service = conversationService(agentFactory, store, coordinator, auditLedger);
+        setField(service, "turnCostMeter", new TurnCostMeter(tenantQuotaService, new SimpleMeterRegistry(), SpendSinks.NONE));
+        Instance<IHitlToolJournalStore> journals = mock(Instance.class);
+        when(journals.isResolvable()).thenReturn(true);
+        when(journals.get()).thenReturn(journalStore);
+        setField(service, "hitlToolJournalStore", journals);
 
         var first = mock(ConversationResponseHandler.class);
         service.resumeConversation("conv-1", approveAll(), first);
@@ -1112,6 +1156,14 @@ class AgentOrchestratorResumeToolLoopTest {
         verifyNoInteractions(chatModel);
         verify(calculatorTool, times(1)).calculate("6*7");
         verify(calculatorTool, never()).calculate("2+2");
+        // The first call ran and is not run again, so this is where it is paid for.
+        verify(tenantQuotaService).recordCost(any(), eq(0.25));
+        var audited = ArgumentCaptor.forClass(AuditEntry.class);
+        verify(auditLedger, atLeastOnce()).submit(audited.capture());
+        assertEquals(0.25, audited.getAllValues().stream().filter(e -> "hitl.decision.not_applied".equals(e.taskId())).findFirst()
+                .orElseThrow().cost(), 1e-9);
+        // The pause is open again: its journal entries must not start to expire.
+        verify(journalStore, never()).startRetention(any(), any());
 
         journalDown.set(false);
         var second = mock(ConversationResponseHandler.class);
@@ -1123,6 +1175,17 @@ class AgentOrchestratorResumeToolLoopTest {
         verify(calculatorTool, times(1)).calculate("6*7");
         verify(calculatorTool, times(1)).calculate("2+2");
         verify(chatModel, times(1)).chat(any(ChatRequest.class));
+        // Each call metered once, the replayed one not again.
+        var charges = ArgumentCaptor.forClass(Double.class);
+        verify(tenantQuotaService, atLeastOnce()).recordCost(any(), charges.capture());
+        assertEquals(List.of(0.25, 0.5), charges.getAllValues());
+        verify(journalStore).startRetention("conv-1", "epoch-1");
+    }
+
+    private static void setField(Object target, String name, Object value) throws Exception {
+        Field field = target.getClass().getDeclaredField(name);
+        field.setAccessible(true);
+        field.set(target, value);
     }
 
     private ConversationMemorySnapshot pausedConversation(String agentId, Instant pausedAt) {
@@ -1165,7 +1228,7 @@ class AgentOrchestratorResumeToolLoopTest {
 
     @SuppressWarnings("unchecked")
     private ConversationService conversationService(IAgentFactory agentFactory, IConversationMemoryStore store,
-                                                    IConversationCoordinator coordinator)
+                                                    IConversationCoordinator coordinator, AuditLedgerService auditLedger)
             throws Exception {
         ICacheFactory caches = mock(ICacheFactory.class);
         doReturn(mock(ICache.class)).when(caches).getCache(any(), any());
@@ -1182,7 +1245,7 @@ class AgentOrchestratorResumeToolLoopTest {
             }
         });
         return new ConversationService(agentFactory, store, mock(IConversationDescriptorStore.class), userMemoryStore, coordinator,
-                mock(IConversationSetup.class), caches, runtime, mock(IContextLogger.class), mock(AuditLedgerService.class),
+                mock(IConversationSetup.class), caches, runtime, mock(IContextLogger.class), auditLedger,
                 mock(GdprComplianceService.class), tenantQuotaService, mock(IScheduleStore.class), restAgentStore, jsonSerialization,
                 new SimpleMeterRegistry(), mock(Event.class), new CallerIdentityContext(null, null), 30);
     }

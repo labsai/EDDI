@@ -210,6 +210,8 @@ class WorkStarterOrgIsolationTest extends MongoTestBase {
                 assertFalse(refused.getMessage().contains(conversationId), "the caller learns nothing about the held key: " + refused.getMessage());
                 assertTrue(store.find(conversationId, "epoch-1", "call-1").isEmpty(), "find");
                 store.markExecuted(conversationId, "epoch-1", "call-1", "beta's result");
+                store.releaseClaim(conversationId, "epoch-1", "call-1");
+                store.startRetention(conversationId, "epoch-1");
                 assertEquals(0, store.deleteByConversationId(conversationId), "delete by conversation");
                 return null;
             });
@@ -220,6 +222,11 @@ class WorkStarterOrgIsolationTest extends MongoTestBase {
                 assertNull(entry.resultCapped());
                 assertEquals("tool", entry.toolName(), "nor claim it over");
                 assertFalse(store.tryClaim(conversationId, "epoch-1", "call-1", "tool", "approver"), "its own second claim is told it is taken");
+                // the owner's own release and retention start do take effect
+                store.startRetention(conversationId, "epoch-1");
+                assertTrue(store.tryClaim(conversationId, "epoch-1", "call-2", "tool", "approver"));
+                store.releaseClaim(conversationId, "epoch-1", "call-2");
+                assertTrue(store.find(conversationId, "epoch-1", "call-2").isEmpty(), "a released claim is gone");
                 assertEquals(1, store.deleteByConversationId(conversationId), "its own org can delete it");
                 return null;
             });

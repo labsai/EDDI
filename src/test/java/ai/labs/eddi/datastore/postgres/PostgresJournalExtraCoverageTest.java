@@ -132,6 +132,35 @@ class PostgresJournalExtraCoverageTest {
         }
 
         @Test
+        @DisplayName("a claim starts no retention clock; startRetention starts it for the pause's entries")
+        void retentionStartsOnlyWhenAsked() throws Exception {
+            when(statement.execute(anyString())).thenReturn(false);
+            when(preparedStatement.executeUpdate()).thenReturn(1);
+
+            store.tryClaim("c1", "e", "1", "t", "u");
+            verify(preparedStatement).setLong(6, Long.MAX_VALUE);
+
+            store.startRetention("c1", "e");
+            ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
+            verify(connection, atLeastOnce()).prepareStatement(sql.capture());
+            assertTrue(sql.getValue().startsWith("UPDATE hitl_tool_execution_journal SET claimed_at = ?"), sql.getValue());
+            assertTrue(sql.getValue().contains("pause_epoch = ?"), sql.getValue());
+        }
+
+        @Test
+        @DisplayName("releaseClaim deletes an open claim only, never a completed entry")
+        void releaseClaimDeletesOnlyAnOpenClaim() throws Exception {
+            when(statement.execute(anyString())).thenReturn(false);
+            when(preparedStatement.executeUpdate()).thenReturn(1);
+
+            store.releaseClaim("c1", "e", "1");
+
+            ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
+            verify(connection, atLeastOnce()).prepareStatement(sql.capture());
+            assertTrue(sql.getValue().contains("DELETE FROM") && sql.getValue().contains("status = 'EXECUTING'"), sql.getValue());
+        }
+
+        @Test
         @DisplayName("ensureSchema short-circuits once schema is already initialized (CREATE TABLE runs once)")
         void ensureSchema_alreadyInitialized_shortCircuits() throws Exception {
             when(statement.execute(anyString())).thenReturn(false);

@@ -20,6 +20,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -185,6 +186,21 @@ class OrgStoreAccessGuardTest {
     }
 
     @Test
+    void aScopedMarkerDoesNotExcuseAnUnstampedWrite() {
+        String mark = "// org-scoped: the query already carries the org\n";
+        for (String unstamped : List.of("rows.replaceOne(query, document);", "rows.findOneAndReplace(query, document);",
+                "rows.updateOne(query, update, new UpdateOptions().upsert(true));")) {
+            var violations = new ArrayList<String>();
+            checkMongo("Planted", mark + unstamped, violations);
+            assertEquals(1, violations.size(), unstamped + " -> " + violations);
+            assertTrue(violations.get(0).contains("without the org"), violations.get(0));
+        }
+        var violations = new ArrayList<String>();
+        checkMongo("Planted", mark + "rows.replaceOne(query, stamped(document));", violations);
+        assertEquals(List.of(), violations);
+    }
+
+    @Test
     void everyScopingMethodOfTheHelpersIsKnown() {
         for (Class<?> helper : List.of(OrgCollections.class, OrgSql.class)) {
             for (Method method : helper.getDeclaredMethods()) {
@@ -299,10 +315,9 @@ class OrgStoreAccessGuardTest {
         Matcher filtered = MONGO_FILTERED.matcher(text);
         while (filtered.find()) {
             List<String> args = arguments(text, filtered.end());
-            if (marked(text, filtered.start(), SCOPED_MARK)) {
-                continue;
-            }
-            if (args.isEmpty() || !isScoped(args.get(0))) {
+            // The marker answers for the filter only: what a replace or an upsert writes
+            // is checked below either way.
+            if (!marked(text, filtered.start(), SCOPED_MARK) && (args.isEmpty() || !isScoped(args.get(0)))) {
                 violations.add(name + ":" + line(text, filtered.start()) + " " + filtered.group(1) + " without scoped(...)");
             }
             boolean replace = filtered.group(1).equals("replaceOne") || filtered.group(1).equals("findOneAndReplace");

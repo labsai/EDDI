@@ -868,3 +868,32 @@ PostgreSQL directly (`MongoCollection<`, `GridFSBucket`, `DataSource`).
 
 **Next:** the direct stores, one package per group, starting with the conversation memory
 and descriptors stores.
+
+## Approval resume: six findings of the review of f99773cb (2026-12-23)
+
+`labsai/EDDI`, branch `feat/org-7f-ratings-budgets`. Both databases behave the same.
+
+- **A cancel against a claim.** The check for an owed cancel now runs under the pause lock,
+  and a cancel raises its flag under it. Before, a cancel that landed between the check and
+  the claim was confirmed and the decision ran anyway. A cancel now waits for a settlement
+  attempt in progress (up to one store timeout in an outage).
+- **A refused resume and its successor.** `notRun()` gives the settlement the refused
+  lease's fence before the first attempt, so it cannot end or reopen the `IN_PROGRESS` of
+  the node that took the conversation over.
+- **A refused call is not "already carried out".** The loop gives up the claim of a call it
+  refused before the tool ran (`releaseClaim`) instead of recording the refusal as its
+  result. A later decision may run it. A new journal status was not used: older nodes could
+  not read it.
+- **Cost of a resume that stored nothing.** The tool cost of the calls that ran rides on the
+  journal failure, is metered to the tenant and is named on the
+  `hitl.decision.not_applied` audit entry. Still not covered: when the tenant's quota
+  accounting is unavailable in the same outage, the charge is carried on the discarded step
+  and lost.
+- **Journal retention.** A completed entry no longer gets `claimedAt` at its claim
+  (PostgreSQL: the largest value, the column is `NOT NULL`); `startRetention` sets it once
+  the resume of that pause is stored. Before, a restored pause that stayed open past the
+  retention could run an approved call a second time. No new column or index, and older
+  nodes read the new rows. Alternatives not taken: a periodic refresh of the entries of open
+  pauses (polls every paused conversation), no expiry at all (unbounded growth).
+- **Guard.** `// org-scoped:` excuses the filter only; a replace or upsert under it is still
+  checked for the stamp. No existing write failed the tightened check.

@@ -47,6 +47,7 @@ import ai.labs.eddi.engine.gdpr.ProcessingRestrictionUnavailableException;
 import ai.labs.eddi.engine.gdpr.UserErasureParticipant;
 import ai.labs.eddi.engine.health.HealthTurnRecorder;
 import ai.labs.eddi.engine.hitl.HitlCrashRecoveryObserver;
+import ai.labs.eddi.engine.hitl.tools.IHitlToolJournalStore;
 import ai.labs.eddi.engine.hitl.HitlPlanHash;
 import ai.labs.eddi.engine.hitl.context.ApprovalContextRenderer;
 import ai.labs.eddi.engine.hitl.tools.ApprovedCallScope;
@@ -1753,6 +1754,14 @@ public class ConversationService implements IConversationService, UserErasurePar
      */
     @Inject
     Instance<HitlCrashRecoveryObserver> hitlCrashRecoveryObserver;
+
+    /**
+     * The HITL tool journal, whose entries of a pause start their retention once
+     * the resume of that pause is stored. Field-injected; null in tests built with
+     * {@code new}.
+     */
+    @Inject
+    Instance<IHitlToolJournalStore> hitlToolJournalStore;
 
     HitlCrashRecoveryObserver hitlCrashRecovery() {
         return hitlCrashRecoveryObserver != null && hitlCrashRecoveryObserver.isResolvable() ? hitlCrashRecoveryObserver.get() : null;

@@ -185,6 +185,19 @@ class ToolLoopResumer {
         });
     }
 
+    /**
+     * A claim that cannot be given up stays {@code EXECUTING}: a later resume then
+     * reports the call as "outcome unknown" and does not run it.
+     */
+    private void releaseRefusedClaim(String conversationId, String pauseEpoch, PendingToolCallBatch.PendingToolCall c) {
+        try {
+            journalStore.releaseClaim(conversationId, pauseEpoch, c.getCallId());
+        } catch (RuntimeException e) {
+            LOGGER.warnf("Could not release the claim of refused call '%s' of tool '%s': %s", sanitize(c.getCallId()), sanitize(c.getToolName()),
+                    sanitize(e.getMessage()));
+        }
+    }
+
     /** @return false when the thread is interrupted, which stays set */
     private static boolean sleep(long millis) {
         try {
@@ -373,6 +386,23 @@ class ToolLoopResumer {
                                                      HitlDecision decision, boolean toolHitlEnabled,
                                                      JsonResponseFormatPolicy jsonPolicy,
                                                      AgentOrchestrator.ToolSetup setup)
+            throws LifecycleException {
+        String conversationId = memory.getConversationId();
+        double toolCostAtStart = toolLoopRunner.conversationToolCost(conversationId);
+        try {
+            return applyVerdictsAndContinue(chatModel, task, memory, batch, decision, toolHitlEnabled, jsonPolicy, setup);
+        } catch (JournalFailedException journalFailed) {
+            // Nothing of this resume is stored, but the approved calls before the failure
+            // ran and a later resume does not run them again: their cost rides on the
+            // failure, the one place it can still be recorded from.
+            throw UnrecordedSpend.attach(journalFailed, Map.of(), 0.0, toolLoopRunner.toolCostDelta(conversationId, toolCostAtStart));
+        }
+    }
+
+    private AgentOrchestrator.ExecutionResult applyVerdictsAndContinue(ChatModel chatModel, LlmConfiguration.Task task,
+                                                                       IConversationMemory memory, PendingToolCallBatch batch,
+                                                                       HitlDecision decision, boolean toolHitlEnabled,
+                                                                       JsonResponseFormatPolicy jsonPolicy, AgentOrchestrator.ToolSetup setup)
             throws LifecycleException {
 
         String conversationId = memory.getConversationId();
@@ -668,11 +698,20 @@ class ToolLoopResumer {
                 // the scope too, so those restrictions hold, but grants nothing: nobody
                 // saw the call, so it unlocks no configuration write of a mail-started
                 // turn and is not stated as approved to a receiving side.
-                String result = ApprovedCallScope.run(protection, conversationId, attribution, approvedCall, decidedByPerson(decision),
-                        () -> CALLER_CONTEXT.callAsApprover(() -> toolLoopRunner.executeSingleToolCallResult(req, memory, trace,
+                ToolLoopRunner.ToolCallResult outcome = ApprovedCallScope.run(protection, conversationId, attribution, approvedCall,
+                        decidedByPerson(decision),
+                        () -> CALLER_CONTEXT.callAsApprover(() -> toolLoopRunner.executeToolCall(req, memory, trace,
                                 toolExecutors, toolRateLimits, toolCanonicalNames, toolSources, defaultRateLimit, maxBudget, conversationId,
-                                enableRateLimiting, enableCaching, enableCostTracking, task, isLazy, builtInSpecs, activeSpecs)));
-                recordExecuted(conversationId, pauseEpoch, c, result);
+                                enableRateLimiting, enableCaching, enableCostTracking, task, isLazy, builtInSpecs, activeSpecs,
+                                ToolLoopRunner.NO_RUN_SPEND)));
+                String result = outcome.governed();
+                if (outcome.notExecuted()) {
+                    // Refused before the tool ran: the claim is given up, so that no later
+                    // resume of this pause reports the call as carried out.
+                    releaseRefusedClaim(conversationId, pauseEpoch, c);
+                } else {
+                    recordExecuted(conversationId, pauseEpoch, c, result);
+                }
                 String envelope = amended != null ? amendedEnvelope(result) : result;
                 currentMessages.add(ToolExecutionResultMessage.from(rebuiltRequest(c), envelope));
                 clearedCalls.clear(c.getCallId(), c.getToolName(), amended != null ? amended : c.getArgumentsRaw());

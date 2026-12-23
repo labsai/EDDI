@@ -51,6 +51,20 @@ public interface IHitlToolJournalStore {
 
     void markExecuted(String conversationId, String pauseEpoch, String callId, String resultCapped);
 
+    /**
+     * Removes the claim of a call that was refused before its tool ran, so it is
+     * not reported as carried out. An {@code EXECUTED} entry is never removed.
+     */
+    void releaseClaim(String conversationId, String pauseEpoch, String callId);
+
+    /**
+     * Starts the retention clock of the completed entries of one pause. Called once
+     * the resume that consumed the pause is stored: until then the pause can be
+     * open again, and the entries are what stops an approved call from running
+     * twice, so they do not expire.
+     */
+    void startRetention(String conversationId, String pauseEpoch);
+
     Optional<JournalEntry> find(String conversationId, String pauseEpoch, String callId);
 
     /**

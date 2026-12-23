@@ -101,8 +101,9 @@ public class HitlToolJournalStore implements IHitlToolJournalStore {
         // And the claimedAt TTL that expired EXECUTING claims as well (see below).
         dropIndexIfPresent(UNFILTERED_TTL_INDEX_NAME);
 
-        // Anchor the retention TTL on claimedAt (a BSON Date set on every entry in
-        // tryClaim), for EXECUTED entries only. A crash-orphaned EXECUTING claim is
+        // Anchor the retention TTL on claimedAt (a BSON Date set by startRetention,
+        // once the pause is consumed for good), for EXECUTED entries only. A
+        // crash-orphaned EXECUTING claim is
         // the one record that the tool may already have run while its approval is
         // still pending (a WAIT_INDEFINITELY pause outlives any retention): expiring
         // it let a later approval claim the call afresh and run it a second time. It
@@ -234,9 +235,6 @@ public class HitlToolJournalStore implements IHitlToolJournalStore {
                 .append(CALL_ID, callId)
                 .append(TOOL_NAME, toolName)
                 .append(STATUS, Status.EXECUTING.name())
-                // BSON Date so the TTL monitor honors it; the TTL index covers
-                // EXECUTED entries only, so an orphaned EXECUTING claim is kept.
-                .append(CLAIMED_AT, Date.from(Instant.now()))
                 .append(DECIDED_BY, decidedBy);
 
         try {
@@ -282,6 +280,21 @@ public class HitlToolJournalStore implements IHitlToolJournalStore {
             LOGGER.warnf("HITL tool journal: markExecuted found no claimed entry for conversationId=%s pauseEpoch=%s callId=%s",
                     conversationId, pauseEpoch, callId);
         }
+    }
+
+    @Override
+    public void releaseClaim(String conversationId, String pauseEpoch, String callId) {
+        var filter = and(eq(CONVERSATION_ID, conversationId), eq(PAUSE_EPOCH, pauseEpoch), eq(CALL_ID, callId),
+                eq(STATUS, Status.EXECUTING.name()));
+        collection.deleteOne(scoped(filter));
+    }
+
+    @Override
+    public void startRetention(String conversationId, String pauseEpoch) {
+        var filter = and(eq(CONVERSATION_ID, conversationId), eq(PAUSE_EPOCH, pauseEpoch));
+        // BSON Date so the TTL monitor honors it. An entry without the field never
+        // expires.
+        collection.updateMany(scoped(filter), set(CLAIMED_AT, Date.from(Instant.now())));
     }
 
     @Override

@@ -836,15 +836,17 @@ class ConversationHitlService {
                 }
             }
         }
-        OwedPause unsettled = owedPauseRestores.get(conversationId);
-        if (unsettled != null && unsettled.cancelRequested()) {
-            // Cancelled, and only the write that says so is outstanding: a decision (an
-            // expired AUTO_APPROVE timeout above all) must not run what was cancelled.
-            throw new IllegalStateException("The conversation was cancelled and the cancel is still being recorded; "
-                    + "the decision was not applied");
-        }
         boolean claimed;
         synchronized (pauseStateLock(conversationId)) {
+            // Read under the lock a cancel raises its flag under (cancelOwedPause), so no
+            // cancel lands between this check and the claim that drops the owed entry.
+            OwedPause unsettled = owedPauseRestores.get(conversationId);
+            if (unsettled != null && unsettled.cancelRequested()) {
+                // Cancelled, and only the write that says so is outstanding: a decision (an
+                // expired AUTO_APPROVE timeout above all) must not run what was cancelled.
+                throw new IllegalStateException("The conversation was cancelled and the cancel is still being recorded; "
+                        + "the decision was not applied");
+            }
             claimed = conversationMemoryStore.compareAndSetState(conversationId,
                     ConversationState.AWAITING_HUMAN, ConversationState.IN_PROGRESS);
             if (claimed) {
@@ -1302,6 +1304,7 @@ class ConversationHitlService {
                     streaming.onTurnBound(memory);
                 }
                 announceResumeAccepted.run();
+                double auditCostBefore = stepAuditCost(memory);
                 try {
                     pipelineRunning.set(true);
                     try {
@@ -1317,6 +1320,8 @@ class ConversationHitlService {
                         // Not the end of the turn: guardedResume restores the pause and tells
                         // the client that its decision was not applied.
                         reply.dropHeld();
+                        // The step that carries what the approved calls cost is not stored.
+                        owedPause.unstoredCostUsd = stepAuditCost(memory) - auditCostBefore;
                         resumeNotApplied.set(true);
                         reply.skippedUnlessAnsweredSoon();
                         return null;
@@ -1489,6 +1494,9 @@ class ConversationHitlService {
                         }
                         conversationService.cacheConversationState(conversationId, memory.getConversationState());
                         committedResumeState.set(memory.getConversationState());
+                        // The pause this resume decided is consumed for good: its journal
+                        // entries may expire from here on.
+                        startJournalRetention(conversationId, prePauseBatch);
                         // Task 10 — AUTO_REJECT no-progress: the re-pause is now durably
                         // persisted (AWAITING_HUMAN); break the loop with a reject-all resume
                         // through the SAME resume path (journal-bearing, no shortcut). The
@@ -1647,7 +1655,7 @@ class ConversationHitlService {
                         recordDecisionNotApplied(owedPause, agentVersion, environment, decision, NOT_APPLIED_STORE);
                         reply.skipped(null);
                     }
-                    if (lostUnderItsLease()) {
+                    if (held != null && lostUnderItsLease()) {
                         rethrowLostResume(held.fence());
                     }
                     return null;
@@ -1693,6 +1701,13 @@ class ConversationHitlService {
                  */
                 private void notRun() {
                     reply.skippedUnlessAnsweredSoon();
+                    // A resume refused because another node holds the conversation now must
+                    // not write over that node's turn: from its first attempt on, the
+                    // settlement runs under the refused lease's fence, as for a lost lease.
+                    LeaseHandle refused = lease;
+                    if (refused != null && refused.fence() != null) {
+                        owedPause.fence = refused.fence();
+                    }
                     settleOwedPause(owedPause);
                     inFlightConversations.remove(conversationId, memory);
                     if (cancelNotYetRecorded()) {
@@ -2763,6 +2778,8 @@ class ConversationHitlService {
         /** The fence the resume ran under; null on a single node. */
         private volatile Long fence;
         private volatile boolean cancelledAfterwards;
+        /** What the discarded resume spent, for the audit entry of the decision. */
+        private volatile double unstoredCostUsd;
         /** This settlement put the pause back. */
         private volatile boolean restored;
         /** The cancel is recorded, or there is nothing left to record it on. */
@@ -2801,15 +2818,20 @@ class ConversationHitlService {
      */
     private boolean cancelOwedPause(String conversationId, Object turn) {
         var raised = new AtomicBoolean();
-        // Under the map's lock for this conversation: the settlement removes its entry
-        // under the same lock and reads the flag once more afterwards, so it is seen.
-        owedPauseRestores.computeIfPresent(conversationId, (id, owed) -> {
-            if (turn == null || owed.memory == turn) {
-                owed.cancelledAfterwards = true;
-                raised.set(true);
-            }
-            return owed;
-        });
+        // Under the pause lock, so the flag cannot go up between a resume's check of it
+        // and its claim. That waits for a settlement attempt in progress; the flag of a
+        // settlement still owed afterwards is raised then. The map's own lock, taken
+        // inside, is the one the settlement removes its entry under before it reads the
+        // flag once more, so it is seen.
+        synchronized (pauseStateLock(conversationId)) {
+            owedPauseRestores.computeIfPresent(conversationId, (id, owed) -> {
+                if (turn == null || owed.memory == turn) {
+                    owed.cancelledAfterwards = true;
+                    raised.set(true);
+                }
+                return owed;
+            });
+        }
         return raised.get();
     }
 
@@ -3030,6 +3052,29 @@ class ConversationHitlService {
         deferPauseRestore(owed, attempt + 1);
     }
 
+    private static double stepAuditCost(IConversationMemory memory) {
+        var step = memory.getCurrentStep();
+        var cost = step != null ? step.getData(MemoryKeys.AUDIT_COST) : null;
+        return cost != null && cost.getResult() instanceof Number number ? number.doubleValue() : 0.0;
+    }
+
+    /**
+     * Never throws: entries whose retention did not start are kept until their
+     * conversation is deleted.
+     */
+    private void startJournalRetention(String conversationId, PendingToolCallBatch batch) {
+        var journal = conversationService.hitlToolJournalStore;
+        if (batch == null || journal == null || !journal.isResolvable()) {
+            return;
+        }
+        try {
+            journal.get().startRetention(conversationId, batch.getPauseEpoch());
+        } catch (RuntimeException e) {
+            LOGGER.warnf("Could not start the retention of the tool journal entries of conversation %s: %s", sanitize(conversationId),
+                    e.getMessage());
+        }
+    }
+
     /** The store or the execution journal failed under the resume. */
     static final String NOT_APPLIED_STORE = "store_failed";
     /** Cluster mode: the resume lost its lease, or the fence refused its commit. */
@@ -3076,7 +3121,8 @@ class ConversationHitlService {
             }
             auditLedgerService.submit(new AuditEntry(HitlApprovalAudit.newDecisionId(), conversationId, owed.memory.getAgentId(), agentVersion,
                     owed.memory.getUserId(), environment != null ? environment.toString() : null, -1, NOT_APPLIED_TASK_ID,
-                    HitlApprovalAudit.TASK_TYPE, -1, 0L, Map.of(), out, null, null, List.of(), 0.0, Instant.now(), null, null));
+                    HitlApprovalAudit.TASK_TYPE, -1, 0L, Map.of(), out, null, null, List.of(), Math.max(0.0, owed.unstoredCostUsd),
+                    Instant.now(), null, null));
         } catch (Exception e) {
             LOGGER.warnf("Could not record that a decision on conversation %s was not applied: %s", sanitize(conversationId), e.getMessage());
         }
