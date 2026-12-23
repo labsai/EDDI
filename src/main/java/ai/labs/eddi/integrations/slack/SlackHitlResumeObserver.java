@@ -39,6 +39,12 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * </ul>
  * If the conversation is not Slack-routed, this is a no-op.
  * <p>
+ * In a channel, the agent's answer is added only while the channel still has
+ * the agent as a target; otherwise the outcome is posted alone. A direct
+ * message is answered with the token of the app that signed it and a follow-up
+ * belongs to a member of the group, so neither names a target of a channel to
+ * compare with.
+ * <p>
  * Timeout and cancellation outcomes flow through the same event: a verdict-less
  * event ({@code verdict == null}, terminal state
  * {@code EXECUTION_INTERRUPTED}/{@code ENDED}) is rendered as "approval
@@ -109,6 +115,7 @@ public class SlackHitlResumeObserver {
         }
 
         String botToken = channelTargetRouter.getBotToken("slack", route.channelId());
+        boolean servedChannel = botToken != null && !botToken.isBlank();
         // The fallback is for a DM only, and needs positive evidence that the route IS
         // one: a Slack DM's conversation id starts with 'D'. An unowned channel may
         // simply be one whose integration was removed while the approval was pending;
@@ -134,7 +141,10 @@ public class SlackHitlResumeObserver {
         List<String> continuationChunks = List.of();
         if (event.verdict() == HitlVerdict.APPROVED && !isError(event.snapshot())) {
             String continuation = SlackHitlSupport.extractSlackResponseText(event.snapshot());
-            if (continuation != null && !SlackHitlSupport.producedNoText(continuation)) {
+            if (servedChannel && route.agentId() != null && !channelTargetRouter.channelTargetsAgent("slack", route.channelId(), route.agentId())) {
+                LOGGER.infof("The agent of conversation %s is no longer a target of Slack channel %s — its answer is not posted",
+                        sanitize(conversationId), sanitize(route.channelId()));
+            } else if (continuation != null && !SlackHitlSupport.producedNoText(continuation)) {
                 // The agent's text, after EDDI's own summary (which may mention the
                 // approver): only the continuation is escaped, and split so Slack does
                 // not truncate it. The summary and its mention stay in the first message.

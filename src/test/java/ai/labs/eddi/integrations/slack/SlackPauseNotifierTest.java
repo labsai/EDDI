@@ -15,6 +15,7 @@ import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration;
 import ai.labs.eddi.configs.groups.model.GroupConversation;
 import ai.labs.eddi.configs.groups.model.GroupConversation.GroupConversationState;
 import ai.labs.eddi.configs.hitl.model.HitlNotifyConfig;
+import ai.labs.eddi.engine.lifecycle.GroupConversationEventSink;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.api.IGroupConversationService;
@@ -27,6 +28,7 @@ import ai.labs.eddi.engine.lifecycle.model.HitlDecision;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.engine.security.spaces.WorkspaceSettings;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision.HitlVerdict;
+import ai.labs.eddi.engine.memory.ConversationMemoryTail;
 import ai.labs.eddi.engine.memory.IConversationMemoryStore;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationState;
@@ -51,6 +53,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -63,6 +66,8 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.ArgumentMatchers.notNull;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -116,6 +121,8 @@ class SlackPauseNotifierTest {
 
         agent = agentNotifying(INT);
         when(agentStore.read("agent-1", 3)).thenReturn(agent);
+        // the interface's default: the tail of whatever the full read is stubbed with
+        when(memoryStore.loadConversationMemoryTail(anyString())).thenCallRealMethod();
         conversationPaused(PAUSED_AT);
         integration = integration(INT, "U_APPROVER");
         when(router.getIntegrationByName("slack", INT)).thenReturn(Optional.of(integration));
@@ -450,6 +457,27 @@ class SlackPauseNotifierTest {
         }
 
         @Test
+        @DisplayName("a rate-limited card is posted again only after the wait Slack asked for")
+        void rateLimitedPostWaitsForRetryAfter() {
+            var refusedAt = new AtomicLong();
+            var retriedAt = new AtomicLong();
+            when(slackApi.postBlocksMessage(anyString(), anyString(), any(), any(), anyString())).thenAnswer(inv -> {
+                refusedAt.set(System.nanoTime());
+                throw new SlackDeliveryException("HTTP 429", 400);
+            }).thenAnswer(inv -> {
+                retriedAt.set(System.nanoTime());
+                return TS;
+            });
+
+            // The notifier's own backoff is zero here.
+            notifier().onPauseCommitted(new HitlPauseCommittedEvent(CONV, PAUSE_ID));
+
+            assertEquals(TS, records.findBySubject(INT, CONV).get(0).messageTs());
+            long gapMillis = Duration.ofNanos(retriedAt.get() - refusedAt.get()).toMillis();
+            assertTrue(gapMillis >= 390, "retried after " + gapMillis + " ms, Slack asked for 400");
+        }
+
+        @Test
         @DisplayName("a lost connection is not retried: Slack may have accepted the card, and a copy would go untracked")
         void networkErrorIsNotRetried() {
             when(slackApi.postBlocksMessage(anyString(), anyString(), any(), any(), anyString()))
@@ -718,7 +746,7 @@ class SlackPauseNotifierTest {
             handler.handlePayload(approve(buttonValue(postedBlocks())));
 
             ArgumentCaptor<HitlDecision> decision = ArgumentCaptor.forClass(HitlDecision.class);
-            verify(conversationService).resumeConversation(eq(CONV), decision.capture(), isNull());
+            verify(conversationService).resumeConversation(eq(CONV), decision.capture(), notNull());
             assertEquals(HitlVerdict.APPROVED, decision.getValue().getVerdict());
             assertEquals(PAUSE_ID, decision.getValue().getPauseId());
         }
@@ -766,6 +794,32 @@ class SlackPauseNotifierTest {
             handler.handlePayload(approve(buttonValue(postedBlocks())).replace("U_APPROVER", "U_SOMEONE"));
 
             verify(conversationService, never()).resumeConversation(any(), any(), any());
+        }
+    }
+
+    @Nested
+    @DisplayName("a pause the Slack thread announces too")
+    class SharedPause {
+
+        @Test
+        @DisplayName("a group card the discussion's listener recorded first is retried by it: the notifier has left by then")
+        void listenerRetriesTheCardItOwns() throws Exception {
+            groupPaused(PAUSED_AT);
+            var notifier = notifier();
+            when(slackApi.postBlocksMessage(anyString(), eq("C_APPROVALS"), any(), any(), anyString())).thenAnswer(inv -> {
+                // the committed pause reaches the notifier while the listener's post is on its
+                // way
+                notifier.onGroupPauseCommitted(new GroupHitlPauseCommittedEvent(GC, PAUSE_ID));
+                throw new SlackDeliveryException("HTTP 503");
+            }).thenReturn(TS);
+            var listener = new SlackGroupDiscussionListener(slackApi, "Bearer xoxb-ops", "C1", "1.0", "C_APPROVALS", "U_APPROVER", INT, records);
+            listener.onGroupStart(new GroupConversationEventSink.GroupStartEvent(GC, "group-1", "Ship it?", "ROUND_TABLE", 1, List.of("a")));
+
+            listener.onHitlPause(new GroupConversationEventSink.HitlPauseEvent(0, "Review", "sign-off", "phase", PAUSED_AT));
+
+            assertEquals(1.0, count("duplicate"), "the notifier found the listener's record and posted nothing");
+            verify(slackApi, times(2)).postBlocksMessage(anyString(), eq("C_APPROVALS"), any(), any(), anyString());
+            assertNotNull(records.get(INT, GROUP_SUBJECT, PAUSE_ID), "the posted card can be decided on");
         }
     }
 
@@ -1058,6 +1112,87 @@ class SlackPauseNotifierTest {
 
             verify(slackApi, never()).updateMessage(anyString(), anyString(), anyString(), anyString(), any());
             assertEquals(1, records.size());
+        }
+
+        @Test
+        @DisplayName("the sweep reads a pending conversation without its history")
+        void sweepDoesNotLoadTheHistory() throws Exception {
+            var snapshot = conversationPaused(PAUSED_AT);
+            var notifier = notifier();
+            notifier.onPauseCommitted(new HitlPauseCommittedEvent(CONV, PAUSE_ID));
+            clearInvocations(memoryStore);
+            doReturn(ConversationMemoryTail.ofFullSnapshot(snapshot)).when(memoryStore).loadConversationMemoryTail(CONV);
+
+            notifier.sweepOnce();
+
+            assertEquals(1, records.size(), "the pause is still the card's");
+            verify(memoryStore).loadConversationMemoryTail(CONV);
+            verify(memoryStore, never()).loadConversationMemorySnapshot(anyString());
+        }
+
+        /** A posted card whose conversation has gone on. */
+        private SlackPauseNotifier withResolvedCard() {
+            var notifier = notifier();
+            notifier.onPauseCommitted(new HitlPauseCommittedEvent(CONV, PAUSE_ID));
+            when(memoryStore.getConversationState(CONV)).thenReturn(ConversationState.READY);
+            return notifier;
+        }
+
+        @Test
+        @DisplayName("a resolved card whose integration is not found keeps its record, and is updated when the integration is back")
+        void missingIntegrationKeepsRecord() {
+            var notifier = withResolvedCard();
+            when(router.getIntegrationByName("slack", INT)).thenReturn(Optional.empty());
+            notifier.sweepOnce();
+            notifier.sweepOnce();
+            assertEquals(1, records.size(), "without the record nothing replaces the buttons any more");
+
+            when(router.getIntegrationByName("slack", INT)).thenReturn(Optional.of(integration));
+            notifier.sweepOnce();
+
+            verify(slackApi).updateMessage(eq("Bearer xoxb-ops"), eq("C_APPROVALS"), eq(TS), eq(SlackPauseNotifier.RESOLVED_TEXT), any());
+            assertEquals(0, records.size());
+        }
+
+        @Test
+        @DisplayName("an integration without a usable bot token (the vault does not answer) is treated the same way")
+        void missingTokenKeepsRecord() {
+            var notifier = withResolvedCard();
+            changeConfig(pc -> pc.remove("botToken"));
+            notifier.sweepOnce();
+            assertEquals(1, records.size());
+
+            changeConfig(pc -> pc.put("botToken", "xoxb-back"));
+            notifier.sweepOnce();
+            verify(slackApi).updateMessage(eq("Bearer xoxb-back"), anyString(), eq(TS), anyString(), any());
+            assertEquals(0, records.size());
+        }
+
+        @Test
+        @DisplayName("a deleted integration's card is given up after a day, counted anew when the integration was back in between")
+        void missingIntegrationIsGivenUp() {
+            var now = new AtomicLong(1_800_000_000_000L);
+            var notifier = withResolvedCard();
+            notifier.clock = now::get;
+            when(router.getIntegrationByName("slack", INT)).thenReturn(Optional.empty());
+            notifier.sweepOnce();
+            now.addAndGet(Duration.ofHours(23).toMillis());
+            notifier.sweepOnce();
+            assertEquals(1, records.size());
+
+            // back for one sweep, in which Slack does not answer
+            when(router.getIntegrationByName("slack", INT)).thenReturn(Optional.of(integration));
+            when(slackApi.updateMessage(anyString(), anyString(), anyString(), anyString(), any())).thenThrow(new SlackDeliveryException("HTTP 503"));
+            notifier.sweepOnce();
+            when(router.getIntegrationByName("slack", INT)).thenReturn(Optional.empty());
+            now.addAndGet(Duration.ofHours(2).toMillis());
+            notifier.sweepOnce();
+            assertEquals(1, records.size(), "a new absence is a new wait");
+
+            now.addAndGet(Duration.ofHours(24).toMillis());
+            notifier.sweepOnce();
+            assertEquals(0, records.size());
+            assertEquals(0.0, count("resolved"));
         }
 
         @Test
