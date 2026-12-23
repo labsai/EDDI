@@ -14,13 +14,14 @@ import ai.labs.eddi.utils.LogSanitizer;
 import com.mongodb.ErrorCategory;
 import com.mongodb.MongoException;
 import com.mongodb.MongoWriteException;
+import com.mongodb.ReadPreference;
 import com.mongodb.client.MongoCollection;
 import com.mongodb.client.MongoDatabase;
 import com.mongodb.client.model.Filters;
 import com.mongodb.client.model.FindOneAndUpdateOptions;
 import com.mongodb.client.model.IndexOptions;
+import com.mongodb.client.model.Indexes;
 import com.mongodb.client.model.Projections;
-import com.mongodb.client.model.PushOptions;
 import com.mongodb.client.model.ReturnDocument;
 import com.mongodb.client.model.UpdateOptions;
 import com.mongodb.client.model.Updates;
@@ -33,12 +34,15 @@ import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
 
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.YearMonth;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Date;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 
 /**
  * MongoDB-backed tenant quota store. Uses {@code findOneAndUpdate} for atomic
@@ -49,6 +53,8 @@ import java.util.List;
  * <li>{@code tenant_quotas} — quota configuration (limits, enabled flag)</li>
  * <li>{@code tenant_usage} — usage counters in wall-clock-aligned windows
  * (daily conversations, per-minute API calls, monthly cost)</li>
+ * <li>{@code tenant_charge_ids} — ids of charges already counted, moved out of
+ * {@code tenant_usage} in batches, see {@link #tryAddCostOnce}</li>
  * </ul>
  * <p>
  * <strong>Document identity:</strong> {@code tenant_usage} holds exactly ONE
@@ -78,16 +84,33 @@ public class MongoTenantQuotaStore implements ITenantQuotaStore {
     private static final String FIELD_MINUTE_START = "minuteStart";
     private static final String FIELD_MONTHLY_COST = "monthlyCostUsd";
     private static final String FIELD_COST_MONTH = "costMonth";
-    /** The ids of the newest charges {@link #tryAddCostOnce} added. */
+    /** The ids of the charges {@link #tryAddCostOnce} added last. */
     private static final String FIELD_CHARGES = "chargeIds";
-    /** Up to {@link #REMEMBERED_CHARGES} ids, of no use to a reader. */
+    /** How often ids were moved out of {@link #FIELD_CHARGES}. */
+    private static final String FIELD_CHARGE_MOVES = "chargeMoves";
+    /** About {@link #MAX_IDS_IN_USAGE} ids, of no use to a reader. */
     private static final Bson WITHOUT_CHARGES = Projections.exclude(FIELD_CHARGES);
     private static final String FIELD_RESERVED_USD = "reservedUsd";
     private static final String FIELD_RESERVED_SINCE = "reservedSince";
     private static final String FIELD_RESERVED_LAST_AT = "reservedLastAt";
 
+    static final String CHARGE_IDS_COLLECTION = "tenant_charge_ids";
+    private static final String FIELD_BATCH_IDS = "ids";
+    private static final String FIELD_BATCH_EXPIRES = "expiresAt";
+    /** Past this many ids in the usage document the oldest are moved out. */
+    static final int MAX_IDS_IN_USAGE = 1_000;
+    /** How many ids one move takes. */
+    static final int IDS_PER_MOVE = 500;
+    /** How long after a failed attempt an index is tried again. */
+    static final Duration INDEX_RETRY = Duration.ofMinutes(1);
+
     private final MongoCollection<Document> quotas;
     private final MongoCollection<Document> usage;
+    private final MongoCollection<Document> movedChargeIds;
+    /** Whether {@code tenant_usage} is known to hold one document per tenant. */
+    private volatile boolean usageUnique;
+    private volatile long nextIndexAttemptAt;
+    private volatile boolean movedIdsIndexed;
 
     /**
      * The source of "now" for every rolling window.
@@ -117,10 +140,11 @@ public class MongoTenantQuotaStore implements ITenantQuotaStore {
 
         this.quotas = database.getCollection(QUOTAS_COLLECTION);
         this.usage = database.getCollection(USAGE_COLLECTION);
+        this.movedChargeIds = database.getCollection(CHARGE_IDS_COLLECTION);
         this.clock = Clock.systemUTC();
 
         ensureUniqueTenantIdIndex(quotas, QUOTAS_COLLECTION);
-        ensureUniqueTenantIdIndex(usage, USAGE_COLLECTION);
+        usageIsUnique();
 
         // Bootstrap default tenant quota if none exists (parity with
         // InMemoryTenantQuotaStore).
@@ -166,10 +190,11 @@ public class MongoTenantQuotaStore implements ITenantQuotaStore {
     public MongoTenantQuotaStore(MongoDatabase database, Clock clock) {
         this.quotas = database.getCollection(QUOTAS_COLLECTION);
         this.usage = database.getCollection(USAGE_COLLECTION);
+        this.movedChargeIds = database.getCollection(CHARGE_IDS_COLLECTION);
         this.clock = clock;
 
         ensureUniqueTenantIdIndex(quotas, QUOTAS_COLLECTION);
-        ensureUniqueTenantIdIndex(usage, USAGE_COLLECTION);
+        usageIsUnique();
     }
 
     /**
@@ -179,20 +204,46 @@ public class MongoTenantQuotaStore implements ITenantQuotaStore {
      * duplicate {@code tenantId} rows (they were produced by upserts whose filter
      * pinned a rolling window, so they could miss the existing document). Index
      * creation then fails, and an unguarded {@code createIndex} would take down
-     * bean construction — and with it application startup. The store no longer
-     * depends on the index for correctness: every write that can insert filters on
-     * {@code tenantId} alone, so the index is a safety net, not a precondition. Log
-     * loudly and carry on.
+     * bean construction — and with it application startup. Every write that can
+     * insert filters on {@code tenantId} alone, so for the limits the index is a
+     * safety net, not a precondition: log loudly and carry on. Only
+     * {@link #tryAddCostOnce} cannot do without it.
+     *
+     * @return whether the index is there
      */
-    private static void ensureUniqueTenantIdIndex(MongoCollection<Document> collection, String collectionName) {
+    private static boolean ensureUniqueTenantIdIndex(MongoCollection<Document> collection, String collectionName) {
         try {
             collection.createIndex(new Document(FIELD_TENANT_ID, 1), new IndexOptions().unique(true));
+            return true;
         } catch (RuntimeException e) {
-            LOGGER.errorf(e,
-                    "Could not create the unique tenantId index on '%s'. The collection most likely contains "
-                            + "duplicate tenantId documents written by an earlier build; de-duplicate it and restart "
-                            + "to restore the safety net. Quota accounting continues to work without the index.",
-                    collectionName);
+            LOGGER.errorf("Could not create the unique tenantId index on '%s'. The collection most likely contains "
+                    + "duplicate tenantId documents written by an earlier build; remove the duplicates. "
+                    + "Quota limits continue to work without the index. %s", collectionName, LogSanitizer.sanitize(e.getMessage()));
+            return false;
+        }
+    }
+
+    /**
+     * Whether {@code tenant_usage} holds one document per tenant for certain. With
+     * two, a charge posted again would find the one that does not know it. A failed
+     * index build is tried again every {@link #INDEX_RETRY}.
+     */
+    private boolean usageIsUnique() {
+        if (usageUnique) {
+            return true;
+        }
+        synchronized (this) {
+            long now = clock.millis();
+            if (!usageUnique && now >= nextIndexAttemptAt) {
+                nextIndexAttemptAt = now + INDEX_RETRY.toMillis();
+                usageUnique = ensureUniqueTenantIdIndex(usage, USAGE_COLLECTION);
+                if (!usageUnique) {
+                    LOGGER.errorf("Charges of background model calls cannot be added to a tenant's monthly cost until '%s' has its "
+                            + "unique tenantId index: they wait in the spend outbox. The index is tried again every %d s; no restart is "
+                            + "needed.", USAGE_COLLECTION, INDEX_RETRY.toSeconds());
+                }
+            }
+            return usageUnique;
         }
     }
 
@@ -431,9 +482,28 @@ public class MongoTenantQuotaStore implements ITenantQuotaStore {
         }
     }
 
+    /**
+     * The usage document holds the ids of the latest charges beside the amount, so
+     * one update writes both. Past {@link #MAX_IDS_IN_USAGE} the oldest
+     * {@link #IDS_PER_MOVE} are copied to one document of {@code tenant_charge_ids}
+     * and then removed from the usage document, which keeps that document small.
+     * <p>
+     * A posting reads {@code chargeMoves}, looks for the id among the moved ones,
+     * and adds the amount only while {@code chargeMoves} is unchanged and the usage
+     * document does not hold the id. An id that was moved in between therefore
+     * makes the update miss, and the posting looks again. A move that stops halfway
+     * leaves ids in both places, which changes nothing: every id copied was
+     * counted.
+     */
     @Override
     public CostPosting tryAddCostOnce(String tenantId, String chargeId, YearMonth month, double cost, double limit) {
         try {
+            if (ITenantQuotaStore.tooLate(month, clock.instant())) {
+                return CostPosting.PERIOD_CLOSED;
+            }
+            if (!usageIsUnique()) {
+                return CostPosting.UNAVAILABLE;
+            }
             return addCostOnce(tenantId, chargeId, month.toString(), cost, limit);
         } catch (MongoException e) {
             LOGGER.errorf("Failed to add a charge for tenant '%s': %s",
@@ -443,18 +513,31 @@ public class MongoTenantQuotaStore implements ITenantQuotaStore {
     }
 
     /** How often a posting is tried when others change the document meanwhile. */
-    private static final int POSTING_ATTEMPTS = 3;
+    private static final int POSTING_ATTEMPTS = 8;
 
     private CostPosting addCostOnce(String tenantId, String chargeId, String monthKey, double cost, double limit) {
         for (int attempt = 0; attempt < POSTING_ATTEMPTS; attempt++) {
+            Document counter = usage.withReadPreference(ReadPreference.primary()).find(Filters.eq(FIELD_TENANT_ID, tenantId))
+                    .projection(Projections.fields(Projections.include(FIELD_CHARGE_MOVES), Projections.slice(FIELD_CHARGES, MAX_IDS_IN_USAGE, 1)))
+                    .first();
+            Bson unmoved = sameMoves(counter);
+            if (counter != null && !counter.getList(FIELD_CHARGES, String.class, List.of()).isEmpty()) {
+                moveOldestChargeIds(tenantId, unmoved);
+                continue;
+            }
+            if (movedChargeIds.withReadPreference(ReadPreference.primary())
+                    .countDocuments(Filters.and(Filters.eq(FIELD_BATCH_IDS, chargeId), Filters.eq(FIELD_TENANT_ID, tenantId))) > 0) {
+                return CostPosting.ALREADY_RECORDED;
+            }
             Document updated = usage.findOneAndUpdate(
                     Filters.and(
                             Filters.eq(FIELD_TENANT_ID, tenantId),
                             Filters.eq(FIELD_COST_MONTH, monthKey),
+                            unmoved,
                             Filters.ne(FIELD_CHARGES, chargeId)),
                     Updates.combine(
                             Updates.inc(FIELD_MONTHLY_COST, cost),
-                            Updates.pushEach(FIELD_CHARGES, List.of(chargeId), new PushOptions().slice(-REMEMBERED_CHARGES))),
+                            Updates.push(FIELD_CHARGES, chargeId)),
                     updatedUsage());
             if (updated != null) {
                 return limit >= 0 && updated.get(FIELD_MONTHLY_COST) instanceof Number total && total.doubleValue() >= limit
@@ -476,9 +559,51 @@ public class MongoTenantQuotaStore implements ITenantQuotaStore {
                             Updates.set(FIELD_MONTHLY_COST, 0.0),
                             Updates.set(FIELD_COST_MONTH, monthKey)));
         }
-        // The document kept disappearing (resetUsage / deleteQuota); posted again
-        // later.
+        // The document kept changing or was deleted (deleteQuota); posted again later.
         return CostPosting.UNAVAILABLE;
+    }
+
+    /**
+     * Matches the usage document while no ids have been moved since it was read.
+     */
+    private static Bson sameMoves(Document counter) {
+        Object moves = counter != null ? counter.get(FIELD_CHARGE_MOVES) : null;
+        return moves != null ? Filters.eq(FIELD_CHARGE_MOVES, moves) : Filters.exists(FIELD_CHARGE_MOVES, false);
+    }
+
+    /**
+     * Copies the oldest ids first and removes them only then, and only when no
+     * other node has moved them meanwhile.
+     */
+    private void moveOldestChargeIds(String tenantId, Bson unmoved) {
+        Bson same = Filters.and(Filters.eq(FIELD_TENANT_ID, tenantId), unmoved);
+        Document counter = usage.withReadPreference(ReadPreference.primary()).find(same)
+                .projection(Projections.fields(Projections.include(FIELD_COST_MONTH), Projections.slice(FIELD_CHARGES, IDS_PER_MOVE))).first();
+        if (counter == null || counter.getString(FIELD_COST_MONTH) == null) {
+            return;
+        }
+        ensureMovedIdsIndexes();
+        List<String> ids = counter.getList(FIELD_CHARGES, String.class, List.of());
+        // None of them is from a later month than the counter's.
+        Date expiresAt = Date.from(ITenantQuotaStore.chargeIdsExpireAt(YearMonth.parse(counter.getString(FIELD_COST_MONTH))));
+        movedChargeIds.insertOne(new Document(FIELD_TENANT_ID, tenantId).append(FIELD_BATCH_IDS, ids).append(FIELD_BATCH_EXPIRES, expiresAt));
+        usage.updateOne(same, Updates.combine(Updates.pullAll(FIELD_CHARGES, ids), Updates.inc(FIELD_CHARGE_MOVES, 1L)));
+    }
+
+    /** Without them the lookups scan and nothing expires; tried at every move. */
+    private void ensureMovedIdsIndexes() {
+        if (movedIdsIndexed) {
+            return;
+        }
+        try {
+            movedChargeIds.createIndex(Indexes.ascending(FIELD_BATCH_IDS), new IndexOptions().name("idx_tenant_charge_ids"));
+            movedChargeIds.createIndex(Indexes.ascending(FIELD_BATCH_EXPIRES),
+                    new IndexOptions().name("idx_tenant_charge_ids_ttl").expireAfter(0L, TimeUnit.SECONDS));
+            movedIdsIndexed = true;
+        } catch (MongoException e) {
+            LOGGER.warnf("Could not create the %s indexes; tried again when more ids are moved: %s", CHARGE_IDS_COLLECTION,
+                    LogSanitizer.sanitize(e.getMessage()));
+        }
     }
 
     private QuotaCheckResult addCostWithinBudget(String tenantId, double cost, double limit) {
@@ -500,7 +625,7 @@ public class MongoTenantQuotaStore implements ITenantQuotaStore {
         }
 
         if (result == null) {
-            // The usage document was removed concurrently (resetUsage / deleteQuota).
+            // The usage document was removed concurrently (deleteQuota).
             // Nothing to account against; do not deny the caller over a bookkeeping race.
             LOGGER.warnf("Could not record cost for tenant '%s' — usage document disappeared mid-update",
                     LogSanitizer.sanitize(tenantId));
@@ -731,7 +856,14 @@ public class MongoTenantQuotaStore implements ITenantQuotaStore {
 
     @Override
     public void resetUsage(String tenantId) {
-        usage.deleteOne(Filters.eq(FIELD_TENANT_ID, tenantId));
+        // Not deleted: the document holds the ids of the charges counted so far.
+        usage.updateMany(Filters.eq(FIELD_TENANT_ID, tenantId), Updates.combine(
+                Updates.set(FIELD_CONVERSATIONS_TODAY, 0),
+                Updates.set(FIELD_API_CALLS_THIS_MINUTE, 0),
+                Updates.set(FIELD_MONTHLY_COST, 0.0),
+                Updates.set(FIELD_RESERVED_USD, 0.0),
+                Updates.set(FIELD_RESERVED_SINCE, 0L),
+                Updates.set(FIELD_RESERVED_LAST_AT, 0L)));
         LOGGER.infof("Reset usage counters for tenant '%s'", LogSanitizer.sanitize(tenantId));
     }
 

@@ -211,6 +211,75 @@ public interface DocumentSpendStoreContract {
     }
 
     @Test
+    @DisplayName("a charge posted again after a thousand others in its bucket still counts once")
+    default void aBucketNeverForgetsACharge() {
+        String user = fresh("user-");
+        String first = fresh("charge-");
+        store().addOnce(first, SubjectKind.USER, user, TODAY, 0.25, TODAY - 34);
+        for (int i = 0; i < 1_000; i++) {
+            store().addOnce(fresh("charge-"), SubjectKind.USER, user, TODAY, 0.25, TODAY - 34);
+        }
+
+        assertFalse(store().addOnce(first, SubjectKind.USER, user, TODAY, 0.25, TODAY - 34).added());
+
+        DaySpend day = store().findBySubject(SubjectKind.USER, user, 1).getFirst();
+        assertEquals(1_001 * 0.25, day.spentUsd(), 0.0);
+        assertEquals(1_001L, day.calls());
+    }
+
+    @Test
+    @DisplayName("a bucket's charge ids are deleted with it, by whichever deletion")
+    default void idsGoWithTheBucket() {
+        String user = fresh("user-");
+        String charge = fresh("charge-");
+        long old = TODAY - 90;
+        store().addOnce(charge, SubjectKind.USER, user, old, 1.0, old - 34);
+        store().deleteBySubject(SubjectKind.USER, user);
+        assertTrue(store().addOnce(charge, SubjectKind.USER, user, old, 1.0, old - 34).added(), "after deleteBySubject");
+        assertEquals(1.0, store().spent(SubjectKind.USER, user, old), 1e-12);
+
+        store().deleteBefore(old + 1);
+        assertTrue(store().addOnce(charge, SubjectKind.USER, user, old, 1.0, old - 34).added(), "after deleteBefore");
+
+        store().add(SubjectKind.USER, user, TODAY, 1.0, TODAY - 34);
+        assertTrue(store().addOnce(charge, SubjectKind.USER, user, old, 1.0, old - 34).added(), "after the retention of a write");
+        assertFalse(store().addOnce(charge, SubjectKind.USER, user, old, 1.0, old - 34).added());
+    }
+
+    @Test
+    @DisplayName("an amount that was added as 0 is taken back as 0")
+    default void takesAnInvalidAmountBackAsZero() {
+        String user = fresh("user-");
+        store().addOnce(fresh("charge-"), SubjectKind.USER, user, TODAY, 2.0, TODAY - 34);
+        for (double invalid : new double[]{Double.NaN, Double.POSITIVE_INFINITY, -5.0}) {
+            String charge = fresh("charge-");
+            store().addOnce(charge, SubjectKind.USER, user, TODAY, invalid, TODAY - 34);
+            store().removeUserCharge(charge, TODAY, invalid);
+        }
+        DaySpend day = store().findBySubject(SubjectKind.USER, user, 1).getFirst();
+        assertEquals(2.0, day.spentUsd(), 1e-12);
+        assertEquals(1L, day.calls());
+    }
+
+    @Test
+    @DisplayName("taking a user's charge back leaves a document's bucket alone, even one whose calls were all given back")
+    default void documentBucketsSurviveATakenBackCharge() {
+        String root = fresh("6560a1b2c3d4e5f6a7ba");
+        String user = fresh("user-");
+        String charge = fresh("charge-");
+        store().add(SubjectKind.DOCUMENT, root, TODAY, 0.5, TODAY - 34);
+        store().removeCall(SubjectKind.DOCUMENT, root, TODAY);
+        store().addOnce(charge, SubjectKind.USER, user, TODAY, 1.0, TODAY - 34);
+
+        store().removeUserCharge(charge, TODAY, 1.0);
+
+        assertTrue(store().findBySubject(SubjectKind.USER, user, 1).isEmpty());
+        DaySpend document = store().findBySubject(SubjectKind.DOCUMENT, root, 1).getFirst();
+        assertEquals(0L, document.calls());
+        assertEquals(1L, store().add(SubjectKind.DOCUMENT, root, TODAY, 0.0, TODAY - 34).calls(), "and it goes on counting");
+    }
+
+    @Test
     @DisplayName("a document bucket counts calls per day, apart from user and team buckets of the same subject, and survives a user's erasure")
     default void documentBucketsCountCalls() throws Exception {
         String root = fresh("6560a1b2c3d4e5f6a7b8");

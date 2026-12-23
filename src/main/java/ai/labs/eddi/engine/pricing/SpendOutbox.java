@@ -51,10 +51,15 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * <li><b>Exactly once.</b> The counters take each charge id once, in the same
  * atomic write as the amount, so a charge may be posted again after an answer
  * was lost, after a crash between posting and removing the row, or by another
- * node. The {@link SpendEvent} has no such id: it is delivered by whoever
- * removes the row, so it is lost when the answer to that is, and delivered
- * twice when a charge is stored, posted by another node and then stored again
- * because the answer to the first write was lost.</li>
+ * node, at any time: a counter keeps an id for as long as it would still take
+ * that charge. It does not ask whether the row here is gone, because a node
+ * whose lease ran out may still be about to post.</li>
+ * <li><b>Reported once.</b> A settled charge moves the usage metric and is sent
+ * to the sinks by whoever settles it, also when an earlier posting was the one
+ * that added it. The {@link SpendEvent} carries no id: for a stored charge it
+ * is delivered by whoever removes the row, so it is lost when the answer to
+ * that is, and delivered twice when a charge is stored, posted by another node
+ * and then stored again because the answer to the first write was lost.</li>
  * <li><b>Outage of the outbox itself.</b> It usually shares the counters'
  * database, so the row can fail to be written too. Such charges wait in memory
  * on this node, at most {@link #MAX_IN_MEMORY}, and every {@link #sweep} and an
@@ -177,7 +182,7 @@ public class SpendOutbox {
         }
         Applied applied = apply(charge, check);
         if (applied.settled()) {
-            fire(charge);
+            report(charge, applied);
             return;
         }
         if (applied == Applied.FAILED && keep(charge, check != null ? check : check(charge))) {
@@ -296,9 +301,9 @@ public class SpendOutbox {
             return applied == Applied.FAILED ? Replay.FAILED : Replay.LATER;
         }
         if (store.settle(charge.id())) {
-            // Only the caller that removed the row reports the charge, so a sink sees it
+            // Only the caller that removed the row reports the charge, so it is reported
             // once although it may be posted twice.
-            fire(charge);
+            report(charge, applied);
         }
         return Replay.DONE;
     }
@@ -338,13 +343,14 @@ public class SpendOutbox {
         if (check.erased()) {
             return flushErased(charge);
         }
-        boolean posted = store == null && apply(charge, check).settled();
+        Applied applied = store == null ? apply(charge, check) : Applied.FAILED;
+        boolean posted = applied.settled();
         if (!posted && !keep(charge, check)) {
             return false;
         }
         boolean removed = removeFromMemory(charge);
         if (posted && removed) {
-            fire(charge);
+            report(charge, applied);
         } else if (!posted && !removed) {
             // Dropped by the cap, or its user erased, while it was being stored: the row
             // goes, and an entry without the user is stored by the next sweep.
@@ -465,12 +471,18 @@ public class SpendOutbox {
 
     /** What one posting did. */
     private enum Applied {
-        ADDED, NOTHING_TO_ADD, FAILED,
+        ADDED,
+        /** The counter holds it from an earlier posting. */
+        ADDED_BEFORE, NOTHING_TO_ADD, FAILED,
         /** Added and removed again by the erasure guard. */
         TAKEN_BACK;
 
+        boolean counted() {
+            return this == ADDED || this == ADDED_BEFORE;
+        }
+
         boolean settled() {
-            return this == ADDED || this == NOTHING_TO_ADD;
+            return counted() || this == NOTHING_TO_ADD;
         }
     }
 
@@ -501,7 +513,10 @@ public class SpendOutbox {
         if (posting == CostPosting.UNAVAILABLE) {
             return Applied.FAILED;
         }
-        return posting == CostPosting.ALREADY_RECORDED || posting == CostPosting.PERIOD_CLOSED ? Applied.NOTHING_TO_ADD : Applied.ADDED;
+        if (posting == CostPosting.NO_COUNTER || posting == CostPosting.PERIOD_CLOSED) {
+            return Applied.NOTHING_TO_ADD;
+        }
+        return posting == CostPosting.ALREADY_RECORDED ? Applied.ADDED_BEFORE : Applied.ADDED;
     }
 
     private Applied applyToDay(SpendCharge charge) {
@@ -514,7 +529,7 @@ public class SpendOutbox {
         SubjectKind kind = charge.target() == SpendCharge.Target.USER_DAY ? SubjectKind.USER : SubjectKind.TEAM;
         return documentSpend.addOnce(charge.id(), kind, charge.subject(), charge.epochDay(), charge.usd(), oldestRetained).added()
                 ? Applied.ADDED
-                : Applied.NOTHING_TO_ADD;
+                : Applied.ADDED_BEFORE;
     }
 
     private String tenantOf(SpendCharge charge) {
@@ -523,8 +538,15 @@ public class SpendOutbox {
                 : OrgQuotaKeys.current(tenantQuotaService.getDefaultTenantId());
     }
 
-    private void fire(SpendCharge charge) {
-        if (charge.target() != SpendCharge.Target.TENANT_MONTH || sinks == null) {
+    /** A settled tenant charge: the usage metric, and the sinks. */
+    private void report(SpendCharge charge, Applied applied) {
+        if (charge.target() != SpendCharge.Target.TENANT_MONTH) {
+            return;
+        }
+        if (applied.counted() && tenantQuotaService != null) {
+            tenantQuotaService.countSettledCost(tenantOf(charge), charge.usd());
+        }
+        if (sinks == null) {
             return;
         }
         // The counter has the amount already; only the attribution depends on this.

@@ -563,7 +563,12 @@ public class TenantQuotaService {
      * {@link #recordCost} for a charge that may be posted more than once: the
      * tenant's counter for {@code month} takes {@code chargeId} once. A month the
      * counter has already left takes nothing ({@link CostPosting#PERIOD_CLOSED}). A
-     * tenant without an enabled quota has no counter, so there is nothing to add.
+     * tenant without an enabled quota has no counter
+     * ({@link CostPosting#NO_COUNTER}).
+     * <p>
+     * Does not move {@code eddi.tenant.usage.cost}: only the caller knows when a
+     * charge posted several times is settled, and then calls
+     * {@link #countSettledCost}.
      */
     public CostPosting recordCostOnce(String tenantId, String chargeId, YearMonth month, double cost) {
         TenantQuota quota;
@@ -574,22 +579,24 @@ public class TenantQuotaService {
             return CostPosting.UNAVAILABLE;
         }
         if (quota == null || !quota.enabled()) {
-            return CostPosting.RECORDED;
+            return CostPosting.NO_COUNTER;
         }
         CostPosting posting = quotaStore.tryAddCostOnce(tenantId, chargeId, month, cost, quota.maxMonthlyCostUsd());
-        switch (posting) {
-            case RECORDED, RECORDED_OVER_BUDGET -> {
-                meterRegistry.counter("eddi.tenant.usage.cost", "tenant", tenantId).increment(cost);
-                if (posting == CostPosting.RECORDED_OVER_BUDGET) {
-                    recordDenial(QuotaCheckResult.denied("Monthly cost budget exceeded"), tenantId, "cost");
-                }
-            }
-            case UNAVAILABLE -> recordDenial(ITenantQuotaStore.accountingUnavailable(), tenantId, "cost");
-            case ALREADY_RECORDED, PERIOD_CLOSED -> {
-                // nothing was added
-            }
+        if (posting == CostPosting.RECORDED_OVER_BUDGET) {
+            recordDenial(QuotaCheckResult.denied("Monthly cost budget exceeded"), tenantId, "cost");
+        } else if (posting == CostPosting.UNAVAILABLE) {
+            recordDenial(ITenantQuotaStore.accountingUnavailable(), tenantId, "cost");
         }
         return posting;
+    }
+
+    /**
+     * Adds a charge the counter holds to {@code eddi.tenant.usage.cost}. Call it
+     * once per charge, when it is settled, whichever of its postings was the one
+     * that added it.
+     */
+    public void countSettledCost(String tenantId, double cost) {
+        meterRegistry.counter("eddi.tenant.usage.cost", "tenant", tenantId).increment(cost);
     }
 
     // ─── Hard ceiling: cost reservations ───
