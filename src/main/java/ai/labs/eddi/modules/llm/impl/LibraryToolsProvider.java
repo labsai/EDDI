@@ -23,13 +23,9 @@ import ai.labs.eddi.engine.attachments.ConversationListing;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor.WithheldFiles;
 import ai.labs.eddi.engine.memory.IConversationMemory;
-import ai.labs.eddi.engine.memory.IConversationMemory.IWritableConversationStep;
-import ai.labs.eddi.engine.memory.IData;
-import ai.labs.eddi.engine.memory.model.Data;
 import ai.labs.eddi.engine.hitl.tools.ApprovedCallScope;
 import ai.labs.eddi.modules.apicalls.impl.ResolvedRequest;
 import ai.labs.eddi.modules.llm.tools.spi.ToolRequestResolver;
-import ai.labs.eddi.engine.security.CallerIdentity;
 import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
 import ai.labs.eddi.modules.llm.tools.TurnCounter;
@@ -50,10 +46,8 @@ import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -244,7 +238,11 @@ class LibraryToolsProvider implements ToolSourceProvider {
         return root == null ? Optional.empty() : Optional.of(new AddFile(root.rootRef(), root.displayName(), root.sizeBytes()));
     }
 
-    private static String fingerprint(String... fields) {
+    /**
+     * SHA-256 over the length-prefixed {@code fields}; also what a handoff's files
+     * are pinned by.
+     */
+    static String fingerprint(String... fields) {
         StringBuilder canonical = new StringBuilder();
         for (String field : fields) {
             String safe = field == null ? "" : field;
@@ -255,19 +253,6 @@ class LibraryToolsProvider implements ToolSourceProvider {
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException("SHA-256 is not available", e);
         }
-    }
-
-    /**
-     * Whether the conversation's user is a member of {@code team} <em>now</em>: the
-     * identity bound to the executing call is their own, with no approver bound,
-     * and its team subjects name the team. An approval by somebody else, or one
-     * that arrived without the user's token, leaves nothing to read — refused.
-     */
-    private boolean isCurrentMember(IConversationMemory memory, TeamSpace team) {
-        CallerIdentity identity = teamEnvironment.identity();
-        return identity != null && !teamEnvironment.approverBound() && identity.userId() != null
-                && Objects.equals(identity.userId(), memory.getUserId())
-                && TeamSpace.memberTeamFor(identity.teamSubjects(), team.ownerKey()).isPresent();
     }
 
     /**
@@ -403,7 +388,7 @@ class LibraryToolsProvider implements ToolSourceProvider {
 
                             @Override
                             public boolean contributorIsMember(TeamSpace team) {
-                                return isCurrentMember(memory, team);
+                                return teamEnvironment.isCurrentMember(memory, team);
                             }
                         }));
                 teamAddOffer = new TeamAddOffer(adding, memory);
@@ -471,35 +456,7 @@ class LibraryToolsProvider implements ToolSourceProvider {
         if (candidates.isEmpty()) {
             return Memberships.NONE;
         }
-        IWritableConversationStep step = memory.getCurrentStep();
-        CallerIdentity identity = teamEnvironment.identity();
-        boolean ownTurn = !teamEnvironment.approverBound() && identity != null && identity.userId() != null
-                && Objects.equals(identity.userId(), memory.getUserId());
-        if (ownTurn) {
-            Set<String> members = new LinkedHashSet<>();
-            for (TeamSpace team : candidates) {
-                if (TeamSpace.memberTeamFor(identity.teamSubjects(), team.ownerKey()).isPresent()) {
-                    members.add(team.spaceId());
-                }
-            }
-            List<String> snapshot = List.copyOf(members);
-            if (step != null) {
-                Data<List<String>> data = new Data<>(TeamLibraryTurn.KEY_MEMBERSHIP, snapshot);
-                data.setPublic(false);
-                step.storeData(data);
-            }
-            return new Memberships(snapshot, snapshot);
-        }
-        IData<List<String>> stored = step == null ? null : step.getData(TeamLibraryTurn.KEY_MEMBERSHIP);
-        if (stored == null || stored.getResult() == null) {
-            return Memberships.NONE;
-        }
-        List<String> members = new ArrayList<>();
-        for (Object value : stored.getResult()) {
-            if (value instanceof String teamSpaceId) {
-                members.add(teamSpaceId);
-            }
-        }
-        return new Memberships(List.of(), members);
+        List<String> offered = teamEnvironment.memberSpaceIds(candidates, memory, TeamLibraryTurn.KEY_MEMBERSHIP);
+        return new Memberships(teamEnvironment.isUsersOwnTurn(memory) ? offered : List.of(), offered);
     }
 }
