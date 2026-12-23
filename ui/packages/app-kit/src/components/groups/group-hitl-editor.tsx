@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Save, X, RefreshCw } from "lucide-react";
 import { toast } from "sonner";
@@ -7,6 +7,14 @@ import { ApprovalContextEditor } from "../editors/approval-context-editor";
 import { approvalContextHasErrors } from "../../lib/hitl-approval-context";
 import { mergeNotify } from "../../lib/hitl-notify";
 import { SlackNotifyField } from "../hitl/slack-notify-field";
+import { NumberInput } from "../editors/number-input";
+import {
+  cadenceRunSettings,
+  hasCadenceRunSettings,
+  maxPausedRunsInvalid,
+  MAX_PAUSED_CADENCE_RUNS,
+  withCadenceRunSettings,
+} from "../../lib/group-cadence-runs";
 import { useUpdateGroup } from "../../hooks/use-groups";
 import { getErrorMessage } from "../../lib/api-client";
 import type { AgentGroupConfiguration } from "../../lib/api/groups";
@@ -49,9 +57,16 @@ export function GroupHitlEditor({
   const basePhases = config.phases ?? getStylePhases(config.style, config.maxRounds);
   const isTaskForce = config.style === "TASK_FORCE";
 
-  const [enabled, setEnabled] = useState(
-    !!config.hitlConfig || basePhases.some((p) => p.requiresApproval),
+  // A block that only carries the scheduled-run settings gates nothing, so it does
+  // not count as "approval is on" — which would demand a phase to approve.
+  const [cadence, setCadence] = useState(() => cadenceRunSettings(config.hitlConfig));
+  const [startedEnabled] = useState(
+    basePhases.some((p) => p.requiresApproval) ||
+      (!!config.hitlConfig && !hasCadenceRunSettings(cadenceRunSettings(config.hitlConfig))),
   );
+  const [enabled, setEnabled] = useState(startedEnabled);
+  const cadenceInvalid = maxPausedRunsInvalid(cadence);
+  const uid = useId();
   const [hitl, setHitl] = useState<GroupHitlConfig>(
     config.hitlConfig ?? DEFAULT_GROUP_HITL_CONFIG,
   );
@@ -84,7 +99,7 @@ export function GroupHitlEditor({
   const patchHitl = (u: Partial<GroupHitlConfig>) => setHitl((h) => ({ ...h, ...u }));
 
   const save = () => {
-    if (timeoutInvalid || noPhaseSelected || contextInvalid || slackInvalid) return;
+    if (timeoutInvalid || noPhaseSelected || contextInvalid || slackInvalid || cadenceInvalid) return;
     let phases: AgentGroupConfiguration["phases"];
     let hitlConfig: GroupHitlConfig | undefined;
     if (enabled) {
@@ -107,12 +122,16 @@ export function GroupHitlEditor({
         approvalContext: hitl.approvalContext ?? null,
         notify: mergeNotify(config.hitlConfig?.notify, { slack: slackIntegration ? { integration: slackIntegration } : null }),
       };
+      hitlConfig = withCadenceRunSettings(hitlConfig, cadence);
     } else {
-      // Disable: clear every approval gate and drop the hitl block.
+      // Disable: clear every approval gate and drop the approval settings. The
+      // scheduled-run settings are not about approval and stay.
       phases = config.phases
         ? config.phases.map((p) => ({ ...p, requiresApproval: false }))
         : null;
-      hitlConfig = undefined;
+      hitlConfig = hasCadenceRunSettings(cadence)
+        ? withCadenceRunSettings(startedEnabled ? undefined : config.hitlConfig, cadence)
+        : undefined;
     }
     const next: AgentGroupConfiguration = { ...config, phases, hitlConfig };
     update.mutate(
@@ -288,12 +307,66 @@ export function GroupHitlEditor({
         </div>
       )}
 
+      <section className="space-y-1.5 border-t border-border pt-2.5" data-testid="group-hitl-cadence">
+        <h5 className="text-xs font-medium text-foreground">
+          {t("groups.hitlCadence.title", "Standing team: scheduled runs")}
+        </h5>
+        <p className="text-[10px] text-muted-foreground">
+          {t("groups.hitlCadence.hint", "Only for a team that works through a backlog on a schedule.")}
+        </p>
+        <div className="flex flex-wrap items-center gap-2">
+          <label htmlFor={`${uid}-paused`} className="min-w-0 flex-1 text-xs text-foreground">
+            {t("groups.hitlCadence.paused", "Paused runs that may wait while new ones start")}
+          </label>
+          <NumberInput
+            id={`${uid}-paused`}
+            integer
+            min={0}
+            max={MAX_PAUSED_CADENCE_RUNS}
+            value={cadence.maxPausedCadenceRuns}
+            onChange={(v) => setCadence((c) => ({ ...c, maxPausedCadenceRuns: v }))}
+            placeholder="0"
+            aria-describedby={`${uid}-paused-help`}
+            className="h-8 w-20 rounded-md border border-input bg-background px-2 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+            data-testid="group-hitl-max-paused"
+          />
+        </div>
+        {cadenceInvalid && (
+          <p role="alert" className="text-[10px] text-destructive">
+            {t("groups.hitlCadence.pausedRange", "A whole number from 0 to {{max}}.", { max: MAX_PAUSED_CADENCE_RUNS })}
+          </p>
+        )}
+        <p id={`${uid}-paused-help`} className="text-[10px] text-muted-foreground">
+          {t(
+            "groups.hitlCadence.pausedHelp",
+            "0 (default): a run waiting for a person holds up every later run of this team. With a higher number the waiting run is set aside and the next run takes the remaining tasks. Every run set aside can still continue and cost money.",
+          )}
+        </p>
+        <label className="flex items-center gap-2 text-xs text-foreground">
+          <input
+            type="checkbox"
+            checked={cadence.stoppedRunKeepsFinishedTasks}
+            onChange={(e) => setCadence((c) => ({ ...c, stoppedRunKeepsFinishedTasks: e.target.checked }))}
+            aria-describedby={`${uid}-keep-help`}
+            className="h-3 w-3 rounded border-input accent-primary"
+            data-testid="group-hitl-keep-finished"
+          />
+          {t("groups.hitlCadence.keep", "A stopped run keeps the tasks it finished")}
+        </label>
+        <p id={`${uid}-keep-help`} className="text-[10px] text-muted-foreground">
+          {t(
+            "groups.hitlCadence.keepHelp",
+            "Off (default): when a run is cancelled, times out or fails, all its tasks go back to the backlog. On: finished tasks stay done and only the rest go back. If a person rejects a whole phase, everything goes back either way.",
+          )}
+        </p>
+      </section>
+
       <div className="flex gap-2 pt-1">
         <Button
           size="sm"
           className="h-7 flex-1 text-xs"
           onClick={save}
-          disabled={update.isPending || timeoutInvalid || noPhaseSelected || contextInvalid || slackInvalid}
+          disabled={update.isPending || timeoutInvalid || noPhaseSelected || contextInvalid || slackInvalid || cadenceInvalid}
           data-testid="group-hitl-save"
         >
           {update.isPending ? <RefreshCw className="h-3 w-3 animate-spin me-1" /> : <Save className="h-3 w-3 me-1" />}

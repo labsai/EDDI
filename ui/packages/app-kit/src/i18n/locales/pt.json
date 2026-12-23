@@ -505,6 +505,18 @@
     "rerunOnlyLast": "Só a última vez pode ser executada de novo."
   },
   "groups": {
+    "hitlCadence": {
+      "title": "Equipa permanente: execuções agendadas",
+      "hint": "Apenas para uma equipa que trabalha um backlog de acordo com um calendário.",
+      "paused": "Execuções em pausa que podem esperar enquanto outras começam",
+      "pausedHelp": "0 (predefinição): uma execução à espera de uma pessoa retém todas as seguintes desta equipa. Com um número maior, a execução em espera é posta de lado e a seguinte fica com as tarefas restantes. Cada execução posta de lado pode continuar e gerar custos.",
+      "pausedRange": "Um número inteiro de 0 a {{max}}.",
+      "keep": "Uma execução parada mantém as tarefas que terminou",
+      "keepHelp": "Desligado (predefinição): quando uma execução é cancelada, expira ou falha, todas as suas tarefas voltam ao backlog. Ligado: as tarefas terminadas ficam feitas e só o resto volta. Se uma pessoa rejeitar uma fase inteira, tudo volta em ambos os casos.",
+      "sumPaused": "Execuções em pausa postas de lado",
+      "sumKeep": "A execução parada mantém as tarefas terminadas",
+      "yes": "Sim"
+    },
     "negotiationConfig": {
       "title": "Limites de negociação personalizados",
       "custom": "Numa negociação, cada concessão é escrita num registo que as vezes seguintes leem. Estes limites definem quanto é escrito e lido; as entradas mais antigas são mantidas e o que já não cabe é contado.",
@@ -545,6 +557,8 @@
       "summary": "máx. {{n}} arquivos/discussão"
     },
     "documentSplit": {
+      "retry": "Repetir um capítulo falhado com outro membro",
+      "retryHint": "Ligado por predefinição: o membro seguinte tenta mais uma vez o capítulo que falhou. Desligado: aplica-se logo a regra de falha acima.",
       "title": "Dividir um documento pela equipe",
       "hint": "Cria uma tarefa por capítulo do PDF com que a discussão é iniciada, na ordem do documento, sem rodada de planejamento. Executa na fase PLAN ou EXECUTE, com exatamente um PDF armazenado anexado.",
       "instruction": "Instrução por capítulo",

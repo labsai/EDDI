@@ -502,6 +502,18 @@
     "rerunOnlyLast": "Nur der letzte Durchlauf kann erneut ausgeführt werden."
   },
   "groups": {
+    "hitlCadence": {
+      "title": "Dauerhaftes Team: geplante Läufe",
+      "hint": "Nur für ein Team, das nach Zeitplan ein Backlog abarbeitet.",
+      "paused": "Pausierte Läufe, die warten dürfen, während neue starten",
+      "pausedHelp": "0 (Standard): Ein Lauf, der auf eine Person wartet, hält jeden späteren Lauf dieses Teams auf. Mit einer höheren Zahl wird der wartende Lauf zur Seite gelegt, und der nächste übernimmt die übrigen Aufgaben. Jeder zur Seite gelegte Lauf kann weiterlaufen und Kosten verursachen.",
+      "pausedRange": "Eine ganze Zahl von 0 bis {{max}}.",
+      "keep": "Ein gestoppter Lauf behält seine fertigen Aufgaben",
+      "keepHelp": "Aus (Standard): Wird ein Lauf abgebrochen, läuft ab oder schlägt fehl, gehen alle seine Aufgaben ins Backlog zurück. Ein: Fertige Aufgaben bleiben erledigt, nur der Rest geht zurück. Lehnt eine Person eine ganze Phase ab, geht in jedem Fall alles zurück.",
+      "sumPaused": "Zur Seite gelegte Läufe",
+      "sumKeep": "Gestoppter Lauf behält fertige Aufgaben",
+      "yes": "Ja"
+    },
     "negotiationConfig": {
       "title": "Eigene Verhandlungsgrenzen",
       "custom": "In einer Verhandlung wird jedes Zugeständnis in einem Protokoll festgehalten, das spätere Beiträge lesen. Diese Grenzen legen fest, wie viel geschrieben und gelesen wird; die ältesten Einträge bleiben erhalten, und was nicht mehr hineinpasst, wird gezählt.",
@@ -542,6 +554,8 @@
       "summary": "max. {{n}} Dateien/Diskussion"
     },
     "documentSplit": {
+      "retry": "Ein fehlgeschlagenes Kapitel mit einem anderen Mitglied wiederholen",
+      "retryHint": "Standardmäßig an: Ein fehlgeschlagenes Kapitel versucht das nächste Mitglied noch einmal. Aus: Es gilt sofort die Fehlerregel oben.",
       "title": "Ein Dokument im Team aufteilen",
       "hint": "Legt für jedes Kapitel des PDFs, mit dem die Diskussion gestartet wird, eine Aufgabe an – in Dokumentreihenfolge, ohne Planungsrunde. Läuft in der PLAN- oder EXECUTE-Phase, wenn genau ein gespeichertes PDF angehängt ist.",
       "instruction": "Anweisung pro Kapitel",

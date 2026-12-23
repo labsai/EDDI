@@ -142,4 +142,46 @@ describe("GroupHitlEditor", () => {
     fireEvent.click(screen.getByTestId("group-hitl-save"));
     expect(mockMutate.mock.calls[1]![0].config.hitlConfig.approvalCompletesBacklogTask).toBeUndefined();
   });
+
+  describe("scheduled runs of a standing team", () => {
+    const render = (config: AgentGroupConfiguration) =>
+      renderWithProviders(<GroupHitlEditor config={config} groupId="g1" groupVersion={4} onDone={vi.fn()} />);
+    const saved = () => mockMutate.mock.calls[0]![0].config as AgentGroupConfiguration;
+
+    it("saves both settings for a team that gates no phase, without switching approval on", () => {
+      render(makeConfig({ phases: null }));
+      fireEvent.change(screen.getByTestId("group-hitl-max-paused"), { target: { value: "2" } });
+      fireEvent.click(screen.getByTestId("group-hitl-keep-finished"));
+      fireEvent.click(screen.getByTestId("group-hitl-save"));
+      expect(saved().hitlConfig).toEqual({ maxPausedCadenceRuns: 2, stoppedRunKeepsFinishedTasks: true });
+      expect(saved().phases).toBeNull();
+    });
+
+    it("opens such a team with approval off and keeps the rest of its block", () => {
+      render(makeConfig({ hitlConfig: { timeoutPolicy: "ABORT", approvalTimeout: "PT1H", maxPausedCadenceRuns: 2 } }));
+      expect(screen.getByTestId("group-hitl-enable")).not.toBeChecked();
+      fireEvent.change(screen.getByTestId("group-hitl-max-paused"), { target: { value: "3" } });
+      fireEvent.click(screen.getByTestId("group-hitl-save"));
+      expect(saved().hitlConfig).toEqual({ timeoutPolicy: "ABORT", approvalTimeout: "PT1H", maxPausedCadenceRuns: 3 });
+    });
+
+    it("switching approval off keeps them, and drops the approval settings", () => {
+      render(
+        makeConfig({
+          phases: [phase("Synthesis", true)],
+          hitlConfig: { timeoutPolicy: "WAIT_INDEFINITELY", granularity: "PHASE", stoppedRunKeepsFinishedTasks: true },
+        }),
+      );
+      fireEvent.click(screen.getByTestId("group-hitl-enable"));
+      fireEvent.click(screen.getByTestId("group-hitl-save"));
+      expect(saved().hitlConfig).toEqual({ stoppedRunKeepsFinishedTasks: true });
+    });
+
+    it("refuses a number the backend refuses", () => {
+      render(makeConfig());
+      fireEvent.change(screen.getByTestId("group-hitl-max-paused"), { target: { value: "11" } });
+      expect(screen.getByRole("alert")).toHaveTextContent("from 0 to 10");
+      expect(screen.getByTestId("group-hitl-save")).toBeDisabled();
+    });
+  });
 });

@@ -505,6 +505,18 @@
     "rerunOnlyLast": "Only the last turn can be rerun."
   },
   "groups": {
+    "hitlCadence": {
+      "title": "Standing team: scheduled runs",
+      "hint": "Only for a team that works through a backlog on a schedule.",
+      "paused": "Paused runs that may wait while new ones start",
+      "pausedHelp": "0 (default): a run waiting for a person holds up every later run of this team. With a higher number the waiting run is set aside and the next run takes the remaining tasks. Every run set aside can still continue and cost money.",
+      "pausedRange": "A whole number from 0 to {{max}}.",
+      "keep": "A stopped run keeps the tasks it finished",
+      "keepHelp": "Off (default): when a run is cancelled, times out or fails, all its tasks go back to the backlog. On: finished tasks stay done and only the rest go back. If a person rejects a whole phase, everything goes back either way.",
+      "sumPaused": "Paused runs set aside",
+      "sumKeep": "Stopped run keeps finished tasks",
+      "yes": "Yes"
+    },
     "negotiationConfig": {
       "title": "Custom negotiation limits",
       "custom": "In a negotiation every concession is written to a ledger that later turns read. These limits bound how much is written and read; the oldest entries are kept, and what no longer fits is counted.",
@@ -545,6 +557,8 @@
       "summary": "max {{n}} files/discussion"
     },
     "documentSplit": {
+      "retry": "Retry a failed chapter on another member",
+      "retryHint": "On by default: a chapter that fails is tried once more by the next member. Off: it goes straight to the failure rule above.",
       "title": "Split a document across the team",
       "hint": "Files one task per chapter of the PDF the discussion is started with, in document order, with no planning turn. Runs at the PLAN or EXECUTE phase, with exactly one stored PDF attached.",
       "instruction": "Instruction per chapter",

@@ -505,6 +505,18 @@
     "rerunOnlyLast": "Solo se puede volver a ejecutar el último turno."
   },
   "groups": {
+    "hitlCadence": {
+      "title": "Equipo permanente: ejecuciones programadas",
+      "hint": "Solo para un equipo que trabaja un backlog según un calendario.",
+      "paused": "Ejecuciones en pausa que pueden esperar mientras empiezan otras",
+      "pausedHelp": "0 (predeterminado): una ejecución que espera a una persona retiene todas las siguientes de este equipo. Con un número mayor, la ejecución en espera se aparta y la siguiente toma las tareas restantes. Cada ejecución apartada puede continuar y generar costes.",
+      "pausedRange": "Un número entero de 0 a {{max}}.",
+      "keep": "Una ejecución detenida conserva las tareas que terminó",
+      "keepHelp": "Desactivado (predeterminado): si una ejecución se cancela, agota su tiempo o falla, todas sus tareas vuelven al backlog. Activado: las tareas terminadas quedan hechas y solo vuelve el resto. Si una persona rechaza una fase completa, todo vuelve en ambos casos.",
+      "sumPaused": "Ejecuciones en pausa apartadas",
+      "sumKeep": "La ejecución detenida conserva las tareas terminadas",
+      "yes": "Sí"
+    },
     "negotiationConfig": {
       "title": "Límites de negociación propios",
       "custom": "En una negociación, cada concesión se anota en un registro que leen los turnos posteriores. Estos límites fijan cuánto se escribe y se lee; se conservan las entradas más antiguas y lo que ya no cabe se cuenta.",
@@ -545,6 +557,8 @@
       "summary": "máx. {{n}} archivos/discusión"
     },
     "documentSplit": {
+      "retry": "Reintentar un capítulo fallido con otro miembro",
+      "retryHint": "Activado de forma predeterminada: el siguiente miembro intenta una vez más el capítulo fallido. Desactivado: se aplica directamente la regla de fallo anterior.",
       "title": "Repartir un documento en el equipo",
       "hint": "Crea una tarea por capítulo del PDF con el que se inicia la discusión, en el orden del documento, sin turno de planificación. Se ejecuta en la fase PLAN o EXECUTE, con exactamente un PDF almacenado adjunto.",
       "instruction": "Instrucción por capítulo",
