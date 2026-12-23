@@ -160,10 +160,20 @@ type ApprovalRow = Record<string, unknown>;
 const isSameTarget = (a: ChannelTarget, b: ChannelTarget) => a.name === b.name && a.type === b.type && a.targetId === b.targetId;
 const findTarget = (rows: readonly ChannelTarget[], target: ChannelTarget) => rows.find((row) => isSameTarget(row, target));
 
-/** The policy fields in which two targets differ; an unset field equals its default. */
+const POLICY_DEFAULTS: Record<PolicyField, unknown> = { approvalPolicy: "none", readOnlyTools: [], rejectedReply: "", sendOutTarget: false, allowedSenders: [] };
+
+/** Whether a policy field says the same in both rows: unset equals the default, and a list has no order. */
+function samePolicy(field: PolicyField, a: ApprovalRow | undefined, b: ApprovalRow | undefined): boolean {
+  const value = (row: ApprovalRow | undefined) => {
+    const set = row?.[field] ?? POLICY_DEFAULTS[field];
+    return JSON.stringify(Array.isArray(set) ? [...set].sort() : set);
+  };
+  return value(a) === value(b);
+}
+
+/** The policy fields in which two targets differ. */
 function differingPolicy(a: ChannelTarget, b: ChannelTarget | undefined): PolicyField[] {
-  const DEFAULTS: Record<PolicyField, unknown> = { approvalPolicy: "none", readOnlyTools: [], rejectedReply: "", sendOutTarget: false, allowedSenders: [] };
-  return POLICY_FIELDS.filter((field) => JSON.stringify(a[field] ?? DEFAULTS[field]) !== JSON.stringify(b?.[field] ?? DEFAULTS[field]));
+  return POLICY_FIELDS.filter((field) => !samePolicy(field, a as unknown as ApprovalRow, b as unknown as ApprovalRow | undefined));
 }
 
 /** The policy fields of a stored row the editor has not seen: all of a new row's, else the changed ones. */
@@ -172,11 +182,17 @@ function newPolicy(row: ChannelTarget, baseTargets: readonly ChannelTarget[]): P
   return before ? differingPolicy(row, before) : [...POLICY_FIELDS];
 }
 
+/** Whether a seeded target of this card's agent is gone from the store: another one may stand under its name now. */
+function siblingMissing(seeded: ChannelTarget, baseTargets: readonly ChannelTarget[], storedTargets: readonly ChannelTarget[]): boolean {
+  return baseTargets.some((row) => row.type === seeded.type && row.targetId === seeded.targetId && !findTarget(storedTargets, row));
+}
+
 /**
  * A draft card with the stored policy, where it is certain which stored row the card is. The
  * store has no target ids, so a row is known by its name, type and agent only, and those can move
- * from one target to another. Certain is:
- * - a card the user did not rename or re-agent, whose row is still there: a save writes that row;
+ * from one target to another. The card takes it when it is:
+ * - a card the user did not rename or re-agent, whose row is still there: a save writes that row
+ *   (if a target of the same agent is missing, what the card takes is named);
  * - a changed card whose old row is still there, when no target of the same agent is missing (one
  *   renamed to the old name would look like it) and the store holds no news under the card's
  *   current name. What such a card takes is named too ({@link adoptionConflicts}).
@@ -189,8 +205,7 @@ function mergeCard(card: ChannelTarget, seeded: ChannelTarget | undefined, baseT
   if (!seeded || !own) return card;
   if (!isSameTarget(card, seeded)) {
     const inStore = findTarget(storedTargets, card);
-    const missing = baseTargets.some((row) => row.type === seeded.type && row.targetId === seeded.targetId && !findTarget(storedTargets, row));
-    if (missing || (inStore && newPolicy(inStore, baseTargets).length > 0)) return card;
+    if (siblingMissing(seeded, baseTargets, storedTargets) || (inStore && newPolicy(inStore, baseTargets).length > 0)) return card;
   }
   const rows = [card, seeded, own] as unknown as [ApprovalRow, ApprovalRow, ApprovalRow];
   // Another agent on the same card is another subject: a policy stored for the old agent was not
@@ -218,11 +233,10 @@ export interface TargetIdentity {
 /** One target's approval fields: the user's edit kept when the store left the field as seeded, else the stored value. */
 function mergeApproval(target: ApprovalRow, base: ApprovalRow | undefined, match: ApprovalRow | undefined): ApprovalRow {
   if (!match) return target;
-  const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
   const merged: ApprovalRow = { ...target };
   for (const field of APPROVAL_FIELDS) {
-    const userEdited = !!base && !same(target[field], base[field]);
-    const storedChanged = !base || !same(match[field], base[field]);
+    const userEdited = !!base && !samePolicy(field, target, base);
+    const storedChanged = !base || !samePolicy(field, match, base);
     if (userEdited && !storedChanged) continue;
     if (field in match) merged[field] = match[field];
     else delete merged[field];
@@ -232,11 +246,10 @@ function mergeApproval(target: ApprovalRow, base: ApprovalRow | undefined, match
 
 /**
  * Who may reach a target is a restriction too: unless the user edited the list, what is stored
- * now applies, or an entry someone revoked meanwhile would come back. No list and an empty one
- * are the same rule.
+ * now applies, or an entry someone revoked meanwhile would come back.
  */
 function mergeAllowedSenders(target: ApprovalRow, base: ApprovalRow | undefined, match: ApprovalRow | undefined): ApprovalRow {
-  if (!base || !match || JSON.stringify(target.allowedSenders ?? []) !== JSON.stringify(base.allowedSenders ?? [])) return target;
+  if (!base || !match || !samePolicy("allowedSenders", target, base)) return target;
   const merged: ApprovalRow = { ...target };
   if (match.allowedSenders === undefined) delete merged.allowedSenders;
   else merged.allowedSenders = match.allowedSenders;
@@ -246,8 +259,8 @@ function mergeAllowedSenders(target: ApprovalRow, base: ApprovalRow | undefined,
 /**
  * The keys of the newly stored cards: a card keeps the key of the seeded card it is (same
  * name, type and agent), wherever it stands now, since a target removed before it shifts it.
- * A row that is new in the store and has the name, type and agent a draft card has now is the one
- * a save of that card overwrites, so the card is linked to it: the next load compares with it.
+ * A row that is new in the store and has the name, type and agent a seeded draft card has now is
+ * the one a save of that card overwrites, so the card is linked to it: the next load compares with it.
  */
 export function carriedBaseKeys(
   baseTargets: readonly ChannelTarget[],
@@ -274,10 +287,10 @@ export function carriedBaseKeys(
  * What {@link adoptStoredVersion} decides without the editor seeing it, by target:
  * `removed`, targets their edited routing keeps although the stored version removed, renamed
  * or re-agented them (the next Save writes the draft's back), `replaced`, targets whose policy
- * value gave way to another one stored meanwhile (one they changed in Settings, or any on a card
- * they renamed or re-agented), and `kept`, targets whose policy stays the draft's although the
- * store has another one by now, which the next Save overwrites. `email` drafts only for the last
- * two: another type carries no such policy.
+ * value gave way to another one stored meanwhile (one they changed in Settings, or any where the
+ * stored row may be another target's: see {@link mergeCard}), and `kept`, targets whose policy
+ * stays the draft's although the store has another one by now, which the next Save overwrites.
+ * `email` drafts only for the last two: another type carries no such policy.
  */
 export function adoptionConflicts(
   draftTargets: readonly ChannelTarget[],
@@ -292,18 +305,21 @@ export function adoptionConflicts(
   draftTargets.forEach((target, index) => {
     const key = identity.draftKeys[index];
     const seeded = key === undefined ? undefined : baseTargets[identity.baseKeys.indexOf(key)];
+    // A name the user just cleared says nothing in a notice.
+    const name = target.name?.trim() ? target.name : (seeded?.name ?? "");
     const inStore = findTarget(storedTargets, target);
     const own = seeded && findTarget(storedTargets, seeded);
-    if (seeded && !own && (!inStore || findTarget(baseTargets, target))) removed.push(target.name);
+    if (seeded && !own && (!inStore || findTarget(baseTargets, target))) removed.push(name);
     if (!email) return;
     const merged = mergeCard(target, seeded, baseTargets, storedTargets);
-    const changedCard = !!seeded && !isSameTarget(target, seeded);
-    const taken = differingPolicy(merged, target).filter((field) => changedCard || differingPolicy(target, seeded).includes(field));
-    if (taken.length > 0) replaced.push({ name: target.name, fields: taken });
-    // The row a save overwrites, if its policy is news to the editor; else the card's old one.
-    const row = inStore && newPolicy(inStore, baseTargets).length > 0 ? inStore : (own ?? inStore);
-    const left = row ? newPolicy(row, baseTargets).filter((field) => differingPolicy(merged, row).includes(field)) : [];
-    if (left.length > 0) kept.push({ name: target.name, fields: left });
+    const uncertain = !!seeded && (!isSameTarget(target, seeded) || siblingMissing(seeded, baseTargets, storedTargets));
+    const taken = differingPolicy(merged, target).filter((field) => uncertain || differingPolicy(target, seeded).includes(field));
+    if (taken.length > 0) replaced.push({ name, fields: taken });
+    // News to the editor on the row a save overwrites and on the card's old one, which it drops.
+    const left = POLICY_FIELDS.filter((field) =>
+      [inStore, own].some((row) => !!row && newPolicy(row, baseTargets).includes(field) && differingPolicy(merged, row).includes(field)),
+    );
+    if (left.length > 0) kept.push({ name, fields: left });
   });
   return { removed, replaced, kept };
 }

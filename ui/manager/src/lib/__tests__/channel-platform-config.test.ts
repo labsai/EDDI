@@ -388,7 +388,10 @@ describe("adoptionConflicts", () => {
     const stored = [{ ...a, name: "b" }, { ...b, name: "c" }];
     const merged = adoptStoredVersion({ ...config, targets: draft }, { ...config, targets: [a, b] }, { ...config, targets: stored }, keys);
     expect(merged.targets[1]).toMatchObject({ name: "c", approvalPolicy: "everyTurn", allowedSenders: ["bob@x.com"] });
-    expect(adoptionConflicts(draft, [a, b], stored, keys, true)).toEqual({ removed: ["a"], replaced: [], kept: [] });
+    // The row b reads as changed, and it may have been: the card that was b is named.
+    expect(adoptionConflicts(draft, [a, b], stored, keys, true)).toEqual({
+      removed: ["a"], replaced: [], kept: [{ name: "c", fields: ["approvalPolicy", "allowedSenders"] }],
+    });
   });
 
   it("keeps the draft's policy when both sides made the same agent change, and names the different stored one", () => {
@@ -453,47 +456,112 @@ describe("adoptionConflicts", () => {
     expect(adoptionConflicts(added, base, [...base, target("c", { approvalPolicy: "everyTurn" })], identity, true).kept).toEqual([{ name: "c", fields: ["approvalPolicy"] }]);
   });
 
-  it("never replaces a policy or writes one back without naming the card, whatever two editors rename, remove and change", () => {
-    // Two targets of one agent, the worst case: only the name tells them apart. `side` is what one
-    // editor made of them; the test knows which target a row really is, the code does not.
-    type Policy = "none" | "actions" | "everyTurn";
-    type Side = ({ name: string; policy: Policy } | null)[];
-    const seed: Side = [{ name: "a", policy: "everyTurn" }, { name: "b", policy: "none" }];
-    const options = (index: number) => [null, ...["a", "b", "x", "y"].flatMap((name) => [seed[index]!.policy, "actions" as const].map((policy) => ({ name, policy })))];
-    const sides: Side[] = options(0).flatMap((one) => options(1).map((two) => [one, two])).filter(([one, two]) => !one || !two || one.name !== two.name);
-    const rows = (side: Side) => side.flatMap((t) => (t ? [target(t.name, { targetId: "shared", approvalPolicy: t.policy })] : []));
+  it("names news on the card's own old row also when the store has a row under its new name", () => {
     const config = { name: "n", channelType: "email", platformConfig: {} as Record<string, string> };
+    const strict = target("a", { targetId: "shared", approvalPolicy: "everyTurn" });
+    const loose = target("b", { targetId: "shared", approvalPolicy: "none" });
+    const tightened = { ...strict, allowedSenders: ["bob@x.com"] };
+    const identity = { draftKeys: ["k1"], baseKeys: ["k1", "k2"] };
+    const check = (name: string, seed: ChannelTarget[], stored: ChannelTarget[]) => {
+      const draft = [{ ...strict, name }];
+      expect(adoptStoredVersion({ ...config, targets: draft }, { ...config, targets: seed }, { ...config, targets: stored }, identity).targets).toEqual(draft);
+      expect(adoptionConflicts(draft, seed, stored, identity, true)).toEqual({ removed: [], replaced: [], kept: [{ name, fields: ["allowedSenders"] }] });
+    };
+    // The store tightened a, and has a row with the draft's policy under the card's new name: a new one, or a changed one.
+    check("x", [strict], [tightened, { ...strict, name: "x" }]);
+    check("b", [strict, loose], [tightened, { ...loose, approvalPolicy: "everyTurn" }]);
+    // News on the two rows in different fields: both are named.
+    expect(adoptionConflicts([{ ...strict, name: "x" }], [strict], [tightened, { ...loose, name: "x" }], identity, true).kept).toEqual([
+      { name: "x", fields: ["approvalPolicy", "allowedSenders"] },
+    ]);
+  });
+
+  it("names the policy an untouched card takes when a target of the same agent is gone, as it may be that one renamed", () => {
+    const strict = target("a", { targetId: "shared", approvalPolicy: "everyTurn", triggers: ["x"] });
+    const loose = target("b", { targetId: "shared", approvalPolicy: "none" });
+    const seed = [{ ...strict, triggers: [] }, loose];
+    expect(adoptionConflicts([strict, loose], seed, [{ ...loose, name: "a" }], keys, true)).toEqual({
+      removed: ["b"], replaced: [{ name: "a", fields: ["approvalPolicy"] }], kept: [],
+    });
+    // A missing target of another agent says nothing about this one: no notice, and a renamed card still follows its row.
+    const other = target("b");
+    const stored = [{ ...strict, approvalPolicy: "actions" as const }];
+    expect(adoptionConflicts([strict], [seed[0]!, other], stored, { draftKeys: ["k1"], baseKeys: ["k1", "k2"] }, true).replaced).toEqual([]);
+    expect(adoptionConflicts([{ ...strict, name: "c" }], [seed[0]!, other], stored, { draftKeys: ["k1"], baseKeys: ["k1", "k2"] }, true)).toEqual({
+      removed: [], replaced: [{ name: "c", fields: ["approvalPolicy"] }], kept: [],
+    });
+  });
+
+  it("treats an explicit default and another list order as no change", () => {
+    const config = { name: "n", channelType: "email", platformConfig: {} as Record<string, string> };
+    const open = target("a");
+    delete open.approvalPolicy;
+    const draft = [{ ...open, approvalPolicy: "everyTurn" as const }];
+    const stored = [{ ...open, approvalPolicy: "none" as const, readOnlyTools: [] }];
+    const identity = { draftKeys: ["k1"], baseKeys: ["k1"] };
+    expect(adoptStoredVersion({ ...config, targets: draft }, { ...config, targets: [open] }, { ...config, targets: stored }, identity).targets[0]!.approvalPolicy).toBe("everyTurn");
+    expect(adoptionConflicts(draft, [open], stored, identity, true)).toEqual({ removed: [], replaced: [], kept: [] });
+    const lists = (names: string[]) => target("a", { readOnlyTools: names, allowedSenders: names.map((n) => `${n}@x.com`) });
+    expect(adoptionConflicts([{ ...lists(["p", "q"]), name: "x" }], [lists(["p", "q"])], [lists(["q", "p"])], identity, true)).toEqual({ removed: [], replaced: [], kept: [] });
+  });
+
+  it("names a card by its seeded name while the user has its name field empty", () => {
+    expect(adoptionConflicts([target("a"), { ...target("b"), name: " " }], base, [target("a")], keys, true).removed).toEqual(["b"]);
+  });
+
+  it("never replaces a policy or writes one back without naming the card and field, whatever two editors rename, remove and change", () => {
+    // Two targets of one agent, the worst case: only the name tells them apart. A side is what one
+    // editor made of them; the test knows which target a row really is, the code does not.
+    const FIELDS = ["approvalPolicy", "allowedSenders"] as const;
+    type Row = { name: string; approvalPolicy: "none" | "actions" | "everyTurn"; allowedSenders: string[] };
+    type Side = (Row | null)[];
+    const seed: Row[] = [{ name: "a", approvalPolicy: "everyTurn", allowedSenders: [] }, { name: "b", approvalPolicy: "none", allowedSenders: [] }];
+    const options = (index: number) => [
+      null,
+      ...["a", "b", "x", "y"].flatMap((name) => [{}, { approvalPolicy: "actions" as const }, { allowedSenders: ["bob@x.com"] }].map((change) => ({ ...seed[index]!, ...change, name }))),
+    ];
+    const sides: Side[] = options(0).flatMap((one) => options(1).map((two) => [one, two])).filter(([one, two]) => !one || !two || one.name !== two.name);
+    const rows = (side: Side) => side.flatMap((t) => (t ? [target(t.name, { ...t, targetId: "shared" })] : []));
+    const config = { name: "n", channelType: "email", platformConfig: {} as Record<string, string> };
+    const seeded = rows(seed);
+    const allRows = sides.map(rows);
     const silent: string[] = [];
     let cards = 0;
-    for (const mine of sides) {
-      const identity = { draftKeys: mine.flatMap((t, i) => (t ? [`k${i}`] : [])), baseKeys: ["k0", "k1"] };
-      const draft = rows(mine);
-      if (JSON.stringify(draft) === JSON.stringify(rows(seed))) continue; // unedited routing: the stored one is taken whole
-      for (const theirs of sides) {
-        const stored = rows(theirs);
-        const merged = adoptStoredVersion({ ...config, targets: draft }, { ...config, targets: rows(seed) }, { ...config, targets: stored }, identity).targets;
-        const said = adoptionConflicts(draft, rows(seed), stored, identity, true);
-        const named = [...said.removed, ...said.replaced.map((c) => c.name), ...said.kept.map((c) => c.name)];
-        if (JSON.stringify(stored) === JSON.stringify(rows(seed))) expect(named).toEqual([]);
+    sides.forEach((mine, m) => {
+      const which = mine.flatMap((t, i) => (t ? [i] : []));
+      const identity = { draftKeys: which.map((i) => `k${i}`), baseKeys: ["k0", "k1"] };
+      const draft = allRows[m]!;
+      if (JSON.stringify(draft) === JSON.stringify(seeded)) return; // unedited routing: the stored one is taken whole
+      sides.forEach((theirs, s) => {
+        const stored = allRows[s]!;
+        const merged = adoptStoredVersion({ ...config, targets: draft }, { ...config, targets: seeded }, { ...config, targets: stored }, identity).targets;
+        const said = adoptionConflicts(draft, seeded, stored, identity, true);
+        const swapped = seed.every((t) => theirs.some((row) => row?.name === t.name));
         merged.forEach((card, i) => {
           cards++;
-          if (named.includes(card.name)) return;
-          const which = Number(identity.draftKeys[i]!.slice(1));
-          const before = seed[which]!;
+          const before = seed[which[i]!]!;
+          const real = theirs[which[i]!];
           const overwritten = theirs.find((t) => t?.name === card.name);
-          const seenThere = seed.find((t) => t?.name === card.name)?.policy;
-          const real = theirs[which];
-          // A save changes no stored policy the editor has not seen under this name …
-          const keepsRow = !overwritten || overwritten.policy === card.approvalPolicy || overwritten.policy === seenThere;
-          // … the policy is the user's own or, on an untouched card, the stored one of its name …
-          const ownPolicy = card.approvalPolicy === draft[i]!.approvalPolicy || (card.name === before.name && overwritten?.policy === card.approvalPolicy);
-          // … and a change someone made to this very target is not written back.
-          const keepsTheirs = !real || real.policy === before.policy || real.policy === card.approvalPolicy || overwritten?.policy === card.approvalPolicy;
-          if (!keepsRow || !ownPolicy || !keepsTheirs) silent.push(JSON.stringify({ mine, theirs, card: card.name, policy: card.approvalPolicy, keepsRow, ownPolicy, keepsTheirs }));
+          const seen = seed.find((t) => t.name === card.name);
+          for (const field of FIELDS) {
+            if (said.removed.includes(card.name) || [...said.replaced, ...said.kept].some((c) => c.name === card.name && c.fields.includes(field))) continue;
+            const is = (row: Row | null | undefined, value: unknown) => !!row && String(row[field]) === String(value);
+            const value = card[field];
+            // A save changes no stored policy the editor has not seen under this name …
+            const keepsRow = !overwritten || is(overwritten, value) || is(overwritten, seen?.[field]);
+            // … the policy is the user's own, or on an untouched card the stored one of this very
+            // target (two targets that swapped names cannot be told apart) …
+            const ownPolicy = is(mine[which[i]!], value) || (card.name === before.name && is(overwritten, value) && (overwritten === real || swapped));
+            // … and a change someone made to this very target is not written back. One they also
+            // renamed is covered by keepsRow at the card that overwrites it; if no card has that
+            // name it reads as an added target, which a save of an edited routing drops (a known gap).
+            const keepsTheirs = !real || real.name !== before.name || is(before, real[field]) || is(real, value);
+            if (!keepsRow || !ownPolicy || !keepsTheirs) silent.push(JSON.stringify({ mine, theirs, card: card.name, field, value, keepsRow, ownPolicy, keepsTheirs }));
+          }
         });
-      }
-    }
-    expect(cards).toBeGreaterThan(5000);
+      });
+    });
+    expect(cards).toBeGreaterThan(20_000);
     expect(silent.length, silent.slice(0, 8).join("\n")).toBe(0);
   });
 

@@ -17,13 +17,14 @@
   name, type and agent, and those can move from one target to another. So a target card takes a stored policy (approval
   fields and `allowedSenders`) only where it is certain which stored target it is: the card was not renamed or given
   another agent, or no target of that agent is missing and the store has nothing new under the card's name. Otherwise the
-  draft's policy stays, and a notice names it if the store has a different one. A test runs through every combination of
-  renames, removals and policy changes by two editors on two targets of one agent.
+  draft's policy stays, and a notice names it if the store has a different one. An unset field and its explicit default,
+  or the same list in another order, are the same rule. A test runs through two editors renaming, removing and changing
+  the approval policy or the sender list of two targets of one agent.
 - **A target card shows the sender list that applies now**, also when a newer stored version changed it under the card.
 - **The exemption of a send-out answer is named where the rule is stated:** a target's `allowedSenders` do not apply to a
   recipient's answer. The policy summary says it with its send-out statements, and so do the hint on the target card (11
   languages) and the channel MCP tools' description, as the guide and the mail pipeline already did.
-- **Still open:** a save of an edited routing drops, without a notice, a target another editor added, and overwrites their
-  changes to the other fields of a kept target (`triggers`, `mentions`, `addresses`, `consultable`) and to the default
-  target. When stored versions swap the names of two targets of one agent, that cannot be told from swapped policies, so an
+- **Still open:** a save of an edited routing drops, without a notice, a target another editor added (or one they renamed,
+  when a further target took its old name), and overwrites their changes to the other fields of a kept target (`triggers`,
+  `mentions`, `addresses`, `consultable`) and to the default target. When stored versions swap the names of two targets of one agent, that cannot be told from swapped policies, so an
   unchanged card follows whatever is stored under its name.
