@@ -1,6 +1,8 @@
 # Implementation Plan — Large-Scale and Multimodal Knowledge-Base Ingestion
 
-**Status:** Proposed. Nothing in this plan is implemented.
+**Status:** Partly implemented. Phase B's dollar ceilings, Drive unit ceiling and sizing refusals are
+built; what differs from this plan is in §8.2, "As built". For the other phases, see
+`docs/changelog.md` and `docs/changelog.d/`.
 **Created:** 2026-11-19
 **Review history:**
 - **Drafted** 2026-11-19.
@@ -977,6 +979,22 @@ The preview shows all three.
 
 - `costPerThousandSegments` stays the fallback when nothing is priced.
 - A scheduled source with media requires a finite `maxCostPerDayUsd` or the acknowledgement.
+
+**As built (Phase B, 2026-12-21).** Phase F (#1715) had already shipped `maxCostPerMonthUsd`, the
+tenant budget check and the stop reason `BUDGET_EXHAUSTED`, so Phase B extends that mechanism:
+
+- `maxCostPerRunUsd` replaces `maxCostPerSliceUsd`. It covers a run and the continuations that drain
+  what it queued.
+- `maxCostPerDayUsd` counts a **UTC calendar day**, not a rolling 24 h, in a shared ledger
+  (`rag_ingestion_budgets`) that reserves before each document and settles at its real cost.
+- `googleDrive.maxQuotaUnitsPerDay` caps Drive units per UTC day. This plan did not have it.
+- Every ceiling stops a run with `BUDGET_EXHAUSTED`, and one cost figure feeds every counter and
+  `SpendEvent.Kind.INGESTION`.
+- `costPerThousandSegments` prices no ceiling. A run or day ceiling that nothing prices is refused.
+- §5.4's sizing refusals apply above 20,000 documents per run.
+- **Not built:** `unitPrices`, `maxBytesPerDay`, `acknowledgeUnboundedCost`, the cost projection and
+  `confirmCost` (§8.3), `halfvec` and deferred indexing (§5.6), the `embedding_signature` check for
+  external stores, and a Manager editor for the new fields.
 
 ### 8.3 Preview projects the cost
 

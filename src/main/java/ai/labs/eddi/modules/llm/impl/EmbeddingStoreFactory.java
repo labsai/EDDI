@@ -5,6 +5,7 @@
 package ai.labs.eddi.modules.llm.impl;
 
 import ai.labs.eddi.configs.rag.model.EmbeddingParameters;
+import ai.labs.eddi.configs.rag.model.KnowledgeBaseSizing;
 import ai.labs.eddi.configs.rag.model.KnowledgeBaseStorage;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.configs.rag.model.StoreParameters;
@@ -1014,7 +1015,7 @@ public class EmbeddingStoreFactory {
         String database = params.getOrDefault("database", "eddi");
         String user = params.getOrDefault("user", "eddi");
         String password = requireParam(params, "password", "pgvector");
-        int dimension = parseIntParam(params, "dimension", 1536);
+        int dimension = parseIntParam(params, "dimension", KnowledgeBaseSizing.PGVECTOR_DEFAULT_DIMENSION);
 
         String table = physicalName(params, "table", ragConfigId, config);
         PgVectorSchema.Settings settings = PgVectorSchema.settings(params);
