@@ -50,6 +50,7 @@ import ai.labs.eddi.engine.runtime.IAgentFactory;
 import ai.labs.eddi.modules.llm.impl.pendingdelete.PendingSubAgentDeletes;
 import ai.labs.eddi.modules.llm.tools.SubAgentLocks;
 import ai.labs.eddi.utils.LogSanitizer;
+import ai.labs.eddi.engine.security.EmailApprovalGate;
 import ai.labs.eddi.engine.security.TurnOrigin;
 import io.micrometer.core.instrument.Counter;
 import org.jboss.logging.Logger;
@@ -442,6 +443,7 @@ public class GroupLifecycleOps {
                 List<AttachmentSelector> pendingMarks = new ArrayList<>();
                 groupConversationService.deliverMemberShares(gc, privateConvId, context, pendingMarks);
                 GroupAttachmentBinder.putShareHops(gc, privateConvId, context);
+                EmailApprovalGate.putGate(context, gc.getEmailApprovalGate());
                 inputData.setContext(TurnOrigin.withOrigin(context, gc.getOrigin()));
 
                 CompletableFuture<String> responseFuture = new CompletableFuture<>();

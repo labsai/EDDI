@@ -16,6 +16,7 @@ import ai.labs.eddi.engine.security.CallerIdentity;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.engine.security.CallerTokenAuthorPolicy;
 import ai.labs.eddi.engine.security.CallerTokenChainPolicy;
+import ai.labs.eddi.engine.security.EmailApprovalGate;
 import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.engine.userevents.GroupUserEvents;
@@ -3533,6 +3534,13 @@ public class GroupConversationService implements IGroupConversationService, User
         // The origin taint of whatever started the discussion: a tainted turn's tool,
         // the email poller, or the discussion one level up (MemberTurnExecutor).
         gc.setOrigin(TurnOrigin.current());
+        // The email approval gate of the cadence that started it, or of the discussion
+        // one level up. The gate only holds a tainted turn, so it brings the taint.
+        Map<String, Object> emailGate = EmailApprovalGate.discussionGate();
+        if (emailGate != null) {
+            gc.setOrigin(TurnOrigin.EMAIL);
+            gc.setEmailApprovalGate(emailGate);
+        }
         // Likewise the A2A peer mark of a delegating conversation.
         gc.setA2aPeer(A2AConversations.isPeerDiscussion());
         gc.setCreated(Instant.now());

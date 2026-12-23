@@ -34,6 +34,7 @@ import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
 import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.engine.model.InputData;
+import ai.labs.eddi.engine.security.EmailApprovalGate;
 import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.engine.runtime.IAgent;
 import ai.labs.eddi.engine.runtime.IAgentFactory;
@@ -45,6 +46,7 @@ import org.mockito.Mockito;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 
@@ -497,6 +499,84 @@ class MemberTurnExecutorTest {
             executor.executeAgentTurn(member(), gc, "input", protocol(MemberFailurePolicy.SKIP), 0, phase(PhaseType.OPINION), null, null, null);
 
             assertEquals(origin, TurnOrigin.fromContext(turnInput[0].getContext()));
+        }
+    }
+
+    /**
+     * The email approval gate of a discussion a gated cadence started: on the
+     * member's conversation start and on every turn, the later ones included.
+     */
+    @Test
+    void executeAgentTurn_gatedDiscussion_gatesTheStartAndEveryTurn() throws Exception {
+        for (Map<String, Object> gate : Arrays.asList(EmailApprovalGate.failClosedCarried(), null)) {
+            var conversationService = Mockito.mock(IConversationService.class);
+            var agentFactory = Mockito.mock(IAgentFactory.class);
+            when(agentFactory.getLatestReadyAgent(any(), eq(AGENT_A))).thenReturn(Mockito.mock(IAgent.class));
+            List<Map<String, Context>> starts = new ArrayList<>();
+            when(conversationService.startConversation(any(), eq(AGENT_A), any(), any())).thenAnswer(inv -> {
+                starts.add(inv.getArgument(3));
+                return new IConversationService.ConversationResult("conv-1", null);
+            });
+            var snapshot = new SimpleConversationMemorySnapshot();
+            snapshot.setConversationState(ConversationState.READY);
+            List<Map<String, Context>> turns = new ArrayList<>();
+            doAnswer(inv -> {
+                turns.add(inv.getArgument(6, InputData.class).getContext());
+                inv.getArgument(8, ConversationResponseHandler.class).onComplete(snapshot);
+                return null;
+            }).when(conversationService).say(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any());
+            var gc = newGc();
+            gc.setOrigin(TurnOrigin.EMAIL);
+            gc.setEmailApprovalGate(gate);
+            var executor = new MemberTurnExecutor(conversationService, agentFactory, new GroupSigningGuard(null, null, "default"),
+                    new GroupContextBuilder(null), Mockito.mock(GroupConversationService.class),
+                    new SimpleMeterRegistry().counter("test.member.pause.skipped"), 180, 2);
+
+            executor.executeAgentTurn(member(), gc, "one", protocol(MemberFailurePolicy.SKIP), 0, phase(PhaseType.OPINION), null, null, null);
+            executor.executeAgentTurn(member(), gc, "two", protocol(MemberFailurePolicy.SKIP), 0, phase(PhaseType.OPINION), null, null, null);
+
+            Object expected = gate == null ? null : EmailApprovalGate.startContextValue(gate).getValue();
+            assertEquals(1, starts.size());
+            assertEquals(2, turns.size());
+            assertEquals(expected, gateIn(starts.get(0)), "the start");
+            assertEquals(expected, gateIn(turns.get(0)), "the first turn");
+            assertEquals(expected, gateIn(turns.get(1)), "a later turn");
+        }
+    }
+
+    private static Object gateIn(Map<String, Context> context) {
+        Context gate = context.get(EmailApprovalGate.CONTEXT_KEY);
+        return gate == null ? null : gate.getValue();
+    }
+
+    /** A GROUP member's own discussion is created under its parent's gate. */
+    @Test
+    void executeGroupMemberTurn_gatedDiscussion_gatesTheNestedOne() throws Exception {
+        for (Map<String, Object> gate : Arrays.asList(EmailApprovalGate.failClosedCarried(), null)) {
+            var groupConversationService = Mockito.mock(GroupConversationService.class);
+            var child = new GroupConversation();
+            child.setId("sub-gc-1");
+            child.setSynthesizedAnswer("Nested answer");
+            List<Map<String, Object>> bound = new ArrayList<>();
+            when(groupConversationService.discussNested(eq("sub-group-1"), any(), any(), anyInt(), any(), any(), any(), eq("gc-1"), any(), any()))
+                    .thenAnswer(inv -> {
+                        bound.add(EmailApprovalGate.discussionGate());
+                        return child;
+                    });
+            var executor = new MemberTurnExecutor(Mockito.mock(IConversationService.class), Mockito.mock(IAgentFactory.class),
+                    new GroupSigningGuard(null, null, "default"), new GroupContextBuilder(null), groupConversationService,
+                    new SimpleMeterRegistry().counter("test.member.pause.skipped"), 180, 2);
+            var gc = new GroupConversation();
+            gc.setId("gc-1");
+            gc.setGroupId("group-1");
+            gc.setOrigin(TurnOrigin.EMAIL);
+            gc.setEmailApprovalGate(gate);
+
+            executor.executeAgentTurn(new GroupMember("sub-group-1", "Sub Group", 1, null, MemberType.GROUP), gc, "input",
+                    protocol(MemberFailurePolicy.SKIP), 0, phase(PhaseType.OPINION), null, null, null);
+
+            assertEquals(Collections.singletonList(gate), bound);
+            assertNull(EmailApprovalGate.discussionGate());
         }
     }
 

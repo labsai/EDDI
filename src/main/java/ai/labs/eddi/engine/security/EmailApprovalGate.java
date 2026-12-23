@@ -22,6 +22,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.Callable;
 
 /**
  * The email approval gate (email plan v3 §8.1): its own gate, applied to a turn
@@ -54,7 +55,10 @@ import java.util.Set;
  * mail's turn carried. The gate is armed only for a turn that is also tainted
  * {@code origin=email} ({@link TurnOrigin}). A conversation a mail turn starts
  * (a delegation, a group member) is tainted but carries no target, so it has no
- * email gate of its own: the delegating tool call is itself gated.
+ * email gate of its own: the delegating tool call is itself gated. The
+ * exception is a discussion a team cadence starts from a schedule that carries
+ * a gate: nobody decides on its later runs, so the discussion carries the gate
+ * and hands it to every member turn ({@link #callWithDiscussionGate}).
  */
 public final class EmailApprovalGate {
 
@@ -297,7 +301,8 @@ public final class EmailApprovalGate {
      * </ol>
      * A gate that is present but cannot be read fails closed too. A tainted
      * conversation the email channel did not start (a delegation, a group member)
-     * has no gate of its own: the call that started it was gated.
+     * has no gate of its own: the call that started it was gated. A member of a
+     * discussion that carries a gate has it on its step ({@link #putGate}).
      */
     public static Policy of(IConversationMemory memory) {
         if (memory == null) {
@@ -517,11 +522,82 @@ public final class EmailApprovalGate {
         if (carried == null || carried.isEmpty()) {
             return null;
         }
-        Policy gate = parse(carried);
+        return contextOf(parse(carried));
+    }
+
+    private static Context contextOf(Policy gate) {
         if (gate == null) {
             return null;
         }
         return contextValue(gate.policy(), gate.readOnlyTools(), false, gate.rejectedReply(), gate.pauseReason(), null, gate.readOnlyOnly());
+    }
+
+    /**
+     * The gate a schedule's metadata carries ({@link #SCHEDULE_METADATA_KEY}), or
+     * null for none. A value that is not a map cannot be read, and an unreadable
+     * gate fails closed: it comes back as a policy no gate knows, which every
+     * reader takes for {@link #FAIL_CLOSED}.
+     */
+    @SuppressWarnings("unchecked")
+    public static Map<String, Object> carriedIn(Map<String, Object> metadata) {
+        Object carried = metadata == null ? null : metadata.get(SCHEDULE_METADATA_KEY);
+        if (carried == null) {
+            return null;
+        }
+        return carried instanceof Map<?, ?> map ? (Map<String, Object>) map : Map.of(FIELD_POLICY, "unreadable");
+    }
+
+    /**
+     * The gate of the group discussion being created on this thread, in its sticky
+     * form; set only while {@link #callWithDiscussionGate} runs.
+     */
+    private static final ThreadLocal<Map<String, Object>> DISCUSSION_GATE = new ThreadLocal<>();
+
+    /**
+     * Runs {@code work}, with every group discussion it creates on this thread
+     * carrying the gate {@code carried} describes, the way
+     * {@link TurnOrigin#callWith} carries the taint: a team cadence's fire, and a
+     * gated discussion starting a nested one. {@code carried} is null or an
+     * explicit {@code none} for no gate, which leaves a gate already bound in
+     * place; one that cannot be read binds the fail-closed gate.
+     */
+    public static <T> T callWithDiscussionGate(Map<String, Object> carried, Callable<T> work) throws Exception {
+        Policy gate = carried == null ? null : parse(carried);
+        if (gate == null) {
+            return work.call();
+        }
+        Map<String, Object> previous = DISCUSSION_GATE.get();
+        DISCUSSION_GATE.set(recordable(gate));
+        try {
+            return work.call();
+        } finally {
+            if (previous == null) {
+                DISCUSSION_GATE.remove();
+            } else {
+                DISCUSSION_GATE.set(previous);
+            }
+        }
+    }
+
+    /**
+     * The gate a group discussion created on this thread carries, or null for none.
+     */
+    public static Map<String, Object> discussionGate() {
+        return DISCUSSION_GATE.get();
+    }
+
+    /**
+     * Puts the gate a group discussion carries into the context of a member's
+     * conversation start or turn ({@link #startContextValue}); nothing for a
+     * discussion without one. On every turn, not only the start: a turn that names
+     * its gate never inherits the wait of {@code everyTurn}, which nobody in a
+     * group could answer.
+     */
+    public static void putGate(Map<String, Context> context, Map<String, Object> carried) {
+        Context gate = carried == null ? null : contextOf(parse(carried));
+        if (gate != null) {
+            context.put(CONTEXT_KEY, gate);
+        }
     }
 
     /** The sticky form of {@code policy}: null (no gate) is {@code none}. */

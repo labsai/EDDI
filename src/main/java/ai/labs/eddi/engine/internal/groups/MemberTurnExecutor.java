@@ -39,6 +39,7 @@ import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.engine.model.Deployment.Environment;
 import ai.labs.eddi.engine.model.InputData;
 import ai.labs.eddi.engine.runtime.IAgentFactory;
+import ai.labs.eddi.engine.security.EmailApprovalGate;
 import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.engine.tenancy.QuotaRefusal;
 import ai.labs.eddi.utils.LogSanitizer;
@@ -506,6 +507,7 @@ public class MemberTurnExecutor {
         if (gc.getOrigin() != null) {
             context.put(TurnOrigin.CONTEXT_KEY, new Context(Context.ContextType.string, gc.getOrigin()));
         }
+        EmailApprovalGate.putGate(context, gc.getEmailApprovalGate());
         // Share discussion attachments with this member on its first turn: grant the
         // member conversation access to group-owned blobs and inject attachment_*.
         // Later phases rely on extraction-in-history and the readAttachment tool.
@@ -980,6 +982,8 @@ public class MemberTurnExecutor {
         if (gc.getOrigin() != null) {
             groupContext.put(TurnOrigin.CONTEXT_KEY, new Context(Context.ContextType.string, gc.getOrigin()));
         }
+        // And its email approval gate, so the start turn's calls are gated too.
+        EmailApprovalGate.putGate(groupContext, gc.getEmailApprovalGate());
         // A discussion an A2A peer's conversation delegated: its members are peer
         // conversations, so they get no document library.
         if (gc.isA2aPeer()) {
@@ -1300,19 +1304,19 @@ public class MemberTurnExecutor {
             // gc.getId() names where the shared attachments' storageRefs came from: the
             // child accepts a reference only if this discussion can read it.
             // The child discussion is created on this thread, which runs no turn: the
-            // parent's taint is bound for it explicitly.
+            // parent's taint and its email approval gate are bound for it explicitly.
             int childTurns = claimedTurns != null ? claimedTurns : 0;
             // A GROUP member shares nothing itself, so every member's share counts.
             GroupAttachmentBinder.ShareHops hops = GroupAttachmentBinder.shareHops(gc, null);
             try {
                 subConversation = A2AConversations.callAsPeerDiscussion(gc.isA2aPeer(), () -> TurnOrigin.callWith(gc.getOrigin(),
-                        () -> hops == null
+                        () -> EmailApprovalGate.callWithDiscussionGate(gc.getEmailApprovalGate(), () -> hops == null
                                 ? groupConversationService.discussNested(subGroupId, input, gc.getUserId(), nextDepth, null,
                                         attachments, remainingBudget, gc.getId(), parentToken, claimedTurns)
                                 // The files this discussion was handed keep their hop state in its sub-groups.
                                 : groupConversationService.discussNested(subGroupId, input, gc.getUserId(), nextDepth, null,
                                         attachments, remainingBudget, gc.getId(), parentToken, claimedTurns,
-                                        hops.depth(), hops.max())));
+                                        hops.depth(), hops.max()))));
                 childTurns = subConversation.legTurnsUsed();
             } catch (GroupDepthExceededException | GroupMembersUnresolvableException
                     | GroupConversationService.NestedGroupNotFoundException e) {

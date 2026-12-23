@@ -5,6 +5,7 @@
 package ai.labs.eddi.engine.internal;
 
 import ai.labs.eddi.engine.security.CallerIdentityContext;
+import ai.labs.eddi.engine.security.EmailApprovalGate;
 import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.engine.security.TurnOriginTestSupport;
 import ai.labs.eddi.configs.agents.AgentSigningService;
@@ -968,6 +969,34 @@ class GroupConversationServiceTest {
                     eq(GroupConversationState.IN_PROGRESS));
             verify(conversationService).say(any(), eq("agentA"), eq("convA"), any(), any(), any(),
                     argThat(input -> TurnOrigin.EMAIL.equals(TurnOrigin.fromContext(input.getContext()))), anyBoolean(), any());
+        }
+
+        /** A follow-up of a gated discussion runs the member's turn under its gate. */
+        @Test
+        void followUp_ofAGatedDiscussion_gatesTheMemberTurn() throws Exception {
+            givenGroupConfigReadable();
+            var gc = completedGc();
+            gc.setOrigin(TurnOrigin.EMAIL);
+            gc.setEmailApprovalGate(EmailApprovalGate.failClosedCarried());
+            when(conversationStore.read("gc-1")).thenReturn(gc);
+            when(conversationStore.compareAndSetState("gc-1",
+                    GroupConversationState.COMPLETED, GroupConversationState.IN_PROGRESS)).thenReturn(true);
+            var snapshot = new SimpleConversationMemorySnapshot();
+            snapshot.setConversationOutputs(new LinkedList<>(List.of(new ConversationOutput())));
+            doAnswer(inv -> {
+                IConversationService.ConversationResponseHandler handler = inv.getArgument(8);
+                handler.onComplete(snapshot);
+                return null;
+            }).when(conversationService).say(any(), eq("agentA"), eq("convA"),
+                    any(), any(), any(), any(), anyBoolean(), any());
+
+            service.followUpWithMember("gc-1", "alice", "What now?");
+
+            Object expected = EmailApprovalGate.startContextValue(EmailApprovalGate.failClosedCarried()).getValue();
+            verify(conversationService).say(any(), eq("agentA"), eq("convA"), any(), any(), any(),
+                    argThat(input -> input.getContext().get(EmailApprovalGate.CONTEXT_KEY) != null
+                            && expected.equals(input.getContext().get(EmailApprovalGate.CONTEXT_KEY).getValue())),
+                    anyBoolean(), any());
         }
 
         @Test
