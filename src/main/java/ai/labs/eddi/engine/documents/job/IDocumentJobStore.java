@@ -20,6 +20,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * The durable queue and state of {@link DocumentJob}s, on MongoDB
@@ -71,7 +72,9 @@ public interface IDocumentJobStore {
     /**
      * Puts a {@link State#FAILED} or {@link State#CANCELLED} job back in the queue
      * for a fresh request: attempts and progress reset, the new snapshot and
-     * requester recorded. Compare-and-set on the terminal state.
+     * requester recorded. The dollars already spent ({@code costUsd}) are kept: a
+     * summary job counts them against its ceiling. Compare-and-set on the terminal
+     * state.
      *
      * @return the re-queued job; empty if it does not exist or is not FAILED or
      *         CANCELLED
@@ -199,6 +202,13 @@ public interface IDocumentJobStore {
 
     /** The jobs of a root, newest first, at most {@code max}. */
     List<DocumentJob> findByRoot(String rootRef, int max);
+
+    /**
+     * As {@link #findByRoot}, leaving out every job that has one of
+     * {@code excluded} among its stages. The filter is applied before {@code max},
+     * so any number of such jobs cannot push the others out.
+     */
+    List<DocumentJob> findByRootWithout(String rootRef, Set<Stage> excluded, int max);
 
     /** The jobs a user acts as or requested, newest first, at most {@code max}. */
     List<DocumentJob> findByUser(String userId, int max);

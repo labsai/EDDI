@@ -16,6 +16,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -95,6 +96,39 @@ class OrgContextTest {
         }
 
         @Test
+        void theStorageAndGeneratedProxiesAreSkippedSoTheStoresCallerIsNamed() {
+            // An unbound configuration write passes OrgCollections, the storage, the
+            // abstract store and the store's client proxy before it reaches the code
+            // that should have bound the org.
+            assertTrue(OrgContext.isInternalFrame(OrgCollections.class.getName()));
+            assertTrue(OrgContext.isInternalFrame(OrgSql.Predicate.class.getName()));
+            assertTrue(OrgContext.isInternalFrame("ai.labs.eddi.datastore.mongo.MongoResourceStorage"));
+            assertTrue(OrgContext.isInternalFrame("ai.labs.eddi.datastore.AbstractResourceStore"));
+            assertTrue(OrgContext.isInternalFrame("ai.labs.eddi.configs.agents.mongo.AgentStore_ClientProxy"));
+            assertTrue(OrgContext.isInternalFrame("ai.labs.eddi.configs.agents.rest.RestAgentStore_Subclass"));
+            assertFalse(OrgContext.isInternalFrame("ai.labs.eddi.configs.agents.rest.RestAgentStore"));
+            assertTrue(OrgContext.isInternalFrame("ai.labs.eddi.datastore.postgres.PostgresResourceStorage$PgResource"));
+            assertFalse(OrgContext.isInternalFrame("ai.labs.eddi.datastore.ModifiableHistorizedResourceStoreX"));
+            // the direct stores that share the package are the code to fix, not storage
+            assertFalse(OrgContext.isInternalFrame("ai.labs.eddi.datastore.postgres.PostgresScheduleStore"));
+            assertFalse(OrgContext.isInternalFrame("ai.labs.eddi.datastore.postgres.PostgresFieldIndexSwaps"));
+            // the routed stores read the binding and never make one: their caller is named
+            assertTrue(OrgContext.isInternalFrame("ai.labs.eddi.datastore.DescriptorStore"));
+            assertTrue(OrgContext.isInternalFrame("ai.labs.eddi.engine.memory.ConversationMemoryStore"));
+            assertTrue(OrgContext.isInternalFrame("ai.labs.eddi.datastore.postgres.PostgresConversationMemoryStore"));
+            assertFalse(OrgContext.isInternalFrame("ai.labs.eddi.engine.memory.ConversationMemoryStoreX"));
+            assertFalse(OrgContext.isInternalFrame("ai.labs.eddi.datastorex.Other"));
+        }
+
+        @Test
+        void everySkippedStorageClassStillExists() throws Exception {
+            // the skip list holds names, so a rename would silently stop skipping
+            for (String name : OrgContext.STORAGE_CLASSES) {
+                assertNotNull(Class.forName(name, false, OrgContextTest.class.getClassLoader()), name);
+            }
+        }
+
+        @Test
         void anUnreadableConfigurationStartsFailClosed() {
             assertEquals(OrgMode.MULTI, OrgContext.initialMode(null));
             assertEquals(OrgMode.MULTI, OrgContext.initialMode(" Multi "));
@@ -134,6 +168,20 @@ class OrgContextTest {
 
             assertEquals(List.of(OrgContext.OVERFLOW_TAG), recorder.fallbacks);
             assertEquals(OrgContext.MAX_FALLBACK_SITES, OrgContext.warnedSites().size());
+        }
+
+        @Test
+        void aNewObserverIsToldTheCallSiteAfterAnEarlierOneFilledTheCap() {
+            for (int i = 0; i < OrgContext.MAX_FALLBACK_SITES; i++) {
+                OrgContext.warnedSites().add("filler#" + i);
+            }
+            Recorder recorder = new Recorder();
+            OrgContext.configure(OrgMode.SINGLE, recorder);
+
+            OrgContext.require();
+
+            assertTrue(recorder.fallbacks.getFirst().endsWith("#aNewObserverIsToldTheCallSiteAfterAnEarlierOneFilledTheCap"),
+                    recorder.fallbacks.toString());
         }
     }
 

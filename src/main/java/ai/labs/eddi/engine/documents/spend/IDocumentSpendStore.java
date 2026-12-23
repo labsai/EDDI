@@ -39,7 +39,14 @@ public interface IDocumentSpendStore {
          * A team space ({@code team:<path>}). Holds no user id and survives a member's
          * erasure.
          */
-        TEAM
+        TEAM,
+        /**
+         * A document (its root's storage reference): only {@code calls} are counted —
+         * the summary jobs started for it that day
+         * ({@code eddi.documents.summary.max-calls-per-document-per-day}). Holds no
+         * user id; expires with the other buckets.
+         */
+        DOCUMENT
     }
 
     /** One day's counter. */
@@ -57,6 +64,13 @@ public interface IDocumentSpendStore {
      * @return the bucket after the increment
      */
     DaySpend add(SubjectKind kind, String subject, long epochDay, double usd, long oldestRetainedDay);
+
+    /**
+     * Takes one call off the subject's bucket for {@code epochDay}: for a slot that
+     * was counted before work that then did not start. One atomic decrement, never
+     * below zero; no bucket, nothing to do.
+     */
+    void removeCall(SubjectKind kind, String subject, long epochDay);
 
     /** Dollars charged to the subject on {@code epochDay}; 0 without a bucket. */
     double spent(SubjectKind kind, String subject, long epochDay);

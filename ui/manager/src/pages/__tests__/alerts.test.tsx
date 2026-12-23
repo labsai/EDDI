@@ -321,6 +321,55 @@ describe("AlertsPage — rules", () => {
     ]);
   });
 
+  describe("a rule changed elsewhere while it is edited", () => {
+    /** Somebody else switches the rule off through the API, which counts its version up. */
+    async function switchedOffElsewhere(id: string) {
+      const current = (await (await fetch(`http://localhost/alerts/rules/${id}`)).json()) as AlertRule;
+      const saved = await fetch(`http://localhost/alerts/rules/${id}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...current, enabled: false }),
+      });
+      expect(saved.status).toBe(200);
+    }
+
+    it("is not overwritten: the edits stay, and loading the current rule makes it savable", async () => {
+      renderAlerts("/manage/alerts?tab=rules");
+      fireEvent.click(await screen.findByTestId("alert-rule-edit-rule-ratings"));
+      await switchedOffElsewhere("rule-ratings");
+      fireEvent.change(screen.getByTestId("alert-rule-name"), { target: { value: "Renamed" } });
+      fireEvent.click(screen.getByTestId("alert-rule-save"));
+
+      expect(await screen.findByTestId("alert-rule-outdated")).toBeInTheDocument();
+      expect(screen.getByTestId("alert-rule-name")).toHaveValue("Renamed");
+      expect(screen.getByTestId("alert-rule-enabled")).toBeChecked();
+
+      fireEvent.click(screen.getByTestId("alert-rule-reload"));
+      await waitFor(() => expect(screen.queryByTestId("alert-rule-outdated")).toBeNull());
+      expect(screen.getByTestId("alert-rule-name")).toHaveValue("Unhappy users");
+      expect(screen.getByTestId("alert-rule-enabled")).not.toBeChecked();
+
+      fireEvent.change(screen.getByTestId("alert-rule-name"), { target: { value: "Renamed" } });
+      fireEvent.click(screen.getByTestId("alert-rule-save"));
+      await waitFor(() => expect(screen.queryByTestId("alert-rule-editor")).toBeNull());
+      const stored = (await (await fetch("http://localhost/alerts/rules/rule-ratings")).json()) as AlertRule;
+      expect(stored).toMatchObject({ name: "Renamed", enabled: false, version: 3 });
+    });
+
+    it("says so when the current rule cannot be loaded", async () => {
+      renderAlerts("/manage/alerts?tab=rules");
+      fireEvent.click(await screen.findByTestId("alert-rule-edit-rule-ratings"));
+      await switchedOffElsewhere("rule-ratings");
+      fireEvent.click(screen.getByTestId("alert-rule-save"));
+      await screen.findByTestId("alert-rule-outdated");
+      server.use(http.get("*/alerts/rules/:ruleId", () => HttpResponse.json({ error: "RULE_NOT_FOUND", message: "gone" }, { status: 404 })));
+      vi.mocked(toast.error).mockClear();
+      fireEvent.click(screen.getByTestId("alert-rule-reload"));
+      await waitFor(() => expect(toast.error).toHaveBeenCalledTimes(1));
+      expect(screen.getByTestId("alert-rule-outdated")).toBeInTheDocument();
+    });
+  });
+
   it("shows a stored webhook masked and says it is kept unless replaced", async () => {
     renderAlerts("/manage/alerts?tab=rules");
     fireEvent.click(await screen.findByTestId("alert-rule-edit-rule-errors"));
@@ -339,6 +388,7 @@ describe("AlertsPage — rules", () => {
       delivery: [],
       throttle: { windowMinutes: 60, maxPerWindow: 10 },
       digest: "NONE",
+      version: 4,
     };
 
     function serveHealthRule() {
@@ -372,6 +422,7 @@ describe("AlertsPage — rules", () => {
       await waitFor(() => expect(sent.put).toBeDefined());
       expect(sent.put!.source).toBe("HEALTH");
       expect(sent.put!.condition).toEqual(healthRule.condition);
+      expect(sent.put!.version).toBe(4);
     });
 
     it("edits the triggers and statuses, and drops the status filter with STATUS_CHANGE", async () => {

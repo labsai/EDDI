@@ -17,6 +17,7 @@ import ai.labs.eddi.engine.attachments.ShareResult;
 import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.documents.DocumentStructureService;
 import ai.labs.eddi.engine.documents.EffectiveDocumentsConfig;
+import ai.labs.eddi.engine.memory.AttachmentContextExtractor.WithheldFiles;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
 import ai.labs.eddi.engine.memory.ConversationMemory;
 import ai.labs.eddi.engine.memory.IData;
@@ -227,8 +228,8 @@ class DocumentImageToolsTest {
     @DisplayName("listAttachments offers an extracted figure only what works with it: handing it on, never readDocumentUnit")
     void listedFigureIsNotOfferedToReadDocumentUnit() {
         tools().extractDocumentImages("report.pdf", "u2");
-        var read = new ReadAttachmentTool(store, new AttachmentTextExtractor(50_000), CONV, Set.of(),
-                () -> ConversationListing.of(CONV, store, Set.of(), AttachmentContextExtractor.recordedDerived(memory)));
+        var read = new ReadAttachmentTool(store, new AttachmentTextExtractor(50_000), CONV, () -> new WithheldFiles(Set.of(), false),
+                withheld -> ConversationListing.of(CONV, store, withheld, AttachmentContextExtractor.recordedDerived(memory)));
 
         List<String> withHandOn = read.withFileHandOn(() -> true).listAttachments().lines().filter(l -> l.contains(" — image p.")).toList();
         List<String> without = read.withFileHandOn(() -> false).listAttachments().lines().filter(l -> l.contains(" — image p.")).toList();

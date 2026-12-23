@@ -47,6 +47,7 @@ import ai.labs.eddi.engine.gdpr.ProcessingRestrictionUnavailableException;
 import ai.labs.eddi.engine.gdpr.UserErasureParticipant;
 import ai.labs.eddi.engine.health.HealthTurnRecorder;
 import ai.labs.eddi.engine.hitl.HitlCrashRecoveryObserver;
+import ai.labs.eddi.engine.hitl.tools.IHitlToolJournalStore;
 import ai.labs.eddi.engine.hitl.HitlPlanHash;
 import ai.labs.eddi.engine.hitl.context.ApprovalContextRenderer;
 import ai.labs.eddi.engine.hitl.tools.ApprovedCallScope;
@@ -88,6 +89,7 @@ import ai.labs.eddi.modules.nlp.expressions.utilities.ExpressionLimits.Expressio
 import ai.labs.eddi.engine.model.TurnError;
 import ai.labs.eddi.engine.model.PendingApprovalSummary;
 import ai.labs.eddi.configs.shared.TurnDeadline;
+import ai.labs.eddi.engine.memory.RestrictedTaskErrors;
 import ai.labs.eddi.engine.runtime.IAgent;
 import ai.labs.eddi.secrets.sanitize.SecretRedactionFilter;
 import ai.labs.eddi.engine.runtime.IAgentFactory;
@@ -444,9 +446,9 @@ public class ConversationService implements IConversationService, UserErasurePar
     LiveDiscussionRegistry liveDiscussionRegistry;
 
     /**
-     * Graceful-shutdown gate (B3). New turns are refused once a
-     * {@code ShutdownEvent} has been observed, so a rolling deploy drains what is
-     * already in flight instead of racing fresh work against the JVM exit.
+     * Graceful-shutdown gate (B3). New turns are refused once a shutdown signal has
+     * been observed, so a rolling deploy drains what is already in flight instead
+     * of racing fresh work against the JVM exit.
      * <p>
      * Field-injected for the same reason as {@link #attachmentStore}: the numerous
      * direct-construction unit tests need no change.
@@ -874,10 +876,10 @@ public class ConversationService implements IConversationService, UserErasurePar
     private final ConversationStepRunner conversationStepRunner;
 
     /**
-     * Rejects new work once {@link GracefulShutdownService} has observed a
-     * {@code ShutdownEvent} (B3). Turns already queued or in flight are drained by
-     * the shutdown observer; admitting new ones during the drain would either be
-     * dropped by the JVM exit or extend the drain indefinitely.
+     * Rejects new work once {@link GracefulShutdownService} has observed a shutdown
+     * signal (B3). Turns already queued or in flight are drained by the shutdown
+     * observer; admitting new ones during the drain would either be dropped by the
+     * JVM exit or extend the drain indefinitely.
      * <p>
      * Applied on every entry point that enqueues a turn: startConversation, say,
      * sayStreaming AND resumeConversation.
@@ -1754,6 +1756,14 @@ public class ConversationService implements IConversationService, UserErasurePar
     @Inject
     Instance<HitlCrashRecoveryObserver> hitlCrashRecoveryObserver;
 
+    /**
+     * The HITL tool journal, whose entries of a pause start their retention once
+     * the resume of that pause is stored. Field-injected; null in tests built with
+     * {@code new}.
+     */
+    @Inject
+    Instance<IHitlToolJournalStore> hitlToolJournalStore;
+
     HitlCrashRecoveryObserver hitlCrashRecovery() {
         return hitlCrashRecoveryObserver != null && hitlCrashRecoveryObserver.isResolvable() ? hitlCrashRecoveryObserver.get() : null;
     }
@@ -2310,6 +2320,12 @@ public class ConversationService implements IConversationService, UserErasurePar
             public void onTaskFailed(TaskId taskId, String taskType, long durationMs,
                                      String errorType, String errorSummary) {
                 streamingHandler.onTaskFailed(taskId, taskType, durationMs, errorType, errorSummary);
+            }
+
+            @Override
+            public void onTaskFailed(TaskId taskId, String taskType, long durationMs,
+                                     String errorType, String errorSummary, RestrictedTaskErrors.Failure restricted) {
+                streamingHandler.onTaskFailed(taskId, taskType, durationMs, errorType, errorSummary, restricted);
             }
         };
     }
@@ -3536,6 +3552,12 @@ public class ConversationService implements IConversationService, UserErasurePar
         @Override
         public void onTaskFailed(TaskId taskId, String taskType, long durationMs, String errorType, String errorSummary) {
             delegate.onTaskFailed(taskId, taskType, durationMs, errorType, errorSummary);
+        }
+
+        @Override
+        public void onTaskFailed(TaskId taskId, String taskType, long durationMs, String errorType, String errorSummary,
+                                 RestrictedTaskErrors.Failure restricted) {
+            delegate.onTaskFailed(taskId, taskType, durationMs, errorType, errorSummary, restricted);
         }
 
         @Override

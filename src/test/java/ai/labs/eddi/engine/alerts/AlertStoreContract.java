@@ -27,6 +27,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -85,11 +86,59 @@ public interface AlertStoreContract {
 
         AlertRule renamed = new AlertRule(read.id(), "Renamed", false, read.scope(), read.source(), read.condition(), List.of(), null, null,
                 read.createdBy(), read.createdAt(), "carol", NOW.plusSeconds(5));
-        assertTrue(ruleStore().update(renamed));
-        assertEquals(renamed, ruleStore().read(read.id()).orElseThrow());
+        assertEquals(1, read.version());
+        assertEquals(renamed.withVersion(2), ruleStore().update(renamed, 1).orElseThrow());
+        assertEquals(renamed.withVersion(2), ruleStore().read(read.id()).orElseThrow());
         assertTrue(ruleStore().delete(read.id()));
         assertTrue(ruleStore().read(read.id()).isEmpty());
-        assertFalse(ruleStore().update(renamed));
+        assertTrue(ruleStore().update(renamed, 2).isEmpty());
+    }
+
+    /** Takes the version out of a stored rule, as an older release left it. */
+    void removeRuleVersion(String ruleId);
+
+    @Test
+    default void anUpdateFromAnOlderVersionIsRefused() {
+        AlertRule opened = ruleStore().create(rule("watched", AlertScope.agent(AGENT), true));
+        AlertRule off = new AlertRule(opened.id(), opened.name(), false, opened.scope(), opened.source(), opened.condition(), opened.delivery(),
+                opened.throttle(), opened.digest(), opened.createdBy(), opened.createdAt(), "carol", NOW);
+        assertTrue(ruleStore().update(off, 1).isPresent());
+
+        assertTrue(ruleStore().update(opened, 1).isEmpty());
+
+        AlertRule stored = ruleStore().read(opened.id()).orElseThrow();
+        assertFalse(stored.enabled());
+        assertEquals(2, stored.version());
+    }
+
+    @Test
+    default void aRuleStoredWithoutAVersionLoadsAndSaves() {
+        AlertRule created = ruleStore().create(rule("legacy", AlertScope.agent(AGENT), true));
+        removeRuleVersion(created.id());
+
+        AlertRule read = ruleStore().read(created.id()).orElseThrow();
+        assertEquals(created.withVersion(0), read);
+        assertEquals(List.of(0), ruleStore().findEnabledForAgent(AGENT).stream().map(AlertRule::version).toList());
+        assertEquals(1, ruleStore().update(read, 0).orElseThrow().version());
+        assertTrue(ruleStore().update(read, 0).isEmpty());
+    }
+
+    /** Eight editors save the version they all read; one of them wins. */
+    @Test
+    default void ofConcurrentUpdatesFromOneVersionOneWins() throws Exception {
+        AlertRule opened = ruleStore().create(rule("raced", AlertScope.agent(AGENT), true));
+        try (var editors = Executors.newFixedThreadPool(8)) {
+            List<Callable<Boolean>> saves = new ArrayList<>();
+            for (int i = 0; i < 8; i++) {
+                saves.add(() -> ruleStore().update(opened, 1).isPresent());
+            }
+            int won = 0;
+            for (var save : editors.invokeAll(saves)) {
+                won += save.get() ? 1 : 0;
+            }
+            assertEquals(1, won);
+        }
+        assertEquals(2, ruleStore().read(opened.id()).orElseThrow().version());
     }
 
     @Test
@@ -124,6 +173,8 @@ public interface AlertStoreContract {
         AlertRule read = ruleStore().read(created.id()).orElseThrow();
         assertNull(read.createdBy());
         assertNull(read.updatedBy());
+
+        assertTrue(ruleStore().update(created, created.version()).isEmpty(), "an update that read the rule before must not bring the names back");
     }
 
     @Test

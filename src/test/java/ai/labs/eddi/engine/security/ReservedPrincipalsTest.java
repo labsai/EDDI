@@ -62,6 +62,8 @@ class ReservedPrincipalsTest {
             Map.entry("role-:", "audit change label of a sender role (EmailSenderRoles), names a role entry, never a principal"),
             Map.entry("policy-:", "audit change label of a role policy (EmailSenderRoles), names a policy entry, never a principal"),
             Map.entry("deferred:", "email ledger outcome key (IEmailMessageLedger.outcomeKey), counted in the owner digest"),
+            Map.entry("graph:",
+                    "source reference of a Microsoft Graph message in the email ledger (GraphMailTransport.sourceRefOf), never a principal"),
             Map.entry("attachment:", "provenance source label of a forwarded attachment's fenced text "
                     + "(AttachmentForwarder -> ToolResultProvenance.markRetrieved), never a principal"),
             Map.entry("derived:", "ConversationListing de-duplication key of a recorded derived selector, never a principal"),
@@ -80,6 +82,8 @@ class ReservedPrincipalsTest {
             Map.entry("project:", "embedding-provider cooldown key component naming a cloud project (ProviderThrottleKey), never a principal"),
             Map.entry("doc-index:",
                     "vector ingestion id of one claim of a document index job (DocumentIndexJobs.ingestionId: job id + claim count), never a principal"),
+            Map.entry("sumreq:",
+                    "derived-blob unit id of a stored summary request (SummaryRequest: prefix + request hash), never a principal"),
             Map.entry("rag-ingestion-cont:", "schedule-name prefix of a RAG ingestion continuation (RagIngestionSchedules), never a principal"),
             Map.entry("dead-letter-replay:", "Idempotency-Key prefix (ClusterAdminService), not a principal"),
             Map.entry("fire:", "toolQuotas run id of a scheduled fire (hashed into a counter name, never a principal)"),

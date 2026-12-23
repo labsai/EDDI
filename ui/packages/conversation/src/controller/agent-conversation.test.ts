@@ -1665,7 +1665,7 @@ describe("host hooks (a host with its own store and its own copy)", () => {
     await c.send("look", false, { attachments: [file] });
     const user = c.getSnapshot().messages.find((m) => m.role === "user");
     expect(user?.content).toBe("look");
-    expect(user?.attachments).toEqual([{ fileName: "a.png", mimeType: "image/png", previewUrl: "blob:x" }]);
+    expect(user?.attachments).toEqual([{ storageRef: "s1", fileName: "a.png", mimeType: "image/png", previewUrl: "blob:x" }]);
     expect(transport.stream).toHaveBeenLastCalledWith(
       "c1",
       "look",

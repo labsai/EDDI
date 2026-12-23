@@ -464,6 +464,9 @@ public class ToolApprovalGateSupport {
         }
         try {
             ResolvedRequest resolved = resolver.resolve(req);
+            if (resolved == null) {
+                return; // nothing to pin about this call
+            }
             call.setRequestFingerprint(resolved.fingerprint());
             call.setRequestPreview(toPreview(resolved));
         } catch (Exception e) {

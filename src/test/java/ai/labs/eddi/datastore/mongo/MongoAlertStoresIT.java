@@ -22,6 +22,7 @@ import static com.mongodb.client.model.Filters.eq;
 import static com.mongodb.client.model.Filters.exists;
 import static com.mongodb.client.model.Filters.ne;
 import static com.mongodb.client.model.Filters.or;
+import static com.mongodb.client.model.Updates.unset;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -50,6 +51,11 @@ class MongoAlertStoresIT extends MongoTestBase implements AlertStoreContract {
     @Override
     public IAlertEventStore eventStore() {
         return events;
+    }
+
+    @Override
+    public void removeRuleVersion(String ruleId) {
+        getDatabase().getCollection("alertrules").updateOne(eq("_id", ruleId), unset("version"));
     }
 
     /**

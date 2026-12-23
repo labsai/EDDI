@@ -55,6 +55,14 @@ describe("documents live keys", () => {
     expect(isLiveDocumentsKey("structure", "AUTO_EXPAND")).toBe(true);
   });
 
+  it("makes the document library keys available", () => {
+    for (const key of ["enabled", "promote", "teams", "memoryCard", "maxCardsRecalled", "retentionDays"]) {
+      expect(isLiveDocumentsKey(`library.${key}`), key).toBe(true);
+    }
+    for (const scope of ["self", "global", "team"]) expect(isLiveDocumentsKey("library.scopes", scope), scope).toBe(true);
+    expect(isLiveDocumentsKey("library.scopes", "everyone")).toBe(false);
+  });
+
   it("reads path=VALUE entries as value restrictions", () => {
     expect(isLiveDocumentsKey("structure")).toBe(true);
     expect(isLiveDocumentsKey("structure", "ON_DEMAND")).toBe(true);
@@ -62,7 +70,6 @@ describe("documents live keys", () => {
     expect(isLiveDocumentsKey("split.strategy", "HEADINGS")).toBe(true);
     expect(isLiveDocumentsKey("audio.extract")).toBe(false);
     expect(isLiveDocumentsKey("tables.format")).toBe(false);
-    expect(isLiveDocumentsKey("library.enabled")).toBe(false);
     expect(isLiveDocumentsKey("split")).toBe(false);
   });
 });

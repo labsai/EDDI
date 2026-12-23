@@ -10,7 +10,10 @@ import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.serialization.IDocumentBuilder;
 import com.mongodb.MongoClientSettings;
 import com.mongodb.MongoException;
+import com.mongodb.MongoWriteException;
 import com.mongodb.ReadPreference;
+import com.mongodb.ServerAddress;
+import com.mongodb.WriteError;
 import com.mongodb.client.FindIterable;
 import com.mongodb.client.MongoCollection;
 import com.mongodb.client.MongoCursor;
@@ -29,6 +32,7 @@ import org.mockito.InOrder;
 
 import java.io.IOException;
 import java.util.List;
+import java.util.Set;
 import java.util.function.Consumer;
 
 import com.mongodb.client.result.DeleteResult;
@@ -82,6 +86,21 @@ class MongoResourceStorageTest {
         assertNotNull(resource);
         assertEquals(VALID_ID, resource.getId());
         assertEquals(5, resource.getVersion());
+    }
+
+    // ==================== createNew ====================
+
+    @Test
+    @DisplayName("createNew — before the org marker a taken id fails with the driver's error, and nothing asks whose it is")
+    void createNewOnATakenIdBeforeTheMarker() throws Exception {
+        when(documentBuilder.toString(any())).thenReturn("{\"data\":\"test\"}");
+        var duplicate = new MongoWriteException(new WriteError(11000, "duplicate key", new BsonDocument()), new ServerAddress(), Set.of());
+        when(currentCollection.insertOne(any(Document.class))).thenThrow(duplicate);
+        IResourceStorage.IResource<String> resource = storage.newResource(VALID_ID, 1, "test");
+
+        assertSame(duplicate, assertThrows(RuntimeException.class, () -> storage.createNew(resource)));
+        verify(currentCollection, never()).withReadPreference(any());
+        verify(currentCollection, never()).countDocuments(any(Bson.class));
     }
 
     // ==================== store ====================
@@ -559,7 +578,7 @@ class MongoResourceStorageTest {
         MongoCollection<Document> durableHistory = mock(MongoCollection.class);
         when(currentCollection.withWriteConcern(any())).thenReturn(durableCurrent);
         when(historyCollection.withWriteConcern(any())).thenReturn(durableHistory);
-        when(durableCurrent.deleteOne(any(Bson.class))).thenThrow(new MongoException("write concern timeout"));
+        when(durableCurrent.findOneAndDelete(any(Bson.class))).thenThrow(new MongoException("write concern timeout"));
         when(currentCollection.countDocuments(any(Bson.class))).thenReturn(1L);
 
         assertThrows(MongoException.class, () -> storage.storeHistoryAndRemove(history, VALID_ID, 1));
@@ -576,7 +595,7 @@ class MongoResourceStorageTest {
         MongoCollection<Document> durableHistory = mock(MongoCollection.class);
         when(currentCollection.withWriteConcern(any())).thenReturn(durableCurrent);
         when(historyCollection.withWriteConcern(any())).thenReturn(durableHistory);
-        when(durableCurrent.deleteOne(any(Bson.class))).thenThrow(new MongoException("network error"));
+        when(durableCurrent.findOneAndDelete(any(Bson.class))).thenThrow(new MongoException("network error"));
         when(currentCollection.countDocuments(any(Bson.class))).thenReturn(0L);
 
         assertThrows(MongoException.class, () -> storage.storeHistoryAndRemove(history, VALID_ID, 1));
@@ -614,7 +633,8 @@ class MongoResourceStorageTest {
         MongoCollection<Document> durableHistory = mock(MongoCollection.class);
         when(currentCollection.withWriteConcern(any())).thenReturn(durableCurrent);
         when(historyCollection.withWriteConcern(any())).thenReturn(durableHistory);
-        when(durableCurrent.deleteOne(any(Bson.class))).thenReturn(DeleteResult.acknowledged(1));
+        when(durableCurrent.findOneAndDelete(any(Bson.class)))
+                .thenReturn(Document.parse("{\"_id\": {\"$oid\": \"" + VALID_ID + "\"}, \"_version\": 1, \"data\": \"test\"}"));
 
         storage.storeHistoryAndRemove(history, VALID_ID, 1);
 
@@ -623,7 +643,7 @@ class MongoResourceStorageTest {
         // without the flag, and a delete that goes through must still leave it.
         inOrder.verify(durableHistory).replaceOne(any(Bson.class), any(Document.class), any(ReplaceOptions.class));
         ArgumentCaptor<Bson> deleteFilter = ArgumentCaptor.forClass(Bson.class);
-        inOrder.verify(durableCurrent).deleteOne(deleteFilter.capture());
+        inOrder.verify(durableCurrent).findOneAndDelete(deleteFilter.capture());
         var rendered = deleteFilter.getValue().toBsonDocument();
         assertTrue(rendered.toJson().contains("\"_version\": 1"), "the delete must be version-checked: " + rendered.toJson());
         verify(durableHistory, never()).updateOne(any(Bson.class), any(Bson.class));
@@ -640,7 +660,6 @@ class MongoResourceStorageTest {
         MongoCollection<Document> durableHistory = mock(MongoCollection.class);
         when(currentCollection.withWriteConcern(any())).thenReturn(durableCurrent);
         when(historyCollection.withWriteConcern(any())).thenReturn(durableHistory);
-        when(durableCurrent.deleteOne(any(Bson.class))).thenReturn(DeleteResult.acknowledged(0));
         // still live — at v2
         when(currentCollection.countDocuments(any(Bson.class))).thenReturn(1L);
 
@@ -661,7 +680,6 @@ class MongoResourceStorageTest {
         MongoCollection<Document> durableHistory = mock(MongoCollection.class);
         when(currentCollection.withWriteConcern(any())).thenReturn(durableCurrent);
         when(historyCollection.withWriteConcern(any())).thenReturn(durableHistory);
-        when(durableCurrent.deleteOne(any(Bson.class))).thenReturn(DeleteResult.acknowledged(0));
         when(currentCollection.countDocuments(any(Bson.class))).thenReturn(1L);
         when(durableHistory.updateOne(any(Bson.class), any(Bson.class)))
                 .thenThrow(new MongoException("not primary"))
@@ -685,7 +703,6 @@ class MongoResourceStorageTest {
         MongoCollection<Document> durableHistory = mock(MongoCollection.class);
         when(currentCollection.withWriteConcern(any())).thenReturn(durableCurrent);
         when(historyCollection.withWriteConcern(any())).thenReturn(durableHistory);
-        when(durableCurrent.deleteOne(any(Bson.class))).thenReturn(DeleteResult.acknowledged(0));
         when(currentCollection.countDocuments(any(Bson.class))).thenReturn(1L);
         when(durableHistory.updateOne(any(Bson.class), any(Bson.class))).thenThrow(new MongoException("not primary"));
 
@@ -705,7 +722,6 @@ class MongoResourceStorageTest {
         MongoCollection<Document> durableHistory = mock(MongoCollection.class);
         when(currentCollection.withWriteConcern(any())).thenReturn(durableCurrent);
         when(historyCollection.withWriteConcern(any())).thenReturn(durableHistory);
-        when(durableCurrent.deleteOne(any(Bson.class))).thenReturn(DeleteResult.acknowledged(0));
         when(currentCollection.countDocuments(any(Bson.class))).thenReturn(0L);
 
         storage.storeHistoryAndRemove(history, VALID_ID, 1);

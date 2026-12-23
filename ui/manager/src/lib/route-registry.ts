@@ -15,6 +15,7 @@ import {
   SlidersHorizontal,
   Coins,
   Building2,
+  LibraryBig,
   Zap,
   Users,
   Cable,
@@ -109,6 +110,7 @@ export const NAV_SECTIONS: readonly NavSection[] = [
     labelKey: "nav.sectionAdmin",
     items: [
       { path: "/manage/workspaces", icon: Building2, labelKey: "nav.workspaces", fallback: "Workspaces" },
+      { path: "/manage/team-libraries", icon: LibraryBig, labelKey: "teamLibraries.nav", fallback: "Team libraries" },
       { path: "/manage/secrets", icon: KeyRound, labelKey: "nav.secrets", fallback: "Secrets" },
       // Shown to everybody, like the nine other admin-only entries around it.
       // Nothing here is role-gated, so hiding this one alone would be
@@ -176,6 +178,7 @@ const SEGMENT_LABELS: Record<string, LabelRef> = {
   audit: ["nav.audit", "Audit Trail"],
   quotas: ["nav.quotas", "Quotas"],
   "model-prices": ["modelPrices.nav", "Model Prices"],
+  "team-libraries": ["teamLibraries.nav", "Team libraries"],
   userdata: ["nav.userData", "User Data"],
   triggers: ["nav.triggers", "Triggers"],
   capabilities: ["nav.capabilities", "Capabilities"],

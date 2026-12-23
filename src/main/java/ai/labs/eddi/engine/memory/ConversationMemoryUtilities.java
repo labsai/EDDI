@@ -395,7 +395,8 @@ public class ConversationMemoryUtilities {
         // prompt, history, tool results) — resume machinery, like a tool pause's
         // transcript, which never reaches this view either.
         return key.startsWith("audit:") || key.contains(":trace:") || key.endsWith("Error")
-                || key.equals(HitlRevisionCandidate.STEP_KEY) || key.equals(MemoryKeys.RERUN_FAILED_TASKS.key());
+                || key.equals(HitlRevisionCandidate.STEP_KEY) || key.equals(MemoryKeys.RERUN_FAILED_TASKS.key())
+                || key.equals(MemoryKeys.RESTRICTED_TASK_ERRORS.key());
     }
 
     /**
@@ -593,6 +594,8 @@ public class ConversationMemoryUtilities {
         var newSnapshot = getSimpleMemorySnapshot(conversationMemorySnapshot, undoAvailable, redoAvailable);
         newSnapshot.getConversationProperties().putAll(conversationMemorySnapshot.getConversationProperties());
 
+        conversationOutputs = withholdRestrictedTaskErrors(newSnapshot, conversationOutputs, paired ? conversationSteps : null);
+
         var newConversationOutputs = newSnapshot.getConversationOutputs();
         for (int index = 0; index < conversationOutputs.size(); index++) {
             var conversationOutput = conversationOutputs.get(index);
@@ -687,6 +690,7 @@ public class ConversationMemoryUtilities {
                     }
 
                     var result = secretTurn ? maskedSecretTurnValue(key, resultSnapshot.getResult(), needles) : resultSnapshot.getResult();
+                    result = RestrictedTaskErrors.withholdDatum(key, result, conversationStepSnapshot);
                     if (returnDetailed) {
                         result = redactDetailedValue(result, isCredentialValueKey(key));
                     }
@@ -699,6 +703,46 @@ public class ConversationMemoryUtilities {
         }
 
         return newSnapshot;
+    }
+
+    /**
+     * {@code outputs} with the task errors that name a vault reference made
+     * generic, their full texts set aside on {@code snapshot} (see
+     * {@link RestrictedTaskErrors}). The outputs given are not changed: after a
+     * turn they are the live conversation's own. A secret turn's full text is not
+     * kept, since it was not masked like the rest of that turn.
+     */
+    private static List<ConversationOutput> withholdRestrictedTaskErrors(SimpleConversationMemorySnapshot snapshot,
+                                                                         List<ConversationOutput> outputs,
+                                                                         List<ConversationStepSnapshot> steps) {
+        List<ConversationOutput> rendered = outputs;
+        List<RestrictedTaskErrors.Detail> details = new ArrayList<>();
+        for (int index = 0; index < outputs.size(); index++) {
+            var output = outputs.get(index);
+            if (output == null || output.get(TASK_ERRORS) == null) {
+                continue;
+            }
+            List<RestrictedTaskErrors.Detail> found = new ArrayList<>();
+            Object generic = RestrictedTaskErrors.withhold(output.get(TASK_ERRORS), steps != null ? steps.get(index) : null, index,
+                    index == outputs.size() - 1, found);
+            if (found.isEmpty()) {
+                continue;
+            }
+            if (rendered == outputs) {
+                rendered = new ArrayList<>(outputs);
+            }
+            var copy = new ConversationOutput();
+            copy.putAll(output);
+            copy.put(TASK_ERRORS, generic);
+            rendered.set(index, copy);
+            if (!isSecretTurnOutput(output)) {
+                details.addAll(found);
+            }
+        }
+        if (!details.isEmpty()) {
+            snapshot.setRestrictedTaskErrors(details);
+        }
+        return rendered;
     }
 
     private static final String SECRET_INPUT_CONTEXT_KEY = "secretInput";
@@ -1016,6 +1060,8 @@ public class ConversationMemoryUtilities {
         // Approver-facing card context (draft, sources, tool arguments): served by
         // approval-status to the roles that may decide, never by the raw read.
         snapshot.setHitlApprovalContext(null);
+        // Where the record is stored, not part of the conversation.
+        snapshot.setOrgId(null);
         redactRevisionCandidateTranscripts(snapshot.getConversationSteps());
         redactRevisionCandidateTranscripts(snapshot.getRedoCache());
         return snapshot;
@@ -1183,6 +1229,8 @@ public class ConversationMemoryUtilities {
         if (snapshot != null) {
             // Served to the approver, but through the current filter like the arguments.
             snapshot.setHitlApprovalContext(ApprovalContextViews.reRedacted(snapshot.getHitlApprovalContext()));
+            // Where the record is stored, not part of the conversation.
+            snapshot.setOrgId(null);
         }
         if (snapshot == null || snapshot.getHitlPendingToolCalls() == null) {
             return snapshot;

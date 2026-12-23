@@ -65,6 +65,10 @@ export const EDDI_ROLES: readonly string[] = [ROLE_ADMIN, ROLE_EDITOR, ROLE_USER
  * - `workforce.use`: admin, editor, user — `IRestCatalog`, which every Workforce
  *   screen reads first. A dedicated `eddi-viewer` or `eddi-approver` (the shipped
  *   realm's `viewer` holds no `eddi-user`) is neither offered Workforce nor kept in it.
+ * - `teamLibraries.*`: `IRestDocumentLibrary` admits admin, editor and user, and
+ *   every member of a team reaches its library, which end users do in Workforce;
+ *   the Manager's page is for the authoring roles. Another team's library and the
+ *   settings are the administrator's (anyone else gets 404).
  * - `userdata.own`: admin + user — `IRestUserMemoryStore`, `IRestPropertiesStore`;
  *   `userdata.conversations`: admin only — `IRestUserConversationStore`.
  *
@@ -114,6 +118,8 @@ export const CAPABILITY_ROLES = {
   "modelPrices.manage": [ROLE_ADMIN],
   "workspaces.read": [ROLE_ADMIN, ROLE_EDITOR],
   "workspaces.manage": [ROLE_ADMIN],
+  "teamLibraries.read": [ROLE_ADMIN, ROLE_EDITOR],
+  "teamLibraries.manage": [ROLE_ADMIN],
   "teamBudgets.transfer": [ROLE_ADMIN],
   "secrets.manage": [ROLE_ADMIN],
   "logs.read": [ROLE_ADMIN],
@@ -175,6 +181,7 @@ const SCREENS: ReadonlyArray<{ path: string; capability: Capability; exact?: boo
   { path: "/manage/connections", capability: "connections.read" },
   { path: "/manage/model-prices", capability: "modelPrices.read" },
   { path: "/manage/workspaces", capability: "workspaces.read" },
+  { path: "/manage/team-libraries", capability: "teamLibraries.read" },
   { path: "/manage/secrets", capability: "secrets.manage" },
   { path: "/manage/logs", capability: "logs.read" },
   { path: "/manage/audit", capability: "audit.read" },

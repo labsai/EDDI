@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.lifecycle;
 
+import ai.labs.eddi.engine.memory.RestrictedTaskErrors;
 import java.util.Map;
 
 /**
@@ -192,6 +193,18 @@ public interface ConversationEventSink {
      */
     default void onTaskFailed(TaskId taskId, String taskType, long durationMs,
                               String errorType, String errorSummary) {
+    }
+
+    /**
+     * {@link #onTaskFailed(TaskId, String, long, String, String)} for a failure
+     * whose own text names a vault reference: {@code errorSummary} is the generic
+     * sentence any client may read, {@code restricted} the full one, only for a
+     * client that may read the agent's configuration. A sink that does not know its
+     * client falls back to the generic sentence.
+     */
+    default void onTaskFailed(TaskId taskId, String taskType, long durationMs,
+                              String errorType, String errorSummary, RestrictedTaskErrors.Failure restricted) {
+        onTaskFailed(taskId, taskType, durationMs, errorType, errorSummary);
     }
 
     /**

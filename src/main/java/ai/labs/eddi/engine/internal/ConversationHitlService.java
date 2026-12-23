@@ -51,6 +51,7 @@ import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.model.PendingToolCallBatch;
 import ai.labs.eddi.engine.runtime.IAgent;
 import ai.labs.eddi.engine.hitl.tools.ApprovedCallScope;
+import ai.labs.eddi.engine.hitl.tools.IHitlToolJournalStore.JournalFailedException;
 import ai.labs.eddi.engine.hitl.tools.MandatoryApprovalAttribution;
 import ai.labs.eddi.engine.hitl.tools.MandatoryApprovalRefusedException;
 import ai.labs.eddi.engine.hitl.tools.MandatoryApproverCheck;
@@ -74,6 +75,8 @@ import ai.labs.eddi.engine.security.ResolutionPrincipalContext;
 import ai.labs.eddi.engine.security.SendOutGrant;
 import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.model.PendingApprovalSummary;
+import ai.labs.eddi.engine.org.OrgPropagation;
+import ai.labs.eddi.engine.org.OrgSecurityException;
 import io.micrometer.core.instrument.Counter;
 import io.quarkus.security.ForbiddenException;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -89,6 +92,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -161,9 +165,10 @@ class ConversationHitlService {
      * dropped once the restore is done or given up. A resume that claims the pause
      * removes it in the same critical section as its claim, so a deferred retry
      * restores only the resume it was scheduled for — never one that claimed the
-     * pause after a restore committed (see {@link #deferPauseRestore}).
+     * pause after a restore committed (see {@link #deferPauseRestore}). A cancel
+     * finds the resume here as well once it is no longer in flight.
      */
-    private final ConcurrentHashMap<String, Object> owedPauseRestores = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, OwedPause> owedPauseRestores = new ConcurrentHashMap<>();
     /**
      * Striped locks that make a resume's claim and a pause restore mutually
      * exclusive per conversation (by hash of its id).
@@ -216,10 +221,17 @@ class ConversationHitlService {
 
     /**
      * Whether a resume of this conversation is claiming its pause on this node and
-     * is not yet registered in flight — see {@link #resumeClaimsInProgress}.
+     * is not yet registered in flight — see {@link #resumeClaimsInProgress}. Also
+     * while this node still has to record that a resume was cancelled: the stored
+     * IN_PROGRESS then belongs to that cancel, and a recovery pass that took it for
+     * a crashed resume would reopen the pause the caller cancelled.
      */
     boolean hasResumeClaimInProgress(String conversationId) {
-        return conversationId != null && resumeClaimsInProgress.containsKey(conversationId);
+        if (conversationId == null) {
+            return false;
+        }
+        OwedPause owed = owedPauseRestores.get(conversationId);
+        return resumeClaimsInProgress.containsKey(conversationId) || (owed != null && owed.cancelRequested());
     }
 
     private void markResumeClaim(String conversationId) {
@@ -307,7 +319,12 @@ class ConversationHitlService {
             return inFlightMemory;
         });
         if (!acted.get()) {
-            return IConversationService.CancelOutcome.NOTHING_TO_CANCEL;
+            // The resume may have ended without being stored, with its pause still to be
+            // settled on this node: the cancel then decides how. It stored nothing, so it
+            // holds no continuation to withdraw.
+            return cancelOwedPause(conversationId, turn)
+                    ? IConversationService.CancelOutcome.CANCELLED
+                    : IConversationService.CancelOutcome.NOTHING_TO_CANCEL;
         }
         if (withdrawalFailed.get()) {
             throw new ResourceStoreException("The pending continuation of the conversation could not be withdrawn");
@@ -351,7 +368,23 @@ class ConversationHitlService {
     private IConversationService.CancelOutcome cancel(String conversationId, ControlSignal mode, String cancelledBy, boolean pausedOnly,
                                                       String expectedPauseId)
             throws ResourceStoreException {
-        ConversationState currentState = conversationMemoryStore.getConversationState(conversationId);
+        ConversationState currentState;
+        try {
+            currentState = conversationMemoryStore.getConversationState(conversationId);
+        } catch (OrgSecurityException e) {
+            // A refused caller cancels nothing.
+            throw e;
+        } catch (RuntimeException e) {
+            // Not confirmed, but a turn of this node must not go on, or get its pause
+            // back, because the store could not be asked.
+            var running = pausedOnly ? null : inFlightConversations.get(conversationId);
+            if (running != null) {
+                running.setCancelled(true);
+            } else if (!pausedOnly) {
+                cancelOwedPause(conversationId, null);
+            }
+            throw e;
+        }
         if (currentState == null) {
             return IConversationService.CancelOutcome.NOT_FOUND;
         }
@@ -370,6 +403,10 @@ class ConversationHitlService {
             inFlightMemory.setCancelled(true);
             commitSettled = ConversationService.awaitContinuationCommit(inFlightMemory);
             LOGGER.infof("Signalled in-flight cancellation (%s) for conversation %s", mode, conversationId);
+        } else if (!pausedOnly) {
+            // Should the compare-and-sets below fail, the settlement this node still owes
+            // records the cancel instead of reopening the pause.
+            cancelOwedPause(conversationId, null);
         }
         // Cluster mode: the turn may be running on another node (the lease holder) —
         // ask that node to signal it. Always false on a single node.
@@ -801,6 +838,15 @@ class ConversationHitlService {
         }
         boolean claimed;
         synchronized (pauseStateLock(conversationId)) {
+            // Read under the lock a cancel raises its flag under (cancelOwedPause), so no
+            // cancel lands between this check and the claim that drops the owed entry.
+            OwedPause unsettled = owedPauseRestores.get(conversationId);
+            if (unsettled != null && unsettled.cancelRequested()) {
+                // Cancelled, and only the write that says so is outstanding: a decision (an
+                // expired AUTO_APPROVE timeout above all) must not run what was cancelled.
+                throw new IllegalStateException("The conversation was cancelled and the cancel is still being recorded; "
+                        + "the decision was not applied");
+            }
             claimed = conversationMemoryStore.compareAndSetState(conversationId,
                     ConversationState.AWAITING_HUMAN, ConversationState.IN_PROGRESS);
             if (claimed) {
@@ -1040,6 +1086,11 @@ class ConversationHitlService {
             // is never silently dropped by a transient load hiccup. The AWAITING_HUMAN
             // ->IN_PROGRESS CAS already prevents the timeout from firing concurrently
             // (its own CAS would fail), so nothing races on this window.
+            // The rows carry how many automatic decisions on this pause already came to
+            // nothing, so the count is read before they go.
+            final OwedPause owedPause = new OwedPause(conversationId, memory, settledPauseId, new PauseTimeout(agentId,
+                    memory.getHitlTimeoutPolicy(), memory.getHitlApprovalTimeout(), memory.getHitlPausedAt(),
+                    unappliedTimeoutDecisions(conversationId, memory.getHitlTimeoutPolicy(), settledPauseId)));
             deleteHitlTimeoutSchedule(conversationId);
 
             // #15/4c: Set the audit collector (same as say path) so resume
@@ -1069,13 +1120,19 @@ class ConversationHitlService {
             final DeferredDelivery resumeDelivery = new DeferredDelivery();
             // The state resumeFinished committed, once it has; read by its delivery step.
             final AtomicReference<ConversationState> committedResumeState = new AtomicReference<>();
-            // Whether the caller's handler has been given (or is holding) its answer, so a
-            // failure path can tell "nothing delivered yet" from "already answered".
-            final AtomicBoolean replyDelivered = new AtomicBoolean(false);
+            // The one answer the waiting client gets, whichever path gives it.
+            final ResumeReply reply = new ResumeReply(handler, memory, environment, returnDetailed, returnCurrentStepOnly, returningFields);
             // Cluster mode: set when the lease this resume runs under is lost (A5).
             final AtomicBoolean resumeLeaseLost = new AtomicBoolean(false);
             // Cluster mode: the resume's commit was refused by the fence (A5/A6).
             final AtomicReference<ConversationFencedException> resumeFenced = new AtomicReference<>();
+            // Set when the store or the execution journal failed under this resume before
+            // it could be carried out: nothing of it is stored and the pause is restored,
+            // so the decision can be given again.
+            final AtomicBoolean resumeNotApplied = new AtomicBoolean(false);
+            // While the resumed pipeline runs, its answer waits until the pipeline has
+            // returned: a state rendered before that may be one the resume never stores.
+            final AtomicBoolean pipelineRunning = new AtomicBoolean(false);
             IConversation conversation = agent.continueConversation(memory,
                     conversationService.createPropertiesHandler(memory.getUserId(), agent.getUserMemoryConfig(), agent.isMemoryToolsEnabled()),
                     returnMemory -> {
@@ -1086,7 +1143,7 @@ class ConversationHitlService {
                         // the node that took the conversation over runs (and meters) it again.
                         if (streaming != null && conversationService.stoppedByLeaseLoss(conversationId, returnMemory,
                                 new SimpleConversationMemorySnapshot())) {
-                            replyDelivered.set(true);
+                            reply.claim();
                             streaming.onError(new ConversationStepRunner.TurnLeaseLostException(conversationId, returnMemory.getFenceToken()));
                             return;
                         }
@@ -1104,10 +1161,7 @@ class ConversationHitlService {
                             // ran. It is not stored and is dead-lettered, so its caller is told
                             // it was not applied (409) instead of getting the reply of a resume
                             // that will not exist.
-                            if (replyDelivered.compareAndSet(false, true)) {
-                                deliverSkipped(handler, conversationId, environment, returnDetailed, returnCurrentStepOnly,
-                                        returningFields);
-                            }
+                            reply.skipped(null);
                             return;
                         }
                         var memorySnapshot = convertSimpleConversationMemorySnapshot(returnMemory, returnDetailed, returnCurrentStepOnly,
@@ -1122,8 +1176,8 @@ class ConversationHitlService {
                         // Same as a say turn: a failed turn carries its reason (and with it
                         // Retry-After). No input data, so no idempotency key is recorded.
                         conversationService.recordTurnOutcome(returnMemory, memorySnapshot, null);
-                        replyDelivered.set(true);
                         if (memorySnapshot.getConversationState() == ConversationState.AWAITING_HUMAN) {
+                            reply.claim();
                             resumeDelivery.defer(committedState -> {
                                 if (committedState != null) {
                                     memorySnapshot.setConversationState(committedState);
@@ -1133,8 +1187,20 @@ class ConversationHitlService {
                             });
                             return;
                         }
-                        conversationService.cacheConversationState(conversationId, memorySnapshot.getConversationState());
-                        handler.onComplete(memorySnapshot);
+                        ConversationState renderedState = memorySnapshot.getConversationState();
+                        Runnable answer = () -> {
+                            if (reply.claim()) {
+                                conversationService.cacheConversationState(conversationId, renderedState);
+                                handler.onComplete(memorySnapshot);
+                            }
+                        };
+                        if (pipelineRunning.get()) {
+                            // Rendering is the last thing Conversation.resume does, so holding the
+                            // answer until it has returned costs the client nothing.
+                            reply.hold(renderedState, answer);
+                            return;
+                        }
+                        answer.run();
                     });
 
             Map<String, String> loggingContext = contextLogger.createLoggingContext(environment, agentId, conversationId, memory.getUserId());
@@ -1201,18 +1267,33 @@ class ConversationHitlService {
                 // the tiny pre-registration window). Abort without persisting —
                 // an accepted resume must never resurrect a cancelled or ENDED
                 // conversation.
-                ConversationState persistedNow = conversationMemoryStore.getConversationState(conversationId);
+                ConversationState persistedNow = null;
+                try {
+                    persistedNow = conversationMemoryStore.getConversationState(conversationId);
+                } catch (RuntimeException e) {
+                    if (!memory.isCancelled()) {
+                        // Whether it may run is unknown, and nothing of it has: put the pause back
+                        // instead of ending the approval in ERROR.
+                        LOGGER.errorf(e, "Resume of conversation %s not started: its stored state could not be read",
+                                sanitize(conversationId));
+                        resumeNotApplied.set(true);
+                        reply.skippedUnlessAnsweredSoon();
+                        return null;
+                    }
+                }
                 if (memory.isCancelled()
                         || persistedNow == ConversationState.EXECUTION_INTERRUPTED
                         || persistedNow == ConversationState.ENDED) {
-                    memory.setCancelled(true);
+                    if (!memory.isCancelled()) {
+                        // Only here: a lost lease has raised the flag without anybody asking for a
+                        // cancel, and it must not be turned into one.
+                        memory.setCancelled(true);
+                    }
                     LOGGER.infof("Resume of conversation %s aborted: cancelled/ended before execution (state=%s)",
                             conversationId, persistedNow);
                     // Nothing will render this resume, so a waiting client is told it was
                     // dropped (ENDED -> 410, otherwise 409), as a dropped say turn is.
-                    if (replyDelivered.compareAndSet(false, true)) {
-                        deliverSkipped(handler, conversationId, environment, returnDetailed, returnCurrentStepOnly, returningFields);
-                    }
+                    reply.skipped(persistedNow == ConversationState.ENDED ? ConversationState.ENDED : null);
                     return null;
                 }
                 // The handle a disconnect cancel of this resume is bound to (the memory,
@@ -1223,14 +1304,33 @@ class ConversationHitlService {
                     streaming.onTurnBound(memory);
                 }
                 announceResumeAccepted.run();
+                double auditCostBefore = stepAuditCost(memory);
                 try {
-                    conversation.resume(decision);
+                    pipelineRunning.set(true);
+                    try {
+                        conversation.resume(decision);
+                    } finally {
+                        pipelineRunning.set(false);
+                    }
+                    reply.deliverHeld();
                 } catch (Exception e) {
                     LOGGER.error("Error during conversation resume: " + conversationId, e);
                     memory.setConversationState(ConversationState.ERROR);
-                    // The resume threw: when its output was never rendered the client is
-                    // still waiting, so answer with the ERROR snapshot and its reason.
-                    if (handler != null && replyDelivered.compareAndSet(false, true)) {
+                    if (JournalFailedException.in(e).filter(JournalFailedException::retryable).isPresent()) {
+                        // Not the end of the turn: guardedResume restores the pause and tells
+                        // the client that its decision was not applied.
+                        reply.dropHeld();
+                        // The step that carries what the approved calls cost is not stored.
+                        owedPause.unstoredCostUsd = stepAuditCost(memory) - auditCostBefore;
+                        resumeNotApplied.set(true);
+                        reply.skippedUnlessAnsweredSoon();
+                        return null;
+                    }
+                    reply.deliverHeldFailure();
+                    // The resume threw: when its output was never rendered, or was rendered as
+                    // anything but a failure, the client is still waiting, so answer with the
+                    // ERROR snapshot and its reason.
+                    if (handler != null && reply.claim()) {
                         if (streaming != null) {
                             streaming.onError(e);
                         } else {
@@ -1253,7 +1353,9 @@ class ConversationHitlService {
                         // persist above succeeded or was discarded (see resumeDelivery).
                         // Runs on every exit; a no-op when nothing was deferred.
                         ConversationState committed = committedResumeState.get();
-                        resumeDelivery.deliver(committed != null ? committed : conversationService.committedStateOrError(conversationId));
+                        if (resumeDelivery.isPending()) {
+                            resumeDelivery.deliver(committed != null ? committed : conversationService.committedStateOrError(conversationId));
+                        }
                         // The resumed turn ended the conversation (STOP_CONVERSATION) and that
                         // end is stored: its standalone sub-agents go with it, as after a say
                         // turn that ends it. Set only when the write landed, so a failed
@@ -1264,27 +1366,24 @@ class ConversationHitlService {
                     }
                 }
 
-                private void settleCancelledResume() {
+                private void settleAbandonedResume() {
                     // Cluster mode: fenced, so the settlement stands only while no node that
                     // took the conversation over has started on it — an IN_PROGRESS of a
                     // successor is never this resume's to end.
-                    Long fence = memory.getFenceToken();
                     try {
-                        boolean settled = fence != null
-                                ? conversationMemoryStore.compareAndSetStateFenced(conversationId, ConversationState.IN_PROGRESS,
-                                        ConversationState.EXECUTION_INTERRUPTED, fence)
-                                : conversationMemoryStore.compareAndSetState(conversationId, ConversationState.IN_PROGRESS,
-                                        ConversationState.EXECUTION_INTERRUPTED);
-                        if (settled) {
+                        if (owedPause.compareAndSet(ConversationState.EXECUTION_INTERRUPTED)) {
                             conversationService.cacheConversationState(conversationId, ConversationState.EXECUTION_INTERRUPTED);
                         }
                     } catch (Exception e) {
-                        LOGGER.warnf("Could not record EXECUTION_INTERRUPTED for cancelled resume of conversation %s: %s",
+                        LOGGER.warnf("Could not record EXECUTION_INTERRUPTED for abandoned resume of conversation %s: %s",
                                 sanitize(conversationId), e.getMessage());
                     }
                 }
 
                 private void persistResumeOutcome() {
+                    if (resumeNotApplied.get()) {
+                        return; // nothing is stored; guardedResume settles the pause
+                    }
                     if (memory.isCancelled()) {
                         // Cancelled (before or during execution): nothing of it is persisted.
                         // A lost lease raises the same flag, but it is no caller's cancel:
@@ -1298,8 +1397,14 @@ class ConversationHitlService {
                         // on; one that only raised the flag (a stream's disconnect cancel,
                         // whose store part may be late, dropped or find this resume gone)
                         // has not, so the resume settles its own IN_PROGRESS here, by CAS:
-                        // a terminal state another writer committed stands.
-                        settleCancelledResume();
+                        // a terminal state another writer committed stands. A caller's cancel
+                        // is retried until it is recorded; giving up on a resume is not one,
+                        // and leaves a failed write to the watchdog and the recovery.
+                        if (memory.isCancelRequested()) {
+                            settleOwedPause(owedPause);
+                        } else {
+                            settleAbandonedResume();
+                        }
                         return;
                     }
                     try {
@@ -1389,6 +1494,9 @@ class ConversationHitlService {
                         }
                         conversationService.cacheConversationState(conversationId, memory.getConversationState());
                         committedResumeState.set(memory.getConversationState());
+                        // The pause this resume decided is consumed for good: its journal
+                        // entries may expire from here on.
+                        startJournalRetention(conversationId, prePauseBatch);
                         // Task 10 — AUTO_REJECT no-progress: the re-pause is now durably
                         // persisted (AWAITING_HUMAN); break the loop with a reject-all resume
                         // through the SAME resume path (journal-bearing, no shortcut). The
@@ -1428,18 +1536,22 @@ class ConversationHitlService {
                     } finally {
                         // The resumed pipeline already deferred a re-pause announcement;
                         // this path commits nothing, so the caller hears the stored state.
-                        resumeDelivery.deliver(conversationService.committedStateOrError(conversationId));
+                        if (resumeDelivery.isPending()) {
+                            resumeDelivery.deliver(conversationService.committedStateOrError(conversationId));
+                        }
+                        // What the pipeline rendered before it broke off is not the outcome.
+                        reply.dropHeld();
                         // A client waiting for the reply is answered with what the store
                         // holds (EXECUTION_INTERRUPTED after the watchdog, ERROR after a
                         // failure that escaped the body) instead of waiting out its own
                         // timeout. Once only: if the REST timeout answered first, this
                         // second answer is simply ignored.
-                        if (handler != null && replyDelivered.compareAndSet(false, true)) {
-                            if (streaming != null) {
+                        if (streaming != null) {
+                            if (reply.claim()) {
                                 streaming.onError(t);
-                            } else {
-                                deliverStored(handler, conversationId, environment, returnDetailed, returnCurrentStepOnly, returningFields);
                             }
+                        } else {
+                            reply.stored(abandoned(t) ? ConversationState.EXECUTION_INTERRUPTED : ConversationState.ERROR);
                         }
                     }
                 }
@@ -1449,7 +1561,7 @@ class ConversationHitlService {
                     // means "the watchdog already recorded the outcome". A genuine
                     // InterruptedException from the body is a real failure and falls
                     // through to logConversationError.
-                    if (t instanceof ExecutionAbandonedException || t instanceof LifecycleException.LifecycleInterruptedException) {
+                    if (abandoned(t)) {
                         // watchdog timeout / stale completion — EXECUTION_INTERRUPTED
                         // was already persisted by the watchdog; discard this result
                         contextLogger.setLoggingContext(loggingContext);
@@ -1458,6 +1570,10 @@ class ConversationHitlService {
                     } else {
                         conversationService.logConversationError(loggingContext, conversationId, t);
                     }
+                }
+
+                private boolean abandoned(Throwable t) {
+                    return t instanceof ExecutionAbandonedException || t instanceof LifecycleException.LifecycleInterruptedException;
                 }
             };
 
@@ -1483,14 +1599,11 @@ class ConversationHitlService {
                         // boundary. A resume that cannot raise the fence does not run: the pause
                         // is restored, so the approval can be given again.
                         if (!conversationService.fenceRaised(conversationId, held)) {
-                            inFlightConversations.remove(conversationId, memory);
-                            restorePauseAfterFailedResume(conversationId, memory, true);
-                            if (replyDelivered.compareAndSet(false, true)) {
-                                deliverSkipped(handler, conversationId, environment, returnDetailed, returnCurrentStepOnly, returningFields);
-                            }
+                            notRun();
                             return null;
                         }
                         memory.setFenceToken(held.fence());
+                        owedPause.fence = held.fence();
                         memory.setLeaseLostCheck(held::isLost);
                         // As on the say path: the lease-lost mark goes first, and the turn is
                         // abandoned rather than cancelled — no caller asked it to stop, so its
@@ -1515,6 +1628,14 @@ class ConversationHitlService {
                                                 resumeCallable)),
                                         resumeFinished, null),
                                 () -> committedResumeState.get() != null);
+                        if (resumeNotApplied.get() || lostUnderItsLease() || cancelNotYetRecorded()) {
+                            // While the resume is still registered in flight: a cancel that arrives
+                            // now reaches its memory, and is read again around the write.
+                            if (resumeNotApplied.get() && isAutomaticTimeout(decision)) {
+                                owedPause.timeout = owedPause.timeout.withUnapplied(owedPause.timeout.unapplied() + 1);
+                            }
+                            settleOwedPause(owedPause);
+                        }
                     } finally {
                         // Backstop: the runtime callbacks flush a deferred re-pause, but a
                         // resume that reached neither (cancelled before it ran) must still
@@ -1525,51 +1646,75 @@ class ConversationHitlService {
                         // value-conditional: never evict a newer execution's registration
                         inFlightConversations.remove(conversationId, memory);
                     }
-                    if (fenced) {
-                        settleLostResume(held.fence());
+                    if (cancelNotYetRecorded()) {
+                        // Raised between the settlement's last look and the line above. From here
+                        // on no cancel can reach this resume any more.
+                        settleOwedPause(owedPause);
+                    }
+                    if (resumeNotApplied.get()) {
+                        recordDecisionNotApplied(owedPause, agentVersion, environment, decision, NOT_APPLIED_STORE);
+                        reply.skipped(null);
+                    }
+                    if (held != null && lostUnderItsLease()) {
+                        rethrowLostResume(held.fence());
                     }
                     return null;
                 }
 
                 /**
-                 * Cluster mode (A5): a resume that lost its lease, or whose commit the fence
-                 * refused, stored nothing. Before, only the cancel flag went up and the
-                 * conversation stayed IN_PROGRESS (the resume's own CAS) with nothing to move
-                 * it: say, undo and redo were refused and crash recovery restored the pause
-                 * only minutes later, with no trace of the decision. Now the pause is restored
-                 * at once, with a fenced CAS, so it stands only while no node that took the
-                 * conversation over has started on it; and the resume is thrown to the
-                 * coordinator, which dead-letters it with its fencing token.
+                 * A caller's cancel of a resume that stored nothing is still to be recorded.
                  */
-                private void settleLostResume(long fence) {
+                private boolean cancelNotYetRecorded() {
+                    return committedResumeState.get() == null && owedPause.cancelRequested() && !owedPause.cancelSettled
+                            && owedPauseRestores.get(conversationId) != owedPause;
+                }
+
+                /**
+                 * Cluster mode (A5): the resume lost its lease, or the fence refused its
+                 * commit, and it stored nothing. The conversation would stay IN_PROGRESS (the
+                 * resume's own CAS) with nothing to move it.
+                 */
+                private boolean lostUnderItsLease() {
+                    return resumeFenced.get() != null
+                            || (owedPause.fence != null && (resumeLeaseLost.get() || memory.isLeaseLost()) && committedResumeState.get() == null);
+                }
+
+                /**
+                 * The pause of a lost resume was put back by {@link #settleOwedPause} under its
+                 * fence, so only while no node that took the conversation over has started on
+                 * it. The resume itself is thrown to the coordinator, which dead-letters it
+                 * with its fencing token.
+                 */
+                private void rethrowLostResume(long fence) {
+                    if (!resumeNotApplied.get()) {
+                        recordDecisionNotApplied(owedPause, agentVersion, environment, decision, NOT_APPLIED_LEASE_LOST);
+                    }
                     ConversationFencedException refused = resumeFenced.get();
-                    boolean lost = resumeLeaseLost.get() || memory.isLeaseLost();
-                    if (refused == null && (!lost || committedResumeState.get() != null)) {
-                        return; // committed, or never lost: nothing to settle
-                    }
-                    try {
-                        if (conversationMemoryStore.compareAndSetStateFenced(conversationId, ConversationState.IN_PROGRESS,
-                                ConversationState.AWAITING_HUMAN, fence)) {
-                            conversationService.cacheConversationState(conversationId, ConversationState.AWAITING_HUMAN);
-                            // Re-arm from the STORED bookmark: the resumed pipeline already
-                            // cleared the live memory's (Conversation.resume), and the original
-                            // schedule was deleted before it ran. The store still holds the
-                            // pause, since the lost resume stored nothing.
-                            scheduleHitlTimeout(conversationId,
-                                    convertConversationMemorySnapshot(conversationMemoryStore.loadConversationMemorySnapshot(conversationId)));
-                            LOGGER.warnf("Resume of conversation %s lost its lease — the pause is restored (AWAITING_HUMAN) and the "
-                                    + "resume is dead-lettered; the decision has to be given again", sanitize(conversationId));
-                        } else {
-                            conversationService.refreshCachedState(conversationId);
-                        }
-                    } catch (Exception e) {
-                        LOGGER.errorf(e, "Could not restore the pause of conversation %s after its resume lost the lease",
-                                sanitize(conversationId));
-                    }
                     if (refused != null) {
                         throw new IllegalStateException(refused.getMessage(), refused);
                     }
                     throw new ConversationStepRunner.TurnLeaseLostException(conversationId, fence);
+                }
+
+                /**
+                 * The resume will not run: puts the pause back and tells the waiting client.
+                 */
+                private void notRun() {
+                    reply.skippedUnlessAnsweredSoon();
+                    // A resume refused because another node holds the conversation now must
+                    // not write over that node's turn: from its first attempt on, the
+                    // settlement runs under the refused lease's fence, as for a lost lease.
+                    LeaseHandle refused = lease;
+                    if (refused != null && refused.fence() != null) {
+                        owedPause.fence = refused.fence();
+                    }
+                    settleOwedPause(owedPause);
+                    inFlightConversations.remove(conversationId, memory);
+                    if (cancelNotYetRecorded()) {
+                        settleOwedPause(owedPause);
+                    }
+                    recordDecisionNotApplied(owedPause, agentVersion, environment, decision, NOT_APPLIED_DROPPED);
+                    reply.skipped(null);
                 }
 
                 /**
@@ -1582,11 +1727,7 @@ class ConversationHitlService {
                     contextLogger.setLoggingContext(loggingContext);
                     LOGGER.errorf(cause, "Queued resume of conversation %s was dropped before it ran — "
                             + "restoring the pause so the approval is not wedged IN_PROGRESS", conversationId);
-                    inFlightConversations.remove(conversationId, memory);
-                    restorePauseAfterFailedResume(conversationId, memory, true);
-                    if (replyDelivered.compareAndSet(false, true)) {
-                        deliverSkipped(handler, conversationId, environment, returnDetailed, returnCurrentStepOnly, returningFields);
-                    }
+                    notRun();
                 }
             };
 
@@ -1595,8 +1736,11 @@ class ConversationHitlService {
             } catch (RuntimeException e) {
                 // #5: coordinator saturation (RejectedExecutionException) or any
                 // submit failure — the callable will never run; restore the pause.
+                settleOwedPause(owedPause);
                 inFlightConversations.remove(conversationId, memory);
-                restorePauseAfterFailedResume(conversationId, memory, true);
+                if (owedPause.cancelRequested() && !owedPause.cancelSettled && owedPauseRestores.get(conversationId) != owedPause) {
+                    settleOwedPause(owedPause);
+                }
                 throw new ResourceStoreException("Failed to enqueue resume for conversation " + conversationId
                         + ": " + e.getLocalizedMessage() + " — the conversation remains AWAITING_HUMAN; retry later", e);
             }
@@ -1632,48 +1776,205 @@ class ConversationHitlService {
     }
 
     /**
-     * Tells a waiting client its resume was dropped without being applied, with the
-     * conversation as it is stored now (the REST handler maps ENDED to 410 and
-     * anything else to 409). A no-op without a handler. Never throws: this runs on
-     * failure paths that must not fail again.
+     * How long a client whose decision was not applied waits for the answer that
+     * describes the stored conversation. The write that puts the pause back and the
+     * read of the conversation go to the store, and a store that is down can take
+     * its driver's full timeout for each of them, together longer than the client
+     * waits: after this time the client is answered from memory instead.
      */
-    private void deliverSkipped(ConversationResponseHandler handler, String conversationId, Environment environment, Boolean returnDetailed,
-                                Boolean returnCurrentStepOnly, List<String> returningFields) {
-        if (handler == null) {
-            return;
-        }
-        try {
-            var stored = conversationMemoryStore.loadConversationMemorySnapshot(conversationId);
-            if (stored == null) {
-                return;
-            }
-            var snapshot = convertSimpleConversationMemorySnapshot(stored, returnDetailed, returnCurrentStepOnly, returningFields);
-            snapshot.setEnvironment(environment);
-            handler.onSkipped(snapshot);
-        } catch (Exception e) {
-            LOGGER.warnf(e, "Could not tell the client that the resume of %s was dropped", sanitize(conversationId));
-        }
-    }
+    static Duration unstoredReplyDelay = Duration.ofSeconds(5);
 
     /**
-     * Answers a waiting client with the conversation as the store holds it after a
-     * resume the runtime routed to its failure callback (the watchdog abandoned it,
-     * or a failure escaped the resume body). Carries the same {@code error} a say
-     * turn's failure carries when that state is ERROR. Never throws.
+     * The answer of one resume to its waiting client: given exactly once, whichever
+     * of the resume's paths gets there first, and given even when the store that
+     * holds the conversation cannot be read. Without a handler every method is a
+     * no-op.
      */
-    private void deliverStored(ConversationResponseHandler handler, String conversationId, Environment environment, Boolean returnDetailed,
-                               Boolean returnCurrentStepOnly, List<String> returningFields) {
-        try {
-            var stored = conversationMemoryStore.loadConversationMemorySnapshot(conversationId);
-            if (stored == null) {
+    private final class ResumeReply {
+
+        private final ConversationResponseHandler handler;
+        private final IConversationMemory memory;
+        private final Environment environment;
+        private final Boolean returnDetailed;
+        private final Boolean returnCurrentStepOnly;
+        private final List<String> returningFields;
+        private final AtomicBoolean given = new AtomicBoolean();
+        private final AtomicReference<HeldReply> held = new AtomicReference<>();
+
+        private record HeldReply(ConversationState state, Runnable answer) {
+        }
+
+        ResumeReply(ConversationResponseHandler handler, IConversationMemory memory, Environment environment, Boolean returnDetailed,
+                Boolean returnCurrentStepOnly, List<String> returningFields) {
+            this.handler = handler;
+            this.memory = memory;
+            this.environment = environment;
+            this.returnDetailed = returnDetailed;
+            this.returnCurrentStepOnly = returnCurrentStepOnly;
+            this.returningFields = returningFields;
+        }
+
+        /** Whether the caller of this method is the one that answers. */
+        boolean claim() {
+            return given.compareAndSet(false, true);
+        }
+
+        /** Keeps the rendered turn until the pipeline has returned. */
+        void hold(ConversationState state, Runnable answer) {
+            held.set(new HeldReply(state, answer));
+        }
+
+        void dropHeld() {
+            held.set(null);
+        }
+
+        void deliverHeld() {
+            HeldReply reply = held.getAndSet(null);
+            if (reply != null) {
+                reply.answer().run();
+            }
+        }
+
+        /**
+         * After the resume threw: a turn rendered as failed or stopped carries the
+         * reason. One rendered as anything else (an ENDED step whose task then failed)
+         * describes an outcome that is not stored, and is dropped.
+         */
+        void deliverHeldFailure() {
+            HeldReply reply = held.getAndSet(null);
+            if (reply != null && (reply.state() == ConversationState.ERROR || reply.state() == ConversationState.EXECUTION_INTERRUPTED)) {
+                reply.answer().run();
+            }
+        }
+
+        /**
+         * Tells the client that its resume was dropped without being applied, with the
+         * conversation as it is stored now (the REST handler maps ENDED to 410 and
+         * anything else to 409), or, when that cannot be read, with {@code known}.
+         *
+         * @param known
+         *            the state the conversation is in as far as this node knows, or
+         *            {@code null} for what follows from the resume itself: interrupted
+         *            when it was cancelled, waiting for a decision otherwise
+         */
+        void skipped(ConversationState known) {
+            if (handler == null || given.get()) {
                 return;
             }
-            var snapshot = convertSimpleConversationMemorySnapshot(stored, returnDetailed, returnCurrentStepOnly, returningFields);
+            Runnable fromMemory = () -> give(true, withoutTurn(known != null ? known : stateOfSkippedResume()));
+            later(fromMemory);
+            var snapshot = storedConversation(null);
+            if (snapshot == null) {
+                fromMemory.run();
+            } else {
+                give(true, snapshot);
+            }
+        }
+
+        /**
+         * {@link #skipped} from memory if nothing has answered after
+         * {@link #unstoredReplyDelay}. Called before the pause is put back.
+         */
+        void skippedUnlessAnsweredSoon() {
+            if (handler != null && !given.get()) {
+                later(() -> give(true, withoutTurn(stateOfSkippedResume())));
+            }
+        }
+
+        /**
+         * Answers with the conversation as the store holds it after a resume the
+         * runtime routed to its failure callback (the watchdog abandoned it, or a
+         * failure escaped the resume body), or with {@code outcome} when the store
+         * cannot be read or was not told. Carries the same {@code error} a say turn's
+         * failure carries when the state is ERROR.
+         */
+        void stored(ConversationState outcome) {
+            if (handler == null || given.get()) {
+                return;
+            }
+            var snapshot = storedConversation(outcome);
+            if (snapshot == null) {
+                snapshot = withoutTurn(outcome);
+                if (outcome == ConversationState.ERROR) {
+                    conversationService.recordTurnOutcome(memory, snapshot, null);
+                }
+            }
+            give(false, snapshot);
+        }
+
+        private ConversationState stateOfSkippedResume() {
+            return memory.isCancelRequested() ? ConversationState.EXECUTION_INTERRUPTED : ConversationState.AWAITING_HUMAN;
+        }
+
+        /**
+         * On a thread of its own: neither the runtime's one scheduler thread, which a
+         * deferred restore can block for as long as the store does not answer, nor the
+         * thread that is waiting for the store right now.
+         */
+        private void later(Runnable answer) {
+            CompletableFuture.runAsync(OrgPropagation.wrap(answer),
+                    CompletableFuture.delayedExecutor(unstoredReplyDelay.toMillis(), TimeUnit.MILLISECONDS,
+                            work -> Thread.ofVirtual().name("eddi-resume-reply").start(work)));
+        }
+
+        /** Never throws: this runs on failure paths that must not fail again. */
+        private void give(boolean skipped, SimpleConversationMemorySnapshot snapshot) {
+            if (!claim()) {
+                return;
+            }
+            try {
+                if (skipped) {
+                    handler.onSkipped(snapshot);
+                } else {
+                    handler.onComplete(snapshot);
+                }
+            } catch (Exception e) {
+                LOGGER.warnf(e, "Could not tell the client how the resume of %s ended", sanitize(memory.getConversationId()));
+            }
+        }
+
+        /**
+         * @param outcome
+         *            how the resume ended, for a conversation the store still shows as
+         *            running it and for the error of a failed one; {@code null} for a
+         *            resume that was not applied
+         * @return {@code null} when the conversation could not be read
+         */
+        private SimpleConversationMemorySnapshot storedConversation(ConversationState outcome) {
+            String conversationId = memory.getConversationId();
+            try {
+                var stored = conversationMemoryStore.loadConversationMemorySnapshot(conversationId);
+                if (stored == null) {
+                    return null;
+                }
+                var snapshot = convertSimpleConversationMemorySnapshot(stored, returnDetailed, returnCurrentStepOnly, returningFields);
+                snapshot.setEnvironment(environment);
+                if (outcome != null) {
+                    if (snapshot.getConversationState() == ConversationState.IN_PROGRESS) {
+                        snapshot.setConversationState(outcome);
+                    }
+                    conversationService.recordTurnOutcome(convertConversationMemorySnapshot(stored), snapshot, null);
+                }
+                return snapshot;
+            } catch (Exception e) {
+                LOGGER.warnf(e, "Could not read conversation %s to answer the client of its resume", sanitize(conversationId));
+                return null;
+            }
+        }
+
+        /**
+         * The conversation without any turn: the live memory may hold output of the
+         * discarded resume, which is not part of the conversation.
+         */
+        private SimpleConversationMemorySnapshot withoutTurn(ConversationState state) {
+            var snapshot = new SimpleConversationMemorySnapshot();
+            snapshot.setConversationId(memory.getConversationId());
+            snapshot.setAgentId(memory.getAgentId());
+            snapshot.setAgentVersion(memory.getAgentVersion());
+            snapshot.setUserId(memory.getUserId());
             snapshot.setEnvironment(environment);
-            conversationService.recordTurnOutcome(convertConversationMemorySnapshot(stored), snapshot, null);
-            handler.onComplete(snapshot);
-        } catch (Exception e) {
-            LOGGER.warnf(e, "Could not deliver the interrupted resume of %s", sanitize(conversationId));
+            snapshot.setConversationState(state);
+            return snapshot;
         }
     }
 
@@ -2437,21 +2738,146 @@ class ConversationHitlService {
      * the next restart instead).
      */
     void restorePauseAfterFailedResume(String conversationId, IConversationMemory memory, boolean rearmSchedule) {
+        settleOwedPause(new OwedPause(conversationId, memory, memory != null ? HitlDecision.pauseIdOf(memory.getHitlPausedAt()) : null,
+                rearmSchedule && memory != null
+                        ? new PauseTimeout(memory.getAgentId(), memory.getHitlTimeoutPolicy(), memory.getHitlApprovalTimeout(),
+                                memory.getHitlPausedAt(), 0)
+                        : null));
+    }
+
+    /**
+     * The timeout of a pause, as it was when the resume claimed it: the resumed
+     * pipeline clears the live memory's bookmark.
+     *
+     * @param unapplied
+     *            how many automatic decisions on this pause in a row could not be
+     *            applied
+     */
+    private record PauseTimeout(String agentId, HitlTimeoutPolicy policy, String approvalTimeout, Instant pausedAt, int unapplied) {
+
+        PauseTimeout withUnapplied(int count) {
+            return new PauseTimeout(agentId, policy, approvalTimeout, pausedAt, count);
+        }
+    }
+
+    /**
+     * The pause of one resume that stored nothing. It is owed a settlement: either
+     * the pause is put back so that the decision can be given again, or, when a
+     * caller cancelled the resume, the conversation is recorded as
+     * EXECUTION_INTERRUPTED. Compared by identity — it is the token in
+     * {@link #owedPauseRestores}.
+     */
+    private final class OwedPause {
+
+        private final String conversationId;
+        /** The resume's live memory; null when the resume failed before it had one. */
+        private final IConversationMemory memory;
+        private final String pauseId;
+        /** Null when the pause's own timeout row was not touched. */
+        private volatile PauseTimeout timeout;
+        /** The fence the resume ran under; null on a single node. */
+        private volatile Long fence;
+        private volatile boolean cancelledAfterwards;
+        /** What the discarded resume spent, for the audit entry of the decision. */
+        private volatile double unstoredCostUsd;
+        /** This settlement put the pause back. */
+        private volatile boolean restored;
+        /** The cancel is recorded, or there is nothing left to record it on. */
+        private volatile boolean cancelSettled;
+
+        OwedPause(String conversationId, IConversationMemory memory, String pauseId, PauseTimeout timeout) {
+            this.conversationId = conversationId;
+            this.memory = memory;
+            this.pauseId = pauseId;
+            this.timeout = timeout;
+        }
+
+        /**
+         * Whether a caller cancelled the resume. A resume that was only given up on, by
+         * the watchdog or with a lost lease ({@link IConversationMemory#abandon}), was
+         * not cancelled: its pause is put back.
+         */
+        boolean cancelRequested() {
+            return cancelledAfterwards || (memory != null && memory.isCancelRequested());
+        }
+
+        boolean compareAndSet(ConversationState target) throws ResourceStoreException {
+            return fence != null
+                    ? conversationMemoryStore.compareAndSetStateFenced(conversationId, ConversationState.IN_PROGRESS, target, fence)
+                    : conversationMemoryStore.compareAndSetState(conversationId, ConversationState.IN_PROGRESS, target);
+        }
+    }
+
+    /**
+     * Raises the cancel on a resume whose pause this node still has to settle.
+     *
+     * @param turn
+     *            only for this resume (its live memory); {@code null} for whichever
+     *            it is
+     * @return whether there was one
+     */
+    private boolean cancelOwedPause(String conversationId, Object turn) {
+        var raised = new AtomicBoolean();
+        // Under the pause lock, so the flag cannot go up between a resume's check of it
+        // and its claim. That waits for a settlement attempt in progress; the flag of a
+        // settlement still owed afterwards is raised then. The map's own lock, taken
+        // inside, is the one the settlement removes its entry under before it reads the
+        // flag once more, so it is seen.
+        synchronized (pauseStateLock(conversationId)) {
+            owedPauseRestores.computeIfPresent(conversationId, (id, owed) -> {
+                if (turn == null || owed.memory == turn) {
+                    owed.cancelledAfterwards = true;
+                    raised.set(true);
+                }
+                return owed;
+            });
+        }
+        return raised.get();
+    }
+
+    /**
+     * Settles the pause of a resume that stored nothing, now or, when the store
+     * does not let it, later.
+     */
+    private void settleOwedPause(OwedPause owed) {
         // Registered before the first attempt: a restore that commits and then throws
         // has already reopened the pause, and a resume that claims it from there must
         // find this token to cancel the retries.
-        Object owed = new Object();
-        synchronized (pauseStateLock(conversationId)) {
-            owedPauseRestores.put(conversationId, owed);
+        synchronized (pauseStateLock(owed.conversationId)) {
             try {
-                restorePause(conversationId, memory, rearmSchedule);
-                owedPauseRestores.remove(conversationId, owed);
+                attemptSettlement(owed, 0);
                 return;
             } catch (Exception e) {
-                LOGGER.errorf(e, "Failed to restore pause after failed resume: %s", sanitize(conversationId));
+                String conversationId = owed.conversationId;
+                if (owed.cancelRequested()) {
+                    LOGGER.errorf(e, "Failed to record the cancel after failed resume: %s", sanitize(conversationId));
+                } else {
+                    LOGGER.errorf(e, "Failed to restore pause after failed resume: %s", sanitize(conversationId));
+                }
             }
         }
-        deferPauseRestore(conversationId, owed, memory, rearmSchedule, 0);
+        deferPauseRestore(owed, 0);
+    }
+
+    /**
+     * One attempt, under the conversation's pause lock. The cancel flag is read
+     * before the write and again after the settlement has left the map, where a
+     * cancel could still reach it: a cancel raised while the pause was being put
+     * back takes it back again.
+     *
+     * @throws Exception
+     *             when the store refused; the settlement is still owed then
+     */
+    private void attemptSettlement(OwedPause owed, int attempt) throws Exception {
+        do {
+            owedPauseRestores.put(owed.conversationId, owed);
+            if (owed.cancelRequested()) {
+                recordCancelledResume(owed, attempt);
+            } else {
+                restorePause(owed);
+            }
+            owedPauseRestores.remove(owed.conversationId, owed);
+        } while (owed.cancelRequested() && !owed.cancelSettled);
     }
 
     /**
@@ -2463,24 +2889,77 @@ class ConversationHitlService {
      */
     static final long[] PAUSE_RESTORE_RETRY_DELAYS_MILLIS = {1_000L, 5_000L, 30_000L, 120_000L, 600_000L};
 
-    private void restorePause(String conversationId, IConversationMemory memory, boolean rearmSchedule) throws ResourceStoreException {
-        boolean restored = conversationMemoryStore.compareAndSetState(conversationId,
-                ConversationState.IN_PROGRESS, ConversationState.AWAITING_HUMAN);
-        if (restored) {
+    /**
+     * A cancel that could not be recorded is tried again at most this far apart,
+     * and for a day: nothing else knows about it, and crash recovery would put the
+     * cancelled pause back. In a cluster the recovery sweep does so once the
+     * conversation has stood unchanged for its minimum age (3 minutes), which this
+     * stays below.
+     */
+    static final long CANCEL_RETRY_DELAY_MILLIS = 60_000L;
+    static final int CANCEL_RETRY_ATTEMPTS = 24 * 60;
+
+    /**
+     * Who a cancel is attributed to that was recorded after its resume was over.
+     */
+    static final String CANCELLED_RESUME = "system:cancelled-resume";
+
+    private void restorePause(OwedPause owed) throws ResourceStoreException {
+        String conversationId = owed.conversationId;
+        if (owed.compareAndSet(ConversationState.AWAITING_HUMAN)) {
+            owed.restored = true;
             conversationService.cacheConversationState(conversationId, ConversationState.AWAITING_HUMAN);
-            if (rearmSchedule && memory != null) {
-                scheduleHitlTimeout(conversationId, memory);
+            PauseTimeout timeout = owed.timeout;
+            if (timeout != null) {
+                scheduleHitlTimeout(conversationId, timeout);
             } else {
                 LOGGER.warnf("Pause restored for %s without re-arming the timeout schedule — "
                         + "a finite policy resumes after the next restart (crash recovery) or a manual decision",
                         sanitize(conversationId));
             }
             LOGGER.warnf("Resume of conversation %s failed — pause restored (AWAITING_HUMAN)", sanitize(conversationId));
+        } else if (owed.fence != null) {
+            conversationService.refreshCachedState(conversationId);
         }
     }
 
     /**
-     * Tries the failed restore again later, on a single node only.
+     * Records that the caller cancelled a resume: its own IN_PROGRESS becomes
+     * EXECUTION_INTERRUPTED. When the pause is open again — put back by this
+     * settlement before the cancel arrived, or by a recovery pass meanwhile — it is
+     * that pause, and no other, that is cancelled.
+     */
+    private void recordCancelledResume(OwedPause owed, int attempt) throws Exception {
+        String conversationId = owed.conversationId;
+        boolean recorded = false;
+        if (!owed.restored) {
+            if (attempt > 0 && owed.fence == null && isClustered()) {
+                // No fence tells this resume's IN_PROGRESS from one another node set since.
+                if (conversationService.leaseManager.peek(conversationId).isPresent()) {
+                    throw new ResourceStoreException("Another node holds conversation " + conversationId + "; the cancel is recorded later");
+                }
+                if (owed.pauseId == null || !isCurrentPause(conversationId, owed.pauseId)) {
+                    owed.cancelSettled = true;
+                    return;
+                }
+            }
+            recorded = owed.compareAndSet(ConversationState.EXECUTION_INTERRUPTED);
+        }
+        if (recorded) {
+            conversationService.cacheConversationState(conversationId, ConversationState.EXECUTION_INTERRUPTED);
+        } else if (owed.pauseId != null && (owed.restored || attempt > 0 || owed.fence != null)) {
+            cancelPausedConversation(conversationId, CANCELLED_RESUME, owed.pauseId);
+        }
+        owed.cancelSettled = true;
+    }
+
+    private boolean isClustered() {
+        return conversationService.leaseManager != null && conversationService.leaseManager.isClustered();
+    }
+
+    /**
+     * Tries the failed settlement again later: a restore on a single node only, a
+     * cancel everywhere.
      * <p>
      * Fenced three times: the compare-and-set still expects IN_PROGRESS; an attempt
      * runs only while {@code owed} is still the restore owed for the conversation;
@@ -2491,33 +2970,44 @@ class ConversationHitlService {
      * that claim removes the token under the same lock as its compare-and-set, and
      * each retry checks the token and restores under that lock too, so it can never
      * reopen a pause a newer resume holds. In a cluster another node could own it
-     * without this one knowing, so nothing is deferred: the leader's recovery sweep
-     * ({@code ClusterHitlRecovery}) restores a pause no lease holds once it has
-     * stood unchanged for {@code eddi.cluster.hitl-recovery.min-age}.
+     * without this one knowing, so no restore is deferred: the leader's recovery
+     * sweep ({@code ClusterHitlRecovery}) restores a pause no lease holds once it
+     * has stood unchanged for {@code eddi.cluster.hitl-recovery.min-age}. The sweep
+     * cannot know of a cancel, so that is retried here
+     * ({@link #recordCancelledResume}).
      */
-    private void deferPauseRestore(String conversationId, Object owed, IConversationMemory memory, boolean rearmSchedule, int attempt) {
-        if (conversationService.leaseManager != null && conversationService.leaseManager.isClustered()) {
-            owedPauseRestores.remove(conversationId, owed);
-            LOGGER.warnf("Pause of conversation %s left IN_PROGRESS — the cluster's HITL recovery sweep restores it",
-                    sanitize(conversationId));
-            return;
+    private void deferPauseRestore(OwedPause owed, int attempt) {
+        String conversationId = owed.conversationId;
+        if (!owed.cancelRequested() && isClustered()) {
+            if (giveUp(owed)) {
+                LOGGER.warnf("Pause of conversation %s left IN_PROGRESS — the cluster's HITL recovery sweep restores it",
+                        sanitize(conversationId));
+                return;
+            }
         }
-        if (attempt >= PAUSE_RESTORE_RETRY_DELAYS_MILLIS.length) {
-            owedPauseRestores.remove(conversationId, owed);
-            LOGGER.errorf("Gave up restoring the pause of conversation %s — crash recovery restores it at the next restart",
-                    sanitize(conversationId));
-            return;
+        if (!owed.cancelRequested() && attempt >= PAUSE_RESTORE_RETRY_DELAYS_MILLIS.length) {
+            if (giveUp(owed)) {
+                LOGGER.errorf("Gave up restoring the pause of conversation %s — crash recovery restores it at the next restart",
+                        sanitize(conversationId));
+                return;
+            }
         }
         ScheduledExecutorService scheduler = runtime != null ? runtime.getScheduledExecutorService() : null;
-        if (scheduler == null) {
+        if (scheduler == null || attempt >= CANCEL_RETRY_ATTEMPTS) {
             owedPauseRestores.remove(conversationId, owed);
-            LOGGER.errorf("Cannot retry restoring the pause of conversation %s — crash recovery restores it at the next restart",
+            LOGGER.errorf(owed.cancelRequested()
+                    ? "Gave up recording the cancel of conversation %s — crash recovery may put its pause back; cancel it again"
+                    : "Cannot retry restoring the pause of conversation %s — crash recovery restores it at the next restart",
                     sanitize(conversationId));
             return;
         }
+        long delay = PAUSE_RESTORE_RETRY_DELAYS_MILLIS[Math.min(attempt, PAUSE_RESTORE_RETRY_DELAYS_MILLIS.length - 1)];
+        if (owed.cancelRequested()) {
+            delay = Math.min(delay, CANCEL_RETRY_DELAY_MILLIS);
+        }
         try {
-            scheduler.schedule(() -> retryPauseRestore(conversationId, owed, memory, rearmSchedule, attempt),
-                    PAUSE_RESTORE_RETRY_DELAYS_MILLIS[attempt], TimeUnit.MILLISECONDS);
+            // The scheduler's thread carries no org of its own.
+            scheduler.schedule(OrgPropagation.wrap(() -> retryPauseRestore(owed, attempt)), delay, TimeUnit.MILLISECONDS);
         } catch (RuntimeException e) {
             owedPauseRestores.remove(conversationId, owed);
             LOGGER.errorf(e, "Cannot retry restoring the pause of conversation %s — crash recovery restores it at the next restart",
@@ -2525,7 +3015,22 @@ class ConversationHitlService {
         }
     }
 
-    private void retryPauseRestore(String conversationId, Object owed, IConversationMemory memory, boolean rearmSchedule, int attempt) {
+    /**
+     * Leaves the pause to the recovery, unless a cancel arrived at the last moment.
+     *
+     * @return false when it is still owed, as a cancel
+     */
+    private boolean giveUp(OwedPause owed) {
+        owedPauseRestores.remove(owed.conversationId, owed);
+        if (owed.cancelRequested()) {
+            owedPauseRestores.put(owed.conversationId, owed);
+            return false;
+        }
+        return true;
+    }
+
+    private void retryPauseRestore(OwedPause owed, int attempt) {
+        String conversationId = owed.conversationId;
         synchronized (pauseStateLock(conversationId)) {
             if (owedPauseRestores.get(conversationId) != owed) {
                 LOGGER.infof("Not restoring the pause of conversation %s: a later resume claimed it", sanitize(conversationId));
@@ -2537,16 +3042,146 @@ class ConversationHitlService {
                 return;
             }
             try {
-                restorePause(conversationId, memory, rearmSchedule);
-                owedPauseRestores.remove(conversationId, owed);
+                attemptSettlement(owed, attempt + 1);
                 return;
             } catch (Exception e) {
-                LOGGER.warnf("Retry %d of restoring the pause of conversation %s failed: %s", attempt + 1, sanitize(conversationId),
-                        e.getMessage());
+                LOGGER.warnf("Retry %d of %s conversation %s failed: %s", attempt + 1,
+                        owed.cancelRequested() ? "recording the cancel of" : "restoring the pause of", sanitize(conversationId), e.getMessage());
             }
         }
-        deferPauseRestore(conversationId, owed, memory, rearmSchedule, attempt + 1);
+        deferPauseRestore(owed, attempt + 1);
     }
+
+    private static double stepAuditCost(IConversationMemory memory) {
+        var step = memory.getCurrentStep();
+        var cost = step != null ? step.getData(MemoryKeys.AUDIT_COST) : null;
+        return cost != null && cost.getResult() instanceof Number number ? number.doubleValue() : 0.0;
+    }
+
+    /**
+     * Never throws: entries whose retention did not start are kept until their
+     * conversation is deleted.
+     */
+    private void startJournalRetention(String conversationId, PendingToolCallBatch batch) {
+        var journal = conversationService.hitlToolJournalStore;
+        if (batch == null || journal == null || !journal.isResolvable()) {
+            return;
+        }
+        try {
+            journal.get().startRetention(conversationId, batch.getPauseEpoch());
+        } catch (RuntimeException e) {
+            LOGGER.warnf("Could not start the retention of the tool journal entries of conversation %s: %s", sanitize(conversationId),
+                    e.getMessage());
+        }
+    }
+
+    /** The store or the execution journal failed under the resume. */
+    static final String NOT_APPLIED_STORE = "store_failed";
+    /** Cluster mode: the resume lost its lease, or the fence refused its commit. */
+    static final String NOT_APPLIED_LEASE_LOST = "lease_lost";
+    /** The resume was dropped before it ran. */
+    static final String NOT_APPLIED_DROPPED = "dropped";
+
+    /**
+     * {@code taskId} of the audit entry of a decision that was accepted and then
+     * not carried out.
+     */
+    static final String NOT_APPLIED_TASK_ID = "hitl.decision.not_applied";
+
+    /** Counter: an accepted decision that was not carried out. */
+    static final String METRIC_DECISION_NOT_APPLIED = "eddi_hitl_decision_not_applied";
+
+    /**
+     * An accepted decision was not, or not completely, carried out and its pause is
+     * open again: counts it and adds an entry to the audit trail, which already
+     * holds the {@code hitl.approval} entry of the decision itself. Not for a
+     * cancelled resume — there the cancel is the outcome. Never throws.
+     */
+    private void recordDecisionNotApplied(OwedPause owed, Integer agentVersion, Environment environment, HitlDecision decision, String reason) {
+        if (owed.cancelRequested()) {
+            return;
+        }
+        String conversationId = owed.conversationId;
+        try {
+            boolean automatic = isAutomaticTimeout(decision);
+            meterRegistry.counter(METRIC_DECISION_NOT_APPLIED, "surface", HitlSchedules.SURFACE_REGULAR, "reason", reason,
+                    "decider", automatic ? "timeout" : "other").increment();
+            if (!auditLedgerService.isEnabled()) {
+                return;
+            }
+            var out = new LinkedHashMap<String, Object>();
+            out.put("decisionId", decision.getDecisionId());
+            out.put("pauseId", owed.pauseId);
+            out.put("verdict", decision.getVerdict() != null ? decision.getVerdict().name() : null);
+            out.put("decidedBy", decision.getDecidedBy());
+            out.put("reason", reason);
+            if (automatic && owed.timeout != null) {
+                out.put("automaticDecisionsNotApplied", owed.timeout.unapplied());
+                out.put("automaticDecisionsStopped", owed.timeout.unapplied() >= MAX_UNAPPLIED_TIMEOUT_DECISIONS);
+            }
+            auditLedgerService.submit(new AuditEntry(HitlApprovalAudit.newDecisionId(), conversationId, owed.memory.getAgentId(), agentVersion,
+                    owed.memory.getUserId(), environment != null ? environment.toString() : null, -1, NOT_APPLIED_TASK_ID,
+                    HitlApprovalAudit.TASK_TYPE, -1, 0L, Map.of(), out, null, null, List.of(), Math.max(0.0, owed.unstoredCostUsd),
+                    Instant.now(), null, null));
+        } catch (Exception e) {
+            LOGGER.warnf("Could not record that a decision on conversation %s was not applied: %s", sanitize(conversationId), e.getMessage());
+        }
+    }
+
+    /** Who the timeout handler decides as. */
+    private static final String TIMEOUT_DECIDER = "system:timeout";
+
+    private static boolean isAutomaticTimeout(HitlDecision decision) {
+        return TIMEOUT_DECIDER.equals(decision.getDecidedBy());
+    }
+
+    /**
+     * Timeout-row metadata: how many automatic decisions on the row's pause in a
+     * row could not be applied.
+     */
+    static final String METADATA_UNAPPLIED_KEY = "unappliedDecisions";
+
+    /**
+     * After this many automatic decisions that could not be applied, the pause's
+     * timeout is stored switched off and the pause waits for a person. The journal
+     * may be refusing for good (a role without rights on its table), and nothing
+     * tells that from an outage.
+     */
+    static final int MAX_UNAPPLIED_TIMEOUT_DECISIONS = 8;
+    private static final Duration MAX_UNAPPLIED_BACKOFF = Duration.ofHours(1);
+
+    /** 2, 4, 8, 16, 32 minutes, then an hour. */
+    static Duration unappliedBackoff(int unapplied) {
+        Duration backoff = HITL_REARM_GRACE.multipliedBy(1L << Math.min(Math.max(unapplied, 1) - 1, 10));
+        return backoff.compareTo(MAX_UNAPPLIED_BACKOFF) > 0 ? MAX_UNAPPLIED_BACKOFF : backoff;
+    }
+
+    /**
+     * The count the pause's timeout rows carry, 0 when there is none or it cannot
+     * be read.
+     */
+    private int unappliedTimeoutDecisions(String conversationId, HitlTimeoutPolicy policy, String pauseId) {
+        if (policy == null || policy == HitlTimeoutPolicy.WAIT_INDEFINITELY || pauseId == null) {
+            return 0;
+        }
+        try {
+            int count = 0;
+            var rows = scheduleStore.readSchedulesByName(HitlSchedules.regularTimeoutScheduleName(conversationId), TIMEOUT_ROWS_READ);
+            for (ScheduleConfiguration row : rows != null ? rows : List.<ScheduleConfiguration>of()) {
+                Map<String, Object> metadata = row.getMetadata();
+                if (metadata != null && pauseId.equals(metadata.get(HitlSchedules.METADATA_PAUSE_ID_KEY))
+                        && metadata.get(METADATA_UNAPPLIED_KEY) instanceof Number stored) {
+                    count = Math.max(count, stored.intValue());
+                }
+            }
+            return count;
+        } catch (Exception e) {
+            LOGGER.warnf("Could not read the timeout of the pause of conversation %s: %s", sanitize(conversationId), e.getMessage());
+            return 0;
+        }
+    }
+
+    private static final int TIMEOUT_ROWS_READ = 20;
 
     /**
      * Copies the agent's HITL timeout config into the memory bookmark so
@@ -3156,8 +3791,8 @@ class ConversationHitlService {
      * to now + timeout.
      */
     void scheduleHitlTimeout(String conversationId, IConversationMemory memory) {
-        scheduleHitlTimeout(conversationId, memory.getAgentId(), memory.getHitlTimeoutPolicy(), memory.getHitlApprovalTimeout(),
-                memory.getHitlPausedAt());
+        scheduleHitlTimeout(conversationId, new PauseTimeout(memory.getAgentId(), memory.getHitlTimeoutPolicy(),
+                memory.getHitlApprovalTimeout(), memory.getHitlPausedAt(), 0));
     }
 
     /**
@@ -3205,8 +3840,12 @@ class ConversationHitlService {
         }
     }
 
-    private void scheduleHitlTimeout(String conversationId, String agentId, HitlTimeoutPolicy policy, String timeoutStr,
-                                     Instant pausedAt) {
+    private void scheduleHitlTimeout(String conversationId, PauseTimeout pauseTimeout) {
+        String agentId = pauseTimeout.agentId();
+        HitlTimeoutPolicy policy = pauseTimeout.policy();
+        String timeoutStr = pauseTimeout.approvalTimeout();
+        Instant pausedAt = pauseTimeout.pausedAt();
+        int unapplied = pauseTimeout.unapplied();
         try {
             if (timeoutStr == null || timeoutStr.isBlank() || policy == null
                     || policy == HitlTimeoutPolicy.WAIT_INDEFINITELY) {
@@ -3225,17 +3864,35 @@ class ConversationHitlService {
             if (fireAt.isBefore(now)) {
                 fireAt = now.plus(HITL_REARM_GRACE);
             }
+            // The automatic decisions on this pause so far came to nothing: wait longer
+            // each time, and in the end stop. The row is kept, switched off, because crash
+            // recovery re-creates a missing one but leaves a disabled one alone.
+            boolean stopped = unapplied >= MAX_UNAPPLIED_TIMEOUT_DECISIONS;
+            if (unapplied > 0) {
+                Instant earliest = now.plus(unappliedBackoff(unapplied));
+                fireAt = fireAt.isBefore(earliest) ? earliest : fireAt;
+            }
 
             var schedule = new ScheduleConfiguration();
             schedule.setName(HitlSchedules.regularTimeoutScheduleName(conversationId));
             schedule.setAgentId(agentId);
             schedule.setOneTimeAt(fireAt.toString());
-            schedule.setEnabled(true);
+            schedule.setEnabled(!stopped);
             schedule.setNextFire(fireAt);
             schedule.setCreatedAt(Instant.now());
-            schedule.setMetadata(HitlSchedules.timeoutMetadata(policy.name(), HitlSchedules.SURFACE_REGULAR, conversationId,
-                    HitlDecision.pauseIdOf(pausedAt)));
+            Map<String, Object> metadata = HitlSchedules.timeoutMetadata(policy.name(), HitlSchedules.SURFACE_REGULAR, conversationId,
+                    HitlDecision.pauseIdOf(pausedAt));
+            if (unapplied > 0) {
+                metadata.put(METADATA_UNAPPLIED_KEY, unapplied);
+            }
+            schedule.setMetadata(metadata);
             scheduleStore.createSchedule(schedule);
+            if (stopped) {
+                LOGGER.errorf("%d automatic decisions (%s) on the pause of conversation %s could not be applied — its timeout is switched "
+                        + "off and the pause waits for a person. Check that EDDI can read and write its execution journal, then decide "
+                        + "the approval or cancel the conversation", unapplied, policy.name(), sanitize(conversationId));
+                return;
+            }
             LOGGER.infof("Scheduled HITL timeout for conversation %s at %s (policy: %s)",
                     sanitize(conversationId), fireAt, policy.name());
         } catch (Exception e) {

@@ -80,6 +80,8 @@ export interface MessageAttachment {
   forwardableInline?: boolean;
   /** A large document that is read in the background: its chip follows the reading. */
   reading?: ReadingDocument;
+  /** The stored file, when the upload is known (what "Save to library" names). */
+  storageRef?: string;
 }
 
 export interface ChatMessage {

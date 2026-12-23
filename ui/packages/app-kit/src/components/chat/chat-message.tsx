@@ -76,6 +76,8 @@ interface ChatMessageProps {
    * (sanitised) only when true. Off by default; otherwise it is shown as text.
    */
   enableRawHtml?: boolean;
+  /** The host's control under a sent attachment ("Save to library"). Stable across renders. */
+  renderAttachmentAction?: (attachment: MessageAttachment) => ReactNode;
 }
 
 export const ChatMessage = memo(function ChatMessage({
@@ -86,6 +88,7 @@ export const ChatMessage = memo(function ChatMessage({
   onRateStep,
   actions,
   enableRawHtml = false,
+  renderAttachmentAction,
 }: ChatMessageProps) {
   const isUser = message.role === "user";
   const [hovered, setHovered] = useState(false);
@@ -177,7 +180,7 @@ export const ChatMessage = memo(function ChatMessage({
           {isUser ? (
             <div className="flex flex-col gap-2">
               {message.attachments?.length ? (
-                <MessageAttachments attachments={message.attachments} />
+                <MessageAttachments attachments={message.attachments} renderAction={renderAttachmentAction} />
               ) : null}
               {message.content && (
                 <p className="whitespace-pre-wrap">{message.content}</p>
@@ -301,7 +304,13 @@ function GuardrailNotices({ notices }: { notices: NonNullable<ChatMessageType["g
 // ==================== Attachments ====================
 
 /** Render the attachments a user sent with a message (image thumbnails / file chips). */
-export function MessageAttachments({ attachments }: { attachments: MessageAttachment[] }) {
+export function MessageAttachments({
+  attachments,
+  renderAction,
+}: {
+  attachments: MessageAttachment[];
+  renderAction?: (attachment: MessageAttachment) => ReactNode;
+}) {
   const { t } = useTranslation();
   return (
     <div className="flex flex-wrap gap-2" data-testid="message-attachments">
@@ -341,6 +350,7 @@ export function MessageAttachments({ attachments }: { attachments: MessageAttach
                 {t("chat.attachNotForwarded", "Not sent to model")}
               </span>
             )}
+            {renderAction?.(att)}
           </div>
         );
       })}

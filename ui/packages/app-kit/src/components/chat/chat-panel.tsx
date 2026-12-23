@@ -1,7 +1,7 @@
 import { copyToClipboard } from "../../lib/copy-to-clipboard";
 import { ReviewNotice } from "./review-notice";
 import { useAgentReviewProfile } from "../../hooks/use-agent-review-profile";
-import { Fragment, useEffect, useId, useRef, useState, useCallback, useMemo, type ReactNode } from "react";
+import { Fragment, useEffect, useId, useRef, useState, useCallback, useMemo, type ComponentProps, type ReactNode } from "react";
 import { useSearchParams } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import type { Environment } from "../../lib/constants";
@@ -156,6 +156,11 @@ export interface ChatPanelProps {
    * transcript no longer shows that step (it was undone).
    */
   transcriptMarkers?: readonly ChatTranscriptMarker[];
+  /**
+   * A control under each attachment the person sent — Workforce's "Save to
+   * library". Keep it stable across renders, or every bubble re-renders.
+   */
+  renderAttachmentAction?: ComponentProps<typeof ChatMessage>["renderAttachmentAction"];
 }
 
 
@@ -183,6 +188,7 @@ export function ChatPanel({
   renderTurnNotice,
   mention,
   transcriptMarkers,
+  renderAttachmentAction,
 }: ChatPanelProps = {}) {
   const { t, i18n } = useTranslation();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -1196,6 +1202,7 @@ export function ChatPanel({
                     ratingProfile={ratings.profile}
                     onRateStep={ratings.rateReply}
                     enableRawHtml={controls.rawHtml}
+                    renderAttachmentAction={renderAttachmentAction}
                     actions={
                       action ? (
                         <span className="inline-flex items-center gap-1.5">

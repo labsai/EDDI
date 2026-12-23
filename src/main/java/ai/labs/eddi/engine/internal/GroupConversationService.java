@@ -16,6 +16,7 @@ import ai.labs.eddi.engine.security.CallerIdentity;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.engine.security.CallerTokenAuthorPolicy;
 import ai.labs.eddi.engine.security.CallerTokenChainPolicy;
+import ai.labs.eddi.engine.security.EmailApprovalGate;
 import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.engine.userevents.GroupUserEvents;
@@ -37,6 +38,7 @@ import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.DiscussionPhase
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.DiscussionStyle;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.GroupMember;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.PhaseType;
+import ai.labs.eddi.configs.groups.model.GroupConversation.TurnOutcome;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.ProtocolConfig;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.TurnOrder;
 import ai.labs.eddi.configs.hitl.HitlGranularity;
@@ -3449,6 +3451,32 @@ public class GroupConversationService implements IGroupConversationService, User
         return memberTurnExecutor.tryResolveMemberToolPause(member, gc, convId, timeoutSeconds, phaseIdx, phase, entryType, targetAgentId);
     }
 
+    /**
+     * A follow-up turn of a discussion under the email approval gate paused for
+     * approval: handled as a phase turn's pause. The group rejects a gated tool
+     * call and the member answers without it; any other pause, or a rejection that
+     * yields no answer, is cancelled so the member stays usable.
+     *
+     * @return the member's signed answer, or {@code null} for none
+     */
+    public TranscriptEntry rejectGatedFollowUpPause(GroupConversation gc, String agentId, String displayName, String convId,
+                                                    SimpleConversationMemorySnapshot paused, int timeoutSeconds) {
+        var member = new GroupMember(agentId, displayName, null, null);
+        var phase = new DiscussionPhase("Follow-up", PhaseType.OPINION);
+        if ("TOOL_CALL".equals(paused.getHitlPauseType())) {
+            TranscriptEntry answer = memberTurnExecutor.rejectFollowUpToolPause(member, gc, convId, timeoutSeconds, phase);
+            // The resumed run spent on this discussion after the turn's own spend was
+            // charged.
+            chargeTeamBudget(gc);
+            if (answer != null) {
+                boolean answered = answer.outcome() != TurnOutcome.FAILED && answer.content() != null && !answer.content().isBlank();
+                return answered ? answer : null;
+            }
+        }
+        memberTurnExecutor.handleMemberPause(member, gc, convId, -1, phase, null, null);
+        return null;
+    }
+
     private TranscriptEntry handleMemberPause(GroupMember member, GroupConversation gc, String convId,
                                               int phaseIdx, DiscussionPhase phase, String targetAgentId,
                                               GroupDiscussionEventListener listener) {
@@ -3533,6 +3561,13 @@ public class GroupConversationService implements IGroupConversationService, User
         // The origin taint of whatever started the discussion: a tainted turn's tool,
         // the email poller, or the discussion one level up (MemberTurnExecutor).
         gc.setOrigin(TurnOrigin.current());
+        // The email approval gate of the cadence that started it, or of the discussion
+        // one level up. The gate only holds a tainted turn, so it brings the taint.
+        Map<String, Object> emailGate = EmailApprovalGate.discussionGate();
+        if (emailGate != null) {
+            gc.setOrigin(TurnOrigin.EMAIL);
+            gc.setEmailApprovalGate(emailGate);
+        }
         // Likewise the A2A peer mark of a delegating conversation.
         gc.setA2aPeer(A2AConversations.isPeerDiscussion());
         gc.setCreated(Instant.now());

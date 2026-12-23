@@ -17,6 +17,8 @@ export const DOCUMENTS_BUILT_IN_DEFAULTS = {
   "images.maxPerUnit": 20,
   "images.maxEdgePx": 1568,
   "images.minEdgePx": 48,
+  "library.maxCardsRecalled": 5,
+  "library.retentionDays": 365,
 } as const;
 
 /**

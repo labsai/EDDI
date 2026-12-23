@@ -172,6 +172,28 @@ class GroupWorkspaceStoreMongoContainerTest extends MongoTestBase {
     }
 
     @Test
+    @DisplayName("WP-7.4: the team library documents of a handoff survive a store round trip, and an origin without them reads back none")
+    void handoffDocuments_roundTrip() throws Exception {
+        GroupWorkspace ws = store.readOrCreate(GROUP_ID);
+        var documents = List.of(new WorkspaceHandoffs.HandoffDocument("team:engineering/handbook", "Handbook"),
+                new WorkspaceHandoffs.HandoffDocument("team:engineering/q3", null));
+        var withDocuments = new WorkspaceHandoffs.HandoffOrigin("h-3", WorkspaceHandoffs.SourceKind.AGENT, "agent-1", 1, "conv-1", null,
+                WorkspaceHandoffs.Trigger.TOOL, null, null, null, 1, List.of("agent:agent-1"), "dk-3", Instant.parse("2026-12-21T10:00:00Z"),
+                WorkspaceHandoffs.Intake.PENDING, null, null, documents);
+        ws.getHandoffs().addInbox(new WorkspaceHandoffs.InboxItem("h-3", "Review the handbook", "details", 3, withDocuments));
+        ws.getHandoffs().putOrigin("task-3", withDocuments.reviewed(WorkspaceHandoffs.Intake.APPROVED, Instant.parse("2026-12-21T11:00:00Z")));
+        ws.getHandoffs().putOrigin("task-4", new WorkspaceHandoffs.HandoffOrigin("h-4", WorkspaceHandoffs.SourceKind.AGENT, "agent-1", 1,
+                "conv-1", null, WorkspaceHandoffs.Trigger.TOOL, null, null, null, 1, List.of(), "dk-4", Instant.parse("2026-12-21T10:00:00Z"),
+                WorkspaceHandoffs.Intake.AUTO, null));
+        assertTrue(store.casRevision(ws));
+
+        WorkspaceHandoffs back = store.find(GROUP_ID).getHandoffs();
+        assertEquals(documents, back.findInbox("h-3").origin().documents());
+        assertEquals(documents, back.originOf("task-3").documents());
+        assertEquals(List.of(), back.originOf("task-4").documents());
+    }
+
+    @Test
     @DisplayName("parked cadence runs survive a store round trip, and a document without them reads back empty")
     void parkedRuns_roundTrip() throws Exception {
         GroupWorkspace ws = store.readOrCreate(GROUP_ID);

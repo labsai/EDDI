@@ -31,8 +31,9 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * — files of a turn an input guardrail refused. "Withheld" is state of the
  * conversation's memory, not of the blob, so the caller, who holds the memory,
  * computes it (usually
- * {@code AttachmentContextExtractor.withheldStorageRefs(memory)}) and passes it
- * in. A file that is not in the listing cannot be named, so it cannot be
+ * {@code AttachmentContextExtractor.withheldFiles(memory, store)}) and passes
+ * it in; when that answer is unresolved, the caller builds no listing and
+ * refuses. A file that is not in the listing cannot be named, so it cannot be
  * shared: {@link AttachmentShareService#share} accepts only selectors of a
  * listing entry.
  * <p>

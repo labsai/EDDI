@@ -261,7 +261,7 @@ describe("AgentHealthPanel", () => {
     const dialog = await screen.findByTestId("health-suggestions-dialog");
     expect(await within(dialog).findByText("order_confirmed")).toBeInTheDocument();
     expect(within(dialog).getByTestId("health-suggestions").querySelectorAll("li")).toHaveLength(3);
-    expect(within(dialog).getByTestId("health-suggestions-config-link")).toHaveAttribute("href", `/manage/studio/${HEALTH_AGENTS.healthy}`);
+    expect(within(dialog).getByTestId("health-suggestions-config-link")).toHaveAttribute("href", `/manage/agentview/${HEALTH_AGENTS.healthy}#outcomes`);
   });
 
   it("hides the profile and report links from someone who cannot edit", async () => {

@@ -29,6 +29,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 
+import static org.mockito.ArgumentMatchers.eq;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -63,7 +64,7 @@ class DocumentIndexingTest {
         config.setStoreNamespace(KnowledgeBaseStorage.NAMESPACE_ID);
         config.setDocumentIndex(true);
         indexing = new DocumentIndexing(() -> jobs, () -> store, () -> STRUCTURE, reference -> config, Optional::empty);
-        when(jobs.statusOfRoot(ROOT)).thenReturn(List.of());
+        when(jobs.statusOfRootWithout(eq(ROOT), any())).thenReturn(List.of());
         // A grantee conversation reads a file another conversation owns.
         when(store.ownerOf(ROOT, CONV)).thenReturn(new OwnerRef(OwnerScope.CONVERSATION, OWNER_CONV, "owner"));
     }
@@ -77,7 +78,7 @@ class DocumentIndexingTest {
     @Test
     @DisplayName("a READY index job for the root's current owner makes the root semantic, keyed by the ROOT's owner")
     void readyForTheRootsOwner() {
-        when(jobs.statusOfRoot(ROOT)).thenReturn(List.of(indexJob(OWNER_CONV, OWNER_CONV, DocumentJob.State.READY)));
+        when(jobs.statusOfRootWithout(eq(ROOT), any())).thenReturn(List.of(indexJob(OWNER_CONV, OWNER_CONV, DocumentJob.State.READY)));
 
         Availability availability = indexing.availability(ROOT, CONV, INDEX);
 
@@ -92,7 +93,7 @@ class DocumentIndexingTest {
         // the job listener moved the job to the new owner; its hash still names the old
         // one
         when(store.ownerOf(ROOT, CONV)).thenReturn(new OwnerRef(library, "tenant-x", "owner"));
-        when(jobs.statusOfRoot(ROOT)).thenReturn(List.of(indexJob("tenant-x", OWNER_CONV, DocumentJob.State.READY)));
+        when(jobs.statusOfRootWithout(eq(ROOT), any())).thenReturn(List.of(indexJob("tenant-x", OWNER_CONV, DocumentJob.State.READY)));
 
         Availability availability = indexing.availability(ROOT, CONV, INDEX);
 
@@ -104,7 +105,7 @@ class DocumentIndexingTest {
     @DisplayName("a soft-removed document is never searched semantically, even with a READY index job for its owner")
     void removedDocumentIsNotReady() throws Exception {
         when(store.ownerOf(ROOT, CONV)).thenReturn(new OwnerRef(OwnerScope.USER, "tenant-x", "owner"));
-        when(jobs.statusOfRoot(ROOT)).thenReturn(List.of(indexJob("tenant-x", "tenant-x", DocumentJob.State.READY)));
+        when(jobs.statusOfRootWithout(eq(ROOT), any())).thenReturn(List.of(indexJob("tenant-x", "tenant-x", DocumentJob.State.READY)));
         assertEquals(State.READY, indexing.availability(ROOT, CONV, INDEX).state(), "before the removal");
 
         // What both stores answer while a library document is removed.
@@ -121,7 +122,7 @@ class DocumentIndexingTest {
         DocumentJob reading = new DocumentJob("65a1b2c3d4e5f60718293a98", OwnerScope.CONVERSATION, OWNER_CONV, ROOT,
                 List.of(Stage.OUTLINE, Stage.STRUCTURE), STRUCTURE, DocumentJob.State.READY, ActingAs.NOBODY, null, null, null, 0, 0,
                 Progress.NONE, null, NOW, NOW);
-        when(jobs.statusOfRoot(ROOT)).thenReturn(List.of(reading));
+        when(jobs.statusOfRootWithout(eq(ROOT), any())).thenReturn(List.of(reading));
 
         assertEquals(State.NOT_REQUESTED, indexing.availability(ROOT, CONV, INDEX).state());
     }
@@ -129,7 +130,7 @@ class DocumentIndexingTest {
     @Test
     @DisplayName("a ready index whose configuration is no longer eligible is not searched")
     void ineligibleIndexIsUnavailable() {
-        when(jobs.statusOfRoot(ROOT)).thenReturn(List.of(indexJob(OWNER_CONV, OWNER_CONV, DocumentJob.State.READY)));
+        when(jobs.statusOfRootWithout(eq(ROOT), any())).thenReturn(List.of(indexJob(OWNER_CONV, OWNER_CONV, DocumentJob.State.READY)));
         config.setDocumentIndex(false);
 
         assertEquals(State.UNAVAILABLE, indexing.availability(ROOT, CONV, INDEX).state());
@@ -155,7 +156,7 @@ class DocumentIndexingTest {
     @Test
     @DisplayName("a failed index job is reported and never re-opened by a search")
     void failedJobIsNotReopened() {
-        when(jobs.statusOfRoot(ROOT)).thenReturn(List.of(indexJob(OWNER_CONV, OWNER_CONV, DocumentJob.State.FAILED)));
+        when(jobs.statusOfRootWithout(eq(ROOT), any())).thenReturn(List.of(indexJob(OWNER_CONV, OWNER_CONV, DocumentJob.State.FAILED)));
 
         assertEquals(State.UNAVAILABLE, indexing.request(ROOT, CONV, "user-1", INDEX).state());
         verify(jobs, never()).request(any());

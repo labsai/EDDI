@@ -84,7 +84,6 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.function.UnaryOperator;
 
 /**
  * The modality bridge (WP-8.2): for a model that cannot take a medium, a
@@ -243,6 +242,15 @@ public class DocumentModalityBridge {
                 throws Exception;
     }
 
+    /**
+     * Expands the variables of a model's identity parameters, or refuses a provider
+     * they may not point ({@link ChatModelRegistry#withVariablesExpanded}).
+     */
+    @FunctionalInterface
+    interface VariableExpander {
+        Map<String, String> expand(String type, Map<String, String> parameters) throws RestrictedProviderPointing.SteerableException;
+    }
+
     /** The stored form of a description or transcript. */
     record StoredText(int version, String key, String text) {
     }
@@ -253,7 +261,7 @@ public class DocumentModalityBridge {
     private final MeterRegistry meterRegistry;
     private final ImageDescriber describer;
     private final Transcriber transcriber;
-    private final UnaryOperator<Map<String, String>> variables;
+    private final VariableExpander variables;
 
     @Inject
     public DocumentModalityBridge(IAttachmentStore store, DocumentSpendGate spendGate, ChatModelRegistry registry, DocumentSettings settings,
@@ -261,18 +269,18 @@ public class DocumentModalityBridge {
         this(store, spendGate, settings, meterRegistry, (model, image, mime, access) -> describeWith(registry, model, image, mime, access),
                 (model, audio, mime, access) -> transcribeWith(registry, OutboundTargetPolicy.orPermissive(targetPolicy), model, audio, mime,
                         access),
-                params -> registry.withVariablesExpanded(params));
+                registry::withVariablesExpanded);
     }
 
     /** With the two model calls supplied, and no variables (tests). */
     DocumentModalityBridge(IAttachmentStore store, DocumentSpendGate spendGate, DocumentSettings settings, MeterRegistry meterRegistry,
             ImageDescriber describer, Transcriber transcriber) {
-        this(store, spendGate, settings, meterRegistry, describer, transcriber, UnaryOperator.identity());
+        this(store, spendGate, settings, meterRegistry, describer, transcriber, (type, parameters) -> parameters);
     }
 
     /** With the model calls and the variable expansion supplied (tests). */
     DocumentModalityBridge(IAttachmentStore store, DocumentSpendGate spendGate, DocumentSettings settings, MeterRegistry meterRegistry,
-            ImageDescriber describer, Transcriber transcriber, UnaryOperator<Map<String, String>> variables) {
+            ImageDescriber describer, Transcriber transcriber, VariableExpander variables) {
         this.store = store;
         this.spendGate = spendGate;
         this.settings = settings;
@@ -289,12 +297,18 @@ public class DocumentModalityBridge {
      * references resolved by the registry at the build. {@code null} when a
      * reference stays or the variables cannot be read: nothing is priced, cached or
      * called on a model that is not known.
+     *
+     * @throws RestrictedProviderPointing.SteerableException
+     *             when an editor could point the restricted provider: checked here,
+     *             on the parameters as written, since the build only sees the
+     *             values
      */
-    private EffectiveDocumentsConfig.Bridge.Model expanded(EffectiveDocumentsConfig.Bridge.Model model) {
+    private EffectiveDocumentsConfig.Bridge.Model expanded(EffectiveDocumentsConfig.Bridge.Model model)
+            throws RestrictedProviderPointing.SteerableException {
         Map<String, String> identity = new HashMap<>(model.parameters());
         identity.keySet().removeIf(k -> !MODEL_NAME_KEYS.contains(k) && !EndpointParameters.isEndpointKey(k) && !REGION_KEY.equals(k));
         try {
-            identity = variables.apply(identity);
+            identity = variables.expand(model.type(), identity);
         } catch (RuntimeException e) {
             return null;
         }
@@ -391,7 +405,14 @@ public class DocumentModalityBridge {
                     if (configured == null || mediaId == null) {
                         return Bridged.refused("no bridge model is configured");
                     }
-                    EffectiveDocumentsConfig.Bridge.Model model = expanded(configured);
+                    EffectiveDocumentsConfig.Bridge.Model model;
+                    try {
+                        model = expanded(configured);
+                    } catch (RestrictedProviderPointing.SteerableException e) {
+                        // Logged where it was refused. A fixed phrase: this goes into the prompt.
+                        refused("BRIDGE_CONFIGURATION");
+                        return Bridged.refused("the bridge model's configuration is not allowed");
+                    }
                     if (model == null) {
                         return Bridged.refused("the bridge model's variable could not be resolved");
                     }

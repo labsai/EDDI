@@ -13,7 +13,6 @@ import ai.labs.eddi.integrations.email.ledger.EmailReviewState;
 import ai.labs.eddi.integrations.email.ledger.IEmailMailboxStateStore;
 import ai.labs.eddi.integrations.email.ledger.IEmailMailboxStateStore.MailboxState;
 import ai.labs.eddi.integrations.email.ledger.LedgerRetry;
-import ai.labs.eddi.integrations.email.transport.ImapMailTransport;
 import ai.labs.eddi.integrations.email.transport.MailTransport;
 import ai.labs.eddi.integrations.email.transport.MailTransport.Batch;
 import ai.labs.eddi.integrations.email.transport.MailTransport.Entry;
@@ -21,6 +20,7 @@ import ai.labs.eddi.integrations.email.transport.MailTransport.MailboxMessage;
 import ai.labs.eddi.integrations.email.transport.MailTransport.MailboxSession;
 import ai.labs.eddi.integrations.email.transport.MailboxCursor;
 import ai.labs.eddi.integrations.email.transport.MailboxException;
+import ai.labs.eddi.integrations.email.transport.MailTransports;
 import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -99,10 +99,10 @@ public class EmailMailboxPoller {
 
     @Inject
     public EmailMailboxPoller(EmailIntegrationDirectory directory, EmailInboundProcessor processor, IEmailMailboxStateStore stateStore,
-            ImapMailTransport transport, EmailPollScheduler scheduler, EmailOwnerNotifier ownerNotifier, MeterRegistry meterRegistry,
+            MailTransports transports, EmailPollScheduler scheduler, EmailOwnerNotifier ownerNotifier, MeterRegistry meterRegistry,
             @ConfigProperty(name = "eddi.email.poll.max-messages-per-poll", defaultValue = "50") int maxMessagesPerPoll,
             @ConfigProperty(name = "eddi.email.poll.max-duration", defaultValue = "2m") Duration maxDuration) {
-        this(directory, processor, stateStore, (MailTransport) transport, scheduler, ownerNotifier, meterRegistry, maxMessagesPerPoll, maxDuration);
+        this(directory, processor, stateStore, transports.routing(), scheduler, ownerNotifier, meterRegistry, maxMessagesPerPoll, maxDuration);
     }
 
     /** For tests: any transport. */

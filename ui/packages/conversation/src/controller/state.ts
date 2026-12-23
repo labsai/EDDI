@@ -25,6 +25,8 @@ import type {
 
 /** An attachment a sent message shows (name, type, size, a local preview). */
 export interface MessageAttachment {
+  /** The stored file, so a host can act on it (Workforce's "Save to library"). */
+  storageRef?: string;
   fileName: string;
   mimeType?: string;
   sizeBytes?: number;

@@ -551,6 +551,17 @@ export const READ_ENDPOINTS: readonly string[] = [
   // `…/mailbox-grants/unlink` (it stops an integration reading mail): both stay
   // the admin's, on the connection's page.
   "GET /connections/{name}/mailbox-grants",
+  // --- the document library (WP-5a.6) ---
+  // The caller's own library, or a team's (`team=team:<path>`; an administrator
+  // reaches every team's): titles, sizes, processing state and dates, never a
+  // document's text. For "why does the agent not find this file", "is it still
+  // being processed", "when is it deleted". Deliberately NOT granted: the
+  // download (`…/{ref}/content`), adding, removing, restoring and moving, which
+  // the backend refuses to an agent's tool call for a team anyway, and the team
+  // settings, which are the administrator's, on the Team libraries page.
+  "GET /documentlibrary/documents",
+  "GET /documentlibrary/documents/{ref}",
+  // --- end WP-5a.6 ---
 ] as const;
 
 /**

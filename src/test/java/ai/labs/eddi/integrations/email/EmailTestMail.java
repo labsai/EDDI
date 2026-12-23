@@ -115,6 +115,8 @@ final class EmailTestMail {
         boolean processed;
         final AtomicInteger fetches = new AtomicInteger();
         long reportedSize = -1;
+        /** When set, every fetch fails with this category. */
+        MailboxException.Category failFetch;
 
         Polled(long uid, byte[] raw, String envelopeId, Instant internalDate, boolean processed) {
             this.uid = uid;
@@ -157,6 +159,9 @@ final class EmailTestMail {
         @Override
         public byte[] fetchRaw(long maxBytes) throws MailboxException {
             fetches.incrementAndGet();
+            if (failFetch != null) {
+                throw new MailboxException(failFetch, "fetch failed", null);
+            }
             if (raw.length > maxBytes) {
                 throw new MailboxException(MailboxException.Category.TOO_LARGE, "too large", null);
             }

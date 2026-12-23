@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.connections.settings;
 
+import org.bson.conversions.Bson;
+import ai.labs.eddi.engine.org.OrgCollections;
 import com.mongodb.client.MongoCollection;
 import com.mongodb.client.MongoDatabase;
 import com.mongodb.client.model.Filters;
@@ -46,9 +48,23 @@ public class MongoConnectionSettingsStore implements IConnectionSettingsStore {
         this.settings = database.getCollection(COLLECTION);
     }
 
+    /**
+     * Every filter on this store's collection goes through
+     * {@link OrgCollections#filter}: unchanged before the marker, limited to the
+     * bound org after it (plan §8.3).
+     */
+    private static Bson scoped(Bson filter) {
+        return OrgCollections.filter(filter);
+    }
+
+    /** Every document this store writes carries the bound org (plan §8.1). */
+    private static Document stamped(Document document) {
+        return OrgCollections.stamp(document);
+    }
+
     @Override
     public Optional<StoredConnectionSettings> read(String tenantId) {
-        Document document = settings.find(Filters.eq(FIELD_ID, tenantId)).first();
+        Document document = settings.find(scoped(Filters.eq(FIELD_ID, tenantId))).first();
         if (document == null) {
             return Optional.empty();
         }
@@ -70,7 +86,7 @@ public class MongoConnectionSettingsStore implements IConnectionSettingsStore {
         putIfSet(document, FIELD_ALLOW_PLAINTEXT_REMOTE_ORIGINS, model.getAllowPlaintextRemoteOrigins());
         putIfSet(document, FIELD_UPDATED_AT, stored.updatedAt() == null ? null : Date.from(stored.updatedAt()));
         putIfSet(document, FIELD_UPDATED_BY, stored.updatedBy());
-        settings.replaceOne(Filters.eq(FIELD_ID, tenantId), document, new ReplaceOptions().upsert(true));
+        settings.replaceOne(scoped(Filters.eq(FIELD_ID, tenantId)), stamped(document), new ReplaceOptions().upsert(true));
     }
 
     private static void putIfSet(Document document, String key, Object value) {
