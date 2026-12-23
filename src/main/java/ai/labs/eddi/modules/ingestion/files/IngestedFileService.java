@@ -229,6 +229,7 @@ public class IngestedFileService {
                     continue;
                 }
                 mimeType = mediaType;
+                int storedBefore = accepted.size();
                 try {
                     RejectedFile refused = storeWithinLimits(sourceKey, source, fileName, fileId, mimeType, content,
                             accepted);
@@ -238,7 +239,10 @@ public class IngestedFileService {
                 } catch (IIngestedFileStore.IngestedFileStoreException e) {
                     LOGGER.errorf(e, "Could not store an uploaded file for source '%s'",
                             LogSanitizer.sanitize(source.getName()));
-                    rejected.add(new RejectedFile(fileName, "This file could not be stored. Try again."));
+                    // As below: stored before the failure, it is in the accepted list only.
+                    if (accepted.size() == storedBefore) {
+                        rejected.add(new RejectedFile(fileName, "This file could not be stored. Try again."));
+                    }
                 }
                 continue;
             }

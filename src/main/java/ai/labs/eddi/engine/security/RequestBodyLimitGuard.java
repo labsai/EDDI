@@ -55,6 +55,16 @@ import java.util.regex.Pattern;
  * this filter alone, so it is reported at startup with a WARN naming both
  * settings and the ceiling it needs — a 60 MiB attachment needs about 81 MB.
  *
+ * <h2>Large attachment uploads</h2>
+ * <p>
+ * While {@code eddi.attachments.large.max-size-bytes} is positive, a
+ * {@code POST} to the multipart attachment route
+ * ({@link #SIZED_LARGE_BODY_PATHS}) may declare up to that limit plus 1 MB of
+ * multipart framing, still capped by the HTTP layer's ceiling. It keeps the 411
+ * rule below: a large upload's quota is reserved from its declared length. A
+ * WARN at startup names both settings when the ceiling cannot carry the large
+ * limit.
+ *
  * <h2>Bodies without a length</h2>
  * <p>
  * A chunked request declares nothing to judge. Counting its bytes as they
@@ -92,6 +102,17 @@ public class RequestBodyLimitGuard {
      */
     static final Pattern LARGE_BODY_PATHS = Pattern.compile("^/ragstore/rags/[^/]+/sources/[^/]+/files/?$");
 
+    /**
+     * {@code POST /conversations/{conversationId}/attachments} — the multipart
+     * attachment upload, which may carry a large file once
+     * {@code eddi.attachments.large.max-size-bytes} is positive (WP-4.5). Unlike
+     * {@link #LARGE_BODY_PATHS} it gets the <b>size</b> carve-out only: an unsized
+     * (chunked) body is still refused with 411, because the quota reservation needs
+     * a declared length before the first byte. With the feature off it is an
+     * ordinary path.
+     */
+    static final Pattern SIZED_LARGE_BODY_PATHS = Pattern.compile("^/conversations/[^/]+/attachments/?$");
+
     /** The Slack webhooks, held to {@code eddi.slack.max-body-bytes}. */
     static final Pattern SLACK_WEBHOOK_PATHS = Pattern.compile("^/integrations/slack/(events|interactive)/?$");
 
@@ -116,6 +137,16 @@ public class RequestBodyLimitGuard {
     @ConfigProperty(name = "eddi.attachments.max-size-bytes", defaultValue = "20971520")
     long attachmentMaxBytes = 20_971_520L;
 
+    /**
+     * The largest large upload; {@code 0} (the default) turns large uploads, and
+     * with them the attachment route's carve-out, off.
+     */
+    @ConfigProperty(name = "eddi.attachments.large.max-size-bytes", defaultValue = "0")
+    long largeUploadMaxBytes = 0L;
+
+    /** Room for the multipart framing around a large file. */
+    static final long MULTIPART_OVERHEAD_BYTES = MEGABYTE;
+
     @ConfigProperty(name = "eddi.http.limits.refuse-unsized-bodies", defaultValue = "true")
     boolean refuseUnsizedBodies = true;
 
@@ -128,6 +159,10 @@ public class RequestBodyLimitGuard {
         String conflict = ceilingConflict();
         if (conflict != null) {
             LOGGER.warn(conflict);
+        }
+        String largeConflict = largeUploadCeilingConflict();
+        if (largeConflict != null) {
+            LOGGER.warn(largeConflict);
         }
     }
 
@@ -145,7 +180,7 @@ public class RequestBodyLimitGuard {
             refuse(context, 413, "The request body is larger than this endpoint accepts (" + small + " bytes).");
             return;
         }
-        long limit = effectiveLimit();
+        long limit = isSizedLargeUpload(context) ? largeUploadLimit() : effectiveLimit();
         if (declared > limit) {
             refuse(context, 413, "The request body is larger than this endpoint accepts ("
                     + limit / (1024 * 1024) + " MB).");
@@ -185,6 +220,43 @@ public class RequestBodyLimitGuard {
                 + ceiling / MEGABYTE + " MB: such requests are refused with a bare 413 before any endpoint "
                 + "sees them. Raise quarkus.http.limits.max-body-size to at least " + neededMb
                 + "M, or lower eddi.attachments.max-size-bytes.";
+    }
+
+    /**
+     * The attachment route's limit while large uploads are on: the largest large
+     * file plus its multipart framing — but never more than the HTTP layer's
+     * ceiling lets through, nor less than the ordinary limit.
+     */
+    long largeUploadLimit() {
+        long wanted = Math.max(effectiveLimit(), saturatedAdd(largeUploadMaxBytes, MULTIPART_OVERHEAD_BYTES));
+        return Math.min(wanted, ceiling());
+    }
+
+    /**
+     * Why a large upload at {@code eddi.attachments.large.max-size-bytes} cannot
+     * arrive, or null when it can (or large uploads are off): its multipart body
+     * needs more than {@code quarkus.http.limits.max-body-size}, which refuses the
+     * request before this filter or the endpoint sees it.
+     */
+    String largeUploadCeilingConflict() {
+        if (largeUploadMaxBytes <= 0) {
+            return null;
+        }
+        long needed = saturatedAdd(largeUploadMaxBytes, MULTIPART_OVERHEAD_BYTES);
+        long ceiling = ceiling();
+        if (needed <= ceiling) {
+            return null;
+        }
+        long neededMb = (needed + MEGABYTE - 1) / MEGABYTE;
+        return "eddi.attachments.large.max-size-bytes=" + largeUploadMaxBytes + " allows large uploads whose multipart body "
+                + "needs about " + neededMb + " MB, but quarkus.http.limits.max-body-size is " + ceiling / MEGABYTE
+                + " MB: such uploads are refused with a bare 413 before any endpoint sees them. Raise "
+                + "quarkus.http.limits.max-body-size to at least " + neededMb + "M, or lower eddi.attachments.large.max-size-bytes.";
+    }
+
+    private static long saturatedAdd(long a, long b) {
+        long sum = a + b;
+        return sum < a ? Long.MAX_VALUE : sum;
     }
 
     /** What an attachment at the limit takes base64-encoded in a JSON body. */
@@ -233,6 +305,18 @@ public class RequestBodyLimitGuard {
             return slackMaxBodyBytes > 0 ? slackMaxBodyBytes : 0;
         }
         return 0;
+    }
+
+    /**
+     * A POST to the multipart attachment route while large uploads are on: the size
+     * limit is raised, the 411 rule still applies.
+     */
+    private boolean isSizedLargeUpload(RoutingContext context) {
+        if (largeUploadMaxBytes <= 0 || !"POST".equals(context.request().method().name())) {
+            return false;
+        }
+        String path = relativeToRoot(context.normalizedPath());
+        return path != null && SIZED_LARGE_BODY_PATHS.matcher(path).matches();
     }
 
     private boolean mayCarryLargeBody(RoutingContext context) {

@@ -447,6 +447,7 @@
     "POST /connectionstore/connections/{id}",
     "POST /connectionstore/connections/{id}/currentversion",
     "POST /conversations/{conversationId}/attachments",
+    "POST /conversations/{conversationId}/attachments/from-url",
     "POST /conversationstore/conversations/end",
     "POST /conversationstore/conversations/end-inactive",
     "POST /descriptorstore/descriptors/{id}/shares",

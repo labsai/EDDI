@@ -1357,7 +1357,7 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
                     fenced("queue a document", sourceId, documentId, runId);
                     outcomes[i] = EnqueueOutcome.FENCED;
                     continue;
-                } else if (isEqualWork(row, request.versionToken())) {
+                } else if (isEqualWork(row, request)) {
                     writes.add(new UpdateOneModel<>(ownedDocument(sourceId, documentId, runId),
                             request.folderChain() == null
                                     ? Updates.set(FIELD_LAST_RUN_ID, runId)
@@ -1367,7 +1367,7 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
                 } else {
                     writes.add(new UpdateOneModel<>(
                             Filters.and(ownedDocument(sourceId, documentId, runId),
-                                    Filters.nor(equalWork(request.versionToken()))),
+                                    Filters.nor(equalWork(request))),
                             rearm(runId, request, now)));
                     outcomes[i] = EnqueueOutcome.QUEUED;
                 }
@@ -1395,22 +1395,29 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
      * — or done for a document never ingested (a file with no text), which
      * re-queueing would only download again.
      */
-    private static Bson equalWork(String versionToken) {
+    private static Bson equalWork(WorkRequest request) {
+        Bson token = Filters.eq(FIELD_WORK_TOKEN, request.versionToken());
         return Filters.and(
                 Filters.or(
                         Filters.in(FIELD_WORK_STATE, WorkState.PENDING.name(), WorkState.CLAIMED.name(),
                                 WorkState.POISON.name()),
                         Filters.and(Filters.eq(FIELD_WORK_STATE, WorkState.DONE.name()),
                                 Filters.eq(FIELD_LAST_INGESTED_AT, null))),
-                Filters.eq(FIELD_WORK_TOKEN, versionToken));
+                // Every deletion has one token, so its payload tells a real one from a
+                // media withdrawal it must replace.
+                DELETE_TOKEN.equals(request.versionToken())
+                        ? Filters.and(token, Filters.eq(FIELD_WORK_PAYLOAD, request.payload()))
+                        : token);
     }
 
     /** {@link #equalWork}, judged on a row already read. */
-    private static boolean isEqualWork(Document row, String versionToken) {
+    private static boolean isEqualWork(Document row, WorkRequest request) {
         WorkState state = WorkState.parse(row.getString(FIELD_WORK_STATE));
         boolean pending = state == WorkState.PENDING || state == WorkState.CLAIMED || state == WorkState.POISON;
         boolean doneNeverIngested = state == WorkState.DONE && row.get(FIELD_LAST_INGESTED_AT) == null;
-        return (pending || doneNeverIngested) && Objects.equals(row.getString(FIELD_WORK_TOKEN), versionToken);
+        return (pending || doneNeverIngested) && Objects.equals(row.getString(FIELD_WORK_TOKEN), request.versionToken())
+                && (!DELETE_TOKEN.equals(request.versionToken())
+                        || Objects.equals(row.getString(FIELD_WORK_PAYLOAD), request.payload()));
     }
 
     private static Bson rearm(String runId, WorkRequest request, Instant now) {

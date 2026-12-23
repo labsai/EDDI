@@ -2868,7 +2868,7 @@
       "media": "メディア",
       "mediaCounts": "インデックスした画像：{{segments}}、キャプションなし：{{companionFailed}}、スキップ：{{skipped}}",
       "mediaCallsLabel": "メディア呼び出し",
-      "mediaCalls": "画像埋め込み：{{nativeEmbeds}}、キャプション呼び出し：{{captionCalls}}（推定コストには含まれません）、次回の実行に持ち越したキャプション：{{captionsPending}}",
+      "mediaCalls": "画像埋め込み：{{nativeEmbeds}}、キャプション呼び出し：{{captionCalls}}、次回の実行に持ち越したキャプション：{{captionsPending}}",
       "feedStarted": "ソース全体を一覧し、一覧の前の時点から変更の読み取りを開始しました",
       "feedNotStarted": "ソース全体を一覧取得しましたが、変更を読み取るための開始点を取得できませんでした。次回の実行で再試行します",
       "feedApplied": "前回の実行以降の変更のみを読み取りました（フィード内 {{changes}} 件）。一覧は行っていません",

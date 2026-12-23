@@ -126,6 +126,14 @@ public interface DiscoveryContext {
     }
 
     /**
+     * {@link #reportSkipped} for a media file (an image), which the run also counts
+     * among its skipped media.
+     */
+    default void reportMediaSkipped(String documentId, String reason) {
+        reportSkipped(documentId, reason);
+    }
+
+    /**
      * What this source's configured scope resolved to, as the connector last
      * recorded it with {@link #recordResolvedScope} — an opaque string only the
      * connector reads. A Google Drive source keeps the folder id each configured

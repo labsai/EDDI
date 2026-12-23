@@ -2868,7 +2868,7 @@
       "media": "媒体",
       "mediaCounts": "已索引图片：{{segments}}，无描述：{{companionFailed}}，已跳过：{{skipped}}",
       "mediaCallsLabel": "媒体调用",
-      "mediaCalls": "图片嵌入：{{nativeEmbeds}}，描述调用：{{captionCalls}}，未计入估算成本；留待下次运行的描述：{{captionsPending}}",
+      "mediaCalls": "图片嵌入：{{nativeEmbeds}}，描述调用：{{captionCalls}}；留待下次运行的描述：{{captionsPending}}",
       "feedStarted": "已列出整个来源，并从列出之前的时间点开始读取其变更",
       "feedNotStarted": "已列出整个来源，但未能获取读取其更改的起点；下次运行将重试",
       "feedApplied": "只读取了上次运行以来的变更（源中 {{changes}} 条）；未进行列出",

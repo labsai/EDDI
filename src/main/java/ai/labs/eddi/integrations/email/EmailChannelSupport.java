@@ -37,7 +37,6 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
@@ -780,7 +779,7 @@ public class EmailChannelSupport {
         if (pseudonymizer == null || !pseudonymizer.isResolvable()) {
             return "an address";
         }
-        return pseudonymizer.get().pseudonymFor(normalized.toLowerCase(Locale.ROOT));
+        return pseudonymizer.get().pseudonymFor(AddressNormalizer.lowerCase(normalized));
     }
 
     private IEmailSuppressionStore requireSuppressions() {
