@@ -78,7 +78,8 @@ import {
 } from "@eddi/app-kit/lib/api/attachments";
 import { toSentAttachment, useAttachmentStaging } from "@eddi/app-kit/hooks/use-attachment-staging";
 import { useAttachmentLimits } from "@eddi/app-kit/hooks/use-attachment-limits";
-import { AttachByLink, composerRowClasses } from "@eddi/app-kit/components/chat/attach-by-link";
+import { AttachByLink } from "@eddi/app-kit/components/chat/attach-by-link";
+import { composerRowClasses } from "@eddi/app-kit/lib/composer-row";
 import { AttachmentReadingNote, PendingAttachmentChip } from "@eddi/app-kit/components/chat/attachment-chip";
 import { getAgentDescriptors } from "@eddi/app-kit/lib/api/agents";
 import { useWorkforceThreads } from "@/hooks/use-workforce-threads";

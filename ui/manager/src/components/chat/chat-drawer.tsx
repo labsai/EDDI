@@ -14,7 +14,8 @@ import {
 import { ChatMessage } from "@eddi/app-kit/components/chat/chat-message";
 import { GuardrailActivity } from "@eddi/app-kit/components/chat/guardrail-activity";
 import { ChatActivity } from "@eddi/app-kit/components/chat/chat-activity";
-import { AttachByLink, composerRowClasses } from "@eddi/app-kit/components/chat/attach-by-link";
+import { AttachByLink } from "@eddi/app-kit/components/chat/attach-by-link";
+import { composerRowClasses } from "@eddi/app-kit/lib/composer-row";
 import { FileDropOverlay, PendingAttachmentChip } from "@eddi/app-kit/components/chat/attachment-chip";
 import { StreamingToggle } from "@eddi/app-kit/components/chat/streaming-toggle";
 import { DebugDrawer as DebugPanel } from "@eddi/app-kit/components/debugger/debug-drawer";

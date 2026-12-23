@@ -9,6 +9,7 @@ import { MessageAttachments } from "@eddi/app-kit/components/chat/chat-message";
 import { PendingAttachmentChip } from "@eddi/app-kit/components/chat/attachment-chip";
 import { toSentAttachment, useAttachmentStaging, type ReadyAttachment } from "@eddi/app-kit/hooks/use-attachment-staging";
 import { useChatStore } from "@eddi/app-kit/hooks/use-chat";
+import { uploadAttachment, UPLOAD_CANCELLED } from "@eddi/app-kit/lib/api/attachments";
 
 const MB = 1024 * 1024;
 const LIMITS = {
@@ -167,6 +168,16 @@ describe("adding a file by link", () => {
     await act(async () => answer());
     await waitFor(() => expect(deleted).toEqual(["late"]));
     expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it("sends nothing for a small file that was cancelled before", async () => {
+    const uploads = vi.fn();
+    server.use(http.post("*/conversations/conv1/attachments", () => (uploads(), HttpResponse.json({}, { status: 201 }))));
+    const file = new File(["x"], "a.txt", { type: "text/plain" });
+    await expect(uploadAttachment("conv1", file, undefined, AbortSignal.abort())).rejects.toMatchObject({
+      code: UPLOAD_CANCELLED,
+    });
+    expect(uploads).not.toHaveBeenCalled();
   });
 
   it("says why the server could not fetch it, and tries again on request", async () => {

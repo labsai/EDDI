@@ -6,7 +6,8 @@ import { Button } from "@eddi/ui";
 import { ChatActivity } from "@eddi/app-kit/components/chat/chat-activity";
 import { InputHint } from "@eddi/app-kit/components/chat/input-hint";
 import { ApprovalCard } from "@/components/hitl/approval-card";
-import { AttachByLink, composerRowClasses } from "@eddi/app-kit/components/chat/attach-by-link";
+import { AttachByLink } from "@eddi/app-kit/components/chat/attach-by-link";
+import { composerRowClasses } from "@eddi/app-kit/lib/composer-row";
 import { FileDropOverlay, PendingAttachmentChip } from "@eddi/app-kit/components/chat/attachment-chip";
 import { MessageAttachments } from "@eddi/app-kit/components/chat/chat-message";
 import {

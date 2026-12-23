@@ -33,7 +33,8 @@ import {
   type AttachmentStaging,
   type PendingAttachment,
 } from "../../hooks/use-attachment-staging";
-import { AttachByLink, composerRowClasses } from "./attach-by-link";
+import { AttachByLink } from "./attach-by-link";
+import { composerRowClasses } from "../../lib/composer-row";
 import { FileDropOverlay, PendingAttachmentChip } from "./attachment-chip";
 import { ChatMessage } from "./chat-message";
 import { ChatRatingCard } from "./chat-rating";
