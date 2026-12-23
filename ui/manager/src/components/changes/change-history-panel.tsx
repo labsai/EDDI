@@ -115,7 +115,7 @@ function ChangeList({
     if (status === 404) {
       return (
         <p className="text-sm text-muted-foreground" data-testid="change-history-unavailable">
-          {t("changeHistory.unavailable", "This EDDI server does not offer a change history.")}
+          {t("changeHistory.unavailable", "This {{productName}} server does not offer a change history.")}
         </p>
       );
     }
@@ -135,7 +135,7 @@ function ChangeList({
       <p className="text-sm text-muted-foreground" data-testid="change-history-empty">
         {t(
           "changeHistory.empty",
-          "No changes recorded. EDDI records changes since version 6.8; versions written before that have no entry.",
+          "No changes recorded. {{productName}} records changes since server version 6.8; versions written before that have no entry.",
         )}
       </p>
     );
@@ -183,7 +183,7 @@ function ChangeList({
         <p className="text-xs text-muted-foreground" data-testid="change-history-starts-late">
           {t(
             "changeHistory.startsLate",
-            "Versions before v{{version}} have no entry: they were written before EDDI recorded changes.",
+            "Versions before v{{version}} have no entry: they were written before {{productName}} recorded changes.",
             { version: oldest },
           )}
         </p>
@@ -259,7 +259,7 @@ function ChangeRow({
 }
 
 function actorName(t: TFunction, change: ConfigChange): string {
-  if (change.actorLabel === "system") return t("changeHistory.actor.system", "EDDI itself");
+  if (change.actorLabel === "system") return t("changeHistory.actor.system", "{{productName}} itself");
   if (change.actorLabel === "anonymous") return t("changeHistory.actor.anonymous", "Anonymous (sign-in was off)");
   // An administrator gets the raw principal, which still says who it was.
   return change.actorLabel ?? change.actor ?? t("changeHistory.actor.unknown", "Unknown person");

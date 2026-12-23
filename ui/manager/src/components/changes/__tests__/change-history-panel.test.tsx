@@ -114,14 +114,14 @@ describe("ChangeHistoryPanel", () => {
     answer([]);
     renderPanel();
     await open();
-    expect(await screen.findByTestId("change-history-empty")).toHaveTextContent("since version 6.8");
+    expect(await screen.findByTestId("change-history-empty")).toHaveTextContent("EDDI records changes since server version 6.8");
   });
 
   it("says which older versions have no entry", async () => {
     answer([row({ resourceVersion: 7 }), row({ resourceVersion: 6 })]);
     renderPanel({ currentVersion: 7, latestVersion: 7 });
     await open();
-    expect(await screen.findByTestId("change-history-starts-late")).toHaveTextContent("v6");
+    expect(await screen.findByTestId("change-history-starts-late")).toHaveTextContent("v6 have no entry: they were written before EDDI recorded changes");
   });
 
   it("loads older pages on demand", async () => {
