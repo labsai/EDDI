@@ -511,7 +511,7 @@ Dream cycles consume LLM tokens. Use `maxCostPerRun` (in the **Agent Configurati
 
 When the budget is exceeded, the agent stops processing. This prevents runaway costs on large memory stores.
 
-> **Tip:** Use a cheaper model (e.g., `claude-sonnet-4-6` or `gpt-4o-mini`) for dream consolidation — the task doesn't require top-tier reasoning.
+> **Tip:** Use a cheaper model (e.g., `claude-sonnet-4-6` or `gpt-6-luna`) for dream consolidation — the task doesn't require top-tier reasoning.
 
 ## Fire Logging
 

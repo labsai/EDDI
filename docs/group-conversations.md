@@ -212,9 +212,9 @@ the raw entries:
   "maxRecentEntries": 30,
   "summarizeOverflow": true,
   "llmProvider": "openai",
-  "llmModel": "gpt-4o-mini",
-  "inputPricePer1M": 0.15,
-  "outputPricePer1M": 0.60
+  "llmModel": "gpt-6-luna",
+  "inputPricePer1M": 0.10,
+  "outputPricePer1M": 0.50
 }
 ```
 
@@ -253,9 +253,9 @@ said:
 "stanceSummary": {
   "maxChars": 160,
   "llmProvider": "openai",
-  "llmModel": "gpt-4o-mini",
-  "inputPricePer1M": 0.15,
-  "outputPricePer1M": 0.60,
+  "llmModel": "gpt-6-luna",
+  "inputPricePer1M": 0.10,
+  "outputPricePer1M": 0.50,
   "maxInputChars": 8000,
   "maxEntryChars": 2000
 }
@@ -1648,7 +1648,7 @@ Guardrails for dynamic agent creation are configured per-group via `AgentGroupCo
     "allowedProviders": ["anthropic", "openai"],
     "allowedModels": {
       "anthropic": ["claude-sonnet-4-6"],
-      "openai": ["gpt-4o"]
+      "openai": ["gpt-6.2-sol"]
     }
   }
 }
@@ -1770,8 +1770,8 @@ values after inheritance and defaults are applied, not the raw arguments. Omitti
   means *no restriction for that provider*.
 - **No provider named**: the model is about to be paired with the default
   provider, so that provider must itself appear in `allowedModels`. A config
-  restricting `openai` to `gpt-4o-mini` will not silently build an *anthropic*
-  agent running `gpt-4o-mini`.
+  restricting `openai` to `gpt-6-luna` will not silently build an *anthropic*
+  agent running `gpt-6-luna`.
 
 #### Cost ceilings across delegations
 

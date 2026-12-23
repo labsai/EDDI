@@ -1,6 +1,6 @@
 # Microsoft Teams Integration
 
-> **Since**: v6.7.0
+> **Since**: v6.8.0
 
 A **Teams integration** connects an EDDI agent to Microsoft Teams through an Azure Bot. People chat with the bot in
 personal chats, group chats and channel threads, and every message they send starts one agent turn; the answer is

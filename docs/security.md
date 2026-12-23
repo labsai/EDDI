@@ -1491,7 +1491,7 @@ Tool Call ──▶ Rate Limiter ──▶ Cache Check ──▶ Execute Tool �
       "enforceBudget": true,
       "parameters": {
         "apiKey": "...",
-        "modelName": "gpt-4o",
+        "modelName": "gpt-6.2-sol",
         "systemMessage": "You are a helpful assistant."
       }
     }
