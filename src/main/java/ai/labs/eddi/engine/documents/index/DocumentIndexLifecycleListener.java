@@ -10,6 +10,7 @@ import ai.labs.eddi.engine.documents.index.DocumentIndexDirectory.Index;
 import ai.labs.eddi.engine.documents.index.DocumentIndexEligibility.Reference;
 import ai.labs.eddi.engine.documents.job.DocumentJob;
 import ai.labs.eddi.engine.documents.job.IDocumentJobStore;
+import ai.labs.eddi.engine.org.OrgPropagation;
 import ai.labs.eddi.modules.rag.RagIngestionService;
 import ai.labs.eddi.modules.rag.RagIngestionService.DeleteOutcome;
 import jakarta.annotation.Priority;
@@ -97,7 +98,8 @@ public class DocumentIndexLifecycleListener {
         this.ingestion = ingestion;
         this.jobs = jobs;
         this.indexing = indexing;
-        this.retries = retries;
+        // A retry runs under the org of the event it belongs to.
+        this.retries = OrgPropagation.wrap(retries);
         this.retryDelay = retryDelay;
     }
 

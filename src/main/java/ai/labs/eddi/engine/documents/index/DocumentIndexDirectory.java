@@ -9,6 +9,8 @@ import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.configs.rag.IRagStore;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.datastore.IResourceStore;
+import ai.labs.eddi.engine.org.OrgContext;
+import ai.labs.eddi.engine.org.OrgId;
 import ai.labs.eddi.utils.RestUtilities;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -19,6 +21,8 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
@@ -51,6 +55,10 @@ public class DocumentIndexDirectory {
     public record Index(String id, RagConfiguration config) {
     }
 
+    /** What {@link #cached()} holds for one org. */
+    private record Listing(List<Index> indexes, Instant at) {
+    }
+
     /**
      * Thrown when the listing is incomplete; erasure then reports a failed step.
      */
@@ -63,8 +71,7 @@ public class DocumentIndexDirectory {
     private final IRagStore ragStore;
     private final IDocumentDescriptorStore descriptors;
     private final Clock clock;
-    private volatile List<Index> cached;
-    private volatile Instant cachedAt;
+    private final Map<OrgId, Listing> cached = new ConcurrentHashMap<>();
 
     @Inject
     public DocumentIndexDirectory(IRagStore ragStore, IDocumentDescriptorStore descriptors) {
@@ -131,25 +138,30 @@ public class DocumentIndexDirectory {
         if (!unreadable.isEmpty()) {
             throw new IncompleteListingException(unreadable.size() + " RAG configuration(s) could not be read");
         }
-        List<Index> result = List.copyOf(indexes);
-        cached = result;
-        cachedAt = clock.instant();
-        return result;
+        return List.copyOf(indexes);
     }
 
     /**
      * {@link #all()}, reused for {@link #CACHE_TTL}: for the observers of every
      * deleted root, which a conversation's erasure fires once per file. Callers
      * that need the indexes named by a root's own jobs add those (an index created
-     * within the TTL is then still covered).
+     * within the TTL is then still covered). Held per org: one org never sees
+     * another's indexes.
      */
     public List<Index> cached() {
-        List<Index> held = cached;
-        Instant at = cachedAt;
-        if (held != null && at != null && clock.instant().isBefore(at.plus(CACHE_TTL))) {
-            return held;
+        OrgId org = OrgContext.require();
+        Listing held = cached.get(org);
+        if (held != null && fresh(held)) {
+            return held.indexes();
         }
-        return all();
+        List<Index> indexes = all();
+        cached.values().removeIf(listing -> !fresh(listing));
+        cached.put(org, new Listing(indexes, clock.instant()));
+        return indexes;
+    }
+
+    private boolean fresh(Listing listing) {
+        return clock.instant().isBefore(listing.at().plus(CACHE_TTL));
     }
 
     /** The current version of one configuration, when it is a document index. */
