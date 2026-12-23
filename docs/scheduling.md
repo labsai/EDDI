@@ -917,7 +917,7 @@ Each fire, on whichever node holds the schedule's claim, runs four independent s
    `eddi.documents.team-library.orphan-grace-days` (90) its documents are deleted. Only a positive answer
    that the team is gone counts, asked again before every batch of deletions: when the user directory is off,
    fails or knows no team at all, nothing changes. A pass looks at up to 500 libraries, those checked
-   longest ago first, with one batch budget for all of them.
+   longest ago first, with one budget of 10 batches for all of them; a library with nothing due uses none of it.
 4. **Pending bytes.** Retries the due blob deletions: a document whose bytes its blob backend could not
    delete leaves a tombstone, and this step finishes it even when nothing else is due and no file is
    written or deleted. A tombstone that fails again backs off, by at most an hour, so it can skip a pass.

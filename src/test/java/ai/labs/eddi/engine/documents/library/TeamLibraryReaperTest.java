@@ -268,6 +268,19 @@ class TeamLibraryReaperTest {
     }
 
     @Test
+    @DisplayName("libraries with nothing due cost no budget: one pass checks them all")
+    void idleLibrariesCostNothing() {
+        for (int i = 0; i < 40; i++) {
+            TeamSpace team = TeamSpace.parse("team-" + i).orElseThrow();
+            register.note(team.ownerKey(), team.spaceId());
+            register.markOrphaned(team.ownerKey(), START.minus(Duration.ofDays(100)));
+            when(spaces.lookup(team.spaceId())).thenReturn(State.GONE);
+        }
+        reapOn(0);
+        assertEquals(41, register.checked.size());
+    }
+
+    @Test
     @DisplayName("an unreadable register is a failed step; with the team library off nothing is looked at")
     void registerDownOrOff() {
         document("stale", ENG, START.minus(Duration.ofDays(400)), false);

@@ -232,7 +232,10 @@ public class DocumentLibraryReaper {
         }
     }
 
-    /** How many more batches a step may read; shared by the teams of one pass. */
+    /**
+     * How many more batches with something in them a step may handle; shared by the
+     * teams of one pass.
+     */
     static final class Budget {
         private int batches;
 
@@ -240,8 +243,8 @@ public class DocumentLibraryReaper {
             this.batches = batches;
         }
 
-        boolean take() {
-            return batches-- > 0;
+        void take() {
+            batches--;
         }
 
         boolean spent() {
@@ -258,8 +261,13 @@ public class DocumentLibraryReaper {
      */
     static void step(IAttachmentStore store, MeterRegistry meterRegistry, String reason, Function<Integer, List<LibraryEntry>> dueFrom,
                      StillDue stillDue, Counts counts, Budget budget, Consumer<LibraryEntry> onDeleted) {
-        while (budget.take()) {
+        while (!budget.spent()) {
             List<LibraryEntry> page = dueFrom.apply(counts.failed);
+            if (page.isEmpty()) {
+                // Costs nothing: most of the teams that share a budget have nothing due.
+                return;
+            }
+            budget.take();
             for (LibraryEntry listed : page) {
                 try {
                     Optional<LibraryEntry> current = store.getLibraryEntry(listed.ownerKey(), listed.storageRef());
