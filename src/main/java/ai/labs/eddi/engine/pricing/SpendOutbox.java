@@ -51,7 +51,10 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * <li><b>Exactly once.</b> The counters take each charge id once, in the same
  * atomic write as the amount, so a charge may be posted again after an answer
  * was lost, after a crash between posting and removing the row, or by another
- * node.</li>
+ * node. The {@link SpendEvent} has no such id: it is delivered by whoever
+ * removes the row, so it is lost when the answer to that is, and delivered
+ * twice when a charge is stored, posted by another node and then stored again
+ * because the answer to the first write was lost.</li>
  * <li><b>Outage of the outbox itself.</b> It usually shares the counters'
  * database, so the row can fail to be written too. Such charges wait in memory
  * on this node, at most {@link #MAX_IN_MEMORY}, and every {@link #sweep} and an
@@ -97,6 +100,13 @@ public class SpendOutbox {
     /** Everything that may write a user id, for the erasure's drain barrier. */
     private final DrainBarrier barrier = new DrainBarrier();
     private volatile Instant checksPausedUntil = Instant.MIN;
+
+    /**
+     * How long new charges go straight to memory after the outbox could not be
+     * written: the caller would wait out one more driver timeout per charge.
+     */
+    static final Duration WRITE_PAUSE = Duration.ofSeconds(10);
+    private volatile Instant writesPausedUntil = Instant.MIN;
 
     /** Oldest first; guarded by itself. */
     private final ArrayDeque<SpendCharge> inMemory = new ArrayDeque<>();
@@ -241,6 +251,7 @@ public class SpendOutbox {
     /** Posts what is waiting, on any node. Never throws. */
     public void sweep() {
         checksPausedUntil = Instant.MIN;
+        writesPausedUntil = Instant.MIN;
         flushMemory();
         if (store == null) {
             return;
@@ -383,6 +394,7 @@ public class SpendOutbox {
     @PreDestroy
     void storeBeforeShutdown() {
         if (store != null) {
+            writesPausedUntil = Instant.MIN;
             flushMemory();
             storeTenantChargesWithoutUser();
         }
@@ -418,7 +430,7 @@ public class SpendOutbox {
 
     /** Writes {@code charge} to the outbox; false when it has to wait in memory. */
     private boolean keep(SpendCharge charge, Check check) {
-        if (store == null || check.unknown()) {
+        if (store == null || check.unknown() || clock.instant().isBefore(writesPausedUntil)) {
             return false;
         }
         if (check.erased()) {
@@ -428,6 +440,7 @@ public class SpendOutbox {
         try {
             store.add(charge);
         } catch (RuntimeException e) {
+            writesPausedUntil = clock.instant().plus(WRITE_PAUSE);
             LOGGER.debugf("The spend outbox could not be written: %s", sanitize(e.getMessage()));
             return false;
         }

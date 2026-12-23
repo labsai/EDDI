@@ -12,6 +12,7 @@ import com.mongodb.MongoException;
 import com.mongodb.client.FindIterable;
 import com.mongodb.client.MongoCollection;
 import com.mongodb.client.MongoDatabase;
+import com.mongodb.client.model.Projections;
 import com.mongodb.client.model.FindOneAndUpdateOptions;
 import com.mongodb.client.model.IndexOptions;
 import com.mongodb.client.model.UpdateOptions;
@@ -634,6 +635,7 @@ class MongoTenantQuotaStoreTest {
                     .append("costMonth", costMonth);
 
             when(usageCollection.find(any(Bson.class))).thenReturn(findIterable);
+            when(findIterable.projection(Projections.exclude("chargeIds"))).thenReturn(findIterable);
             when(findIterable.first()).thenReturn(doc);
 
             UsageSnapshot snapshot = sut.getUsage(TENANT_ID);
@@ -649,6 +651,7 @@ class MongoTenantQuotaStoreTest {
         @DisplayName("should return empty snapshot when no usage document")
         void notFound() {
             when(usageCollection.find(any(Bson.class))).thenReturn(findIterable);
+            when(findIterable.projection(Projections.exclude("chargeIds"))).thenReturn(findIterable);
             when(findIterable.first()).thenReturn(null);
 
             UsageSnapshot snapshot = sut.getUsage(TENANT_ID);
@@ -684,6 +687,7 @@ class MongoTenantQuotaStoreTest {
                     .append("costMonth", "2026-02");
 
             when(usageCollection.find(any(Bson.class))).thenReturn(findIterable);
+            when(findIterable.projection(Projections.exclude("chargeIds"))).thenReturn(findIterable);
             when(findIterable.first()).thenReturn(doc);
 
             UsageSnapshot snapshot = pinned.getUsage(TENANT_ID);
@@ -705,6 +709,7 @@ class MongoTenantQuotaStoreTest {
             // No minuteStart, dayStart, costMonth, monthlyCostUsd
 
             when(usageCollection.find(any(Bson.class))).thenReturn(findIterable);
+            when(findIterable.projection(Projections.exclude("chargeIds"))).thenReturn(findIterable);
             when(findIterable.first()).thenReturn(doc);
 
             UsageSnapshot snapshot = sut.getUsage(TENANT_ID);
@@ -733,6 +738,7 @@ class MongoTenantQuotaStoreTest {
                     .append("monthlyCostUsd", 123.45);
 
             when(usageCollection.find(any(Bson.class))).thenReturn(findIterable);
+            when(findIterable.projection(Projections.exclude("chargeIds"))).thenReturn(findIterable);
             when(findIterable.first()).thenReturn(doc);
 
             double cost = sut.getMonthlyCost(TENANT_ID);
@@ -748,6 +754,7 @@ class MongoTenantQuotaStoreTest {
                     .append("monthlyCostUsd", 99.0);
 
             when(usageCollection.find(any(Bson.class))).thenReturn(findIterable);
+            when(findIterable.projection(Projections.exclude("chargeIds"))).thenReturn(findIterable);
             when(findIterable.first()).thenReturn(doc);
 
             double cost = sut.getMonthlyCost(TENANT_ID);
@@ -761,6 +768,7 @@ class MongoTenantQuotaStoreTest {
             Document doc = new Document().append("costMonth", null);
 
             when(usageCollection.find(any(Bson.class))).thenReturn(findIterable);
+            when(findIterable.projection(Projections.exclude("chargeIds"))).thenReturn(findIterable);
             when(findIterable.first()).thenReturn(doc);
 
             double cost = sut.getMonthlyCost(TENANT_ID);
@@ -772,6 +780,7 @@ class MongoTenantQuotaStoreTest {
         @DisplayName("should return 0.0 when no document found")
         void noDoc() {
             when(usageCollection.find(any(Bson.class))).thenReturn(findIterable);
+            when(findIterable.projection(Projections.exclude("chargeIds"))).thenReturn(findIterable);
             when(findIterable.first()).thenReturn(null);
 
             double cost = sut.getMonthlyCost(TENANT_ID);
@@ -798,6 +807,7 @@ class MongoTenantQuotaStoreTest {
                     .append("monthlyCostUsd", null);
 
             when(usageCollection.find(any(Bson.class))).thenReturn(findIterable);
+            when(findIterable.projection(Projections.exclude("chargeIds"))).thenReturn(findIterable);
             when(findIterable.first()).thenReturn(doc);
 
             double cost = sut.getMonthlyCost(TENANT_ID);

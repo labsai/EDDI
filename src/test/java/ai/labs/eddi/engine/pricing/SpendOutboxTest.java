@@ -245,6 +245,25 @@ class SpendOutboxTest {
         events.forEach(event -> assertNull(event.userId()));
     }
 
+    @Test
+    @DisplayName("after a failed outbox write the next charges go straight to memory, until the pause ends or a sweep runs")
+    void failedWritesPause() {
+        countersDown = true;
+        rows.down = true;
+        chargeOneDollar();
+        rows.down = false;
+        chargeOneDollar();
+        assertTrue(rows.rows().isEmpty(), "not asked again yet");
+        assertEquals(6, outbox.inMemoryCount());
+
+        clock.now = clock.now.plus(SpendOutbox.WRITE_PAUSE);
+        chargeOneDollar();
+        assertEquals(3, rows.rows().size());
+        outbox.sweep();
+        assertEquals(9, rows.rows().size());
+        assertEquals(0, outbox.inMemoryCount());
+    }
+
     private ErasureGuard guard(AsyncErasureWriter... writers) {
         return new ErasureGuard(tombstones, List.of(writers), new ErasureMetrics(new SimpleMeterRegistry()), Duration.ofDays(400),
                 Duration.ofMillis(300), Duration.ofMinutes(5), clock);

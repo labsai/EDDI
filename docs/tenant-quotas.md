@@ -98,14 +98,18 @@ waiting charges, once a minute:
 - **Once.** Each charge has an id that the counter stores together with the amount, so a charge whose
   answer was lost, or that two nodes post, counts once. MongoDB remembers the newest 1,000 ids per
   counter, PostgreSQL those of the last 7 days (tenant) or as long as the day's counter is kept.
-- **Spend events** (per-team budgets, analytics) are withheld until the counter has taken the charge,
-  and are never delivered twice.
+- **Spend events** (attribution for analytics; per-team budgets do not use them) are withheld until
+  the counter has taken the charge. They carry no such id, so one can be delivered twice when the answer
+  to storing a charge was lost and another node had posted it by the time it was stored again.
 
 **What can still be lost.** The outbox is in the same database as the counters, so in a full outage it
 cannot be written either. Such charges wait in the node's memory and are stored by the next sweep or
 an orderly shutdown. A node that is killed during the outage loses them, and past 256 waiting charges
 the oldest are dropped; each of these is logged with its amount. A spend event is lost, though the
-amount is counted, when a node dies between posting a waiting charge and delivering its event.
+amount is counted, when a node dies between posting a waiting charge and delivering its event, or when
+the answer to removing the posted charge from the outbox is lost. A user's daily charge (never a tenant
+charge) is lost when, right after it was written, both the check whether that user was
+[erased](gdpr-compliance.md) and the removal that follows a failed check fail.
 
 Conversation turns do not use the outbox: an unposted turn charge is stored with the conversation and
 charged at its next turn, in the month of that turn.

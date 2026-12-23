@@ -23,6 +23,8 @@
   counting it in the current one is the defect. Its spend event is still delivered, dated when it was incurred.
 - The outbox is written only when posting fails. If it fails too, up to 256 charges wait in memory and are stored by
   the next sweep or an orderly shutdown; a node killed in that state loses them.
+- After a failed outbox write, charges go straight to memory for 10 seconds, so an outage does not cost the caller two
+  driver timeouts per charge.
 - Conversation turns are not routed through the outbox: `TurnCostMeter` already keeps their delta with the conversation.
 
 ## A delegation's allowance counts until it is settled, across turns and nested delegations (#1615) (2026-12-23)

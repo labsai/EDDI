@@ -19,6 +19,7 @@ import com.mongodb.client.MongoDatabase;
 import com.mongodb.client.model.Filters;
 import com.mongodb.client.model.FindOneAndUpdateOptions;
 import com.mongodb.client.model.IndexOptions;
+import com.mongodb.client.model.Projections;
 import com.mongodb.client.model.PushOptions;
 import com.mongodb.client.model.ReturnDocument;
 import com.mongodb.client.model.UpdateOptions;
@@ -79,6 +80,8 @@ public class MongoTenantQuotaStore implements ITenantQuotaStore {
     private static final String FIELD_COST_MONTH = "costMonth";
     /** The ids of the newest charges {@link #tryAddCostOnce} added. */
     private static final String FIELD_CHARGES = "chargeIds";
+    /** Up to {@link #REMEMBERED_CHARGES} ids, of no use to a reader. */
+    private static final Bson WITHOUT_CHARGES = Projections.exclude(FIELD_CHARGES);
     private static final String FIELD_RESERVED_USD = "reservedUsd";
     private static final String FIELD_RESERVED_SINCE = "reservedSince";
     private static final String FIELD_RESERVED_LAST_AT = "reservedLastAt";
@@ -452,7 +455,7 @@ public class MongoTenantQuotaStore implements ITenantQuotaStore {
                     Updates.combine(
                             Updates.inc(FIELD_MONTHLY_COST, cost),
                             Updates.pushEach(FIELD_CHARGES, List.of(chargeId), new PushOptions().slice(-REMEMBERED_CHARGES))),
-                    new FindOneAndUpdateOptions().returnDocument(ReturnDocument.AFTER));
+                    updatedUsage());
             if (updated != null) {
                 return limit >= 0 && updated.get(FIELD_MONTHLY_COST) instanceof Number total && total.doubleValue() >= limit
                         ? CostPosting.RECORDED_OVER_BUDGET
@@ -554,7 +557,7 @@ public class MongoTenantQuotaStore implements ITenantQuotaStore {
                         Filters.gte(windowField, windowStart),
                         Filters.lt(counterField, limit)),
                 Updates.inc(counterField, 1),
-                new FindOneAndUpdateOptions().returnDocument(ReturnDocument.AFTER));
+                updatedUsage());
         return updated != null;
     }
 
@@ -590,13 +593,17 @@ public class MongoTenantQuotaStore implements ITenantQuotaStore {
      * Adds cost only if the stored month is this one or later, see
      * {@link #monthBefore}. Never inserts.
      */
+    private static FindOneAndUpdateOptions updatedUsage() {
+        return new FindOneAndUpdateOptions().returnDocument(ReturnDocument.AFTER).projection(WITHOUT_CHARGES);
+    }
+
     private Document addCostWithinMonth(String tenantId, String monthKey, double cost) {
         return usage.findOneAndUpdate(
                 Filters.and(
                         Filters.eq(FIELD_TENANT_ID, tenantId),
                         Filters.gte(FIELD_COST_MONTH, monthKey)),
                 Updates.inc(FIELD_MONTHLY_COST, cost),
-                new FindOneAndUpdateOptions().returnDocument(ReturnDocument.AFTER));
+                updatedUsage());
     }
 
     // ─── Cost reservations ───
@@ -668,7 +675,7 @@ public class MongoTenantQuotaStore implements ITenantQuotaStore {
         return usage.findOneAndUpdate(
                 Filters.and(Filters.eq(FIELD_TENANT_ID, tenantId), Filters.gte(FIELD_COST_MONTH, monthKey), Filters.expr(fits)),
                 List.of(set),
-                new FindOneAndUpdateOptions().returnDocument(ReturnDocument.AFTER));
+                updatedUsage());
     }
 
     @Override
@@ -689,7 +696,7 @@ public class MongoTenantQuotaStore implements ITenantQuotaStore {
 
     @Override
     public UsageSnapshot getUsage(String tenantId) {
-        Document doc = usage.find(Filters.eq(FIELD_TENANT_ID, tenantId)).first();
+        Document doc = usage.find(Filters.eq(FIELD_TENANT_ID, tenantId)).projection(WITHOUT_CHARGES).first();
         if (doc == null) {
             return UsageSnapshot.empty(tenantId);
         }
@@ -700,7 +707,7 @@ public class MongoTenantQuotaStore implements ITenantQuotaStore {
     public double getMonthlyCost(String tenantId) {
         Document doc;
         try {
-            doc = usage.find(Filters.eq(FIELD_TENANT_ID, tenantId)).first();
+            doc = usage.find(Filters.eq(FIELD_TENANT_ID, tenantId)).projection(WITHOUT_CHARGES).first();
         } catch (MongoException e) {
             // The pre-call cost gate reads this before every LLM task and tool call. A
             // driver exception escaping here failed the turn instead of serving the

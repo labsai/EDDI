@@ -218,6 +218,11 @@ public class PostgresTenantQuotaStore implements ITenantQuotaStore {
             )
             """;
 
+    /** For the sweep of old ids. */
+    private static final String CREATE_CHARGES_INDEX = """
+            CREATE INDEX IF NOT EXISTS idx_tenant_cost_charges_applied ON tenant_cost_charges (applied_at)
+            """;
+
     /** See {@link #ROLL_MONTH} for why a later month is kept. */
     private static final String ADD_COST = """
             UPDATE tenant_usage SET
@@ -296,6 +301,7 @@ public class PostgresTenantQuotaStore implements ITenantQuotaStore {
                 // columns
                 stmt.execute(CREATE_USAGE_TABLE + ";\n" + ADD_RESERVATION_COLUMNS);
                 stmt.execute(CREATE_CHARGES_TABLE);
+                stmt.execute(CREATE_CHARGES_INDEX);
             });
             LOGGER.info("PostgresTenantQuotaStore initialized (tables=tenant_quotas, tenant_usage)");
 
