@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.engine.gdpr;
 
+import ai.labs.eddi.engine.memory.model.ConversationOutput;
+import ai.labs.eddi.engine.memory.MemoryKeys;
 import ai.labs.eddi.engine.gdpr.erasure.ErasureGuard;
 import ai.labs.eddi.engine.audit.AuditHmac;
 import ai.labs.eddi.configs.groups.ISharedArtifactStore;
@@ -581,6 +583,24 @@ class GdprComplianceServiceTest {
         assertTrue(first.pinned());
         assertNull(export.conversations().get(1).title());
         assertFalse(export.conversations().get(1).pinned());
+    }
+
+    @Test
+    void exportUserData_carriesNoVaultReferenceOfAFailedTurn() throws Exception {
+        // #1744: the export goes to the data subject, who may not read the agent's
+        // configuration.
+        when(conversationMemoryStore.getConversationIdsByUserId(USER_ID)).thenReturn(List.of("conv-1"));
+        var snapshot = new ConversationMemorySnapshot();
+        var output = new ConversationOutput();
+        output.put(MemoryKeys.TASK_ERRORS, List.of(Map.of("taskId", "x", "text", "header references ${vault:crm-key}")));
+        snapshot.getConversationOutputs().add(output);
+        when(conversationMemoryStore.loadConversationMemorySnapshot("conv-1")).thenReturn(snapshot);
+
+        UserDataExport export = service.exportUserData(USER_ID);
+
+        String exported = export.conversations().getFirst().toString();
+        assertTrue(exported.contains("Task 'x' failed"), exported);
+        assertFalse(exported.contains("crm-key"), exported);
     }
 
     @Test

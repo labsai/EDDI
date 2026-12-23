@@ -401,6 +401,71 @@ public final class DocumentParts {
         return Optional.of(new WindowStates(unread, unconfirmed));
     }
 
+    /**
+     * The windows a job stored as unread for a root ({@code {first, last}}), in
+     * page order: their text parts hold no text, which is not the same as pages
+     * without text. Empty when there are none or they cannot be read. Unlike the
+     * ranged overload, which answers "unknown" while a window is unfinished, this
+     * lists every window recorded so far: the summary stage runs after STRUCTURE.
+     */
+    public static List<int[]> unreadWindows(IAttachmentStore store, String rootRef, String conversationId) {
+        try {
+            return scannedUnread(store, rootRef, conversationId, false);
+        } catch (AttachmentStoreException | RuntimeException e) {
+            LOGGER.debugf("A document's unread windows could not be listed: %s", LogSanitizer.sanitize(e.getMessage()));
+            return List.of();
+        }
+    }
+
+    /**
+     * As {@link #unreadWindows(IAttachmentStore, String, String)}, for a caller
+     * that must not take "could not be looked up" for "none": a scan part that
+     * cannot be decoded, or holds other pages than its name says, fails it.
+     *
+     * @throws AttachmentStoreException
+     *             when the parts cannot be read
+     */
+    public static List<int[]> readUnreadWindows(IAttachmentStore store, String rootRef, String conversationId)
+            throws AttachmentStoreException {
+        return scannedUnread(store, rootRef, conversationId, true);
+    }
+
+    private static List<int[]> scannedUnread(IAttachmentStore store, String rootRef, String conversationId, boolean strict)
+            throws AttachmentStoreException {
+        List<int[]> unread = new ArrayList<>();
+        for (IAttachmentStore.Attachment part : store.listDerived(rootRef, Derivation.Kind.MANIFEST_PART, conversationId)) {
+            int[] range = range(part.filename(), "scan-");
+            if (range == null) {
+                continue;
+            }
+            Optional<WindowPart> window = decodeScan(store.load(part.storageRef(), conversationId));
+            if (strict && (window.isEmpty() || window.get().firstPage() != range[0] || window.get().lastPage() != range[1])) {
+                throw new AttachmentStoreException("A stored scan part could not be read.");
+            }
+            if (window.isPresent() && window.get().unread()) {
+                unread.add(range);
+            }
+        }
+        unread.sort(Comparator.comparingInt(range -> range[0]));
+        return List.copyOf(unread);
+    }
+
+    /**
+     * The pages of {@code first..last} that lie in an unread window, as {@code a-b}
+     * ranges joined by commas; {@code null} when none do.
+     */
+    public static String unreadPages(List<int[]> unread, int first, int last) {
+        List<String> ranges = new ArrayList<>();
+        for (int[] window : unread) {
+            int from = Math.max(first, window[0]);
+            int to = Math.min(last, window[1]);
+            if (from <= to) {
+                ranges.add(from + "-" + to);
+            }
+        }
+        return ranges.isEmpty() ? null : String.join(", ", ranges);
+    }
+
     // ------------------------------------------------------------------ streamed
     // reading
 

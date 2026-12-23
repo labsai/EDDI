@@ -9,6 +9,7 @@ import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.Attachment;
 import ai.labs.eddi.engine.documents.DocumentCard;
 import ai.labs.eddi.engine.documents.DocumentSettings;
+import ai.labs.eddi.engine.memory.AttachmentContextExtractor.WithheldFiles;
 import ai.labs.eddi.modules.llm.tools.impl.AttachmentTextExtractor.AttachmentExtractionException;
 import ai.labs.eddi.utils.LogSanitizer;
 import dev.langchain4j.agent.tool.P;
@@ -19,8 +20,10 @@ import org.jboss.logging.Logger;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.Set;
 import java.util.function.BooleanSupplier;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 /**
@@ -50,11 +53,15 @@ public class ReadAttachmentTool {
      */
     static final long MAX_READ_BYTES = 32L * 1024 * 1024;
 
+    /** The answer while the store cannot say which files are withheld. */
+    static final String WITHHELD_UNKNOWN = "Which files of this conversation may be read could not be checked just now, "
+            + "so none was listed or read. Try again.";
+
     private final IAttachmentStore attachmentStore;
     private final AttachmentTextExtractor textExtractor;
     private final String conversationId;
-    private final Set<String> withheldRefs;
-    private final Supplier<ConversationListing> listing;
+    private final Supplier<WithheldFiles> withheldFiles;
+    private final Function<Set<String>, ConversationListing> listing;
     /**
      * {@code eddi.attachments.max-size-bytes}: a PDF larger than this is answered
      * with its card instead of being loaded.
@@ -66,38 +73,30 @@ public class ReadAttachmentTool {
 
     public ReadAttachmentTool(IAttachmentStore attachmentStore, AttachmentTextExtractor textExtractor,
             String conversationId) {
-        this(attachmentStore, textExtractor, conversationId, Set.of());
+        this(attachmentStore, textExtractor, conversationId, () -> new WithheldFiles(Set.of(), false), null);
     }
 
     /**
-     * @param withheldRefs
-     *            storage references never listed nor read — the files of turns an
-     *            input guardrail refused
-     */
-    public ReadAttachmentTool(IAttachmentStore attachmentStore, AttachmentTextExtractor textExtractor,
-            String conversationId, Set<String> withheldRefs) {
-        this(attachmentStore, textExtractor, conversationId, withheldRefs, null);
-    }
-
-    /**
-     * @param withheldRefs
-     *            storage references never listed nor read — the files of turns an
-     *            input guardrail refused
+     * @param withheldFiles
+     *            the storage references never listed nor read — the files of turns
+     *            an input guardrail refused. Asked on every call; while it is
+     *            {@link WithheldFiles#unresolved}, nothing is listed or read
      * @param listing
-     *            builds the conversation's {@link ConversationListing} on each
-     *            {@code listAttachments} call, so that parts recorded earlier in
-     *            the turn ({@code readDocumentUnit}) are listed; {@code null} lists
-     *            the roots only
+     *            builds the conversation's {@link ConversationListing} without the
+     *            given withheld references, on each {@code listAttachments} call,
+     *            so that parts recorded earlier in the turn
+     *            ({@code readDocumentUnit}) are listed; {@code null} lists the
+     *            roots only
      */
     public ReadAttachmentTool(IAttachmentStore attachmentStore, AttachmentTextExtractor textExtractor,
-            String conversationId, Set<String> withheldRefs, Supplier<ConversationListing> listing) {
+            String conversationId, Supplier<WithheldFiles> withheldFiles, Function<Set<String>, ConversationListing> listing) {
         this.attachmentStore = attachmentStore;
         this.textExtractor = textExtractor;
         this.conversationId = conversationId;
-        this.withheldRefs = withheldRefs != null ? Set.copyOf(withheldRefs) : Set.of();
+        this.withheldFiles = Objects.requireNonNull(withheldFiles, "withheldFiles");
         this.listing = listing != null
                 ? listing
-                : () -> ConversationListing.of(this.conversationId, this.attachmentStore, this.withheldRefs, List.of());
+                : withheld -> ConversationListing.of(this.conversationId, this.attachmentStore, withheld, List.of());
     }
 
     /**
@@ -127,7 +126,7 @@ public class ReadAttachmentTool {
     }
 
     /** The conversation's attachments, minus the withheld ones. */
-    private List<Attachment> accessible() {
+    private List<Attachment> accessible(Set<String> withheldRefs) {
         List<Attachment> attachments = attachmentStore.listAccessible(conversationId);
         if (withheldRefs.isEmpty()) {
             return attachments;
@@ -141,7 +140,11 @@ public class ReadAttachmentTool {
         // The conversation's listing: its files (owned or granted, minus withheld
         // ones) and the parts of them recorded on its steps, numbered as every tool
         // that takes a file name or number counts them.
-        List<ConversationListing.Entry> entries = listing.get().entries();
+        WithheldFiles withheld = withheldFiles.get();
+        if (withheld.unresolved()) {
+            return WITHHELD_UNKNOWN;
+        }
+        List<ConversationListing.Entry> entries = listing.apply(withheld.refs()).entries();
         if (entries.isEmpty()) {
             return "No attachments are available in this conversation.";
         }
@@ -179,7 +182,13 @@ public class ReadAttachmentTool {
                                  @P("The attachment's file name, or the number listAttachments shows for it") String nameOrRef,
                                  @P("For PDFs: 1-based page to read, or 0 for the whole document. Ignored for other types.") int page) {
 
-        Lookup lookup = resolve(nameOrRef);
+        WithheldFiles withheld = withheldFiles.get();
+        if (withheld.unresolved()) {
+            // The root of a refused view is unknown, so no file is known to be clear of
+            // it: none is read.
+            return WITHHELD_UNKNOWN;
+        }
+        Lookup lookup = resolve(nameOrRef, withheld.refs());
         if (lookup.ambiguity() != null) {
             return lookup.ambiguity();
         }
@@ -263,11 +272,11 @@ public class ReadAttachmentTool {
      * then ignoring case), then the listing number. A name several files share is
      * refused with their numbers, never answered with the first of them.
      */
-    private Lookup resolve(String nameOrRef) {
+    private Lookup resolve(String nameOrRef, Set<String> withheldRefs) {
         if (nameOrRef == null || nameOrRef.isBlank()) {
             return new Lookup(null, null);
         }
-        List<Attachment> attachments = accessible();
+        List<Attachment> attachments = accessible(withheldRefs);
         for (Attachment a : attachments) {
             if (nameOrRef.equals(a.storageRef())) {
                 return new Lookup(a, null);
@@ -281,14 +290,14 @@ public class ReadAttachmentTool {
             named = attachments.stream().filter(a -> a.filename() != null && a.filename().strip().equalsIgnoreCase(wanted)).toList();
         }
         if (named.size() > 1) {
-            return new Lookup(null, ambiguity(wanted, named));
+            return new Lookup(null, ambiguity(wanted, named, withheldRefs));
         }
         if (named.size() == 1) {
             return new Lookup(named.get(0), null);
         }
         // The number listAttachments shows; a recorded part's number reads its file.
         if (wanted.length() <= 9 && wanted.chars().allMatch(Character::isDigit)) {
-            List<ConversationListing.Entry> entries = listing.get().entries();
+            List<ConversationListing.Entry> entries = listing.apply(withheldRefs).entries();
             int n = Integer.parseInt(wanted);
             if (n >= 1 && n <= entries.size()) {
                 String root = entries.get(n - 1).rootRef();
@@ -306,9 +315,10 @@ public class ReadAttachmentTool {
      * The refusal for a name several files share. A number that is itself a file
      * name is not offered: the name would win over it.
      */
-    private String ambiguity(String wanted, List<Attachment> named) {
-        List<ConversationListing.Entry> entries = listing.get().entries();
-        List<String> displayNames = listing.get().displayNames();
+    private String ambiguity(String wanted, List<Attachment> named, Set<String> withheldRefs) {
+        ConversationListing listed = listing.apply(withheldRefs);
+        List<ConversationListing.Entry> entries = listed.entries();
+        List<String> displayNames = listed.displayNames();
         List<String> candidates = new ArrayList<>();
         for (int i = 0; i < entries.size(); i++) {
             ConversationListing.Entry entry = entries.get(i);

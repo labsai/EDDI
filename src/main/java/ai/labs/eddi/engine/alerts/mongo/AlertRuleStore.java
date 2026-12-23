@@ -37,6 +37,8 @@ import static com.mongodb.client.model.Filters.and;
 import static com.mongodb.client.model.Filters.eq;
 import static com.mongodb.client.model.Filters.or;
 import static com.mongodb.client.model.Filters.size;
+import static com.mongodb.client.model.Updates.combine;
+import static com.mongodb.client.model.Updates.inc;
 import static com.mongodb.client.model.Updates.set;
 
 /**
@@ -67,7 +69,7 @@ public class AlertRuleStore implements IAlertRuleStore {
 
     @Override
     public AlertRule create(AlertRule rule) {
-        AlertRule stored = rule.withId(new ObjectId().toHexString());
+        AlertRule stored = rule.withId(new ObjectId().toHexString()).withVersion(1);
         collection.insertOne(toDocument(stored));
         return stored;
     }
@@ -79,8 +81,13 @@ public class AlertRuleStore implements IAlertRuleStore {
     }
 
     @Override
-    public boolean update(AlertRule rule) {
-        return collection.replaceOne(eq("_id", rule.id()), toDocument(rule)).getMatchedCount() > 0;
+    public Optional<AlertRule> update(AlertRule rule, int expectedVersion) {
+        AlertRule stored = rule.withVersion(expectedVersion + 1);
+        // null matches a document without the field: one stored before rules had it.
+        Bson version = expectedVersion == 0 ? or(eq("version", 0), eq("version", null)) : eq("version", expectedVersion);
+        return collection.replaceOne(and(eq("_id", rule.id()), version), toDocument(stored)).getMatchedCount() > 0
+                ? Optional.of(stored)
+                : Optional.empty();
     }
 
     @Override
@@ -123,8 +130,11 @@ public class AlertRuleStore implements IAlertRuleStore {
 
     @Override
     public long clearAuthor(String userId) {
-        long created = collection.updateMany(eq("createdBy", userId), set("createdBy", null)).getModifiedCount();
-        long updated = collection.updateMany(eq("updatedBy", userId), set("updatedBy", null)).getModifiedCount();
+        // Counted as a save: an update that read the rule before must not write the
+        // name
+        // back.
+        long created = collection.updateMany(eq("createdBy", userId), combine(set("createdBy", null), inc("version", 1))).getModifiedCount();
+        long updated = collection.updateMany(eq("updatedBy", userId), combine(set("updatedBy", null), inc("version", 1))).getModifiedCount();
         return created + updated;
     }
 
@@ -162,6 +172,7 @@ public class AlertRuleStore implements IAlertRuleStore {
         doc.put("createdAt", date(rule.createdAt()));
         doc.put("updatedBy", rule.updatedBy());
         doc.put("updatedAt", date(rule.updatedAt()));
+        doc.put("version", rule.version());
         return doc;
     }
 
@@ -176,7 +187,7 @@ public class AlertRuleStore implements IAlertRuleStore {
                 source == null ? null : AlertSource.valueOf(source), AlertJson.convert(doc.get("condition"), AlertCondition.class),
                 AlertJson.convert(doc.get("delivery"), TARGETS), AlertJson.convert(doc.get("throttle"), Throttle.class),
                 digest == null ? null : DigestMode.valueOf(digest), doc.getString("createdBy"), instant(doc.getDate("createdAt")),
-                doc.getString("updatedBy"), instant(doc.getDate("updatedAt")));
+                doc.getString("updatedBy"), instant(doc.getDate("updatedAt")), doc.getInteger("version", 0));
     }
 
     private static Document map(Map<String, Object> value) {

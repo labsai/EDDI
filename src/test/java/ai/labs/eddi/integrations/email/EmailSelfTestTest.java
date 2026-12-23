@@ -164,6 +164,16 @@ class EmailSelfTestTest {
         }
 
         @Test
+        @DisplayName("is refused for a Graph integration, which has no relay, without telling it to set smtpHost")
+        void refusedForGraph() {
+            var e = assertThrows(EmailSelfTest.Refused.class,
+                    () -> selfTest.start(INTEGRATION, settings(Map.of("transport", "graph", "smtpHost", ""))));
+            assertTrue(e.getMessage().contains("transport 'graph'"), e.getMessage());
+            assertFalse(e.getMessage().contains("set platformConfig.smtpHost"), e.getMessage());
+            assertTrue(transport.sent.isEmpty());
+        }
+
+        @Test
         @DisplayName("at most five per integration per hour")
         void rateLimited() {
             for (int i = 0; i < EmailSelfTest.MAX_PER_HOUR; i++) {

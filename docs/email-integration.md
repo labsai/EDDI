@@ -225,8 +225,19 @@ Saving checks, besides the keys below: the host passes the [mail socket policy](
 exists, you may use it (USE access, as for any connection an integration names), it may log in by `BASIC` or OAuth,
 is not `PER_USER`, and its allowlist names the IMAP origin; and no other email integration of the deployment polls the
 same mailbox (otherwise every mail would run twice). The same mailbox means the same address, or, for a `BASIC`
-connection, which logs in as its own user name whatever `address` says, the same connection, host and folder. Saving creates the
+connection, which logs in as its own user name whatever `address` says, the same connection, host and folder. With `transport: graph` there is
+no host: the connection must be a client-credentials one whose allowlist names the Graph origin, the configured folder
+is read once, and `mailbox` counts as the same mailbox too ([details](email-providers.md#microsoft-365-over-graph)).
+Saving creates the
 poll schedule `email-poll:<integrationId>`; deleting the integration removes it.
+
+An update checks USE access on the mail `connection` again when it names another `connection`, another `address` (an
+OAuth login opens the mailbox `address` names, and replies are sent as it), or another IMAP or SMTP host or port (adding
+or removing `smtpHost` included), or when it switches from `trigger` to `conversation` mode. This holds for every auth
+type, `BASIC` included. With `transport: graph` there are no hosts to compare: another `mailbox`, a new or another
+`canaryMailbox`, or a switch of the `transport` is checked instead. The [S/MIME signing](#smime-signing) connection is checked again when the update names another
+one, switches signing on, changes `address` or the SMTP relay, or switches to `conversation` mode. Editing the sender
+lists, the roles or the targets needs no USE on either.
 
 The **first poll** sets the cursor to the end of the folder: mail already in the mailbox when the integration is
 created is not processed. Send a test mail after the first poll (`pollSeconds`, 60 s by default).
@@ -253,13 +264,15 @@ conversation integration, which always keeps a thread in one conversation.
 | Key | Default | Meaning |
 |---|---|---|
 | `mode` | — (required) | `trigger` or `conversation` |
-| `transport` | — (required) | `imap` |
+| `transport` | — (required) | `imap`, or `graph` for Microsoft 365 over Microsoft Graph ([Microsoft 365 over Graph](email-providers.md#microsoft-365-over-graph)) |
 | `connection` | — (required) | Name of the connection (or `${connection:name}`) |
-| `host` | — (required) | IMAP server, e.g. `outlook.office365.com` |
+| `host` | — (required for `imap`) | IMAP server, e.g. `outlook.office365.com`. Refused for `graph`, like `port`, `smtpHost` and `smtpPort` |
+| `mailbox` | *(the `address`)* | `graph` only: the user principal name or Entra object id to read and send as |
+| `canaryMailbox` | *(none)* | `graph` only: a mailbox the app must **not** be able to read. Saving reads it and warns (`email.graph-canary-readable`) when that succeeds |
 | `port` | `993` | `993` (TLS) or `143` (STARTTLS, required — never a plaintext login) |
 | `address` | — (required) | The mailbox address. Unique per deployment. Mail **from** it (or one of its `aliases`) is always refused |
 | `folder` | `INBOX` | The one folder that is polled. Poll the folder that comes *after* the server's spam filtering |
-| `processedAction` | `flag` | `flag`: set the IMAP keyword `$EddiProcessed`. `move:<folder>`: set it and move the mail there (created if missing; needs the server's `MOVE`, else it is only flagged). Never `\Seen`, never deleted, never expunged. A server whose `PERMANENTFLAGS` allow neither `\*` nor the keyword (Exchange Online, some hosters) gets no keyword: polling goes on, relying on the cursor and the ledger, with one WARN per integration and `eddi_email_poll_marked_total{result="nothing"}` — **use `move:<folder>` there**. `label:<name>` is reserved for transports with labels (the Gmail API) and is refused for `imap`, which has none |
+| `processedAction` | `flag` | `transport: graph` requires `move:<folder>`. `flag`: set the IMAP keyword `$EddiProcessed`. `move:<folder>`: set it and move the mail there (created if missing; needs the server's `MOVE`, else it is only flagged). Never `\Seen`, never deleted, never expunged. A server whose `PERMANENTFLAGS` allow neither `\*` nor the keyword (Exchange Online, some hosters) gets no keyword: polling goes on, relying on the cursor and the ledger, with one WARN per integration and `eddi_email_poll_marked_total{result="nothing"}` — **use `move:<folder>` there**. `label:<name>` is reserved for transports with labels (the Gmail API) and is refused for `imap`, which has none |
 | `pollSeconds` | `60` | Poll interval, 60 – 86400 |
 | `requireAuthentication` | `true` | Only mail whose sender passes DKIM with DMARC alignment runs a turn. `false` also runs unauthenticated mail — under a one-off anonymous identity with **no memory** ([Identity](#identity)). Always `true` in conversation mode: `false` is refused |
 | `senderAllowlist` | *(empty — anyone)* | Comma-separated `user@domain`, `*@domain` (that domain only) or `*@*.domain` (its subdomains), at most 200 entries. Matched against the `From`, which without `requireAuthentication` anyone can forge |
@@ -354,8 +367,8 @@ mail to an agent nobody asked:
   becomes `[@Name](mailto:…)`), then the handle, ending at anything that is not a letter, digit, `_` or `-`.
   `bob@finance.com`, `@finance.com` and URLs never match. Handles no target uses are ignored — they may be people.
 - When the plain-text and HTML parts of a mail say different things (`mail.anomalies` holds
-  `alternatives_diverge`), no mention counts at all. The same holds when the HTML was cut at the size limit
-  (`html_truncated`): the cut could shorten one handle into another.
+  `alternatives_diverge`), no mention counts at all. The same holds when the HTML or the plain text was cut at its
+  size limit (`html_truncated`, `text_truncated`) or where its base64 is damaged: the cut could shorten one handle into another.
 
 A missed mention costs the sender a re-send; a false one would route their mail elsewhere, so when in doubt the
 extractor stops early. It never changes the text the agent reads. The Workforce chat composer also uses `@` to pick an
@@ -501,13 +514,13 @@ The context key **`mail`** holds what the mail says about itself — every field
 | Field | |
 |---|---|
 | `from`, `fromName` | The `From` address and display name |
-| `to`, `cc` | Recipient addresses |
+| `to`, `cc` | Recipient addresses, at most 2,000 of each. With more (or more than 50 in `Reply-To`), the rest is left out and `anomalies` holds `address_list_truncated` |
 | `subject`, `date`, `messageId` | |
 | `inReplyTo`, `references`, `replyTo` | The ids the mail answers, and its `Reply-To` addresses (conversation mode threads its reply with them) |
 | `authentication`, `signingDomain` | `aligned-pass` (the only authenticated verdict), `pass-unaligned`, `fail`, `none` — and the DKIM signing domain |
 | `quotedHistoryRemoved` | Whether `stripQuotedHistory` removed anything |
-| `anomalies` | Parser findings, e.g. `alternatives_diverge` (the plain-text and HTML parts say different things — the agent reads the plain text) |
-| `attachments` | One entry per attachment: `filename`, `contentType`, `size`, `inline`, and `attachmentId` when stored or `skipped` (`executable`, `type_not_allowed`, `too_large`, `too_many`, …) when not |
+| `anomalies` | Parser findings, e.g. `alternatives_diverge` (the plain-text and HTML parts say different things — the agent reads the plain text) or `text_truncated` (the mail has more plain text than `eddi.email.max-plain-characters`, a million characters by default; the rest is not read, quoted history included) or `unknown_transfer_encoding` (a part names a transfer encoding that does not exist; its content was taken as it is) or `damaged_base64` (the base64 of a text or an attachment is damaged, or something else follows it; it was read as far as it is intact, and a text also counts as cut) |
+| `attachments` | One entry per attachment: `filename`, `contentType`, `size`, `inline`, and `attachmentId` when stored or `skipped` (`executable`, `type_not_allowed`, `too_large`, `too_many`, …) when not. A file name sent without the quotes it needs (`filename=My File.pdf`) is read whole, and of a quoted one that other text follows the quoted part is the name; damaged base64 is read as far as it is intact, and `anomalies` then holds `damaged_base64` |
 | `addressing` | EDDI's verdict, not the mail's claim: `addressed` and `why` ([Addressing EDDI](#addressing-eddi)) |
 | `route` | `target`, `source`, `alsoAddressed` ([Routing order](#routing-order)), and `redirectRefused` — the target a mail named while it continued another agent's conversation ([Threads in conversation mode](#threads-in-conversation-mode)) |
 | `audience` | Conversation mode: who will read the answer — `to`, `cc` (empty unless `replyAudience: thread`), `ccCapped` ([Replying to the thread](#replying-to-the-thread)) |
@@ -652,9 +665,14 @@ cost); an unpriced model counts as zero.
 - Sockets go through `SafeSocketConnector`'s author policy: DNS names only, no private, loopback, link-local or
   metadata address (an on-premises Exchange on a private address cannot be reached yet), TLS always verified, the
   resolved address pinned. `eddi.email.allowed-hosts` confines which servers authors may name.
-- Caps: raw size before download, MIME depth, parts and attachments, characters after conversion; executables never
-  stored, archives never expanded, `message/rfc822` never walked into.
-- Logs name the integration and the ledger row — never a body, a subject or an address.
+- Caps: raw size before download, header block (256 KB for the mail's own and for each MIME part's, 1 MB for those of
+  all parts together), MIME depth, parts and attachments, entries in the address headers (2,000 each for `To` and
+  `Cc`, 50 for `Reply-To`), characters of plain text read (`eddi.email.max-plain-characters`) and of HTML read
+  (`eddi.email.max-html-characters`), characters after conversion; executables never stored, archives never expanded,
+  `message/rfc822` never walked into.
+- Logs name the integration and the ledger row — never a body, a subject or an address. A mail the parser fails on
+  unexpectedly is refused (`parse_error:MALFORMED`), and the failure is logged with its stack trace but without the
+  exception's message, which could quote the mail.
 - **A mail cannot widen who may make EDDI act through its own tools** (one limit: the [known limit](#a-mail-cannot-change-its-own-rules) on EDDI's own API). See [A mail cannot change its own rules](#a-mail-cannot-change-its-own-rules).
 
 ## Managing senders
@@ -757,7 +775,7 @@ starts or continues is tainted too:
 | `POST /agents/{id}/start`, `POST /agents/{conversationId}` (and the streaming, `/v1` and A2A variants); MCP `chat_with_agent`, `create_conversation`, `talk_to_agent`, `chat_managed` | the conversation, for good |
 | `POST`/`PUT /schedulestore/schedules`; MCP `create_schedule` | the schedule (`metadata.turnOrigin`), so every fire runs tainted; an edit never removes a stored taint. The schedule also gets the fail-closed email approval gate (`metadata.emailApprovalGate`, see [the approval gate](#the-approval-gate-of-a-target)) |
 | `POST …/schedules/{id}/fire`, the dead-letter retry and dismissal, enabling a schedule; MCP `fire_schedule_now`, `retry_failed_schedule` | the fire, and the schedule itself (setting `metadata.turnOrigin` alone, so a concurrent edit is kept; only once the fire, retry or enable is allowed, so a refused one changes nothing); a fire also takes the taint of the stored row it claimed |
-| team cadences and lesson-consolidation schedules; MCP `create_team_cadence`, `schedule_lesson_consolidation` | the schedule, so its discussions start tainted |
+| team cadences and lesson-consolidation schedules; MCP `create_team_cadence`, `schedule_lesson_consolidation` | the schedule, so its discussions start tainted. A team cadence also gets the fail-closed email approval gate, which its discussions hand to every member (see [the approval gate](#the-approval-gate-of-a-target)); a lesson consolidation calls no tools and needs none |
 | `POST /groups/{id}/conversations` (and streaming); MCP `discuss_with_group`, `start_group_discussion` | the discussion and every member conversation |
 | a continuation or a follow-up of an existing discussion; MCP `continue_group_discussion`, `followup_with_member` | the discussion from then on, and every member turn, also of members an untainted round started |
 | agent test runs; MCP `run_agent_tests` | every test conversation of the run |
@@ -955,6 +973,24 @@ everything the one before it does.
   started before the gate was set) starts a new conversation under the gate on its next fire, without carrying the old
   one's properties. Under a sender role's tool ceiling `create_schedule` is refused outright (see
   [sender roles](#sender-roles)).
+- **A team cadence.** A cadence a mail-tainted request adds (`POST /groupstore/groups/{id}/workspace/cadences`, MCP
+  `create_team_cadence`) is stored with the same fail-closed gate, and so is an existing cadence whose schedule such a
+  request edits. Every discussion the cadence starts carries the gate (`emailApprovalGate` on the group conversation,
+  next to `origin`) and hands it to the start and to every turn of each member conversation, to follow-ups, to a leg
+  resumed after a pause and to the discussions of nested groups. A gate that cannot be read fails closed.
+  **In a group this means refused, not paused:** no person decides a member's tool call, so the group rejects it at once
+  and the member answers without the tool (one that asks for another gated tool instead is skipped, and a follow-up to
+  it fails); rule-driven calls are refused as anywhere else. A cadence added by mail
+  therefore runs as a discussion without tools. To let it work with tools, delete it and have a person add it again. An
+  action a phase runs on a result a person approved (`onApproved`) still runs.
+  **While servers are updated one by one,** a server from before this rule still fires such a cadence without the gate:
+  the stored gate is unknown to it. Switch cadences added by mail off until every server runs the new version, and before
+  going back to an older one. An older server also refuses to resume, continue or follow up a discussion the new version
+  has saved, gated or not, because it would drop what it does not know. Nothing is lost: a server on the new version
+  still serves it, so finish the upgrade, or keep one new server for those discussions.
+  **Cost of a follow-up that runs out of time:** the group waits a few seconds for the rejected call's turn to end. What
+  that turn spends after the wait is in the member conversation, but not in the discussion's cost or the team budget; the
+  server logs that the turn did not finish in time.
 
 ### Waiting before the agent runs
 
@@ -1112,7 +1148,7 @@ anything but `never` only once no earlier-version node runs.
 | `never` | None. The default, also for every integration saved before the setting existed |
 | `always` | Every reply |
 | `firstContact` | The reply to a sender's first mail to the target ([first contact](#waiting-before-the-agent-runs), as for `approvalPolicy`) |
-| `external` | A reply whose recipient is outside `internalDomains`. The recipient is the one the reply goes to ([Who gets a reply](#who-gets-a-reply), `Reply-To` included). With no internal domains every reply is external: saving warns `email.reply-review-no-internal-domains`. Under `honorReplyTo` this is the `Reply-To`: an authenticated outsider who names an internal `Reply-To` gets an unreviewed reply (to that internal address). Under `replyAudience: thread` a reply also waits when the mail names an address outside `internalDomains` in To or Cc (other than the mailbox), since the reply can be copied to it |
+| `external` | A reply whose recipient is outside `internalDomains`. The recipient is the one the reply goes to ([Who gets a reply](#who-gets-a-reply), `Reply-To` included). With no internal domains every reply is external: saving warns `email.reply-review-no-internal-domains`. Under `honorReplyTo` this is the `Reply-To`: an authenticated outsider who names an internal `Reply-To` gets an unreviewed reply (to that internal address). Under `replyAudience: thread` a reply also waits when the mail names an address outside `internalDomains` in To or Cc (other than the mailbox), since the reply can be copied to it, or names more recipients than EDDI reads (`address_list_truncated` in [`mail.anomalies`](#what-the-agent-sees)) |
 
 `internalDomains` lists at most 100 domains: `contoso.com` is that domain only, `*.contoso.com` its subdomains only.
 `replyReview` other than `never` is refused (`400`) in trigger mode, which never replies, and on an integration with a
@@ -1335,7 +1371,8 @@ send-out can cause one.
 | target `sendOutTarget` | `false` | This AGENT target's agent gets `sendMail`; refused on GROUP targets and other channel types |
 
 Saving refuses send-out without `outboundRecipients`, without a send-out target, and — in this version — on a
-trigger-mode integration: the mail leaves through the integration's SMTP settings, which only conversation mode has.
+trigger-mode integration: the mail leaves the way the integration's replies do (its SMTP relay, or Graph for
+`transport: graph`), which only conversation mode has.
 
 **The tool.** `sendMail(recipient, subject, body)` takes one plain address (no display name, no list, no `%` or `!`
 source routing), a subject on one line (CR, LF and bidirectional format characters are removed) and a body of at most
@@ -1364,7 +1401,8 @@ again. A provider that issues a new tool-call id then produces a send the ledger
 cap. Sends that need approval are not affected. Tracked in [#1758](https://github.com/labsai/EDDI/issues/1758).
 
 **What leaves.** One mail from the integration's address, to the recipient, the requester in `Cc` — the same message
-submitted to both. Its ledger row is kind `SENDOUT`, names the requester (new column `requester`, both stores) and the
+submitted to both. Over SMTP the copy is a submission of its own, and its failure does not undo the send; over Graph
+both go out in one submission, or neither does. Its ledger row is kind `SENDOUT`, names the requester (new column `requester`, both stores) and the
 agent, and names **no conversation**: an answer can never be correlated into the requester's conversation. The mail
 is not S/MIME-signed in this version.
 
@@ -1620,8 +1658,8 @@ What the reason means. The category is the part before the first `:`:
 | `unauthenticated:<verdict>` | `REFUSED` | No aligned DKIM pass (`fail`, `none`, `pass-unaligned`, …) and `requireAuthentication` is on (always in conversation mode) |
 | `processing_restricted` | `REFUSED` | The sender has restricted the processing of their data ([GDPR](gdpr-compliance.md)); the mail is not run |
 | `unroutable` | `REFUSED` | No target matched and there is no usable default target |
-| `too_large`, `too_large:input` | `REFUSED` | Over `maxMessageBytes`, or the rendered input was too long |
-| `parse_error:<reason>` | `REFUSED` | The MIME could not be parsed |
+| `too_large`, `too_large:input` | `REFUSED` | Over `maxMessageBytes`, a header block over 256 KB (the mail's own or one MIME part's), those of all MIME parts together over 1 MB, or the rendered input was too long |
+| `parse_error:<reason>` | `REFUSED` | The MIME could not be parsed. `<reason>` is the limit it broke (`TOO_DEEP`, `TOO_MANY_PARTS`, `TOO_MANY_ATTACHMENTS`) or `MALFORMED`: not readable as a mail, a `Content-Type` over 16,000 characters, or a parse that failed halfway |
 | `failed:<exception>` | `REFUSED` or `RECEIVED` | Submitting the turn failed; retried with back-off, then refused |
 | `stranded`, `stranded:not_in_mailbox` | `REFUSED` | A node stopped mid-turn; see the crash table above (owners get the `lost` notice) |
 | `auth_temporary`, `budget`, `throttled`, `quota`, `busy`, `agent_not_ready`, `conversation_busy`, `store_unavailable`, `sendout_pending`, `conversation_ended` | `RECEIVED` | **Deferred, not refused**: the mail waits in the mailbox and is tried again, at the next poll or, for `budget` and `throttled`, on the next UTC day |
@@ -1757,7 +1795,8 @@ Integrations row.
 
 ### Limits of this phase
 
-- IMAP in, SMTP out, one folder per integration, polling (no IDLE). Microsoft Graph and relay webhooks are later phases.
+- IMAP in and SMTP out, or Microsoft Graph delta in and `sendMail` out (`transport: graph`); one folder per integration,
+  polling (no IDLE, no Graph change notifications). Relay webhooks are a later phase.
 - A sender who does not sign with DKIM can only be processed in trigger mode with `requireAuthentication: false`,
   without memory — and never gets a reply.
 - Mail already in the folder when the integration is created is not processed.

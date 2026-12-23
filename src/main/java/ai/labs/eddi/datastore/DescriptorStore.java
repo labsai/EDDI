@@ -307,6 +307,39 @@ public class DescriptorStore<T> implements IDescriptorStore<T> {
     }
 
     /**
+     * Writes the next version of a descriptor, computed from the row it supersedes:
+     * see
+     * {@link ModifiableHistorizedResourceStore#update(String, Integer, UnaryOperator)}.
+     */
+    public Integer updateDescriptor(String resourceId, Integer version, UnaryOperator<T> change)
+            throws IResourceStore.ResourceStoreException, IResourceStore.ResourceModifiedException, IResourceStore.ResourceNotFoundException {
+        return descriptorResourceStore.update(resourceId, version, change);
+    }
+
+    /**
+     * Rewrites a descriptor version, current or historic, in place, only while the
+     * stored row is the one {@code change} was applied to: see
+     * {@link ModifiableHistorizedResourceStore#modify}.
+     */
+    public T rewriteDescriptor(String resourceId, Integer version, UnaryOperator<T> change)
+            throws IResourceStore.ResourceStoreException, IResourceStore.ResourceNotFoundException {
+        try {
+            return descriptorResourceStore.modify(resourceId, version, change, false);
+        } catch (IResourceStore.ResourceModifiedException e) {
+            throw new IllegalStateException("Only a write of the current version is refused as stale", e);
+        }
+    }
+
+    /**
+     * {@link #rewriteDescriptor} of the current version only: one that has moved on
+     * is refused.
+     */
+    public T modifyDescriptor(String resourceId, Integer version, UnaryOperator<T> change)
+            throws IResourceStore.ResourceStoreException, IResourceStore.ResourceModifiedException, IResourceStore.ResourceNotFoundException {
+        return descriptorResourceStore.modify(resourceId, version, change, true);
+    }
+
+    /**
      * Stamps {@code lastModifiedOn} on the live descriptor with one update, without
      * reading it first or rewriting any other field, and never to an earlier time
      * than it holds (see {@link IResourceStorage#raiseNumberField}).

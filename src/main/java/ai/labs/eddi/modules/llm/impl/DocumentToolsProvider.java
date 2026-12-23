@@ -9,7 +9,11 @@ import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.documents.DocumentStructureService;
 import ai.labs.eddi.engine.documents.EffectiveDocumentsConfig;
 import ai.labs.eddi.engine.documents.job.DocumentProcessing;
+import ai.labs.eddi.engine.documents.index.DocumentIndexing;
 import ai.labs.eddi.engine.documents.search.LexicalDocumentSearch;
+import ai.labs.eddi.engine.documents.search.SemanticDocumentSearch;
+import ai.labs.eddi.engine.documents.summary.DocumentSummaryService;
+import ai.labs.eddi.engine.documents.summary.SummaryRequest;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.IData;
@@ -20,6 +24,7 @@ import ai.labs.eddi.modules.llm.tools.FileHandOn;
 import ai.labs.eddi.modules.llm.tools.TurnCounter;
 import ai.labs.eddi.modules.llm.tools.impl.AttachmentTextExtractor;
 import ai.labs.eddi.modules.llm.tools.impl.DocumentImageTools;
+import ai.labs.eddi.modules.llm.tools.impl.DocumentSummaryTools;
 import ai.labs.eddi.modules.llm.tools.impl.DocumentTableTools;
 import ai.labs.eddi.modules.llm.tools.impl.DocumentTools;
 import ai.labs.eddi.modules.llm.tools.spi.ToolAssemblyContext;
@@ -81,6 +86,11 @@ class DocumentToolsProvider implements ToolSourceProvider {
     private DocumentProcessing processing;
     /** {@code searchDocument}'s search; {@code null}: unmetered. */
     private LexicalDocumentSearch search;
+    /** Semantic search; {@code null}: every search is lexical. */
+    private SemanticDocumentSearch semanticSearch;
+    private DocumentIndexing indexing;
+    /** The background summary; {@code null}: no {@code summarizeDocument}. */
+    private DocumentSummaryService summaries;
 
     /**
      * Any {@code null} collaborator means no document tools: direct construction in
@@ -106,6 +116,25 @@ class DocumentToolsProvider implements ToolSourceProvider {
      */
     DocumentToolsProvider withSearch(LexicalDocumentSearch search) {
         this.search = search;
+        return this;
+    }
+
+    /**
+     * Semantic search for documents indexed in the task's document index;
+     * {@code null} keeps every search lexical. Returns this provider.
+     */
+    DocumentToolsProvider withSemanticSearch(SemanticDocumentSearch semanticSearch, DocumentIndexing indexing) {
+        this.semanticSearch = semanticSearch;
+        this.indexing = indexing;
+        return this;
+    }
+
+    /**
+     * The background summary behind {@code summarizeDocument}; {@code null} offers
+     * no summary tool. Returns this provider.
+     */
+    DocumentToolsProvider withSummaries(DocumentSummaryService summaries) {
+        this.summaries = summaries;
         return this;
     }
 
@@ -157,7 +186,20 @@ class DocumentToolsProvider implements ToolSourceProvider {
         documentTools.withSearch(search, TurnCounter.onStep(memory, DocumentTools.KEY_SEARCHES_PREFIX + taskId),
                 settings != null ? settings.toolsMaxSearchesPerTurn() : DocumentSettings.DEFAULT_TOOLS_MAX_SEARCHES_PER_TURN,
                 settings != null ? settings.searchMaxScanBytes() : DocumentSettings.DEFAULT_SEARCH_MAX_SCAN_BYTES);
+        if (semanticSearch != null && indexing != null) {
+            documentTools.withSemanticSearch(semanticSearch, indexing,
+                    indexing.indexFor(effective.index() != null ? effective.index().rag() : null).orElse(null));
+        }
         tools.add(documentTools);
+        // summarizeDocument exists only for a task that names a summary model, and
+        // only where summary jobs can run.
+        if (summaries != null && processing != null && effective.large() != null && effective.large().summary() != null
+                && effective.large().summary().llm() != null) {
+            int maxSummaries = settings != null ? settings.summaryMaxCallsPerTurn() : DocumentSettings.DEFAULT_SUMMARY_MAX_CALLS_PER_TURN;
+            tools.add(new DocumentSummaryTools(memory, attachmentStore, structureService, documentTools, summaries,
+                    summaryTemplate(effective, memory.getAgentId()), TurnCounter.onStep(memory, DocumentSummaryTools.KEY_SUMMARIES_PREFIX + taskId),
+                    maxSummaries));
+        }
         // extractDocumentImages exists only for a task that takes images from
         // documents: without images.mode, pageRender or tables.image the blocks hold
         // no image to extract.
@@ -175,6 +217,18 @@ class DocumentToolsProvider implements ToolSourceProvider {
             tools.add(new DocumentTableTools(memory, structureService, documentTools, split, effective.tables(),
                     TurnCounter.onStep(memory, DocumentTableTools.KEY_EXPORTS_PREFIX + taskId), resolved.toolsMaxTableExportsPerTurn()));
         }
+    }
+
+    /**
+     * The task's summary settings as a request without a focus or units: the model,
+     * the task's split (whose units the summary follows) and the limits.
+     */
+    static SummaryRequest summaryTemplate(EffectiveDocumentsConfig effective, String agentId) {
+        var summary = effective.large().summary();
+        var split = DocumentStructureService.splitConfig(effective.split());
+        return new SummaryRequest(SummaryRequest.VERSION, summary.llm(), agentId, split.strategy().name(), split.pagesPerUnit(),
+                split.maxUnitTokens(), split.minUnitTokens(), split.maxUnits(), summary.leafOutputTokens(), summary.reduceFanIn(),
+                summary.maxLevels(), summary.maxParallelUnits(), summary.maxCostPerDocument(), null, List.of());
     }
 
     /**

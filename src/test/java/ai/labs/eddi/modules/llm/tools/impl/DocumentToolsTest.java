@@ -6,6 +6,8 @@ package ai.labs.eddi.modules.llm.tools.impl;
 
 import ai.labs.eddi.engine.attachments.AttachmentSelector;
 import ai.labs.eddi.engine.attachments.ConversationListing;
+import ai.labs.eddi.engine.attachments.Derivation;
+import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.InMemoryAttachmentStore;
 import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.documents.DocumentStructureService;
@@ -39,6 +41,8 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
@@ -54,6 +58,7 @@ class DocumentToolsTest {
     private static final String CONV = "64b7f0c2a1d3e4f5a6b7c8d9";
     private static final String STRANGER = "64b7f0c2a1d3e4f5a6b7c8db";
     private static final String BOOK = "6560a1b2c3d4e5f6a7b8c9d0";
+    private static final String SLICE = "6560a1b2c3d4e5f6a7b8c9ef";
     private static final String PLAIN = "6560a1b2c3d4e5f6a7b8c9d1";
     private static final String NOTES = "6560a1b2c3d4e5f6a7b8c9d2";
     private static final String FOREIGN = "6560a1b2c3d4e5f6a7b8c9d3";
@@ -174,8 +179,28 @@ class DocumentToolsTest {
             memory.getCurrentStep().storeData(new Data<>(MemoryKeys.ATTACHMENTS.key(), List.of(part)));
             memory.startNextStep();
 
-            assertTrue(AttachmentContextExtractor.withheldStorageRefs(memory).contains(BOOK));
+            assertTrue(AttachmentContextExtractor.withheldFiles(memory, store).refs().contains(BOOK));
             assertTrue(tools().describeDocument("book.pdf").startsWith("No file named 'book.pdf' was found"));
+        }
+
+        @Test
+        @DisplayName("while the store cannot say what a refused reference is a view of, no file is read; once it can, only its root is withheld")
+        void unresolvedWithheldFilesReadNothing() throws Exception {
+            store.putDerived(SLICE, "slice.pdf", "application/pdf", BOOK, Derivation.Kind.TEXT_PART);
+            memory.getCurrentStep().storeData(new Data<>(MemoryKeys.ATTACHMENTS.key(),
+                    List.of(new Attachment("application/pdf", "slice.pdf", 1, SLICE))));
+            memory.getCurrentStep().storeData(new Data<>(MemoryKeys.LLM_INPUT_WITHHELD_PREFIX + "t", true));
+            memory.startNextStep();
+            doThrow(new IAttachmentStore.AttachmentStoreException("down")).when(store).rootOf(eq(SLICE), any());
+
+            assertEquals(ReadAttachmentTool.WITHHELD_UNKNOWN, tools().describeDocument("book.pdf"));
+            assertEquals(ReadAttachmentTool.WITHHELD_UNKNOWN, tools().readDocumentUnit("book.pdf", "u1"));
+            assertEquals(ReadAttachmentTool.WITHHELD_UNKNOWN, tools().searchDocument("book.pdf", "chapter", null));
+            verify(store, never()).load(eq(BOOK), any());
+
+            doReturn(BOOK).when(store).rootOf(eq(SLICE), any());
+            assertTrue(tools().describeDocument("book.pdf").startsWith("No file named 'book.pdf' was found"));
+            assertTrue(tools().describeDocument("plain.pdf").startsWith("Structure of 'plain.pdf'"));
         }
 
         @Test

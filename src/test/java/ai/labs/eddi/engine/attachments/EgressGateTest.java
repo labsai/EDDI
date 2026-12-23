@@ -11,6 +11,7 @@ import ai.labs.eddi.engine.audit.model.AuditEntry;
 import ai.labs.eddi.engine.hitl.tools.ApprovedCallScope;
 import ai.labs.eddi.engine.hitl.tools.MandatoryApprovalAttribution;
 import ai.labs.eddi.engine.hitl.tools.SelfUngatingGuard.Protection;
+import ai.labs.eddi.engine.memory.ConversationMemory;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.MemoryKeys;
 import ai.labs.eddi.engine.memory.model.Attachment;
@@ -34,7 +35,9 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
@@ -291,6 +294,49 @@ class EgressGateTest {
             EgressGate.Outcome outcome = clearApproved(List.of("report.pdf", " report.pdf "), OPEN);
 
             assertEquals(1, outcome.files().size());
+        }
+    }
+
+    @Nested
+    @DisplayName("files of a refused turn")
+    class Withheld {
+
+        private static final String SLICE = "6560a1b2c3d4e5f6a7b8c9ef";
+
+        /**
+         * An earlier, refused turn named a view of the report by its bare reference.
+         */
+        @BeforeEach
+        void refusedView() {
+            store = spy(store.putDerived(SLICE, "slice.pdf", "application/pdf", PDF, Derivation.Kind.TEXT_PART));
+            gate = new EgressGate(store, teamKey -> false, ledger, true);
+            var refused = new ConversationMemory(CONV, "agent-1", 1, USER);
+            refused.getCurrentStep().storeData(new Data<>(MemoryKeys.ATTACHMENTS.key(),
+                    List.of(new Attachment("application/pdf", "slice.pdf", 1, SLICE))));
+            refused.getCurrentStep().storeData(new Data<>(MemoryKeys.LLM_INPUT_WITHHELD_PREFIX + "t", true));
+            refused.startNextStep();
+            var previous = refused.getPreviousSteps();
+            when(memory.getPreviousSteps()).thenReturn(previous);
+        }
+
+        @Test
+        @DisplayName("the store cannot say what the refused reference is a view of: no file leaves, and none is loaded")
+        void unresolvedSendsNothing() throws Exception {
+            doThrow(new IAttachmentStore.AttachmentStoreException("down")).when(store).rootOf(eq(SLICE), any());
+
+            for (String name : List.of("report.pdf", "chart.png")) {
+                EgressGate.Outcome outcome = clearApproved(List.of(name), OPEN);
+                assertFalse(outcome.cleared());
+                assertEquals(EgressGate.Refusal.WITHHELD_UNKNOWN.text(), reasonOf(outcome));
+            }
+            verify(store, never()).load(any(), any());
+        }
+
+        @Test
+        @DisplayName("the store answers: the refused view's root stays, another file leaves")
+        void resolvedWithholdsTheRootOnly() {
+            assertEquals(EgressGate.Refusal.NOT_FOUND.text(), reasonOf(clearApproved(List.of("report.pdf"), OPEN)));
+            assertTrue(clearApproved(List.of("chart.png"), OPEN).cleared());
         }
     }
 

@@ -112,6 +112,12 @@ describe("retired and invalid model ids", () => {
     "devstral-small-latest": "Devstral was retired by 2026-07-31",
     "magistral-medium-latest": "Magistral's targets were retired on 2026-07-31",
     "magistral-small-latest": "Magistral's targets were retired on 2026-07-31",
+    "grok-build-0.1": "retired by xAI on 2026-11-19",
+    "codestral-2508": "retires on 2026-12-31",
+    "codestral-latest": "retires on 2026-12-31",
+    "kimi-k2.6": "all Kimi K2 models retire by the end of December 2026",
+    "kimi-k2.7-code": "all Kimi K2 models retire by the end of December 2026",
+    "kimi-k2.7-code-highspeed": "all Kimi K2 models retire by the end of December 2026",
     "cohere.command-latest": "never an OCI model name",
     "cohere.command-plus-latest": "never an OCI model name",
     "cohere.command-r-plus": "retired on OCI",
@@ -132,6 +138,14 @@ describe("retired and invalid model ids", () => {
     for (const provider of LLM_PROVIDERS) {
       expect(RETIRED[provider.defaultModel], `${provider.id} defaults to "${provider.defaultModel}"`).toBeUndefined();
     }
+  });
+});
+
+describe("models a provider's builder cannot serve with tools", () => {
+  // Azure answers function tools for gpt-6.3-astra on the Responses API only,
+  // and the Azure builder has no Responses route.
+  it("does not suggest gpt-6.3-astra for Azure OpenAI", () => {
+    expect(MODEL_SUGGESTIONS["azure-openai"]).not.toContain("gpt-6.3-astra");
   });
 });
 

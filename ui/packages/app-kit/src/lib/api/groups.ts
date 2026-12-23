@@ -121,6 +121,47 @@ export interface AgentGroupConfiguration {
    * spreads the loaded config sends it back unchanged; only an administrator can change it.
    */
   teamBudget?: TeamBudgetConfig | null;
+  /**
+   * One task per chapter of the PDF a discussion starts with (WP-3.2/3.3). A
+   * SWITCH: absent, or `enabled` anything but `true`, and the split does not run.
+   * Every field is optional; an unset one takes the default. Which keys the
+   * Manager renders is `lib/group-live-keys.ts`.
+   */
+  documentSplit?: DocumentSplitConfig | null;
+  /**
+   * Members sharing files with the discussion (`shareWithGroup`, WP-3.4). A
+   * SWITCH: absent, or `allowMemberSharing` anything but `true`, and the tool is
+   * never assembled.
+   */
+  attachmentConfig?: GroupAttachmentConfig | null;
+}
+
+/** Backend `AgentGroupConfiguration.DocumentSplitConfig`; every field boxed and nullable. */
+export interface DocumentSplitConfig {
+  enabled?: boolean | null;
+  split?: {
+    strategy?: string | null;
+    pagesPerUnit?: number | null;
+    maxUnitTokens?: number | null;
+    minUnitTokens?: number | null;
+    maxUnits?: number | null;
+  } | null;
+  perUnitInstruction?: string | null;
+  /** `ROUND_ROBIN` or `ROLE:<name>`; `BID` is not available yet. */
+  assign?: string | null;
+  maxUnitsPerMember?: number | null;
+  maxParallelUnits?: number | null;
+  waitForStructure?: boolean | null;
+  merge?: { strategy?: string | null; maxInputTokens?: number | null } | null;
+  maxCostPerUnit?: number | null;
+  onUnitFailure?: string | null;
+  retryOnOtherMember?: boolean | null;
+}
+
+/** Backend `AgentGroupConfiguration.AttachmentConfig`. */
+export interface GroupAttachmentConfig {
+  allowMemberSharing?: boolean | null;
+  maxSharedPerDiscussion?: number | null;
 }
 
 /** Backend `TeamBudgetConfig`. */
@@ -222,10 +263,22 @@ export function getGroupCurrentVersion(id: string): Promise<number> {
   return api.get<number>(`/groupstore/groups/${seg(id)}/currentversion`);
 }
 
+/**
+ * Member roles trimmed, a blank one removed: the backend compares a member's role
+ * as stored, but strips the name after `ROLE:`, so a padded role matches nothing.
+ */
+function withTrimmedRoles(config: AgentGroupConfiguration): AgentGroupConfiguration {
+  if (!config.members) return config;
+  return {
+    ...config,
+    members: config.members.map((m) => (typeof m?.role === "string" ? { ...m, role: m.role.trim() || null } : m)),
+  };
+}
+
 export function createGroup(
   config: AgentGroupConfiguration
 ): Promise<{ location: string }> {
-  return api.post<{ location: string }>("/groupstore/groups", config);
+  return api.post<{ location: string }>("/groupstore/groups", withTrimmedRoles(config));
 }
 
 export function updateGroup(
@@ -233,7 +286,7 @@ export function updateGroup(
   version: number,
   config: AgentGroupConfiguration
 ): Promise<{ location: string }> {
-  return api.put(`/groupstore/groups/${seg(id)}?version=${version}`, config);
+  return api.put(`/groupstore/groups/${seg(id)}?version=${version}`, withTrimmedRoles(config));
 }
 
 /**
@@ -793,6 +846,8 @@ export class GroupMembersDeleteError extends Error {
     readonly groupDeleted: boolean,
     readonly withOpenConversations: MemberWithOpenConversations[] = [],
     readonly memberNames: Readonly<Record<string, string>> = {},
+    /** Members that WERE deleted, but not all of whose conversations could be ended. */
+    readonly conversationsLeftOpen: readonly string[] = [],
   ) {
     super(
       (groupDeleted
@@ -803,6 +858,26 @@ export class GroupMembersDeleteError extends Error {
           : ""),
     );
     this.name = "GroupMembersDeleteError";
+  }
+}
+
+/**
+ * A permanent delete removed every member agent, some of them with conversations
+ * left open, and then could not delete the group. A retry finds those agents gone
+ * and cannot learn about their conversations again, so the failure carries them.
+ * The message and `status` are those of the failed group delete.
+ */
+export class GroupDeleteAfterMembersError extends Error {
+  readonly status: number | undefined;
+
+  constructor(
+    readonly cause: unknown,
+    readonly conversationsLeftOpen: readonly string[],
+    readonly memberNames: Readonly<Record<string, string>>,
+  ) {
+    super(cause instanceof Error ? cause.message : String(cause));
+    this.name = "GroupDeleteAfterMembersError";
+    this.status = httpStatus(cause);
   }
 }
 
@@ -845,17 +920,24 @@ async function deleteMemberAgents(
   agentIds: readonly string[],
   permanent: boolean,
   endConversationsFor: ReadonlySet<string>,
-): Promise<{ failed: string[]; withOpenConversations: MemberWithOpenConversations[] }> {
+): Promise<{
+  failed: string[];
+  withOpenConversations: MemberWithOpenConversations[];
+  /** Deleted, but not all of their conversations could be ended. */
+  leftOpen: string[];
+}> {
   const failed: string[] = [];
+  const leftOpen: string[] = [];
   const withOpenConversations: MemberWithOpenConversations[] = [];
   await Promise.all(
     agentIds.map(async (agentId) => {
       try {
         const currentVersion = await getCurrentAgentVersion(agentId);
-        await deleteAgent(agentId, currentVersion, {
+        const { conversationsLeftOpen } = await deleteAgent(agentId, currentVersion, {
           permanent,
           ...(endConversationsFor.has(agentId) ? { endAllActiveConversations: true } : {}),
         });
+        if (conversationsLeftOpen) leftOpen.push(agentId);
       } catch (err) {
         if (httpStatus(err) === 404) return;
         failed.push(agentId);
@@ -868,7 +950,8 @@ async function deleteMemberAgents(
   const order = (id: string) => agentIds.indexOf(id);
   failed.sort((a, b) => order(a) - order(b));
   withOpenConversations.sort((a, b) => order(a.agentId) - order(b.agentId));
-  return { failed, withOpenConversations };
+  leftOpen.sort((a, b) => order(a) - order(b));
+  return { failed, withOpenConversations, leftOpen };
 }
 
 /**
@@ -881,6 +964,9 @@ async function deleteMemberAgents(
  * refused because it has active conversations is reported too: its
  * conversations are ended only for the ids in `options.endConversationsFor`,
  * which the caller passes after the user confirmed exactly that.
+ *
+ * @returns the member ids that were deleted although some of their
+ *   conversations could not be ended
  */
 export async function deleteGroupWithMembers(
   groupId: string,
@@ -888,7 +974,7 @@ export async function deleteGroupWithMembers(
   config: AgentGroupConfiguration,
   permanent = false,
   options: { endConversationsFor?: ReadonlySet<string> } = {},
-): Promise<void> {
+): Promise<string[]> {
   const agentIds = memberAgentIds(config);
   const endConversationsFor = options.endConversationsFor ?? new Set<string>();
   const names = memberDisplayNames(config);
@@ -908,10 +994,15 @@ export async function deleteGroupWithMembers(
         { status: 409 },
       );
     }
-    const { failed, withOpenConversations } = await deleteMemberAgents(agentIds, true, endConversationsFor);
-    if (failed.length > 0) throw new GroupMembersDeleteError(failed, false, withOpenConversations, names);
-    await deleteGroup(groupId, version, true);
-    return;
+    const { failed, withOpenConversations, leftOpen } = await deleteMemberAgents(agentIds, true, endConversationsFor);
+    if (failed.length > 0) throw new GroupMembersDeleteError(failed, false, withOpenConversations, names, leftOpen);
+    try {
+      await deleteGroup(groupId, version, true);
+    } catch (err) {
+      if (leftOpen.length === 0) throw err;
+      throw new GroupDeleteAfterMembersError(err, leftOpen, names);
+    }
+    return leftOpen;
   }
 
   // Soft: the group goes FIRST. It is the one delete here that can be refused (a
@@ -921,8 +1012,9 @@ export async function deleteGroupWithMembers(
   // agents. Refused now, it throws before any member is touched. A soft-deleted
   // group stays recoverable, so a member failure after it is reported, not fatal.
   await deleteGroup(groupId, version, false);
-  const { failed, withOpenConversations } = await deleteMemberAgents(agentIds, false, endConversationsFor);
-  if (failed.length > 0) throw new GroupMembersDeleteError(failed, true, withOpenConversations, names);
+  const { failed, withOpenConversations, leftOpen } = await deleteMemberAgents(agentIds, false, endConversationsFor);
+  if (failed.length > 0) throw new GroupMembersDeleteError(failed, true, withOpenConversations, names, leftOpen);
+  return leftOpen;
 }
 
 /**
@@ -937,21 +1029,24 @@ export async function deleteGroupWithMembers(
  *   would be refused, so only the members still listed are deleted.
  *
  * Throws a new {@link GroupMembersDeleteError} for whatever is still left.
+ *
+ * @returns as {@link deleteGroupWithMembers}
  */
 export async function resumeGroupDeleteEndingConversations(
   groupId: string,
   version: number,
   config: AgentGroupConfiguration,
   previous: GroupMembersDeleteError,
-): Promise<void> {
+): Promise<string[]> {
   const confirmed = new Set(previous.withOpenConversations.map((m) => m.agentId));
   if (!previous.groupDeleted) {
     return deleteGroupWithMembers(groupId, version, config, true, { endConversationsFor: confirmed });
   }
-  const { failed, withOpenConversations } = await deleteMemberAgents(previous.failedAgentIds, false, confirmed);
+  const { failed, withOpenConversations, leftOpen } = await deleteMemberAgents(previous.failedAgentIds, false, confirmed);
   if (failed.length > 0) {
-    throw new GroupMembersDeleteError(failed, true, withOpenConversations, previous.memberNames);
+    throw new GroupMembersDeleteError(failed, true, withOpenConversations, previous.memberNames, leftOpen);
   }
+  return leftOpen;
 }
 
 /**

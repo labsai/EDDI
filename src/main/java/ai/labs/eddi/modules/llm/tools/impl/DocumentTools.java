@@ -15,14 +15,19 @@ import ai.labs.eddi.engine.documents.EffectiveDocumentsConfig;
 import ai.labs.eddi.engine.documents.SelectorException;
 import ai.labs.eddi.engine.documents.SelectorResolver;
 import ai.labs.eddi.engine.documents.UnitBlocks;
+import ai.labs.eddi.engine.documents.index.DocumentIndexEligibility.Reference;
+import ai.labs.eddi.engine.documents.index.DocumentIndexing;
+import ai.labs.eddi.engine.documents.index.DocumentIndexing.Availability;
 import ai.labs.eddi.engine.documents.job.DocumentProcessing;
 import ai.labs.eddi.engine.documents.search.DocumentSearchResult;
 import ai.labs.eddi.engine.documents.search.DocumentSearchResult.Cut;
 import ai.labs.eddi.engine.documents.search.DocumentSearchResult.PageSpan;
 import ai.labs.eddi.engine.documents.search.DocumentSearchResult.Passage;
 import ai.labs.eddi.engine.documents.search.LexicalDocumentSearch;
+import ai.labs.eddi.engine.documents.search.SemanticDocumentSearch;
 import ai.labs.eddi.engine.documents.job.DocumentProcessing.Status;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
+import ai.labs.eddi.engine.memory.AttachmentContextExtractor.WithheldFiles;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.IConversationMemory.IWritableConversationStep;
 import ai.labs.eddi.engine.memory.IData;
@@ -39,6 +44,7 @@ import ai.labs.eddi.modules.ingestion.extract.document.SplitConfig;
 import ai.labs.eddi.modules.ingestion.extract.document.TextBlock;
 import ai.labs.eddi.modules.llm.tools.TurnCounter;
 import ai.labs.eddi.modules.llm.tools.impl.AttachmentTextExtractor.AttachmentExtractionException;
+import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.utils.LogSanitizer;
 import ai.labs.eddi.utils.StringUtilities;
 import dev.langchain4j.agent.tool.P;
@@ -138,6 +144,10 @@ public class DocumentTools {
     private TurnCounter searches = TurnCounter.local();
     private int maxSearchesPerTurn = DocumentSettings.DEFAULT_TOOLS_MAX_SEARCHES_PER_TURN;
     private long maxScanBytes = DocumentSettings.DEFAULT_SEARCH_MAX_SCAN_BYTES;
+    /** Semantic search: {@code null} searches lexically only. */
+    private SemanticDocumentSearch semantic;
+    private DocumentIndexing indexing;
+    private Reference index;
     /** Large documents: {@code null} reads every document in the turn. */
     private DocumentProcessing processing;
     private EffectiveDocumentsConfig.Large large;
@@ -212,6 +222,20 @@ public class DocumentTools {
         this.searches = searches != null ? searches : TurnCounter.local();
         this.maxSearchesPerTurn = maxSearchesPerTurn;
         this.maxScanBytes = maxScanBytes > 0 ? maxScanBytes : DocumentSettings.DEFAULT_SEARCH_MAX_SCAN_BYTES;
+        return this;
+    }
+
+    /**
+     * Makes {@code searchDocument} semantic for a document indexed in {@code index}
+     * (the task's {@code documents.index.rag}, else the deployment's default): the
+     * first search of a document with no index asks for one, and every search falls
+     * back to lexical — saying so — until the index is ready. Without this, or with
+     * no index, every search is lexical. Returns this object.
+     */
+    public DocumentTools withSemanticSearch(SemanticDocumentSearch semantic, DocumentIndexing indexing, Reference index) {
+        this.semantic = semantic;
+        this.indexing = indexing;
+        this.index = index;
         return this;
     }
 
@@ -373,9 +397,9 @@ public class DocumentTools {
         return text.toString();
     }
 
-    @Tool("Searches the text of a PDF in this conversation for words and returns the pages that match best, best first, each "
-            + "with a short passage. The search is lexical: it finds the words you give, not their meaning, so use the words the "
-            + "document itself would use. To search only some pages, name them with the file: \"report.pdf#p40-80\". Read a "
+    @Tool("Searches the text of a PDF in this conversation and returns the pages that match best, best first, each with a "
+            + "short passage. The answer says how it searched: a semantic search finds passages close in meaning to your query; a "
+            + "lexical search finds the words you give, not their meaning, so then use the words the document itself would use. To search only some pages, name them with the file: \"report.pdf#p40-80\". Read a "
             + "matching page with readDocumentUnit, or hand pages to another agent as \"<file>#p<from>-<to>\".")
     public String searchDocument(@P("File name or number from listAttachments, optionally with pages, e.g. report.pdf#p40-80") String file,
                                  @P("The words to search for") String query,
@@ -440,6 +464,41 @@ public class DocumentTools {
             }
         }
 
+        String indexNote = null;
+        if (index != null && semantic != null && indexing != null) {
+            Availability availability = indexing.availability(root.rootRef(), conversationId, index);
+            if (availability.state() == DocumentIndexing.State.NOT_REQUESTED) {
+                availability = indexing.request(root.rootRef(), conversationId, memory.getUserId(), index);
+            }
+            if (availability.state() == DocumentIndexing.State.READY) {
+                DocumentSearchResult found = null;
+                try {
+                    found = semantic.search(availability, root.rootRef(), query, within, limit, new Labels(root.rootRef()),
+                            SecretAccess.agent(memory.getAgentId()));
+                } catch (RuntimeException e) {
+                    LOGGER.warnf("searchDocument could not search a document index in conversation '%s': %s",
+                            LogSanitizer.sanitize(conversationId), e.getClass().getSimpleName());
+                    indexNote = "The semantic search of this document failed, so this search is lexical.";
+                }
+                if (found != null) {
+                    Integer total = availability.job() != null ? availability.job().progress().pagesTotal() : null;
+                    return renderSearch(root.displayName(), found, within, total != null ? total : recordedPageCount(root), null, null);
+                }
+            } else {
+                indexNote = "Semantic search is not available for this document: " + availability.sentence() + ". This search is lexical.";
+            }
+        }
+
+        String lexical = lexicalSearch(root, query, within, limit);
+        return indexNote == null ? lexical : indexNote + "\n" + lexical;
+    }
+
+    /**
+     * The lexical half of {@code searchDocument}, after the request was checked and
+     * counted.
+     */
+    private String lexicalSearch(ConversationListing.Entry root, String query, PageSpan within, int limit) {
+        String conversationId = memory.getConversationId();
         List<DocumentParts.TextPartRef> parts;
         try {
             parts = DocumentParts.textParts(store, root.rootRef(), conversationId);
@@ -656,6 +715,7 @@ public class DocumentTools {
         }
         return Math.min(within.to(), pageCount);
     }
+
     /** Whether a search covered every page it was asked to. */
     static boolean coversAll(DocumentSearchResult result, PageSpan within, Integer pageCount) {
         if (result.cut() != Cut.NONE) {
@@ -709,7 +769,9 @@ public class DocumentTools {
         out.append('\n');
         out.append(coverage(fileName, result, within, pageCount, overlong)).append('\n');
         if (result.passages().isEmpty()) {
-            out.append("No searched page contains any of these words. Try the words the document itself would use, or other forms of them.");
+            out.append(result.mode() == DocumentSearchResult.Mode.SEMANTIC
+                    ? "No searched page is close enough in meaning to the query. Try other words, or name the pages to read."
+                    : "No searched page contains any of these words. Try the words the document itself would use, or other forms of them.");
             if (!result.incomplete().isEmpty() || !result.tooLarge().isEmpty()) {
                 out.append(" The pages named above as not searched in full may still contain them.");
             }
@@ -1047,11 +1109,18 @@ public class DocumentTools {
      * name, then a unique case-insensitive one, then a 1-based listing number. A
      * recorded part names its root. A part suffix ({@code report.pdf#u3}) is kept
      * for {@code readDocumentUnit}. Anything else is "not found" — the same answer
-     * whether the file exists elsewhere or nowhere.
+     * whether the file exists elsewhere or nowhere. While the store cannot say
+     * which files are withheld, every name is refused with a request to try again.
      */
     Lookup lookup(String file) {
-        ConversationListing listing = ConversationListing.of(memory.getConversationId(), store,
-                AttachmentContextExtractor.withheldStorageRefs(memory, store), AttachmentContextExtractor.recordedDerived(memory));
+        WithheldFiles withheld = AttachmentContextExtractor.withheldFiles(memory, store);
+        if (withheld.unresolved()) {
+            // The root of a refused view is unknown, so no file is known to be clear of
+            // it: none is read.
+            return new Lookup(null, null, ReadAttachmentTool.WITHHELD_UNKNOWN);
+        }
+        ConversationListing listing = ConversationListing.of(memory.getConversationId(), store, withheld.refs(),
+                AttachmentContextExtractor.recordedDerived(memory));
         List<String> names = listing.displayNames();
         SelectorText.Parsed parsed = SelectorText.parse(file, names);
         String name = parsed.name();

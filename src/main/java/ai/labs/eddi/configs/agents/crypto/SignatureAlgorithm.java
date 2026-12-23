@@ -52,12 +52,22 @@ import java.util.List;
  */
 public enum SignatureAlgorithm {
 
-    /** Ed25519 (RFC 8032): classical, and the default for a new key. */
+    /** Ed25519 (RFC 8032): classical. */
     ED25519("Ed25519"),
-    /** ML-DSA-65 (FIPS 204, NIST category 3): post-quantum. */
+    /**
+     * ML-DSA-65 (FIPS 204, NIST category 3): post-quantum, and the default for a
+     * new key.
+     */
     ML_DSA_65("ML-DSA-65"),
     /** ML-DSA-87 (FIPS 204, NIST category 5): post-quantum. */
     ML_DSA_87("ML-DSA-87");
+
+    /**
+     * The algorithm of a new key when the caller names none. Existing keys are
+     * never rotated because this changes, and a key stored without an algorithm is
+     * {@link #ED25519}, whatever this says.
+     */
+    public static final SignatureAlgorithm DEFAULT_FOR_NEW_KEYS = ML_DSA_65;
 
     private final String id;
 

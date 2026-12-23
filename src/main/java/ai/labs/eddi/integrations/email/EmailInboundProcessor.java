@@ -223,6 +223,13 @@ public class EmailInboundProcessor {
     @ConfigProperty(name = "eddi.email.max-html-characters", defaultValue = "2097152")
     int maxHtmlCharacters = MailLimits.DEFAULT_MAX_HTML_CHARACTERS;
 
+    /**
+     * Characters of a mail's plain text that are read
+     * ({@link MailLimits#maxPlainCharacters()}).
+     */
+    @ConfigProperty(name = "eddi.email.max-plain-characters", defaultValue = "1000000")
+    int maxPlainCharacters = MailLimits.DEFAULT_MAX_PLAIN_CHARACTERS;
+
     /** Conversation mode's replies, and the delivery reports for them. */
     private final EmailReplySender replies;
     /** Records refused mail by reason category (email plan §17). */
@@ -302,6 +309,11 @@ public class EmailInboundProcessor {
             if (e.getCategory() == MailboxException.Category.TOO_LARGE) {
                 return refuseUnread(ctx, envelopeId != null ? envelopeId : uidKey(message), message, "too_large", EmailMetrics.TOO_LARGE, now);
             }
+            if (e.getCategory() == MailboxException.Category.GONE) {
+                // Deleted between listing and fetching: no later poll can fetch it either, and
+                // leaving it unsettled would hold the cursor (a Graph delta page) forever.
+                return refuseUnread(ctx, envelopeId != null ? envelopeId : uidKey(message), message, "gone", EmailMetrics.GONE, now);
+            }
             LOGGER.warnf("Email integration %s: fetching a message failed (%s) — left for the next poll", sanitize(id), e.getCategory());
             count(ctx, EmailMetrics.DEFERRED);
             return Disposition.DEFERRED;
@@ -309,7 +321,8 @@ public class EmailInboundProcessor {
 
         // 3. Parse. A refusal is recorded under the parser's own synthetic key.
         InboundMail parsed;
-        MailLimits limits = MailLimits.defaults().withMaxRawBytes(settings.maxMessageBytes()).withMaxHtmlCharacters(maxHtmlCharacters);
+        MailLimits limits = MailLimits.defaults().withMaxRawBytes(settings.maxMessageBytes()).withMaxHtmlCharacters(maxHtmlCharacters)
+                .withMaxPlainCharacters(maxPlainCharacters);
         try {
             parsed = parser.parse(raw, limits, settings.stripQuotedHistory());
         } catch (MailParseException e) {
@@ -2639,7 +2652,7 @@ public class EmailInboundProcessor {
             detail.put("messageId", row.messageId());
             if (sender != null && sender.indexOf('@') > 0) {
                 detail.put("senderDomain", sender.substring(sender.lastIndexOf('@') + 1));
-                detail.put("senderPseudonym", pseudonymizer.pseudonymFor(sender.toLowerCase(Locale.ROOT)));
+                detail.put("senderPseudonym", pseudonymizer.pseudonymFor(AddressNormalizer.lowerCase(sender)));
             }
             service.submit(new AuditEntry(UUID.randomUUID().toString(), null, null, null, null, null, -1, "email.inbound", "email", -1, 0L, Map.of(),
                     detail, null, null, List.of(), 0.0, Instant.now(), null, null));

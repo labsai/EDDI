@@ -125,6 +125,25 @@ describe("GroupsPage — members with active conversations", () => {
     await waitFor(() => expect(screen.queryByTestId("end-member-conversations-list")).toBeNull());
   });
 
+  it("names a member that was deleted although not all of its conversations could be ended", async () => {
+    const calls: DeleteCall[] = [];
+    serve(calls);
+    await deleteGroupWithAgents();
+    await screen.findByTestId("end-member-conversations-list");
+    server.use(
+      http.delete("*/agentstore/agents/agent-busy", () =>
+        new HttpResponse(null, { status: 200, headers: { "X-Conversations-Left-Open": "true" } }),
+      ),
+    );
+
+    await userEvent.click(screen.getByTestId("alert-dialog-confirm"));
+
+    await waitFor(() => expect(toast.warning).toHaveBeenCalledTimes(1));
+    expect(String(vi.mocked(toast.warning).mock.calls[0]![0])).toMatch(/Ben \(agent-busy\).*POST \/conversationstore\/conversations\/end/s);
+    expect(vi.mocked(toast.warning).mock.calls[0]![1]).toMatchObject({ duration: Infinity });
+    expect(toast.success).toHaveBeenCalled();
+  });
+
   it("cancel deletes nothing more and reports the member as kept", async () => {
     const calls: DeleteCall[] = [];
     serve(calls);

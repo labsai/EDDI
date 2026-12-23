@@ -10,6 +10,7 @@ import ai.labs.eddi.engine.documents.index.DocumentIndexEligibility;
 import ai.labs.eddi.engine.documents.index.DocumentIndexEligibility.Reference;
 import ai.labs.eddi.engine.documents.index.DocumentIndexLookup;
 import ai.labs.eddi.engine.documents.library.LibraryRetention;
+import ai.labs.eddi.engine.documents.summary.SummaryModel;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
@@ -92,8 +93,18 @@ public final class DocumentsConfigValidator {
             // --- WP-8.2: the modality bridge (figure descriptions, audio transcripts) ---
             "bridge.maxCostPerTurn", "bridge.images.type", "bridge.images.parameters", "bridge.images.inputPricePer1M",
             "bridge.images.outputPricePer1M", "bridge.images.maxOutputTokens", "bridge.audio.type", "bridge.audio.parameters",
-            "bridge.audio.pricePerMinute"
-    // --- end WP-8.2 ---
+            "bridge.audio.pricePerMinute",
+            // --- end WP-8.2 ---
+            // --- WP-6.2: semantic searchDocument in a document index ---
+            "index.rag",
+            // --- end WP-6.2 ---
+            // --- WP-4b.2: the background summary; images KEY and ALL are not built yet ---
+            "large.summary.llm", "large.summary.leafOutputTokens", "large.summary.reduceFanIn", "large.summary.maxLevels",
+            "large.summary.maxParallelUnits", "large.summary.maxCostPerDocument", "large.summary.images=CAPTIONS",
+            // --- end WP-4b.2 ---
+            // --- WP-7.4: handoff_to_team(…, attachments) through the team library ---
+            "sharing.handoff"
+    // --- end WP-7.4 ---
     );
 
     /**
@@ -193,6 +204,8 @@ public final class DocumentsConfigValidator {
         checkBridgeParameters(config, fieldPath);
         // --- WP-6.1: documents.index.rag must name an eligible document index ---
         checkIndexReference(config, fieldPath, ragLookup);
+        // --- WP-4b.2: documents.large.summary.llm must name an LLM configuration ---
+        checkSummaryModel(config, fieldPath);
         // --- WP-5a.4: retentionDays 0 keeps documents forever, only when allowed ---
         checkUnlimitedRetention(config, fieldPath, unlimitedRetentionAllowed);
     }
@@ -253,6 +266,25 @@ public final class DocumentsConfigValidator {
         String v = value.strip();
         return (v.startsWith("${vault:") || v.startsWith("${eddivault:") || v.startsWith("${vars:")) && v.endsWith("}")
                 && v.indexOf('}') == v.length() - 1;
+    }
+
+    /**
+     * {@code large.summary.llm} must be an LLM configuration reference — a URI
+     * {@code eddi://ai.labs.llm/llmstore/llms/<id>} or a bare id — so a typo is
+     * refused at save rather than found by the first summary. Whether the
+     * configuration exists is checked when a summary is asked for: it may be
+     * created after the agent. Reached only once the key is live.
+     */
+    private static void checkSummaryModel(DocumentsConfig config, String fieldPath) {
+        String reference = config.getLarge() == null || config.getLarge().getSummary() == null ? null : config.getLarge().getSummary().getLlm();
+        if (reference == null) {
+            return;
+        }
+        try {
+            SummaryModel.parse(reference);
+        } catch (SummaryModel.Unusable e) {
+            throw new IllegalArgumentException(fieldPath + ".large.summary.llm must name an LLM configuration: " + e.getMessage());
+        }
     }
 
     /**

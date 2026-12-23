@@ -5,6 +5,7 @@
 package ai.labs.eddi.engine.security.spaces;
 
 import ai.labs.eddi.configs.descriptors.ConfigResourceTypes;
+import ai.labs.eddi.configs.descriptors.DescriptorModifyStub;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.descriptors.model.AccessLevel;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
@@ -86,6 +87,8 @@ class ResourceSharingServiceDescribeTest {
                 }
             };
         });
+
+        DescriptorModifyStub.applyChanges(store);
 
         accessGuard = mock(ResourceAccessGuard.class);
         when(accessGuard.currentPrincipal()).thenReturn("alice");

@@ -21,6 +21,7 @@ import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.Consumer;
 import java.util.logging.LogRecord;
@@ -87,6 +88,8 @@ public class BoundedLogStore {
     private final int maxDbQueue;
     private final AtomicInteger dbQueued = new AtomicInteger();
     private final AtomicLong dbDropped = new AtomicLong();
+    /** Held by the flush that is writing to the database; see {@link #mark}. */
+    private final ReentrantLock flushLock = new ReentrantLock();
     private ScheduledExecutorService dbWriter;
 
     @Inject
@@ -186,7 +189,7 @@ public class BoundedLogStore {
         // Final flush — on the writer, behind a flush it may be running, so flushes
         // stay
         // serialised and the timeout below still applies when one is stuck in the
-        // database (called here, it would wait for that flush's monitor first).
+        // database (called here, it would wait for that flush's lock first).
         if (dbEnabled && dbWriter != null) {
             try {
                 dbWriter.execute(this::flushToDb);
@@ -317,6 +320,17 @@ public class BoundedLogStore {
     }
 
     /**
+     * How long an erasure mark waits for a flush that is writing to the database. A
+     * statement on a stalled connection may never return, and the erasure, which
+     * runs this before it deletes anything, must not hang with it. Below the time
+     * the erasing node waits for a replica's answer to the stop
+     * ({@code GdprComplianceService}'s cluster stop timeout), so that a replica
+     * whose own database connection stalls answers with this failure instead of not
+     * at all.
+     */
+    static final Duration FLUSH_WAIT = Duration.ofSeconds(8);
+
+    /**
      * How long after a GDPR erasure this node keeps replacing the erased user's id
      * in new log entries — the window in which work the erasure cancelled is still
      * unwinding and logging. The same hour the audit ledger uses.
@@ -363,6 +377,12 @@ public class BoundedLogStore {
      * until it was pushed out.
      *
      * @return how many buffered entries were rewritten
+     * @throws IllegalStateException
+     *             when a flush did not come back from the database within
+     *             {@link #FLUSH_WAIT}. The mark is placed and everything held here
+     *             is rewritten all the same; only the entries that flush is writing
+     *             may still reach the database with the raw id, after the erasure's
+     *             sweep of the persisted logs, so the erasure is to be run again
      */
     public int markUserErased(String userId, String pseudonym) {
         if (userId == null || pseudonym == null) {
@@ -389,25 +409,58 @@ public class BoundedLogStore {
      * Sets the mark, then rewrites what is already held: the ring buffer and the
      * entries waiting for the database writer.
      * <p>
-     * Synchronized on the store — the monitor {@link #flushToDb} holds — so a flush
-     * that drained entries before the mark is finished (and in the database, ahead
-     * of the erasure's own sweep of the persisted logs) before the queue is
-     * rewritten, and no flush runs while it is. Under the write lock as well, so no
-     * publisher adds meanwhile. {@code flushToDb} never takes the write lock and
-     * {@code publish} never takes the monitor, so the two cannot deadlock.
+     * Under {@link #flushLock}, which {@link #flushToDb} holds, so a flush that
+     * drained entries before the mark is finished (and in the database, ahead of
+     * the erasure's own sweep of the persisted logs) before the queue is rewritten,
+     * and no flush runs while it is. Under the write lock as well, so no publisher
+     * adds meanwhile. {@code flushToDb} never takes the write lock and
+     * {@code publish} never takes the flush lock, so the two cannot deadlock.
      * <p>
-     * The mark's lifetime is computed only once both are held: a flush that kept
-     * the monitor for longer than {@link #ERASED_USER_REWRITE_WINDOW} would
-     * otherwise hand over a mark that had already expired. And the rewrite of what
-     * is held does not consult the lifetime at all — it replaces the id of the user
-     * being marked, unconditionally — so an entry that waited in the queue longer
-     * than a mark lives still leaves pseudonymised.
+     * A flush that does not finish within {@link #FLUSH_WAIT} is not waited for any
+     * longer: the mark is placed and the rewrite done beside it, then the call
+     * fails. That is safe beside a running flush, which scrubs every entry it takes
+     * off the queue once the mark is there; what stays open is the batch it had
+     * already drained.
+     * <p>
+     * The mark's lifetime is computed only once the wait is over: a flush that kept
+     * the lock for longer than {@link #ERASED_USER_REWRITE_WINDOW} would otherwise
+     * hand over a mark that had already expired. And the rewrite of what is held
+     * does not consult the lifetime at all — it replaces the id of the user being
+     * marked, unconditionally — so an entry that waited in the queue longer than a
+     * mark lives still leaves pseudonymised.
      *
      * @param untilOverride
      *            the mark's expiry, or {@code null} for now plus the window (tests
      *            pass one)
      */
-    private synchronized int mark(String hash, String replacement, Instant untilOverride) {
+    private int mark(String hash, String replacement, Instant untilOverride) {
+        boolean flushFinished = awaitFlush();
+        int rewritten;
+        try {
+            rewritten = placeMark(hash, replacement, untilOverride);
+        } finally {
+            if (flushFinished) {
+                flushLock.unlock();
+            }
+        }
+        if (!flushFinished) {
+            throw new IllegalStateException("a write of log entries to the database did not finish within " + FLUSH_WAIT.toSeconds()
+                    + " s; the entries it carries may still be stored with the user's id - run the erasure again once the database answers");
+        }
+        return rewritten;
+    }
+
+    /** Takes {@link #flushLock}, unless a flush keeps it for too long. */
+    private boolean awaitFlush() {
+        try {
+            return flushLock.tryLock(FLUSH_WAIT.toMillis(), TimeUnit.MILLISECONDS);
+        } catch (InterruptedException _) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+    }
+
+    private int placeMark(String hash, String replacement, Instant untilOverride) {
         int rewritten = 0;
         lock.writeLock().lock();
         try {
@@ -649,11 +702,20 @@ public class BoundedLogStore {
     /**
      * Flush pending log entries to the database in a single batch.
      * <p>
-     * Synchronized so an erasure mark ({@link #markUserErased}) can wait for a
-     * batch that was drained before an erasure marked its user and may still be
-     * committing.
+     * Under {@link #flushLock} so an erasure mark ({@link #markUserErased}) can
+     * wait for a batch that was drained before an erasure marked its user and may
+     * still be committing.
      */
-    synchronized void flushToDb() {
+    void flushToDb() {
+        flushLock.lock();
+        try {
+            flushQueued();
+        } finally {
+            flushLock.unlock();
+        }
+    }
+
+    private void flushQueued() {
         if (dbQueue.isEmpty())
             return;
 

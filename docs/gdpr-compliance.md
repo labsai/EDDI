@@ -53,7 +53,7 @@ the cascade actually finished:
 > steps that did not run. Some of the user's data is still there: re-run the
 > erasure and do not report it to the data subject as done. A cascade in which
 > every step succeeded answers **200** with an empty `failedSteps`.
-> Besides the step names above, `failedSteps` can also name `clusterStop`, `erasureTombstone`, `asyncWriteDrain`, `asyncWriteConversations`, `asyncWritePending`, `autoVaultedSecrets`, `deadLetters`, `logBuffer` and a participant by its name (`alerts`, `personalSpaceResources`, `configurationOwnership`, `conversationRatings`, `toolQuotas`, `documentSpend`, `documentJobs`, `libraryDocuments`, `libraryPendingBlobDeletes`, `groupOutcomes`, ...). The dead-letter purge runs in single-node mode too, not only in a cluster.
+> Besides the step names above, `failedSteps` can also name `clusterStop`, `erasureTombstone`, `asyncWriteDrain`, `asyncWriteConversations`, `asyncWritePending`, `autoVaultedSecrets`, `deadLetters`, `logBuffer` and a participant by its name (`alerts`, `personalSpaceResources`, `configurationOwnership`, `conversationRatings`, `toolQuotas`, `documentSpend`, `documentJobs`, `documentIndexChunks`, `libraryDocuments`, `libraryPendingBlobDeletes`, `groupOutcomes`, ...). The dead-letter purge runs in single-node mode too, not only in a cluster.
 >
 > The step names are `auditRewrite`, `inFlightConversations`, `runningGroupDiscussions`,
 > `userMemories`, `restrictionCache`, `conversationIdLookup`,
@@ -189,7 +189,13 @@ each of their conversations, and every node drains its asynchronous writers — 
    that restarts during the hour (or was not running when the cluster stop went
    out) has no mark, so a log entry it writes for that user afterward reaches the
    database with the raw id. Re-run the erasure if a replica restarted within the
-   hour; the persisted-log sweep (step 13) pseudonymises what reached the database.
+   hour.
+   A write of log entries that is already on its way to the database is waited for
+   up to 8 seconds. When it takes longer (a stalled connection), the entries held
+   in memory are rewritten all the same and the step fails: `logBuffer` appears in
+   `failedSteps`, or `clusterStop` when it was another replica. The entries of
+   that write may still be stored with the raw id, so re-run the erasure once the
+   database answers again; the persisted-log sweep (step 13) pseudonymises what reached the database.
    Every replica lists its stop steps (`stopSteps`, a failed one included and
    reported as an error) in its `gdpr-stop` reply; a reply that lacks one of the erasing node's steps — a replica of an
    older release, which has no `logBuffer` step — fails `clusterStop`, even when it
@@ -434,12 +440,17 @@ each of their conversations, and every node drains its asynchronous writers — 
     holds what the pass read. The pass looks the rows up again until a round rewrites nothing, so a
     row written while it runs is rewritten when a later look-up sees it; after five rounds that still
     found work the step fails (`configurationOwnership` in `failedSteps`) and the erasure is to be
-    re-run. The pass does not lock out other writers: **a descriptor written after its last look-up
-    keeps what that write carried, even when the erasure reports success.** That includes an edit,
-    rename, share or delete that started from a copy read before the rewrite and finished after that
-    look-up, which can put the name back on a current or a historic version, and a configuration
-    created for, or shared with, the erased user at that moment. Erase while the user can no longer
-    sign in and nobody is changing their configurations, or run the erasure again afterwards: a
+    re-run. Every other write of a descriptor (an edit, a rename, a share, a revoke, a delete) is
+    likewise stored only on top of the row it read, and is worked out again when that row has
+    changed, so one that started from a copy read before the rewrite cannot put the name back, on a
+    current or a historic version. One exception, on MongoDB only: a save of a new version writes
+    the archive copy of the old one and the new current row without a transaction. If the erasure
+    rewrote the row in between, the save replaces the outdated copy with a second write; a server
+    that dies, or a database error, before that write leaves the name in the historic version. Run
+    the erasure again: it rewrites historic versions too. What the pass cannot rule out is a **new** reference: a
+    configuration created for, or newly shared with, the erased user after its last look-up keeps the
+    name even when the erasure reports success. Erase while the user can no longer sign in, or run
+    the erasure again afterwards: a
     repeat rewrites what it finds. The count is `additionalDeleted.configurationOwnership`.
 20. **Agent Health session outcomes** (`agentHealthOutcomes`) — **permanently deleted** by the
     `agentHealthOutcomes` participant: every session row whose user is the erased user. A row holds
@@ -490,13 +501,19 @@ each of their conversations, and every node drains its asynchronous writers — 
     deletes the user's waiting daily charges and removes the user id from tenant charges attributed to
     them, which keep their amount because the tenant still owes it. The export lists both under
     `pendingCharges`. Team buckets hold a team space id
-    and amounts, no user id, and are kept.
+    and amounts, no user id, and are kept. Document buckets (one per document and UTC day, counting the
+    summary jobs started for it) hold the document's storage reference and a count, no user id, and
+    are kept until the retention removes them.
     Charges are written by turns that read documents and by a sweep that posts the waiting ones, on any
     node, so they take part in [the erasure guarantee](#the-erasure-guarantee-for-asynchronously-written-data):
     the erasure waits for charges being written, and one that a node still holds in memory is checked
     against the erasure before it is written. For an erased user the daily charge is dropped and the
     tenant's charge is counted without the user id. While the tombstones cannot be read, a user's charge
-    waits and is not dropped. The export carries the user's
+    waits and is not dropped.
+    Background summary jobs charge the buckets; a job still running when the user is erased could write
+    a new bucket for the erased id, so those jobs have their own participant (`documentJobs`) that
+    stops them first (a stray bucket is removed by the retention: by the TTL index on MongoDB, on PostgreSQL by the next charge for the same subject or by the periodic global sweep, so one that expires just after a sweep can stay until the next).
+    The export carries the user's
     buckets under `days` in the `documentSpend` section of `additionalData`, at most 1,000; past that the
     section says `"truncated": true`
 20. **Background document jobs** (`documentJobs`) — **cancelled, then permanently deleted** by the
@@ -541,6 +558,20 @@ each of their conversations, and every node drains its asynchronous writers — 
     also carries a notice saying the sweeper retries them; the notice is left out when the pending count
     cannot be read at that moment. Re-run the erasure once the sweep has finished; it then
     reports `0` and completes
+23. **Document index chunks** (`documentIndexChunks`) — **permanently deleted**. The chunks of a
+    document in a document index ([rag.md](rag.md#indexing-and-semantic-search)) go with the document:
+    when a file is deleted — by the cascade, with the user's conversations, or by `libraryDocuments` — its
+    chunks are deleted from every document index by the file's reference, whatever owner they were written
+    under. A delete an index refuses at that moment is retried in the background a few times and logged as
+    an error if it never succeeds; it does not fail the step that deleted the file. The
+    `documentIndexChunks` participant runs after `libraryDocuments` and is the safety net for the personal
+    library: in every RAG configuration flagged `documentIndex` it deletes every chunk whose `sourceKey` is
+    the user's personal `doclib|<ownerKey>`, whatever a missed delete left there, and returns the
+    number of indexes it swept (a vector store does not count what a delete removed). An index that cannot
+    be listed or swept fails the step rather than reporting an erasure that did not happen. Retained team
+    documents keep their chunks. Index jobs are document jobs, which `documentJobs` stops first. The
+    export carries no section: a chunk is a derived copy of a document's text, and the documents are
+    exported with their own data.
 
 #### The erasure guarantee for asynchronously written data
 

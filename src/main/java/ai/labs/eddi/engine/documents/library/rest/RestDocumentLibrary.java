@@ -16,6 +16,7 @@ import ai.labs.eddi.engine.attachments.OwnerScope;
 import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.documents.job.DocumentJob;
 import ai.labs.eddi.engine.documents.job.DocumentJobService;
+import ai.labs.eddi.engine.documents.job.DocumentProcessing;
 import ai.labs.eddi.engine.documents.library.DocumentLibraryService;
 import ai.labs.eddi.engine.documents.library.QualifiedName;
 import ai.labs.eddi.engine.documents.library.DocumentLibraryService.Caller;
@@ -66,6 +67,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -168,8 +170,19 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
 
     @Override
     public LibraryDocumentPage listDocuments(String scope, String query, Boolean includeRemoved, Integer offset, Integer limit, String team) {
+        return listDocuments(Surface.REST, scope, query, includeRemoved, offset, limit, team);
+    }
+
+    /**
+     * {@link #listDocuments(String, String, Boolean, Integer, Integer, String)} for
+     * the surface that asks: a search of a team library is audited under it. The
+     * MCP library tools call this with {@link Surface#MCP}, so they run the same
+     * checks as REST and are recorded as what they are.
+     */
+    public LibraryDocumentPage listDocuments(Surface surface, String scope, String query, Boolean includeRemoved, Integer offset,
+                                             Integer limit, String team) {
         if (!isBlank(team)) {
-            return listTeamDocuments(team, scope, query, includeRemoved, offset, limit);
+            return listTeamDocuments(surface, team, scope, query, includeRemoved, offset, limit);
         }
         LibraryUser user = caller();
         Scope scopeFilter = null;
@@ -248,6 +261,15 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
 
     @Override
     public Response addDocument(AddLibraryDocumentRequest request) {
+        return addDocument(Surface.REST, request);
+    }
+
+    /**
+     * {@link #addDocument(AddLibraryDocumentRequest)} for the surface that asks: a
+     * team add is audited under it. Either way the caller acts directly, so the
+     * request is their own confirmation.
+     */
+    public Response addDocument(Surface surface, AddLibraryDocumentRequest request) {
         LibraryUser user = caller();
         if (request == null || isBlank(request.conversationId()) || isBlank(request.storageRef())) {
             throw error(Response.Status.BAD_REQUEST, "MISSING_FIELD", "conversationId and storageRef are required.");
@@ -330,7 +352,7 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
         try {
             if (team != null) {
                 saved = library.saveToTeam(new Caller(user, agentId, conversationId), team, storageRef, withheld.refs(), request.title(),
-                        file.filename(), null, Surface.REST);
+                        file.filename(), null, surface);
             } else {
                 saved = library.save(new Caller(user, agentId, conversationId), storageRef, withheld.refs(), scope, request.title(),
                         file.filename());
@@ -472,8 +494,16 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
 
     @Override
     public LibraryDocumentView removeDocument(String ref, String team) {
+        return removeDocument(Surface.REST, ref, team);
+    }
+
+    /**
+     * {@link #removeDocument(String, String)} for the surface that asks: removing a
+     * team document is audited under it.
+     */
+    public LibraryDocumentView removeDocument(Surface surface, String ref, String team) {
         if (!isBlank(team)) {
-            return changeTeamDocument(ref, team, true);
+            return changeTeamDocument(surface, ref, team, true);
         }
         LibraryUser user = caller();
         IAttachmentStore store = requireStore();
@@ -493,7 +523,7 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
     @Override
     public LibraryDocumentView restoreDocument(String ref, String team) {
         if (!isBlank(team)) {
-            return changeTeamDocument(ref, team, false);
+            return changeTeamDocument(Surface.REST, ref, team, false);
         }
         LibraryUser user = caller();
         IAttachmentStore store = requireStore();
@@ -693,7 +723,7 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
      * One team library, for a member or an administrator: the same paging and
      * filtering as the personal listing, one owner per request.
      */
-    private LibraryDocumentPage listTeamDocuments(String team, String scope, String query, Boolean includeRemoved, Integer offset,
+    private LibraryDocumentPage listTeamDocuments(Surface surface, String team, String scope, String query, Boolean includeRemoved, Integer offset,
                                                   Integer limit) {
         TeamCaller caller = teamCaller();
         TeamSpace space = teamOf(team);
@@ -725,7 +755,7 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
         }
         if (!q.isEmpty()) {
             // The count only: a query never reaches the audit ledger.
-            library.audit().searched(actor(), Surface.REST, space.spaceId(), matched.size());
+            library.audit().searched(actor(), surface, space.spaceId(), matched.size());
         }
         List<LibraryDocumentView> items = new ArrayList<>();
         for (int i = from; i < matched.size() && items.size() < size; i++) {
@@ -738,7 +768,7 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
      * Soft-removes or restores a team document: its contributor or an
      * administrator.
      */
-    private LibraryDocumentView changeTeamDocument(String ref, String team, boolean remove) {
+    private LibraryDocumentView changeTeamDocument(Surface surface, String ref, String team, boolean remove) {
         refuseAgentTeamWrite();
         TeamCaller caller = teamCaller();
         TeamSpace space = teamOf(team);
@@ -757,9 +787,9 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
             // Recorded before the read-back: a change that happened is in the ledger even
             // when reading the document again fails. A retry would find it done already.
             if (changed && remove) {
-                library.audit().removed(actor(), Surface.REST, space.spaceId(), entry.storageRef());
+                library.audit().removed(actor(), surface, space.spaceId(), entry.storageRef());
             } else if (changed) {
-                library.audit().restored(actor(), Surface.REST, space.spaceId(), entry.storageRef());
+                library.audit().restored(actor(), surface, space.spaceId(), entry.storageRef());
             }
             entry = teamEntry(store, caller, space, ref, AccessLevel.OWN);
         }
@@ -967,18 +997,20 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
 
     /**
      * The newest background job's state, lower-cased; {@code none} without a job;
-     * {@code null} (left out) when the job store could not be read.
+     * {@code null} (left out) when the job store could not be read. Index and
+     * summary jobs do not count: their failure is never the document's.
      */
     private String processingState(String rootRef) {
         if (jobs == null || !jobs.isResolvable()) {
             return "none";
         }
         try {
-            List<DocumentJob> found = jobs.get().statusOfRoot(rootRef);
-            if (found == null || found.isEmpty() || found.get(0) == null || found.get(0).state() == null) {
+            List<DocumentJob> found = jobs.get().statusOfRootWithout(rootRef, DocumentProcessing.NOT_READING);
+            DocumentJob newest = found == null ? null : found.stream().filter(Objects::nonNull).findFirst().orElse(null);
+            if (newest == null || newest.state() == null) {
                 return "none";
             }
-            return found.get(0).state().name().toLowerCase(Locale.ROOT);
+            return newest.state().name().toLowerCase(Locale.ROOT);
         } catch (RuntimeException e) {
             LOGGER.debugf("Could not read the jobs of a library document: %s", e.getClass().getSimpleName());
             return null;

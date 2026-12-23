@@ -363,7 +363,7 @@ public interface DocumentJobStoreContract {
         assertEquals(0, reopened.attempts());
         assertNull(reopened.reason());
         assertNull(reopened.claimedBy());
-        assertEquals(Progress.NONE, reopened.progress());
+        assertEquals(new Progress(0, List.of(), 0, null, 0.1), reopened.progress(), "what was spent stays spent");
         assertEquals("u2", reopened.actingAs().userId());
         assertEquals("u2", reopened.requestedBy());
         assertEquals(reopened, store().read(job.id()).orElseThrow());
@@ -541,5 +541,18 @@ public interface DocumentJobStoreContract {
         } finally {
             pool.shutdownNow();
         }
+    }
+
+    @Test
+    @DisplayName("the jobs of a root can be listed without some stages, filtered before the limit")
+    default void findByRootWithoutStages() {
+        String root = fresh("root-");
+        DocumentJob reading = created(fresh("conv-"), root, "u1");
+        store().create(DocumentJob.queued(OwnerScope.CONVERSATION, fresh("conv-"), root,
+                List.of(Stage.OUTLINE, Stage.STRUCTURE, Stage.SUMMARY), "newer", ActingAs.NOBODY, null, Instant.now().plusSeconds(60)));
+
+        assertEquals(List.of(reading.id()),
+                store().findByRootWithout(root, Set.of(Stage.SUMMARY, Stage.INDEX), 1).stream().map(DocumentJob::id).toList());
+        assertEquals(2, store().findByRootWithout(root, Set.of(), 10).size());
     }
 }

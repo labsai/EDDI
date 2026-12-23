@@ -57,4 +57,15 @@ public interface IngestionMediaContract {
         IngestionRun active = store().activeRun(MEDIA_SOURCE).orElseThrow();
         assertEquals(new MediaCounts(5, 0, 2, 1, 6, 4), active.media());
     }
+
+    @Test
+    @DisplayName("a reaped run keeps the media counts it had reported: those calls were paid for")
+    default void reapedRunKeepsMediaCounts() {
+        String run = openRun(MEDIA_SOURCE);
+        store().reportProgress(run(run, MEDIA_SOURCE, IngestionRun.Status.RUNNING, new MediaCounts(5, 0, 2, 1, 6, 4)));
+
+        assertEquals(1, store().reapStaleRuns(MEDIA_SOURCE, Instant.now().plusSeconds(60)));
+
+        assertEquals(new MediaCounts(5, 0, 2, 1, 6, 4), store().listRuns(MEDIA_SOURCE, 1).get(0).media());
+    }
 }

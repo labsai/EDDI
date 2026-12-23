@@ -6,6 +6,7 @@ package ai.labs.eddi.engine.org;
 
 import io.quarkus.runtime.StartupEvent;
 import jakarta.annotation.Priority;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
@@ -26,6 +27,12 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class DataLayoutGuardTest {
+
+    /** A successful startup check publishes the marker into a static. */
+    @AfterEach
+    void resetLayout() {
+        OrgLayout.reset();
+    }
 
     /** A store whose reads fail a given number of times, then return the record. */
     static class FakeStore implements IOrgMarkerStore {

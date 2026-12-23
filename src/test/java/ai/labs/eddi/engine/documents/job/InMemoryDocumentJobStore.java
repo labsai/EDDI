@@ -12,6 +12,8 @@ import ai.labs.eddi.engine.documents.job.DocumentJob.State;
 
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.Set;
+import java.util.Collections;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -72,7 +74,8 @@ public class InMemoryDocumentJobStore implements IDocumentJobStore {
         if (j == null || (j.state() != State.FAILED && j.state() != State.CANCELLED)) {
             return Optional.empty();
         }
-        DocumentJob reopened = with(j, State.QUEUED, null, null, 0, Progress.NONE, null, actingAs == null ? ActingAs.NOBODY : actingAs,
+        DocumentJob reopened = with(j, State.QUEUED, null, null, 0, new Progress(0, List.of(), 0, null, j.progress().costUsd()), null,
+                actingAs == null ? ActingAs.NOBODY : actingAs,
                 requestedBy);
         reopened = new DocumentJob(reopened.id(), reopened.ownerScope(), reopened.ownerKey(), reopened.rootRef(), reopened.stages(),
                 reopened.configHash(), reopened.state(), reopened.actingAs(), reopened.requestedBy(), reopened.claimedBy(), reopened.heartbeatAt(),
@@ -291,6 +294,12 @@ public class InMemoryDocumentJobStore implements IDocumentJobStore {
     private List<DocumentJob> newestFirst(Predicate<DocumentJob> filter, int max) {
         return jobs.values().stream().filter(filter)
                 .sorted(Comparator.comparing(DocumentJob::createdAt).thenComparing(DocumentJob::id).reversed()).limit(Math.max(0, max)).toList();
+    }
+
+    @Override
+    public synchronized List<DocumentJob> findByRootWithout(String rootRef, Set<Stage> excluded, int max) {
+        return findByRoot(rootRef, Integer.MAX_VALUE).stream().filter(job -> Collections.disjoint(job.stages(), excluded)).limit(Math.max(0, max))
+                .toList();
     }
 
     @Override

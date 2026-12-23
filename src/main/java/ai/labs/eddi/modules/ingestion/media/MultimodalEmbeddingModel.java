@@ -62,16 +62,34 @@ public interface MultimodalEmbeddingModel {
      *            {@code supportedContentTypes()} decides what is native
      */
     static MultimodalEmbeddingModel over(EmbeddingModel model) {
-        return new LangchainMultimodalEmbeddingModel(model);
+        return over(model, segments -> {
+        });
+    }
+
+    /**
+     * As above, saying after each request what was answered: a batch takes several
+     * requests, and those answered before one fails, or with an answer that is
+     * refused here, are paid for.
+     */
+    static MultimodalEmbeddingModel over(EmbeddingModel model, Answered answered) {
+        return new LangchainMultimodalEmbeddingModel(model, answered);
+    }
+
+    /** Told of every request the provider answered. */
+    @FunctionalInterface
+    interface Answered {
+        void answered(int segments);
     }
 
     /** See {@link MultimodalEmbeddingModel#over}. */
     final class LangchainMultimodalEmbeddingModel implements MultimodalEmbeddingModel {
 
         private final EmbeddingModel model;
+        private final Answered answered;
 
-        LangchainMultimodalEmbeddingModel(EmbeddingModel model) {
+        LangchainMultimodalEmbeddingModel(EmbeddingModel model, Answered answered) {
             this.model = model;
+            this.answered = answered;
         }
 
         @Override
@@ -109,6 +127,7 @@ public interface MultimodalEmbeddingModel {
                         .inputType(EmbeddingInputType.DOCUMENT)
                         .build();
                 EmbeddingResponse response = model.embed(request);
+                answered.answered(1);
                 if (response == null || response.embeddings() == null || response.embeddings().size() != 1) {
                     throw new IllegalStateException("The embedding model returned "
                             + (response == null || response.embeddings() == null ? 0 : response.embeddings().size())

@@ -25,8 +25,8 @@ import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.Kind;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.LedgerEntry;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.State;
 import ai.labs.eddi.integrations.email.ledger.IEmailSuppressionStore;
-import ai.labs.eddi.integrations.email.transport.ImapMailTransport;
 import ai.labs.eddi.integrations.email.transport.MailTransport;
+import ai.labs.eddi.integrations.email.transport.MailTransports;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -62,9 +62,9 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * The model never adds a copy: the one exception to {@code outboundRecipients}
  * is the requester (the authenticated sender who asked), whom the engine copies
  * when {@code copyRequester} is on. The mail leaves from the integration's own
- * address, through its SMTP settings, as one {@code SENDOUT} ledger row that
- * names the requester — and no conversation, so an answer can never be
- * correlated into the requester's conversation (§10.4).
+ * address, through its own transport (SMTP or Graph), as one {@code SENDOUT}
+ * ledger row that names the requester — and no conversation, so an answer can
+ * never be correlated into the requester's conversation (§10.4).
  */
 @ApplicationScoped
 public class EmailSendOutService {
@@ -129,8 +129,8 @@ public class EmailSendOutService {
 
     @Inject
     public EmailSendOutService(EmailIntegrationDirectory directory, IEmailMessageLedger ledger, IEmailSuppressionStore suppressions,
-            ImapMailTransport transport, @ConfigProperty(name = "eddi.email.ledger-retention", defaultValue = "30d") Duration retention) {
-        this(directory, ledger, suppressions, (MailTransport) transport, retention, Clock.systemUTC());
+            MailTransports transports, @ConfigProperty(name = "eddi.email.ledger-retention", defaultValue = "30d") Duration retention) {
+        this(directory, ledger, suppressions, transports.routing(), retention, Clock.systemUTC());
     }
 
     /** For tests: any transport and clock. */
@@ -305,9 +305,14 @@ public class EmailSendOutService {
             complete(grant.integrationId(), row, State.SUPPRESSED, null, DAILY_CAP);
             return result("REFUSED", "This integration's send-out limit for today (" + sendOut.maxPerDay() + ") is reached; nothing was sent.");
         }
+        // Graph delivers to every address the headers name, in one submission: the
+        // requester's Cc goes out with it, and a second one would deliver both again.
+        boolean copyWithSend = copy != null && settings.usesGraph();
         String provider;
         try {
-            provider = transport.send(grant.integrationId(), settings, mail.mime(), decision.recipient());
+            provider = copyWithSend
+                    ? transport.send(grant.integrationId(), settings, mail.mime(), List.of(decision.recipient(), copy))
+                    : transport.send(grant.integrationId(), settings, mail.mime(), decision.recipient());
         } catch (MailSendException e) {
             complete(grant.integrationId(), row, State.FAILED, null, e.getCategory() + ": " + clip(e.getMessage()));
             LOGGER.warnf("Email integration %s: send-out %s failed: %s", sanitize(grant.integrationId()), row.id(), e.getCategory());
@@ -321,8 +326,8 @@ public class EmailSendOutService {
         recordSent(grant.integrationId(), row, provider);
         LOGGER.infof("Email integration %s: send-out %s sent for conversation %s", sanitize(grant.integrationId()), row.id(),
                 sanitize(conversationId));
-        boolean copied = false;
-        if (copy != null) {
+        boolean copied = copyWithSend;
+        if (copy != null && !copyWithSend) {
             // The requester's copy: the same message, delivered to the one address the
             // engine adds. Its failure does not undo the send.
             try {

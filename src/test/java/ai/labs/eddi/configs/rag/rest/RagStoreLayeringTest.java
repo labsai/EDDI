@@ -6,6 +6,7 @@ package ai.labs.eddi.configs.rag.rest;
 
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
+import ai.labs.eddi.configs.rag.model.IngestionSource;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.configs.rag.mongo.RagStore;
 import ai.labs.eddi.configs.schema.IJsonSchemaCreator;
@@ -19,9 +20,13 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
+import java.util.List;
+
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
@@ -115,6 +120,37 @@ class RagStoreLayeringTest {
         // The 400 has to be actionable, or the author cannot tell what to write
         // instead.
         assertEquals(400, thrown.getResponse().getStatus());
+    }
+
+    @Test
+    @DisplayName("a large source on the in-memory store, or an unpriced dollar budget, is refused at save")
+    void createRefusesUnsizedStoresAndUnpricedBudgets() throws Exception {
+        var crawl = new IngestionSource();
+        var web = new IngestionSource.WebSource();
+        web.setStartUrl("https://docs.example.com/");
+        web.setMaxPages(30_000);
+        crawl.setName("docs");
+        crawl.setWeb(web);
+        var large = knowledgeBase(null);
+        large.setSources(new ArrayList<>(List.of(crawl)));
+        var thrown = assertThrows(BadRequestException.class, () -> restRagStore.createRag(large));
+        assertTrue(thrown.getMessage().contains("in-memory"), thrown.getMessage());
+
+        // The lenient write an import's rollback uses restores what was stored.
+        assertDoesNotThrow(() -> {
+            stubStoredDocument(large);
+            restRagStore.updateRagLenient(RAG_ID, 1, large);
+        });
+
+        web.setMaxPages(200);
+        var settings = new IngestionSource.IngestionSettings();
+        settings.setMaxCostPerDayUsd(5.0);
+        crawl.setSettings(settings);
+        var unpriced = knowledgeBase(null);
+        unpriced.setEmbeddingProvider("ollama");
+        unpriced.setSources(new ArrayList<>(List.of(crawl)));
+        var refused = assertThrows(BadRequestException.class, () -> restRagStore.createRag(unpriced));
+        assertTrue(refused.getMessage().contains("nothing prices its embedding"), refused.getMessage());
     }
 
     /**

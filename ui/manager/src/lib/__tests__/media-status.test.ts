@@ -59,5 +59,8 @@ describe("hasMediaActivity", () => {
     expect(hasMediaActivity(undefined)).toBe(false);
     expect(hasMediaActivity({ segments: 0, companionFailed: 0, skipped: 0 })).toBe(false);
     expect(hasMediaActivity({ segments: 0, companionFailed: 0, skipped: 2 })).toBe(true);
+    // A failed run can have made calls and stored nothing.
+    expect(hasMediaActivity({ segments: 0, companionFailed: 0, skipped: 0, captionCalls: 1 })).toBe(true);
+    expect(hasMediaActivity({ segments: 0, companionFailed: 0, skipped: 0, nativeEmbeds: 1 })).toBe(true);
   });
 });

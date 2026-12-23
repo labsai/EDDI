@@ -121,7 +121,10 @@ class DocumentsConfigValidatorTest {
     @DisplayName("every live key saves at its design default, within the deployment's built-in bounds")
     void liveLeafSavesAtItsDefault(List<String> leaf) throws Exception {
         var config = parse(DocumentsDesignJson.withOnly(leaf.get(0), leaf.get(1)));
-        assertDoesNotThrow(() -> DocumentsConfigValidator.validate(config, PATH));
+        // index.rag (live since WP-6.2) must also name an eligible document index; the
+        // lookup stands in for the RAG store, which this test has no container for.
+        assertDoesNotThrow(() -> DocumentsConfigValidator.validate(config, PATH, DocumentsConfigValidator.LIVE_KEYS,
+                DocumentBounds.current(), () -> reference -> eligibleIndex()));
     }
 
     @Test
@@ -133,14 +136,14 @@ class DocumentsConfigValidatorTest {
     }
 
     @Test
-    @DisplayName("WP-1.2 makes the four delegation-sharing keys live; handoff stays unavailable")
+    @DisplayName("WP-1.2 makes the four delegation-sharing keys live; WP-7.4 adds sharing.handoff")
     void delegationSharingKeysAreLive() {
         // containsAll, not equals: LIVE_KEYS is append-only, and later packages add to
         // it.
         assertTrue(DocumentsConfigValidator.LIVE_KEYS
                 .containsAll(Set.of("sharing.delegation", "sharing.maxFilesPerShare", "sharing.maxSharesPerTurn", "sharing.maxDepth")),
                 DocumentsConfigValidator.LIVE_KEYS.toString());
-        assertTrue(!DocumentsConfigValidator.LIVE_KEYS.contains("sharing.handoff"), DocumentsConfigValidator.LIVE_KEYS.toString());
+        assertTrue(DocumentsConfigValidator.LIVE_KEYS.contains("sharing.handoff"), DocumentsConfigValidator.LIVE_KEYS.toString());
     }
 
     @Test
@@ -489,6 +492,48 @@ class DocumentsConfigValidatorTest {
         void noContainerRefuses() throws Exception {
             var config = withIndex(INDEX_URI);
             assertThrows(IllegalStateException.class, () -> DocumentsConfigValidator.validate(config, PATH, live, DocumentBounds.none()));
+        }
+    }
+
+    @Nested
+    @DisplayName("large.summary (WP-4b.2): live keys, CAPTIONS only, a model reference, the cost bound")
+    class Summary {
+
+        @Test
+        @DisplayName("the summary keys save with their design values; images CAPTIONS is live, KEY and ALL are not")
+        void liveKeys() throws Exception {
+            assertDoesNotThrow(() -> DocumentsConfigValidator.validate(parse("{\"large\":{\"summary\":{\"llm\":\"65f0aa11bb22cc33dd44ee01\","
+                    + "\"leafOutputTokens\":200,\"reduceFanIn\":8,\"maxLevels\":3,\"maxParallelUnits\":2,\"maxCostPerDocument\":1.5,"
+                    + "\"images\":\"CAPTIONS\"}}}"), PATH));
+            for (String value : List.of("KEY", "ALL")) {
+                var e = assertThrows(IllegalArgumentException.class,
+                        () -> DocumentsConfigValidator.validate(parse("{\"large\":{\"summary\":{\"images\":\"" + value + "\"}}}"), PATH));
+                assertEquals(PATH + ".large.summary.images is not available in this version", e.getMessage());
+            }
+        }
+
+        @Test
+        @DisplayName("llm must name an LLM configuration: a URI of another resource, or a model name, is refused")
+        void modelReference() throws Exception {
+            assertDoesNotThrow(() -> DocumentsConfigValidator.validate(
+                    parse("{\"large\":{\"summary\":{\"llm\":\"eddi://ai.labs.llm/llmstore/llms/65f0aa11bb22cc33dd44ee01?version=2\"}}}"), PATH));
+            for (String bad : List.of("gpt-4o-mini", "eddi://ai.labs.rag/ragstore/rags/65f0aa11bb22cc33dd44ee01")) {
+                var e = assertThrows(IllegalArgumentException.class,
+                        () -> DocumentsConfigValidator.validate(parse("{\"large\":{\"summary\":{\"llm\":\"" + bad + "\"}}}"), PATH));
+                assertTrue(e.getMessage().startsWith(PATH + ".large.summary.llm must name an LLM configuration"), e.getMessage());
+            }
+        }
+
+        @Test
+        @DisplayName("maxCostPerDocument above eddi.documents.summary.max-cost-per-document.max (5.00 built in) is refused, naming the bound")
+        void costBound() throws Exception {
+            var e = assertThrows(IllegalArgumentException.class,
+                    () -> DocumentsConfigValidator.validate(parse("{\"large\":{\"summary\":{\"maxCostPerDocument\":5.01}}}"), PATH));
+            assertTrue(e.getMessage().contains("eddi.documents.summary.max-cost-per-document.max"), e.getMessage());
+            assertDoesNotThrow(() -> DocumentsConfigValidator.validate(parse("{\"large\":{\"summary\":{\"maxCostPerDocument\":5.00}}}"), PATH));
+            var fanIn = assertThrows(IllegalArgumentException.class,
+                    () -> DocumentsConfigValidator.validate(parse("{\"large\":{\"summary\":{\"reduceFanIn\":13}}}"), PATH));
+            assertTrue(fanIn.getMessage().contains("eddi.documents.summary.reduce-fan-in"), fanIn.getMessage());
         }
     }
 }

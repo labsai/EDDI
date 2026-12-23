@@ -53,8 +53,12 @@ final class WorkPayloads {
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put(PARTITION, item.partitionId());
         if (item.action() == WorkItem.Action.DELETE) {
-            // Nothing to fetch: the partition and the action are all the drain needs.
+            // Nothing to fetch: the partition and the action are all the drain needs, and
+            // the media hint when the file was withdrawn rather than deleted.
             payload.put(ACTION, DELETE);
+            if (!item.hints().isEmpty()) {
+                payload.put(HINTS, item.hints());
+            }
             return write(payload);
         }
         if (!item.hints().isEmpty()) {
@@ -97,10 +101,7 @@ final class WorkPayloads {
             return null;
         }
         Object action = payload.get(ACTION);
-        if (DELETE.equals(action)) {
-            return new WorkItem(claim.documentId(), null, WorkItem.Action.DELETE, partitionId, Map.of(), null);
-        }
-        if (action != null) {
+        if (action != null && !DELETE.equals(action)) {
             // An action this build does not know: not something to guess at.
             return null;
         }
@@ -111,6 +112,9 @@ final class WorkPayloads {
                     hints.put(key, value);
                 }
             }
+        }
+        if (action != null) {
+            return new WorkItem(claim.documentId(), null, WorkItem.Action.DELETE, partitionId, hints, null);
         }
         String title = text(payload, TITLE);
         String url = text(payload, URL);

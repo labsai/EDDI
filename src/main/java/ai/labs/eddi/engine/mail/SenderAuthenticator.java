@@ -476,7 +476,9 @@ public class SenderAuthenticator {
         try {
             type = new ContentType(value);
         } catch (ParseException e) {
-            // The parser reads an unparseable type as text/plain, and so does this.
+            // The parser reads such a type as text/plain or, where only quotes are missing,
+            // as what it names, but never as a multipart or an enclosed message: as one
+            // part either way, and that is what is checked below.
             type = null;
         }
         String base = type == null ? "text/plain" : type.getBaseType().toLowerCase(Locale.ROOT);
@@ -557,6 +559,7 @@ public class SenderAuthenticator {
      * {@code To: alias+admin@…} prepended to someone's genuine mail — are ignored.
      */
     private static List<MailAddress> signedAddresses(DkimResult pass, DkimVerifier.Verification verification, String name) {
+        AddressNormalizer.Budget budget = new AddressNormalizer.Budget(AddressNormalizer.MAX_RECIPIENTS);
         List<String> values = verification.headerValues(name);
         int signed = Math.min(pass.timesSigned(name), values.size());
         List<MailAddress> addresses = new ArrayList<>();
@@ -564,7 +567,7 @@ public class SenderAuthenticator {
             // The verifier keeps the raw bytes as ISO-8859-1; the parser reads headers
             // as UTF-8.
             String text = new String(value.getBytes(StandardCharsets.ISO_8859_1), StandardCharsets.UTF_8);
-            addresses.addAll(AddressNormalizer.parseList(text).addresses());
+            addresses.addAll(AddressNormalizer.parseList(text, budget).addresses());
         }
         return addresses;
     }

@@ -135,6 +135,16 @@ public record WorkItem(String documentId, String versionToken, Action action, St
         return new WorkItem(documentId, null, Action.UNCHANGED, partition.id(), Map.of(), null);
     }
 
+    /**
+     * A media file the source no longer reads — media was switched off, the file is
+     * still there. Removed like a deleted document, except on a vector store that
+     * cannot delete: its entries then stay retrievable, so its row is not retired.
+     */
+    public static WorkItem withdrawMedia(String documentId, Partition partition, String modality, String folderIds) {
+        return new WorkItem(documentId, null, Action.DELETE, partition.id(), Map.of(HINT_MEDIA, modality), null,
+                folderIds == null ? null : new Citation(null, null, folderIds));
+    }
+
     /** A document removed at the source. */
     public static WorkItem delete(String documentId, Partition partition) {
         return new WorkItem(documentId, null, Action.DELETE, partition.id(), Map.of(), null);

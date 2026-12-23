@@ -67,6 +67,11 @@ public record SpendEvent(String tenantId, String conversationId, String agentId,
          * modality bridge), charged by {@code SystemSpendMeter.charge(SpendOwner,
          * …)}; {@code userId} is the owner's user, when there is one.
          */
-        DOCUMENT
+        DOCUMENT,
+        /**
+         * Embedding during a knowledge-base ingestion run; the detail is
+         * {@code rag:<knowledge base id>:<source id>}.
+         */
+        INGESTION
     }
 }

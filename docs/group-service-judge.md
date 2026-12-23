@@ -27,10 +27,10 @@ should stop repeating once it has converged.
     "judge": "SERVICE",
     "service": {
       "llmProvider": "openai",
-      "llmModel": "gpt-4o-mini",
+      "llmModel": "gpt-6-luna",
       "parameters": { "apiKey": "${vault:openai-key}" },
-      "inputPricePer1M": 0.15,
-      "outputPricePer1M": 0.60,
+      "inputPricePer1M": 0.10,
+      "outputPricePer1M": 0.50,
       "timeoutMs": 20000
     }
   }

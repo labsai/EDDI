@@ -3205,7 +3205,7 @@ class DeploymentManifestsTest {
         void rolloutsIngressAndHpa() throws IOException {
             String deployment = read(HELM_TEMPLATES.resolve("deployment.yaml"));
             assertTrue(deployment.contains("command: [\"sleep\", \"{{ $preStop }}\"]"), "EDDI needs a preStop sleep");
-            assertTrue(deployment.contains("(add $drain 3 $preStop)"), "the grace check must count the preStop sleep");
+            assertTrue(deployment.contains("(add $drain 4 $preStop)"), "the grace check must count the preStop sleep and the response timeout");
             String ingress = read(HELM_TEMPLATES.resolve("ingress.yaml"));
             assertTrue(ingress.contains("nginx.ingress.kubernetes.io/proxy-read-timeout"), "SSE needs a read timeout above 60 s");
             assertTrue(ingress.contains("nginx.ingress.kubernetes.io/proxy-buffering\" \"off\""), "SSE must not be buffered");
@@ -3607,7 +3607,7 @@ class DeploymentManifestsTest {
          * The chart version this test is written against. Bump it in the same commit as
          * helm/eddi/Chart.yaml — see chartVersionRecordsTheBreakingChange.
          */
-        private static final String EXPECTED_CHART_VERSION = "3.1.0";
+        private static final String EXPECTED_CHART_VERSION = "3.2.0";
 
         /**
          * This release removes {@code manager.*}, {@code monitoring.*} and

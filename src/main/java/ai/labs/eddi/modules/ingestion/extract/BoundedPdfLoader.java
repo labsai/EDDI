@@ -70,11 +70,16 @@ import java.util.Set;
  * calls it after the parse, and every caller after it has read the document.
  *
  * <p>
- * Not covered: a lenient rebuild first collects the objects it finds in maps of
- * its own, and only then passes them to the resolver, so a damaged file made of
- * many tiny {@code N 0 obj} markers is held there before the cap refuses it.
- * That costs a multiple of the file's size, not anything the file merely
- * declares, so the upload size limit bounds it.
+ * PDFBox's lenient repair scans the whole file for {@code N G obj} markers and
+ * keeps what it finds in maps of its own before it hands anything to the
+ * resolver. It runs not only for a broken table: an intact file triggers it the
+ * first time a page names an object the table lacks, after the resolver is
+ * gone. Before a lenient parse, {@link #countRepairMarkers} therefore counts,
+ * in one pass over the bytes, the markers that scan can store an entry for, and
+ * a file with more than the cap is refused. The repair also adds the objects
+ * that object streams list to its map; those have no marker, and the {@code /N}
+ * total above bounds them. The two are not added together, so that map holds at
+ * most about twice the cap.
  *
  * <p>
  * Every PDF EDDI reads from untrusted bytes is opened here, never with
@@ -148,6 +153,9 @@ public final class BoundedPdfLoader {
             throws IOException {
         PDDocument document;
         try {
+            if (lenient && countRepairMarkers(source) > maxXrefEntries) {
+                throw new XrefLimitExceeded();
+            }
             document = new BoundedParser(source, streamCache, maxXrefEntries, maxSections).parse(lenient);
         } catch (XrefLimitExceeded e) {
             closeQuietly(source, e);
@@ -188,6 +196,73 @@ public final class BoundedPdfLoader {
         return new UnreadableDocumentException("This PDF declares more than " + maxEntries
                 + " objects, more than one document may have. If the file is genuine, split it into smaller "
                 + "files and upload those.", cause);
+    }
+
+    /**
+     * The markers in {@code source} for which PDFBox's brute-force repair
+     * ({@code org.apache.pdfbox.pdfparser.BruteForceParser}) can store an entry,
+     * counted in one pass; {@code source} is left at offset 0.
+     *
+     * <p>
+     * The repair's object map gets at most one entry for each {@code obj} directly
+     * after a whitespace byte, which the {@code obj} in {@code endobj} never is.
+     * Its two lists of cross-reference offsets get at most one for each
+     * {@code xref} after whitespace, which the one in {@code startxref} never is,
+     * and one for each {@code /XRef}; a file that ends partway through one of those
+     * keywords can add one entry more per list, because PDFBox's search takes a
+     * partial match at the end of the file for a hit. The result is the larger of
+     * the two counts. Objects listed in object streams are not in it: see the class
+     * comment.
+     *
+     * <p>
+     * Most files have no more markers than table entries, so the count refuses
+     * nothing the resolver would have let through. A file can have more: old object
+     * bodies no table lists any longer, an embedded PDF stored uncompressed, or a
+     * stray {@code obj} in uncompressed content. Such a file is refused past the
+     * cap even if its table is small. Every brute-force call in PDFBox's
+     * {@code COSParser} is behind its lenient flag, so only a lenient parse is
+     * counted.
+     */
+    static long countRepairMarkers(RandomAccessRead source) throws IOException {
+        byte[] buffer = new byte[64 * 1024];
+        long window = 0;
+        long objects = 0;
+        long tables = 0;
+        long consumed = 0;
+        int read;
+        source.seek(0);
+        while ((read = source.read(buffer, 0, buffer.length)) != -1) {
+            consumed += read;
+            for (int i = 0; i < read; i++) {
+                window = (window << 8 | (buffer[i] & 0xFF)) & LAST_FIVE_BYTES;
+                if ((window & 0xFF_FFFFL) == OBJ && isPdfWhitespace(window >>> 24 & 0xFF)) {
+                    objects++;
+                } else if ((window & 0xFFFF_FFFFL) == XREF && isPdfWhitespace(window >>> 32)
+                        || window == SLASH_XREF) {
+                    tables++;
+                }
+            }
+        }
+        if (consumed != source.length()) {
+            throw new IOException("Read " + consumed + " of " + source.length() + " bytes while counting markers");
+        }
+        source.seek(0);
+        return Math.max(objects, tables);
+    }
+
+    private static final long LAST_FIVE_BYTES = 0xFF_FFFF_FFFFL;
+    /** {@code obj}, {@code xref} and {@code /XRef} as big-endian ASCII. */
+    private static final long OBJ = 0x6F_626AL;
+    private static final long XREF = 0x7872_6566L;
+    private static final long SLASH_XREF = 0x2F_5852_6566L;
+
+    /**
+     * PDF whitespace as PDFBox's parser defines it (ISO 32000-1, table 1). The
+     * window starts as zero bytes, which count as whitespace, so a marker at offset
+     * 0 is counted too: an over-count, never an under-count.
+     */
+    private static boolean isPdfWhitespace(long b) {
+        return b == 0 || b == '\t' || b == '\n' || b == '\f' || b == '\r' || b == ' ';
     }
 
     private static void closeQuietly(Closeable source, Throwable failure) {

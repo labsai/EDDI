@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.mail;
 
+import ai.labs.eddi.engine.runtime.RedactedThrowable;
 import ai.labs.eddi.modules.ingestion.HtmlToMarkdownConverter;
 import jakarta.activation.DataSource;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -11,6 +12,7 @@ import jakarta.inject.Inject;
 import jakarta.mail.MessagingException;
 import jakarta.mail.Part;
 import jakarta.mail.Session;
+import jakarta.mail.internet.ContentDisposition;
 import jakarta.mail.internet.ContentType;
 import jakarta.mail.internet.InternetHeaders;
 import jakarta.mail.internet.MimeBodyPart;
@@ -20,11 +22,15 @@ import jakarta.mail.internet.MimePart;
 import jakarta.mail.internet.MimePartDataSource;
 import jakarta.mail.internet.MimeUtility;
 import jakarta.mail.internet.ParseException;
+import jakarta.mail.internet.SharedInputStream;
 import jakarta.mail.util.ByteArrayDataSource;
 import jakarta.mail.util.SharedByteArrayInputStream;
+import org.eclipse.angus.mail.util.LineInputStream;
+import org.jboss.logging.Logger;
 import org.jsoup.Jsoup;
 import org.jsoup.nodes.Document;
 
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -51,13 +57,13 @@ import java.util.Set;
  * limit — in its own hands:
  * <ul>
  * <li><b>Size first.</b> The raw size and the header block are checked before
- * Jakarta Mail sees a byte.</li>
+ * Jakarta Mail sees a byte, and each part's header block (the same limit)
+ * before any of its headers is read.</li>
  * <li><b>Structure before materialisation.</b> A multipart's delimiters are
- * counted in the raw bytes before Jakarta Mail builds a part object for each,
- * so a few kilobytes declaring a million empty parts are refused, not
- * allocated. Depth is checked on the way down, so nesting cannot overflow the
- * stack. A multipart with a transfer encoding (forbidden by RFC 2045, and the
- * one way to hide delimiters from that count) is skipped.</li>
+ * counted in the raw bytes before Jakarta Mail builds a part object for each.
+ * Depth is checked on the way down. A multipart with a transfer encoding
+ * (forbidden by RFC 2045, and the one way to hide delimiters from that count)
+ * is skipped.</li>
  * <li><b>Nothing is expanded.</b> {@code message/rfc822} parts and archives are
  * attachments, never walked into.</li>
  * <li><b>{@code text/plain} preferred</b>; HTML only as a fallback, converted
@@ -105,12 +111,20 @@ public class MimeMessageParser {
             "Content-Type", "Content-Transfer-Encoding", "MIME-Version");
 
     /**
-     * Lenient where the wild is lenient, never where it would cost a limit.
-     * {@code allowutf8} reads RFC 6532 headers as UTF-8; unknown transfer encodings
-     * yield the raw bytes instead of an exception; file names are decoded here, not
-     * by the library, so an unknown charset does not throw.
+     * {@code allowutf8} reads RFC 6532 headers as UTF-8. These two are all the
+     * library reads from a session while it parses. Its other lenient settings
+     * ({@code mail.mime.parameters.strict}, {@code base64.ignoreerrors},
+     * {@code ignoreunknownencoding}, …) are system properties, which would change
+     * every user of the library in this JVM, so the walk handles those cases
+     * itself: {@link Walk#contentType}, {@link Walk#contentDisposition} and
+     * {@link Walk#decodedStream}.
      */
     private static final Session SESSION = Session.getInstance(sessionProperties());
+
+    private static final Logger LOGGER = Logger.getLogger(MimeMessageParser.class);
+
+    /** Stack frames logged of an unexpected failure. */
+    static final int LOGGED_FRAMES = 60;
 
     private final HtmlToMarkdownConverter htmlConverter;
 
@@ -122,14 +136,7 @@ public class MimeMessageParser {
     private static Properties sessionProperties() {
         Properties properties = new Properties();
         properties.setProperty("mail.mime.allowutf8", "true");
-        properties.setProperty("mail.mime.ignoreunknownencoding", "true");
-        properties.setProperty("mail.mime.decodefilename", "false");
-        properties.setProperty("mail.mime.decodeparameters", "true");
-        properties.setProperty("mail.mime.parameters.strict", "false");
         properties.setProperty("mail.mime.address.strict", "false");
-        properties.setProperty("mail.mime.base64.ignoreerrors", "true");
-        properties.setProperty("mail.mime.multipart.allowempty", "true");
-        properties.setProperty("mail.mime.multipart.ignoremissingendboundary", "true");
         return properties;
     }
 
@@ -170,7 +177,22 @@ public class MimeMessageParser {
                     "The message is " + raw.length + " bytes, over the limit of " + bounds.maxRawBytes() + ".");
         }
         requireHeaderBlockWithinLimit(raw, bounds.maxHeaderBytes());
+        try {
+            return parseWithinLimits(raw, bounds, stripQuotedHistory, forwardSubjectKeepsHistory);
+        } catch (RuntimeException | StackOverflowError e) {
+            // Whatever the message holds, the caller gets a refusal it records, never an
+            // exception type it does not expect from a parser. The error is the last resort
+            // behind the depth limits: callers catch exceptions, not errors.
+            // Running out of memory is not caught: it says nothing about this message.
+            // Callers record the refusal without its cause, so it is logged here, once.
+            LOGGER.warn("The mail parser failed unexpectedly, and the mail is refused as malformed. The exception's messages are left out, "
+                    + "because they can quote the mail.", RedactedThrowable.withoutMessages(e, LOGGED_FRAMES));
+            throw new MailParseException(MailParseException.Reason.MALFORMED, "The message structure cannot be read.", e);
+        }
+    }
 
+    private InboundMail parseWithinLimits(byte[] raw, MailLimits bounds, boolean stripQuotedHistory, boolean forwardSubjectKeepsHistory)
+            throws MailParseException {
         MimeMessage message;
         try {
             message = new MimeMessage(SESSION, new SharedByteArrayInputStream(raw));
@@ -198,20 +220,14 @@ public class MimeMessageParser {
         List<String> references = MessageIds.parseAll(firstHeader(message, "References"), MessageIds.MAX_PARSED_REFERENCES);
 
         MailAddress from = parseFrom(message, anomalies);
-        List<MailAddress> replyTo = parseAddressList(message, "Reply-To", anomalies);
-        List<MailAddress> to = parseAddressList(message, "To", anomalies);
-        List<MailAddress> cc = parseAddressList(message, "Cc", anomalies);
+        List<MailAddress> replyTo = parseAddressList(message, "Reply-To", AddressNormalizer.MAX_REPLY_TO, anomalies);
+        List<MailAddress> to = parseAddressList(message, "To", AddressNormalizer.MAX_RECIPIENTS, anomalies);
+        List<MailAddress> cc = parseAddressList(message, "Cc", AddressNormalizer.MAX_RECIPIENTS, anomalies);
         String subject = cleanSubject(firstHeader(message, "Subject"));
         Instant date = parseDate(message, anomalies);
 
         Walk walk = new Walk(bounds, anomalies, htmlConverter);
-        try {
-            walk.visit(message, 0, walk.root);
-        } catch (RuntimeException e) {
-            // Hostile MIME must end in a refusal the caller records, never in an
-            // exception type it does not expect from a parser.
-            throw new MailParseException(MailParseException.Reason.MALFORMED, "The message structure cannot be read.", e);
-        }
+        walk.visit(message, 0, walk.root);
 
         LoopSignals signals = new LoopSignals(signal(message, "Auto-Submitted"), signal(message, "X-Autoreply"),
                 signal(message, "X-Autorespond"), signal(message, "Precedence"), signal(message, "List-Id"),
@@ -262,10 +278,15 @@ public class MimeMessageParser {
 
     private static String firstHeader(Part part, String name) {
         String[] values = headers(part, name);
-        if (values == null || values.length == 0 || values[0] == null) {
+        return values == null || values.length == 0 ? null : unfoldedValue(values[0]);
+    }
+
+    /** A header value unfolded, without surrounding blanks, cut; or null. */
+    private static String unfoldedValue(String value) {
+        if (value == null) {
             return null;
         }
-        String unfolded = MimeUtility.unfold(values[0]).strip();
+        String unfolded = HeaderFolding.unfold(value).strip();
         return unfolded.length() > MAX_HEADER_VALUE_LENGTH * 8 ? unfolded.substring(0, MAX_HEADER_VALUE_LENGTH * 8) : unfolded;
     }
 
@@ -288,7 +309,14 @@ public class MimeMessageParser {
             anomalies.add(MailAnomaly.MULTIPLE_FROM);
             return null;
         }
-        AddressNormalizer.Parsed parsed = AddressNormalizer.parseList(MimeUtility.unfold(values[0]));
+        String value = HeaderFolding.toSingleLine(values[0]).strip();
+        if (value.length() > AddressNormalizer.MAX_LIBRARY_LENGTH) {
+            // Longer than one mailbox can be. A list of recipients is read entry by entry
+            // then; a sender is not picked out of the pieces.
+            anomalies.add(MailAnomaly.MISSING_FROM);
+            return null;
+        }
+        AddressNormalizer.Parsed parsed = AddressNormalizer.parseList(value);
         if (parsed.addresses().size() > 1 || (parsed.invalid() > 0 && !parsed.addresses().isEmpty())) {
             // RFC 5322 allows several authors (with a Sender), DMARC does not: whose
             // domain would be authenticated? Ambiguity is not an identity — and an
@@ -304,20 +332,38 @@ public class MimeMessageParser {
         return parsed.addresses().get(0);
     }
 
-    private static List<MailAddress> parseAddressList(MimeMessage message, String name, Set<MailAnomaly> anomalies) {
+    /**
+     * The mailboxes of all headers called {@code name}, at most {@code max}. The
+     * limit is their own: no other header can use it up.
+     */
+    private static List<MailAddress> parseAddressList(MimeMessage message, String name, int max, Set<MailAnomaly> anomalies) {
         String[] values = headers(message, name);
         if (values == null) {
             return List.of();
         }
+        AddressNormalizer.Budget budget = new AddressNormalizer.Budget(max);
         List<MailAddress> addresses = new ArrayList<>();
         for (String value : values) {
-            AddressNormalizer.Parsed parsed = AddressNormalizer.parseList(MimeUtility.unfold(value));
+            AddressNormalizer.Parsed parsed = AddressNormalizer.parseList(value, budget);
             addresses.addAll(parsed.addresses());
-            if (parsed.invalid() > 0) {
+            if (parsed.invalid() > 0 || parsed.addresses().stream().anyMatch(MimeMessageParser::isNamedLikeAList)) {
                 anomalies.add(MailAnomaly.INVALID_ADDRESS_SKIPPED);
             }
         }
+        if (budget.exceeded()) {
+            anomalies.add(MailAnomaly.ADDRESS_LIST_TRUNCATED);
+        }
         return addresses;
+    }
+
+    /**
+     * Whether the display name holds several addresses: a list without separators
+     * reads as one mailbox with all but its last entry as the name. One address in
+     * a name is ordinary; many programs send the address itself as the name.
+     */
+    private static boolean isNamedLikeAList(MailAddress mailbox) {
+        String name = mailbox.displayName();
+        return name != null && name.indexOf('@') != name.lastIndexOf('@');
     }
 
     private static String cleanSubject(String raw) {
@@ -352,14 +398,19 @@ public class MimeMessageParser {
         final List<String> plain = new ArrayList<>();
         final List<String> html = new ArrayList<>();
         final List<MailAttachment> attachments = new ArrayList<>();
-        /** Some of {@link #html} was cut at the HTML budget. */
+        /** Some of {@link #html} is missing: over the HTML budget, or damaged. */
         boolean htmlTruncated;
+        /**
+         * Some of {@link #plain} is missing: over the plain-text budget, or damaged.
+         */
+        boolean plainTruncated;
 
         void addAll(Collected other) {
             plain.addAll(other.plain);
             html.addAll(other.html);
             attachments.addAll(other.attachments);
             htmlTruncated |= other.htmlTruncated;
+            plainTruncated |= other.plainTruncated;
         }
 
         boolean hasPlainText() {
@@ -379,7 +430,12 @@ public class MimeMessageParser {
          * built ({@link BudgetedMultipart}), whatever the delimiter count said.
          */
         int materialized;
+        /** Bytes of the parts' header blocks so far, see {@link MailLimits}. */
+        int partHeaderBytes;
         int htmlCharacters;
+        int plainCharacters;
+        /** Whether the part {@link #readBounded} read last is damaged. */
+        boolean damaged;
         int attachmentCount;
         String reportType;
         String reportingMta;
@@ -403,7 +459,7 @@ public class MimeMessageParser {
                 throw tooManyParts();
             }
             String rawType = rawContentType(part);
-            ContentType type = contentType(rawType);
+            ContentType type = contentType(rawType, part instanceof MimeMessage);
             String baseType = type.getBaseType().toLowerCase(Locale.ROOT);
             if (baseType.startsWith("multipart/")) {
                 visitMultipart(part, rawType, type, baseType, depth, into);
@@ -420,12 +476,48 @@ public class MimeMessageParser {
         /**
          * One more body part is about to be built by the mail library.
          *
-         * @throws PartBudgetSpent
+         * @throws PartRefused
          *             when that would exceed {@link MailLimits#maxParts()}
          */
-        void reservePart() throws PartBudgetSpent {
+        void reservePart() throws PartRefused {
             if (++materialized > limits.maxParts()) {
-                throw new PartBudgetSpent();
+                throw new PartRefused(tooManyParts());
+            }
+        }
+
+        /**
+         * Checks the header block at the start of {@code part}, before the mail library
+         * builds an object for each line of it.
+         *
+         * @throws PartRefused
+         *             when it is over {@link MailLimits#maxHeaderBytes()}, or together
+         *             with those before it over
+         *             {@link MailLimits#maxPartHeaderBytes()}. The message is refused,
+         *             as for its own header block, and the block is not cut: the
+         *             library reads some part headers itself, so a cut one would let
+         *             EDDI and the library read different headers
+         */
+        void requireHeadersWithinLimit(SharedInputStream part) throws PartRefused {
+            int left = limits.maxPartHeaderBytes() - partHeaderBytes;
+            int max = Math.min(limits.maxHeaderBytes(), left);
+            try (InputStream in = part.newStream(0, -1)) {
+                byte[] start = in.readNBytes(max + 1);
+                ByteArrayInputStream unread = new ByteArrayInputStream(start);
+                // The library's own line reader, so both see the same end of the block.
+                LineInputStream lines = new LineInputStream(unread);
+                String line = lines.readLine();
+                while (line != null && !line.isEmpty()) {
+                    line = lines.readLine();
+                }
+                if (line == null && start.length > max) {
+                    throw new PartRefused(new MailParseException(MailParseException.Reason.HEADERS_TOO_LARGE, max == left
+                            ? "The header blocks of the MIME parts are together larger than " + limits.maxPartHeaderBytes() + " bytes."
+                            : "The header block of a MIME part is larger than " + max + " bytes."));
+                }
+                partHeaderBytes += Math.min(max, start.length - unread.available());
+            } catch (IOException e) {
+                // In memory: there is nothing to fail. The library reads the same bytes next
+                // and reports what it finds.
             }
         }
 
@@ -442,7 +534,7 @@ public class MimeMessageParser {
             if (values == null || values.length == 0 || values[0] == null) {
                 return null;
             }
-            String unfolded = MimeUtility.unfold(values[0]).strip();
+            String unfolded = HeaderFolding.unfold(values[0]).strip();
             if (unfolded.length() > MAX_CONTENT_TYPE_LENGTH) {
                 throw new MailParseException(MailParseException.Reason.MALFORMED,
                         "A Content-Type header is longer than " + MAX_CONTENT_TYPE_LENGTH + " characters.");
@@ -450,15 +542,37 @@ public class MimeMessageParser {
             return unfolded;
         }
 
-        private ContentType contentType(String raw) {
+        /**
+         * The type a part declares; {@code text/plain} when it declares none or one
+         * that cannot be read. A parameter without the quotes it needs
+         * ({@code application/pdf; name=My File.pdf}) is read all the same.
+         * <p>
+         * Not for a multipart, which the library would refuse to split. Nor for a whole
+         * message that declares itself an enclosed one:
+         * {@link SenderAuthenticator#contentHeadersRefusal} takes an unsigned type the
+         * library cannot read for text, and the two must agree.
+         */
+        private ContentType contentType(String raw, boolean wholeMessage) {
             if (raw == null) {
                 return new ContentType("text", "plain", null);
             }
             try {
                 return new ContentType(raw);
             } catch (ParseException e) {
+                ContentType repaired = repairedContentType(raw);
+                if (repaired != null && !repaired.match("multipart/*") && !(wholeMessage && repaired.match("message/*"))) {
+                    return repaired;
+                }
                 anomalies.add(MailAnomaly.MALFORMED_CONTENT_TYPE);
                 return new ContentType("text", "plain", null);
+            }
+        }
+
+        private static ContentType repairedContentType(String raw) {
+            try {
+                return new ContentType(HeaderParameters.quoteValues(HeaderFolding.toSingleLine(raw)));
+            } catch (ParseException | RuntimeException e) {
+                return null;
             }
         }
 
@@ -501,8 +615,9 @@ public class MimeMessageParser {
                 multipart = new BudgetedMultipart(new FixedTypeDataSource(part, rawType), this);
                 count = multipart.getCount();
             } catch (MessagingException | RuntimeException e) {
-                if (budgetSpent(e)) {
-                    throw tooManyParts();
+                MailParseException refusal = refusal(e);
+                if (refusal != null) {
+                    throw refusal;
                 }
                 anomalies.add(MailAnomaly.MALFORMED_PART);
                 return;
@@ -552,7 +667,8 @@ public class MimeMessageParser {
                 // HTML. Compare what each audience gets — the HTML as rendered, hidden
                 // content removed.
                 String visible = htmlConverter.convertMail(String.join("\n", htmlSide.html), Integer.MAX_VALUE);
-                if (AlternativeComparison.diverge(String.join("\n\n", plainSide.plain), visible)) {
+                String plain = String.join("\n\n", plainSide.plain);
+                if (plainSide.plainTruncated ? AlternativeComparison.plainAdds(plain, visible) : AlternativeComparison.diverge(plain, visible)) {
                     anomalies.add(MailAnomaly.ALTERNATIVES_DIVERGE);
                 }
             }
@@ -571,12 +687,15 @@ public class MimeMessageParser {
         }
 
         private void visitLeaf(MimePart part, ContentType type, String baseType, Collected into) throws MailParseException {
-            String disposition = disposition(part);
-            String rawFilename = rawFilename(part);
+            ContentDisposition declared = contentDisposition(part);
+            String disposition = declared == null || declared.getDisposition() == null
+                    ? null
+                    : declared.getDisposition().strip().toLowerCase(Locale.ROOT);
+            String rawFilename = rawFilename(declared, type);
             String filename = cleanFilename(rawFilename);
             boolean isBodyType = "text/plain".equals(baseType) || "text/html".equals(baseType);
             if (isBodyType && !"attachment".equals(disposition) && filename == null) {
-                byte[] bytes = readBounded(part, limits.maxRawBytes());
+                byte[] bytes = readBounded(part, baseType, limits.maxRawBytes());
                 if (bytes == null) {
                     anomalies.add(MailAnomaly.MALFORMED_PART);
                     return;
@@ -586,7 +705,10 @@ public class MimeMessageParser {
                     anomalies.add(MailAnomaly.UNKNOWN_CHARSET);
                 }
                 if ("text/plain".equals(baseType)) {
-                    String text = decoded.text();
+                    String text = boundedPlain(decoded.text());
+                    if (text.length() < decoded.text().length()) {
+                        into.plainTruncated = true;
+                    }
                     if ("flowed".equalsIgnoreCase(type.getParameter("format"))) {
                         text = FormatFlowed.decode(text, "yes".equalsIgnoreCase(type.getParameter("delsp")));
                     }
@@ -598,15 +720,25 @@ public class MimeMessageParser {
                     }
                     into.html.add(bounded);
                 }
+                if (damaged) {
+                    // What follows the damage is missing, as after a cut at a limit.
+                    if ("text/plain".equals(baseType)) {
+                        into.plainTruncated = true;
+                        anomalies.add(MailAnomaly.TEXT_TRUNCATED);
+                    } else {
+                        into.htmlTruncated = true;
+                        anomalies.add(MailAnomaly.HTML_TRUNCATED);
+                    }
+                }
                 return;
             }
             if ("message/delivery-status".equals(baseType) || "message/global-delivery-status".equals(baseType)) {
-                readDeliveryStatus(part);
+                readDeliveryStatus(part, baseType);
                 return;
             }
             if (reportType != null && ("message/rfc822".equals(baseType) || "text/rfc822-headers".equals(baseType)
                     || "message/global".equals(baseType) || "message/global-headers".equals(baseType))) {
-                readOriginalMessageId(part);
+                readOriginalMessageId(part, baseType);
             }
             // A name too long to be read in full could hide its extension past the cap:
             // it is treated as an executable, never stored.
@@ -630,13 +762,30 @@ public class MimeMessageParser {
             return left == 0 ? "" : truncate(html, left);
         }
 
+        /**
+         * The plain text within what is left of {@link MailLimits#maxPlainCharacters()}
+         * for the whole message. Cut here, first of all: decoding
+         * {@code format=flowed}, comparing alternatives and finding the quoted history
+         * each split it into lines or words.
+         */
+        private String boundedPlain(String text) {
+            int left = Math.max(0, limits.maxPlainCharacters() - plainCharacters);
+            if (text.length() <= left) {
+                plainCharacters += text.length();
+                return text;
+            }
+            anomalies.add(MailAnomaly.TEXT_TRUNCATED);
+            plainCharacters = limits.maxPlainCharacters();
+            return left == 0 ? "" : truncate(text, left);
+        }
+
         private void attachment(MimePart part, String baseType, String disposition, String filename, boolean overlongName, Collected into)
                 throws MailParseException {
             if (++attachmentCount > limits.maxAttachments()) {
                 throw new MailParseException(MailParseException.Reason.TOO_MANY_ATTACHMENTS,
                         "The message has more than " + limits.maxAttachments() + " attachments.");
             }
-            byte[] bytes = readBounded(part, limits.maxAttachmentBytes());
+            byte[] bytes = readBounded(part, baseType, limits.maxAttachmentBytes());
             String contentId = contentId(part);
             boolean inline = "inline".equals(disposition);
             boolean archive = AttachmentClassifier.isArchive(filename, baseType);
@@ -657,8 +806,8 @@ public class MimeMessageParser {
                     new AttachmentContent(bytes)));
         }
 
-        private void readDeliveryStatus(MimePart part) {
-            byte[] bytes = readBounded(part, MAX_DELIVERY_STATUS_BYTES);
+        private void readDeliveryStatus(MimePart part, String baseType) {
+            byte[] bytes = readBounded(part, baseType, MAX_DELIVERY_STATUS_BYTES);
             if (bytes == null) {
                 anomalies.add(MailAnomaly.MALFORMED_PART);
                 return;
@@ -686,35 +835,46 @@ public class MimeMessageParser {
             deliveryRecipients = recipients;
         }
 
-        private void readOriginalMessageId(MimePart part) {
+        private void readOriginalMessageId(MimePart part, String baseType) {
             if (originalMessageId != null) {
                 return;
             }
-            try (InputStream in = part.getInputStream()) {
-                InternetHeaders headers = new InternetHeaders(in, true);
-                String value = headers.getHeader("Message-ID", null);
-                originalMessageId = value == null ? null : MessageIds.parseFirst(MimeUtility.unfold(value)).orElse(null);
+            try (InputStream in = decodedStream(part, baseType)) {
+                // As much of it as a mail's own header block may have: the rest of a longer
+                // one is not worth an object for each line.
+                byte[] start = in.readNBytes(limits.maxHeaderBytes());
+                InternetHeaders headers = new InternetHeaders(new ByteArrayInputStream(start), true);
+                originalMessageId = MessageIds.parseFirst(unfoldedValue(headers.getHeader("Message-ID", null))).orElse(null);
             } catch (IOException | MessagingException | RuntimeException e) {
                 anomalies.add(MailAnomaly.MALFORMED_PART);
             }
         }
 
-        private String disposition(MimePart part) {
-            try {
-                String disposition = part.getDisposition();
-                return disposition == null ? null : disposition.strip().toLowerCase(Locale.ROOT);
-            } catch (MessagingException | RuntimeException e) {
+        /**
+         * The part's {@code Content-Disposition}, or null when it has none or it cannot
+         * be read. As for {@link #contentType}, a file name without the quotes it needs
+         * is read all the same.
+         */
+        private static ContentDisposition contentDisposition(MimePart part) {
+            String[] values = headers(part, "Content-Disposition");
+            if (values == null || values.length == 0 || values[0] == null) {
                 return null;
+            }
+            try {
+                return new ContentDisposition(values[0]);
+            } catch (ParseException | RuntimeException e) {
+                try {
+                    return new ContentDisposition(HeaderParameters.quoteValues(HeaderFolding.toSingleLine(values[0])));
+                } catch (ParseException | RuntimeException stillMalformed) {
+                    return null;
+                }
             }
         }
 
         /** The file name as the part declares it (not decoded here), or null. */
-        private static String rawFilename(MimePart part) {
-            try {
-                return part.getFileName();
-            } catch (MessagingException | RuntimeException e) {
-                return null;
-            }
+        private static String rawFilename(ContentDisposition disposition, ContentType type) {
+            String filename = disposition == null ? null : disposition.getParameter("filename");
+            return filename != null ? filename : type.getParameter("name");
         }
 
         private static String contentId(MimePart part) {
@@ -732,19 +892,52 @@ public class MimeMessageParser {
         /**
          * The decoded content, or null when it is over {@code max} bytes or unreadable.
          */
-        private byte[] readBounded(MimePart part, long max) {
-            try (InputStream in = part.getInputStream()) {
+        private byte[] readBounded(MimePart part, String baseType, long max) {
+            damaged = false;
+            try (InputStream in = decodedStream(part, baseType)) {
                 return readAtMost(in, max);
             } catch (IOException | MessagingException | RuntimeException e) {
                 return null;
             }
         }
+
+        /**
+         * The part's content, its transfer encoding undone. As the library does it, but
+         * of damaged base64 the intact part is read ({@link Base64PartStream}), and
+         * under an encoding nobody knows the content is taken as it is. The encoding of
+         * a {@code message/*} part is ignored, as the library ignores it: RFC 2045 §6.4
+         * allows none.
+         */
+        private InputStream decodedStream(MimePart part, String baseType) throws IOException, MessagingException {
+            String encoding = baseType.startsWith("message/") ? null : part.getEncoding();
+            if ("base64".equalsIgnoreCase(encoding)) {
+                return new Base64PartStream(() -> rawStream(part), () -> {
+                    damaged = true;
+                    anomalies.add(MailAnomaly.DAMAGED_BASE64);
+                });
+            }
+            InputStream raw = rawStream(part);
+            if (encoding == null) {
+                return raw;
+            }
+            try {
+                return MimeUtility.decode(raw, encoding);
+            } catch (MessagingException e) {
+                anomalies.add(MailAnomaly.UNKNOWN_TRANSFER_ENCODING);
+                return raw;
+            }
+        }
     }
 
-    /** The part budget ran out while the mail library was building parts. */
-    static final class PartBudgetSpent extends MessagingException {
-        PartBudgetSpent() {
-            super("The MIME part budget is spent.");
+    /**
+     * Carries a refusal out of the mail library while it is building parts.
+     */
+    private static final class PartRefused extends MessagingException {
+        private final transient MailParseException refusal;
+
+        PartRefused(MailParseException refusal) {
+            super(refusal.getMessage());
+            this.refusal = refusal;
         }
     }
 
@@ -767,31 +960,33 @@ public class MimeMessageParser {
         try {
             return new BudgetedMultipart(source, walk).getCount();
         } catch (MessagingException | RuntimeException e) {
-            if (budgetSpent(e)) {
-                throw walk.tooManyParts();
+            MailParseException refusal = refusal(e);
+            if (refusal != null) {
+                throw refusal;
             }
             throw new MailParseException(MailParseException.Reason.MALFORMED, "The multipart cannot be read.", e);
         }
     }
 
-    private static boolean budgetSpent(Throwable error) {
+    /** The refusal that made the library give up, or null when it failed itself. */
+    private static MailParseException refusal(Throwable error) {
         for (Throwable t = error; t != null; t = t.getCause()) {
-            if (t instanceof PartBudgetSpent) {
-                return true;
+            if (t instanceof PartRefused refused) {
+                return refused.refusal;
             }
             if (t.getCause() == t) {
                 break;
             }
         }
-        return false;
+        return null;
     }
 
     /**
-     * A multipart that asks the walk before each body part it builds, so the number
-     * of part objects is bounded by construction: the library accepts delimiter
-     * forms (a bare CR around a boundary line, among others) that a byte count may
-     * miss, and it must not build a million parts while EDDI counted one. Every
-     * multipart of a message shares one walk, so nesting shares the budget.
+     * A multipart that asks the walk before each body part it builds, so the size
+     * of a part's header block and the number of part objects are bounded by
+     * construction: the library accepts delimiter forms (a bare CR around a
+     * boundary line, among others) that a byte count may miss. Every multipart of a
+     * message shares one walk, so nesting shares the budget.
      */
     private static final class BudgetedMultipart extends MimeMultipart {
         private final Walk walk;
@@ -810,6 +1005,9 @@ public class MimeMessageParser {
         @Override
         protected MimeBodyPart createMimeBodyPart(InputStream is) throws MessagingException {
             walk.reservePart();
+            if (is instanceof SharedInputStream shared) {
+                walk.requireHeadersWithinLimit(shared);
+            }
             return super.createMimeBodyPart(is);
         }
     }
@@ -963,7 +1161,9 @@ public class MimeMessageParser {
         String text;
         InboundMail.BodySource source;
         boolean quotedRemoved = false;
+        boolean cut = false;
         if (collected.hasPlainText()) {
+            cut = collected.plainTruncated;
             text = normalizeText(String.join("\n\n", collected.plain.stream().filter(t -> !t.isBlank()).toList()));
             source = InboundMail.BodySource.TEXT_PLAIN;
             if (stripQuotedHistory) {
@@ -978,13 +1178,15 @@ public class MimeMessageParser {
             }
             // The converter's own cap would append a notice; the cut is made below,
             // once, the same way for both sources.
+            // A damaged or cut plain text that left nothing still cut the mail.
+            cut = collected.htmlTruncated || collected.plainTruncated;
             text = normalizeText(htmlConverter.convertMail(doc, Integer.MAX_VALUE));
             source = InboundMail.BodySource.HTML;
         } else {
-            return new Body("", InboundMail.BodySource.NONE, false, false);
+            return new Body("", InboundMail.BodySource.NONE, false, collected.plainTruncated);
         }
-        boolean truncated = text.length() > limits.maxOutputCharacters();
-        return new Body(truncated ? truncate(text, limits.maxOutputCharacters()) : text, source, quotedRemoved, truncated);
+        boolean tooLong = text.length() > limits.maxOutputCharacters();
+        return new Body(tooLong ? truncate(text, limits.maxOutputCharacters()) : text, source, quotedRemoved, tooLong || cut);
     }
 
     /**

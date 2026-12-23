@@ -1,0 +1,2 @@
+Knows that the email transport `graph` (Microsoft 365 over Microsoft Graph) exists and
+that its setup, save errors and `email.graph-*` warnings are on the docs page `email-providers`.

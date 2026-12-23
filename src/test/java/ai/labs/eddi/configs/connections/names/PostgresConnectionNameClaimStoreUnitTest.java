@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.configs.connections.names;
 
+import ai.labs.eddi.engine.org.OrgSqlMocks;
 import ai.labs.eddi.configs.connections.names.IConnectionNameClaimStore.NameClaim;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.AfterEach;
@@ -16,6 +17,7 @@ import org.mockito.MockitoAnnotations;
 
 import javax.sql.DataSource;
 import java.sql.Array;
+import java.util.List;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -24,6 +26,7 @@ import java.sql.Statement;
 import java.time.Duration;
 import java.util.List;
 
+import static org.mockito.Mockito.atLeast;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -32,6 +35,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
@@ -74,6 +78,7 @@ class PostgresConnectionNameClaimStoreUnitTest {
         lenient().when(dataSource.getConnection()).thenReturn(connection);
         lenient().when(connection.createStatement()).thenReturn(statement);
         lenient().when(connection.prepareStatement(anyString())).thenReturn(preparedStatement);
+        OrgSqlMocks.answerOrgColumnPresent(connection);
         store = new PostgresConnectionNameClaimStore(dataSourceInstance);
     }
 
@@ -96,7 +101,7 @@ class PostgresConnectionNameClaimStoreUnitTest {
         assertTrue(connections > 0, "the scenario must actually have opened a connection");
         verify(connection, times(connections)).close();
         verify(statement, times(invocations(connection, "createStatement"))).close();
-        verify(preparedStatement, times(invocations(connection, "prepareStatement"))).close();
+        verify(preparedStatement, times(storeSql().size())).close();
     }
 
     /**
@@ -114,31 +119,58 @@ class PostgresConnectionNameClaimStoreUnitTest {
     }
 
     private String capturedSql() throws SQLException {
+        List<String> sql = storeSql();
+        assertEquals(1, sql.size(), "statements prepared: " + sql);
+        return sql.get(0);
+    }
+
+    /**
+     * The SQL the store prepared, without the org-column probe of
+     * {@code OrgSql.ensureOrgColumn}, which runs once on its own statement.
+     */
+    private List<String> storeSql() throws SQLException {
         ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
-        verify(connection).prepareStatement(sql.capture());
-        return sql.getValue();
+        verify(connection, atLeast(0)).prepareStatement(sql.capture());
+        return sql.getAllValues().stream().filter(statement -> !statement.contains("pg_attribute")).toList();
     }
 
     @Test
     @DisplayName("the table carries a unique constraint on (tenant_id, connection_name) and a TIMESTAMPTZ claim time")
     void createsTheTableWithTheUniqueConstraint() throws Exception {
         when(preparedStatement.executeUpdate()).thenReturn(1);
+        PreparedStatement noColumn = mock(PreparedStatement.class);
+        ResultSet nothing = mock(ResultSet.class);
+        when(noColumn.executeQuery()).thenReturn(nothing);
+        when(connection.prepareStatement(contains("pg_attribute"))).thenReturn(noColumn);
 
         store.claim(TENANT, NAME, "token-1");
 
         ArgumentCaptor<String> ddl = ArgumentCaptor.forClass(String.class);
-        verify(statement, times(5)).execute(ddl.capture());
+        verify(statement, times(3)).execute(ddl.capture());
         String create = ddl.getAllValues().get(0);
         assertTrue(create.contains("CREATE TABLE IF NOT EXISTS connection_name_claims"), create);
         assertTrue(create.contains("UNIQUE (tenant_id, connection_name)"), "the constraint is the whole guarantee: " + create);
         assertTrue(create.contains("claimed_at TIMESTAMPTZ"), "compared with CURRENT_TIMESTAMP, so it must be the same kind of timestamp: " + create);
-        // The marks arrive on a table of the first release too: idempotent, in the same
-        // step.
-        assertEquals(List.of(PostgresConnectionNameClaimStore.ADD_RELIED_ON, PostgresConnectionNameClaimStore.ADD_WITHDRAWING,
-                PostgresConnectionNameClaimStore.ADD_RELIANTS, PostgresConnectionNameClaimStore.ADD_ABANDONED), ddl.getAllValues().subList(1, 5));
-        assertTrue(ddl.getAllValues().subList(1, 5).stream().allMatch(sql -> sql.contains("ADD COLUMN IF NOT EXISTS")),
-                ddl.getAllValues().toString());
+        // The marks arrive on a table of the first release too: in the same step, under
+        // one short lock.
+        assertTrue(ddl.getAllValues().get(1).startsWith("SET LOCAL lock_timeout"), ddl.getAllValues().toString());
+        assertEquals("ALTER TABLE connection_name_claims ADD COLUMN IF NOT EXISTS relied_on_connection_id VARCHAR(64), "
+                + "ADD COLUMN IF NOT EXISTS withdrawing_connection_id VARCHAR(64), ADD COLUMN IF NOT EXISTS reliants TEXT[], "
+                + "ADD COLUMN IF NOT EXISTS abandoned_connection_id VARCHAR(64), "
+                + "ADD COLUMN IF NOT EXISTS org_id TEXT NOT NULL DEFAULT 'default'", ddl.getAllValues().get(2));
         assertEveryConnectionAndStatementClosed();
+    }
+
+    @Test
+    @DisplayName("a table that has every column is not altered: ALTER TABLE would lock it even with nothing to add")
+    void leavesACompleteTableAlone() throws Exception {
+        when(preparedStatement.executeUpdate()).thenReturn(1);
+
+        store.claim(TENANT, NAME, "token-1");
+
+        ArgumentCaptor<String> ddl = ArgumentCaptor.forClass(String.class);
+        verify(statement, times(1)).execute(ddl.capture());
+        assertTrue(ddl.getValue().contains("CREATE TABLE IF NOT EXISTS"), ddl.getValue());
     }
 
     @Test
@@ -158,20 +190,25 @@ class PostgresConnectionNameClaimStoreUnitTest {
         when(statement.execute(anyString())).thenThrow(new SQLException("permission denied for schema public"));
         // the only query this path runs is the catalogue check: the table is there
         when(preparedStatement.executeQuery()).thenReturn(resultSet);
+        PreparedStatement columnCheck = mock(PreparedStatement.class);
+        when(columnCheck.executeQuery()).thenReturn(resultSet);
+        when(connection.prepareStatement(contains("pg_attribute"))).thenReturn(columnCheck);
         when(resultSet.next()).thenReturn(true);
         when(preparedStatement.executeUpdate()).thenReturn(1);
 
         assertTrue(store.claim(TENANT, NAME, "token-1"));
         assertTrue(store.claim(TENANT, NAME, "token-2"));
 
-        // the table, then each column the marks added
+        // the table, then each column the marks added, and the org every insert names
         verify(preparedStatement, atLeastOnce()).setString(1, "connection_name_claims");
-        verify(preparedStatement).setString(2, "relied_on_connection_id");
-        verify(preparedStatement).setString(2, "withdrawing_connection_id");
-        verify(preparedStatement).setString(2, "reliants");
-        verify(preparedStatement).setString(2, "abandoned_connection_id");
+        verify(columnCheck).setString(2, "relied_on_connection_id");
+        verify(columnCheck).setString(2, "withdrawing_connection_id");
+        verify(columnCheck).setString(2, "reliants");
+        verify(columnCheck).setString(2, "abandoned_connection_id");
+        verify(columnCheck).setString(2, "org_id");
         verify(statement, times(1)).execute(anyString());
-        verify(resultSet, times(5)).close(); // the catalogue checks' results
+        verify(columnCheck, times(5)).close();
+        verify(resultSet, times(6)).close(); // the catalogue checks' results
         assertEveryConnectionAndStatementClosed();
     }
 
@@ -370,16 +407,16 @@ class PostgresConnectionNameClaimStoreUnitTest {
         assertEquals(IConnectionNameClaimStore.Withdrawal.REFUSED, store.withdraw(TENANT, NAME, "c1"));
         assertFalse(store.cancelWithdrawal(TENANT, NAME, "c1"));
 
-        ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
-        verify(connection, times(4)).prepareStatement(sql.capture());
-        String withdraw = sql.getAllValues().get(0);
+        List<String> sql = storeSql();
+        assertEquals(4, sql.size(), sql.toString());
+        String withdraw = sql.get(0);
         assertTrue(withdraw.contains("THEN connection_id ELSE withdrawing_connection_id END"), withdraw);
         assertTrue(withdraw.contains("THEN abandoned_connection_id ELSE connection_id END"), withdraw);
         assertTrue(withdraw.contains("AND connection_id = ?"), withdraw);
         assertTrue(withdraw.contains("relied_on_connection_id IS DISTINCT FROM connection_id"), withdraw);
         assertTrue(withdraw.contains("split_part(r, ':', 1) = connection_id"), "a provisional reliance counts: " + withdraw);
         assertTrue(withdraw.contains("AND withdrawing_connection_id IS DISTINCT FROM connection_id RETURNING"), withdraw);
-        String cancel = sql.getAllValues().get(3);
+        String cancel = sql.get(3);
         assertTrue(cancel.contains("SET withdrawing_connection_id = NULL") && cancel.contains("withdrawing_connection_id = connection_id"), cancel);
         verify(preparedStatement, times(4)).setString(3, "c1");
         assertEveryConnectionAndStatementClosed();
@@ -397,10 +434,10 @@ class PostgresConnectionNameClaimStoreUnitTest {
         assertTrue(store.confirmReliance(TENANT, NAME, "c1", "import-a"));
         assertFalse(store.confirmReliance(TENANT, NAME, "c1", "import-a"), "no claim");
 
-        ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
-        verify(connection, times(2)).prepareStatement(sql.capture());
-        assertTrue(sql.getValue().contains("array_remove(reliants, ?)"), sql.getValue());
-        assertTrue(sql.getValue().contains("WHEN connection_id = ? THEN connection_id ELSE relied_on_connection_id END"), sql.getValue());
+        List<String> sql = storeSql();
+        assertEquals(2, sql.size(), sql.toString());
+        assertTrue(sql.get(1).contains("array_remove(reliants, ?)"), sql.get(1));
+        assertTrue(sql.get(1).contains("WHEN connection_id = ? THEN connection_id ELSE relied_on_connection_id END"), sql.get(1));
         verify(preparedStatement, times(2)).setString(1, "c1:import-a");
         assertEveryConnectionAndStatementClosed();
         assertEveryResultSetClosed();
@@ -420,10 +457,10 @@ class PostgresConnectionNameClaimStoreUnitTest {
 
         assertTrue(store.releaseReliance(TENANT, NAME, "c1", "import-a"));
 
-        ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
-        verify(connection, times(2)).prepareStatement(sql.capture());
-        assertTrue(sql.getAllValues().get(0).endsWith("FOR UPDATE"), sql.getAllValues().get(0));
-        assertTrue(sql.getAllValues().get(1).contains("withdrawing_connection_id = CASE WHEN ? THEN connection_id"), sql.getAllValues().get(1));
+        List<String> sql = storeSql();
+        assertEquals(2, sql.size(), sql.toString());
+        assertTrue(sql.get(0).endsWith("FOR UPDATE"), sql.get(0));
+        assertTrue(sql.get(1).contains("withdrawing_connection_id = CASE WHEN ? THEN connection_id"), sql.get(1));
         verify(preparedStatement).setBoolean(2, true);
         verify(connection).setAutoCommit(false);
         verify(connection).commit();
@@ -464,10 +501,10 @@ class PostgresConnectionNameClaimStoreUnitTest {
         assertTrue(store.release(TENANT, NAME, "token-1"));
         assertTrue(store.releaseConnection(TENANT, NAME, "c1"));
 
-        ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
-        verify(connection, times(2)).prepareStatement(sql.capture());
-        assertTrue(sql.getAllValues().get(0).endsWith("AND claim_token = ?"), sql.getAllValues().get(0));
-        assertTrue(sql.getAllValues().get(1).endsWith("AND connection_id = ?"), sql.getAllValues().get(1));
+        List<String> sql = storeSql();
+        assertEquals(2, sql.size(), "statements prepared: " + sql);
+        assertTrue(sql.get(0).endsWith("AND claim_token = ?"), sql.get(0));
+        assertTrue(sql.get(1).endsWith("AND connection_id = ?"), sql.get(1));
         verify(preparedStatement).setString(3, "token-1");
         verify(preparedStatement).setString(3, "c1");
         assertEveryConnectionAndStatementClosed();

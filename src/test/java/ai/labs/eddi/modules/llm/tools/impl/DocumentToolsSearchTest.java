@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.llm.tools.impl;
 
+import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.engine.attachments.Derivation;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentStoreException;
 import ai.labs.eddi.engine.attachments.InMemoryAttachmentStore;
@@ -12,6 +13,9 @@ import ai.labs.eddi.engine.documents.DocumentParts;
 import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.documents.DocumentStructureService;
 import ai.labs.eddi.engine.documents.EffectiveDocumentsConfig;
+import ai.labs.eddi.engine.documents.index.DocumentIndexEligibility.Reference;
+import ai.labs.eddi.engine.documents.index.DocumentIndexing;
+import ai.labs.eddi.engine.documents.index.DocumentIndexing.Availability;
 import ai.labs.eddi.engine.documents.job.DocumentJob;
 import ai.labs.eddi.engine.documents.job.DocumentJob.ActingAs;
 import ai.labs.eddi.engine.documents.job.DocumentJob.Progress;
@@ -19,7 +23,12 @@ import ai.labs.eddi.engine.documents.job.DocumentJob.State;
 import ai.labs.eddi.engine.documents.job.DocumentJobService;
 import ai.labs.eddi.engine.documents.job.DocumentProcessing;
 import ai.labs.eddi.engine.documents.search.DocumentSearchResult;
+import ai.labs.eddi.engine.documents.search.DocumentSearchResult.Cut;
+import ai.labs.eddi.engine.documents.search.DocumentSearchResult.Mode;
+import ai.labs.eddi.engine.documents.search.DocumentSearchResult.PageSpan;
+import ai.labs.eddi.engine.documents.search.DocumentSearchResult.Passage;
 import ai.labs.eddi.engine.documents.search.LexicalDocumentSearch;
+import ai.labs.eddi.engine.documents.search.SemanticDocumentSearch;
 import ai.labs.eddi.engine.memory.ConversationMemory;
 import ai.labs.eddi.engine.memory.IData;
 import ai.labs.eddi.engine.memory.MemoryKeys;
@@ -50,6 +59,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.mock;
@@ -99,7 +109,7 @@ class DocumentToolsSearchTest {
                 .put(OTHER, "other.pdf", "application/pdf", PdfFixtures.plain(3), STRANGER));
         structure = new DocumentStructureService(store, new PdfStructureExtractor(), DocumentSettings.none());
         jobs = mock(DocumentJobService.class);
-        when(jobs.statusOfRoot(BOOK)).thenReturn(List.of());
+        when(jobs.statusOfRootWithout(eq(BOOK), any())).thenReturn(List.of());
         when(jobs.request(any())).thenReturn(new DocumentJobService.RequestResult(job(State.QUEUED), null, null));
         registry = new SimpleMeterRegistry();
         memory = new ConversationMemory(CONV, "agent-a", 1, "user-1");
@@ -198,7 +208,7 @@ class DocumentToolsSearchTest {
         @DisplayName("is searched from the stored text; the PDF is never loaded or opened")
         void fromParts() throws Exception {
             stored();
-            when(jobs.statusOfRoot(BOOK)).thenReturn(List.of(job(State.READY)));
+            when(jobs.statusOfRootWithout(eq(BOOK), any())).thenReturn(List.of(job(State.READY)));
             clearInvocations(store);
 
             String answer = large().searchDocument("book.pdf", "torque settings", null);
@@ -215,7 +225,7 @@ class DocumentToolsSearchTest {
         void partlyRead() throws Exception {
             store.setPageCount(BOOK, 12);
             window(1, "torque", "x", "y", "z");
-            when(jobs.statusOfRoot(BOOK)).thenReturn(List.of(job(State.RUNNING)));
+            when(jobs.statusOfRootWithout(eq(BOOK), any())).thenReturn(List.of(job(State.RUNNING)));
 
             String answer = large().searchDocument("book.pdf", "torque", null);
 
@@ -334,7 +344,7 @@ class DocumentToolsSearchTest {
                         DocumentParts.scanFileName(scan.firstPage(), scan.lastPage()),
                         Derivation.of(BOOK, Derivation.Kind.MANIFEST_PART, unit), CONV);
             }
-            when(jobs.statusOfRoot(BOOK)).thenReturn(List.of(job(State.PARTIAL)));
+            when(jobs.statusOfRootWithout(eq(BOOK), any())).thenReturn(List.of(job(State.PARTIAL)));
 
             String answer = large().searchDocument("book.pdf", "torque", null);
 
@@ -348,7 +358,7 @@ class DocumentToolsSearchTest {
             store.setPageCount(BOOK, 12);
             window(1, "a", "b", "c", "d", "e", "f");
             textOnly(7, "torque", "h", "i", "j", "k", "l");
-            when(jobs.statusOfRoot(BOOK)).thenReturn(List.of(job(State.RUNNING)));
+            when(jobs.statusOfRootWithout(eq(BOOK), any())).thenReturn(List.of(job(State.RUNNING)));
 
             String answer = large().searchDocument("book.pdf", "torque", null);
 
@@ -536,12 +546,70 @@ class DocumentToolsSearchTest {
         void statusRecorded() throws Exception {
             store.setPageCount(BOOK, 12);
             window(1, "torque");
-            when(jobs.statusOfRoot(BOOK)).thenReturn(List.of(job(State.RUNNING)));
+            when(jobs.statusOfRootWithout(eq(BOOK), any())).thenReturn(List.of(job(State.RUNNING)));
 
             large().searchDocument("book.pdf", "torque", null);
 
             IData<List<?>> rows = memory.getCurrentStep().getData(MemoryKeys.ATTACHMENTS_PROCESSING.key());
             assertEquals("running", ((Map<?, ?>) rows.getResult().getFirst()).get("state"));
+        }
+    }
+    @Nested
+    @DisplayName("with a document index (WP-6.2)")
+    class WithIndex {
+
+        private final Reference index = new Reference("65f0aa11bb22cc33dd44ee77", null);
+        private final DocumentIndexing indexing = mock(DocumentIndexing.class);
+        private final SemanticDocumentSearch semantic = mock(SemanticDocumentSearch.class);
+
+        private DocumentTools indexed() {
+            return ordinary().withSemanticSearch(semantic, indexing, index);
+        }
+
+        @Test
+        @DisplayName("a ready index answers semantically, and the answer says so")
+        void readyIsSemantic() {
+            Availability ready = new Availability(DocumentIndexing.State.READY, index, new RagConfiguration(), CONV, null, null);
+            when(indexing.availability(BOOK, CONV, index)).thenReturn(ready);
+            when(semantic.search(any(), any(), any(), any(), anyInt(), any(), any())).thenReturn(new DocumentSearchResult(Mode.SEMANTIC,
+                    List.of("pump pressure"), List.of(new Passage(new PageSpan(4, 4), null, "pump text", 0.9)), 1,
+                    List.of(new PageSpan(1, 20)), 0L, Cut.NONE));
+
+            String answer = indexed().searchDocument("book.pdf", "pump pressure", null);
+
+            assertTrue(answer.startsWith("Semantic search of 'book.pdf'"), answer);
+            assertTrue(answer.contains("p4-4"), answer);
+            verify(indexing, never()).request(any(), any(), any(), any());
+            assertEquals(null, registry.find(LexicalDocumentSearch.METER_SEARCH).tags("mode", "lexical").counter(), "no lexical search ran");
+        }
+
+        @Test
+        @DisplayName("without an index yet, one is asked for and this search is lexical, saying so")
+        void notRequestedAsksAndFallsBack() {
+            when(indexing.availability(BOOK, CONV, index))
+                    .thenReturn(new Availability(DocumentIndexing.State.NOT_REQUESTED, index, null, CONV, null, "it has no semantic index yet"));
+            when(indexing.request(BOOK, CONV, "user-1", index))
+                    .thenReturn(new Availability(DocumentIndexing.State.PENDING, index, null, CONV, null, "its semantic index is being built"));
+
+            String answer = indexed().searchDocument("book.pdf", "page", null);
+
+            assertTrue(answer.startsWith("Semantic search is not available for this document: its semantic index is being built. "
+                    + "This search is lexical."), answer);
+            assertTrue(answer.contains("Lexical search of 'book.pdf'"), answer);
+            verify(semantic, never()).search(any(), any(), any(), any(), anyInt(), any(), any());
+        }
+
+        @Test
+        @DisplayName("a semantic search that fails falls back to lexical and says so")
+        void failureFallsBack() {
+            Availability ready = new Availability(DocumentIndexing.State.READY, index, new RagConfiguration(), CONV, null, null);
+            when(indexing.availability(BOOK, CONV, index)).thenReturn(ready);
+            when(semantic.search(any(), any(), any(), any(), anyInt(), any(), any())).thenThrow(new IllegalStateException("store down"));
+
+            String answer = indexed().searchDocument("book.pdf", "page", null);
+
+            assertTrue(answer.startsWith("The semantic search of this document failed, so this search is lexical."), answer);
+            assertTrue(answer.contains("Lexical search of 'book.pdf'"), answer);
         }
     }
 }

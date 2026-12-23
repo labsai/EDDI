@@ -172,7 +172,7 @@ Both `tenantId` and `key` must match the pattern `[a-zA-Z0-9_.\-]+`:
   {
     "tenantId": "default",
     "key": "default-model",
-    "value": "gpt-4.1",
+    "value": "gpt-6.2-sol",
     "description": "The default LLM model used by all agents",
     "exportable": true
   },
@@ -191,7 +191,7 @@ Both `tenantId` and `key` must match the pattern `[a-zA-Z0-9_.\-]+`:
 ```json
 {
   "key": "default-model",
-  "value": "gpt-4.1-mini",
+  "value": "gpt-6-luna",
   "description": "The default LLM model used by all agents",
   "exportable": true
 }
@@ -219,7 +219,7 @@ eddi.variables.cache-ttl-minutes=2
 When global variables change, downstream caches that were built with old variable values need to be evicted. The `GlobalVariableResolver` supports an **invalidation listener** pattern:
 
 - **ChatModelRegistry** registers a listener that clears all cached model instances when variables change
-- This ensures that if you change `${vars:default-model}` from `gpt-4.1` to `gpt-4.1-mini`, all agents pick up the new model on their next request
+- This ensures that if you change `${vars:default-model}` from `gpt-6.2-sol` to `gpt-6-luna`, all agents pick up the new model on their next request
 
 ## Use Cases
 
@@ -231,7 +231,7 @@ Set a default model for all agents:
 # Set the variable (default tenant)
 curl -X PUT http://localhost:7070/variablestore/variables/default/default-model \
   -H "Content-Type: application/json" \
-  -d '{"key": "default-model", "value": "gpt-4.1", "description": "Fleet default"}'
+  -d '{"key": "default-model", "value": "gpt-6.2-sol", "description": "Fleet default"}'
 ```
 
 Reference it in all agents' `langchain.json`:
@@ -250,7 +250,7 @@ Switch all agents at once:
 ```bash
 curl -X PUT http://localhost:7070/variablestore/variables/default/default-model \
   -H "Content-Type: application/json" \
-  -d '{"key": "default-model", "value": "gpt-4.1-mini"}'
+  -d '{"key": "default-model", "value": "gpt-6-luna"}'
 ```
 
 ### Multi-Tenant Model Switching
@@ -261,12 +261,12 @@ Set a different default model per tenant:
 # Tenant A uses GPT
 curl -X PUT http://localhost:7070/variablestore/variables/tenant-a/default-model \
   -H "Content-Type: application/json" \
-  -d '{"key": "default-model", "value": "gpt-4.1"}'
+  -d '{"key": "default-model", "value": "gpt-6.2-sol"}'
 
 # Tenant B uses Claude
 curl -X PUT http://localhost:7070/variablestore/variables/tenant-b/default-model \
   -H "Content-Type: application/json" \
-  -d '{"key": "default-model", "value": "claude-sonnet-4-20250514"}'
+  -d '{"key": "default-model", "value": "claude-sonnet-5-5"}'
 ```
 
 Reference in agent config:

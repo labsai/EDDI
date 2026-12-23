@@ -132,7 +132,7 @@ public final class StoreParameterChecks {
             "health_outcomes", "health_pending_marks", "health_profiles", "health_report_links", "health_rollup_state",
             "health_turns",
             "hitl_tool_execution_journal", "migration_log", "model_price_catalog", "org_platform_state", "provider_cooldowns",
-            "rag_ingested_files", "rag_ingestion_cursors", "rag_ingestion_documents", "rag_ingestion_pending_cleanups",
+            "rag_ingested_files", "rag_ingestion_budgets", "rag_ingestion_cursors", "rag_ingestion_documents", "rag_ingestion_pending_cleanups",
             "rag_ingestion_runs", "rag_ingestion_sources", "rag_ingestion_spend", "resources", "resources_history", "secret_vault_deks",
             "secret_vault_meta",
             "secret_vault_secrets", "slack_hitl_approval_records", "spend_control_changes", "spend_outbox", "subagent_pending_deletes",

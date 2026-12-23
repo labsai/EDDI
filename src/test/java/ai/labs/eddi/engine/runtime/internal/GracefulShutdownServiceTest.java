@@ -5,15 +5,21 @@
 package ai.labs.eddi.engine.runtime.internal;
 
 import ai.labs.eddi.engine.runtime.IConversationCoordinator;
+import io.quarkus.runtime.ShutdownDelayInitiatedEvent;
 import io.quarkus.runtime.ShutdownEvent;
+import io.quarkus.runtime.StartupEvent;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.eclipse.microprofile.health.HealthCheckResponse;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
+import java.io.Reader;
 import java.lang.annotation.Annotation;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Map;
+import java.util.Properties;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -25,6 +31,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -156,7 +163,7 @@ class GracefulShutdownServiceTest {
 
     /**
      * The SHIPPED defaults have to fit inside the termination grace period of the
-     * manifests this repo ships ({@code terminationGracePeriodSeconds: 30} in
+     * manifests this repo ships ({@code terminationGracePeriodSeconds: 35} in
      * {@code k8s/base/eddi-deployment.yaml}, {@code k8s/quickstart.yaml} and
      * {@code helm/eddi/templates/deployment.yaml}). A budget that exceeds it means
      * the pod is SIGKILLed part-way through the drain, so the drain B3 promises
@@ -166,15 +173,16 @@ class GracefulShutdownServiceTest {
      * millisecond constructor the other tests use bypasses them entirely.
      */
     @Test
-    @DisplayName("the shipped drain budget fits inside the manifests' terminationGracePeriodSeconds: 30")
+    @DisplayName("the shipped drain budget fits inside the manifests' terminationGracePeriodSeconds: 35")
     void defaultDrainBudgetFitsTheKubernetesTerminationGracePeriod() throws Exception {
         int drainSeconds = configuredDefault("eddi.shutdown.drain-timeout-seconds");
         int graceSeconds = configuredDefault("eddi.shutdown.readiness-grace-seconds");
 
         assertTrue(drainSeconds > 0, "the shipped drain budget must actually drain something");
-        assertTrue(graceSeconds + drainSeconds <= MAX_SHUTDOWN_BUDGET_SECONDS,
-                "readiness grace (" + graceSeconds + " s) + drain (" + drainSeconds + " s) = "
-                        + (graceSeconds + drainSeconds) + " s must stay at or below " + MAX_SHUTDOWN_BUDGET_SECONDS
+        int totalSeconds = graceSeconds + drainSeconds + RESPONSE_TIMEOUT_SECONDS;
+        assertTrue(totalSeconds <= MAX_SHUTDOWN_BUDGET_SECONDS,
+                "readiness grace (" + graceSeconds + " s) + drain (" + drainSeconds + " s) + quarkus.shutdown.timeout = "
+                        + totalSeconds + " s must stay at or below " + MAX_SHUTDOWN_BUDGET_SECONDS
                         + " s so the rest of the Quarkus shutdown still fits inside the manifests' "
                         + MANIFEST_TERMINATION_GRACE_SECONDS + " s termination grace period");
     }
@@ -182,14 +190,20 @@ class GracefulShutdownServiceTest {
     /**
      * terminationGracePeriodSeconds shipped by this repo's k8s + helm manifests.
      */
-    private static final int MANIFEST_TERMINATION_GRACE_SECONDS = 30;
+    private static final int MANIFEST_TERMINATION_GRACE_SECONDS = 35;
+
+    /** The Helm chart's {@code eddi.preStopSleepSeconds}. */
+    private static final int PRE_STOP_SECONDS = 5;
+
+    /** {@code quarkus.shutdown.timeout} in application.properties. */
+    private static final int RESPONSE_TIMEOUT_SECONDS = 1;
 
     /**
-     * Ceiling for readiness-grace + drain: leaves 5 s of the grace period for the
-     * remainder of the Quarkus shutdown sequence (executor shutdown, Mongo client
-     * close, JVM exit).
+     * Ceiling for readiness-grace + drain + response timeout: leaves 5 s of the
+     * grace period for the remainder of the Quarkus shutdown sequence (executor
+     * shutdown, Mongo client close, JVM exit).
      */
-    private static final int MAX_SHUTDOWN_BUDGET_SECONDS = MANIFEST_TERMINATION_GRACE_SECONDS - 5;
+    private static final int MAX_SHUTDOWN_BUDGET_SECONDS = MANIFEST_TERMINATION_GRACE_SECONDS - PRE_STOP_SECONDS - 5;
 
     /**
      * Reads the {@code defaultValue} of a {@code @ConfigProperty} constructor
@@ -261,6 +275,55 @@ class GracefulShutdownServiceTest {
         shutdownService.onShutdown(new ShutdownEvent());
 
         assertTrue(shutdownService.isShuttingDown());
+    }
+
+    @Test
+    @Timeout(30)
+    @DisplayName("the pre-shutdown event runs the drain; the ShutdownEvent that follows does not run it again")
+    void preShutdownEventRunsTheDrainOnce() {
+        IConversationCoordinator coordinator = mock(IConversationCoordinator.class);
+        when(coordinator.getQueueDepths()).thenReturn(Map.of());
+        GracefulShutdownService shutdownService = service(coordinator, 20_000);
+
+        shutdownService.onStartup(new StartupEvent());
+        shutdownService.onShutdownInitiated(new ShutdownDelayInitiatedEvent());
+
+        assertTrue(shutdownService.isShuttingDown());
+        verify(coordinator).completeShutdown();
+
+        shutdownService.onShutdown(new ShutdownEvent());
+
+        verify(coordinator).beginShutdown();
+        verify(coordinator).completeShutdown();
+    }
+
+    @Test
+    @DisplayName("a failed startup is not held up by a grace and a drain")
+    void failedStartupSkipsTheDrain() {
+        IConversationCoordinator coordinator = mock(IConversationCoordinator.class);
+        GracefulShutdownService shutdownService = service(coordinator, 20_000);
+
+        shutdownService.onShutdownInitiated(new ShutdownDelayInitiatedEvent());
+
+        assertFalse(shutdownService.isReadinessDown());
+        verifyNoInteractions(coordinator);
+    }
+
+    /**
+     * Without the build-time switch Quarkus never fires the pre-shutdown event, and
+     * the drain silently falls back to running after the HTTP server has closed.
+     */
+    @Test
+    @DisplayName("application.properties enables the pre-shutdown event and leaves the wait to the drain")
+    void thePreShutdownEventIsEnabled() throws Exception {
+        Properties properties = new Properties();
+        try (Reader reader = Files.newBufferedReader(Path.of("src/main/resources/application.properties"))) {
+            properties.load(reader);
+        }
+
+        assertEquals("true", properties.getProperty("quarkus.shutdown.delay-enabled"));
+        assertNull(properties.getProperty("quarkus.shutdown.delay"), "a second wait after the drain would not fit the termination grace");
+        assertEquals("1s", properties.getProperty("quarkus.shutdown.timeout"), "counted in MAX_SHUTDOWN_BUDGET_SECONDS below");
     }
 
     /**
