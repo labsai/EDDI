@@ -36,11 +36,15 @@ class PostgresEmailMessageLedgerIT extends PostgresTestBase
     private static DataSource dataSource;
 
     @BeforeAll
-    static void createStore() {
+    static void createStore() throws SQLException {
         dataSource = createDataSource();
         store = new PostgresEmailMessageLedger(createDataSourceInstance());
-        store.indexBuildLauncher = Runnable::run; // the late index build, synchronously
+        store.indexBuildLauncher = task -> {
+        };
         store.countPending(); // creates the schema
+        // Built here, synchronously and once: the retrying build would hold up the
+        // class for as long as an index cannot be built.
+        store.buildLateIndexes();
     }
 
     @Test
@@ -90,7 +94,12 @@ class PostgresEmailMessageLedgerIT extends PostgresTestBase
                 throw new SQLException("too many connections", "53300");
             }
             return dataSource.getConnection();
-        }, 1, PostgresEmailMessageLedger.LATE_INDEXES, "email ledger", "scans", millis -> false);
+        }, 1, PostgresEmailMessageLedger.LATE_INDEXES, "email ledger", "scans", millis -> {
+            if (attempts.get() > failures) {
+                throw new AssertionError("the index build still failed after the simulated failures");
+            }
+            return false;
+        });
 
         assertEquals(failures + 1, attempts.get());
         try (Connection connection = dataSource.getConnection()) {
