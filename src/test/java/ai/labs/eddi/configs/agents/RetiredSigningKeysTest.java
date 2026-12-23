@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.configs.agents;
 
+import ai.labs.eddi.configs.agents.crypto.SignatureAlgorithm;
 import ai.labs.eddi.configs.agents.crypto.AgentPublicKey;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration.AgentIdentity;
@@ -19,6 +20,8 @@ import ai.labs.eddi.engine.model.Deployment;
 import ai.labs.eddi.engine.runtime.IAgent;
 import ai.labs.eddi.engine.runtime.IAgentFactory;
 import ai.labs.eddi.engine.runtime.service.ServiceException;
+import ai.labs.eddi.secrets.model.SecretReference;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -27,10 +30,13 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -117,7 +123,7 @@ class RetiredSigningKeysTest {
         assertEquals(Set.of(), retired.discardUnused(AGENT_ID));
 
         verify(deploymentStore, never()).readDeploymentInfosFromPrimary(any());
-        verify(signing, never()).discardKey(anyString(), anyString(), anyInt());
+        verify(signing, never()).withdrawKey(anyString(), anyString(), anyInt());
     }
 
     @Test
@@ -128,8 +134,8 @@ class RetiredSigningKeysTest {
 
         assertEquals(Set.of(1), retired.discardUnused(AGENT_ID));
 
-        verify(signing).discardKey(TENANT, AGENT_ID, 1);
-        verify(signing, never()).discardKey(TENANT, AGENT_ID, 2);
+        verify(signing).withdrawKey(TENANT, AGENT_ID, 1);
+        verify(signing, never()).withdrawKey(TENANT, AGENT_ID, 2);
     }
 
     @Test
@@ -141,7 +147,7 @@ class RetiredSigningKeysTest {
 
         assertEquals(Set.of(), retired.discardUnused(AGENT_ID));
 
-        verify(signing, never()).discardKey(anyString(), anyString(), anyInt());
+        verify(signing, never()).withdrawKey(anyString(), anyString(), anyInt());
     }
 
     @Test
@@ -168,7 +174,7 @@ class RetiredSigningKeysTest {
 
         when(deploymentStore.readDeploymentInfosFromPrimary(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of());
         assertEquals(Set.of(0), retired.discardUnused(AGENT_ID));
-        verify(signing).discardKey(TENANT, AGENT_ID, 0);
+        verify(signing).withdrawKey(TENANT, AGENT_ID, 0);
     }
 
     @Test
@@ -208,7 +214,7 @@ class RetiredSigningKeysTest {
         transients.markUndeployed("production", AGENT_ID, 3);
 
         assertEquals(Set.of(), retired.discardUnused(AGENT_ID));
-        verify(signing, never()).discardKey(anyString(), anyString(), anyInt());
+        verify(signing, never()).withdrawKey(anyString(), anyString(), anyInt());
 
         now.addAndGet(Duration.ofMinutes(10).toMillis() + 1);
         assertEquals(Set.of(1), retired.discardUnused(AGENT_ID), "the tombstone has expired");
@@ -236,7 +242,7 @@ class RetiredSigningKeysTest {
         cluster(down);
 
         assertEquals(Set.of(), retired.discardUnused(AGENT_ID));
-        verify(signing, never()).discardKey(anyString(), anyString(), anyInt());
+        verify(signing, never()).withdrawKey(anyString(), anyString(), anyInt());
     }
 
     /**
@@ -260,7 +266,7 @@ class RetiredSigningKeysTest {
         when(agentFactory.getAllDeployedAgents(Deployment.Environment.production)).thenThrow(new ServiceException("runtime down"));
         assertEquals(Set.of(), retired.discardUnused(AGENT_ID), "the running agents");
 
-        verify(signing, never()).discardKey(anyString(), anyString(), anyInt());
+        verify(signing, never()).withdrawKey(anyString(), anyString(), anyInt());
     }
 
     @Test
@@ -275,7 +281,7 @@ class RetiredSigningKeysTest {
         doThrow(new IllegalStateException("socket timeout")).when(agentStore).getCurrentResourceId(AGENT_ID);
         assertEquals(Set.of(), retired.discardUnused(AGENT_ID));
 
-        verify(signing, never()).discardKey(anyString(), anyString(), anyInt());
+        verify(signing, never()).withdrawKey(anyString(), anyString(), anyInt());
     }
 
     @Test
@@ -287,7 +293,7 @@ class RetiredSigningKeysTest {
         when(agentStore.readIncludingDeleted(AGENT_ID, 3)).thenThrow(new IResourceStore.ResourceNotFoundException("gone"));
 
         assertEquals(Set.of(), retired.discardUnused(AGENT_ID));
-        verify(signing, never()).discardKey(anyString(), anyString(), anyInt());
+        verify(signing, never()).withdrawKey(anyString(), anyString(), anyInt());
     }
 
     /** A soft delete removes the current row before the runtime is undeployed. */
@@ -311,7 +317,7 @@ class RetiredSigningKeysTest {
         kv.put(TransientDeployments.keyOf("production", AGENT_ID, 3), "not a record".getBytes(StandardCharsets.UTF_8));
 
         assertEquals(Set.of(), retired.discardUnused(AGENT_ID));
-        verify(signing, never()).discardKey(anyString(), anyString(), anyInt());
+        verify(signing, never()).withdrawKey(anyString(), anyString(), anyInt());
     }
 
     @Test
@@ -326,7 +332,7 @@ class RetiredSigningKeysTest {
 
             assertEquals(Set.of(), retired.discardUnused(AGENT_ID), agentId);
         }
-        verify(signing, never()).discardKey(anyString(), anyString(), anyInt());
+        verify(signing, never()).withdrawKey(anyString(), anyString(), anyInt());
     }
 
     @Test
@@ -339,5 +345,56 @@ class RetiredSigningKeysTest {
                 "{\"env\":\"production\",\"agentId\":\"other-agent\",\"version\":3,\"state\":\"DEPLOYED\"}".getBytes(StandardCharsets.UTF_8));
 
         assertEquals(Set.of(1), retired.discardUnused(AGENT_ID));
+    }
+
+    /**
+     * Version 3, older than the supersession, is deployed after the census of the
+     * deployed versions and before the key is deleted (#1746).
+     */
+    @Test
+    @DisplayName("a key a version deployed during the delete signs with is stored again, and signs")
+    void aDeploymentDuringTheDeleteGetsItsKeyBack() throws Exception {
+        var vault = SigningTestSupport.inMemoryVault();
+        var realSigning = SigningTestSupport.signingService(vault, new SimpleMeterRegistry());
+        int keyVersion = realSigning.generateKey(TENANT, AGENT_ID, 1, SignatureAlgorithm.ED25519).version();
+        retired = new RetiredSigningKeys(agentStore, deploymentStore, agentFactory, realSigning, TENANT);
+        newest(agent(true, key(keyVersion).supersede(10L), key(keyVersion + 1)));
+        deployed(3, agent(true, key(keyVersion)));
+        var records = deploymentStore.readDeploymentInfosFromPrimary(DeploymentInfo.DeploymentStatus.deployed);
+        doReturn(List.of()).doReturn(records).when(deploymentStore).readDeploymentInfosFromPrimary(DeploymentInfo.DeploymentStatus.deployed);
+
+        assertEquals(Set.of(), retired.discardUnused(AGENT_ID));
+
+        var stored = new SecretReference(TENANT, "agent-signing-key:" + AGENT_ID + ":v" + keyVersion);
+        assertDoesNotThrow(() -> vault.resolve(stored));
+        assertDoesNotThrow(() -> realSigning.sign(TENANT, AGENT_ID, keyVersion, "payload"));
+    }
+
+    @Test
+    @DisplayName("deployments that cannot be read after the delete put the key back")
+    void anUnreadableSecondLookPutsTheKeyBack() throws Exception {
+        newest(agent(true, key(1).supersede(10L), key(2)));
+        var withdrawn = new AgentSigningService.WithdrawnKey(new SecretReference(TENANT, "k"), AGENT_ID, 1, "private");
+        when(signing.withdrawKey(TENANT, AGENT_ID, 1)).thenReturn(Optional.of(withdrawn));
+        when(deploymentStore.readDeploymentInfosFromPrimary(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of())
+                .thenThrow(new IResourceStore.ResourceStoreException("store down"));
+
+        assertEquals(Set.of(), retired.discardUnused(AGENT_ID));
+
+        verify(signing).restoreKey(withdrawn);
+    }
+
+    @Test
+    @DisplayName("a key nobody signs with is not put back")
+    void anUnusedKeyStaysDeleted() throws Exception {
+        newest(agent(true, key(1).supersede(10L), key(2)));
+        var withdrawn = new AgentSigningService.WithdrawnKey(new SecretReference(TENANT, "k"), AGENT_ID, 1, "private");
+        when(signing.withdrawKey(TENANT, AGENT_ID, 1)).thenReturn(Optional.of(withdrawn));
+        deployed(4, agent(true, key(2)));
+
+        assertEquals(Set.of(1), retired.discardUnused(AGENT_ID));
+
+        verify(signing, never()).restoreKey(any());
+        assertFalse(withdrawn.toString().contains("private"));
     }
 }

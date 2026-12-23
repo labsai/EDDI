@@ -48,3 +48,14 @@ the response carries `X-Conversations-Left-Open: true`. See
 ```decision-log
 | 2026-12-23 | An agent delete with `endAllActiveConversations=true` deletes first and ends the conversations after | Ending first could not be undone when the delete was then refused for a version saved meanwhile (issue 1571) | A cluster-wide lock on the agent for the length of the delete |
 ```
+
+## fix(signing): deleting a superseded key no longer races a deployment (2026-12-23)
+
+**Repo:** EDDI (`fix/concurrent-config-writes`), issue 1746
+
+A superseded signing key was deleted after one look at what is deployed, so an older version deployed
+between the look and the delete lost its key.
+[`RetiredSigningKeys`](../../src/main/java/ai/labs/eddi/configs/agents/RetiredSigningKeys.java) now
+looks again after the delete and puts back every key a deployment has started to use, or all of them
+when the second look fails. Still open, and listed in [Agent signing](../agent-signing.md): an older
+version that another node is loading during both looks, or that is deployed after the key is gone.

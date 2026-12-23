@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.configs.agents;
 
+import ai.labs.eddi.configs.agents.AgentSigningService.AgentSigningException;
+import ai.labs.eddi.configs.agents.AgentSigningService.WithdrawnKey;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration.AgentIdentity;
 import ai.labs.eddi.configs.deployment.IDeploymentStore;
@@ -19,7 +21,9 @@ import jakarta.inject.Inject;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
 
+import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 import java.util.TreeSet;
 
@@ -61,6 +65,14 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * </p>
  *
  * <p>
+ * <strong>Against a concurrent deployment.</strong> A version that is deployed
+ * between the look at the deployments and the delete would start with its key
+ * gone. So the deployments are looked at again after the delete, and a key a
+ * version among them signs with is stored again. In between, for the time of
+ * those reads, that version's entries can go unsigned.
+ * </p>
+ *
+ * <p>
  * <strong>In a cluster</strong> an undeploy reaches the other nodes after the
  * record says undeployed, so they can still serve that version. The shared
  * {@link TransientDeployments} records close that gap: a version with a record
@@ -71,7 +83,8 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * is the lifetime: a node that keeps serving for longer than that after an
  * undeploy is not seen, and its entries then go unsigned and verify as
  * {@code AGENT_SIGNATURE_MISSING}. The same holds for a version older than the
- * supersession that is deployed after the key is gone.
+ * supersession that is deployed after the key is gone, or whose deployment on
+ * another node is still loading, and so not recorded yet, at the second look.
  * </p>
  *
  * <p>
@@ -134,14 +147,23 @@ public class RetiredSigningKeys {
             }
             Set<Integer> stillSigning = keysDeployedVersionsSignWith(agentId);
             Set<Integer> discarded = new TreeSet<>();
+            List<WithdrawnKey> withdrawn = new ArrayList<>();
             for (int keyVersion : superseded) {
                 if (stillSigning.contains(keyVersion)) {
                     LOGGER.infof("Superseded signing key v%d of agent '%s' stays in the vault: a version that is deployed, or was"
                             + " undeployed a moment ago in a cluster, signs with it. It is deleted by a later run", keyVersion, sanitize(agentId));
                     continue;
                 }
-                agentSigningService.discardKey(defaultTenantId, agentId, keyVersion);
-                discarded.add(keyVersion);
+                try {
+                    agentSigningService.withdrawKey(defaultTenantId, agentId, keyVersion).ifPresent(withdrawn::add);
+                    discarded.add(keyVersion);
+                } catch (AgentSigningException e) {
+                    LOGGER.warnf("Superseded signing key v%d of agent '%s' was not deleted: %s", keyVersion, sanitize(agentId),
+                            sanitize(e.getMessage()));
+                }
+            }
+            if (!withdrawn.isEmpty()) {
+                discarded.removeAll(restoreNeededAgain(agentId, withdrawn));
             }
             return discarded;
         } catch (ResourceNotFoundException e) {
@@ -153,6 +175,42 @@ public class RetiredSigningKeys {
                     sanitize(e.getMessage()));
             return Set.of();
         }
+    }
+
+    /**
+     * Looks at the deployments again now that {@code withdrawn} is out of the
+     * vault, and puts back each key a version deployed since the first look signs
+     * with. A deployment is on this node's runtime from its first step, before it
+     * loads anything, so the two looks leave none on this node unseen that began
+     * before the delete. When the second look cannot be taken, everything is put
+     * back.
+     *
+     * @return the key versions put back, or that should have been
+     */
+    private Set<Integer> restoreNeededAgain(String agentId, List<WithdrawnKey> withdrawn) {
+        Set<Integer> signing = null;
+        try {
+            signing = keysDeployedVersionsSignWith(agentId);
+        } catch (Exception e) {
+            LOGGER.warnf("Could not confirm that no version of agent '%s' deployed meanwhile signs with a superseded key (%s): the keys"
+                    + " just deleted are stored again", sanitize(agentId), sanitize(e.getMessage()));
+        }
+        Set<Integer> restored = new HashSet<>();
+        for (WithdrawnKey key : withdrawn) {
+            if (signing != null && !signing.contains(key.keyVersion())) {
+                continue;
+            }
+            restored.add(key.keyVersion());
+            try {
+                agentSigningService.restoreKey(key);
+                LOGGER.infof("Superseded signing key v%d of agent '%s' was stored again: a version deployed while it was being deleted signs"
+                        + " with it", key.keyVersion(), sanitize(agentId));
+            } catch (AgentSigningException e) {
+                LOGGER.errorf("Superseded signing key v%d of agent '%s' is lost although a deployed version may sign with it; deploy a version"
+                        + " that declares the newer key: %s", key.keyVersion(), sanitize(agentId), sanitize(e.getMessage()));
+            }
+        }
+        return restored;
     }
 
     /**
