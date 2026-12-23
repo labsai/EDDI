@@ -5,6 +5,7 @@ import { AgentPresentationSection } from "@/components/editors/agent-presentatio
 import { ConversationReviewSection } from "@/components/editors/conversation-review-section";
 import { RatingConfigSection } from "@/components/editors/rating-config-section";
 import { HealthConfigSection } from "@/components/editors/health-config-section";
+import { HitlOversightSection } from "@/components/editors/hitl-oversight-section";
 import { AgentFeedbackStrip } from "@/components/feedback/agent-feedback-strip";
 import { isImeComposing } from "@eddi/app-kit/lib/ime";
 import { RequestAccessPanel } from "@/components/workspaces/request-access-panel";
@@ -375,6 +376,8 @@ export function AgentDetailPage() {
   const [ratingInvalid, setRatingInvalid] = useState(false);
   /** Whether the Conversation outcomes section holds a value the backend would refuse (see `HealthConfigSection`). */
   const [healthInvalid, setHealthInvalid] = useState(false);
+  /** Whether the Review and oversight section holds a value the backend would refuse (see `HitlOversightSection`). */
+  const [oversightInvalid, setOversightInvalid] = useState(false);
 
   /** Writes the draft as one new version. Resolves whether it landed. */
   const saveDraft = useCallback(async (): Promise<boolean> => {
@@ -434,6 +437,10 @@ export function AgentDetailPage() {
       toast.error(t("agentDetail.outcomes.invalid", "Fix the highlighted fields in Conversation outcomes before saving."));
       return false;
     }
+    if (oversightInvalid) {
+      toast.error(t("agentDetail.oversight.invalid", "Fix the highlighted fields in Review and oversight before saving."));
+      return false;
+    }
     // Only an unsavable HITL value was pending, and it was refused above.
     if (!draft) return true;
     const sent = draft;
@@ -485,6 +492,7 @@ export function AgentDetailPage() {
     hitlToolApprovalsInvalid,
     ratingInvalid,
     healthInvalid,
+    oversightInvalid,
   ]);
 
   useEffect(() => {
@@ -1428,6 +1436,16 @@ export function AgentDetailPage() {
         onValidityChange={setHitlNotifyInvalid}
         onTimeoutValidityChange={setHitlTimeoutInvalid}
         onToolApprovalsValidityChange={setHitlToolApprovalsInvalid}
+      />
+
+      {/* What reviewers can change, spot checks and earned autonomy */}
+      <HitlOversightSection
+        key={`oversight-${id}-${discardCount}`}
+        agent={doc}
+        onChange={editAgent}
+        disabled={sectionsDisabled}
+        modified={touched("hitlConfig")}
+        onValidityChange={setOversightInvalid}
       />
 
       {/* Channel Connectors */}

@@ -44,6 +44,7 @@ import {
   type HitlRejectionAction,
   type ToolApprovalsConfig,
 } from "@eddi/app-kit/lib/api/hitl";
+import { hasPauseSettings, withoutPauseSettings } from "@/lib/hitl-oversight-config";
 import { mergeNotify, parseNotifyRecipients } from "@eddi/app-kit/lib/hitl-notify";
 import { SlackNotifyField } from "@eddi/app-kit/components/hitl/slack-notify-field";
 import { parseCostCeiling } from "@/lib/cost-ceiling";
@@ -1585,7 +1586,8 @@ export const HitlConfigSection = memo(function HitlConfigSection({
   const recipientsId = useId();
 
   const hitl: AgentHitlConfig = agent.hitlConfig ?? {};
-  const enabled = !!agent.hitlConfig;
+  // Review and oversight have their own section and work without these settings.
+  const enabled = hasPauseSettings(agent.hitlConfig);
 
   function patchHitl(updates: Partial<AgentHitlConfig>) {
     onChange({ ...agent, hitlConfig: { ...hitl, ...updates } });
@@ -1599,7 +1601,9 @@ export const HitlConfigSection = memo(function HitlConfigSection({
       });
     } else {
       const next = { ...agent };
-      delete next.hitlConfig;
+      const kept = withoutPauseSettings(agent.hitlConfig);
+      if (kept) next.hitlConfig = kept;
+      else delete next.hitlConfig;
       onChange(next);
     }
   }

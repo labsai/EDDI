@@ -14,6 +14,8 @@ amendments as they always worked, a derived approval category and the built-in r
 
 ### Agents — `hitlConfig.review`
 
+In the Manager: open the agent, then **Review and oversight** → *What reviewers can do*.
+
 ```json
 "hitlConfig": {
   "review": {
