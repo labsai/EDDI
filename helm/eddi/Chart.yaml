@@ -59,7 +59,10 @@ type: application
 #
 # 3.2.0: the default termination grace is 35 s (80 s in cluster mode), and the
 # check of a configured one counts the 1 s EDDI waits for open responses.
-version: 3.2.0
+#
+# 3.3.0: eddi.attachments.large.* switches large uploads on and gives their work
+# directory a volume. Unset, the chart renders what it did before.
+version: 3.3.0
 appVersion: "6.7.1"
 home: https://eddi.technology
 sources:

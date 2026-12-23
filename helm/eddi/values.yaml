@@ -277,6 +277,13 @@ eddi:
   # without one it sees every core on the node. 4 leaves headroom for bursts of JSON
   # (de)serialisation and GC; the request reserves one core. Scale up for more turns
   # per node (e.g. 6Gi) or out with cluster mode; see docs/kubernetes.md#sizing-a-node.
+  #
+  # Disk: a pod's /tmp is node disk, and Kubernetes counts it as the pod's
+  # ephemeral storage. No ephemeral-storage request or limit is set here: a limit
+  # evicts a pod that passes it. With large uploads (eddi.attachments.large
+  # below) add both, sized as docs/kubernetes.md#large-uploads-helm says, e.g.
+  #   requests: { ephemeral-storage: 4Gi }
+  #   limits:   { ephemeral-storage: 8Gi }
   resources:
     requests:
       cpu: "1"
@@ -373,6 +380,42 @@ eddi:
       #   kubectl create configmap acme-brand --from-file=logo.svg --from-file=icon.png
       configMap: ""
       mountPath: /deployments/branding
+
+  # Large uploads: PDFs above the ordinary 20 MB limit. Off by default, and an
+  # empty value renders nothing. See docs/kubernetes.md#large-uploads-helm.
+  attachments:
+    large:
+      # The switch: the largest PDF accepted, in bytes (536870912 = 512 MiB). Must
+      # be above 20971520 (eddi.attachments.max-size-bytes), or EDDI refuses to
+      # start and says so. The chart then also raises EDDI's HTTP body limit to
+      # this plus 1 MiB when its own 60 MB is too small, and with the ingress-nginx
+      # defaults the Ingress's (proxy-body-size, 1 MB otherwise). Any other proxy
+      # in front of EDDI needs the same. Needs EDDI 6.8.0+ on every replica.
+      maxSizeBytes: ""
+      # Bytes one user's attachments may take; large files count here. Empty: 1 GiB.
+      maxTotalBytesPerUser: ""
+      workDir:
+        # Most bytes a pod's work directory may hold: EDDI copies a file there
+        # while it reads it in the background or fetches it by URL. Empty: 4 GiB.
+        # Never less than maxSizeBytes.
+        maxBytes: ""
+        # A volume for the work directory, as a Kubernetes volume source; mounted
+        # at /opt/eddi/documents. Empty: the directory is in the pod's /tmp. E.g.
+        #   volume: { emptyDir: { sizeLimit: 6Gi } }
+        # or a disk per pod, deleted with the pod:
+        #   volume:
+        #     ephemeral:
+        #       volumeClaimTemplate:
+        #         spec:
+        #           accessModes: [ReadWriteOnce]
+        #           resources: { requests: { storage: 10Gi } }
+        # A persistentVolumeClaim works too, but a pod only ever empties its own
+        # subdirectory (named after the pod), so files of a killed pod stay there.
+        #
+        # Not on this volume: the HTTP layer first spools every upload into the
+        # pod's /tmp (quarkus.http.body.uploads-directory), so /tmp needs room for
+        # maxSizeBytes times the uploads running at once either way.
+        volume: {}
 
   # Pod annotations (e.g., Prometheus scrape)
   podAnnotations:

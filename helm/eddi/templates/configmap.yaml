@@ -232,6 +232,25 @@ data:
   {{- end }}
   {{- if kindIs "bool" (.Values.eddi.updateCheck | default dict).enabled }}
   EDDI_UPDATE_CHECK_ENABLED: {{ .Values.eddi.updateCheck.enabled | quote }}
+  {{- /*
+    Large uploads (eddi.attachments.large.*). dig, because the values stored by an
+    older chart have no such block (`helm upgrade --reuse-values`).
+  */}}
+  {{- with include "eddi.largeUploadBytes" . }}
+  EDDI_ATTACHMENTS_LARGE_MAX_SIZE_BYTES: {{ . | quote }}
+  {{- end }}
+  {{- with include "eddi.largeUploadBodyBytes" . }}
+  QUARKUS_HTTP_LIMITS_MAX_BODY_SIZE: {{ . | quote }}
+  {{- end }}
+  {{- with include "eddi.wholeBytes" (dict "name" "eddi.attachments.large.maxTotalBytesPerUser" "value" (dig "attachments" "large" "maxTotalBytesPerUser" "" .Values.eddi)) }}
+  EDDI_ATTACHMENTS_MAX_TOTAL_BYTES_PER_USER: {{ . | quote }}
+  {{- end }}
+  {{- with include "eddi.wholeBytes" (dict "name" "eddi.attachments.large.workDir.maxBytes" "value" (dig "attachments" "large" "workDir" "maxBytes" "" .Values.eddi)) }}
+  EDDI_ATTACHMENTS_LARGE_WORK_DIR_MAX_BYTES: {{ . | quote }}
+  {{- end }}
+  {{- if dig "attachments" "large" "workDir" "volume" dict .Values.eddi }}
+  EDDI_ATTACHMENTS_LARGE_WORK_DIR: "/opt/eddi/documents"
+  {{- end }}
   {{- end }}
   {{- /*
     White-labeling seed (eddi.branding.*). Only values that are set are
