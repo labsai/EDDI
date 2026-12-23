@@ -24,6 +24,7 @@ import ai.labs.eddi.modules.ingestion.drive.GoogleDriveSourceConnector;
 import ai.labs.eddi.modules.ingestion.extract.DocumentExtractors;
 import ai.labs.eddi.modules.ingestion.extract.PlainTextExtractor;
 import ai.labs.eddi.modules.ingestion.files.InMemoryIngestedFileStore;
+import ai.labs.eddi.modules.ingestion.files.IngestedFileIds;
 import ai.labs.eddi.modules.ingestion.files.UploadSourceConnector;
 import ai.labs.eddi.modules.ingestion.media.CompanionTextGenerator;
 import ai.labs.eddi.modules.ingestion.media.ImageSegmenterTest;
@@ -45,8 +46,11 @@ import dev.langchain4j.model.output.Response;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.time.Duration;
 import java.time.YearMonth;
 import java.time.ZoneOffset;
@@ -58,7 +62,9 @@ import java.util.Set;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -89,6 +95,8 @@ class MultimodalIngestionPipelineTest {
         RuntimeException mediaFailure;
         final List<EmbeddingRequest> mediaRequests = new ArrayList<>();
         final List<String> texts = new ArrayList<>();
+        /** Refuses a batch that holds a companion text. */
+        boolean captionEmbeddingFails;
 
         FakeEmbeddingModel(boolean images) {
             this.images = images;
@@ -96,6 +104,9 @@ class MultimodalIngestionPipelineTest {
 
         @Override
         public Response<List<Embedding>> embedAll(List<TextSegment> segments) {
+            if (captionEmbeddingFails && segments.stream().anyMatch(s -> s.text().contains("Description generated"))) {
+                throw new IllegalStateException("embedding the captions failed");
+            }
             segments.forEach(segment -> texts.add(segment.text()));
             return Response.from(segments.stream().map(segment -> Embedding.from(new float[]{0.1f})).toList());
         }
@@ -139,6 +150,7 @@ class MultimodalIngestionPipelineTest {
     }
 
     private FakeDrive drive;
+    private GoogleDriveSourceConnector connector;
     private InMemoryIngestionStateStore stateStore;
     private RecordingEmbeddingStore embeddingStore;
     private IngestionPipeline pipeline;
@@ -166,7 +178,7 @@ class MultimodalIngestionPipelineTest {
         when(modelFactory.getOrCreate(any(RagConfiguration.class), any(EmbeddingInputType.class), any())).thenReturn(model);
 
         var extractors = new DocumentExtractors(List.of(new PlainTextExtractor()));
-        var connector = new GoogleDriveSourceConnector(drive, extractors);
+        connector = new GoogleDriveSourceConnector(drive, extractors);
         fileStore = new InMemoryIngestedFileStore();
         pipeline = new IngestionPipeline(SourceConnectors.of(connector, new UploadSourceConnector(fileStore)),
                 new HtmlToMarkdownConverter(), stateStore,
@@ -751,5 +763,477 @@ class MultimodalIngestionPipelineTest {
 
     private double monthlySpend() {
         return stateStore.monthlySpend(IngestionPipeline.stateKey(KB_RESOURCE_ID, source), YearMonth.now(ZoneOffset.UTC));
+    }
+
+    @Nested
+    @DisplayName("images and the run, day and Drive unit budgets")
+    class Budgets {
+
+        private final Instant morning = Instant.parse("2026-11-23T09:00:00Z");
+        private InMemoryIngestionBudgetStore ledger;
+
+        @BeforeEach
+        void keepBudgets() {
+            ledger = new InMemoryIngestionBudgetStore();
+            ledger(ledger);
+        }
+
+        /** A fresh ledger on the pipeline; text costs nothing, so only images count. */
+        private void ledger(InMemoryIngestionBudgetStore store) {
+            pipeline.budgets = IngestionBudgets.local(store);
+            pipeline.clock = () -> morning;
+            // The connector on the same clock, or the run's deadline is in its past.
+            FakeDrive.keepDailyUnits(connector, pipeline.budgets, () -> pipeline.clock.get());
+            source.settings().setCostPerMillionTokens(0.0);
+            source.settings().setMediaCostPerItemUsd(0.01);
+        }
+
+        private long spent(String window) {
+            return ledger.counters().entrySet().stream().filter(entry -> entry.getKey().contains("|usd|" + window + "|"))
+                    .mapToLong(Map.Entry::getValue).sum();
+        }
+
+        private void secondImage() throws Exception {
+            drive.file("img2", "scooter.png", "image/png", FOLDER, ImageSegmenterTest.image(40, 30, "png"));
+        }
+
+        @Test
+        @DisplayName("a unit ledger that fails at a download ends the run and counts no attempt against the file")
+        void aFailingUnitLedgerIsNotTheFilesFailure() {
+            ledger(new InMemoryIngestionBudgetStore() {
+                @Override
+                public boolean reserve(String budgetKey, long amount, long limit, Instant expiresAt) {
+                    if (amount == 200) {
+                        throw new IllegalStateException("ledger down");
+                    }
+                    return super.reserve(budgetKey, amount, limit, expiresAt);
+                }
+            });
+            source.getGoogleDrive().setMaxQuotaUnitsPerDay(1_000_000L);
+
+            IngestionReport report = run();
+
+            assertEquals(IngestionReport.Outcome.FAILED, report.outcome(), String.valueOf(report));
+            assertEquals(0, report.documentsFailed(), String.valueOf(report));
+            String sourceKey = IngestionPipeline.stateKey(KB_RESOURCE_ID, source);
+            var claims = stateStore.claimWork(sourceKey, stateStore.startRun(sourceKey).orElseThrow(), 10,
+                    Instant.now().plusSeconds(86_400), Instant.now().plusSeconds(90_000));
+            assertTrue(claims.stream().anyMatch(claim -> "img1".equals(claim.documentId())), String.valueOf(claims));
+            assertTrue(claims.stream().allMatch(claim -> claim.attempts() == 0), String.valueOf(claims));
+        }
+
+        @Test
+        @DisplayName("an image whose calls cost more than the whole run ceiling: priced out, nothing sent, text carries on")
+        void overTheRunCeiling() {
+            // BOTH is two calls, 0.02.
+            source.settings().setMaxCostPerRunUsd(0.015);
+
+            IngestionReport report = run();
+
+            assertEquals(IngestionReport.Outcome.COMPLETED, report.outcome(), String.valueOf(report));
+            assertEquals(1, report.documentsFailed(), String.valueOf(report));
+            assertEquals(0, model.mediaRequests.size());
+            assertEquals(0, companion.described.size());
+            assertTrue(imageEntries().isEmpty());
+            assertTrue(!embeddingStore.segmentsOf("txt1").isEmpty());
+            assertEquals(0, spent("run"));
+        }
+
+        @Test
+        @DisplayName("an image whose calls cost more than the whole day ceiling: priced out the same way")
+        void overTheDayCeiling() {
+            source.settings().setMaxCostPerDayUsd(0.015);
+
+            IngestionReport report = run();
+
+            assertEquals(1, report.documentsFailed(), String.valueOf(report));
+            assertEquals(0, model.mediaRequests.size());
+            assertEquals(0, companion.described.size());
+            assertEquals(0, spent("day"));
+        }
+
+        @Test
+        @DisplayName("the day ceiling stops before the image that would cross it: reserved calls only, nothing failed")
+        void dayCeilingStopsBeforeTheSecondImage() throws Exception {
+            secondImage();
+            source.settings().setMaxCostPerDayUsd(0.03);
+
+            IngestionReport report = run();
+
+            assertEquals(WebCrawler.StopReason.BUDGET_EXHAUSTED, report.stopReason(), String.valueOf(report));
+            assertEquals(Instant.parse("2026-11-24T00:00:00Z"), report.resumeAfter());
+            assertEquals(0, report.documentsFailed());
+            assertEquals(1, model.mediaRequests.size());
+            assertEquals(1, companion.described.size());
+            assertEquals(20_000, spent("day"));
+        }
+
+        @Test
+        @DisplayName("a throttled caption under BOTH: only the native call stays charged to the day")
+        void throttledCompanionUnderBoth() {
+            source.settings().setMaxCostPerDayUsd(1.0);
+            source.settings().setMaxCostPerRunUsd(1.0);
+            companion.failure = new ProviderThrottledException("gemini", Duration.ofMinutes(5), false, null, null);
+
+            IngestionReport report = run();
+
+            assertEquals(1, report.media().captionsPending(), String.valueOf(report));
+            assertEquals(10_000, spent("day"));
+            assertEquals(10_000, spent("run"));
+        }
+
+        @Test
+        @DisplayName("a companion model set up wrongly: the native call that completed stays charged")
+        void aFailedCaptionKeepsTheNativeCharge() {
+            source.settings().setMaxCostPerDayUsd(1.0);
+            companion.failure = new CompanionTextGenerator.CompanionTextException(
+                    CompanionTextGenerator.CompanionTextException.Kind.CONFIGURATION, "unknown model", null);
+
+            run();
+
+            assertEquals(1, model.mediaRequests.size());
+            assertEquals(10_000, spent("day"));
+        }
+
+        @Test
+        @DisplayName("a caption the model answered with a refusal was billed: it is charged beside the native call")
+        void anAnsweredRefusalIsCharged() {
+            source.settings().setMaxCostPerDayUsd(1.0);
+            companion.failure = new CompanionTextGenerator.CompanionTextException("the model refused");
+
+            assertEquals(1, run().media().companionFailed());
+
+            assertEquals(20_000, spent("day"));
+        }
+
+        @Test
+        @DisplayName("a caption request that failed was not billed: only the native call is charged")
+        void aRejectedCaptionRequestIsNotCharged() {
+            source.settings().setMaxCostPerDayUsd(1.0);
+            companion.failure = new CompanionTextGenerator.CompanionTextException("bad request",
+                    new IllegalStateException("400"));
+
+            assertEquals(1, run().media().companionFailed());
+
+            assertEquals(10_000, spent("day"));
+        }
+
+        @Test
+        @DisplayName("companion texts that cannot be embedded: the native call and the caption stay charged")
+        void aFailedCompanionEmbeddingKeepsBothCharges() {
+            source.settings().setMaxCostPerDayUsd(1.0);
+            model.captionEmbeddingFails = true;
+
+            run();
+
+            assertEquals(1, companion.described.size());
+            assertEquals(20_000, spent("day"));
+        }
+
+        @Test
+        @DisplayName("a throttled caption under CAPTION: the reservation is handed back")
+        void throttledCompanionUnderCaptionReleases() {
+            multimodal.setVectors(MediaVectors.of(MediaVectors.Mode.CAPTION));
+            source.settings().setMaxCostPerDayUsd(1.0);
+            source.settings().setMaxCostPerRunUsd(1.0);
+            companion.failure = new ProviderThrottledException("gemini", Duration.ofMinutes(5), false, null, null);
+
+            IngestionReport report = run();
+
+            assertEquals(1, report.documentsThrottled(), String.valueOf(report));
+            assertEquals(0, spent("day"));
+            assertEquals(0, spent("run"));
+        }
+
+        @Test
+        @DisplayName("a queued deletion is applied by the run whose image the day's budget holds back")
+        void queuedDeletionPastASpentDay() throws Exception {
+            source.settings().setMaxCostPerDayUsd(0.02);
+            run();
+            assertTrue(!embeddingStore.segmentsOf("txt1").isEmpty());
+            drive.trash("txt1");
+            secondImage();
+
+            IngestionReport report = run();
+
+            assertEquals(WebCrawler.StopReason.BUDGET_EXHAUSTED, report.stopReason(), String.valueOf(report));
+            assertTrue(embeddingStore.segmentsOf("txt1").isEmpty(), "the deletion needs no budget");
+            assertEquals(2, imageEntries().size());
+            assertTrue(embeddingStore.segmentsOf("img2").isEmpty());
+            assertEquals(0, report.documentsFailed());
+            var waiting = stateStore.workCounts(IngestionPipeline.stateKey(KB_RESOURCE_ID, source), morning);
+            assertEquals(1, waiting.outstanding(), "only the held image is still queued: " + waiting);
+        }
+
+        @Test
+        @DisplayName("Drive's daily units spent at the image download: a budget stop, nothing sent; the next day's continuation takes it")
+        void unitsSpentAtTheImageDownload() throws Exception {
+            // What a listing alone costs here: everything but the two downloads of a full
+            // run, 200 units each.
+            long all = unitsOfAFullRun();
+            build(true);
+            ledger = new InMemoryIngestionBudgetStore();
+            ledger(ledger);
+            source.getGoogleDrive().setMaxQuotaUnitsPerDay(all - 400);
+
+            IngestionReport report = run();
+
+            assertEquals(WebCrawler.StopReason.BUDGET_EXHAUSTED, report.stopReason(), String.valueOf(report));
+            assertEquals(Instant.parse("2026-11-24T00:00:00Z"), report.resumeAfter());
+            assertEquals(0, report.documentsFailed(), String.valueOf(report));
+            assertEquals(0, drive.countRequests("alt=media"), "no download left the node");
+            assertEquals(0, model.mediaRequests.size());
+            assertEquals(0, companion.described.size());
+            assertEquals(2, stateStore.workCounts(IngestionPipeline.stateKey(KB_RESOURCE_ID, source), morning)
+                    .outstanding(), "both documents wait");
+
+            // Under the same ceiling, which only fits because a continuation lists
+            // nothing: a listing run would spend the units again before the drain.
+            pipeline.clock = () -> morning.plus(Duration.ofDays(1));
+            pipeline.run(KB_RESOURCE_ID, knowledgeBase(), source, Mode.INGEST, null,
+                    IIngestionStateStore.IngestionRun.Trigger.CONTINUATION);
+            assertEquals(2, imageEntries().size());
+        }
+
+        // === removals need no budget ===
+
+        /**
+         * The upload connector holds its deadline against the wall clock, so these run
+         * on a morning that is never past.
+         */
+        private final Instant later = Instant.parse("2099-11-23T09:00:00Z");
+
+        /** One indexed upload; its two calls leave 0.02 spent of the day. */
+        private String indexedUpload() throws Exception {
+            String sourceKey = useUpload();
+            pipeline.clock = () -> later;
+            fileStore.store(sourceKey, "z-old.png", "image/png", ImageSegmenterTest.image(64, 64, "png"));
+            run();
+            assertEquals(2, embeddingStore.segments().size());
+            return sourceKey;
+        }
+
+        private void switchMediaOff() {
+            source.settings().setMedia(null);
+        }
+
+        private void lowerTheLimit() {
+            source.settings().getMedia().setMaxMediaBytes(10L);
+        }
+
+        private void assertRemovedPastTheBudget(IngestionReport report) {
+            assertTrue(embeddingStore.segments().stream().noneMatch(entry -> entry.text().contains("z-old.png")),
+                    "the removal needs no budget: " + report);
+            assertEquals(0, report.documentsFailed(), String.valueOf(report));
+        }
+
+        private void removedPastASpentDay(Runnable change) throws Exception {
+            source.settings().setMaxCostPerDayUsd(0.02);
+            indexedUpload();
+            change.run();
+            int calls = model.mediaRequests.size() + companion.described.size();
+
+            IngestionReport report = run();
+
+            assertRemovedPastTheBudget(report);
+            assertEquals(calls, model.mediaRequests.size() + companion.described.size(), "nothing sent to a provider");
+            assertEquals(20_000, spent("day"));
+            assertNull(stateStore.lookup(IngestionPipeline.stateKey(KB_RESOURCE_ID, source),
+                    IngestedFileIds.forFileName("z-old.png")).orElseThrow().contentHash(),
+                    "the indexed version is cleared with the vectors");
+
+            // What was removed comes back once the change is undone and budget allows.
+            var media = new MediaSourceSettings();
+            media.setEnabled(true);
+            media.setAcknowledgeProviderProcessing(true);
+            source.settings().setMedia(media);
+            source.settings().setMaxCostPerDayUsd(null);
+            run();
+            assertEquals(2, embeddingStore.segments().size());
+        }
+
+        @Test
+        @DisplayName("media switched off under a spent day ceiling: the image still leaves search")
+        void mediaOffPastASpentDay() throws Exception {
+            removedPastASpentDay(this::switchMediaOff);
+        }
+
+        @Test
+        @DisplayName("a lowered maxMediaBytes under a spent day ceiling: the image still leaves search")
+        void loweredLimitPastASpentDay() throws Exception {
+            removedPastASpentDay(this::lowerTheLimit);
+        }
+
+        @Test
+        @DisplayName("the current version withdrew media: a changed image leaves search under a spent day")
+        void withdrawnPermissionPastASpentDay() throws Exception {
+            source.settings().setMaxCostPerDayUsd(0.02);
+            String sourceKey = indexedUpload();
+            fileStore.store(sourceKey, "z-old.png", "image/png", ImageSegmenterTest.image(48, 48, "png"));
+            currentPolicy(Set.of(), 0);
+
+            assertRemovedPastTheBudget(run());
+        }
+
+        /**
+         * New text documents listed ahead of the removal, each costing more than half
+         * the ceiling: the second one stops the run.
+         */
+        private void textAhead(String sourceKey) {
+            source.settings().setCostPerMillionTokens(1000.0);
+            for (String name : List.of("a-1.txt", "a-2.txt", "a-3.txt")) {
+                fileStore.store(sourceKey, name, "text/plain",
+                        (name + " bikes are stored in the yard. ".repeat(8)).getBytes(StandardCharsets.UTF_8));
+            }
+        }
+
+        @Test
+        @DisplayName("an upload over the limit, removed at the listing, is counted as the drain counted it")
+        void theListingRemovalIsCounted() throws Exception {
+            source.settings().setMaxCostPerDayUsd(0.02);
+            indexedUpload();
+            lowerTheLimit();
+
+            IngestionReport report = run();
+
+            assertEquals(1, report.documentsSkipped(), String.valueOf(report));
+            assertEquals(1, report.media().skipped(), String.valueOf(report));
+            assertEquals(1, report.documentsTombstoned(), String.valueOf(report));
+        }
+
+        @Test
+        @DisplayName("a smaller limit in the current version applies to the listing removal too")
+        void currentLimitAppliesAtTheListing() throws Exception {
+            source.settings().setMaxCostPerDayUsd(0.02);
+            String sourceKey = indexedUpload();
+            fileStore.store(sourceKey, "z-old.png", "image/png", ImageSegmenterTest.image(48, 48, "png"));
+            currentPolicy(Set.of(MediaModality.IMAGE), 10);
+
+            assertRemovedPastTheBudget(run());
+        }
+
+        @Test
+        @DisplayName("current media settings unreadable at the listing: nothing is removed, the image waits")
+        void unreadablePolicyRemovesNothing() throws Exception {
+            source.settings().setMaxCostPerDayUsd(0.02);
+            String sourceKey = indexedUpload();
+            fileStore.store(sourceKey, "z-old.png", "image/png", ImageSegmenterTest.image(48, 48, "png"));
+            pipeline.useMediaPolicy((kb, src) -> {
+                throw new IllegalStateException("database down");
+            });
+
+            run();
+
+            assertEquals(2, embeddingStore.segments().size());
+            assertEquals(1, stateStore.workCounts(sourceKey, later).outstanding());
+        }
+
+        @Test
+        @DisplayName("a changed Drive image after media was withdrawn leaves search without a download")
+        void withdrawnDriveImageNeedsNoDownload() throws Exception {
+            source.settings().setMaxCostPerDayUsd(0.02);
+            run();
+            assertEquals(2, imageEntries().size());
+            drive.rename("img1", "red-bike.png");
+            currentPolicy(Set.of(), 0);
+            int downloads = drive.countRequests("alt=media");
+
+            run();
+
+            assertTrue(imageEntries().isEmpty(), String.valueOf(imageEntries()));
+            assertEquals(downloads, drive.countRequests("alt=media"));
+        }
+
+        @Test
+        @DisplayName("media switched off, run ceiling met by documents ahead: the image still leaves search")
+        void mediaOffPastTheRunCeiling() throws Exception {
+            textAhead(indexedUpload());
+            source.settings().setMaxCostPerRunUsd(0.1);
+            switchMediaOff();
+
+            IngestionReport report = run();
+
+            assertEquals(WebCrawler.StopReason.BUDGET_EXHAUSTED, report.stopReason(), String.valueOf(report));
+            assertRemovedPastTheBudget(report);
+        }
+
+        @Test
+        @DisplayName("a lowered limit, run ceiling met by documents ahead: the image still leaves search")
+        void loweredLimitPastTheRunCeiling() throws Exception {
+            textAhead(indexedUpload());
+            source.settings().setMaxCostPerRunUsd(0.1);
+            lowerTheLimit();
+
+            IngestionReport report = run();
+
+            assertEquals(WebCrawler.StopReason.BUDGET_EXHAUSTED, report.stopReason(), String.valueOf(report));
+            assertRemovedPastTheBudget(report);
+        }
+
+        @Test
+        @DisplayName("media switched off under a spent monthly ceiling: the image still leaves search")
+        void mediaOffPastASpentMonth() throws Exception {
+            textAhead(indexedUpload());
+            source.settings().setMaxCostPerMonthUsd(0.02);
+            switchMediaOff();
+
+            IngestionReport report = run();
+
+            assertEquals(WebCrawler.StopReason.BUDGET_EXHAUSTED, report.stopReason(), String.valueOf(report));
+            assertRemovedPastTheBudget(report);
+        }
+
+        @Test
+        @DisplayName("a lowered limit under a spent monthly ceiling: the image still leaves search")
+        void loweredLimitPastASpentMonth() throws Exception {
+            textAhead(indexedUpload());
+            source.settings().setMaxCostPerMonthUsd(0.02);
+            lowerTheLimit();
+
+            IngestionReport report = run();
+
+            assertEquals(WebCrawler.StopReason.BUDGET_EXHAUSTED, report.stopReason(), String.valueOf(report));
+            assertRemovedPastTheBudget(report);
+        }
+
+        @Test
+        @DisplayName("an ordinary changed image is still held by a spent day, its old entries kept")
+        void anOrdinaryImageIsStillHeld() throws Exception {
+            source.settings().setMaxCostPerDayUsd(0.02);
+            String sourceKey = indexedUpload();
+            fileStore.store(sourceKey, "z-old.png", "image/png", ImageSegmenterTest.image(48, 48, "png"));
+
+            IngestionReport report = run();
+
+            assertEquals(WebCrawler.StopReason.BUDGET_EXHAUSTED, report.stopReason(), String.valueOf(report));
+            assertEquals(1, model.mediaRequests.size());
+            assertEquals(1, companion.described.size());
+            assertEquals(2, embeddingStore.segments().size());
+            assertEquals(1, stateStore.workCounts(sourceKey, later).outstanding());
+        }
+
+        @Test
+        @DisplayName("a removal that fails at the listing is queued and tried again")
+        void aFailedRemovalStaysOwed() throws Exception {
+            source.settings().setMaxCostPerDayUsd(0.02);
+            String sourceKey = indexedUpload();
+            embeddingStore.withFailingRemoval();
+            switchMediaOff();
+
+            IngestionReport report = run();
+
+            assertNull(stateStore.lookup(sourceKey, IngestedFileIds.forFileName("z-old.png")).orElseThrow().contentHash(),
+                    "the listing tried: " + report);
+            assertEquals(2, embeddingStore.segments().size(), "not removed");
+            assertEquals(1, stateStore.workCounts(sourceKey, later).outstanding());
+        }
+
+        private long unitsOfAFullRun() {
+            source.getGoogleDrive().setMaxQuotaUnitsPerDay(1_000_000L);
+            run();
+            assertEquals(2, drive.countRequests("alt=media"));
+            return ledger.counters().entrySet().stream().filter(entry -> entry.getKey().contains("|driveUnits|"))
+                    .mapToLong(Map.Entry::getValue).sum();
+        }
     }
 }

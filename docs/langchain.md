@@ -1583,7 +1583,7 @@ A value substituted into `quickReplyExpressions` is data: `(`, `)` and `,` are r
 
 An LLM task can carry a `documents` block that says how the agent treats PDF documents: their structure, splitting them into chapters ("units"), handing files to other agents, a personal or team library, and documents too large to forward whole. It ships one capability at a time.
 
-**Available so far:** the delegation-sharing keys ([Handing files to a delegated agent](#handing-files-to-a-delegated-agent)), `structure` (`OFF`, `ON_DEMAND` or `AUTO_EXPAND`) with the `split.*` keys, which give the agent the document tools ([Document Handover](document-handover.md)), `unitForm`, the four `images.*` keys ([Images in a document's parts](#images-in-a-documents-parts)), the page-render keys `images.pageRender`, `images.renderDpi` and `tables.image` ([Document Handover](document-handover.md)), the table keys `tables.format` and `tables.maxInlineRows` ([Tables](document-handover.md#tables)), and the personal library's `library.enabled`, `library.promote`, `library.scopes` (`self`, `global`) and `library.retentionDays` ([The personal library](document-handover.md#the-personal-library)). The block exists in full in the configuration model so that the shape is stable, but every other key is refused when the configuration is saved:
+**Available so far:** the delegation-sharing keys ([Handing files to a delegated agent](#handing-files-to-a-delegated-agent)), `structure` (`OFF`, `ON_DEMAND` or `AUTO_EXPAND`) with the `split.*` keys, which give the agent the document tools ([Document Handover](document-handover.md)), `unitForm`, the four `images.*` keys ([Images in a document's parts](#images-in-a-documents-parts)), the page-render keys `images.pageRender`, `images.renderDpi` and `tables.image` ([Document Handover](document-handover.md)), the table keys `tables.format` and `tables.maxInlineRows` ([Tables](document-handover.md#tables)), the personal library's `library.enabled`, `library.promote`, `library.scopes` (`self`, `global`) and `library.retentionDays` ([The personal library](document-handover.md#the-personal-library)), the `large.*` keys listed below, and `index.rag`, the document index that makes `searchDocument` semantic ([Semantic search](#semantic-search-indexrag)). The block exists in full in the configuration model so that the shape is stable, but every other key is refused when the configuration is saved:
 
 ```
 langchain.task[0].documents.embeddedFiles.mimeTypes is not available in this version
@@ -1633,6 +1633,7 @@ The full shape, with every key at its default — except `images.mode`, which is
 | `large.thresholdPages`, `large.thresholdBytes`, `large.processOnUpload`, `large.onReady` (`NONE`, `NOTE`) | 6.8.0 |
 | `audio.extract`, `audio.maxFiles`, `audio.maxPerUnit`, `audio.maxDurationSeconds` | 6.8.0 |
 | `bridge` (`images`, `audio`, `maxCostPerTurn`) | 6.8.0 |
+| `index.rag` | 6.8.0 |
 | `sharing.handoff` — files with `handoff_to_team`, through the receiving team's library ([Cross-Team Handoff](team-handoff.md#files-with-a-handoff)) | 6.8.0 |
 
 ### Document tools (`structure: ON_DEMAND`)
@@ -1642,6 +1643,14 @@ With `structure: ON_DEMAND` (or `AUTO_EXPAND`), and while the conversation holds
 ### How a part of a PDF reaches the model (`unitForm`, `AUTO_EXPAND`)
 
 A part of a PDF goes to a model that reads PDFs as a PDF of its pages, and otherwise as its text. With `images.mode` set, or `audio.extract` on, a model that reads no PDFs (or a part whose PDF is too large) gets the part's **text and figures in reading order** instead: one message whose contents alternate text and images, each figure announced with its caption; without vision, figures are named, not sent. `unitForm: BLOCKS` sends every part that way, whatever the model reads. `structure: AUTO_EXPAND` sends a whole PDF that cannot go natively as its units in that form, the first ones that fit and a note naming the rest. The figures are capped per part (`images.maxPerUnit`), per request and provider (`eddi.documents.max-images-per-request.<provider>`) and by the forward byte limits. With `audio.extract: true`, the audio files a PDF embeds join that form too: an audio part after its announcement (`[Audio 'x.mp3', 0:05]`) for a model that hears audio, the announcement alone (`…, not transcribed`) otherwise; only files that are audio by their own bytes are ever stored ([Embedded audio files](document-handover.md#embedded-audio-files)). With `bridge` naming a vision or transcription model, a model that cannot take the medium reads a description or a transcript in its place instead, cached on the file and charged to its owner ([The modality bridge](document-handover.md#the-modality-bridge)). A task with `maxContextTokens` set gets units no larger than it. See [Document Handover → How a part reaches the model](document-handover.md#how-a-part-reaches-the-model).
+
+### Semantic search (`index.rag`)
+
+`index.rag` names a RAG configuration flagged `documentIndex` (an id, or `eddi://ai.labs.rag/ragstore/rags/<id>?version=<n>`); saving a task that names anything else is refused. Unset, the deployment's `eddi.documents.index.default-rag` applies; with neither, `searchDocument` is lexical. With an index, the first search of a PDF asks for a background index job and answers lexically meanwhile; once the job is ready, searches of that PDF are semantic. Every answer's first line says which. See [RAG → Indexing and semantic search](rag.md#indexing-and-semantic-search).
+
+```json
+"documents": { "structure": "ON_DEMAND", "index": { "rag": "65f0aa11bb22cc33dd44ee77" } }
+```
 
 ### Large documents (`large.*`)
 

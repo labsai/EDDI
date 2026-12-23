@@ -718,10 +718,12 @@ is edited first.
 }
 ```
 
-`documentIndex` is `false` when absent (it is not written back for an ordinary knowledge base). In this
-version nothing writes document chunks yet and no LLM task can name an index (`documents.index.rag` is not
-available yet, see [langchain.md](langchain.md#documents-documents)); the flag, its refusals and the
-storage rules are in place first, so an index created now is already separated when indexing ships.
+`documentIndex` is `false` when absent (it is not written back for an ordinary knowledge base). An LLM task
+names the index its documents are indexed in with `documents.index.rag` (a RAG configuration id or URI;
+see [langchain.md](langchain.md#documents-documents)); a task that names none uses the deployment's
+`eddi.documents.index.default-rag`, and with neither, `searchDocument` stays lexical. How a document gets
+into the index and how it is searched is in [Indexing and semantic search](#indexing-and-semantic-search)
+below.
 
 **Eligible.** A configuration flagged `documentIndex` must also:
 
@@ -729,7 +731,9 @@ storage rules are in place first, so an index created now is already separated w
 - use a vector store that filters and deletes by metadata: `pgvector`, `elasticsearch`, `qdrant`,
   `chroma`, `in-memory` (lost on restart; for development), or `mongodb-atlas` **with an explicit
   `collectionName`** whose vector index declares `metadata.kbId`, `metadata.sourceKey` and
-  `metadata.documentId` as filter fields — an Atlas default collection is refused,
+  `metadata.documentId` as filter fields — an Atlas default collection is refused. Declare
+  `metadata.page` too: a search of named pages (`report.pdf#p40-80`) filters by it, and without it
+  such a search fails in the index and is answered lexically,
 - have no ingestion `sources`, and refuse `POST /ragstore/rags/{id}/ingest` (`400`): an index holds document chunks only.
 
 **Refused, in every direction:**
@@ -741,7 +745,7 @@ storage rules are in place first, so an index created now is already separated w
 | A RAG configuration is deleted | the configuration (or the version) `eddi.documents.index.default-rag` names (`400`): change the property first, since a node refuses to start while it names a configuration that does not exist |
 | A RAG configuration's explicit location is set | a document index may not share its `table`/`collectionName`/`indexName` with any other knowledge base, and no knowledge base may take the location of a document index — even when you may edit both |
 | A workflow is created or updated | a RAG step whose configuration is a document index (`400`, naming the step) — whether the version the step pins is one or the configuration's current version is, so pinning an earlier, ordinary version of a promoted index is refused too. This also covers an LLM task's `knowledgeBases` and `enableWorkflowRag`, which only ever reach the workflow's own RAG steps |
-| An LLM task is saved (once `documents.index.rag` is available) | a `documents.index.rag` that names a missing configuration, an ordinary knowledge base or an ineligible index |
+| An LLM task is saved | a `documents.index.rag` that names a missing configuration, an ordinary knowledge base or an ineligible index |
 | EDDI starts | an `eddi.documents.index.default-rag` ([configuration-reference.md](configuration-reference.md#documents)) that names a missing or ineligible configuration: startup fails with the reason |
 | At runtime | retrieval skips a workflow RAG step whose configuration is a document index — at the version the step pins or at its current version (one WARN per step, and a `rag:trace` entry with `"skipped": "documentIndex"`); a step whose configuration's current version cannot be determined is not searched (a `rag:trace` error entry). Every write of document chunks re-checks eligibility first, and a write into an in-memory index that holds vectors of another embedding configuration (a `${vars:…}` model that changed, say) is refused rather than replacing the store and its other documents |
 
@@ -751,6 +755,46 @@ tags that server code sets and no caller can choose: `kbId = doclib:<ragConfigId
 delete one), `sourceKey = doclib|<ownerKey>` (whose document it is) and `documentId` = the stored
 attachment's reference. pgvector's `(documentId, sourceKey)` index serves the owner filter. A document's
 chunks are deleted by `documentId`, whatever their owner, so a change of owner leaves nothing behind.
+
+#### Indexing and semantic search
+
+**When a document is indexed.** The first `searchDocument` of a PDF, by a task that has an index, asks for
+a background **index job** (stages `OUTLINE`, `STRUCTURE`, `INDEX`) acting as the conversation's user, and
+answers lexically meanwhile — saying so in its first line. The job reads the document a window of pages at
+a time (windows a reading job stored already are skipped), then embeds the stored text of each page, one
+chunk set per page, with the page as chunk metadata. Image captions and summaries are not indexed yet.
+Once the job is `READY` (or `PARTIAL`: the pages of windows it could not read are not indexed, and the
+answer names the pages searched), every later search of that document by a task with the same index is
+**semantic** and its first line says `Semantic search`. A failed index job is reported and not retried by
+a search; the document itself stays readable and searchable lexically.
+
+**Before every write** the job reads the index's configuration again and refuses if it is no longer
+eligible (the job fails, the document's own reading job does not); it reads the root's owner and refuses if
+it is no longer the owner the job was asked for; it asks the document spend gate to admit the window's
+estimated embedding cost, after admitting the whole document's estimate once (`eddi.documents.spend.*`: a
+daily ceiling puts the job back in the queue for tomorrow — counted as an attempt once a window was
+embedded, so a document that always outruns the ceiling ends `FAILED` — and the tenant budget fails it) and charges what the provider reports afterwards; and it heartbeats,
+so a deleted root or an erased user stops it. A run that stops early removes the chunks it added; the next
+claim starts again from the first window. Embedding the **query** of a search is not metered, as ordinary
+retrieval's query is not.
+
+**Whose key.** The filter of a search is built by the server only: the index's `doclib:` tag,
+`documentId` = the root, and `sourceKey = doclib|<ownerKey>` of the **root's** owner — never the asking
+conversation's. A conversation the document was shared with searches under the owner's key. The model
+supplies the query string and nothing else. Pages named with the file (`report.pdf#p641-1200`) bound the
+query itself (`page` between the two), so better pages elsewhere cannot crowd the range out.
+
+**Owner changes and deletion.** When a root is deleted, its chunks are deleted by `documentId` from every
+document index (retried in the background, a few times, if the document is busy or an index cannot be
+reached). That covers a library document too, however it goes: its retention ran out, the purge after its
+grace period, or an erasure. When a root changes owner (saved to a personal library, added to a team's, or
+moved between libraries), its chunks are deleted the same way, so no search under the previous owner's key
+finds them, and the index is asked for again for the new owner; until that job is ready, search is lexical
+and says so. In this version a background job cannot read a library document, so a library document is not
+re-indexed and its search stays lexical. Removing a document from a library deletes no chunks — it can be
+restored — but while it is removed no conversation can read or search it. A GDPR erasure sweeps every
+document index for chunks under the user's personal `doclib|<ownerKey>`
+([gdpr-compliance.md](gdpr-compliance.md)).
 
 ## Ingestion Sources
 
@@ -858,6 +902,8 @@ down gracefully are closed as `CANCELLED` rather than left to be reaped.
 | `costPerThousandSegments` | unset | Optional rate used to report a run's cost in the run history, when the embedding model has no token price (below) |
 | `costPerMillionTokens` | unset | The embedding model's price in USD per million input tokens, for this source. Unset means the [model price catalog](model-pricing.md#the-deployment-price-catalog)'s input price for the knowledge base's `embeddingProvider` and `embeddingParameters.model`; with neither, the run is unpriced and only `costPerThousandSegments` reports a cost. Zero for a local model |
 | `maxCostPerMonthUsd` | unset | The most this source may spend on embedding in one calendar month (UTC). Checked before each document is embedded; a run that would cross it stops with stop reason `BUDGET_EXHAUSTED`, and the remaining documents wait for a later run. Purging the source does not reset it. It needs a price (`costPerMillionTokens` or a catalog entry for the model): with none, it cannot be applied and a warning is logged once per run. The check uses an estimate of four characters to a token and the charge uses the provider's count when it reports one, so a single document can overshoot it by the difference. A charge whose write fails is logged and written with the run's next charge, and tried once more when the run ends; only a charge still unwritten then is lost to later runs (logged with its amount). The same holds for the tenant's budget, including a quota store that answers "accounting unavailable". A carried charge counts toward the month it was spent in: across the turn of the month, the source's goes to that month and the tenant's is dropped and logged, since the tenant ledger charges only its current window. A queued source that stopped here is woken at the start of the next UTC month; raise the ceiling and start a run by hand to resume it sooner |
+| `maxCostPerRunUsd` | unset | Dollar ceiling on one run's embedding, its continuations included. Unset means none — see [Budgets](#budgets) |
+| `maxCostPerDayUsd` | unset | Dollar ceiling on this source's embedding per UTC calendar day (it resets at midnight UTC), kept for the whole cluster. Unset means none — see [Budgets](#budgets) |
 | `mediaCostPerItemUsd` | `0.01` | What one paid media call (a native image embedding, or a caption with its text embedding) is taken to cost, in USD. Images report no token count, so this is what `maxCostPerMonthUsd` and the tenant's budget are checked against before each image, and what a run's cost counts after it; a pair under `BOTH` is two calls. Set it to the real price of your embedding and companion models; a source with a cap stops when this estimate would cross it |
 | `tombstoneAfterMissedRuns` | `2` | Consecutive complete runs a document may be missing before its vectors go |
 | `timeBudgetMinutes` | `10` | Wall-clock ceiling for one run, 1–1440 |
@@ -1931,9 +1977,15 @@ explanation.
   for. Before such a schedule runs a source, the newest version of the knowledge base is read: if it
   disabled the source, cleared its `cron`, removed it, no longer lets it read all of its media, or
   changed what a Google Drive source lists (connection, drive, folders, formats, excluded names), the
-  fire is skipped and the server log says
-  why. The newest version can only stop a fire, never widen it; if it cannot be read, the scheduled
-  version runs as before.
+  fire is skipped and the server log says why. A fire that does run spends under the newest version's
+  `maxCostPerRunUsd`, `maxCostPerDayUsd` and Drive `maxQuotaUnitsPerDay`. It embeds with the models
+  of the version it was made for, so of the two versions' prices (per million tokens, and
+  `mediaCostPerItemUsd`) it takes the higher one (a version with no price of its own takes the newest
+  one only when both name the same embedding model), and of their Drive `maxFiles` the lower one. Nothing
+  else of the newest version is applied, so it can stop a fire or change what one may spend, never
+  widen what it reads. If the newest version cannot be read, a schedule of an older version is
+  skipped and its next fire tries again; a schedule of the current version runs, unless it cannot
+  even be told which version is current, which skips the fire too.
 - **A citation rewrite by a superseded run.** The rewrite matches the fingerprint the run read, so it
   changes nothing only while the chunks carry a different one. If the newer run left the citation as it
   was, or a later rename brought back the title the older run had read, the chunks carry that
@@ -2110,7 +2162,8 @@ embedding call each, while the document listing returns only ingestion state and
 
 Each run row carries, besides its counters, **why it stopped** (`stopReason`: `COMPLETED`, or the limit
 it hit — `PAGE_LIMIT`, `FETCH_LIMIT`, `BYTE_LIMIT`, `TIME_LIMIT` — or `CANCELLED`, which also covers a
-run that was superseded or reached its chunk budget, or `THROTTLED`, below), **what started it** (`trigger`: `MANUAL`,
+run that was superseded or reached its chunk budget, `THROTTLED`, below, or `BUDGET_EXHAUSTED` — see
+[Budgets](#budgets)), **what started it** (`trigger`: `MANUAL`,
 `SCHEDULED`, or `CONTINUATION` for a run that drained what an earlier listing queued; absent on rows
 written before it was recorded), how many documents were **skipped** for
 having no text worth embedding, and — for a Google Drive source — what it did with the
@@ -2260,6 +2313,121 @@ their SDK's retries; a throttle EDDI recognises after them is still waited out o
 Two meters show it: `eddi.ingestion.throttled` counts documents left for later, and listings a source
 throttled (tags `knowledgeBase`, `source`, `sourceType`), and `eddi.provider.throttle.wait` times each
 wait (tag `provider`).
+
+#### Budgets
+
+A source can cap what its ingestion spends. Its monthly ceiling (`maxCostPerMonthUsd`) and the tenant's
+monthly cost budget are described with the settings above; three more are off until set:
+
+| Field | Where | What it caps |
+| --- | --- | --- |
+| `maxCostPerRunUsd` | `settings` | Dollars of embedding in one run **and the continuations that drain what it queued** |
+| `maxCostPerDayUsd` | `settings` | Dollars of embedding by this source per **UTC calendar day** — it resets at midnight UTC, not 24 hours after the first spend — on every node together |
+| `maxQuotaUnitsPerDay` | `googleDrive` | Drive quota units this source spends per UTC calendar day, on every node together. At least 200, at most Drive's whole day, and at least what one full listing needs (below) |
+
+```json
+"settings": { "maxCostPerRunUsd": 2, "maxCostPerDayUsd": 10, "maxCostPerMonthUsd": 150 },
+"googleDrive": { "connection": "drive-sa", "sharedDriveId": "0A…", "maxQuotaUnitsPerDay": 2000000 }
+```
+
+- **One price, one stop reason.** Every dollar ceiling reads the same price: the source's
+  `costPerMillionTokens`, else the [model price catalog](model-pricing.md)'s input price for the
+  embedding model (the configured `model`, or the provider's default model). Each document is priced
+  before it is sent, at four characters a token, and checked against the month's ceiling
+  (`maxCostPerMonthUsd`), the tenant's monthly budget, the run's and the day's, in that order. Any of
+  them stops the run with `stopReason: BUDGET_EXHAUSTED`. The reference catalog prices
+  `gemini-embedding-2` ($0.20 per million tokens) and `gemini-embedding-001` ($0.15), as Google's pricing
+  page listed them on 2026-11-23. A run or day ceiling that nothing prices — no `costPerMillionTokens`,
+  no catalog entry — is **refused with a 400** when the knowledge base is saved or imported, and a run
+  of one stored before is refused at its start, before anything is listed. (`costPerThousandSegments`
+  only reports a run's cost; it prices no ceiling.)
+- **Images count per call.** A native image embedding or a caption reports no tokens, so each is taken
+  to cost `mediaCostPerItemUsd` (`0.01` unless set) against every dollar ceiling: two calls per image
+  under `BOTH`. The ceiling is checked and reserved for all of an image's calls before the first is
+  made, and only the calls that ran are charged. An image whose calls cost more than a whole run or day
+  ceiling is never sent. If a call fails after others of the same image succeeded (a companion model
+  refused on a later step, or a failed text embedding), the image is not stored, but the calls that were
+  answered are charged; the call that failed is not.
+- **One spend.** What a document cost is worked out once, when the provider has answered — at the tokens
+  it reported, else the estimate — and that figure is what the month's counter, the tenant's budget, the
+  day's and the run's counters and the `INGESTION` spend event all record. The run history's `costUsd` is
+  the same figure.
+- **Reserved, so two nodes cannot overspend.** The run's and the day's counters live in
+  `rag_ingestion_budgets` (on both datastores): one counter per source and day, and one per run chain.
+  A document's estimate is reserved with one conditional write that only succeeds while the total stays
+  within the ceiling, so two runs on two nodes asking for the last of a budget cannot both get it. The reservation is the estimate, four characters a token: text that costs more per character (CJK) overshoots a ceiling by what the estimate missed, once per node, since a settlement adds what the provider reported even past the ceiling. The
+  reservation is settled at the real cost once the provider answers, or handed back when no call was
+  paid for. Drive units are reserved the same way and are not handed back, since Drive counts the
+  request either way. A raised ceiling is picked up by the next reservation: the next scheduled run or **Run now** uses it. The same
+  holds for documents a daily stop moved to midnight: every run that lists makes them due again, so a
+  raised or removed daily ceiling takes them at once. The month's counter and
+  the tenant's budget are checked before each document and charged after it, but not reserved.
+- **A document that alone costs more than a whole run or day ceiling** is counted failed, with its
+  price in the log, and is not fetched again while the ceilings stay as they are. Once a ceiling covers
+  that price, the next run that lists the source takes it, listing in full if the source keeps a change
+  cursor. A continuation lists nothing, so it does not.
+- **A budget stop is never a failure.** When a document does not fit, it is not sent: the run stops
+  with `stopReason: BUDGET_EXHAUSTED`, its `status` stays `COMPLETED` — even when the only other document
+  it met was one too costly for any budget — nothing else is counted failed and the stop removes nothing
+  by itself: a listing a budget cut short concludes nothing about what is gone. A web crawl is not cut
+  short by a dollar ceiling, see below.
+  - **Daily budget** (the day's dollars, or Drive's daily units): `resumeAfter` is midnight UTC. Every
+    queued document still due is moved to that time in the [work table](#the-work-table), and the
+    continuation wakes the source then.
+  - **A budget never holds back a queued deletion.** Scheduled runs are not held for any ceiling (only
+    for a provider's [rate limit](#when-the-embedding-provider-throttles)): a run lists the source,
+    removes what is gone and applies queued deletions, which costs no embedding. A file the listing
+    or the change feed shows as deleted, unshared or out of scope is removed by that run, with the
+    day's or the month's dollars spent as much as without. A source with a `cron` therefore keeps
+    listing while its day is spent, and records a budget-stopped run each time.
+  - **A web crawl goes on past a dollar ceiling** (`web` and `sitemap` sources, any of the run, day,
+    monthly and tenant ceilings). Fetching costs nothing, so after the stop the crawl keeps fetching and
+    following links within its page, depth and time limits, and sends nothing more to a provider, not
+    even a page that would still fit. A changed or new page waits (`documentsThrottled`): it keeps the
+    version, vectors and validators it has, and the next run with budget embeds it. A crawl that
+    completes then removes what is gone, as in any run; one that was cut short removes nothing. Chunks
+    left over from before a purge are not swept while pages wait.
+  - **A spent Drive unit ceiling can postpone finding a deletion** (`maxQuotaUnitsPerDay`): listing and reading the change feed take
+    units, so until the ceiling resets at midnight UTC a deleted file or a revoked share in the drive
+    is **not discovered** and stays retrievable. After the reset the next run that *lists* finds it:
+    the next `cron` fire, so discovery can be 24 hours plus one cron interval late. A source without a `cron`
+    waits for **Run now**, with no upper bound. The continuation that wakes the source at midnight
+    lists nothing and downloads what is queued first, so with a large backlog the units can be spent
+    again before the next listing, on each day the backlog lasts.
+  - **Removing images a source may no longer read** needs no budget. A Google Drive source whose images
+    are switched off reports it as a deletion. An uploaded image after `settings.media` is switched off
+    or over a lowered `maxMediaBytes`, and a changed Drive image after the current version withdrew
+    media, are removed while the source is listed, without a download or a provider call. That takes a
+    listing run (a cron fire or **Run now**); a continuation lists nothing, and a spent Drive unit
+    ceiling postpones the listing. A Drive listing gives no size to compare: a Drive file that changed to
+    one over `maxMediaBytes` is removed when it is downloaded, so a spent ceiling holds that one.
+  - **Per-run budget:** no `resumeAfter`, and no continuation is armed for what is queued — it would drain on the same
+    exhausted ceiling, since continuations count against the run that queued their work. One is armed
+    only while a queued document waits for a retry (a deletion in its backoff, which costs nothing);
+    it gets no new ceiling. The next
+    scheduled run or **Run now** starts a new chain with a new ceiling and takes the rest. A cron is not
+    held for it: each fire is meant to spend up to one run's ceiling, and its listing finds unchanged
+    documents unchanged. For a hard cap over time, set `maxCostPerDayUsd`.
+  - A run a ceiling stopped never reports a rate limit's time as `resumeAfter`: it names a budget's
+    window end or nothing.
+  - **Monthly and tenant ceilings:** no `resumeAfter`; the next run takes the rest, and stops embedding
+    again at the first document while the ceiling is still reached. A source with work still queued is woken
+    at the start of the next UTC month.
+- **A document larger than a whole budget** would stop every run at itself for ever. It is counted
+  failed instead, with its price in the server log, as a document over `maxSegmentsPerRun` is.
+- **A Drive unit ceiling must fit a full listing.** A listing starts over on every run, so a
+  `maxQuotaUnitsPerDay` below what one needs would never complete. It is refused on save below a lower
+  bound — 100 units for the change feed's start token, one per configured folder (named by id or by
+  path), and one per thousand
+  of `maxFiles` — with the estimate in the message. Subfolders cost more, so leave room; like
+  `timeBudgetMinutes`, a ceiling that is too tight shows as runs that stop before they finish. Drive's
+  per-call costs (100 units for a listing or metadata read, 200 for a download or export) and its
+  325,000 units a minute are taken from the plan's review and are **unverified** against Google's
+  documentation.
+- **A preview spends nothing** of any budget: it reserves none of it.
+
+`eddi.ingestion.budget.exhausted` counts the runs a ceiling stopped, tagged with `scope`: `sourceMonthly`,
+`tenantMonthly`, `run`, `day` or `driveUnits`.
 
 A source with a `cron` gets a schedule named `rag-ingestion:{ragConfigId}:{sourceId}`, kept in step with
 the configuration whenever the knowledge base is saved and removed when it is deleted. `{sourceId}` is
@@ -2969,7 +3137,8 @@ Limits worth knowing:
 - pgvector cannot build an HNSW index over more than **2000 dimensions**. A `v2` table with a larger
   `dimension` (OpenAI `text-embedding-3-large` at its full 3072, for example) is created without the
   vector index and logs a warning; retrieval then scans every row. Use the model's `dimensions`
-  setting to stay at or below 2000 for an indexed knowledge base.
+  setting to stay at or below 2000 for an indexed knowledge base. For a large source this is refused
+  rather than warned about — see [Sizing for large sources](#sizing-for-large-sources).
 - HNSW needs **pgvector 0.5.0** or later. On an older server the index cannot be built; EDDI logs a
   warning and the knowledge base works with exact scans, as before.
 - Retrieval filters on `kbId` after the index scan. On a table of its own (the default) that filter
@@ -2991,6 +3160,49 @@ would exceed 63 characters EDDI shortens it and adds a digest, so take it from t
 `pgvector table <table>: HNSW index name is <index>` written whenever the store is built. If a
 concurrent build fails, PostgreSQL leaves an invalid index under that name: EDDI refuses to build the
 store, naming the index, until you `DROP INDEX` it and build again.
+
+### Sizing for large sources
+
+A knowledge base is *large* when it may take in more than **20,000 documents**: one source's limit
+per run (a crawl's `maxPages`, 200 when unset, a Drive or upload source's `maxFiles`), all its sources' limits added
+up, or — checked when a run starts — the documents it already holds or has queued, a backfill under
+way or a corpus a change feed has grown past any one run's limit. Three store configurations are
+**refused** for it, with a 400 naming the cause when the knowledge base is saved, and as a failed run
+(before anything is listed or embedded) at run start, including for a knowledge base stored before the
+rule or arriving in an import archive, which is not refused because it cannot be edited first:
+
+- the **`in-memory`** store, which keeps every vector on the heap and loses them all on a restart.
+  `storeType` defaults to `in-memory`, so a large source needs an explicit store;
+- a **pgvector table wider than 2,000 dimensions** with its HNSW index on (the default): pgvector
+  cannot build that index, and every query would scan the whole table. With
+  `"vectorIndex": "none"` the scan is an explicit choice and is allowed;
+- an **embedding model whose output size differs from the pgvector `dimension`** — every write would
+  fail. Gemini's default output is 3,072 dimensions and pgvector's default `dimension` is 1,536, so a
+  Gemini knowledge base on pgvector with neither set is refused.
+
+Only sizes that are known are judged: an explicit `dimensions` (or `outputDimensionality` for Gemini),
+Gemini's default, the documented native size of a common model — `text-embedding-3-small` and
+`text-embedding-ada-002` 1,536, `text-embedding-3-large` 3,072, `nomic-embed-text` and
+`text-embedding-005` 768, `mistral-embed`, `embed-english-v3.0` and `amazon.titan-embed-text-v2:0`
+1,024 — and an explicit pgvector `dimension` or its default. So `text-embedding-3-large` without
+`dimensions` on a default pgvector table is refused. `azure-openai` builds from its
+`deploymentName`, which does not say which model is behind it, so only an explicit `dimensions` counts
+there. A size written as a template is not guessed at,
+nor is the size of a model not listed. Choose the size
+**before the first run** — changing it later means re-embedding into a new table:
+
+```json
+"embeddingProvider": "gemini",
+"embeddingParameters": { "model": "gemini-embedding-2", "outputDimensionality": "1536" },
+"storeType": "pgvector",
+"storeParameters": { "dimension": "1536" }
+```
+
+For a sense of scale: five million files of ten chunks at 1,536 dimensions are about 307 GB of raw
+vectors (four bytes a dimension), before the index, the text and the metadata; HNSW roughly doubles
+it. At 768 dimensions it is half. Watch the table's size as the backfill runs. A small source keeps
+today's behaviour — an unindexed table works, it is only slow, and a warning says so when the store is
+built.
 
 ## Capabilities
 

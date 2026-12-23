@@ -94,6 +94,9 @@ public final class DocumentsConfigValidator {
             "bridge.images.outputPricePer1M", "bridge.images.maxOutputTokens", "bridge.audio.type", "bridge.audio.parameters",
             "bridge.audio.pricePerMinute",
             // --- end WP-8.2 ---
+            // --- WP-6.2: semantic searchDocument in a document index ---
+            "index.rag",
+            // --- end WP-6.2 ---
             // --- WP-7.4: handoff_to_team(…, attachments) through the team library ---
             "sharing.handoff"
     // --- end WP-7.4 ---

@@ -51,6 +51,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyDouble;
@@ -236,7 +237,7 @@ class IngestionPipelineCostTest {
         assertEquals(1, report.documentsIngested());
         assertTrue(embeddingStore.segmentsOf("b").isEmpty(), "b was not embedded, so not paid for");
         assertEquals(perDocument, stateStore.monthlySpend(key(), thisMonth()), 1e-6);
-        assertTrue(report.tombstoningSkipped(), "a budget stop concludes nothing about deletions");
+        assertFalse(report.tombstoningSkipped(), "a listing that carries its documents goes on past the ceiling");
         assertEquals(1.0, meters.find("eddi.ingestion.budget.exhausted").tag("scope", "sourceMonthly").counter().count());
     }
 

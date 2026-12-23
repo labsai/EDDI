@@ -5,6 +5,7 @@
 package ai.labs.eddi.modules.llm.impl;
 
 import ai.labs.eddi.configs.rag.model.EmbeddingParameters;
+import ai.labs.eddi.configs.rag.model.KnowledgeBaseSizing;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.configs.rag.model.VectorSpace;
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
@@ -727,7 +728,7 @@ public class EmbeddingModelFactory {
      */
     private EmbeddingModel buildGemini(Map<String, String> params) {
         TaskType taskType = parseTaskType(params.getOrDefault("taskType", "RETRIEVAL_DOCUMENT"));
-        Integer outputDimensionality = parseIntParam(params, "outputDimensionality", 3072);
+        Integer outputDimensionality = parseIntParam(params, "outputDimensionality", KnowledgeBaseSizing.GEMINI_DEFAULT_OUTPUT_DIMENSIONALITY);
 
         var builder = GoogleAiEmbeddingModel.builder()
                 .modelName(EmbeddingParameters.modelName(params, EmbeddingParameters.defaultModel("gemini")))
