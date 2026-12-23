@@ -663,6 +663,9 @@ class CascadingModelExecutor {
             var stepExchange = new ToolExchangeRecorder(stepPrices);
 
             try {
+                // Before either lookup below: a step an editor's template steers builds no
+                // model, and escalates like any other refused one.
+                requireNotSteered(step, task, modelType);
                 // strict mode: a refused unpriced step fails like any other and escalates
                 UnpricedCallPolicy.require(stepPrices.override(), modelType, modelName, memory, cascade.getMaxCostPerRun() != null, "cascade_step");
                 // Live-stream a step only when it is GUARANTEED to be accepted regardless of
@@ -753,10 +756,7 @@ class CascadingModelExecutor {
                         ? remainingForStep
                         : Math.min(stepDeadline - clock.getAsLong(), remainingForStep);
                 ChatModel chatModel = lookupWithin(lookupBudgetMs == Long.MAX_VALUE ? null : lookupBudgetMs,
-                        () -> {
-                            requireNotSteered(step, task, modelType);
-                            return registry.getOrCreate(modelType, modelParams, LlmTask.secretAccessOf(memory));
-                        });
+                        () -> registry.getOrCreate(modelType, modelParams, LlmTask.secretAccessOf(memory)));
                 if (streamingModel == null) {
                     // What the lookups took is gone from the step: the call below gets the rest.
                     long afterLookups = maxTotalDurationMs == null

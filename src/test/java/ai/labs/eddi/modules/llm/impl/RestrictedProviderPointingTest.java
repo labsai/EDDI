@@ -62,6 +62,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -225,13 +226,18 @@ class RestrictedProviderPointingTest {
         var templating = mock(ITemplatingEngine.class);
         when(templating.processTemplate(any(), any())).thenReturn("steered-model");
         when(variables.resolveValue(any())).thenAnswer(call -> call.getArgument(0));
-        var executor = new CascadingModelExecutor(registry, variables, templating, new LegacyChatExecutor(),
+        var watched = spy(registry);
+        var executor = new CascadingModelExecutor(watched, variables, templating, new LegacyChatExecutor(),
                 new StreamingLegacyChatExecutor(), null, new CallerIdentityContext(null, null));
         var messages = new ArrayList<ChatMessage>(List.of(UserMessage.from("hi")));
 
         assertThrows(LifecycleException.class, () -> executor.execute(cascade, messages, "sys", Map.of(), task,
                 mock(IConversationMemory.class), mock(AgentOrchestrator.class), Map.of(), false, false, false));
         assertEquals(0, builds.get());
+        // A live-streamed step looks up its streaming model first.
+        assertThrows(LifecycleException.class, () -> executor.execute(cascade, messages, "sys", Map.of(), task,
+                mock(IConversationMemory.class), mock(AgentOrchestrator.class), Map.of(), false, false, true));
+        verify(watched, never()).getOrCreateStreaming(any(), any(), any());
         // Resume, revision and reprompt of a cascade step resolve it through this.
         assertThrows(RestrictedProviderPointing.SteerableException.class,
                 () -> executor.resolveStepModel(step, task, Map.of(), Map.of(), mock(IConversationMemory.class), "Cascade step"));
