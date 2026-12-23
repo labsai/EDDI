@@ -98,18 +98,20 @@ public final class LibraryStoreSupport {
 
     /**
      * {@link #requireLibraryOwner}, for a file entering a library from a
-     * conversation ({@code promote}): only a personal library takes one in this
-     * release. Adding to a team library needs the user's confirmation, admission
-     * rules and an audit record (WP-5b.2), none of which the store can check.
+     * conversation ({@code promote}). A team owner must name its contributor: the
+     * team add ({@code DocumentLibraryService.saveToTeam}, WP-5b.2) always knows
+     * who adds, and an anonymous team document could never be removed by its
+     * contributor. The user's confirmation, the admission rules and the audit
+     * record are the caller's — the store can check none of them.
      *
      * @throws IllegalArgumentException
-     *             for a team owner, and for what {@link #requireLibraryOwner}
-     *             refuses
+     *             for a team owner without a contributor, and for what
+     *             {@link #requireLibraryOwner} refuses
      */
     public static void requirePromotionOwner(OwnerRef owner) {
         requireLibraryOwner(owner);
-        if (owner.scope() == OwnerScope.TEAM) {
-            throw new IllegalArgumentException("A file enters a team library only through the team add, which is not available yet");
+        if (owner.scope() == OwnerScope.TEAM && (owner.ownerUserId() == null || owner.ownerUserId().isBlank())) {
+            throw new IllegalArgumentException("A file enters a team library only with the user who adds it");
         }
     }
 
@@ -165,13 +167,15 @@ public final class LibraryStoreSupport {
         long maxCount = limits.maxPerOwner();
         if (maxCount > 0 && incomingCount > 0 && (count >= maxCount || incomingCount > maxCount - count)) {
             throw new AttachmentQuotaExceededException(AttachmentQuotaExceededException.SCOPE_LIBRARY,
-                    "The library is full: %d of %d documents. Remove a document first.".formatted(count, maxCount));
+                    "The library is full: %d of %d documents. A removed document counts until it is purged, after the grace period.".formatted(count,
+                            maxCount));
         }
         long maxBytes = limits.maxTotalBytesPerOwner();
         if (maxBytes > 0 && (totalBytes > maxBytes || incomingBytes > maxBytes - totalBytes)) {
             throw new AttachmentQuotaExceededException(AttachmentQuotaExceededException.SCOPE_LIBRARY,
-                    "The library is full: %d + %d bytes exceeds its limit of %d bytes. Remove a document first.".formatted(totalBytes,
-                            incomingBytes, maxBytes));
+                    "The library is full: %d + %d bytes exceeds its limit of %d bytes. A removed document counts until it is purged, after the grace period."
+                            .formatted(totalBytes,
+                                    incomingBytes, maxBytes));
         }
     }
 

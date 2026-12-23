@@ -202,6 +202,12 @@ export const READ_ENDPOINTS: readonly string[] = [
   // untrusted mail text, nor the decision POST: deciding held mail is a person's
   // decision, made on the Approvals page.
   "GET /channelstore/channels/{id}/email-held",
+  // The send-out settings (email plan v3 §10), read only for the same reason: their
+  // PUT can widen outboundRecipients, who an agent may mail.
+  "GET /channelstore/channels/{id}/email-send-out",
+  // The policy in plain words (email plan v3 §11): derived from the stored
+  // version, read-only by construction — the endpoint has no write.
+  "GET /channelstore/channels/{id}/email-policy",
   // Agents
   "GET /agentstore/agents/descriptors",
   "GET /agentstore/agents/{id}",
@@ -654,10 +660,13 @@ export const READ_ENDPOINTS: readonly string[] = [
  * for the same document-integrity reason as `PUT`. Also excluded: any
  * schedule verb but disable (creating one is attacker persistence — see
  * above), every `DELETE` (no undo exists in any of these stores), and
- * `POST /agentstore/agents/{id}/signing-keys` and its `/{keyVersion}/revoke`:
- * both are eddi-admin only on the backend because whoever mints or retires an
- * agent's signing key decides what signs as that agent, and the system prompt
- * sends the administrator to the Manager instead.
+ * `POST /agentstore/agents/{id}/signing-keys`, its `/{keyVersion}/supersede`
+ * and `/{keyVersion}/revoke`, and
+ * `POST /agentstore/agents/{id}/minimum-signature-algorithm/{algorithm}`:
+ * all are eddi-admin only on the backend because whoever mints or retires an
+ * agent's signing key, or lowers the algorithm it must use, decides what signs
+ * as that agent, and the system prompt sends the administrator to the Manager
+ * instead.
  *
  * Because `buildToolApprovals` gates every `http.{post,put,patch,delete}:*`
  * unconditionally, anything added here is gated the moment it is added — the

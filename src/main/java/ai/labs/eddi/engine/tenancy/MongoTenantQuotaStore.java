@@ -432,12 +432,10 @@ public class MongoTenantQuotaStore implements ITenantQuotaStore {
 
         if (result == null) {
             ensureUsageDocument(tenantId);
-            // Roll the month. $ne also matches documents that have no costMonth at
-            // all, which is exactly the freshly materialised case.
             usage.updateOne(
                     Filters.and(
                             Filters.eq(FIELD_TENANT_ID, tenantId),
-                            Filters.ne(FIELD_COST_MONTH, monthKey)),
+                            monthBefore(monthKey)),
                     Updates.combine(
                             Updates.set(FIELD_MONTHLY_COST, 0.0),
                             Updates.set(FIELD_COST_MONTH, monthKey)));
@@ -523,13 +521,26 @@ public class MongoTenantQuotaStore implements ITenantQuotaStore {
     }
 
     /**
-     * Adds cost only if the stored month matches. Never inserts.
+     * The usage documents whose month must be rolled to {@code monthKey}: an
+     * earlier one, or none at all (freshly materialised). Never a later one: a call
+     * that read its clock just before the month turned, or a node whose clock lags,
+     * would zero what others already spent in the new month. Such a call counts
+     * into the later month instead, as the day and minute windows do.
+     * {@code yyyy-MM} sorts as text.
+     */
+    private static Bson monthBefore(String monthKey) {
+        return Filters.or(Filters.eq(FIELD_COST_MONTH, null), Filters.lt(FIELD_COST_MONTH, monthKey));
+    }
+
+    /**
+     * Adds cost only if the stored month is this one or later, see
+     * {@link #monthBefore}. Never inserts.
      */
     private Document addCostWithinMonth(String tenantId, String monthKey, double cost) {
         return usage.findOneAndUpdate(
                 Filters.and(
                         Filters.eq(FIELD_TENANT_ID, tenantId),
-                        Filters.eq(FIELD_COST_MONTH, monthKey)),
+                        Filters.gte(FIELD_COST_MONTH, monthKey)),
                 Updates.inc(FIELD_MONTHLY_COST, cost),
                 new FindOneAndUpdateOptions().returnDocument(ReturnDocument.AFTER));
     }
@@ -570,7 +581,7 @@ public class MongoTenantQuotaStore implements ITenantQuotaStore {
                     }
                 }
                 usage.updateOne(
-                        Filters.and(Filters.eq(FIELD_TENANT_ID, tenantId), Filters.ne(FIELD_COST_MONTH, monthKey)),
+                        Filters.and(Filters.eq(FIELD_TENANT_ID, tenantId), monthBefore(monthKey)),
                         Updates.combine(Updates.set(FIELD_MONTHLY_COST, 0.0), Updates.set(FIELD_COST_MONTH, monthKey)));
                 held = reserveWithinBudget(tenantId, monthKey, amountUsd, limit, now, now - ttlMillis);
             }
@@ -601,7 +612,7 @@ public class MongoTenantQuotaStore implements ITenantQuotaStore {
                 .append(FIELD_RESERVED_USD, new Document("$add", List.of(effective, amount)))
                 .append(FIELD_RESERVED_LAST_AT, now));
         return usage.findOneAndUpdate(
-                Filters.and(Filters.eq(FIELD_TENANT_ID, tenantId), Filters.eq(FIELD_COST_MONTH, monthKey), Filters.expr(fits)),
+                Filters.and(Filters.eq(FIELD_TENANT_ID, tenantId), Filters.gte(FIELD_COST_MONTH, monthKey), Filters.expr(fits)),
                 List.of(set),
                 new FindOneAndUpdateOptions().returnDocument(ReturnDocument.AFTER));
     }
@@ -651,8 +662,8 @@ public class MongoTenantQuotaStore implements ITenantQuotaStore {
         }
         YearMonth currentMonth = YearMonth.now(clock.withZone(ZoneOffset.UTC));
         String monthKey = doc.getString(FIELD_COST_MONTH);
-        if (monthKey == null || !monthKey.equals(currentMonth.toString())) {
-            return 0.0; // Stale month
+        if (monthKey == null || monthKey.compareTo(currentMonth.toString()) < 0) {
+            return 0.0; // Stale month. A later one counts, see monthBefore.
         }
         return doc.getDouble(FIELD_MONTHLY_COST) != null ? doc.getDouble(FIELD_MONTHLY_COST) : 0.0;
     }
@@ -707,9 +718,9 @@ public class MongoTenantQuotaStore implements ITenantQuotaStore {
 
         int conversationsToday = dayStart.isBefore(currentDayStart) ? 0 : doc.getInteger("conversationsToday", 0);
         int apiCallsThisMinute = minuteStart.isBefore(currentMinuteStart) ? 0 : doc.getInteger("apiCallsThisMinute", 0);
-        double monthlyCost = costMonth.equals(currentMonth) && doc.getDouble("monthlyCostUsd") != null
-                ? doc.getDouble("monthlyCostUsd")
-                : 0.0;
+        double monthlyCost = costMonth.isBefore(currentMonth) || doc.getDouble("monthlyCostUsd") == null
+                ? 0.0
+                : doc.getDouble("monthlyCostUsd");
 
         Double reserved = doc.getDouble(FIELD_RESERVED_USD);
         return new UsageSnapshot(tenantId, conversationsToday, apiCallsThisMinute, monthlyCost,

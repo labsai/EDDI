@@ -183,6 +183,13 @@ public class ConversationMemorySnapshot {
      * {@code null} for none. Absent in documents written before it existed.
      */
     private Set<String> toolCeiling;
+
+    /**
+     * {@code true} when an A2A peer started or continued the conversation
+     * ({@code IConversationMemory#isA2aPeer}); {@code null} otherwise, and in
+     * documents written before it existed.
+     */
+    private Boolean a2aPeer;
     private Deployment.Environment environment;
     private ConversationState conversationState;
     /**
@@ -687,6 +694,14 @@ public class ConversationMemorySnapshot {
 
     public void setToolCeiling(Set<String> toolCeiling) {
         this.toolCeiling = toolCeiling;
+    }
+
+    public Boolean getA2aPeer() {
+        return a2aPeer;
+    }
+
+    public void setA2aPeer(Boolean a2aPeer) {
+        this.a2aPeer = a2aPeer;
     }
 
     public Deployment.Environment getEnvironment() {

@@ -138,7 +138,9 @@ class RestDocumentLibraryTest {
         Instance<DocumentJobService> jobInstance = mock(Instance.class);
         jobs = jobInstance;
         when(jobs.isResolvable()).thenReturn(false);
-        rest = new RestDocumentLibrary(stores, new DocumentLibraryService(store, null), guard, memoryStore,
+        var libraryService = new DocumentLibraryService(store, null);
+        libraryService.useConversationStore(memoryStore);
+        rest = new RestDocumentLibrary(stores, libraryService, guard, memoryStore,
                 DocumentSettings.of(Map.of(), null), jobs);
     }
 
@@ -270,6 +272,28 @@ class RestDocumentLibraryTest {
         }
 
         @Test
+        @DisplayName("a file of a conversation an A2A peer reached never reaches the library: 409, and nothing moves")
+        void a2aPeerConversation() {
+            conversations.get(ALICE_CONV).setA2aPeer(true);
+
+            var e = assertThrows(WebApplicationException.class, () -> add(ALICE_CONV, PDF, null, null));
+            assertEquals(409, e.getResponse().getStatus());
+            assertEquals("A2A_CONVERSATION", code(e));
+            assertNull(store.libraryEntries().get(PDF));
+        }
+
+        @Test
+        @DisplayName("a peer mark stored after the memory was loaded is still a 409, and nothing moves")
+        void a2aPeerMarkStoredMeanwhile() {
+            when(memoryStore.isA2aPeer(ALICE_CONV)).thenReturn(true);
+
+            var e = assertThrows(WebApplicationException.class, () -> add(ALICE_CONV, PDF, null, null));
+            assertEquals(409, e.getResponse().getStatus());
+            assertEquals("A2A_CONVERSATION", code(e));
+            assertNull(store.libraryEntries().get(PDF));
+        }
+
+        @Test
         @DisplayName("global has no agent; a blank title takes the file name")
         void globalAndFileName() {
             var view = (LibraryDocumentView) add(ALICE_CONV, PDF, "global", "  ").getEntity();
@@ -368,14 +392,22 @@ class RestDocumentLibraryTest {
         }
 
         @ParameterizedTest(name = "scope={0}, team={1} → {2}")
-        @CsvSource(nullValues = "null", value = {"team,null,TEAM_NOT_AVAILABLE", "null,finance,TEAM_NOT_AVAILABLE",
-                "everyone,null,UNKNOWN_SCOPE"})
-        @DisplayName("team and unknown scopes are 400")
+        @CsvSource(nullValues = "null", value = {"team,null,TEAM_REQUIRED", "everyone,null,UNKNOWN_SCOPE"})
+        @DisplayName("scope=team without a team and unknown scopes are 400")
         void badScopes(String scope, String team, String expected) {
             var e = assertThrows(WebApplicationException.class,
                     () -> rest.addDocument(new AddLibraryDocumentRequest(ALICE_CONV, PDF, scope, null, team)));
             assertEquals(400, e.getResponse().getStatus());
             assertEquals(expected, code(e));
+            assertFalse(store.libraryEntries().containsKey(PDF));
+        }
+
+        @Test
+        @DisplayName("a team add where there are no team libraries is the one 404")
+        void teamWithoutTeamLibraries() {
+            var e = assertThrows(WebApplicationException.class,
+                    () -> rest.addDocument(new AddLibraryDocumentRequest(ALICE_CONV, PDF, null, null, "finance")));
+            assertEquals(404, e.getResponse().getStatus());
             assertFalse(store.libraryEntries().containsKey(PDF));
         }
 
@@ -535,6 +567,15 @@ class RestDocumentLibraryTest {
         void expires() {
             var view = rest.readDocument(PDF, null);
             assertEquals(view.lastAccessedAt().plus(Duration.ofDays(365)), view.expiresAt());
+        }
+
+        @Test
+        @DisplayName("a removed document expires when the purge deletes it: its removal plus the grace days")
+        void removedExpiresAfterGrace() {
+            var removed = rest.removeDocument(PDF, null);
+            assertEquals(removed.removedAt().plus(Duration.ofDays(30)), removed.expiresAt());
+            var restored = rest.restoreDocument(PDF, null);
+            assertEquals(restored.lastAccessedAt().plus(Duration.ofDays(365)), restored.expiresAt(), "restoring brings retention back");
         }
 
         @Test

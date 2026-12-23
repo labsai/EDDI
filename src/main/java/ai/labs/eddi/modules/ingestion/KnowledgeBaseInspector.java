@@ -25,6 +25,7 @@ import dev.langchain4j.store.embedding.EmbeddingStore;
 import dev.langchain4j.store.embedding.filter.Filter;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
 
 import java.time.Instant;
@@ -89,6 +90,13 @@ public class KnowledgeBaseInspector {
      */
     @Inject
     VectorSpaceGuard vectorSpaceGuard;
+
+    /**
+     * The most matches one retrieval asks the store for, while grouping and the
+     * folder scope leave fewer than wanted. Field-injected with its default.
+     */
+    @ConfigProperty(name = "eddi.rag.retrieval.max-fetch", defaultValue = "400")
+    int maxFetch = 400;
 
     @Inject
     public KnowledgeBaseInspector(IIngestionStateStore stateStore, IIngestedFileStore fileStore,
@@ -247,13 +255,27 @@ public class KnowledgeBaseInspector {
         int wanted = clamp(maxResults, 1, MAX_SEARCH_RESULTS);
         FolderScopeRetrievalFilter.Scopes scopes = new FolderScopeRetrievalFilter(stateStore)
                 .forKnowledgeBase(ragConfigId, knowledgeBase);
-        return search(ragConfigId, knowledgeBase, query, filter, scopes.fetchSize(wanted),
-                Math.max(0.0, Math.min(1.0, minScore)))
-                .stream()
-                .filter(match -> match.embedded() == null || scopes.admits(match.embedded().metadata()))
-                .limit(wanted)
-                .map(match -> toChunk(match, true))
-                .toList();
+        double textMin = Math.max(0.0, Math.min(1.0, minScore));
+        double mediaMin = Math.max(0.0, Math.min(1.0, RetrievalMerger.mediaMinScore(knowledgeBase, textMin)));
+        Set<String> clientCredentials = new HashSet<>();
+        try {
+            // One query vector for every page the merger asks for.
+            EmbeddedQuery embedded = embed(ragConfigId, knowledgeBase, query, clientCredentials);
+            // The same merge an agent's retrieval applies: one hit per media segment,
+            // each entry judged by its own threshold, the folder scope, then the cut.
+            return RetrievalMerger.retrieve(
+                    (size, threshold) -> searchWith(ragConfigId, knowledgeBase, embedded, filter, size, threshold,
+                            clientCredentials),
+                    wanted, textMin, mediaMin,
+                    RetrievalMerger.initialFetch(knowledgeBase, scopes.fetchSize(wanted), wanted),
+                    scopes.active() ? scopes::admits : null, maxFetch)
+                    .stream()
+                    .map(match -> toChunk(match, true))
+                    .toList();
+        } catch (RuntimeException e) {
+            ResolvedCredentials.pin(resolvedCredentials, e, clientCredentials);
+            throw e;
+        }
     }
 
     /**
@@ -267,19 +289,23 @@ public class KnowledgeBaseInspector {
                                                      Filter narrowing, int maxResults, double minScore) {
         Set<String> clientCredentials = new HashSet<>();
         try {
-            return searchWith(ragConfigId, knowledgeBase, text, narrowing, maxResults, minScore, clientCredentials);
+            EmbeddedQuery query = embed(ragConfigId, knowledgeBase, text, clientCredentials);
+            return searchWith(ragConfigId, knowledgeBase, query, narrowing, maxResults, minScore, clientCredentials);
         } catch (RuntimeException e) {
             ResolvedCredentials.pin(resolvedCredentials, e, clientCredentials);
             throw e;
         }
     }
 
-    private List<EmbeddingMatch<TextSegment>> searchWith(String ragConfigId, RagConfiguration knowledgeBase, String text,
-                                                         Filter narrowing, int maxResults, double minScore,
-                                                         Set<String> clientCredentials) {
+    /** A query embedded in query mode, with the model that embedded it. */
+    private record EmbeddedQuery(Embedding vector, EmbeddingModel model) {
+    }
+
+    private EmbeddedQuery embed(String ragConfigId, RagConfiguration knowledgeBase, String text,
+                                Set<String> clientCredentials) {
         // The store's grant first: a store key the grant withholds would refuse the
         // search anyway, after the query had been sent to (and paid for at) the
-        // embedding provider. The lookup below checks again.
+        // embedding provider. The lookup in searchWith checks again.
         embeddingStoreFactory.requireGranted(knowledgeBase, INSPECTION);
         if (vectorSpaceGuard != null) {
             // Before the query is embedded: no provider call for a search that cannot
@@ -292,6 +318,14 @@ public class KnowledgeBaseInspector {
         if (vectorSpaceGuard != null) {
             vectorSpaceGuard.verifyDimension(ragConfigId, knowledgeBase, queryVector.dimension(), false);
         }
+        return new EmbeddedQuery(queryVector, model);
+    }
+
+    private List<EmbeddingMatch<TextSegment>> searchWith(String ragConfigId, RagConfiguration knowledgeBase,
+                                                         EmbeddedQuery query, Filter narrowing, int maxResults,
+                                                         double minScore, Set<String> clientCredentials) {
+        Embedding queryVector = query.vector();
+        EmbeddingModel model = query.model();
         // Retrieval's own isolation, always: a knowledge base in the per-id layout
         // only ever sees the chunks tagged with its own id, even in a shared table.
         Filter isolation = EmbeddingStoreFactory.retrievalFilter(ragConfigId, knowledgeBase);

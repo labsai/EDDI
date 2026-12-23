@@ -4,7 +4,9 @@
  */
 package ai.labs.eddi.engine.org;
 
+import ai.labs.eddi.datastore.DatastoreTypeGuard;
 import io.quarkus.runtime.StartupEvent;
+import io.quarkus.runtime.configuration.ConfigUtils;
 import jakarta.annotation.Priority;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
@@ -79,8 +81,23 @@ public class DataLayoutGuard {
         this.sleeper = sleeper;
     }
 
+    /**
+     * {@code eddi.datastore.type}; {@code null} in tests built with the package
+     * constructors, which then skip the type check.
+     */
+    @ConfigProperty(name = "eddi.datastore.type", defaultValue = "mongodb")
+    String datastoreType;
+
     void onStart(@Observes
     @Priority(Integer.MIN_VALUE) StartupEvent event) {
+        // This observer runs before DatastoreTypeGuard, and the record is read through
+        // the store eddi.datastore.type selects. A misspelt type failed inside that
+        // read on every attempt, so the loop below retried a configuration error for
+        // the whole wait and then blamed the database connection. A deterministic
+        // configuration error fails here, at once, with its own message.
+        if (datastoreType != null) {
+            DatastoreTypeGuard.check(datastoreType, ConfigUtils.isProfileActive(DatastoreTypeGuard.POSTGRES_PROFILE));
+        }
         OrgLayout.publish(check().state());
     }
 

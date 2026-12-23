@@ -882,6 +882,30 @@ public class MongoResourceStorage<T> implements IResourceStorage<T> {
         return historyCollection.replaceOne(scoped(Filters.eq(ID_FIELD, row.get(ID_FIELD))), stamped(row)).getMatchedCount() > 0;
     }
 
+    @Override
+    public boolean replaceIfUnchanged(IResource<T> replacement, IResource<T> expected) {
+        Document row = checkInternalResource(replacement).getMongoDocument();
+        Document read = checkInternalResource(expected).getMongoDocument();
+        return currentCollection.replaceOne(scoped(unchangedSince(read)), stamped(row)).getMatchedCount() > 0;
+    }
+
+    @Override
+    public boolean replaceHistoryIfUnchanged(IHistoryResource<T> history, IHistoryResource<T> expected) {
+        Document row = checkInternalHistoryResource(history).getMongoDocument();
+        Document read = checkInternalHistoryResource(expected).getMongoDocument();
+        return historyCollection.replaceOne(scoped(unchangedSince(read)), stamped(row)).getMatchedCount() > 0;
+    }
+
+    /**
+     * Matches the row only while the whole stored document equals {@code read}:
+     * every field, an added one included, and the deleted flag of a history row.
+     * {@code $literal}, so that no stored text is taken for an expression.
+     */
+    private static Bson unchangedSince(Document read) {
+        return Filters.and(Filters.eq(ID_FIELD, read.get(ID_FIELD)),
+                Filters.expr(new Document("$eq", List.of("$$ROOT", new Document("$literal", read)))));
+    }
+
     private void durableInsertHistory(HistoryResource historyResource) {
         try {
             historyCollection.withWriteConcern(WriteConcern.MAJORITY).insertOne(stamped(historyResource.getMongoDocument()));

@@ -6,6 +6,7 @@ package ai.labs.eddi.backup.impl;
 
 import ai.labs.eddi.configs.changes.ChangeKind;
 import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
+import ai.labs.eddi.engine.audit.rest.AdminActionRecorder;
 import ai.labs.eddi.engine.httpclient.outbound.OutboundHttp;
 import ai.labs.eddi.backup.IResourceSource;
 import ai.labs.eddi.backup.IRestImportService;
@@ -230,6 +231,14 @@ public class RestImportService extends AbstractBackupService implements IRestImp
     static final String HEADER_AGENT_COMPATIBILITY_GENERATION = "X-Agent-Compatibility-Generation";
 
     /** The container's configured scrubber, replacing the fail-safe default. */
+    /** Field-injected; null in tests that build this service by hand. */
+    private AdminActionRecorder signingAudit;
+
+    @Inject
+    void useSigningAudit(AdminActionRecorder recorder) {
+        this.signingAudit = recorder;
+    }
+
     @Inject
     void useSecretScrubber(SecretScrubber secretScrubber) {
         this.remoteSecretScrubber = secretScrubber::scrubJson;
@@ -1665,9 +1674,18 @@ public class RestImportService extends AbstractBackupService implements IRestImp
                 // aborted version follow on to the restored content; a breaking restore
                 // would instead pin them to the aborted import's content.
                 // Either way generations never decrease along the version chain.
-                return updateTracked(IAgentStore.class, IRestAgentStore.resourceURI, localResId.getId(),
+                boolean signedBefore = signingAudit != null && signsNow(localResId);
+                URI updated = updateTracked(IAgentStore.class, IRestAgentStore.resourceURI, localResId.getId(),
                         localResId.getVersion(), agentConfiguration,
-                        (id, version, config) -> restAgentStore.updateAgent(id, version, config, compatible), transaction);
+                        (id, version, config) -> restAgentStore.updateAgent(id, version, config, compatible),
+                        (id, version, config) -> restoreAgent(restAgentStore, id, version, config, compatible), transaction);
+                if (signedBefore && (security == null || !security.isSignInterAgentMessages())) {
+                    IResourceId written = RestUtilities.extractResourceId(updated);
+                    if (written != null) {
+                        recordSigningTurnedOff(written.getId(), written.getVersion(), "import-merge");
+                    }
+                }
+                return updated;
             }
         }
         return createNewAgent(agentConfiguration, transaction);
@@ -1687,6 +1705,62 @@ public class RestImportService extends AbstractBackupService implements IRestImp
             }
         }
         return createNewWorkflow(workflowFileString, transaction);
+    }
+
+    /**
+     * A failed merge's write-back of the agent. The merge may have committed a
+     * higher {@code minimumSignatureAlgorithm}, which no save lowers, and the
+     * previous document signs with a key below it: replayed as it was, the store
+     * would refuse all of it and leave the archive's content in place. So it goes
+     * back with signing off, as the merge itself does when the local key cannot
+     * sign.
+     */
+    private Response restoreAgent(IRestAgentStore restAgentStore, String id, Integer version, AgentConfiguration previous,
+                                  boolean compatible) {
+        var security = previous.getSecurity();
+        boolean turnedOff = false;
+        if (security != null && security.isSignInterAgentMessages()) {
+            String problem = restAgentStore.signingKeyProblem(id);
+            if (problem != null) {
+                security.setSignInterAgentMessages(false);
+                turnedOff = true;
+                LOGGER.warnf("Restoring Agent '%s' after a failed import with signInterAgentMessages OFF: %s Turn it on again once"
+                        + " the agent has a usable key.", LogSanitizer.sanitize(id), LogSanitizer.sanitize(problem));
+            }
+        }
+        Response restored = restAgentStore.updateAgent(id, version, previous, compatible);
+        if (turnedOff && restored != null && restored.getStatus() == 200) {
+            recordSigningTurnedOff(id, version + 1, "import-rollback");
+        }
+        return restored;
+    }
+
+    /**
+     * Whether the local agent version a merge is about to replace signs. True when
+     * it cannot be read: the record is then written rather than lost.
+     */
+    private boolean signsNow(IResourceId agent) {
+        try {
+            IResourceStore<AgentConfiguration> store = resolveStore(IAgentStore.class);
+            AgentConfiguration current = store.read(agent.getId(), agent.getVersion());
+            return current != null && current.getSecurity() != null && current.getSecurity().isSignInterAgentMessages();
+        } catch (Exception e) {
+            LOGGER.debugf("Could not read agent %s before the merge: %s", LogSanitizer.sanitize(agent.getId()),
+                    LogSanitizer.sanitize(e.getMessage()));
+            return true;
+        }
+    }
+
+    /**
+     * An entry in the audit ledger's record of administrative actions: from this
+     * version on the agent's audit entries carry no signature, and without this a
+     * later reader could not tell that from an agent that never signed.
+     */
+    private void recordSigningTurnedOff(String agentId, Integer version, String cause) {
+        if (signingAudit != null) {
+            signingAudit.record("SIGNING_OFF", "/agentstore/agents/" + agentId, Map.of(), "RestImportService#" + cause, 200,
+                    IRestAgentStore.resourceURI + agentId + "?version=" + version, null);
+        }
     }
 
     /** An {@code IRest*Store} update, e.g. {@code IRestAgentStore::updateAgent}. */
@@ -1783,6 +1857,10 @@ public class RestImportService extends AbstractBackupService implements IRestImp
         if (response == null || response.getStatus() != 200) {
             throw refusedUpdate(storeClass, localId, response);
         }
+        // Only for a write the store took: a refused snippet update costs that snippet
+        // alone and the import goes on. Without the version: one merge can update a
+        // resource twice, and that is still one document to repair.
+        transaction.addFindings(redactedPlaceholders(document, Set.of(), resourceUri + localId));
         int newVersion = localVersion + 1;
         if (tracked != null) {
             tracked.latestImportedVersion = newVersion;
@@ -2049,6 +2127,8 @@ public class RestImportService extends AbstractBackupService implements IRestImp
             IResourceId resourceId = store.create(document);
             transaction.recordCreated(storeClass, resourceId);
             URI createdUri = RestUtilities.createURI(resourceUri, resourceId.getId(), IRestVersionInfo.versionQueryParam, resourceId.getVersion());
+            // After the create, so that the warning names the document to repair.
+            transaction.addFindings(redactedPlaceholders(document, Set.of(), createdUri.toString()));
 
             // Create the DocumentDescriptor that the DocumentDescriptorFilter would
             // normally create on a 201 response. Since we bypass the REST layer,
@@ -3125,6 +3205,12 @@ public class RestImportService extends AbstractBackupService implements IRestImp
                         Response createResp = restSnippetStore.createSnippet(snippet);
                         checkIfCreatedResponse(createResp);
                         recordCreatedSnippet(createResp, snippetName, transaction);
+                        // checkIfCreatedResponse only logs, so a refused create gets here.
+                        if (createResp.getStatus() == Response.Status.CREATED.getStatusCode()) {
+                            String createdSnippet = createResp.getHeaderString("X-Resource-URI");
+                            transaction.addFindings(redactedPlaceholders(snippet, Set.of(),
+                                    createdSnippet != null ? createdSnippet : snippetName));
+                        }
                         // Two archive files may carry one name: the second must meet the
                         // snippet just created, not create a duplicate of it.
                         rememberCreatedSnippet(existingSnippetsByName, snippetName, createResp);
@@ -3434,6 +3520,8 @@ public class RestImportService extends AbstractBackupService implements IRestImp
             // and a 201 saying it all landed. Consuming the match sends the second one
             // down the create path instead, where nothing existing is touched.
             String matchedId = existingByName.remove(schedule.getName());
+            // $.id is assigned here (or by the store), whatever the archive carried; an
+            // export scrubs a schedule's UUID id to the placeholder, which is harmless.
             ScheduleConfiguration overwritten = matchedId != null ? readScheduleForRollback(matchedId) : null;
             if (matchedId != null && overwritten != null) {
                 final String existingId = matchedId;
@@ -3449,6 +3537,10 @@ public class RestImportService extends AbstractBackupService implements IRestImp
                     transaction.recordCompensation(() -> deleteScheduleQuietly(createdId));
                 }
             }
+            // After the write. Schedule names are not unique, so the archive file and
+            // the id the schedule has here are named as well.
+            transaction.addFindings(redactedPlaceholders(schedule, Set.of("$.id"),
+                    schedule.getName() + ", " + scheduleFilePath.getFileName() + ", " + schedule.getId()));
             imported++;
         }
 
@@ -3750,7 +3842,8 @@ public class RestImportService extends AbstractBackupService implements IRestImp
         /**
          * What the stores' save-time checks find in the documents this import writes
          * (they only log inside {@link LenientConfigWrite}), and the vault references
-         * this instance lacks — collected here, before each write, for the 201 body.
+         * this instance lacks, and the export placeholders in what was written, for the
+         * 201 body.
          */
         private final List<String> findings = new ArrayList<>();
 
@@ -4511,6 +4604,31 @@ public class RestImportService extends AbstractBackupService implements IRestImp
                     .stream().map(problem -> "imported LLM configuration: " + problem).toList();
         } catch (Exception e) {
             LOGGER.debugf("Could not check vault references of an imported LLM config: %s", LogSanitizer.sanitize(e.getMessage()));
+            return List.of();
+        }
+    }
+
+    /**
+     * Where an imported document carries the export placeholder
+     * {@code ${vault:REDACTED}} ({@link ImportRedactedPlaceholders}) &mdash; told
+     * to every caller, for every config type: the placeholder is in the archive the
+     * caller sent and names no secret of this instance. Each finding is labelled
+     * with the document it is in: the transaction keeps one finding per message, so
+     * two documents carrying the placeholder at the same path (two HTTP-call
+     * configurations with one {@code request.path}) need different messages, or the
+     * second would be dropped as a repeat of the first.
+     */
+    private List<String> redactedPlaceholders(Object document, Set<String> ignoredPaths, String identity) {
+        if (document == null) {
+            return List.of();
+        }
+        try {
+            return ImportRedactedPlaceholders.labelled(ImportRedactedPlaceholders.findIn(document, ignoredPaths), identity);
+        } catch (Exception e) {
+            // Not silent: a document that could not be checked is exactly the case the
+            // check exists for.
+            LOGGER.warnf("Could not check an imported %s for export placeholders (${vault:REDACTED}): %s",
+                    document.getClass().getSimpleName(), LogSanitizer.sanitize(e.getMessage()));
             return List.of();
         }
     }

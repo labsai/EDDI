@@ -948,9 +948,9 @@ The share meters are recorded by `AttachmentShareService`; the full tag lists ar
 
 `kind` is one of `MANIFEST`, `MANIFEST_PART`, `TEXT_PART`, `IMAGE`, `TABLE`, `AUDIO`, `PDF_SLICE`, `SUMMARY`, `DESCRIPTION`, `EMBEDDED`. No file name or reference is ever a tag. See [attachments-guide.md → Derived files](attachments-guide.md#derived-files).
 
-The two `eddi_document_*` meters are recorded by `DocumentStructureService` when a part of a PDF is read as blocks with images ([langchain.md → Images in a document's parts](langchain.md#images-in-a-documents-parts)). A `reason` of `IMAGE_` followed by an image decoder's refusal (`UNSUPPORTED_FORMAT`, `TOO_MANY_PIXELS`, `OVER_BUDGET`, `BAD_DIMENSIONS`, `UNDECODABLE`, …) is an image that could not be decoded; `IMAGE_DERIVED_CAP`, `IMAGE_QUOTA`, `IMAGE_PER_DOCUMENT_CAP` and `IMAGE_NOT_STORED` are images decoded but not kept. Embedded audio files ([document-handover.md → Embedded audio files](document-handover.md#embedded-audio-files)) use the same two meters: `origin` `EMBEDDED_AUDIO` for one stored, and `reason` `AUDIO_TOO_LARGE`, `AUDIO_OVER_BUDGET`, `AUDIO_DURATION_UNKNOWN` or `AUDIO_TOO_LONG` for one not read, `AUDIO_DERIVED_CAP`, `AUDIO_QUOTA`, `AUDIO_PER_DOCUMENT_CAP` or `AUDIO_NOT_STORED` for one read but not kept. Tags are enum names only: never a file name, a caption or a reference.
+The two `eddi_document_*` meters are recorded by `DocumentStructureService` when a part of a PDF is read as blocks with images ([langchain.md → Images in a document's parts](langchain.md#images-in-a-documents-parts)). A `reason` of `IMAGE_` followed by an image decoder's refusal (`UNSUPPORTED_FORMAT`, `TOO_MANY_PIXELS`, `OVER_BUDGET`, `BAD_DIMENSIONS`, `UNDECODABLE`, …) is an image that could not be decoded; `IMAGE_DERIVED_CAP`, `IMAGE_QUOTA`, `IMAGE_PER_DOCUMENT_CAP` and `IMAGE_NOT_STORED` are images decoded but not kept. Embedded audio files ([document-handover.md → Embedded audio files](document-handover.md#embedded-audio-files)) use the same two meters: `origin` `EMBEDDED_AUDIO` for one stored, and `reason` `AUDIO_TOO_LARGE`, `AUDIO_OVER_BUDGET`, `AUDIO_DURATION_UNKNOWN` or `AUDIO_TOO_LONG` for one not read, `AUDIO_DERIVED_CAP`, `AUDIO_QUOTA`, `AUDIO_PER_DOCUMENT_CAP` or `AUDIO_NOT_STORED` for one read but not kept. The modality bridge ([document-handover.md → The modality bridge](document-handover.md#the-modality-bridge)) counts its refusals on `eddi_document_refused_total` too: `BRIDGE_TURN_BUDGET`, `BRIDGE_UNPRICED`, `BRIDGE_SPEND_<refusal>` (the daily spend gate's refusal, e.g. `BRIDGE_SPEND_USER_DAILY_CEILING`), `BRIDGE_TIMEOUT`, `BRIDGE_FAILED` and `BRIDGE_NOT_CACHED` (a text used but not stored). Tags are enum names only: never a file name, a caption or a reference.
 
-`eddi_document_structure_duration_seconds` is recorded by `DocumentStructureService` each time it extracts a document's structure (a stored one is reused and not timed), tagged with the split strategy that cut it. `eddi_document_blocks_total` is recorded by `DocumentContentAssembler` when a part of a PDF goes to a model as text and figures ([document-handover.md → How a part reaches the model](document-handover.md#how-a-part-reaches-the-model)): `TEXT` for a text block, `IMAGE` for a figure sent, `IMAGE_NAMED` for a figure only named (the model sees no images), `IMAGE_OMITTED` for a figure left out by a cap, `TABLE` for a table written as a table ([document-handover.md → Tables](document-handover.md#tables)). `TABLE_DERIVED_CAP`, `TABLE_QUOTA` and `TABLE_NOT_STORED` on `eddi_document_refused_total` are table files (a long table's CSV, or an `exportTable` file) that were not stored. A prompt rebuilt for a cascade step does not count again.
+`eddi_document_structure_duration_seconds` is recorded by `DocumentStructureService` each time it extracts a document's structure (a stored one is reused and not timed), tagged with the split strategy that cut it. `eddi_document_blocks_total` is recorded by `DocumentContentAssembler` when a part of a PDF goes to a model as text and figures ([document-handover.md → How a part reaches the model](document-handover.md#how-a-part-reaches-the-model)): `TEXT` for a text block, `IMAGE` for a figure sent, `IMAGE_NAMED` for a figure only named (the model sees no images), `IMAGE_OMITTED` for a figure left out by a cap, `TABLE` for a table written as a table ([document-handover.md → Tables](document-handover.md#tables)). `TABLE_DERIVED_CAP`, `TABLE_QUOTA` and `TABLE_NOT_STORED` on `eddi_document_refused_total` are table files (a long table's CSV, or an `exportTable` file) that were not stored. With the modality bridge: `IMAGE_DESCRIBED` / `IMAGE_NOT_DESCRIBED` and `AUDIO_TRANSCRIBED` / `AUDIO_NOT_TRANSCRIBED` for a figure or audio file whose text was or was not put in, and `IMAGE_DESCRIPTION_CACHED` / `AUDIO_TRANSCRIPT_CACHED` for one taken from the cache, at no cost. A prompt rebuilt for a cascade step does not count again.
 
 ### Document Job Metrics
 
@@ -966,6 +966,12 @@ eddi_document_job_duration_seconds          # How long one stage of one run of a
 
 A steady `eddi_document_job_requeued_total` rate means runners keep dying or stalling mid-window; jobs that run out of `eddi.documents.processing.max-attempts` end `FAILED`. No tag carries a file name, a reference or a user id.
 
+```text
+eddi_document_search_total                  # searchDocument calls that searched a document; tag: mode (lexical; semantic once a document index answers)
+```
+
+`eddi_document_search_total` is recorded by `LexicalDocumentSearch` each time `searchDocument` searches a document's text ([document-handover.md → searchDocument](document-handover.md#searchdocumentfile-query-maxresults)), whether or not anything matched; a call refused before the text is read (the per-turn cap, a query that is too long) is not counted. Neither the query nor the file is ever a tag.
+
 ### Document Library Metrics
 
 The personal document library and its tools ([document-handover.md → The personal library](document-handover.md#the-personal-library)).
@@ -973,9 +979,13 @@ The personal document library and its tools ([document-handover.md → The perso
 ```text
 eddi_document_library_documents_total       # Documents put into a library; tag: scope (self, global)
 eddi_document_library_refused_total         # Library operations refused; tag: reason (not_found, ambiguous, withheld, not_owned, library_full, scope_not_offered, turn_limit, unavailable)
+eddi_document_library_audit_lost_total      # Team library operations done without an audit record, because the ledger did not take it; no tag
+eddi_document_library_reaped_total          # Library documents the reaper deleted; tag: reason (expired, removed)
 ```
 
-`eddi_document_library_documents_total` is a counter of saves, not a gauge of what the libraries hold: the attachment store has no deployment-wide count of library documents, and a count kept per node would be wrong after a restart and across nodes. A rising `library_full` rate means users hit `eddi.documents.library.max-per-user` or `.max-total-bytes-per-user`; `withheld` counts files of a turn an input guardrail refused that an agent tried to save or open. No tag carries a title, a document name, a reference or a user id.
+`eddi_document_library_audit_lost_total` should stay at zero. Above it, the [team library audit trail](audit-ledger.md#team-library-records) has gaps.
+
+`eddi_document_library_documents_total` is a counter of saves, not a gauge of what the libraries hold: the attachment store has no deployment-wide count of library documents, and a count kept per node would be wrong after a restart and across nodes. A rising `library_full` rate means users hit `eddi.documents.library.max-per-user` or `.max-total-bytes-per-user`; `withheld` counts files of a turn an input guardrail refused that an agent tried to save or open. `eddi_document_library_reaped_total` counts deletions by the hourly `document-library-reaper` ([scheduling.md](scheduling.md#document-library-reaper)): `expired` for retention, `removed` for soft-removed documents purged after the grace period. No tag carries a title, a document name, a reference or a user id.
 
 ### Outbound HTTP Metrics
 
@@ -1108,7 +1118,7 @@ counter is for deciding, not enforcing.
 **Email channel** ([email-integration.md](email-integration.md#metrics)):
 
 ```text
-eddi_email_inbound_total                    # Inbound mail by outcome; tags: integration, transport (imap), mode (trigger|conversation), outcome (processed|duplicate|unauthenticated|blocked|loop|bounce|throttled|budget|too_large|parse_error|deferred|unroutable|not_addressed|failed)
+eddi_email_inbound_total                    # Inbound mail by outcome; tags: integration, transport (imap), mode (trigger|conversation), outcome (processed|duplicate|unauthenticated|unauthenticated_preamble|blocked|loop|bounce|throttled|budget|too_large|parse_error|deferred|unroutable|not_addressed|failed)
 eddi_email_poll_duration_seconds            # One mailbox poll (timer); tags: integration, transport, mode, outcome (ok|error)
 eddi_email_poll_cursor_resets_total         # UIDVALIDITY changes that restarted a folder scan; tags: integration, transport, mode
 eddi_email_poll_marked_total                # Processed mail marked in the mailbox; tags: integration, transport, mode, result (flagged|moved|flagged_not_moved|nothing)
@@ -1124,8 +1134,12 @@ eddi_email_smime_certificate_days_left      # Days until an email integration's 
 `deferred` mail stays in the mailbox and is retried by a later poll (a temporary authentication result, an agent that
 is not deployed, a busy conversation); `throttled` and `budget` mail waits for the next UTC day or the next poll, and
 the integration's owners hear about it once a day (`eddi_email_outbound_total{kind="notice"}` when a system mailer is
-configured). Every refusal (`unauthenticated`, `blocked`, `loop`, `too_large`, `parse_error`, `unroutable`) is recorded
-in the email ledger and never answered. A `poll_duration` with `outcome=error` is a failed poll (connection, login,
+configured). Every refusal (`unauthenticated`, `unauthenticated_preamble`, `blocked`, `loop`, `too_large`, `parse_error`, `unroutable`) is recorded
+in the email ledger and never answered. `unauthenticated_preamble` is usually genuine mail that fails only because the
+sender's client wrote a MIME preamble and their provider does not sign `Content-Type` (see
+[Email Integration](email-integration.md)); a signed mail whose `Content-Type` was swapped looks the same, which is why
+it is refused. A steady count from the same senders usually names senders who cannot reach the mailbox. A
+`poll_duration` with `outcome=error` is a failed poll (connection, login,
 folder); the integration backs off on its own. `poll_marked{result="nothing"}` means the server takes no custom
 keywords (Exchange Online, some hosters) and no move is configured: polling continues on the cursor and the ledger, and
 `processedAction: move:<folder>` is the fix. `stranded_recovered{outcome="requeued"}` is a claim whose node died before
@@ -1625,14 +1639,16 @@ eddi_provider_throttle_wait_seconds         # Waits sat out on an embedding prov
 Every `eddi_ingestion_*` meter a run records (all but the three `files` meters) carries `knowledgeBase`,
 `source` and `sourceType` (`web`, `upload`, …). `budget_exhausted` adds `scope`: `sourceMonthly`
 (the source's `maxCostPerMonthUsd`) or `tenantMonthly` (the tenant's budget). A throttled or
-budget-stopped run is not a failure: its stop reason says which, and the next run resumes. A budget
-stop deletes nothing; a run whose queued downloads were throttled after a complete listing still
+budget-stopped run is not a failure: its stop reason says which, and the next run resumes. An
+incomplete listing authorizes no deletion by absence, whatever stopped it. A budget stop or a throttle
+met in the drain does not undo the reconciliation of the complete listing before it: such a run still
 removes what that listing no longer saw.
 
 The cursor resets also carry a `reason`:
 `invalid` (the provider rejected the cursor, so the partition was listed again in the same
 run), `resync` (`fullResyncEveryDays` passed), `partition_removed` (the source stopped listing
-a partition), or `operator` (`POST …/sources/{sourceId}/reset-cursor`). A source whose cursor is
+a partition), `removal_pending` (a complete listing could not remove a deleted document, so the
+next listing starts in full to retry; a vault refusal of the store key counts too. A steady rate means one document's removal keeps failing, and every listing starts in full until it succeeds), `drain-failure` (a queued document could not be settled after the feed moved past it, so the next run lists in full), or `operator` (`POST …/sources/{sourceId}/reset-cursor`). A source whose cursor is
 held on every run has a document that fails transiently each time; see
 [rag.md](rag.md#source-connectors-for-contributors).
 

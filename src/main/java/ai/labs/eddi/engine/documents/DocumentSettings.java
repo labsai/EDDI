@@ -9,6 +9,7 @@ import ai.labs.eddi.engine.attachments.LibraryStoreSupport;
 import ai.labs.eddi.engine.documents.job.DocumentJobLimits;
 import ai.labs.eddi.engine.documents.job.DocumentJobRunLimits;
 import ai.labs.eddi.engine.documents.library.LibraryIdentity;
+import ai.labs.eddi.engine.documents.library.LibraryRetention;
 import ai.labs.eddi.engine.documents.spend.DocumentSpendLimits;
 import ai.labs.eddi.modules.ingestion.extract.PdfWindowReader;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -438,6 +439,57 @@ public class DocumentSettings {
         }
     }
 
+    // --- WP-4.4b: lexical searchDocument ---
+
+    /** Most {@code searchDocument} calls one LLM task may make in one turn. */
+    public static final String TOOLS_MAX_SEARCHES_PER_TURN = "eddi.documents.tools.max-searches-per-turn";
+
+    /** {@link #TOOLS_MAX_SEARCHES_PER_TURN} unless set. */
+    public static final int DEFAULT_TOOLS_MAX_SEARCHES_PER_TURN = 5;
+
+    /** The most stored bytes one {@code searchDocument} call reads. */
+    public static final String SEARCH_MAX_SCAN_BYTES = "eddi.documents.search.max-scan-bytes";
+
+    /** {@link #SEARCH_MAX_SCAN_BYTES} unless set: 64 MiB. */
+    public static final long DEFAULT_SEARCH_MAX_SCAN_BYTES = 67_108_864L;
+
+    /**
+     * {@link #TOOLS_MAX_SEARCHES_PER_TURN}. A CDI instance reads the deployment's
+     * configuration on every call, and a value that is not a positive number falls
+     * back to the default; explicit settings ({@link #of}, {@link #none}) return
+     * the default.
+     */
+    public int toolsMaxSearchesPerTurn() {
+        if (explicit) {
+            return DEFAULT_TOOLS_MAX_SEARCHES_PER_TURN;
+        }
+        try {
+            return ConfigProvider.getConfig().getOptionalValue(TOOLS_MAX_SEARCHES_PER_TURN, Integer.class).filter(calls -> calls > 0)
+                    .orElse(DEFAULT_TOOLS_MAX_SEARCHES_PER_TURN);
+        } catch (IllegalArgumentException notANumber) {
+            return DEFAULT_TOOLS_MAX_SEARCHES_PER_TURN;
+        }
+    }
+
+    /**
+     * {@link #SEARCH_MAX_SCAN_BYTES}: a search reads stored text until the next
+     * part would take it past this, then reports the pages it covered. A CDI
+     * instance reads the deployment's configuration on every call, and a value that
+     * is not a positive number falls back to the default; explicit settings return
+     * the default.
+     */
+    public long searchMaxScanBytes() {
+        if (explicit) {
+            return DEFAULT_SEARCH_MAX_SCAN_BYTES;
+        }
+        try {
+            return ConfigProvider.getConfig().getOptionalValue(SEARCH_MAX_SCAN_BYTES, Long.class).filter(bytes -> bytes > 0)
+                    .orElse(DEFAULT_SEARCH_MAX_SCAN_BYTES);
+        } catch (IllegalArgumentException notANumber) {
+            return DEFAULT_SEARCH_MAX_SCAN_BYTES;
+        }
+    }
+
     // --- WP-4.3a: background document jobs ---
 
     /**
@@ -809,5 +861,63 @@ public class DocumentSettings {
         } catch (IllegalArgumentException notANumber) {
             return fallback;
         }
+    }
+
+    // --- WP-5a.4: library retention ---
+
+    /**
+     * Explicit settings only: whether they allow unlimited library retention
+     * ({@link #withUnlimitedRetention()}); a CDI instance reads the property.
+     */
+    private boolean unlimitedRetention;
+
+    /**
+     * A copy of explicit settings that allows unlimited library retention, as
+     * {@value LibraryRetention#ALLOW_UNLIMITED_PROPERTY}{@code =true} would. For
+     * tests and callers holding explicit settings; a CDI instance is returned
+     * unchanged.
+     */
+    public DocumentSettings withUnlimitedRetention() {
+        if (bounds == null) {
+            return this;
+        }
+        DocumentSettings copy = new DocumentSettings(defaults, bounds, explicit);
+        copy.unlimitedRetention = true;
+        return copy;
+    }
+
+    /**
+     * {@value LibraryRetention#ALLOW_UNLIMITED_PROPERTY}: whether an agent may keep
+     * library documents until they are removed ({@code library.retentionDays: 0}).
+     * A CDI instance reads the deployment's configuration on every call; anything
+     * but {@code true} reads as {@code false}.
+     */
+    public boolean libraryUnlimitedRetentionAllowed() {
+        if (bounds != null) {
+            return unlimitedRetention;
+        }
+        return LibraryRetention.unlimitedAllowed();
+    }
+
+    /**
+     * The retention to store on a document an agent with the resolved
+     * {@code library.retentionDays} saves: {@link LibraryRetention#forDocument}
+     * against the deployment's {@value LibraryRetention#RETENTION_DAYS_PROPERTY}.
+     *
+     * @return the document's own retention, {@code null} for the deployment's
+     */
+    public Integer libraryRetentionFor(Integer designerDays) {
+        return LibraryRetention.forDocument(designerDays, libraryLimits().defaultRetentionDays(), libraryUnlimitedRetentionAllowed());
+    }
+
+    /**
+     * {@value LibraryRetention#REMOVAL_GRACE_DAYS_PROPERTY}: days a soft-removed
+     * library document stays restorable. Explicit settings return the default.
+     */
+    public int libraryRemovalGraceDays() {
+        if (bounds != null) {
+            return LibraryRetention.DEFAULT_REMOVAL_GRACE_DAYS;
+        }
+        return LibraryRetention.removalGraceDays();
     }
 }

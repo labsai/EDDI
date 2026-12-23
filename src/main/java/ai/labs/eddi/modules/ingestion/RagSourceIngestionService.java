@@ -7,6 +7,7 @@ package ai.labs.eddi.modules.ingestion;
 import ai.labs.eddi.configs.rag.IRagStore;
 import ai.labs.eddi.configs.rag.model.IngestionSource;
 import ai.labs.eddi.configs.rag.model.KnowledgeBaseStorage;
+import ai.labs.eddi.configs.rag.model.MediaModality;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.org.OrgJobs;
@@ -55,6 +56,7 @@ import java.util.concurrent.Semaphore;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 
 /**
  * Runs a knowledge base's ingestion sources, on demand or on a cron, and keeps
@@ -137,6 +139,7 @@ public class RagSourceIngestionService {
         this.jsonSerialization = jsonSerialization;
         // Asked again by every run under its claim, for the store it acquired.
         pipeline.useRemovalGate(this::requireNoConflictAt);
+        pipeline.useMediaPolicy(this::currentMediaPermit);
     }
 
     /**
@@ -983,7 +986,7 @@ public class RagSourceIngestionService {
         if (!source.isEnabled()) {
             return IngestionReport.skipped(source.effectiveId(), "Source is disabled");
         }
-        String stopped = stoppedSince(ragConfigId, version, source);
+        String stopped = stoppedSince(ragConfigId, version, knowledgeBase, source);
         if (stopped != null) {
             return IngestionReport.skipped(source.effectiveId(), stopped);
         }
@@ -1015,6 +1018,45 @@ public class RagSourceIngestionService {
     }
 
     /**
+     * What the current version lets this source read as media. Throws when that
+     * version cannot be read.
+     */
+    private IngestionPipeline.MediaPermit currentMediaPermit(String ragConfigId, String sourceId) {
+        Optional<RagConfiguration> current = currentKnowledgeBase(ragConfigId);
+        IngestionSource now = current.map(knowledgeBase -> knowledgeBase.findSource(sourceId)).orElse(null);
+        if (now == null) {
+            return IngestionPipeline.MediaPermit.NONE;
+        }
+        return new IngestionPipeline.MediaPermit(
+                now.mediaModalities(current.get().getMultimodal(), pipeline.requiresPaidTierAck()),
+                now.settings().mediaOrDefault().maxMediaBytesOrDefault());
+    }
+
+    /**
+     * What an upload against {@code selected}, a version the editor chose, may
+     * store as media: what both it and the current version allow, under the smaller
+     * size limit. Nothing when the current version cannot be read.
+     */
+    public IngestionPipeline.MediaPermit admissibleMedia(String ragConfigId, RagConfiguration selected,
+                                                         IngestionSource source) {
+        Set<MediaModality> modalities = source.mediaModalities(selected.getMultimodal(), pipeline.requiresPaidTierAck());
+        if (modalities.isEmpty()) {
+            return IngestionPipeline.MediaPermit.NONE;
+        }
+        IngestionPipeline.MediaPermit current;
+        try {
+            current = currentMediaPermit(ragConfigId, source.effectiveId());
+        } catch (RuntimeException e) {
+            LOGGER.warnf(e, "Could not read the current media settings of knowledge base %s; no image is admitted",
+                    LogSanitizer.sanitize(ragConfigId));
+            return IngestionPipeline.MediaPermit.NONE;
+        }
+        return new IngestionPipeline.MediaPermit(
+                modalities.stream().filter(current.modalities()::contains).collect(Collectors.toSet()),
+                Math.min(source.settings().mediaOrDefault().maxMediaBytesOrDefault(), current.maxMediaBytes()));
+    }
+
+    /**
      * Why a schedule that names an older version must not fire, if a newer version
      * stopped it.
      *
@@ -1033,7 +1075,8 @@ public class RagSourceIngestionService {
      *         the newest version cannot be read, so a store hiccup does not drop a
      *         run
      */
-    private String stoppedSince(String ragConfigId, Integer version, IngestionSource scheduled) {
+    private String stoppedSince(String ragConfigId, Integer version, RagConfiguration scheduledKnowledgeBase,
+                                IngestionSource scheduled) {
         String sourceId = scheduled.effectiveId();
         Optional<RagConfiguration> current;
         try {
@@ -1067,6 +1110,14 @@ public class RagSourceIngestionService {
             // scope in full and tombstone, as missing, what the newer version's runs
             // indexed from the new one. A cron-only change keeps the same scope and runs.
             return "Source reads something else in " + newest + " (scheduled version " + version
+                    + "); the schedule is stale";
+        }
+        // Media the newest version no longer lets this source read must not reach a
+        // provider through a schedule that still carries the old permission.
+        boolean paidTier = pipeline.requiresPaidTierAck();
+        if (!now.mediaModalities(current.get().getMultimodal(), paidTier)
+                .containsAll(scheduled.mediaModalities(scheduledKnowledgeBase.getMultimodal(), paidTier))) {
+            return "Source no longer reads all of its media in " + newest + " (scheduled version " + version
                     + "); the schedule is stale";
         }
         Long scheduledCap = scheduled.maxFileBytesOrNull();

@@ -171,6 +171,34 @@ class ConversationMemoryOrgIsolationTest extends MongoTestBase {
 
     @ParameterizedTest(name = "{0}")
     @ValueSource(strings = {"mongo", "postgres"})
+    @DisplayName("in multi mode another org neither sets nor sees the A2A peer mark, and the owner's later write keeps it")
+    void theA2aPeerMarkStaysWithItsOrg(String backend) throws Exception {
+        var store = store(backend);
+        String agentId = newAgentId();
+        OrgTestLayout.inMultiMode(() -> {
+            String id = OrgContext.callAs(ACME, () -> store.storeConversationMemorySnapshot(conversation(agentId, "u-" + agentId, 1)));
+            OrgContext.callAs(BETA, () -> {
+                store.markA2aPeer(id);
+                return null;
+            });
+            OrgContext.callAs(ACME, () -> {
+                assertFalse(store.isA2aPeer(id), "beta's mark reached nothing");
+                var loadedBefore = store.loadConversationMemorySnapshot(id);
+                store.markA2aPeer(id);
+                assertTrue(store.isA2aPeer(id), "the owner's mark");
+                loadedBefore.setPersistedStepCount(ConversationMemorySnapshot.UNKNOWN_PERSISTED_STEP_COUNT);
+                store.storeConversationMemorySnapshot(loadedBefore);
+                assertTrue(store.isA2aPeer(id), "a full write of a snapshot loaded before the mark keeps it");
+                return null;
+            });
+            assertFalse(OrgContext.callAs(BETA, () -> store.isA2aPeer(id)), "beta does not see it");
+            assertEquals("acme", rawOrg(backend, id));
+            return null;
+        });
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"mongo", "postgres"})
     @DisplayName("in multi mode another org finds, counts, changes and deletes none of the conversation")
     void anotherOrgCannotSeeOrChangeTheConversation(String backend) throws Exception {
         var store = store(backend);

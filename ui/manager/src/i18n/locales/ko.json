@@ -370,11 +370,25 @@
     "signA2A": "그룹 대화 메시지에 서명",
     "signA2ADesc": "이 에이전트의 그룹 대화 메시지에 최신 서명 키로 서명합니다",
     "generateSigningKey": "서명 키 생성",
-    "generateSigningKeyHint": "새 Ed25519 키 쌍을 만들어 에이전트의 새 버전으로 저장합니다. 개인 키는 시크릿 볼트에 보관되며, 에이전트는 최신 키로 서명합니다.",
+    "generateSigningKeyHint": "선택한 알고리즘의 새 키 쌍을 만들어 에이전트의 새 버전으로 저장합니다. 개인 키는 시크릿 볼트에 보관되며, 에이전트는 최신 키로 서명합니다. Ed25519는 기존 방식이고, ML-DSA-65와 ML-DSA-87은 양자 내성 방식이며 서명 크기는 약 4KB와 6KB입니다. 에이전트의 최신 키나 최소 알고리즘보다 약한 알고리즘은 선택할 수 없습니다. 첫 ML-DSA 키를 생성하기 전에 클러스터의 모든 노드를 업그레이드하세요.",
     "generateSigningKeySaveFirst": "먼저 변경 사항을 저장하거나 취소하세요. 키는 에이전트의 새 버전으로 저장됩니다.",
     "generateSigningKeyLatestOnly": "키를 생성하려면 최신 버전을 여세요.",
     "signingKeyGenerated": "서명 키 v{{version}}을(를) 생성하여 에이전트의 새 버전으로 저장했습니다.",
     "revokeSigningKey": "폐기",
+    "keyAlgorithm": "서명 알고리즘",
+    "keySuperseded": "대체됨",
+    "supersedeSigningKey": "대체",
+    "supersedeSigningKeyConfirm": "서명 키 v{{version}}을(를) 대체할까요?",
+    "supersedeSigningKeyDesc": "유출되지 않은 키를 퇴역시킬 때 사용합니다. 예를 들어 더 강한 알고리즘으로 옮긴 뒤입니다. 이 키가 서명한 감사 항목은 계속 검증할 수 있으며, 이전 키로 서명된 것으로 보고됩니다. 그룹 대화에서는 짧은 유예 기간이 지나면 서명에 적힌 시각과 관계없이 이 키의 서명이 거부되므로, 진행 중인 토론을 먼저 마치세요. 배포된 에이전트 버전 중 이 키로 서명하는 것이 없어지면 개인 키가 볼트에서 삭제됩니다. 되돌릴 수 없습니다. 키가 유출되었을 수 있다면 대신 폐기하세요.",
+    "signingKeySuperseded": "서명 키 v{{version}}이(가) 대체되었습니다.",
+    "minimumAlgorithm": "최소 서명 알고리즘",
+    "minimumAlgorithmNone": "없음",
+    "minimumAlgorithmDesc": "이보다 약한 키로 만든 이 에이전트의 서명은 그룹 대화에서 거부되고 감사 검증에서는 이전 키로 보고되며, 더 약한 키는 생성할 수 없습니다. 변경하면 즉시 에이전트의 새 버전이 저장됩니다(관리자 전용). 서명하는 에이전트에는 먼저 이 강도 이상의 키가 있어야 합니다.",
+    "lowerMinimumAlgorithmConfirm": "최소 서명 알고리즘을 낮출까요?",
+    "lowerMinimumAlgorithmDesc": "이 에이전트의 더 약한 키로 만든 서명이 다시 허용되고, 더 약한 키를 생성할 수 있게 됩니다. 변경 사항은 에이전트의 새 버전으로 저장되고 감사 원장에 기록됩니다.",
+    "lowerMinimumAlgorithm": "낮추기",
+    "minimumAlgorithmSet": "최소 서명 알고리즘이 {{algorithm}}(으)로 설정되었습니다.",
+    "minimumAlgorithmRemoved": "최소 서명 알고리즘이 제거되었습니다.",
     "keyRevoked": "폐기됨",
     "revokeSigningKeyConfirm": "서명 키 v{{version}}을(를) 폐기할까요?",
     "revokeSigningKeyDesc": "다른 에이전트는 언제 서명되었든 이 키로 서명된 모든 메시지를 더 이상 신뢰하지 않습니다. 개인 키는 보관소에서 삭제됩니다(최선의 노력: 삭제에 실패하면 다시 취소하여 재시도할 수 있습니다). 이 작업은 되돌릴 수 없습니다. 레거시 v0 키를 취소하면 키가 제거됩니다. 취소된 버전 키는 취소됨으로 표시되어 목록에 남습니다. 최신 키라면 새 키를 생성하거나 서명을 끌 때까지 에이전트는 서명을 중단하고, 서명이 켜진 상태의 모든 저장은 거부됩니다.",
@@ -2097,18 +2111,16 @@
     "loadError": "시크릿을 불러올 수 없습니다",
     "allAgents": "모든 에이전트",
     "allowedAgents": "허용된 에이전트",
-    "allowedAgentsHint": "모든 에이전트에 적용하려면 비워 두세요. 에이전트 ID를 추가하면 어떤 에이전트가 이 시크릿을 사용하는지 추적하는 데 도움이 됩니다.",
+    "allowedAgentsHint": "모든 에이전트에 허용하려면 비워 두세요. 에이전트 ID를 지정하면 해당 에이전트만 이 시크릿을 사용할 수 있으며, 기본 적용 모드에서는 다른 모든 에이전트가 거부됩니다.",
     "allowedAgentsLabel": "허용된 에이전트 (선택 사항)",
     "allowedAgentsPlaceholder": "에이전트 ID를 입력하고 Enter를 누르세요 (비어 있음 = 모든 에이전트)",
     "deleteKey": "{{key}} 삭제",
-    "hideValue": "값 숨기기",
     "newValuePlaceholder": "새 시크릿 값…",
     "rotate": "회전",
     "rotateDesc": "새 값을 입력하세요. 기존 참조는 업데이트된 값으로 계속 확인됩니다.",
     "rotateKey": "{{key}} 회전",
     "rotateSuccess": "Secret \"{{key}}\" 회전됨",
     "rotateTitle": "\"{{key}}\" 회전",
-    "showValue": "값 표시",
     "title": "시크릿 저장소",
     "description": "Vault의 암호화된 Secrets를 관리합니다. 값은 노출되지 않습니다.",
     "tenantId": "테넌트 ID",
@@ -2134,7 +2146,7 @@
     "copyRef": "볼트 참조 복사",
     "refCopied": "복사됨: {{ref}}",
     "lastRotated": "최근 변경",
-    "scopeExplanation": "시크릿은 테넌트 단위로 등록되며 모든 에이전트 간 공유됩니다. 구성 내에서 ${vault:keyName} 형태로 참조하세요.",
+    "scopeExplanation": "Secrets는 테넌트별로 범위가 지정됩니다. 구성에서 ${vault:keyName}으로 참조하세요. 각 시크릿에는 사용할 수 있는 에이전트(허용된 에이전트)와 보낼 수 있는 호스트가 지정되며, 기본 적용 모드에서는 목록에 없는 에이전트가 거부됩니다.",
     "creatingFor": "테넌트 \"{{tenant}}\"에 저장 — 모든 에이전트 사용 가능",
     "vaultNotConfigured": "시크릿 볼트가 구성되지 않음",
     "viewDocs": "문서 보기",
@@ -2253,6 +2265,8 @@
     "verify": {
       "entryInvalid": "서명이 일치하지 않음",
       "entryAgentSignatureInvalid": "에이전트 서명이 일치하지 않음",
+      "entryLegacyKey": "이전 에이전트 키",
+      "legacyAgentKeys": "일부 에이전트 서명은 이전 키로 만들어졌습니다. 에이전트가 대체한 키이거나, 현재 적용되는 최소 알고리즘보다 낮은 키입니다. 서명은 검증되었으며 해당 항목에 표시되어 있습니다.",
       "entryUnproven": "검증되지 않음",
       "signatureCount": "불러온 {{total}}개 항목 중 {{count}}개에 서명이 있습니다.",
       "loading": "서명 검증 중…",
@@ -2700,7 +2714,7 @@
       "maxUrls": "최대 페이지",
       "maxUrlsHint": "한 번 실행할 때 읽는 페이지 수, 최대 5000",
       "maxCostPerMonth": "월 비용 한도(USD)",
-      "maxCostPerMonthHint": "한도를 넘게 될 임베딩 전에 실행이 멈춥니다. 비워 두면 이 소스에는 한도가 없습니다",
+      "maxCostPerMonthHint": "한도를 넘게 될 임베딩 전에 실행이 멈춥니다. 비워 두면 이 소스에는 한도가 없습니다. 임베딩 모델에 가격이 있을 때만 적용됩니다(costPerMillionTokens 또는 가격 카탈로그)",
       "noCeiling": "한도 없음",
       "sitemapUrlsSitemapHint": "필수, 쉼표로 구분. 사이트는 첫 번째 사이트맵의 오리진입니다. robots.txt의 사이트맵과 사이트맵 인덱스도 읽습니다",
       "switchTypeTitleOther": "이 소스의 유형을 변경할까요?",
@@ -2726,6 +2740,17 @@
       "resetCursorTitle": "다음 실행에서 라이브러리 전체를 나열할까요?",
       "resetCursorDescription": "실행은 보통 변경된 것만 읽습니다. 변경 피드가 무언가를 놓쳤을 수 있을 때 사용하세요. 다음 실행에서 모든 파일을 다시 읽고 변경된 것만 다시 임베딩합니다. 삭제된 파일은 한 번의 실행이 라이브러리 전체를 나열하고(파일 한도에서 멈춘 실행은 해당하지 않음) 설정된 실행 횟수 동안 그 파일이 없었을 때에만 제거됩니다.",
       "resetCursorConfirm": "재설정"
+    },
+    "media": {
+      "title": "미디어",
+      "off": "꺼짐: 이미지는 색인되지 않습니다 (settings.media)",
+      "kbDisabled": "이 소스에서 켜져 있지만 지식 베이스의 multimodal이 꺼져 있어 미디어가 색인되지 않습니다",
+      "notAcknowledged": "켜져 있지만 acknowledgeProviderProcessing이 설정되지 않아 지식 베이스를 저장할 수 없습니다",
+      "imageSkipped": "이미지를 건너뜁니다: 임베딩 모델이 이미지를 임베딩할 수 없고 보조 모델도 구성되지 않았습니다",
+      "imageFallback": "이미지: 설명 벡터만 저장됩니다. 임베딩 모델이 이미지를 직접 임베딩할 수 없기 때문입니다",
+      "imageMedia": "이미지: 네이티브 이미지 벡터만",
+      "imageCaption": "이미지: 설명 벡터만",
+      "imageBoth": "이미지: 이미지마다 네이티브 이미지 벡터와 설명 벡터"
     },
     "chunkStrategyLegacy": "{{value}} (재귀로 저장됨)",
     "saveBeforeIngest": "먼저 변경 사항을 저장하세요. 문서는 화면의 편집 내용이 아니라 저장된 지식 베이스의 저장소와 임베딩 모델로 수집됩니다.",
@@ -2768,6 +2793,17 @@
       "finishedAt": "종료",
       "cost": "예상 비용",
       "stopReason": "종료 방식",
+      "changeFeed": "변경 피드",
+      "media": "미디어",
+      "mediaCounts": "색인된 이미지: {{segments}}, 설명 없음: {{companionFailed}}, 건너뜀: {{skipped}}",
+      "mediaCallsLabel": "미디어 호출",
+      "mediaCalls": "이미지 임베딩: {{nativeEmbeds}}, 설명 호출: {{captionCalls}} (예상 비용에 포함되지 않음), 다음 실행으로 미룬 설명: {{captionsPending}}",
+      "feedStarted": "소스 전체를 나열하고, 나열 이전 시점부터 변경 사항을 읽기 시작했습니다",
+      "feedNotStarted": "전체 소스를 나열했지만 변경 사항을 읽을 시작 지점을 가져오지 못했습니다. 다음 실행에서 다시 시도합니다",
+      "feedApplied": "마지막 실행 이후 변경된 것만 읽었습니다(피드에 {{changes}}개). 아무것도 나열하지 않았습니다",
+      "feedAppliedThenListed": "변경 사항을 읽은 뒤(피드에 {{changes}}개) 소스 전체를 나열했습니다. 미완료 나열이 남아 있었거나 정기 나열 시점이었습니다",
+      "feedReset": "변경 커서가 만료되었거나 범위와 더 이상 맞지 않아, 새 시작 지점부터 소스 전체를 나열했습니다",
+      "feedStopped": "{{changes}}개 항목 이후 변경 사항 읽기를 멈췄습니다. 다음 실행이 거기서부터 이어 읽으며, 삭제된 것으로 처리된 것은 없습니다",
       "ingested": "수집됨",
       "skipped": "건너뜀",
       "removed": "제거됨",
@@ -2794,12 +2830,12 @@
       "stopCancelled": "일찍 중지 — 취소되었거나, 대체되었거나, 청크 예산에 도달함",
       "throttled": "대기 중(속도 제한)",
       "throttledCount": "{{waiting}}개 대기 중",
-      "stopThrottled": "제공자의 할당량 때문에 일시 중지되었습니다. 제한은 임베딩만 멈추며, 나머지는 나중에 처리되고 그 때문에 실패로 처리되지 않습니다. 목록이 완전했다면 소스나 그 범위를 벗어난 문서는 제거되었습니다",
-      "stopThrottledUntil": "제공자의 속도 제한 때문에 일시 중지되었습니다 — {{time}}부터 다시 요청을 받습니다. 제한은 임베딩만 멈추며, 나머지는 나중에 처리되고 그 때문에 실패로 처리되지 않습니다. 목록이 완전했다면 소스나 그 범위를 벗어난 문서는 제거되었습니다",
+      "stopThrottled": "소스 또는 임베딩 제공자의 속도 제한 때문에 일시 중지되었습니다. 남은 작업은 나중에 처리되며 그 때문에 실패로 처리되지 않습니다. 완전한 목록은 설정된 실행 횟수 동안 없었던 문서나 변경된 범위 밖의 문서를 그래도 제거했습니다",
+      "stopThrottledUntil": "속도 제한 때문에 일시 중지되었습니다 — 소스 또는 임베딩 제공자가 {{time}}부터 다시 요청을 받습니다. 남은 작업은 나중에 처리되며 그 때문에 실패로 처리되지 않습니다. 완전한 목록은 설정된 실행 횟수 동안 없었던 문서나 변경된 범위 밖의 문서를 그래도 제거했습니다",
       "hoursMinutes": "{{hours}}시간 {{minutes}}분",
       "minutesSeconds": "{{minutes}}분 {{seconds}}초",
       "seconds": "{{seconds}}초",
-      "stopBudgetExhausted": "일시 중지됨 — 월 비용 한도에 도달했습니다. 나머지는 이후 실행을 기다리며 삭제된 것으로 처리된 항목은 없습니다"
+      "stopBudgetExhausted": "일시 중지됨 — 월 비용 한도에 도달했습니다. 나머지는 이후 실행을 기다립니다. 완전한 목록은 설정된 실행 횟수 동안 없었던 문서나 변경된 범위 밖의 문서를 그래도 제거했습니다"
     },
     "schedule": {
       "presetCustom": "사용자 지정 cron…",
@@ -3716,6 +3752,7 @@
     "duplicated": "채널을 복제했습니다"
   },
   "channelDetail": {
+    "targetsBroughtBack": "저장된 통합에는 대상 {{targets}}이(가) 더 이상 없지만 저장하지 않은 라우팅에는 남아 있습니다. 저장하면 다시 생깁니다. 저장하기 전에 대상을 확인하세요.",
     "saveSuccess": "채널이 저장되었습니다",
     "addTarget": "대상 추가",
     "addTrigger": "트리거 추가…",
@@ -3963,7 +4000,13 @@
       "incident_other": "{{failureClass}}: 에이전트 {{count}}개, {{from}} ~ {{to}}",
       "loadMore": "더 보기",
       "incident_one": "{{failureClass}}: 에이전트 {{count}}개, {{from}} ~ {{to}}",
-      "emptyStatus": "이 배포에서는 아직 에이전트 상태를 계산하지 않아 상태 필터와 일치하는 에이전트가 없습니다."
+      "emptyStatus": "이 배포에서는 아직 에이전트 상태를 계산하지 않아 상태 필터와 일치하는 에이전트가 없습니다.",
+      "subtitle": "어떤 에이전트가 제 역할을 하고 있고, 어떤 에이전트를 먼저 살펴야 하는지 보여 줍니다.",
+      "loadError": "에이전트 상태를 불러오지 못했습니다.",
+      "noAgents": "아직 표시할 에이전트가 없습니다",
+      "noAgentsHint": "볼 수 있는 에이전트가 여기에 나타나며, 사람들이 대화할수록 상태 정보가 채워집니다.",
+      "emptyFiltered": "다른 상태를 선택하거나 필터를 해제해 모든 에이전트를 보세요.",
+      "statusesUncalculated": "이 배포에서는 아직 상태가 계산되지 않습니다."
     },
     "measures": {
       "agentFailureRate": "에이전트로 인한 실패",
@@ -3988,7 +4031,8 @@
       "distinctUsers": "고유 사용자",
       "returningUserShare": "재방문 사용자",
       "turnsPerSession": "세션당 턴",
-      "apdexWithT": "응답 시간(Apdex, T = {{t}})"
+      "apdexWithT": "응답 시간(Apdex, T = {{t}})",
+      "apdexNoT": "응답 시간(Apdex)"
     },
     "sections": {
       "reliability": "신뢰성",
@@ -4065,7 +4109,9 @@
     },
     "markers": {
       "title": "이 기간의 변경 사항"
-    }
+    },
+    "loadError": "에이전트 상태를 불러오지 못했습니다.",
+    "noTrendSection": "이 섹션에 최소 이틀치 데이터가 쌓이면 추세가 표시됩니다."
   },
   "hitl": {
     "loadingApprovalDetails": "승인 세부 정보를 불러오는 중…",
@@ -4154,7 +4200,8 @@
     "argsViewFields": "필드",
     "argsViewJson": "JSON",
     "argsViewRaw": "원본",
-    "amendRedactedMarker": "수정한 인수에 아직 <REDACTED>가 있습니다. 실제 값으로 바꾸거나 수정 없이 승인하세요. 수정 내용은 작성한 그대로 전송됩니다."
+    "amendRedactedMarker": "수정한 인수에 아직 <REDACTED>가 있습니다. 실제 값으로 바꾸거나 수정 없이 승인하세요. 수정 내용은 작성한 그대로 전송됩니다.",
+    "sendOutTruncated": "메일 본문이 미리보기보다 깁니다. 보지 않은 내용은 승인할 수 없습니다."
   },
   "hitlReview": {
     "approveEdited": "수정 후 승인",
@@ -4218,6 +4265,20 @@
       "EXECUTION_INTERRUPTED": "중단됨",
       "ERROR": "오류",
       "AWAITING_HUMAN": "사람 응답 대기 중"
+    },
+    "health": {
+      "title": "에이전트 상태",
+      "window": "최근 7일",
+      "all": "모든 에이전트",
+      "error": "에이전트 상태를 불러오지 못했습니다.",
+      "empty": "아직 평가할 에이전트가 없습니다. 사람들이 에이전트와 대화하면 상태 정보가 채워집니다.",
+      "unrated": "이 배포에서는 아직 상태가 계산되지 않습니다.",
+      "allClear": "지금은 주의가 필요한 에이전트가 없습니다.",
+      "needsLook": "확인 필요",
+      "allClearPartial": "지금까지 평가된 에이전트 중 주의가 필요한 에이전트는 없습니다. 평가되지 않은 에이전트가 더 있습니다.",
+      "alertsIncomplete": "열려 있는 상태 알림 일부를 불러오지 못해 표시된 개수가 실제보다 적을 수 있습니다.",
+      "openAlerts_one": "열린 상태 알림 {{count}}개",
+      "openAlerts_other": "열린 상태 알림 {{count}}개"
     }
   },
   "gdpr": {
@@ -6201,8 +6262,15 @@
       "targetAddressNotReceived": "메일함이 받을 수 있도록 대상 주소는 별칭 중 하나이거나 메일함 주소의 플러스 주소여야 합니다.",
       "targetAddressDuplicate": "각 대상 주소는 하나의 대상만 가리킬 수 있습니다.",
       "targetAllowedSendersInvalid": "대상의 각 허용 발신자는 user@domain, *@domain 또는 *@*.domain이어야 합니다.",
+      "consultableUnknown": "대상이 상담할 수 있는 각 대상은 이 통합의 다른 대상 이름이어야 합니다.",
+      "consultableSelf": "대상은 자신의 에이전트에게 상담할 수 없습니다.",
+      "consultableNotAgent": "에이전트 대상만 상담하거나 상담받을 수 있습니다. 그룹 토론은 자체 구성원에게 상담합니다.",
+      "consultableTooMany": "한 대상은 최대 {{max}}개의 다른 대상에게 상담할 수 있습니다.",
+      "consultableDuplicate": "상담 대상은 한 번만 지정할 수 있습니다.",
+      "consultableObserver": "관찰자에게는 상담할 수 없습니다. 지정 가능한 대상만 상담할 수 있습니다.",
       "smimeConnectionRequired": "서명 'required'에는 서명 연결이 필요합니다. 없으면 보내는 모든 메일이 보류됩니다.",
-      "smimeConnectionInvalid": "연결 이름에는 문자, 숫자, '.', '_', '-'만 쓸 수 있습니다."
+      "smimeConnectionInvalid": "연결 이름에는 문자, 숫자, '.', '_', '-'만 쓸 수 있습니다.",
+      "smimeNeedsSmtpHost": "서명은 SMTP 릴레이로 보내는 메일에 적용됩니다. SMTP 호스트를 입력하거나 서명을 끄세요."
     },
     "warning": {
       "openTrigger": "저장했지만 인터넷의 누구나 이 에이전트를 실행시킬 수 있습니다. 발신자 허용 목록이 없고 인증되지 않은 메일도 처리됩니다.",
@@ -6215,12 +6283,16 @@
       "ruleCallsRefused": "저장되었습니다. 승인 정책이 있는 대상에 규칙 기반 HTTP 또는 MCP 호출이 있습니다. 읽기 전용 도구에 포함되지 않으면 메일 턴은 이를 거부합니다.",
       "readOnlyEverything": "저장되었지만 승인 정책이 있는 대상의 읽기 전용 도구 패턴이 모든 도구와 일치합니다(예: *). 메일 턴의 도구 호출은 이메일 게이트의 승인을 기다리지 않습니다. 대신 읽기 전용 도구를 개별적으로 지정하세요. 에이전트 자체의 도구 승인은 계속 적용됩니다.",
       "mailboxNotLinked": "저장되었지만 메일함이 아직 전용 메일함 연결에 연결되지 않아 읽을 수 없습니다. 관리자가 연결 → 메일함 권한에서 연결합니다.",
+      "consultNotEnabled": "저장했지만, 상담 대상을 지정한 대상의 에이전트가 위임할 수 없습니다. 기본 제공 도구를 켜고 에이전트의 기본 제공 도구 허용 목록에 converse_with_agent를 추가하세요.",
+      "consultOwnerCannotUse": "저장했지만 통합 소유자가 상담 대상의 에이전트를 사용할 수 없어 해당 상담은 거부됩니다. 메일에서는 관리자 역할이나 팀 공유가 인정되지 않으므로 에이전트를 소유자에게 직접 공유하세요.",
       "smimeNoCertificate": "저장했지만 메일이 서명 없이 나갑니다. S/MIME 서명이 켜져 있으나 SMIME_SIGNING 연결이 지정되지 않았습니다. S/MIME 서명에서 연결을 추가하거나 서명을 끄세요.",
       "smimeCertificateUnusable": "저장했지만 S/MIME 인증서로 이 메일함의 메일에 서명할 수 없습니다(주소 불일치, 키 용도 누락, 만료 또는 불완전한 체인). 그래서 메일이 서명 없이 나갑니다.",
       "smimeCertificateExpiring": "저장했습니다. S/MIME 인증서가 30일 이내에 만료됩니다. 갱신하고 SMIME_SIGNING 연결을 업데이트하세요.",
       "smimeUntrustedChain": "저장했지만 S/MIME 인증서가 공개적으로 신뢰할 수 있는 루트로 이어지지 않아, 수신자의 메일 클라이언트에서 서명이 신뢰할 수 없다고 표시됩니다.",
       "replyReviewNoInternalDomains": "저장했습니다. 답장 검토가 외부 답장으로 설정되었지만 내부 도메인이 없어 모든 답장이 검토를 기다립니다.",
       "anonymousTools": "저장했습니다. 미인증 메일이 처리됩니다: 대상 에이전트의 모든 도구로 익명 실행됩니다. 검토에서 해제된 미인증 메일은 예외로 읽기 전용 도구로 제한됩니다.",
+      "addressedNeedsSignedTo": "저장했지만 “{{productName}}을(를) 수신자로 지정한 메일만” 설정은 발신자의 메일 제공업체가 서명한 받는 사람(To)만 읽습니다. 제공업체가 To에 서명하지 않는 발신자가 메일함으로 보낸 첫 메일은 수신 지정 아님으로 기록되고 답장을 받지 못합니다.",
+      "guardedPathForeignHost": "저장했지만 이 통합이 대상으로 하는 에이전트에 이메일 에스컬레이션 가드가 보호하는 경로에 다른 시스템의 호스트에서 쓰는 HTTP 호출이 있습니다. 메일로 시작된 턴에서는 실행 시 이 호출이 거부됩니다.",
       "replyAudienceThread": "저장했습니다. 답장이 스레드의 허용된 수신자에게 참조로 전달됩니다. 에이전트가 조회한 내용도 그들에게 전달되며, 이 통합은 사람별 장기 기억을 보관하지 않습니다."
     },
     "defaultTargetHint": "기본 대상은 플러스 태그(invoices+urgent@…)나 제목이 다른 대상의 트리거와 일치하지 않는 모든 메일을 받습니다. 생성 후 대상을 더 추가할 수 있습니다.",
@@ -6236,6 +6308,7 @@
     "repliesSection": "답장",
     "smtpHost": "SMTP 호스트",
     "smtpHostHint": "필수. 연결의 허용 목록에 smtp://<host>:587 또는 smtps://<host>도 포함되어야 하며, 같은 자격 증명으로 로그인합니다.",
+    "smtpHostHintOptional": "연결의 허용 목록에 smtp://<host>:587 또는 smtps://<host>도 포함되어야 하며, 같은 자격 증명으로 로그인합니다.",
     "smtpPort": "SMTP 포트",
     "fromName": "발신자 이름",
     "fromNameHint": "모든 답장에서 메일함 주소 옆에 표시됩니다.",
@@ -6275,7 +6348,7 @@
     "actWhen": "처리 대상",
     "actWhenAddressed": "{{productName}}을(를) 수신자로 지정한 메일만",
     "actWhenAlways": "모든 메일",
-    "actWhenHint": "수신 지정: {{productName}}이(가) 보낸 메일에 대한 답장, 발신자 본인의 본문에서 대상을 멘션(@finance), 또는 메일함이 새로 받는 사람(To)에 추가된 경우입니다. 그 밖의 메일(다른 사람의 스레드에서 메일함이 참조(Cc)에만 있는 경우 등)은 수신 지정 아님으로 기록되고 아무것도 실행되지 않습니다. 이는 노이즈 필터이며, 누가 에이전트를 실행할 수 있는지는 여전히 발신자 설정이 결정합니다.",
+    "actWhenHint": "수신 지정: {{productName}}이(가) 보낸 메일에 대한 답장, 발신자 본인의 본문에서 대상을 멘션(@finance), 또는 메일함이 새로 받는 사람(To)에 추가된 경우입니다. 그 밖의 메일(다른 사람의 스레드에서 메일함이 참조(Cc)에만 있는 경우 등)은 수신 지정 아님으로 기록되고 아무것도 실행되지 않습니다. 이는 노이즈 필터이며, 누가 에이전트를 실행할 수 있는지는 여전히 발신자 설정이 결정합니다. 발신자의 메일 제공업체가 서명한 받는 사람(To)만 인정됩니다. 제공업체가 To에 서명하지 않으면 메일함으로 온 첫 메일은 수신 지정 아님으로 처리되어 답장을 받지 못합니다.",
     "aliases": "별칭",
     "aliasesHint": "이 메일함으로 배달되는 다른 주소(별칭, 배포 목록)를 쉼표로 구분해 최대 20개까지 입력합니다. 메일함 자체의 주소로 취급되어, 이 주소로 온 메일은 수신 지정이 되고 이 주소에서 온 메일은 무시됩니다.",
     "targetMentions": "멘션",
@@ -6302,10 +6375,14 @@
       "readOnlyHint": "메일이 이메일 게이트의 승인 없이 사용할 수 있는 도구 승인 패턴(예: http.get:* 또는 lookup_order). {{productName}}는 무엇이 변경을 일으키는지 알 수 없으므로 아무것도 변경하지 않는 도구만 등록하세요. 에이전트 자체의 도구 승인은 계속 적용됩니다.",
       "rejectedReplyLabel": "거부 시 답장",
       "rejectedReplyPlaceholder": "요청이 승인되지 않았습니다.",
-      "rejectedReplyHint": "대화 모드에서만 전송됩니다. 트리거 모드는 답장하지 않습니다."
+      "rejectedReplyHint": "대화 모드에서만 전송됩니다. 트리거 모드는 답장하지 않습니다.",
+      "sendOutTarget": "발송 대상 (이 에이전트가 sendMail 사용)",
+      "sendOutTargetHint": "역할이 발송을 허용하는 발신자의 경우, 발송이 켜져 있으면: 에이전트가 허용된 수신자에게 보낼 수 있으며, 외부 발송은 모두 사람이 승인합니다."
     },
     "mailboxLinked": "이 메일함은 연결에 연결되어 있습니다.",
     "mailboxNotLinked": "이 메일함은 아직 연결에 연결되지 않아 읽을 수 없습니다. 연결 → 메일함 권한에서 연결하세요.",
+    "targetConsultable": "상담 가능 대상",
+    "targetConsultableHint": "다른 에이전트 대상의 이름입니다. 이 에이전트가 답하는 메일이 그중 하나도 지목하면(@legal) 에이전트는 그 대상에게 물어보고 스레드에는 직접 답합니다. 상담받는 에이전트는 질문만 보며 발신자의 기억은 보지 못하고, 이메일 채널은 상담받는 대화에서 답장을 보내지 않습니다. 에이전트의 기본 제공 도구에 converse_with_agent가 있어야 합니다.",
     "selfTest": {
       "finding": {
         "dkimAligned": "DKIM이 사용자의 도메인으로 서명합니다",
@@ -6338,6 +6415,7 @@
       "sendFailed": "테스트 메일을 보낼 수 없었습니다.",
       "sentSigned": "(S/MIME 서명하여 보냄)",
       "sentUnsigned": "(서명 없이 보냄)",
+      "earlierSettings": "이 테스트는 페이지를 마지막으로 저장하거나 새로 고치기 전에 시작되었습니다. 시작할 때 저장된 설정을 반영하며, 여기에 표시된 설정과 다를 수 있습니다.",
       "title": "발송 상태 자체 테스트"
     },
     "sendingSection": "발송(SMTP)",
@@ -6414,6 +6492,165 @@
     "discard": "취소",
     "unauthenticated": "인증되지 않은 메일",
     "otherSenders": "기타 인증된 발신자"
+  },
+  "emailSendOut": {
+    "unappliedBlocksSave": "먼저 발신 설정의 변경 사항을 적용하거나 취소하세요. 채널을 저장하면 사라집니다.",
+    "loading": "발송 설정을 불러오는 중…",
+    "saved": "발송 설정을 버전 {{version}}(으)로 저장했습니다.",
+    "nothingChanged": "변경된 내용이 없습니다.",
+    "conflict": "그 사이에 누군가 이 통합을 변경했습니다. 설정을 다시 불러왔으니 확인하고 다시 적용하세요.",
+    "title": "제3자 발송",
+    "summaryOn": "켜짐: 발송 대상은 허용된 {{patterns}}개의 주소 패턴으로 메일을 보낼 수 있으며, 내부 도메인 밖으로의 모든 발송은 사람의 승인을 기다립니다.",
+    "summaryOff": "꺼짐: 이 통합의 어떤 에이전트도 발신자 외에는 메일을 보낼 수 없습니다.",
+    "enabled": "발송 허용",
+    "recipients": "외부 수신자 (한 줄에 하나)",
+    "recipientsHint": "에이전트는 이 목록 밖의 주소로는 절대 보낼 수 없습니다. *@domain보다 정확한 주소를 권장합니다. 요청자는 에이전트가 아닌 엔진이 참조로 넣습니다.",
+    "internalDomains": "내부 도메인 (한 줄에 하나)",
+    "approveInternal": "내부 발송 승인",
+    "approve": {
+      "every": "매번",
+      "new": "주소로의 첫 발송만",
+      "never": "안 함"
+    },
+    "maxPerDay": "하루 발송 수",
+    "maxPerDayInvalid": "1에서 500 사이의 정수, 또는 현재 한도를 유지하려면 비워 두세요.",
+    "replyWindow": "답장 수락 기간",
+    "externalAlways": "내부 도메인 밖의 주소로 보내는 메일은 수신자, 제목, 본문에 묶여 항상 사람이 승인합니다.",
+    "copyRequester": "요청자 참조(Cc)",
+    "allowReplies": "수신자의 답장 수락 (별도의 대화에서, 도구 없이, 승인 대기)",
+    "saveFirst": "먼저 다른 변경 사항을 저장하거나 취소하세요. 발송 설정은 따로 적용됩니다.",
+    "reason": "이유 (감사 로그용)",
+    "apply": "발송 변경 적용",
+    "discard": "취소"
+  },
+  "mailControl": {
+    "tabSettings": "설정",
+    "tabMailControl": "메일 제어",
+    "views": "통합 보기",
+    "pointer": "발신자 목록, 역할, 승인, 외부 발송은 메일 제어 탭에 있습니다.",
+    "open": "메일 제어 열기",
+    "viewOnly": "이 통합을 볼 수는 있지만 변경할 수는 없습니다.",
+    "saveFirst": "먼저 설정 보기의 변경 사항을 저장하거나 취소하세요. 여기의 각 섹션은 따로 적용됩니다.",
+    "saved": "버전 {{version}}(으)로 저장했습니다.",
+    "conflict": "그사이 누군가 이 통합을 변경했습니다. 변경 사항을 유지한 채 다시 불러왔으니 확인하고 다시 적용하세요.",
+    "discard": "취소",
+    "senders": {
+      "title": "발신자 목록",
+      "description": "누가 에이전트를 실행할 수 있는지. 모든 변경은 새 버전이 되며 사유와 함께 감사 기록됩니다."
+    },
+    "roles": {
+      "title": "발신자 역할",
+      "description": "누가 말했는지가 중요합니다. 인증된 각 발신자의 역할이 어디까지 닿을 수 있는지."
+    },
+    "approval": {
+      "title": "실행 전 승인",
+      "description": "에이전트 대상별로, 에이전트가 실행하기 전에 사람을 기다리는 메일 턴을 정합니다.",
+      "apply": "승인 변경 적용",
+      "noTargets": "아직 대상이 없습니다. 설정 보기에서 추가하세요.",
+      "unnamed": "이름 없는 대상",
+      "groupTarget": "그룹 대상에는 이메일 승인 게이트가 없으며, 구성원 자체의 승인이 적용됩니다."
+    },
+    "sendOut": {
+      "title": "제3자 발송",
+      "description": "발송 에이전트가 메일을 보낼 수 있는 유일한 주소와 각 발송의 승인 방식."
+    },
+    "gate": {
+      "title": "게이트 설정",
+      "description": "발신자 인증, 발신자별 한도와 비용 한도, 회신 브레이크.",
+      "apply": "게이트 설정 적용"
+    },
+    "waiting": {
+      "title": "사람의 처리 대기",
+      "description": "이 통합의 일시 중지된 메일 턴과 발송.",
+      "body": "실행 전에 승인을 기다리는 메일 턴과 제3자 발송은 모든 승인의 단일 대기열인 승인 페이지에서 결정됩니다.",
+      "open": "승인 페이지 열기"
+    },
+    "policy": {
+      "title": "정책 요약",
+      "description": "메일로 누가 무엇을 할 수 있는지 쉬운 말로 — 저장된 구성에서 도출했습니다.",
+      "storedOnly": "저장된 버전 {{version}}을(를) 설명합니다. 아직 적용되지 않은 변경은 포함되지 않습니다.",
+      "loading": "정책을 읽는 중…",
+      "error": "정책 요약을 읽을 수 없습니다.",
+      "retry": "다시 시도",
+      "group": {
+        "senders": "보낼 수 있는 사람",
+        "roles": "발신자 역할",
+        "targets": "대상",
+        "replies": "답장",
+        "sendOut": "제3자 발송"
+      },
+      "subject": {
+        "role": "역할 {{role}}",
+        "default": "기타 인증된 발신자(역할 default)",
+        "anonymous": "인증되지 않은 발신자(역할 anonymous)"
+      },
+      "listEmpty": "없음",
+      "statement": {
+        "senders": {
+          "open": "누구나 보낼 수 있습니다: 허용 목록이 비어 있습니다.",
+          "allowlistHeld": "허용 목록에 있는 발신자만 에이전트에 도달합니다. 알 수 없는 발신자의 메일은 검토를 위해 보류됩니다.",
+          "heldUnlessUnauthenticated": "알 수 없는 발신자의 메일이 인증에도 실패하면 보류되지 않고 삭제됩니다. 해제할 것이 없습니다.",
+          "releasedAnonymously": "알 수 없는 발신자의 인증되지 않은 메일은 보류됩니다. 해제되면 대상의 읽기 전용 도구만으로 익명으로 실행됩니다.",
+          "allowlistDropped": "허용 목록에 있는 발신자만 에이전트에 도달합니다. 알 수 없는 발신자의 메일은 삭제됩니다.",
+          "blocklist": "차단 목록에 있는 발신자의 메일은 항상 삭제됩니다.",
+          "unauthenticatedHeld": "발신자를 인증할 수 없는(DMARC 정렬 DKIM) 메일은 검토를 위해 보류됩니다. 해제되면 대상의 읽기 전용 도구만으로 익명으로 실행됩니다.",
+          "unauthenticatedDropped": "발신자를 인증할 수 없는(DMARC 정렬 DKIM) 메일은 삭제됩니다.",
+          "unauthenticatedRuns": "발신자를 인증할 수 없는 메일도 역할 anonymous로, 메모리 없이 실행됩니다.",
+          "unauthenticatedRunsWithTools": "발신자를 인증할 수 없는 메일도 익명으로, 메모리 없이, 에이전트의 모든 도구로 실행됩니다."
+        },
+        "roles": {
+          "none": "발신자 역할이 없습니다: 통과한 모든 발신자가 에이전트 자체 도구로 모든 대상에 도달합니다.",
+          "unrestricted": "{{subject}}은(는) 에이전트 자체 도구로 모든 대상에 도달할 수 있습니다.",
+          "reachAll": "{{subject}}은(는) 모든 대상에 도달할 수 있습니다.",
+          "reachNone": "{{subject}}은(는) 어떤 대상에도 도달할 수 없습니다.",
+          "reachOnly": "{{subject}}은(는) {{targets}}에만 도달할 수 있습니다.",
+          "noTools": "{{subject}}은(는) 도구를 사용할 수 없습니다.",
+          "toolsOnly": "{{subject}}은(는) 다음 도구만 사용할 수 있습니다: {{tools}}.",
+          "cap": "{{subject}}: 발신자당 하루 메일 한도 {{n}}.",
+          "approvalMixed": "{{subject}}: 작업에 승인이 필요한지는 대상에 따라 다릅니다(대상 참조).",
+          "approvalNone": "{{subject}}: 에이전트가 묻지 않고 동작합니다(에이전트 자체 도구 승인만 적용).",
+          "approvalActions": "{{subject}}: 작업에는 승인이 필요합니다.",
+          "approvalFirstContact": "{{subject}}: 발신자의 첫 메일은 승인을 기다리며, 작업에는 승인이 필요합니다.",
+          "approvalEveryTurn": "{{subject}}: 모든 메일은 에이전트 실행 전에 승인을 기다립니다.",
+          "sendOut": "{{subject}}은(는) 발송 에이전트에 제3자에게 메일을 보내도록 요청할 수 있습니다."
+        },
+        "targets": {
+          "group": "{{target}}은(는) 그룹입니다: 그룹 차례는 승인이 필요한 도구를 실행하지 않습니다.",
+          "approvalNone": "{{target}}: 메일 게이트가 묻지 않고 에이전트가 동작합니다.",
+          "approvalActions": "{{target}}: 읽기 전용 도구를 제외한 모든 작업이 승인을 기다립니다.",
+          "approvalFirstContact": "{{target}}: 발신자의 첫 메일은 승인을 기다리며, 읽기 전용 도구를 제외한 모든 작업이 승인을 기다립니다.",
+          "approvalEveryTurn": "{{target}}: 모든 메일은 에이전트 실행 전에 승인을 기다리며, 읽기 전용 도구를 제외한 모든 작업이 승인을 기다립니다.",
+          "readOnlyTools": "{{target}}: 묻지 않고 실행되는 읽기 전용 도구: {{tools}}.",
+          "allowedSenders": "{{target}}은(는) 자신이 나열한 발신자만 받습니다.",
+          "sendOut": "{{target}}은(는) 발송 대상입니다."
+        },
+        "replies": {
+          "none": "트리거 모드: {{productName}}는 발신자에게 답장하지 않습니다.",
+          "reviewNever": "답장은 검토 없이 발송됩니다.",
+          "reviewAlways": "모든 답장은 발송 전에 검토를 기다립니다.",
+          "reviewFirstContact": "발신자의 첫 메일에 대한 답장은 발송 전에 검토를 기다립니다.",
+          "reviewExternal": "내부 도메인 밖의 주소로 가는 답장은 발송 전에 검토를 기다립니다."
+        },
+        "sendOut": {
+          "off": "제3자에게 메일이 발송되지 않습니다.",
+          "unreachable": "제3자 발송이 켜져 있지만 요청할 수 있는 역할이 없거나 발송 대상이 없어 아무것도 발송되지 않습니다.",
+          "repliesToEarlier": "이전에 보낸 메일에 대한 인증된 답장은 답장 기간 내에는 도구 없는 별도 대화로 전달되며 에이전트가 실행되기 전에 승인을 기다립니다. 그 메일을 보낸 에이전트가 여전히 이 통합의 대상이어야 합니다.",
+          "on": "발송 에이전트는 {{roles}}의 요청이 있을 때 수신자 목록의 주소로만 메일을 보낼 수 있습니다. 내부 도메인 밖으로의 발송은 모두 사람이 승인합니다.",
+          "internalEvery": "내부 발송도 모두 승인됩니다.",
+          "internalNever": "내부 발송에는 승인이 필요 없습니다.",
+          "internalNew": "내부 주소로의 첫 발송은 승인됩니다.",
+          "cap": "하루 발송 한도: {{n}}.",
+          "replies": "수신자의 답장은 허용 목록 밖에서 와도 도구 없는 별도의 대화로 들어가며, 에이전트 실행 전에 승인을 기다립니다."
+        }
+      }
+    },
+    "stale": "이것은 버전 {{version}}이며 현재 버전은 {{current}}입니다. 일부 섹션은 현재 버전을, 나머지는 이 버전을 보여 줍니다.",
+    "openCurrent": "현재 버전 열기",
+    "accessLoading": "이 통합으로 할 수 있는 작업을 확인하는 중…",
+    "accessUnknown": "이 통합에 대한 접근 권한을 확인할 수 없어 아무것도 표시하지 않습니다.",
+    "redacted": "이 통합에는 볼 수 없는 자격 증명이 있어 전체를 저장할 수 없습니다. 관리자에게 이 변경을 적용하거나 자격 증명을 볼트 참조로 바꿔 달라고 요청하세요.",
+    "unapplied": "적용되지 않은 변경 사항",
+    "unappliedBlocksSave": "먼저 메일 제어 탭의 변경 사항을 적용하거나 취소하세요. 연동을 저장해도 반영되지 않습니다."
   },
   "feedback": {
     "title": "피드백",
@@ -6649,7 +6886,15 @@
       "lt": "보다 작음",
       "lte": "이하",
       "contains": "포함함"
-    }
+    },
+    "sourceHealthShort": "에이전트 상태",
+    "sourceHealth": "에이전트 상태가 나빠짐",
+    "healthTrigger": {
+      "STATUS_CHANGE": "상태 등급이 나빠짐",
+      "BURN_RATE": "실패가 오류 예산을 소진함",
+      "CRITICAL_TREND": "핵심 지표가 유의미하게 나빠짐"
+    },
+    "healthStatusesHint": "다음으로 바뀌면 알림(선택 없음: 둘 다)"
   },
   "groupLearning": {
     "betToggle": "베팅으로 등록",

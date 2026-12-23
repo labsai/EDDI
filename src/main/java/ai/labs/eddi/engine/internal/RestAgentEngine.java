@@ -36,6 +36,7 @@ import ai.labs.eddi.engine.memory.ConversationLogGenerator;
 import ai.labs.eddi.engine.memory.ConversationMemoryTail;
 import ai.labs.eddi.engine.memory.ConversationMemoryUtilities;
 import ai.labs.eddi.engine.org.OrgBound;
+import ai.labs.eddi.secrets.SecretResolver;
 import ai.labs.eddi.secrets.sanitize.SecretRedactionFilter;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot.ConversationStepSnapshot;
@@ -84,6 +85,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 
 import static ai.labs.eddi.engine.internal.RestAgentManagement.KEY_LANG;
 import static ai.labs.eddi.engine.model.Context.ContextType.string;
@@ -238,7 +240,11 @@ public class RestAgentEngine implements IRestAgentEngine {
             }
             Throwable refusal = AgentConfigurationRefusal.find(e);
             if (refusal != null) {
-                return configurationRefused(agentId, refusal);
+                return configurationRefused(agentId, refusal, callerSeesConfigurationDetail(agentId));
+            }
+            Response secretRefusal = startSecretRefusal(agentId, e, () -> callerSeesConfigurationDetail(agentId));
+            if (secretRefusal != null) {
+                return secretRefusal;
             }
             if (AgentStartFailure.find(e) != null) {
                 return startTurnFailed(agentId, e);
@@ -256,7 +262,11 @@ public class RestAgentEngine implements IRestAgentEngine {
             }
             Throwable refusal = AgentConfigurationRefusal.find(e);
             if (refusal != null) {
-                return configurationRefused(agentId, refusal);
+                return configurationRefused(agentId, refusal, callerSeesConfigurationDetail(agentId));
+            }
+            Response secretRefusal = startSecretRefusal(agentId, e, () -> callerSeesConfigurationDetail(agentId));
+            if (secretRefusal != null) {
+                return secretRefusal;
             }
             throw e;
         }
@@ -294,16 +304,138 @@ public class RestAgentEngine implements IRestAgentEngine {
      * say turn already reports the same sentence in its {@code taskErrors}.
      */
     static Response configurationRefused(String agentId, Throwable refusal) {
-        String message = SecretRedactionFilter.redact(String.valueOf(refusal.getMessage()));
-        if (message.length() > MAX_REFUSAL_MESSAGE_CHARS) {
-            message = message.substring(0, MAX_REFUSAL_MESSAGE_CHARS) + "...";
-        }
+        return configurationRefused(agentId, refusal, true);
+    }
+
+    /**
+     * {@link #configurationRefused(String, Throwable)}, telling the reason only to
+     * a caller who may see how the agent is configured.
+     *
+     * @param detailed
+     *            whether the caller is an administrator, or an editor who may view
+     *            this agent's configuration. Anyone else may start a conversation
+     *            (an {@code eddi-user}, or an editor who holds only USE on the
+     *            agent) but must not be shown the agent's vault reference names,
+     *            its id or the administrator call that fixes it: they get the code
+     *            and a generic sentence, and the full reason goes to the server log
+     *            as before.
+     */
+    static Response configurationRefused(String agentId, Throwable refusal, boolean detailed) {
+        String message = boundedRefusalMessage(refusal);
         LOGGER.warnf("Conversation start of agent %s refused by its configuration: %s", sanitize(agentId), sanitize(message));
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("error", AGENT_MISCONFIGURED);
-        body.put("message", message);
+        body.put("message", detailed ? message : GENERIC_MISCONFIGURED_MESSAGE);
         body.put("retryable", false);
         return Response.status(UNPROCESSABLE_CONTENT).type(MediaType.APPLICATION_JSON).entity(body).build();
+    }
+
+    static final String GENERIC_MISCONFIGURED_MESSAGE = "This agent's configuration cannot run, so no conversation was created. "
+            + "An administrator can see the reason in the server log.";
+    static final String GENERIC_NOT_GRANTED_MESSAGE = "This agent is not allowed to use a secret it needs, so no conversation was created. "
+            + "Ask an administrator to check the agent's secret grants.";
+    static final String GENERIC_CHANGING_MESSAGE = "A secret this agent needs is being changed. Retry shortly.";
+
+    /**
+     * Whether the caller may read why a conversation start was refused by the
+     * agent's configuration: an administrator (or anyone, with authorization off),
+     * or an editor who may also VIEW this agent. The role alone is not enough:
+     * starting a conversation takes only USE, so an editor of another workspace can
+     * reach this answer for a configuration they may not read. See
+     * {@link #configurationRefused(String, Throwable, boolean)}.
+     */
+    private boolean callerSeesConfigurationDetail(String agentId) {
+        if (resourceAccessGuard.isAdmin()) {
+            return true;
+        }
+        if (identity == null || !identity.hasRole("eddi-editor")) {
+            return false;
+        }
+        try {
+            return resourceAccessGuard.hasAccess(agentId, AccessLevel.VIEW);
+        } catch (RuntimeException e) {
+            // The refusal is still answered; only its detail is withheld.
+            LOGGER.warnf("Could not check view access to agent %s for a refused start: %s", sanitize(agentId), sanitize(e.getMessage()));
+            return false;
+        }
+    }
+
+    private static String boundedRefusalMessage(Throwable refusal) {
+        String message = SecretRedactionFilter.redact(String.valueOf(refusal.getMessage()));
+        return message.length() > MAX_REFUSAL_MESSAGE_CHARS ? message.substring(0, MAX_REFUSAL_MESSAGE_CHARS) + "..." : message;
+    }
+
+    /**
+     * The {@code error} code of a conversation start refused because a vault secret
+     * its start turn resolves is not granted to the agent ({@code 403}).
+     */
+    static final String SECRET_NOT_GRANTED = "secret_not_granted";
+
+    /**
+     * The {@code error} code of a conversation start whose start turn met a secret
+     * that was being changed, or whose grant could not be read, while it was
+     * resolved ({@code 503}).
+     */
+    static final String SECRET_CHANGING = "secret_changing";
+
+    /**
+     * The typed answer for a start turn that a vault grant check refused, or
+     * {@code null} when {@code failure}'s cause chain carries no such refusal.
+     * <p>
+     * The grant is checked whenever a secret is resolved, so a refusal on the
+     * {@code CONVERSATION_START} turn reaches this endpoint wrapped in a
+     * {@link ResourceStoreException}, which bypassed
+     * {@code SecretNotGrantedExceptionMapper}: the caller got a bare 500 for what
+     * is a configuration fact. Each kind answers in this endpoint's flat envelope:
+     * <ul>
+     * <li>a secret that does not exist (an LLM task's vault key that was deleted)
+     * &mdash; {@code 422 agent_misconfigured}, like every other configuration
+     * refusal of the start turn: no grant change fixes it;</li>
+     * <li>a secret whose grant leaves the agent out &mdash; {@code 403
+     * secret_not_granted}, the status every grant refusal that escapes a REST
+     * endpoint answers; the message names the grant call that fixes it;</li>
+     * <li>a secret that was being changed, or whose grant could not be read &mdash;
+     * {@code 503 secret_changing}, retryable.</li>
+     * </ul>
+     * The message is the refusal's own &mdash; built from the reference and the
+     * agent, never a value &mdash; redacted again and bounded, for an administrator
+     * or an editor who may view the agent; anyone else gets a generic sentence (see
+     * {@link #configurationRefused(String, Throwable, boolean)}).
+     */
+    static Response startSecretRefusal(String agentId, Throwable failure, BooleanSupplier detailAllowed) {
+        SecretResolver.SecretNotGrantedException refused = null;
+        Throwable current = failure;
+        for (int depth = 0; current != null && depth < AgentConfigurationRefusal.MAX_CAUSE_DEPTH; depth++) {
+            if (current instanceof SecretResolver.SecretNotGrantedException secretRefusal) {
+                refused = secretRefusal;
+                break;
+            }
+            Throwable cause = current.getCause();
+            current = cause == current ? null : cause;
+        }
+        if (refused == null) {
+            return null;
+        }
+        // Asked only once there is a refusal to describe: it reads the descriptor.
+        boolean detailed = detailAllowed.getAsBoolean();
+        if (refused instanceof SecretResolver.SecretMissingException) {
+            return configurationRefused(agentId, refused, detailed);
+        }
+        String message = boundedRefusalMessage(refused);
+        Map<String, Object> body = new LinkedHashMap<>();
+        if (refused instanceof SecretResolver.SecretChangingException) {
+            LOGGER.warnf("Conversation start of agent %s deferred: %s", sanitize(agentId), sanitize(message));
+            body.put("error", SECRET_CHANGING);
+            body.put("message", detailed ? message : GENERIC_CHANGING_MESSAGE);
+            body.put("retryable", true);
+            return Response.status(Response.Status.SERVICE_UNAVAILABLE).type(MediaType.APPLICATION_JSON).header("Retry-After", "5")
+                    .entity(body).build();
+        }
+        LOGGER.warnf("Conversation start of agent %s refused by a vault grant: %s", sanitize(agentId), sanitize(message));
+        body.put("error", SECRET_NOT_GRANTED);
+        body.put("message", detailed ? message : GENERIC_NOT_GRANTED_MESSAGE);
+        body.put("retryable", false);
+        return Response.status(Response.Status.FORBIDDEN).type(MediaType.APPLICATION_JSON).entity(body).build();
     }
 
     /** The {@code error} code of a conversation start whose start turn failed. */

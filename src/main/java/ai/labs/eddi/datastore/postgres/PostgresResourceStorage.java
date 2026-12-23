@@ -860,6 +860,50 @@ public class PostgresResourceStorage<T> implements IResourceStorage<T>, ISubstri
         }
     }
 
+    @Override
+    public boolean replaceIfUnchanged(IResource<T> replacement, IResource<T> expected) {
+        Resource row = checkInternalResource(replacement);
+        Resource read = checkInternalResource(expected);
+        OrgSql.Predicate org = OrgSql.predicate();
+        // jsonb equality: the whole document, evaluated inside the one UPDATE.
+        String sql = "UPDATE resources SET version = ?, data = ?::jsonb "
+                + "WHERE id = ?::uuid AND collection_name = ? AND version = ? AND data = ?::jsonb" + org.sql();
+        try (Connection conn = dataSource.getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setInt(1, row.getVersion());
+            ps.setString(2, row.getJson());
+            ps.setString(3, row.getId());
+            ps.setString(4, collectionName);
+            ps.setInt(5, read.getVersion());
+            ps.setString(6, read.getJson());
+            org.bind(ps, 7);
+            return ps.executeUpdate() > 0;
+        } catch (SQLException e) {
+            throw new RuntimeException("Failed to replace unchanged resource", e);
+        }
+    }
+
+    @Override
+    public boolean replaceHistoryIfUnchanged(IHistoryResource<T> history, IHistoryResource<T> expected) {
+        HistoryResource row = checkInternalHistoryResource(history);
+        HistoryResource read = checkInternalHistoryResource(expected);
+        OrgSql.Predicate org = OrgSql.predicate();
+        String sql = "UPDATE resources_history SET data = ?::jsonb, deleted = ? "
+                + "WHERE id = ?::uuid AND collection_name = ? AND version = ? AND deleted = ? AND data = ?::jsonb" + org.sql();
+        try (Connection conn = dataSource.getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, row.getJson());
+            ps.setBoolean(2, row.isDeleted());
+            ps.setString(3, row.getId());
+            ps.setString(4, collectionName);
+            ps.setInt(5, row.getVersion());
+            ps.setBoolean(6, read.isDeleted());
+            ps.setString(7, read.getJson());
+            org.bind(ps, 8);
+            return ps.executeUpdate() > 0;
+        } catch (SQLException e) {
+            throw new RuntimeException("Failed to replace unchanged history", e);
+        }
+    }
+
     /**
      * Archives the version unless its row is already there: another thread of the
      * same org may have archived it, and the row is then the same. From the marker

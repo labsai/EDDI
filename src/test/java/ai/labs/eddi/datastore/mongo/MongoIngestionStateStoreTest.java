@@ -8,6 +8,8 @@ import ai.labs.eddi.modules.ingestion.IIngestionStateStore;
 import ai.labs.eddi.modules.ingestion.IngestionCursorStoreContract;
 import ai.labs.eddi.modules.ingestion.IIngestionStateStore.IngestionRun;
 import ai.labs.eddi.modules.ingestion.IIngestionStateStore.StateGeneration;
+import ai.labs.eddi.modules.ingestion.IngestionChangeFeedContract;
+import ai.labs.eddi.modules.ingestion.IngestionMediaContract;
 import ai.labs.eddi.modules.ingestion.IngestionStateStoreContract;
 import ai.labs.eddi.modules.ingestion.IngestionWorkQueue.EnqueueOutcome;
 import ai.labs.eddi.modules.ingestion.IngestionWorkQueue.WorkCounts;
@@ -36,7 +38,9 @@ class MongoIngestionStateStoreTest extends MongoTestBase
         implements
             IngestionStateStoreContract,
             IngestionWorkQueueContract,
-            IngestionCursorStoreContract {
+            IngestionChangeFeedContract,
+            IngestionCursorStoreContract,
+            IngestionMediaContract {
 
     private MongoIngestionStateStore store;
 

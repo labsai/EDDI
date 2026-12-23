@@ -13,8 +13,10 @@ import ai.labs.eddi.configs.channels.model.EmailChannelSettings;
 import ai.labs.eddi.configs.channels.model.EmailLogView;
 import ai.labs.eddi.configs.channels.model.EmailControl;
 import ai.labs.eddi.configs.channels.model.EmailHeldMailView;
+import ai.labs.eddi.configs.channels.model.EmailPolicySummary;
 import ai.labs.eddi.configs.channels.model.EmailSelfTestResult;
 import ai.labs.eddi.configs.channels.model.EmailSenderLists;
+import ai.labs.eddi.configs.channels.model.EmailSendOut;
 import ai.labs.eddi.configs.channels.model.EmailSenderRoles;
 import ai.labs.eddi.configs.channels.model.EmailSuppressionView;
 import ai.labs.eddi.configs.channels.model.ObserveConfig;
@@ -36,6 +38,7 @@ import ai.labs.eddi.integrations.channels.ChannelConnectionCredentials;
 import ai.labs.eddi.integrations.channels.ChannelTypeDescriptor;
 import ai.labs.eddi.integrations.channels.ChannelTypeRegistry;
 import ai.labs.eddi.integrations.email.EmailChannelSupport;
+import ai.labs.eddi.integrations.email.SenderPatterns;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger;
 import ai.labs.eddi.integrations.email.EmailSelfTest;
 import ai.labs.eddi.utils.RestUtilities;
@@ -300,7 +303,14 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
         if (decision == null || !EmailReviewState.DECISIONS.contains(decision)) {
             throw new BadRequestException("The body must be {\"decision\": \"discard\" | \"runOnce\" | \"runAndAllow\", \"note\": \"...\"}.");
         }
-        requireReviewer(id);
+        // The one version this decision reads the allowlist at and, for runAndAllow,
+        // judges and writes it at: a save landing in between is a 409, never
+        // overwritten or passed over unseen. Resolved inside the reviewer check, so a
+        // caller who may not review gets the same 403 whether or not the integration
+        // exists.
+        Reviewed reviewed = requireReviewerAt(id);
+        ChannelIntegrationConfiguration current = reviewed.configuration();
+        int readVersion = reviewed.version();
         LedgerEntry row = heldMail().heldRow(id, rowId).orElseThrow(() -> new NotFoundException("No held mail " + rowId + " on " + id + "."));
         String note = EmailHeldMailReview.cleanNote(request.note());
         Instant now = Instant.now();
@@ -316,6 +326,15 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
                         .build();
             }
             case EmailReviewState.RUN_AND_ALLOW -> {
+                // Changing the allowlist needs an authoring role (eddi-admin, eddi-editor)
+                // as well as edit access. The write below is a call within this class,
+                // which the endpoint's role gate does not cover, and edit access alone
+                // admits every caller while workspaces are not enforced: so the role is
+                // checked here.
+                if (!hasEditorRole()) {
+                    throw new ForbiddenException("runAndAllow changes the sender allowlist, which needs the eddi-admin or eddi-editor "
+                            + "role and edit access to the integration. Use runOnce.");
+                }
                 restVersionInfo.requireEditAccess(id);
                 if (!EmailReviewState.alignedPass(row.authVerdict())) {
                     throw new BadRequestException("runAndAllow needs a sender whose DKIM and DMARC alignment passed; this mail's verdict is '"
@@ -324,21 +343,44 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
                 if (row.recipient() == null || row.recipient().isBlank()) {
                     throw new BadRequestException("This held mail names no sender to allow. Use runOnce.");
                 }
-                int version = currentVersion(id);
-                Response saved = updateEmailSenders(id, new EmailSenderLists.UpdateRequest(version,
-                        new EmailSenderLists.Entries(List.of(row.recipient()), List.of()), new EmailSenderLists.Entries(List.of(), List.of()),
-                        note == null ? "held mail released and its sender allowed" : note, false));
-                if (saved.getStatus() == Response.Status.CONFLICT.getStatusCode()) {
-                    throw new WebApplicationException("The integration changed while deciding; nothing was released. Try again.",
-                            Response.status(Response.Status.CONFLICT).type(MediaType.TEXT_PLAIN)
-                                    .entity("The integration changed while deciding; nothing was released. Try again.").build());
-                }
-                if (saved.getEntity() instanceof EmailSenderLists.UpdateResult result) {
-                    allowlistVersion = result.version();
-                    warnings.addAll(result.warnings());
-                }
-                if (!heldMail().release(row, decision, note, now)) {
-                    throw decidedMeanwhile("The sender was added to the allowlist, but the mail had been decided meanwhile.");
+                // The allowlist as it is now, not as it was when the mail was held. An
+                // empty one admits every sender: adding this address would turn an
+                // integration that was opened on purpose into "only this sender". One
+                // that already matches needs no entry either. The mail is then just
+                // released.
+                List<String> allowlistNow = EmailChannelSettings.from(current).senderAllowlist();
+                if (allowlistNow.isEmpty() || SenderPatterns.matchesAny(row.recipient(), allowlistNow)) {
+                    // Nothing to write, but the judgement holds only for the version it was
+                    // made on: a save since (one that closes the allowlist, say) is the same
+                    // 409 the write would have met. Checked and released under the lock the
+                    // saves take, so none on this node lands in between; another node's can,
+                    // and then only this mail is released, as runOnce would release it.
+                    synchronized (uniquenessLock) {
+                        if (currentVersion(id) != readVersion) {
+                            throw integrationChangedWhileDeciding();
+                        }
+                        if (!heldMail().release(row, decision, note, now)) {
+                            throw decidedMeanwhile(null);
+                        }
+                    }
+                    warnings.add(allowlistNow.isEmpty() ? HELD_ALLOWLIST_OPEN : HELD_SENDER_ALREADY_ALLOWED);
+                } else {
+                    Response saved = updateEmailSenders(id, new EmailSenderLists.UpdateRequest(readVersion,
+                            new EmailSenderLists.Entries(List.of(row.recipient()), List.of()), new EmailSenderLists.Entries(List.of(), List.of()),
+                            note == null ? "held mail released and its sender allowed" : note, false));
+                    if (saved.getStatus() == Response.Status.CONFLICT.getStatusCode()) {
+                        throw integrationChangedWhileDeciding();
+                    }
+                    if (saved.getEntity() instanceof EmailSenderLists.UpdateResult result) {
+                        allowlistVersion = result.version();
+                        warnings.addAll(result.warnings());
+                    }
+                    if (!heldMail().release(row, decision, note, now)) {
+                        throw decidedMeanwhile(allowlistVersion != null
+                                ? "The sender was added to the allowlist (version " + allowlistVersion
+                                        + "), but the mail had been decided (or had expired) meanwhile and was not released."
+                                : null);
+                    }
                 }
             }
             default -> {
@@ -349,6 +391,11 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
         }
         return Response.ok(new EmailHeldMailView.DecisionResult(row.id(), decision, IEmailMessageLedger.State.RECEIVED.name(), allowlistVersion,
                 warnings)).build();
+    }
+
+    private static WebApplicationException integrationChangedWhileDeciding() {
+        String message = "The integration changed while deciding; nothing was released and the allowlist was not changed. Try again.";
+        return new WebApplicationException(message, Response.status(Response.Status.CONFLICT).type(MediaType.TEXT_PLAIN).entity(message).build());
     }
 
     private static WebApplicationException decidedMeanwhile(String detail) {
@@ -364,20 +411,39 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
      * @return the integration's current version
      */
     ChannelIntegrationConfiguration requireReviewer(String id) {
+        return requireReviewerAt(id).configuration();
+    }
+
+    /**
+     * An integration the caller may review held mail of, and the version it was
+     * read at.
+     */
+    private record Reviewed(ChannelIntegrationConfiguration configuration, int version) {
+    }
+
+    /**
+     * {@link #requireReviewer(String)}, also answering the version read. The
+     * version is resolved inside the check, so its lookup cannot answer differently
+     * for an integration that does not exist.
+     */
+    private Reviewed requireReviewerAt(String id) {
         if (callerEdits(id)) {
             // An editor may know that the integration exists: a 404 is no leak.
-            return readEmailIntegration(id, currentVersion(id));
+            int version = currentVersion(id);
+            return new Reviewed(readEmailIntegration(id, version), version);
         }
         // Anyone else gets the same 403 for an integration that does not exist, is
         // not an email integration, or that they do not review: no existence oracle.
+        int version;
         ChannelIntegrationConfiguration current;
         try {
-            current = readEmailIntegration(id, currentVersion(id));
+            version = currentVersion(id);
+            current = readEmailIntegration(id, version);
         } catch (NotFoundException e) {
             throw notAReviewer();
         }
         if (mayReview(EmailChannelSettings.from(current).reviewers())) {
-            return current;
+            return new Reviewed(current, version);
         }
         throw notAReviewer();
     }
@@ -387,7 +453,13 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
     }
 
     /**
-     * Whether the caller holds EDIT on the integration (authorization off: yes).
+     * Whether the caller is an editor of the integration: an authoring role
+     * <em>and</em> EDIT on it (no guard, or authorization off: yes). The role is
+     * asked as well as the guard because the guard answers EDIT for every caller
+     * unless workspaces are enforced ({@code eddi.workspaces.enabled}, off by
+     * default), and the held-mail endpoints also admit {@code eddi-approver}:
+     * without the role an approver would count as an editor, could run-and-allow
+     * and would never be held to {@code emailControl.review.reviewers}.
      */
     private boolean callerEdits(String id) {
         return resourceAccessGuard == null || (hasEditorRole() && resourceAccessGuard.hasAccess(id, AccessLevel.EDIT));
@@ -404,7 +476,7 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
         if (identity == null || identity.isAnonymous()) {
             return true;
         }
-        return identity.hasRole("eddi-admin") || identity.hasRole("eddi-editor");
+        return identity.hasRole(ADMIN_ROLE) || identity.hasRole(EDITOR_ROLE);
     }
 
     /**
@@ -459,6 +531,22 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
     /** The approver role (#1396). */
     static final String APPROVER_ROLE = "eddi-approver";
 
+    /** The roles that may write an integration (the class-level gate). */
+    static final String ADMIN_ROLE = "eddi-admin";
+    static final String EDITOR_ROLE = "eddi-editor";
+
+    /**
+     * {@code runAndAllow} released the mail without touching the allowlist: it is
+     * empty now, so every sender is admitted already.
+     */
+    static final String HELD_ALLOWLIST_OPEN = "email.held-allowlist-open";
+
+    /**
+     * {@code runAndAllow} released the mail without touching the allowlist: it
+     * already admits this sender.
+     */
+    static final String HELD_SENDER_ALREADY_ALLOWED = "email.held-sender-already-allowed";
+
     private EmailChannelSupport emailSupport() {
         if (emailSupport == null || !emailSupport.isResolvable()) {
             throw new ServiceUnavailableException("Email channel support is not available on this node.");
@@ -483,10 +571,47 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
             LOG.debugf("Email warnings skipped: %s", e.getMessage());
             warnings = List.of();
         }
+        if (ownerCannotUseConsulted(id, configuration)) {
+            warnings = new ArrayList<>(warnings);
+            warnings.add(EmailChannelSettings.WARNING_CONSULT_OWNER_CANNOT_USE);
+        }
         if (warnings.isEmpty()) {
             return response;
         }
         return Response.fromResponse(response).header(WARNINGS_HEADER, String.join(",", warnings)).build();
+    }
+
+    /**
+     * Whether a consultation this integration allows would be refused at run time
+     * because the integration's owner may not use the consulted agent (email v2
+     * plan §10.3). Asked exactly as the delegation tool asks: the owner's own
+     * grants and published agents — no administrator bypass and no team shares,
+     * since an email turn carries neither. Best effort: anything unreadable says
+     * nothing.
+     */
+    boolean ownerCannotUseConsulted(String id, ChannelIntegrationConfiguration configuration) {
+        if (resourceAccessGuard == null || configuration.getTargets() == null) {
+            return false;
+        }
+        try {
+            String owner = resourceAccessGuard.ownerOf(id);
+            for (ChannelTarget target : configuration.getTargets()) {
+                if (target == null || target.getConsultable() == null) {
+                    continue;
+                }
+                for (String name : target.getConsultable()) {
+                    for (ChannelTarget consulted : configuration.getTargets()) {
+                        if (consulted != null && name.equalsIgnoreCase(consulted.getName()) && consulted.getTargetId() != null
+                                && (owner == null || !resourceAccessGuard.principalMayUse(consulted.getTargetId(), owner))) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        } catch (RuntimeException e) {
+            LOG.debugf("Consult owner check skipped: %s", e.getMessage());
+        }
+        return false;
     }
 
     /**
@@ -572,7 +697,10 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
 
     @Override
     public ChannelIntegrationConfiguration readChannel(String id, Integer version) {
-        ChannelIntegrationConfiguration stored = restVersionInfo.read(id, version);
+        return asCallerReads(restVersionInfo.read(id, version));
+    }
+
+    private ChannelIntegrationConfiguration asCallerReads(ChannelIntegrationConfiguration stored) {
         // An administrator sees the document as stored, so a plaintext credential can
         // be found and moved into the vault; everyone else admitted here reads a copy
         // with literals redacted (M1 of the 2026-10-17 review) - see
@@ -640,6 +768,7 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
             validateUniqueName(channelConfiguration, id);
             EmailSenderLists.Change senders = null;
             List<String> roleChanges = List.of();
+            List<String> sendOutChanges = List.of();
             if (isEmail(channelConfiguration)) {
                 // Targets the stored version already had are not inspected for guarded
                 // tools again: an edit that changes no target stays possible. Only when
@@ -668,6 +797,7 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
                     throw new BadRequestException(ROLES_DROPPED);
                 }
                 roleChanges = EmailSenderRoles.diff(storedControl, channelConfiguration.getEmailControl());
+                sendOutChanges = EmailSendOut.diff(storedControl, channelConfiguration.getEmailControl());
             }
             Response response = restVersionInfo.update(id, baseVersion, channelConfiguration);
             syncDescriptor(id, channelConfiguration);
@@ -675,6 +805,10 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
             if (!roleChanges.isEmpty() && answered.getStatus() < 300) {
                 var saved = answered.getLocation() == null ? null : RestUtilities.extractResourceId(answered.getLocation());
                 emailSupport().auditSenderRolesChange(id, baseVersion, saved == null ? null : saved.getVersion(), roleChanges, reason);
+            }
+            if (!sendOutChanges.isEmpty() && answered.getStatus() < 300) {
+                var saved = answered.getLocation() == null ? null : RestUtilities.extractResourceId(answered.getLocation());
+                emailSupport().auditSendOutChange(id, baseVersion, saved == null ? null : saved.getVersion(), sendOutChanges, reason);
             }
             if (senders == null || !senders.changed() || answered.getStatus() >= 300) {
                 return answered;
@@ -1169,18 +1303,10 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
             if (request.expectedVersion() != version) {
                 return Response.status(Response.Status.CONFLICT).type(MediaType.APPLICATION_JSON).entity(viewOf(version, before)).build();
             }
-            // Only the roles are replaced; the rest of emailControl (S/MIME) stays as
-            // stored.
-            EmailControl requested = new EmailControl(before == null ? null : before.getSmime(), before == null ? null : before.getOnRefused(),
-                    before == null ? null : before.getReview(), before == null ? null : before.getReplyReview(),
-                    before == null ? null : before.getInternalDomains(), request.senderRoles(), request.rolePolicies());
-            EmailControl normalised;
-            try {
-                normalised = EmailSenderRoles.validate(requested, current.getTargets(),
-                        EmailChannelSettings.from(current.getPlatformConfig()).maxTurnsPerSenderPerDay());
-            } catch (IllegalArgumentException e) {
-                throw new BadRequestException(e.getMessage());
-            }
+            // The send-out settings are kept as stored: this edit is the roles only.
+            EmailControl requested = (before == null ? new EmailControl() : before)
+                    .withRolesOf(new EmailControl(request.senderRoles(), request.rolePolicies()));
+            EmailControl normalised = validateEmailControl(requested, current.getTargets(), current.getPlatformConfig());
             List<String> changes = EmailSenderRoles.diff(before, normalised);
             if (changes.isEmpty()) {
                 return Response.ok(new EmailSenderRoles.UpdateResult(version, version, false, viewOf(version, before).senderRoles(),
@@ -1214,6 +1340,106 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
             EmailSenderRoles.View after = viewOf(newVersion, normalised);
             var result = new EmailSenderRoles.UpdateResult(version, newVersion, true, after.senderRoles(), after.rolePolicies(), changes,
                     warnings);
+            Response.ResponseBuilder answer = Response.ok(result).type(MediaType.APPLICATION_JSON);
+            if (saved.getLocation() != null) {
+                answer.location(saved.getLocation());
+            }
+            if (!warnings.isEmpty()) {
+                answer.header(WARNINGS_HEADER, String.join(",", warnings));
+            }
+            return answer.build();
+        }
+    }
+
+    /**
+     * The policy in plain words (email plan v3 §11): derived from the current
+     * version, as the roles and send-out reads are, never stored.
+     */
+    @Override
+    public EmailPolicySummary.View readEmailPolicy(String id) {
+        restVersionInfo.requireViewAccess(id);
+        int version = currentVersion(id);
+        // Built from the copy the caller may read, so a name or pattern that carries a
+        // credential is redacted in the summary as in the document itself.
+        return EmailPolicySummary.of(version, asCallerReads(readEmailIntegration(id, version)));
+    }
+
+    @Override
+    public EmailSendOut.View readEmailSendOut(String id) {
+        restVersionInfo.requireViewAccess(id);
+        int version = currentVersion(id);
+        ChannelIntegrationConfiguration current = readEmailIntegration(id, version);
+        return sendOutViewOf(version, current.getEmailControl());
+    }
+
+    private static EmailSendOut.View sendOutViewOf(Integer version, EmailControl control) {
+        return new EmailSendOut.View(version, control == null ? null : control.getSendOut(),
+                control == null || control.getInternalDomains() == null ? List.of() : control.getInternalDomains());
+    }
+
+    /**
+     * Replaces the send-out settings and the internal domains (email plan v3
+     * §10.2), keeping the sender roles. As for the roles, the read, the version
+     * check and the write are one step under {@link #uniquenessLock}, and the write
+     * is the ordinary save with its validation and audit entry.
+     */
+    @Override
+    public Response updateEmailSendOut(String id, EmailSendOut.UpdateRequest request) {
+        if (request == null || request.expectedVersion() == null) {
+            throw new BadRequestException("The body must name the version it was read from: {\"expectedVersion\": <n>, ...}.");
+        }
+        restVersionInfo.requireEditAccess(id);
+        synchronized (uniquenessLock) {
+            int version = currentVersion(id);
+            ChannelIntegrationConfiguration current = readEmailIntegration(id, version);
+            EmailControl before = current.getEmailControl();
+            if (request.expectedVersion() != version) {
+                return Response.status(Response.Status.CONFLICT).type(MediaType.APPLICATION_JSON).entity(sendOutViewOf(version, before))
+                        .build();
+            }
+            // Merge-patch: a field the request leaves out keeps its stored value, so a
+            // partial update never falls back to a looser default; an explicit [] clears
+            // a list.
+            List<String> domains = request.internalDomains() != null
+                    ? request.internalDomains()
+                    : before == null ? null : before.getInternalDomains();
+            EmailControl requested = (before == null ? new EmailControl() : before)
+                    .withSendOut(EmailSendOut.merge(before == null ? null : before.getSendOut(), request.sendOut()), domains);
+            EmailControl normalised = validateEmailControl(requested, current.getTargets(), current.getPlatformConfig());
+            List<String> changes = EmailSendOut.diff(before, normalised);
+            if (changes.isEmpty()) {
+                EmailSendOut.View unchanged = sendOutViewOf(version, before);
+                return Response.ok(new EmailSendOut.UpdateResult(version, version, false, unchanged.sendOut(), unchanged.internalDomains(),
+                        List.of(), List.of())).type(MediaType.APPLICATION_JSON).build();
+            }
+            current.setEmailControl(normalised);
+            Response saved;
+            try {
+                saved = saveChannel(id, version, current, null, EmailSenderLists.cleanReason(request.reason()), null, false);
+            } catch (Exception e) {
+                // The store refuses a version another writer replaced after the check above
+                // (it arrives sneaky-thrown): answer like that check, with the current
+                // settings.
+                if (!(e instanceof IResourceStore.ResourceModifiedException)) {
+                    throw e;
+                }
+                int latest = currentVersion(id);
+                return Response.status(Response.Status.CONFLICT).type(MediaType.APPLICATION_JSON)
+                        .entity(sendOutViewOf(latest, readEmailIntegration(id, latest).getEmailControl())).build();
+            }
+            var location = saved.getLocation() == null ? null : RestUtilities.extractResourceId(saved.getLocation());
+            Integer newVersion = location == null ? null : location.getVersion();
+            List<String> warnings = new ArrayList<>();
+            String header = saved.getHeaderString(WARNINGS_HEADER);
+            if (header != null && !header.isBlank()) {
+                for (String code : header.split(",")) {
+                    if (!code.isBlank() && !warnings.contains(code.trim())) {
+                        warnings.add(code.trim());
+                    }
+                }
+            }
+            EmailSendOut.View after = sendOutViewOf(newVersion, normalised);
+            var result = new EmailSendOut.UpdateResult(version, newVersion, true, after.sendOut(), after.internalDomains(), changes, warnings);
             Response.ResponseBuilder answer = Response.ok(result).type(MediaType.APPLICATION_JSON);
             if (saved.getLocation() != null) {
                 answer.location(saved.getLocation());
@@ -1456,6 +1682,55 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
         }
     }
 
+    /**
+     * Checks and normalises a whole {@code emailControl}: the sender roles (which
+     * only narrow) and the send-out settings, each kept when the other is edited.
+     *
+     * Every problem is reported at once, as one {@code BadRequestException} thrown
+     * by the checks this calls.
+     *
+     * @return the normalised control, or {@code null} when it holds nothing
+     */
+    static EmailControl validateEmailControl(EmailControl control, List<ChannelTarget> targets, Map<String, String> platformConfig) {
+        if (control == null) {
+            return null;
+        }
+        EmailChannelSettings settings = EmailChannelSettings.from(platformConfig);
+        EmailControl roles;
+        try {
+            roles = EmailSenderRoles.validate(control, targets, settings.maxTurnsPerSenderPerDay());
+        } catch (IllegalArgumentException e) {
+            throw new BadRequestException(e.getMessage());
+        }
+        if (roles == null) {
+            return null;
+        }
+        List<String> errors = new ArrayList<>();
+        EmailControl merged = EmailSendOut.validate(roles, targets, settings.replies(), errors);
+        if (!errors.isEmpty()) {
+            throw new BadRequestException(String.join(" ", errors));
+        }
+        return merged.isEmpty() ? null : merged;
+    }
+
+    /**
+     * {@code sendOutTarget} (email plan v3 §10): email integrations only, AGENT
+     * targets only — a group's members run their own tools, so the grant could not
+     * follow.
+     */
+    static void validateSendOutTarget(ChannelTarget target, boolean email) {
+        if (target.getSendOutTarget() == null) {
+            return;
+        }
+        if (!email) {
+            throw new BadRequestException("Target '" + target.getName() + "': sendOutTarget is only supported for email integrations.");
+        }
+        if (target.sendsOut() && target.getType() == ChannelTarget.TargetType.GROUP) {
+            throw new BadRequestException("Target '" + target.getName() + "': sendOutTarget is not supported for GROUP targets; make the "
+                    + "agent that sends the mail the target.");
+        }
+    }
+
     void validateConfiguration(ChannelIntegrationConfiguration config) {
         // A document read through the redacted view must not be stored with the
         // marker in place of the credential — see RedactionMarkerGuard.
@@ -1534,12 +1809,7 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
         // The typed email settings (email plan v3 §4): sender roles, which only narrow.
         // (Refused on any other type above.)
         if (config.getEmailControl() != null) {
-            try {
-                config.setEmailControl(EmailSenderRoles.validate(config.getEmailControl(), targets,
-                        EmailChannelSettings.from(config.getPlatformConfig()).maxTurnsPerSenderPerDay()));
-            } catch (IllegalArgumentException e) {
-                throw new BadRequestException(e.getMessage());
-            }
+            config.setEmailControl(validateEmailControl(config.getEmailControl(), targets, config.getPlatformConfig()));
         }
 
         // Default target must reference an existing target
@@ -1566,7 +1836,11 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
             if (target.getName() == null || target.getName().isBlank()) {
                 throw new BadRequestException("Every target must have a name.");
             }
-            if (!usedNames.add(target.getName().toLowerCase(Locale.ROOT))) {
+            // Trimmed: names differing only by surrounding spaces are one name, so a
+            // consultable
+            // entry (matched trimmed) can never resolve to a different target than the one
+            // named.
+            if (!usedNames.add(target.getName().trim().toLowerCase(Locale.ROOT))) {
                 throw new BadRequestException(
                         "Duplicate target name: '" + target.getName()
                                 + "'. Each target must have a unique name.");
@@ -1579,6 +1853,7 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
             }
             validateEmailApprovalFields(target, email);
             validateReplyReviewTarget(target, config, email);
+            validateSendOutTarget(target, email);
             if (!descriptor.supportsObserveMode() && target.isObserveMode()) {
                 // An observer watches chat traffic it was not addressed in. A mailbox or
                 // a webhook has no such traffic — every mail and event is addressed to
@@ -1672,14 +1947,76 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
             }
             if (email) {
                 validateEmailTargetRules(target, emailSettings, usedMentions, usedAddresses);
-            } else if (hasAny(target.getMentions()) || hasAny(target.getAddresses()) || hasAny(target.getAllowedSenders())) {
+            } else if (hasAny(target.getMentions()) || hasAny(target.getAddresses()) || hasAny(target.getAllowedSenders())
+                    || hasAny(target.getConsultable())) {
                 // Mode-specific keys are refused the same way: a rule that never applies
                 // would read as if it did something.
                 throw new BadRequestException(
-                        "Target '" + target.getName() + "': mentions, addresses and allowedSenders are only supported for email "
-                                + "integrations.");
+                        "Target '" + target.getName() + "': mentions, addresses, allowedSenders and consultable are only supported "
+                                + "for email integrations.");
             }
         }
+        if (email) {
+            // A second pass: a target may name one that comes after it.
+            for (ChannelTarget target : targets) {
+                validateConsultable(target, targets);
+            }
+        }
+    }
+
+    /**
+     * An email target's {@code consultable} (email v2 plan §10.1): names of other
+     * AGENT targets of the same integration, each with a different agent. Names are
+     * stored as the targets spell them, so what is matched is what is stored.
+     */
+    static void validateConsultable(ChannelTarget target, List<ChannelTarget> targets) {
+        List<String> names = target.getConsultable();
+        if (names == null) {
+            return;
+        }
+        String name = target.getName();
+        if (names.isEmpty()) {
+            target.setConsultable(null);
+            return;
+        }
+        if (target.getType() != ChannelTarget.TargetType.AGENT) {
+            throw new BadRequestException("Target '" + name + "': consultable is only supported for AGENT targets; a group "
+                    + "discussion consults its own members.");
+        }
+        if (names.size() > ChannelTarget.MAX_CONSULTABLE) {
+            throw new BadRequestException("Target '" + name + "': at most " + ChannelTarget.MAX_CONSULTABLE + " consultable targets.");
+        }
+        List<String> resolved = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        for (String entry : names) {
+            ChannelTarget other = entry == null
+                    ? null
+                    : targets.stream()
+                            .filter(candidate -> candidate.getName() != null && candidate.getName().trim().equalsIgnoreCase(entry.trim()))
+                            .findFirst()
+                            .orElse(null);
+            if (other == null) {
+                throw new BadRequestException("Target '" + name + "': consultable entry '" + entry + "' is not the name of a target "
+                        + "of this integration.");
+            }
+            if (other == target || (other.getTargetId() != null && other.getTargetId().equals(target.getTargetId()))) {
+                throw new BadRequestException("Target '" + name + "': consultable entry '" + entry + "' is this target's own agent; "
+                        + "an agent does not consult itself.");
+            }
+            if (other.getType() != ChannelTarget.TargetType.AGENT) {
+                throw new BadRequestException("Target '" + name + "': consultable entry '" + entry + "' must be an AGENT target; "
+                        + "converseWithAgent talks to a single agent.");
+            }
+            if (other.isObserveMode()) {
+                throw new BadRequestException("Target '" + name + "': consultable entry '" + entry + "' is an observer; only an "
+                        + "addressable target can be consulted.");
+            }
+            if (!seen.add(other.getName().trim().toLowerCase(Locale.ROOT))) {
+                throw new BadRequestException("Target '" + name + "': consultable entry '" + entry + "' is listed twice.");
+            }
+            resolved.add(other.getName());
+        }
+        target.setConsultable(resolved);
     }
 
     private static boolean hasAny(List<String> values) {

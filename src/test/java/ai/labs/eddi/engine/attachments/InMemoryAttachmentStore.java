@@ -115,10 +115,11 @@ public class InMemoryAttachmentStore implements IAttachmentStore {
         if (root == null) {
             return false;
         }
-        if (library.containsKey(root.storageRef())) {
+        LibraryEntry entry = library.get(root.storageRef());
+        if (entry != null) {
             // A library document's conversation id is origin information only: reads
-            // go through a grant, like the real stores.
-            return isGranted(root.storageRef(), conversationId);
+            // go through a grant, like the real stores, and none while it is removed.
+            return !entry.removed() && isGranted(root.storageRef(), conversationId);
         }
         return root.conversationId().equals(conversationId) || isGranted(root.storageRef(), conversationId);
     }
@@ -157,6 +158,16 @@ public class InMemoryAttachmentStore implements IAttachmentStore {
             throw new AttachmentNotFoundException("Attachment not found");
         }
         grants.computeIfAbsent(root(storageRef), k -> new HashSet<>()).add(conversationId);
+    }
+
+    @Override
+    public synchronized void grantAccessIfOwnedBy(String storageRef, String conversationId, String expectedOwnerKey)
+            throws AttachmentStoreException {
+        var held = blobs.containsKey(storageRef) ? library.get(root(storageRef)) : null;
+        if (held == null || !expectedOwnerKey.equals(held.ownerKey())) {
+            throw new AttachmentNotFoundException("Attachment not found");
+        }
+        grantAccess(storageRef, conversationId);
     }
 
     @Override
@@ -321,6 +332,23 @@ public class InMemoryAttachmentStore implements IAttachmentStore {
         return 0;
     }
 
+    /**
+     * The next promotion moves the file and then fails, as a GridFS move whose
+     * later step fails does.
+     */
+    public boolean failAfterNextPromotion;
+    private final Set<String> unfinished = new HashSet<>();
+
+    @Override
+    public synchronized Optional<Attachment> unfinishedTeamAdd(String storageRef, String conversationId, OwnerRef newOwner) {
+        Attachment root = storageRef != null ? blobs.get(storageRef) : null;
+        LibraryEntry e = root != null ? library.get(storageRef) : null;
+        boolean his = e != null && unfinished.contains(storageRef) && !e.removed() && newOwner.scope() == OwnerScope.TEAM
+                && e.scope() == OwnerScope.TEAM && e.ownerKey().equals(newOwner.ownerKey())
+                && newOwner.ownerUserId().equals(e.contributedBy()) && root.conversationId().equals(conversationId);
+        return his ? Optional.of(root) : Optional.empty();
+    }
+
     @Override
     public synchronized LibraryEntry promote(String storageRef, String owningConversationId, OwnerRef newOwner, LibraryMeta meta)
             throws AttachmentStoreException {
@@ -329,22 +357,32 @@ public class InMemoryAttachmentStore implements IAttachmentStore {
         if (root == null) {
             throw new AttachmentNotFoundException("Attachment not found");
         }
+        if (unfinishedTeamAdd(storageRef, owningConversationId, newOwner).isPresent()) {
+            unfinished.remove(storageRef);
+            return library.get(storageRef);
+        }
         if (derivations.containsKey(storageRef) || library.containsKey(storageRef) || !root.conversationId().equals(owningConversationId)) {
             throw new AttachmentAccessDeniedException("Only the owning conversation may promote a root it owns");
         }
         long count = library.values().stream().filter(e -> e.ownerKey().equals(newOwner.ownerKey())).count();
         if (libraryMaxDocuments > 0 && count >= libraryMaxDocuments) {
             throw new AttachmentQuotaExceededException(AttachmentQuotaExceededException.SCOPE_LIBRARY,
-                    "The library is full: %d of %d documents. Remove a document first.".formatted(count, libraryMaxDocuments));
+                    "The library is full: %d of %d documents. A removed document counts until it is purged, after the grace period.".formatted(count,
+                            libraryMaxDocuments));
         }
         String slug = LibraryStoreSupport.uniqueSlug(meta.slug(),
                 candidate -> library.values().stream().anyMatch(e -> e.ownerKey().equals(newOwner.ownerKey()) && e.slug().equals(candidate)));
         Instant now = tick();
         LibraryEntry entry = new LibraryEntry(storageRef, meta.title(), slug, newOwner.scope(), newOwner.ownerKey(), meta.agentScope(),
                 newOwner.ownerUserId(), root.filename(), root.mimeType(), root.sizeBytes(), pageCounts.get(storageRef), now, now, null,
-                meta.retentionDays());
+                meta.retentionDays(), meta.approvedBy(), meta.onBehalfOf());
         library.put(storageRef, entry);
         grants.computeIfAbsent(storageRef, k -> new HashSet<>()).add(owningConversationId);
+        if (failAfterNextPromotion) {
+            failAfterNextPromotion = false;
+            unfinished.add(storageRef);
+            throw new AttachmentStoreException("A step after the move failed");
+        }
         return entry;
     }
 
@@ -367,8 +405,9 @@ public class InMemoryAttachmentStore implements IAttachmentStore {
                 candidate -> library.values().stream().anyMatch(x -> x.ownerKey().equals(newOwner.ownerKey()) && x.slug().equals(candidate)));
         LibraryEntry moved = new LibraryEntry(e.storageRef(), e.title(), slug, newOwner.scope(), newOwner.ownerKey(), e.agentScope(),
                 e.contributedBy(), e.filename(), e.mimeType(), e.sizeBytes(), e.pageCount(), tick(), e.lastAccessedAt(), e.removedAt(),
-                e.retentionDays());
+                e.retentionDays(), e.approvedBy(), e.onBehalfOf());
         library.put(storageRef, moved);
+        unfinished.remove(storageRef);
         return moved;
     }
 
@@ -393,7 +432,7 @@ public class InMemoryAttachmentStore implements IAttachmentStore {
     public synchronized void touchAccess(String storageRef) {
         library.computeIfPresent(storageRef, (ref, e) -> new LibraryEntry(e.storageRef(), e.title(), e.slug(), e.scope(), e.ownerKey(),
                 e.agentScope(), e.contributedBy(), e.filename(), e.mimeType(), e.sizeBytes(), e.pageCount(), e.savedAt(), tick(),
-                e.removedAt(), e.retentionDays()));
+                e.removedAt(), e.retentionDays(), e.approvedBy(), e.onBehalfOf()));
     }
 
     @Override
@@ -404,7 +443,8 @@ public class InMemoryAttachmentStore implements IAttachmentStore {
         }
         library.put(storageRef, new LibraryEntry(e.storageRef(), e.title(), e.slug(), e.scope(), e.ownerKey(), e.agentScope(),
                 e.contributedBy(), e.filename(), e.mimeType(), e.sizeBytes(), e.pageCount(), e.savedAt(), e.lastAccessedAt(), when,
-                e.retentionDays()));
+                e.retentionDays(), e.approvedBy(), e.onBehalfOf()));
+        unfinished.remove(storageRef);
         return true;
     }
 
@@ -416,7 +456,7 @@ public class InMemoryAttachmentStore implements IAttachmentStore {
         }
         library.put(storageRef, new LibraryEntry(e.storageRef(), e.title(), e.slug(), e.scope(), e.ownerKey(), e.agentScope(),
                 e.contributedBy(), e.filename(), e.mimeType(), e.sizeBytes(), e.pageCount(), e.savedAt(), e.lastAccessedAt(), null,
-                e.retentionDays()));
+                e.retentionDays(), e.approvedBy(), e.onBehalfOf()));
         return true;
     }
 
@@ -431,12 +471,23 @@ public class InMemoryAttachmentStore implements IAttachmentStore {
     }
 
     @Override
-    public synchronized List<LibraryEntry> expired(Instant now, int limit) {
+    public synchronized List<LibraryEntry> expired(Instant now, int offset, int limit) {
+        // As the real stores: user-owned only. This fake has no deployment default,
+        // so only a document with a retention of its own runs out.
+        return library.values().stream().filter(e -> e.scope() == OwnerScope.USER && !e.removed())
+                .filter(e -> e.retentionDays() != null && e.retentionDays() > 0
+                        && !e.lastAccessedAt().plus(Duration.ofDays(e.retentionDays())).isAfter(now))
+                .sorted(Comparator.comparing(LibraryEntry::lastAccessedAt).thenComparing(LibraryEntry::storageRef))
+                .skip(offset).limit(limit).toList();
+    }
+
+    @Override
+    public List<ViewSummary> libraryViews(String ownerKey, String storageRef) {
         throw new UnsupportedOperationException();
     }
 
     @Override
-    public synchronized List<LibraryEntry> removedBefore(Instant cutoff, int limit) {
+    public synchronized List<LibraryEntry> removedBefore(Instant cutoff, int offset, int limit) {
         throw new UnsupportedOperationException();
     }
 

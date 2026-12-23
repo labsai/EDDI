@@ -17,6 +17,7 @@ import ai.labs.eddi.configs.shared.TurnDeadline;
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.engine.security.EmailApprovalGate;
+import ai.labs.eddi.engine.security.TurnToolCeiling;
 import ai.labs.eddi.configs.workflows.IWorkflowStore;
 import ai.labs.eddi.configs.workflows.model.ExtensionDescriptor;
 import ai.labs.eddi.engine.health.model.HealthFailure;
@@ -4640,6 +4641,16 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
      * @return the serialized JSON response, or null if the httpCall was not found
      */
     private String executeHttpCallRag(IConversationMemory memory, String httpCallName, String userInput, Map<String, Object> templateDataObjects) {
+
+        // A sender role's tool ceiling (email plan v3 §9) names the calls a turn may
+        // make. A rule-driven httpcall and an http tool are held to it by call name;
+        // this is the third way the same httpcall runs, with the mail's text as
+        // userInput, so it is held to it too: a role that may call no tool gets no
+        // retrieval call either.
+        if (!TurnToolCeiling.permits(TurnToolCeiling.current(), httpCallName)) {
+            LOGGER.warnf("httpCall RAG '%s' skipped: the sender role's tool limits of this turn do not name it", sanitize(httpCallName));
+            return null;
+        }
 
         // Discover all httpCall configs from the workflow
         var stepConfigs = WorkflowTraversal.discoverConfigs(memory, HTTPCALLS_TYPE, ApiCallsConfiguration.class, agentStore, workflowStore,

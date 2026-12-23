@@ -367,12 +367,33 @@ public interface IIngestionStateStore extends IngestionWorkQueue {
     void clearCursor(String sourceId, String partitionId);
 
     /**
+     * {@link #clearCursor} for a run: fenced on {@code runId} as
+     * {@link #saveCursor} is, so a run reaped meanwhile cannot drop what its
+     * successor checkpointed.
+     *
+     * @return whether the run still owned the source
+     */
+    boolean clearCursorOwnedBy(String sourceId, String partitionId, String runId);
+
+    /**
      * Forgets every cursor of a source — an operator reset, or anything that makes
      * the stored document state untrustworthy. Not fenced, like
      * {@link #clearCursor}. {@link #invalidateContent} and {@link #purgeSource}
      * clear the cursors themselves.
      */
     void clearCursors(String sourceId);
+
+    /**
+     * Forgets every cursor of a source, fenced on {@code runId} as
+     * {@link #saveCursor} is: only while that run still owns the source. A run that
+     * resets the cursors after a failed removal checks its ownership first, but a
+     * reap between that check and the clear would otherwise discard the progress
+     * its successor checkpointed meanwhile.
+     *
+     * @return whether the run still owned the source, so the cursors (if any) are
+     *         gone; false when it did not, and nothing was cleared
+     */
+    boolean clearCursorsOwnedBy(String sourceId, String runId);
 
     /**
      * What a source has spent on embedding in one calendar month (UTC), in USD.
@@ -556,6 +577,64 @@ public interface IIngestionStateStore extends IngestionWorkQueue {
      *         record already exists (left as it is)
      */
     boolean recordStoreFingerprintIfAbsent(String sourceId, String fingerprint);
+
+    /**
+     * The change-feed cursor the connector last committed for this source — opaque,
+     * composed and read by the connector alone (for Google Drive, the
+     * {@code changes.list} page token with what it was taken for). Empty for a
+     * source that never recorded one, and after {@link #purgeSource}.
+     */
+    Optional<String> changeCursor(String sourceId);
+
+    /**
+     * Moves the cursor from {@code expected} to {@code cursor}, and only from
+     * there: a compare-and-set, so a run that was reaped and wakes up later cannot
+     * move the cursor of the run that replaced it — backwards, losing nothing but
+     * work, or past changes it never queued.
+     *
+     * <p>
+     * The caller must have made durable everything the feed reported up to
+     * {@code cursor} before calling this: the cursor is the promise that nothing
+     * before it needs reading again.
+     *
+     * @param expected
+     *            the cursor the caller read, or null when none was stored
+     * @param cursor
+     *            the new cursor; null clears it
+     * @return whether the cursor was moved; false when another writer moved it
+     *         first
+     */
+    boolean recordChangeCursor(String sourceId, String expected, String cursor);
+
+    /**
+     * Documents of a source recorded under a folder: rows whose folder chain holds
+     * {@code folderId}, with vectors (not tombstoned) or with work still to do. For
+     * a folder a change feed reports moved, trashed or removed — Drive does not
+     * report the files below it — so the connector can decide each one.
+     *
+     * @param afterDocumentId
+     *            paging: only documents whose id sorts after this one; null for the
+     *            first page
+     * @return at most {@code limit} documents, ordered by id
+     */
+    List<FolderMember> documentsUnderFolder(String sourceId, String folderId, String afterDocumentId, int limit);
+
+    /**
+     * Records the folder chain a listing found an unchanged document under, when it
+     * differs from the stored one. Fenced on {@code runId}.
+     */
+    void recordFolderChain(String sourceId, String documentId, String runId, String folderChain);
+
+    /**
+     * A document under a folder, the chain recorded for it, and whether the work it
+     * has queued is a deletion.
+     */
+    record FolderMember(String documentId, String folderChain, boolean deletionPending) {
+
+        public FolderMember(String documentId, String folderChain) {
+            this(documentId, folderChain, false);
+        }
+    }
 
     /** Every document known for a source, tombstoned ones included. */
     List<DocumentState> listDocuments(String sourceId, int limit);
@@ -870,6 +949,17 @@ public interface IIngestionStateStore extends IngestionWorkQueue {
      *            {@link ContentHashes#citation}; null on a row written before it
      *            was recorded, which the pipeline adopts rather than treating as a
      *            change
+     * @param folderChain
+     *            the folder chain the document was last listed under
+     *            ({@code /a/b/}), for a source with folders; null otherwise and on
+     *            rows written before it was recorded
+     * @param workPending
+     *            whether the row has work pending or claimed
+     * @param deletionPending
+     *            whether the row's pending or claimed work is a queued deletion
+     *            ({@link IngestionWorkQueue#DELETE_TOKEN}): the document must not
+     *            be judged unchanged, or the deletion lands on a file that came
+     *            back
      */
     record DocumentState(
             String sourceId,
@@ -882,14 +972,41 @@ public interface IIngestionStateStore extends IngestionWorkQueue {
             String lastRunId,
             int missedRuns,
             boolean tombstoned,
-            String citationHash) {
+            String citationHash,
+            String folderChain,
+            boolean workPending,
+            boolean deletionPending) {
+
+        /** A row as written before its work state was read with it. */
+        public DocumentState(String sourceId, String documentId, String contentHash, String etag,
+                String lastModified, Instant firstIngestedAt, Instant lastIngestedAt, String lastRunId,
+                int missedRuns, boolean tombstoned, String citationHash, String folderChain) {
+            this(sourceId, documentId, contentHash, etag, lastModified, firstIngestedAt, lastIngestedAt,
+                    lastRunId, missedRuns, tombstoned, citationHash, folderChain, false, false);
+        }
+
+        /**
+         * Whether the row still holds anything a removal would touch: vectors, or
+         * queued work. A tombstoned row with nothing pending needs no second deletion.
+         */
+        public boolean holdsAnything() {
+            return !tombstoned || workPending;
+        }
 
         /** A row with no citation recorded. */
         public DocumentState(String sourceId, String documentId, String contentHash, String etag,
                 String lastModified, Instant firstIngestedAt, Instant lastIngestedAt, String lastRunId,
                 int missedRuns, boolean tombstoned) {
             this(sourceId, documentId, contentHash, etag, lastModified, firstIngestedAt, lastIngestedAt,
-                    lastRunId, missedRuns, tombstoned, null);
+                    lastRunId, missedRuns, tombstoned, null, null);
+        }
+
+        /** A row with no folder chain recorded. */
+        public DocumentState(String sourceId, String documentId, String contentHash, String etag,
+                String lastModified, Instant firstIngestedAt, Instant lastIngestedAt, String lastRunId,
+                int missedRuns, boolean tombstoned, String citationHash) {
+            this(sourceId, documentId, contentHash, etag, lastModified, firstIngestedAt, lastIngestedAt,
+                    lastRunId, missedRuns, tombstoned, citationHash, null);
         }
 
         /**
@@ -911,7 +1028,8 @@ public interface IIngestionStateStore extends IngestionWorkQueue {
             return tombstoned
                     ? this
                     : new DocumentState(sourceId, documentId, contentHash, etag, lastModified,
-                            firstIngestedAt, lastIngestedAt, lastRunId, missedRuns, true, citationHash);
+                            firstIngestedAt, lastIngestedAt, lastRunId, missedRuns, true, citationHash, folderChain,
+                            workPending, deletionPending);
         }
     }
 
@@ -941,8 +1059,46 @@ public interface IIngestionStateStore extends IngestionWorkQueue {
      *            recorded
      * @param resumeAfter
      *            when the provider said it would take calls again, on a run that
-     *            stopped as {@code THROTTLED}; null otherwise
+     *            stopped as {@code THROTTLED}, or as {@code BUDGET_EXHAUSTED} after
+     *            meeting a throttle too; null otherwise
+     * @param changeFeed
+     *            what the run did with the source's change feed — a
+     *            {@code ChangeFeed.Status} name; null for a source without one and
+     *            on rows written before it was recorded
+     * @param changesSeen
+     *            the change-feed entries the run read
      */
+    /**
+     * What a run did with media files.
+     *
+     * @param segments
+     *            media segments stored — one per image, whatever its entry count
+     * @param companionFailed
+     *            segments stored without their companion text under {@code BOTH},
+     *            because the companion model could not describe them
+     * @param skipped
+     *            media files not indexed: over {@code maxMediaBytes}, or of a
+     *            modality neither the embedding model nor a companion model reads
+     * @param captionsPending
+     *            segments stored by their native vector with the caption owed — the
+     *            companion model was throttled or failed transiently; the next run
+     *            writes it
+     * @param nativeEmbeds
+     *            native media embeddings requested — paid, and not priced by
+     *            {@code costPerThousandSegments}
+     * @param captionCalls
+     *            companion-model calls made — paid, and not priced by
+     *            {@code costPerThousandSegments}
+     */
+    record MediaCounts(int segments, int companionFailed, int skipped, int captionsPending, int nativeEmbeds,
+            int captionCalls) {
+        public static final MediaCounts NONE = new MediaCounts(0, 0, 0);
+
+        public MediaCounts(int segments, int companionFailed, int skipped) {
+            this(segments, companionFailed, skipped, 0, 0, 0);
+        }
+    }
+
     record IngestionRun(
             String runId,
             String sourceId,
@@ -961,7 +1117,36 @@ public interface IIngestionStateStore extends IngestionWorkQueue {
             String stopReason,
             Trigger trigger,
             int documentsThrottled,
-            Instant resumeAfter) {
+            Instant resumeAfter,
+            String changeFeed,
+            int changesSeen,
+            MediaCounts media) {
+
+        public IngestionRun {
+            media = media == null ? MediaCounts.NONE : media;
+        }
+
+        /** A run as recorded before its media was. */
+        public IngestionRun(String runId, String sourceId, Status status, Instant startedAt, Instant finishedAt,
+                int documentsSeen, int documentsIngested, int documentsUnchanged, int documentsFailed,
+                int documentsTombstoned, int segmentsStored, double costUsd, String error, int documentsSkipped,
+                String stopReason, Trigger trigger, int documentsThrottled, Instant resumeAfter, String changeFeed,
+                int changesSeen) {
+            this(runId, sourceId, status, startedAt, finishedAt, documentsSeen, documentsIngested,
+                    documentsUnchanged, documentsFailed, documentsTombstoned, segmentsStored, costUsd, error,
+                    documentsSkipped, stopReason, trigger, documentsThrottled, resumeAfter, changeFeed, changesSeen,
+                    MediaCounts.NONE);
+        }
+
+        /** A run as recorded before its change feed was. */
+        public IngestionRun(String runId, String sourceId, Status status, Instant startedAt, Instant finishedAt,
+                int documentsSeen, int documentsIngested, int documentsUnchanged, int documentsFailed,
+                int documentsTombstoned, int segmentsStored, double costUsd, String error, int documentsSkipped,
+                String stopReason, Trigger trigger, int documentsThrottled, Instant resumeAfter) {
+            this(runId, sourceId, status, startedAt, finishedAt, documentsSeen, documentsIngested,
+                    documentsUnchanged, documentsFailed, documentsTombstoned, segmentsStored, costUsd, error,
+                    documentsSkipped, stopReason, trigger, documentsThrottled, resumeAfter, null, 0);
+        }
 
         /** A run as recorded before throttled documents were. */
         public IngestionRun(String runId, String sourceId, Status status, Instant startedAt, Instant finishedAt,

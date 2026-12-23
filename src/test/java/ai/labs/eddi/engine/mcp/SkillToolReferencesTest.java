@@ -94,7 +94,9 @@ class SkillToolReferencesTest {
             "approvalContext",
             // held-mail decision values and list_held_email result fields (SKILL.md,
             // Channels)
-            "runOnce", "runAndAllow", "runAndAllowOffered", "runsAnonymously");
+            "runOnce", "runAndAllow", "runAndAllowOffered", "runsAnonymously",
+            // send-out settings and the send-out agent's LLM tool (SKILL.md, Channels)
+            "outboundRecipients", "sendMail");
 
     private static Path repoRoot() {
         // Surefire runs with the project basedir as the working directory.

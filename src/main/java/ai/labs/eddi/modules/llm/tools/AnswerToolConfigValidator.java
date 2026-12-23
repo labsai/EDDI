@@ -12,6 +12,7 @@ import ai.labs.eddi.modules.llm.tools.impl.DataFormatterTool;
 import ai.labs.eddi.modules.llm.tools.impl.DateTimeTool;
 import ai.labs.eddi.modules.llm.tools.impl.DiscoverToolsTool;
 import ai.labs.eddi.modules.llm.tools.impl.FetchToolResponsePageTool;
+import ai.labs.eddi.modules.llm.tools.impl.GroupShareTool;
 import ai.labs.eddi.modules.llm.tools.impl.GroupTaskTools;
 import ai.labs.eddi.modules.llm.tools.impl.PdfReaderTool;
 import ai.labs.eddi.modules.llm.tools.impl.ReadAttachmentTool;
@@ -68,7 +69,8 @@ public final class AnswerToolConfigValidator {
      */
     private static final List<Class<?>> ENGINE_TOOL_CLASSES = List.of(CalculatorTool.class, DateTimeTool.class, WebSearchTool.class,
             DataFormatterTool.class, WebScraperTool.class, TextSummarizerTool.class, PdfReaderTool.class, WeatherTool.class,
-            FetchToolResponsePageTool.class, ReadAttachmentTool.class, ArtifactTools.class, GroupTaskTools.class, DiscoverToolsTool.class,
+            FetchToolResponsePageTool.class, ReadAttachmentTool.class, ArtifactTools.class, GroupTaskTools.class, GroupShareTool.class,
+            DiscoverToolsTool.class,
             UserMemoryTool.class, ConversationRecallTool.class, ConverseWithAgentTool.class, ConverseWithAgentAndFilesTool.class,
             CreateSubAgentTool.class,
             FindAgentsByCapabilityTool.class, RecruitAgentTool.class, TeardownAgentTool.class, DelegateToGroupTool.class,

@@ -34,6 +34,7 @@ import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.documents.library.DocumentLibraryService;
 import ai.labs.eddi.engine.documents.DocumentStructureService;
 import ai.labs.eddi.engine.documents.job.DocumentProcessing;
+import ai.labs.eddi.engine.documents.search.LexicalDocumentSearch;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
 import ai.labs.eddi.engine.memory.IConversationMemory;
@@ -41,6 +42,7 @@ import ai.labs.eddi.engine.memory.IMemoryItemConverter;
 import ai.labs.eddi.engine.memory.MemorySnapshotService;
 import ai.labs.eddi.engine.runtime.IAgentFactory;
 import ai.labs.eddi.engine.security.CallerIdentity;
+import ai.labs.eddi.engine.documents.library.team.TeamLibraryEnvironment;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.engine.security.LlmProviderAuthorPolicy;
 import ai.labs.eddi.engine.security.TurnOrigin;
@@ -58,6 +60,7 @@ import ai.labs.eddi.modules.llm.impl.orchestration.ToolApprovalGateSupport;
 import ai.labs.eddi.modules.llm.impl.orchestration.ToolContextBudget;
 import ai.labs.eddi.modules.llm.tools.CreateSubAgentTool;
 import ai.labs.eddi.modules.llm.tools.impl.DiscoverToolsTool;
+import ai.labs.eddi.integrations.email.sendout.SendMailToolsProvider;
 import ai.labs.eddi.modules.llm.tools.spi.ToolAssemblyContext;
 import ai.labs.eddi.modules.llm.tools.spi.ToolContribution;
 import ai.labs.eddi.modules.llm.tools.spi.ToolRequestResolver;
@@ -355,6 +358,13 @@ class AgentOrchestrator implements IAgentOrchestrator {
     volatile DocumentProcessing documentProcessing;
 
     /**
+     * The search behind {@code searchDocument}; null under direct construction,
+     * where the tool searches without counting a meter.
+     */
+    @Inject
+    volatile LexicalDocumentSearch lexicalDocumentSearch;
+
+    /**
      * The personal document library, for the library tools
      * ({@link LibraryToolsProvider}). Field-injected for the same reason as the
      * stores above; null under direct construction, where the library tools are
@@ -362,6 +372,13 @@ class AgentOrchestrator implements IAgentOrchestrator {
      */
     @Inject
     volatile DocumentLibraryService documentLibraryService;
+
+    /**
+     * What the library tools need to decide a turn's team libraries (WP-5b.2); null
+     * under direct construction, where no team library is open.
+     */
+    @Inject
+    volatile TeamLibraryEnvironment teamLibraryEnvironment;
 
     /**
      * {@code eddi.attachments.max-per-turn}: a delegate's turn takes no more files,
@@ -407,6 +424,14 @@ class AgentOrchestrator implements IAgentOrchestrator {
      */
     @Inject
     volatile AgentOpsToolsProvider agentOpsToolsProvider;
+
+    /**
+     * Email send-out's {@code sendMail} (email plan v3 §10), contributed only to a
+     * mail turn carrying the channel's send-out grant. Null under direct
+     * construction, where the tool is simply absent.
+     */
+    @Inject
+    volatile SendMailToolsProvider sendMailToolsProvider;
 
     /**
      * The sampled audit, told about every allowed tool call. Field-injected for the
@@ -1025,9 +1050,14 @@ class AgentOrchestrator implements IAgentOrchestrator {
                 new GroupTaskToolsProvider(liveDiscussionRegistry, agentGroupStore),
                 new TeamHandoffToolsProvider(liveDiscussionRegistry, agentGroupStore, teamHandoffService),
                 new ArtifactToolsProvider(liveDiscussionRegistry, agentGroupStore, sharedArtifactStore),
+                new GroupShareToolsProvider(liveDiscussionRegistry, agentGroupStore, attachmentShareService, attachmentStore, documentSettings,
+                        maxAttachmentsPerTurn),
                 documentToolsProvider(), libraryToolsProvider(), new AttachmentToolsProvider(contextual)));
         if (agentOpsToolsProvider != null) {
             phaseOne.add(agentOpsToolsProvider);
+        }
+        if (sendMailToolsProvider != null) {
+            phaseOne.add(sendMailToolsProvider);
         }
         merger.addAll(phaseOne, ctx);
 
@@ -1495,7 +1525,7 @@ class AgentOrchestrator implements IAgentOrchestrator {
      */
     private DocumentToolsProvider documentToolsProvider() {
         return new DocumentToolsProvider(attachmentStore, documentStructureService, attachmentTextExtractor, documentSettings)
-                .withProcessing(documentProcessing);
+                .withProcessing(documentProcessing).withSearch(lexicalDocumentSearch);
     }
 
     /**
@@ -1503,7 +1533,7 @@ class AgentOrchestrator implements IAgentOrchestrator {
      * Constructed per call for the same reason as {@link #documentToolsProvider()}.
      */
     private LibraryToolsProvider libraryToolsProvider() {
-        return new LibraryToolsProvider(attachmentStore, documentLibraryService, documentSettings);
+        return new LibraryToolsProvider(attachmentStore, documentLibraryService, documentSettings, teamLibraryEnvironment);
     }
 
     // Kept as declared delegators (not inlined) — each has two call sites in
@@ -1542,7 +1572,8 @@ class AgentOrchestrator implements IAgentOrchestrator {
                         ? (agentId, principal) -> guard.principalMayUse(agentId, principal,
                                 caller != null && caller.isAdminActingAs(principal))
                         : null,
-                new DynamicAgentToolsProvider.FileSharing(attachmentShareService, attachmentStore, documentSettings, maxAttachmentsPerTurn))
+                new DynamicAgentToolsProvider.FileSharing(attachmentShareService, attachmentStore, documentSettings, maxAttachmentsPerTurn),
+                guard != null ? guard::ownerOf : null)
                 .withDescriptorStore(documentDescriptorStore)
                 .withChangeContext(configChangeContext)
                 .withAuthoringCheck(subAgentAuthoringCheck(llmProviderAuthorPolicy, identityContext))

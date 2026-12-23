@@ -124,6 +124,7 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
      * written in single-node mode.
      */
     private static final String KEY_FENCE = "_fence";
+    private static final String KEY_A2A_PEER = "a2aPeer";
     private static final String KEY_CONVERSATION_STEPS = "conversationSteps";
     /** The self-continuation outbox record — see {@link PendingContinuation}. */
     private static final String KEY_PENDING_CONTINUATION = "pendingContinuation";
@@ -358,11 +359,21 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
     private boolean replaceKeepingFence(Bson filter, ConversationMemorySnapshot snapshot) {
         Long fenceToken = snapshot.getFenceToken();
         for (int attempt = 0;; attempt++) {
+            Bson guarded = Filters.and(withFence(filter, fenceToken), fenceNotAbove(snapshot.getFence()));
+            // replaceOne drops every field the snapshot lacks, and the A2A peer mark may
+            // have been set since it was loaded: miss on a marked document instead.
+            boolean marked = Boolean.TRUE.equals(snapshot.getA2aPeer());
             // org-stamped: both callers stamp the snapshot first
             var result = conversationCollectionObject.replaceOne(
-                    scoped(Filters.and(withFence(filter, fenceToken), fenceNotAbove(snapshot.getFence()))), snapshot);
+                    scoped(marked ? guarded : Filters.and(guarded, Filters.ne(KEY_A2A_PEER, true))), snapshot);
             if (result.getMatchedCount() > 0) {
                 return true;
+            }
+            if (!marked && isA2aPeer(snapshot.getConversationId())) {
+                snapshot.setA2aPeer(Boolean.TRUE);
+                // Not a fence adoption: does not use up one of those attempts.
+                attempt--;
+                continue;
             }
             if (fenceToken != null || attempt >= MAX_FENCE_ADOPTIONS) {
                 return false;
@@ -700,7 +711,7 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
             }
         }
         for (String key : ConversationMemorySnapshot.TOP_LEVEL_KEYS) {
-            if (!APPEND_HANDLED_KEYS.contains(key) && !encoded.containsKey(key)) {
+            if (!APPEND_HANDLED_KEYS.contains(key) && !KEY_A2A_PEER.equals(key) && !encoded.containsKey(key)) {
                 operations.add(Updates.unset(key));
             }
         }
@@ -812,7 +823,9 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
         }
         int unsetStart = -1;
         for (String key : ConversationMemorySnapshot.TOP_LEVEL_KEYS) {
-            if (!APPEND_HANDLED_KEYS.contains(key) && !present.contains(key)) {
+            // The A2A peer mark is only ever set: a turn loaded before it must not
+            // remove it.
+            if (!APPEND_HANDLED_KEYS.contains(key) && !KEY_A2A_PEER.equals(key) && !present.contains(key)) {
                 if (unsetStart < 0) {
                     unsetStart = startOperator(out, "$unset");
                 }
@@ -1396,6 +1409,27 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
         var updateConversationStateField = new Document("$set", new Document(KEY_CONVERSATION_STATE, conversationState.name()));
 
         conversationCollectionDocument.updateOne(scoped(new Document(OBJECT_ID, new ObjectId(conversationId))), updateConversationStateField);
+    }
+
+    @Override
+    public void markA2aPeer(String conversationId) {
+        if (!isStorableId(conversationId)) {
+            return;
+        }
+        // Matches an unmarked conversation only: a peer's later messages write nothing.
+        conversationCollectionDocument.updateOne(
+                scoped(Filters.and(Filters.eq(OBJECT_ID, new ObjectId(conversationId)), Filters.ne(KEY_A2A_PEER, true))),
+                Updates.set(KEY_A2A_PEER, true));
+    }
+
+    @Override
+    public boolean isA2aPeer(String conversationId) {
+        if (!isStorableId(conversationId)) {
+            return false;
+        }
+        return conversationCollectionDocument
+                .find(scoped(Filters.and(Filters.eq(OBJECT_ID, new ObjectId(conversationId)), Filters.eq(KEY_A2A_PEER, true))))
+                .projection(new Document(OBJECT_ID, 1)).first() != null;
     }
 
     /**

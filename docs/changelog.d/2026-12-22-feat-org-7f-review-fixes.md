@@ -160,6 +160,13 @@ were stacked on `feat/org-6-quota-keys`, which `main` received as a squash merge
   - Configuration storage: reads from the primary, lookups of documents that contain one of
     several values, and the removal of history without a current version.
   - The clearing of a user conversation's silent-observer mark.
+- **`main` was merged once more on 2026-12-23.** Four files conflicted. Two sat only side by side: a helper
+  each in `PostgresConversationMemoryStore`, and in `DataLayoutGuard` the check of the
+  datastore type, which now runs before the layout is read and published. The new writes were scoped:
+  - The conditional replaces of a live and of an archived row, which the erasure of an owner uses,
+    on both databases (`replaceIfUnchanged`, `replaceHistoryIfUnchanged`). On MongoDB they stamp the row too.
+  - The mark for a conversation with an A2A peer: setting it, reading it, and the full write that must
+    not drop it.
 - **`OrgStoreAccessGuardTest`** lists the 45 classes with direct database access that `main`
   added meanwhile, grouped by the stores they belong to. They are routed with the later packages.
   The guard now matches `javax.sql.DataSource` only. A mail attachment's

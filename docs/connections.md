@@ -262,7 +262,9 @@ a server — the key signs inside EDDI, and only the public certificate travels 
 - `smimeSigning.certificate` is a `${vault:…}` reference to either a **PKCS#12 keystore, base64-encoded**, or **PEM
   text** with the private key (PKCS#8, PKCS#1 or SEC1, optionally encrypted) followed by the certificate chain.
   `smimeSigning.password` (optional, also a reference) unlocks the keystore or an encrypted key. Literals are refused,
-  as for every secret-bearing field.
+  as for every secret-bearing field. PEM text keeps its line breaks: in the Manager's **Add Secret** dialog (and
+  the S/MIME form's "Create new secret") pasting a multi-line value switches the field to a text area, or tick
+  **Multi-line value**; over REST send the value with its `\n`s.
 - `binding` is `SERVICE` only: the certificate belongs to a mailbox, and the email transport uses it outside any
   conversation.
 - `baseUrlAllowlist` names the **SMTP relays** whose mail it may sign (`smtps://<host>` or `smtp://<host>:587`); an
@@ -986,8 +988,8 @@ stored expired, so it is never served unverified and the next request refreshes 
 again.
 
 **When the grant goes bad.** A missing grant and one Google rejected (`invalid_grant`, so the
-grant reads `REFRESH_FAILED`) both reach the mail poll as `NOT_CONNECTED`: the poll backs off,
-the integration's owners are told once a day (`mailbox_not_linked`), and the Manager marks the
+grant reads `REFRESH_FAILED`) both reach the mail poll as `NOT_CONNECTED`: the poll waits one
+poll interval (never an escalated backoff, so a re-link is picked up by the next poll), the integration's owners are told once a day (`mailbox_not_linked`), and the Manager marks the
 mailbox for re-linking. Re-linking replaces the grant.
 
 **What it is not.** Not a person's mailbox, and not domain-wide delegation. Deleting an email

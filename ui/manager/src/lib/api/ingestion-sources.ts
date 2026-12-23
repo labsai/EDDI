@@ -1,5 +1,6 @@
 import { api, apiErrorFromResponse } from "@eddi/app-kit/lib/api-client";
 import { seg } from "@eddi/app-kit/lib/api/path-segment";
+import type { MediaCounts, MediaSourceSettings } from "@/lib/media-status";
 
 /**
  * Ingestion sources — where a knowledge base pulls its own documents from.
@@ -104,6 +105,10 @@ export interface GoogleDriveSource {
   maxFileBytes?: number;
   /** Refused when true: per-document access control is not built yet. */
   captureAcl?: boolean;
+  /** Read Drive's change feed between full listings; absent means on. Kept as is on save. */
+  changeFeed?: boolean;
+  /** Days between full listings while the feed is healthy; absent means 30. */
+  fullRelistEveryDays?: number;
 }
 
 /**
@@ -142,6 +147,8 @@ export interface IngestionSettings {
   fullResyncEveryDays?: number;
   maxBytesPerPage?: number;
   timeBudgetMinutes?: number;
+  /** The source's opt-in to media (images); off when absent. */
+  media?: MediaSourceSettings;
 }
 
 export interface IngestionSource {
@@ -195,7 +202,24 @@ export interface IngestionRun {
   documentsThrottled?: number;
   /** When the provider said it takes calls again, on a run with stop reason `THROTTLED`. */
   resumeAfter?: string | null;
+  /**
+   * What the run did with the source's change feed (Google Drive); absent for a
+   * source without one, with the feed turned off, and on older runs.
+   */
+  changeFeed?: IngestionChangeFeed | null;
+  /** The change-feed entries the run read. */
+  changesSeen?: number;
+  /** What the run did with media files; absent from older servers. */
+  media?: MediaCounts | null;
 }
+
+/**
+ * `STARTED` — listed in full and took the feed's starting point; `APPLIED` — read
+ * only the changes; `APPLIED_THEN_LISTED` — read the changes, then listed in
+ * full; `RESET` — the cursor was unusable, listed in full from a new one;
+ * `STOPPED` — stopped reading early, the next run reads on.
+ */
+export type IngestionChangeFeed = "STARTED" | "NOT_STARTED" | "APPLIED" | "APPLIED_THEN_LISTED" | "RESET" | "STOPPED";
 
 /** What a preview says a run would do. */
 export interface IngestionReport {

@@ -144,12 +144,16 @@ export interface ChannelTarget {
   addresses?: string[];
   /** Email only: sender patterns; when set, only matching authenticated senders reach this target. */
   allowedSenders?: string[];
+  /** Email only: names of other AGENT targets this target's agent may consult when a mail names them. */
+  consultable?: string[];
   /** Email AGENT targets only; absent means `none`. */
   approvalPolicy?: ApprovalPolicy;
   /** Email only: tool-approval patterns a mail turn may call without the email gate. */
   readOnlyTools?: string[];
   /** Email only: what a sender is told when an approver rejects a held mail. */
   rejectedReply?: string;
+  /** Email AGENT targets only: this target's agent gets `sendMail` (send-out to third parties). */
+  sendOutTarget?: boolean;
 }
 
 /**
@@ -161,6 +165,7 @@ export function withoutEmailApproval(target: ChannelTarget): ChannelTarget {
   delete copy.approvalPolicy;
   delete copy.readOnlyTools;
   delete copy.rejectedReply;
+  delete copy.sendOutTarget;
   return copy;
 }
 
@@ -196,7 +201,9 @@ export interface EmailControl {
   rolePolicies?: Record<string, EmailRolePolicy>;
   /** Which replies wait for review before they are sent (conversation mode only). */
   replyReview?: ReplyReviewMode;
-  /** Domains whose addresses count as internal for `replyReview: external`. */
+  /** Send-out to third parties (email plan v3 §10); absent: off. */
+  sendOut?: EmailSendOutSettings;
+  /** Domains whose addresses count as internal: for `replyReview: external` and for send-out approval. */
   internalDomains?: string[];
   /** What happens to a mail refused for a reviewable reason (email channel v3 section 7). */
   onRefused?: { notAllowlisted?: EmailRefusalAction; unauthenticated?: EmailRefusalAction; notAddressed?: EmailRefusalAction };
@@ -449,12 +456,125 @@ export interface EmailRolePolicy {
   targets?: string[];
   /** The only tool names the role's turns may call; absent for no restriction. */
   tools?: string[];
-  /** Reserved for the approval gate; only `none` is accepted today. */
+  /** The email approval gate the role asks for at least; the stricter of it and the target's applies. */
   approvalPolicy?: string;
-  /** Reserved for send-out; only `false` is accepted today. */
+  /** Whether the role's mail may have a send-out target mail a third party; never for `anonymous`. */
   sendOut?: boolean;
   /** At most the integration's `maxTurnsPerSenderPerDay`; absent inherits it. */
   maxTurnsPerSenderPerDay?: number;
+}
+
+// ─── Email send-out ──────────────────────────────────────────────
+
+/** `emailControl.sendOut` (email plan v3 §10.2). Every field but `outboundRecipients` has a default. */
+export interface EmailSendOutSettings {
+  enabled?: boolean;
+  /** The only addresses a send-out agent may mail: user@domain, *@domain, *@*.domain. */
+  outboundRecipients?: string[];
+  /** Fixed at `every`. */
+  approveExternal?: "every";
+  approveInternal?: "every" | "new" | "never";
+  maxPerDay?: number;
+  copyRequester?: boolean;
+  allowReplies?: boolean;
+  /** ISO-8601 duration, at most P90D. */
+  replyWindow?: string;
+}
+
+/** An email integration's send-out settings, as of one version. */
+export interface EmailSendOutView {
+  version: number;
+  sendOut: EmailSendOutSettings | null;
+  internalDomains: string[];
+}
+
+/** The body of `PUT /channelstore/channels/{id}/email-send-out`: replaces both; the roles are kept. */
+export interface EmailSendOutChange {
+  expectedVersion: number;
+  sendOut: EmailSendOutSettings | null;
+  internalDomains: string[] | null;
+  reason?: string;
+}
+
+/** What a send-out change answers. */
+export interface EmailSendOutChangeResult {
+  previousVersion: number;
+  version: number;
+  changed: boolean;
+  sendOut: EmailSendOutSettings | null;
+  internalDomains: string[];
+  changes: string[];
+  warnings: string[];
+}
+
+/** The current send-out settings of an email integration. */
+export function getEmailSendOut(id: string): Promise<EmailSendOutView> {
+  return api.get<EmailSendOutView>(`/channelstore/channels/${seg(id)}/email-send-out`);
+}
+
+/**
+ * Replaces the send-out settings without rewriting the integration: a new
+ * version, audited. A stale `expectedVersion` is refused with 409.
+ */
+export function updateEmailSendOut(id: string, change: EmailSendOutChange): Promise<EmailSendOutChangeResult> {
+  return api.put<EmailSendOutChangeResult>(`/channelstore/channels/${seg(id)}/email-send-out`, change);
+}
+
+/**
+ * One sentence of an email integration's policy summary. `code` is stable and
+ * names an i18n key (`mailControl.policy.statement.<code>`); `params` are the
+ * names it mentions (role, target, tool names — never translated) or a number
+ * `n`; `text` is the English sentence, the fallback.
+ */
+export interface EmailPolicyStatement {
+  code: string;
+  params: Record<string, string | number | string[]>;
+  text: string;
+}
+
+/** A target's approval gate as the runtime reads it; `approvalPolicy` is absent for a GROUP target. */
+export interface EmailPolicyTarget {
+  name: string;
+  type?: "AGENT" | "GROUP";
+  approvalPolicy?: "none" | "actions" | "firstContact" | "everyTurn";
+  readOnlyTools: string[];
+  allowedSenders: string[];
+  sendOutTarget: boolean;
+  defaultTarget: boolean;
+}
+
+/** `GET /channelstore/channels/{id}/email-policy`: derived from one version, never stored. */
+export interface EmailPolicyView {
+  version: number;
+  mode: "trigger" | "conversation" | null;
+  emailControl: Record<string, unknown> | null;
+  effective: {
+    requireAuthentication: boolean;
+    senderAllowlist: string[];
+    senderBlocklist: string[];
+    notAllowlisted: "review" | "drop";
+    unauthenticated: "review" | "drop" | "anonymous";
+    rolesActive: boolean;
+    replyReview: string;
+    sendOut: {
+      enabled: boolean;
+      outboundRecipients: string[];
+      approveInternal: string;
+      maxPerDay: number;
+      copyRequester: boolean;
+      allowReplies: boolean;
+      replyWindow: string;
+      internalDomains: string[];
+      reachable: boolean;
+    };
+  };
+  targets: EmailPolicyTarget[];
+  summary: { text: string; statements: EmailPolicyStatement[] };
+}
+
+/** The policy of an email integration's current version, in plain words. */
+export function getEmailPolicy(id: string): Promise<EmailPolicyView> {
+  return api.get<EmailPolicyView>(`/channelstore/channels/${seg(id)}/email-policy`);
 }
 
 /** An email integration's sender roles, as of one version. */

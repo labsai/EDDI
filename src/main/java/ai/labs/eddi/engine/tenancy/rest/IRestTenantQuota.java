@@ -5,6 +5,7 @@
 package ai.labs.eddi.engine.tenancy.rest;
 
 import ai.labs.eddi.engine.tenancy.model.TenantQuota;
+import ai.labs.eddi.engine.tenancy.model.TenantQuotaUpdate;
 import ai.labs.eddi.engine.tenancy.model.UsageSnapshot;
 import jakarta.annotation.security.RolesAllowed;
 import jakarta.ws.rs.*;
@@ -38,11 +39,13 @@ public interface IRestTenantQuota {
     TenantQuota getQuota(@PathParam("tenantId") String tenantId);
 
     /**
-     * Create or update quota configuration for a tenant.
+     * Create or replace the quota configuration of a tenant. Every limit and
+     * {@code enabled} are required (-1 = unlimited); a body that leaves one out is
+     * refused with 400 naming it.
      */
     @PUT
     @Path("/{tenantId}")
-    Response updateQuota(@PathParam("tenantId") String tenantId, TenantQuota quota);
+    Response updateQuota(@PathParam("tenantId") String tenantId, TenantQuotaUpdate quota);
 
     /**
      * Get current usage counters for a tenant.

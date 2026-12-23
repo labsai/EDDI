@@ -106,6 +106,11 @@ final class FakeAttachmentStore implements IAttachmentStore {
     }
 
     @Override
+    public void grantAccessIfOwnedBy(String storageRef, String conversationId, String expectedOwnerKey) {
+        throw new UnsupportedOperationException();
+    }
+
+    @Override
     public synchronized void grantAccess(String storageRef, String conversationId) throws AttachmentStoreException {
         Blob blob = blobs.get(storageRef);
         if (blob == null) {
@@ -303,12 +308,17 @@ final class FakeAttachmentStore implements IAttachmentStore {
     }
 
     @Override
-    public List<LibraryEntry> expired(Instant now, int limit) {
+    public List<LibraryEntry> expired(Instant now, int offset, int limit) {
         throw new UnsupportedOperationException("not used by the inbound A2A tests");
     }
 
     @Override
-    public List<LibraryEntry> removedBefore(Instant cutoff, int limit) {
+    public List<ViewSummary> libraryViews(String ownerKey, String storageRef) {
+        throw new UnsupportedOperationException();
+    }
+
+    @Override
+    public List<LibraryEntry> removedBefore(Instant cutoff, int offset, int limit) {
         throw new UnsupportedOperationException("not used by the inbound A2A tests");
     }
 

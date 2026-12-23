@@ -50,6 +50,7 @@ import {
   type SecretMetadata,
 } from "@eddi/app-kit/lib/api/secrets";
 import { AllowedHostsField } from "@eddi/app-kit/components/secrets/allowed-hosts-field";
+import { SecretValueField } from "@eddi/app-kit/components/shared/secret-value-field";
 import { AccessibleDialog } from "@eddi/app-kit/components/ui/accessible-dialog";
 import { AlertDialog } from "@eddi/app-kit/components/ui/alert-dialog";
 import { EditGrantDialog } from "@/components/secrets/edit-grant-dialog";
@@ -77,7 +78,6 @@ export function SecretsPage() {
   const [newKeyName, setNewKeyName] = useState("");
   const [newValue, setNewValue] = useState("");
   const [newDescription, setNewDescription] = useState("");
-  const [valueVisible, setValueVisible] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<SecretMetadata | null>(null);
   /* The secret whose allowedAgents list is being edited. Held as the whole
    * metadata record, not just the key name, so the dialog prefills from the row
@@ -85,7 +85,6 @@ export function SecretsPage() {
   const [grantTarget, setGrantTarget] = useState<SecretMetadata | null>(null);
   const [rotateTarget, setRotateTarget] = useState<SecretMetadata | null>(null);
   const [rotateValue, setRotateValue] = useState("");
-  const [rotateVisible, setRotateVisible] = useState(false);
   const [newAllowedAgents, setNewAllowedAgents] = useState<string[]>([]);
   const [newAgentInput, setNewAgentInput] = useState("");
   /* Where the new secret may be sent — required on a create, see AllowedHostsField. */
@@ -253,7 +252,6 @@ export function SecretsPage() {
           setNewKeyName("");
           setNewValue("");
           setNewDescription("");
-          setValueVisible(false);
           setNewAllowedAgents([]);
           setNewAgentInput("");
         },
@@ -276,7 +274,6 @@ export function SecretsPage() {
       rotateMut.reset();
       setRotateTarget(target);
       setRotateValue("");
-      setRotateVisible(false);
     },
     [rotateMut],
   );
@@ -285,7 +282,6 @@ export function SecretsPage() {
   const closeRotate = useCallback(() => {
     setRotateTarget(null);
     setRotateValue("");
-    setRotateVisible(false);
   }, []);
 
   /** Close the create dialog and forget what was typed into it. */
@@ -294,7 +290,6 @@ export function SecretsPage() {
     setNewKeyName("");
     setNewValue("");
     setNewDescription("");
-    setValueVisible(false);
     setNewAllowedAgents([]);
   }, []);
 
@@ -435,7 +430,7 @@ export function SecretsPage() {
           <p className="mt-1 text-sm text-muted-foreground">
             {t(
               "secrets.description",
-              "Manage encrypted secrets shared across all agents in a tenant. Values are never exposed.",
+              "Manage the encrypted secrets of a tenant. Values are never exposed.",
             )}
           </p>
         </div>
@@ -510,7 +505,7 @@ export function SecretsPage() {
             <p className="text-xs text-muted-foreground">
               {t(
                 "secrets.scopeExplanation",
-                "Secrets are scoped per tenant and shared across all agents. Reference them in configs with ${vault:keyName}. Access is controlled by configuration authorship — only admins who write the config decide which secrets to use.",
+                "Secrets are scoped per tenant. Reference them in configs with ${vault:keyName}. Each secret names the agents that may use it (Allowed Agents) and the hosts it may be sent to; under the default enforcement mode an agent not on its list is refused it.",
               )}
             </p>
           </div>
@@ -1196,38 +1191,14 @@ export function SecretsPage() {
                 >
                   {t("secrets.valueLabel", "Secret Value")}
                 </label>
-                <div className="relative">
-                  <input
-                    id="new-secret-value"
-                    type={valueVisible ? "text" : "password"}
-                    value={newValue}
-                    onChange={(e) => setNewValue(e.target.value)}
-                    placeholder={t(
-                      "secrets.valuePlaceholder",
-                      "Enter secret value…",
-                    )}
-                    className="h-9 w-full rounded-lg border border-input bg-background pe-10 ps-3 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary/50"
-                    data-testid="new-value-input"
-                    autoComplete="new-password"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setValueVisible(!valueVisible)}
-                    className="absolute inset-e-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-                    aria-label={
-                      valueVisible
-                        ? t("secrets.hideValue", "Hide value")
-                        : t("secrets.showValue", "Show value")
-                    }
-                    data-testid="new-value-eye"
-                  >
-                    {valueVisible ? (
-                      <Eye className="h-4 w-4" aria-hidden="true" />
-                    ) : (
-                      <EyeOff className="h-4 w-4" aria-hidden="true" />
-                    )}
-                  </button>
-                </div>
+                <SecretValueField
+                  id="new-secret-value"
+                  value={newValue}
+                  onChange={setNewValue}
+                  placeholder={t("secrets.valuePlaceholder", "Enter secret value…")}
+                  testId="new-value-input"
+                  eyeTestId="new-value-eye"
+                />
               </div>
               <div>
                 <label
@@ -1302,7 +1273,7 @@ export function SecretsPage() {
                     }}
                   />
                   <p className="text-[10px] text-muted-foreground">
-                    {t("secrets.allowedAgentsHint", "Leave empty for all agents. Adding agent IDs helps track which agents use this secret.")}
+                    {t("secrets.allowedAgentsHint", "Leave empty to allow every agent. With agent IDs, only those agents may use this secret; under the default enforcement mode every other agent is refused it.")}
                   </p>
                 </div>
               </div>
@@ -1387,25 +1358,16 @@ export function SecretsPage() {
             <p className="mt-2 text-sm text-muted-foreground">
               {t("secrets.rotateDesc", "Enter the new value. The existing references will continue to resolve to the updated value.")}
             </p>
-            <div className="relative mt-4">
-              <input
-                type={rotateVisible ? "text" : "password"}
+            <div className="mt-4">
+              <SecretValueField
                 value={rotateValue}
-                onChange={(e) => setRotateValue(e.target.value)}
+                onChange={setRotateValue}
                 placeholder={t("secrets.newValuePlaceholder", "New secret value…")}
-                className="h-9 w-full rounded-lg border border-input bg-background pe-10 ps-3 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/50"
-                data-testid="rotate-value-input"
-                autoComplete="new-password"
+                ariaLabel={t("secrets.newValuePlaceholder", "New secret value…")}
+                testId="rotate-value-input"
+                eyeTestId="rotate-value-eye"
                 autoFocus
               />
-              <button
-                type="button"
-                onClick={() => setRotateVisible(!rotateVisible)}
-                className="absolute inset-e-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-                data-testid="rotate-value-eye"
-              >
-                {rotateVisible ? <Eye className="h-4 w-4" /> : <EyeOff className="h-4 w-4" />}
-              </button>
             </div>
             <p className="mt-3 text-xs text-muted-foreground" data-testid="rotate-keeps-grant">
               {grantsAllAgents(rotateTarget.allowedAgents)

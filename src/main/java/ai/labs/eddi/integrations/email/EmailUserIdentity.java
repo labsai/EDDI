@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.integrations.email;
 
+import ai.labs.eddi.engine.security.SendOutGrant;
+
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -53,6 +55,12 @@ public final class EmailUserIdentity {
      */
     public static final String THREAD_PREFIX = "email-thread:";
 
+    /**
+     * Prefix of the user id a send-out recipient's answer runs as (email plan v3
+     * §10.4): one per send-out thread, never the requester's identity.
+     */
+    public static final String SENDOUT_PREFIX = SendOutGrant.RECIPIENT_PREFIX;
+
     private static final Pattern DIGEST = Pattern.compile("[0-9a-f]{64}");
 
     private EmailUserIdentity() {
@@ -66,6 +74,19 @@ public final class EmailUserIdentity {
     /** {@code email:<integrationId>}. */
     public static String integration(String integrationId) {
         return PREFIX + integrationId;
+    }
+
+    /**
+     * {@code email-sendout:<integrationId>:<sha256(threadRoot)>}: the identity of
+     * the answers to one send-out, keyed by the Message-ID of the mail EDDI sent.
+     */
+    public static String sendOut(String integrationId, String threadRoot) {
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(String.valueOf(threadRoot).getBytes(StandardCharsets.UTF_8));
+            return SENDOUT_PREFIX + integrationId + ":" + HexFormat.of().formatHex(digest);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is not available", e);
+        }
     }
 
     /** A fresh {@code email-anon:<random>}. */
@@ -100,6 +121,18 @@ public final class EmailUserIdentity {
     }
 
     /**
+     * Whether {@code userId} is a send-out answer identity of {@code integrationId}
+     * ({@link #sendOut}) — never another integration's.
+     */
+    public static boolean isSendOutIdentityOf(String userId, String integrationId) {
+        if (userId == null || integrationId == null || integrationId.isEmpty()) {
+            return false;
+        }
+        String prefix = SENDOUT_PREFIX + integrationId + ":";
+        return userId.startsWith(prefix) && DIGEST.matcher(userId.substring(prefix.length())).matches();
+    }
+
+    /**
      * The address of a per-sender email user id, or empty for any other id
      * (including the shared integration identity).
      */
@@ -118,7 +151,8 @@ public final class EmailUserIdentity {
 
     /** Whether {@code userId} is any email identity, anonymous ones included. */
     public static boolean isEmailIdentity(String userId) {
-        return userId != null && (userId.startsWith(PREFIX) || userId.startsWith(ANONYMOUS_PREFIX) || userId.startsWith(THREAD_PREFIX));
+        return userId != null && (userId.startsWith(PREFIX) || userId.startsWith(ANONYMOUS_PREFIX) || userId.startsWith(THREAD_PREFIX)
+                || userId.startsWith(SENDOUT_PREFIX));
     }
 
     private static String sha256(String value) {
@@ -128,4 +162,77 @@ public final class EmailUserIdentity {
             throw new IllegalStateException("SHA-256 is not available", e);
         }
     }
+
+    /**
+     * A fresh {@code email-consult:<integrationId>:<random>}: what an agent an
+     * email turn consults runs as (email v2 plan §10.3). One-off and memory-less
+     * ({@code ReservedPrincipals#hasNoPersistentMemory}), so the consulted agent
+     * neither reads nor writes the sender's long-term memory — {@code global}
+     * entries are visible across agents, so scoping by agent would not do — and
+     * owns nothing the sender owns.
+     */
+    public static String consult(String integrationId) {
+        return CONSULT_PREFIX + (integrationId == null || integrationId.isBlank() ? "unknown" : integrationId) + ":"
+                + UUID.randomUUID().toString().replace("-", "");
+    }
+
+    /**
+     * {@code email-consult:<integrationId>:<hash>}: what an agent runs as when a
+     * mail from {@code normalizedAddress} consults it. Memory-less like
+     * {@link #consult(String)}, but the same for every consultation of that sender
+     * on that integration, so an erasure or export request for the address finds
+     * the consulted conversations ({@code EmailIdentityGdprParticipant}). The hash
+     * names nobody to the consulted agent.
+     */
+    public static String consult(String integrationId, String normalizedAddress) {
+        String id = integrationId == null || integrationId.isBlank() ? "unknown" : integrationId;
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256")
+                    .digest((id + "\n" + normalizedAddress).getBytes(StandardCharsets.UTF_8));
+            return CONSULT_PREFIX + id + ":" + HexFormat.of().formatHex(digest, 0, 16);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is not available", e);
+        }
+    }
+
+    /** Whether {@code userId} is a consulted agent's identity. */
+    public static boolean isConsultIdentity(String userId) {
+        return userId != null && userId.startsWith(CONSULT_PREFIX);
+    }
+
+    /**
+     * Whether a turn of {@code userId} came from a mail: a sender's identity of any
+     * kind, or a consulted agent's.
+     */
+    public static boolean originatesFromEmail(String userId) {
+        return isEmailIdentity(userId) || isConsultIdentity(userId);
+    }
+
+    /**
+     * The integration id of {@code email:<integrationId>[:<address>]} or
+     * {@code email-consult:<integrationId>:<hash>} or
+     * {@code email-thread:<integrationId>:<digest>}; empty for an anonymous sender
+     * (whose id names no integration) and every other id.
+     */
+    public static Optional<String> integrationIdOf(String userId) {
+        if (userId == null) {
+            return Optional.empty();
+        }
+        String rest;
+        if (userId.startsWith(PREFIX)) {
+            rest = userId.substring(PREFIX.length());
+        } else if (userId.startsWith(THREAD_PREFIX)) {
+            rest = userId.substring(THREAD_PREFIX.length());
+        } else if (userId.startsWith(CONSULT_PREFIX)) {
+            rest = userId.substring(CONSULT_PREFIX.length());
+        } else {
+            return Optional.empty();
+        }
+        int colon = rest.indexOf(':');
+        String id = colon < 0 ? rest : rest.substring(0, colon);
+        return id.isBlank() ? Optional.empty() : Optional.of(id);
+    }
+
+    /** Prefix of the one-off user id a consulted agent runs as. */
+    public static final String CONSULT_PREFIX = "email-consult:";
 }

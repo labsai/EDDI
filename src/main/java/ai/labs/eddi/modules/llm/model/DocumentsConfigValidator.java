@@ -9,6 +9,7 @@ import ai.labs.eddi.engine.documents.DocumentBounds;
 import ai.labs.eddi.engine.documents.index.DocumentIndexEligibility;
 import ai.labs.eddi.engine.documents.index.DocumentIndexEligibility.Reference;
 import ai.labs.eddi.engine.documents.index.DocumentIndexLookup;
+import ai.labs.eddi.engine.documents.library.LibraryRetention;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
@@ -16,8 +17,10 @@ import java.math.BigDecimal;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -78,15 +81,40 @@ public final class DocumentsConfigValidator {
             "audio.extract", "audio.maxFiles", "audio.maxPerUnit", "audio.maxDurationSeconds",
             // --- end WP-8.1 ---
             // --- WP-5a.3: memory cards and their recall ---
-            "library.memoryCard", "library.maxCardsRecalled"
-    // --- end WP-5a.3 ---
+            "library.memoryCard", "library.maxCardsRecalled",
+            // --- end WP-5a.3 ---
+            // --- WP-5b.2: team libraries - the team scope, the agent's teams ---
+            "library.scopes=team", "library.teams",
+            // --- end WP-5b.2 ---
+            // --- WP-5a.4: library retention (0 only with retention.allow-unlimited) ---
+            "library.retentionDays",
+            // --- end WP-5a.4 ---
+            // --- WP-8.2: the modality bridge (figure descriptions, audio transcripts) ---
+            "bridge.maxCostPerTurn", "bridge.images.type", "bridge.images.parameters", "bridge.images.inputPricePer1M",
+            "bridge.images.outputPricePer1M", "bridge.images.maxOutputTokens", "bridge.audio.type", "bridge.audio.parameters",
+            "bridge.audio.pricePerMinute"
+    // --- end WP-8.2 ---
     );
 
     /**
-     * Keys that are objects in the JSON but have no fields of their own yet: the
-     * object itself is the key.
+     * Keys that are objects in the JSON whose entries are not documents keys (a
+     * provider's parameter map): the object itself is the key.
      */
-    static final Set<String> OBJECT_KEYS = Set.of("bridge");
+    static final Set<String> OBJECT_KEYS = Set.of("bridge.images.parameters", "bridge.audio.parameters");
+
+    /**
+     * The transcription providers the bridge can build: the
+     * {@code AudioTranscriptionModel} implementations on the classpath.
+     */
+    public static final Set<String> BRIDGE_AUDIO_TYPES = Set.of("openai", "azure-openai");
+
+    /**
+     * Parameter names (lower case) that carry a credential: a bridge model's value
+     * for one of them must be a reference ({@code ${vault:…}}, or a
+     * {@code ${vars:…}} variable), never the credential itself.
+     */
+    static final Set<String> CREDENTIAL_PARAMETERS = Set.of("apikey", "nonazureapikey", "secretkey", "accesskeyid", "secretaccesskey",
+            "sessiontoken", "token", "accesstoken", "authtoken", "password", "authorization");
 
     /** Known names of every enum-like key; for a list key, of each element. */
     static final Map<String, Set<String>> ENUM_VALUES = Map.ofEntries(
@@ -101,7 +129,7 @@ public final class DocumentsConfigValidator {
             Map.entry("library.promote", Set.of("TOOL", "NEVER")),
             Map.entry("library.scopes", Set.of("self", "global", "team")),
             Map.entry("large.onReady", Set.of("NONE", "NOTE")),
-            Map.entry("large.summary.images", Set.of("CAPTIONS", "KEY", "ALL")));
+            Map.entry("large.summary.images", Set.of("CAPTIONS", "KEY", "ALL")), Map.entry("bridge.audio.type", BRIDGE_AUDIO_TYPES));
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
@@ -138,6 +166,16 @@ public final class DocumentsConfigValidator {
      */
     static void validate(DocumentsConfig config, String fieldPath, Set<String> liveKeys, DocumentBounds bounds,
                          Supplier<Function<Reference, RagConfiguration>> ragLookup) {
+        validate(config, fieldPath, liveKeys, bounds, ragLookup, LibraryRetention::unlimitedAllowed);
+    }
+
+    /**
+     * The whole contract, with everything supplied, including whether the operator
+     * allows unlimited library retention (read only when a designer sets
+     * {@code library.retentionDays} to {@code 0}).
+     */
+    static void validate(DocumentsConfig config, String fieldPath, Set<String> liveKeys, DocumentBounds bounds,
+                         Supplier<Function<Reference, RagConfiguration>> ragLookup, BooleanSupplier unlimitedRetentionAllowed) {
         if (config == null) {
             return;
         }
@@ -151,8 +189,70 @@ public final class DocumentsConfigValidator {
             checkEnum(path, value, field);
             checkNumber(path, value, field, bounds);
         }
+        // --- WP-8.2: a bridge model's parameters are text, and hold no credential ---
+        checkBridgeParameters(config, fieldPath);
         // --- WP-6.1: documents.index.rag must name an eligible document index ---
         checkIndexReference(config, fieldPath, ragLookup);
+        // --- WP-5a.4: retentionDays 0 keeps documents forever, only when allowed ---
+        checkUnlimitedRetention(config, fieldPath, unlimitedRetentionAllowed);
+    }
+
+    /**
+     * {@code library.retentionDays: 0} keeps a user's documents until they are
+     * removed — the one value that lengthens retention instead of shortening it, so
+     * the bound check (0 is below every bound) cannot catch it. Refused unless the
+     * operator sets {@value LibraryRetention#ALLOW_UNLIMITED_PROPERTY}.
+     */
+    private static void checkUnlimitedRetention(DocumentsConfig config, String fieldPath, BooleanSupplier unlimitedRetentionAllowed) {
+        Integer days = config.getLibrary() == null ? null : config.getLibrary().getRetentionDays();
+        if (days != null && days == 0 && !unlimitedRetentionAllowed.getAsBoolean()) {
+            throw new IllegalArgumentException(fieldPath + ".library.retentionDays is 0 (keep until removed), which this deployment does "
+                    + "not allow (" + LibraryRetention.ALLOW_UNLIMITED_PROPERTY + " is not true); set a number of days");
+        }
+    }
+
+    /**
+     * A bridge model's {@code type} is required once the model is named, and a
+     * credential parameter must be a reference: a key is never stored in the
+     * configuration (it would be exported, shown and versioned with it).
+     */
+    private static void checkBridgeParameters(DocumentsConfig config, String fieldPath) {
+        DocumentsConfig.Bridge bridge = config.getBridge();
+        if (bridge == null) {
+            return;
+        }
+        checkBridgeModel(bridge.getImages(), fieldPath + ".bridge.images");
+        checkBridgeModel(bridge.getAudio(), fieldPath + ".bridge.audio");
+    }
+
+    private static void checkBridgeModel(DocumentsConfig.Bridge.Model model, String field) {
+        if (model == null) {
+            return;
+        }
+        if (model.getType() == null || model.getType().isBlank()) {
+            throw new IllegalArgumentException(field + ".type is required");
+        }
+        if (model.getParameters() == null) {
+            return;
+        }
+        for (Map.Entry<String, String> parameter : model.getParameters().entrySet()) {
+            String name = parameter.getKey();
+            if (name == null || !CREDENTIAL_PARAMETERS.contains(name.toLowerCase(Locale.ROOT))) {
+                continue;
+            }
+            String value = parameter.getValue();
+            if (value != null && !value.isBlank() && !isReference(value)) {
+                throw new IllegalArgumentException(field + ".parameters." + name
+                        + " must be a vault reference (${vault:…}) or a variable (${vars:…}); a credential is never stored in the configuration");
+            }
+        }
+    }
+
+    /** Whether {@code value} is wholly one vault or variable reference. */
+    static boolean isReference(String value) {
+        String v = value.strip();
+        return (v.startsWith("${vault:") || v.startsWith("${eddivault:") || v.startsWith("${vars:")) && v.endsWith("}")
+                && v.indexOf('}') == v.length() - 1;
     }
 
     /**

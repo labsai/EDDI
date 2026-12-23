@@ -106,6 +106,32 @@ class EmailChannelPiecesTest {
         }
 
         @Test
+        @DisplayName("a consulted agent's id is one-off, reserved, memory-less, and names its integration but no sender")
+        void consultIdentity() {
+            String first = EmailUserIdentity.consult("int1");
+            String second = EmailUserIdentity.consult("int1");
+            assertTrue(first.startsWith("email-consult:int1:"), first);
+            assertNotEquals(first, second, "one-off");
+            assertTrue(ReservedPrincipals.isReserved(first), "no signed-in user may carry it");
+            assertTrue(ReservedPrincipals.hasNoPersistentMemory(first));
+            assertTrue(EmailUserIdentity.isConsultIdentity(first));
+            assertFalse(EmailUserIdentity.isEmailIdentity(first), "not a sender: no reply, no pause notice is ever addressed to it");
+            assertTrue(EmailUserIdentity.originatesFromEmail(first));
+            assertEquals(Optional.of("int1"), EmailUserIdentity.integrationIdOf(first));
+            assertEquals(Optional.of("int1"), EmailUserIdentity.integrationIdOf("email:int1:alice@x.com"));
+            assertEquals(Optional.of("int1"), EmailUserIdentity.integrationIdOf("email:int1"));
+            assertEquals(Optional.empty(), EmailUserIdentity.integrationIdOf(EmailUserIdentity.anonymous()));
+            assertEquals(Optional.empty(), EmailUserIdentity.addressOf(first));
+            String keyed = EmailUserIdentity.consult("int1", "alice@x.com");
+            assertEquals(keyed, EmailUserIdentity.consult("int1", "alice@x.com"), "an address keeps one consult identity per integration");
+            assertNotEquals(keyed, EmailUserIdentity.consult("int2", "alice@x.com"));
+            assertFalse(keyed.contains("alice"), "the address is hashed");
+            assertTrue(ReservedPrincipals.hasNoPersistentMemory(keyed));
+            assertTrue(EmailUserIdentity.originatesFromEmail("email-thread:int1:abc"));
+            assertTrue(ReservedPrincipals.isReserved("email-thread:int1:abc"));
+        }
+
+        @Test
         @DisplayName("thread identities (email v2 plan §9.2): reserved, memory-less, bound to one integration and one thread")
         void threadIdentities() {
             String thread = EmailUserIdentity.thread("int1", "<root@x.com>");
@@ -124,6 +150,12 @@ class EmailChannelPiecesTest {
             assertFalse(EmailUserIdentity.isThreadIdentityOf(thread, "int"), "another integration's id that starts the same way");
             assertFalse(EmailUserIdentity.isThreadIdentityOf(EmailUserIdentity.thread("int12", "<root@x.com>"), "int1"));
             assertFalse(EmailUserIdentity.isThreadIdentityOf("email-thread:int1:not-a-digest", "int1"));
+            String answer = EmailUserIdentity.sendOut("int1", "<sent@x.com>");
+            assertTrue(EmailUserIdentity.isSendOutIdentityOf(answer, "int1"));
+            assertFalse(EmailUserIdentity.isSendOutIdentityOf(answer, "int"), "another integration's id that starts the same way");
+            assertFalse(EmailUserIdentity.isSendOutIdentityOf(EmailUserIdentity.sendOut("int12", "<sent@x.com>"), "int1"));
+            assertFalse(EmailUserIdentity.isSendOutIdentityOf(thread, "int1"));
+            assertFalse(EmailUserIdentity.isThreadIdentityOf(answer, "int1"), "reply audience logic keeps treating it as no thread");
             assertFalse(EmailUserIdentity.isThreadIdentityOf(EmailUserIdentity.perSender("int1", "alice@x.com"), "int1"));
             assertEquals(Optional.empty(), EmailUserIdentity.addressOf(thread), "names no address");
         }
@@ -206,6 +238,7 @@ class EmailChannelPiecesTest {
             verify(mailer).send(sent.capture(), anyList());
             String text = new String(sent.getValue().mime(), StandardCharsets.UTF_8);
             assertTrue(text.contains("2026-11-23T14:00"), text);
+            assertTrue(text.contains("1 is waiting for a decision"), "one held mail: singular - " + text);
             assertFalse(text.contains("7 day(s)"), text);
         }
 
@@ -307,8 +340,14 @@ class EmailChannelPiecesTest {
             when(usersInstance.get()).thenReturn(users);
             var participant = new EmailIdentityGdprParticipant(instance, directory, ledger, new EmailLedgerGdprParticipant(ledger, usersInstance));
 
-            assertEquals(Set.of("email:current:alice@x.com", "email:deleted-since:alice@x.com"), participant.emailUserIdsOf("Alice@X.com"));
-            assertEquals(4, participant.erase("alice@x.com"));
+            String consultedCurrent = EmailUserIdentity.consult("current", "alice@x.com");
+            String consultedDeleted = EmailUserIdentity.consult("deleted-since", "alice@x.com");
+            assertEquals(Set.of("email:current:alice@x.com", consultedCurrent, "email:deleted-since:alice@x.com", consultedDeleted),
+                    participant.emailUserIdsOf("Alice@X.com"), "the conversations of the agents her mail consulted too");
+            assertEquals(8, participant.erase("alice@x.com"));
+            verify(service).deleteUserData(consultedCurrent);
+            verify(service).deleteUserData(consultedDeleted);
+            assertTrue(participant.emailUserIdsOf(consultedCurrent).isEmpty(), "a consult identity is not expanded");
             verify(service).deleteUserData("email:current:alice@x.com");
             verify(service).deleteUserData("email:deleted-since:alice@x.com");
             assertTrue(participant.emailUserIdsOf("email:current:alice@x.com").isEmpty(), "an email identity is not expanded again");
@@ -349,7 +388,8 @@ class EmailChannelPiecesTest {
             assertEquals(null, participant.export("alice@x.com"));
             verify(service, never()).deleteUserData(anyString());
             verify(service, never()).exportUserData(anyString());
-            assertEquals(Set.of("email:current:bob@x.com"), participant.emailUserIdsOf("bob@x.com"));
+            assertEquals(Set.of("email:current:bob@x.com", EmailUserIdentity.consult("current", "bob@x.com")),
+                    participant.emailUserIdsOf("bob@x.com"));
         }
 
         @Test
@@ -412,7 +452,9 @@ class EmailChannelPiecesTest {
                     instanceOf(conversationService),
                     instanceOf(audit));
 
-            assertEquals(Set.of("email:int1:alice@x.com"), participant.emailUserIdsOf("alice@x.com"), "never the shared thread identity");
+            assertEquals(Set.of("email:int1:alice@x.com", EmailUserIdentity.consult("int1", "alice@x.com")),
+                    participant.emailUserIdsOf("alice@x.com"),
+                    "the sender's own and consulted-agent identities, never the shared thread identity");
             assertEquals(Map.of("conv-started", "int1", "conv-copied", "int1"), participant.threadConversationsOf("alice@x.com"));
 
             @SuppressWarnings("unchecked")
@@ -490,6 +532,31 @@ class EmailChannelPiecesTest {
             var order = inOrder(purge, service);
             order.verify(purge).purge("conv-t");
             order.verify(service).deleteUserData("email:int1:alice@x.com");
+        }
+
+        @Test
+        @DisplayName("a send-out answer's conversation is reached through the ledger, only as that integration's own send-out identity")
+        void sendOutAnswerConversations() throws Exception {
+            EmailIntegrationDirectory directory = mock(EmailIntegrationDirectory.class);
+            var ledger = new InMemoryEmailMessageLedger();
+            Instant now = Instant.now();
+            ledger.insertIfAbsent(new LedgerEntry("in-1", "int1", Kind.TRIGGER, Direction.IN, "<a1@x.com>", "conv-answer", null, "in:1",
+                    "jane@x.com", State.DONE, 1, null, null, null, null, now, now, now.plus(Duration.ofDays(30))));
+            ledger.insertIfAbsent(new LedgerEntry("in-2", "int1", Kind.TRIGGER, Direction.IN, "<a2@x.com>", "conv-other", null, "in:2",
+                    "jane@x.com", State.DONE, 1, null, null, null, null, now, now, now.plus(Duration.ofDays(30))));
+            IConversationMemoryStore store = mock(IConversationMemoryStore.class);
+            var answer = new ConversationMemorySnapshot();
+            answer.setUserId(EmailUserIdentity.sendOut("int1", "<sent@x.com>"));
+            when(store.loadConversationMemorySnapshot("conv-answer")).thenReturn(answer);
+            var other = new ConversationMemorySnapshot();
+            other.setUserId(EmailUserIdentity.sendOut("int2", "<sent@x.com>"));
+            when(store.loadConversationMemorySnapshot("conv-other")).thenReturn(other);
+            GdprComplianceService service = mock(GdprComplianceService.class);
+            var participant = new EmailIdentityGdprParticipant(instanceOf(service), directory, ledger,
+                    new EmailLedgerGdprParticipant(ledger, null, instanceOf(store)), instanceOf(store), null, null, null);
+
+            assertEquals(Map.of("conv-answer", "int1"), participant.threadConversationsOf("jane@x.com"),
+                    "another integration's send-out identity is not this address's conversation");
         }
 
         @Test

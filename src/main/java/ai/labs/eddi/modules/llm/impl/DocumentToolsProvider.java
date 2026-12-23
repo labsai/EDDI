@@ -9,6 +9,7 @@ import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.documents.DocumentStructureService;
 import ai.labs.eddi.engine.documents.EffectiveDocumentsConfig;
 import ai.labs.eddi.engine.documents.job.DocumentProcessing;
+import ai.labs.eddi.engine.documents.search.LexicalDocumentSearch;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.IData;
@@ -34,11 +35,12 @@ import java.util.Map;
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
 /**
- * {@code describeDocument} and {@code readDocumentUnit} — the document tools of
- * an LLM task whose {@code documents.structure} is not {@code OFF} — and
- * {@code extractDocumentImages} when it also takes images from documents: its
- * {@code documents.images.mode} is set, or {@code images.pageRender} or
- * {@code tables.image} is other than {@code NEVER}.
+ * {@code describeDocument}, {@code readDocumentUnit} and {@code searchDocument}
+ * — the document tools of an LLM task whose {@code documents.structure} is not
+ * {@code OFF} — and {@code extractDocumentImages} when it also takes images
+ * from documents: its {@code documents.images.mode} is set, or
+ * {@code images.pageRender} or {@code tables.image} is other than
+ * {@code NEVER}.
  * <p>
  * <b>Gated by absence (I8).</b> The tools are assembled only when the task's
  * effective {@code documents.structure} is not {@code OFF} <em>and</em> the
@@ -77,6 +79,8 @@ class DocumentToolsProvider implements ToolSourceProvider {
      * tools read every document in the turn, as before large documents.
      */
     private DocumentProcessing processing;
+    /** {@code searchDocument}'s search; {@code null}: unmetered. */
+    private LexicalDocumentSearch search;
 
     /**
      * Any {@code null} collaborator means no document tools: direct construction in
@@ -93,6 +97,15 @@ class DocumentToolsProvider implements ToolSourceProvider {
     /** The processing of large documents. Returns this provider. */
     DocumentToolsProvider withProcessing(DocumentProcessing processing) {
         this.processing = processing;
+        return this;
+    }
+
+    /**
+     * The search behind {@code searchDocument}; {@code null} searches unmetered.
+     * Returns this provider.
+     */
+    DocumentToolsProvider withSearch(LexicalDocumentSearch search) {
+        this.search = search;
         return this;
     }
 
@@ -141,6 +154,9 @@ class DocumentToolsProvider implements ToolSourceProvider {
                 .withFileHandOn(FileHandOn.of(memory, task.getId()));
         documentTools.withLargeDocuments(processing, effective.large(),
                 settings != null ? settings.attachmentMaxSizeBytes() : DocumentSettings.DEFAULT_ATTACHMENT_MAX_SIZE_BYTES);
+        documentTools.withSearch(search, TurnCounter.onStep(memory, DocumentTools.KEY_SEARCHES_PREFIX + taskId),
+                settings != null ? settings.toolsMaxSearchesPerTurn() : DocumentSettings.DEFAULT_TOOLS_MAX_SEARCHES_PER_TURN,
+                settings != null ? settings.searchMaxScanBytes() : DocumentSettings.DEFAULT_SEARCH_MAX_SCAN_BYTES);
         tools.add(documentTools);
         // extractDocumentImages exists only for a task that takes images from
         // documents: without images.mode, pageRender or tables.image the blocks hold

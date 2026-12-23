@@ -94,8 +94,13 @@ export interface IngestionFilesPanelProps {
   onRunSource?: () => void;
   /** A run is already in flight, so starting another is refused anyway. */
   isRunning?: boolean;
+  /** The source reads images (`settings.media`), so the picker offers them too. */
+  acceptImages?: boolean;
   testId: string;
 }
+
+/** Images, offered only on a source whose `settings.media` reads them. */
+const IMAGE_EXTENSIONS = [".png", ".jpg", ".jpeg", ".gif", ".bmp", ".tif", ".tiff"];
 
 export function IngestionFilesPanel({
   kbId,
@@ -105,6 +110,7 @@ export function IngestionFilesPanel({
   hasUnsavedChanges,
   onRunSource,
   isRunning,
+  acceptImages,
   testId,
 }: IngestionFilesPanelProps) {
   const { t } = useTranslation();
@@ -352,7 +358,7 @@ export function IngestionFilesPanel({
               ref={inputRef}
               type="file"
               multiple
-              accept={ACCEPTED_EXTENSIONS.join(',')}
+              accept={(acceptImages ? [...ACCEPTED_EXTENSIONS, ...IMAGE_EXTENSIONS] : ACCEPTED_EXTENSIONS).join(',')}
               className="hidden"
               onChange={(event) => {
                 const selected = Array.from(event.target.files ?? []);

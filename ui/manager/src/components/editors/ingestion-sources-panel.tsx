@@ -42,6 +42,8 @@ import { DriveFolderScope } from "@/components/editors/drive-folder-scope";
 import { describeCron } from "@/lib/ingestion-schedule";
 import { GOOGLE_DRIVE_FORMATS } from "@/lib/api/ingestion-sources";
 import type { IngestionReport, IngestionSource, WebSource } from "@/lib/api/ingestion-sources";
+import { MediaStatusLine } from "@/components/editors/ingestion-media-status";
+import { mediaStatus, type KnowledgeBaseMedia } from "@/lib/media-status";
 
 export interface IngestionSourcesPanelProps {
   sources: IngestionSource[];
@@ -56,6 +58,11 @@ export interface IngestionSourcesPanelProps {
    * screen.
    */
   hasUnsavedChanges?: boolean;
+  /**
+   * The knowledge base's multimodal block and embedding model, from which each
+   * file source's media status is worked out.
+   */
+  knowledgeBase?: KnowledgeBaseMedia;
 }
 
 /** What a web and a sitemap source share. */
@@ -102,6 +109,7 @@ export function IngestionSourcesPanel({
   version,
   readOnly,
   hasUnsavedChanges,
+  knowledgeBase,
 }: IngestionSourcesPanelProps) {
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState<string | null>(null);
@@ -204,6 +212,7 @@ export function IngestionSourcesPanel({
             version={version}
             readOnly={readOnly}
             hasUnsavedChanges={hasUnsavedChanges}
+            knowledgeBase={knowledgeBase}
             testId={`ingestion-source-${index}`}
           />
         );
@@ -234,6 +243,7 @@ function SourceCard({
   version,
   readOnly,
   hasUnsavedChanges,
+  knowledgeBase,
   testId,
 }: {
   source: IngestionSource;
@@ -250,6 +260,7 @@ function SourceCard({
   version: number;
   readOnly?: boolean;
   hasUnsavedChanges?: boolean;
+  knowledgeBase?: KnowledgeBaseMedia;
   testId: string;
 }) {
   const { t } = useTranslation();
@@ -304,11 +315,44 @@ function SourceCard({
       onChange({
         type: next,
         // A website source's sitemaps carry over: they are exactly what this type reads.
+        // So do its scope and request settings — dropping its exclusions would ingest
+        // the pages the operator excluded.
         sitemap: {
           sitemapUrls: source.web?.sitemapUrls ?? [],
           pathPrefix: source.web?.pathPrefix ?? "/",
           maxUrls: 2000,
           respectRobots: source.web?.respectRobots ?? true,
+          ...(source.web?.excludePatterns ? { excludePatterns: source.web.excludePatterns } : {}),
+          ...(source.web?.sameSiteOnly !== undefined ? { sameSiteOnly: source.web.sameSiteOnly } : {}),
+          ...(source.web?.includeSubdomains !== undefined
+            ? { includeSubdomains: source.web.includeSubdomains }
+            : {}),
+          ...(source.web?.requestDelayMs !== undefined ? { requestDelayMs: source.web.requestDelayMs } : {}),
+          ...(source.web?.timeoutSeconds !== undefined ? { timeoutSeconds: source.web.timeoutSeconds } : {}),
+          ...(source.web?.userAgent ? { userAgent: source.web.userAgent } : {}),
+        },
+      });
+      return;
+    }
+    if (next === "web" && !source.web) {
+      // A website needs its block to be saved; it starts as a new source's does, with
+      // what a sitemap source shares carried over. The Start URL stays empty for the
+      // operator to fill, which the field's own check names.
+      const sitemap = source.sitemap;
+      onChange({
+        type: next,
+        web: {
+          ...DEFAULT_SOURCE.web,
+          ...(sitemap?.sitemapUrls ? { sitemapUrls: sitemap.sitemapUrls } : {}),
+          ...(sitemap?.pathPrefix ? { pathPrefix: sitemap.pathPrefix } : {}),
+          ...(sitemap?.excludePatterns ? { excludePatterns: sitemap.excludePatterns } : {}),
+          ...(sitemap?.sameSiteOnly !== undefined ? { sameSiteOnly: sitemap.sameSiteOnly } : {}),
+          ...(sitemap?.includeSubdomains !== undefined ? { includeSubdomains: sitemap.includeSubdomains } : {}),
+          ...(sitemap?.requestDelayMs !== undefined ? { requestDelayMs: sitemap.requestDelayMs } : {}),
+          ...(sitemap?.timeoutSeconds !== undefined ? { timeoutSeconds: sitemap.timeoutSeconds } : {}),
+          ...(sitemap?.userAgent ? { userAgent: sitemap.userAgent } : {}),
+          ...(sitemap?.respectRobots !== undefined ? { respectRobots: sitemap.respectRobots } : {}),
+          startUrl: "",
         },
       });
       return;
@@ -458,6 +502,7 @@ function SourceCard({
             <div
               className="flex gap-2"
               role="radiogroup"
+              data-testid={`${testId}-type-group`}
               aria-label={t("ragEditor.sources.type", "Source")}
               onKeyDown={(event) => {
                 // A radiogroup moves between its options with the arrow keys.
@@ -716,7 +761,7 @@ function SourceCard({
               label={t("ragEditor.sources.maxCostPerMonth", "Monthly cost ceiling (USD)")}
               hint={t(
                 "ragEditor.sources.maxCostPerMonthHint",
-                "A run stops before the embedding that would cross it; empty means no ceiling for this source",
+                "A run stops before the embedding that would cross it; empty means no ceiling for this source. The ceiling applies only when the embedding model has a price (costPerMillionTokens or the price catalog)",
               )}
             >
               <Input
@@ -955,6 +1000,14 @@ function SourceCard({
             </>
           )}
 
+          {!isWeb && !isSitemap && (
+            <MediaStatusLine
+              media={source.settings?.media}
+              knowledgeBase={knowledgeBase}
+              testId={`${testId}-media`}
+            />
+          )}
+
           {(isWeb || isSitemap) && (
             <Field
               label={t("ragEditor.sources.excludePatterns", "Exclude patterns")}
@@ -998,6 +1051,7 @@ function SourceCard({
 
           {isUpload && (
             <IngestionFilesPanel
+              acceptImages={mediaStatus(source.settings?.media, knowledgeBase).state === "active"}
               kbId={kbId}
               sourceId={source.id}
               version={version}
@@ -1283,7 +1337,10 @@ function SourceCard({
           setPendingType(null);
           if (next) applyType(next);
         }}
-      />
+      >
+        {/* Which type the question is about, for tests: the title is translated copy. */}
+        {pendingType != null && <span hidden data-testid={`${testId}-switch-type-${pendingType}`} />}
+      </AlertDialog>
 
       <AlertDialog
         open={confirmResetCursor}

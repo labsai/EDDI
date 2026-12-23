@@ -18,11 +18,13 @@ import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.IConversationMemoryStore;
 import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.memory.model.Data;
+import ai.labs.eddi.engine.memory.model.PendingToolCallBatch;
 import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
 import ai.labs.eddi.engine.schedule.mongo.MongoScheduleStore;
 import ai.labs.eddi.engine.security.EmailApprovalGate;
+import ai.labs.eddi.engine.security.SendOutGrant;
 import ai.labs.eddi.engine.security.TurnOrigin;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
@@ -221,6 +223,45 @@ class EmailApprovalGatePersistenceTest extends MongoTestBase {
         assertNotNull(later, backend);
         assertTrue(later.readOnlyOnly(), backend + ": a later turn of the conversation stays restricted");
         assertEquals(List.of("http.get:*"), later.readOnlyTools(), backend);
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("conversationStores")
+    @DisplayName("a paused send-out keeps its grant, its pin and its gate reason through the store; the grant is per turn")
+    void pausedSendOutSurvives(String backend, Supplier<IConversationMemoryStore> factory) throws Exception {
+        var store = factory.get();
+        var memory = new ConversationMemory("agent-clerk", 1, "email:int1:staff@company.com");
+        memory.setOrigin(TurnOrigin.EMAIL);
+        var step = memory.getCurrentStep();
+        step.storeData(new Data<>("context:" + TurnOrigin.CONTEXT_KEY, new Context(Context.ContextType.string, TurnOrigin.EMAIL)));
+        step.storeData(
+                new Data<>("context:" + SendOutGrant.CONTEXT_KEY, SendOutGrant.contextValue("int1", "staff@company.com", "row-1", "agent-clerk")));
+        var call = new PendingToolCallBatch.PendingToolCall();
+        call.setCallId("c1");
+        call.setToolName("sendMail");
+        call.setArgumentsRaw("{\"recipient\":\"jane@customer.com\",\"subject\":\"Offer\",\"body\":\"Here it is.\"}");
+        call.setGateReason(SendOutGrant.GATE_REASON);
+        call.setRequestFingerprint("ab".repeat(32));
+        var batch = new PendingToolCallBatch();
+        batch.setCalls(List.of(call));
+        memory.setHitlPendingToolCalls(batch);
+        memory.setHitlPauseType("TOOL_CALL");
+        memory.setConversationState(ConversationState.AWAITING_HUMAN);
+        String conversationId = store.storeConversationMemorySnapshot(ConversationMemoryUtilities.convertConversationMemory(memory));
+
+        IConversationMemory loaded = load(store, conversationId);
+
+        SendOutGrant.Grant grant = SendOutGrant.of(loaded);
+        assertNotNull(grant, backend + ": the resumed turn still holds sendMail");
+        assertEquals("staff@company.com", grant.requester(), backend);
+        assertEquals("int1", grant.integrationId(), backend);
+        var loadedCall = loaded.getHitlPendingToolCalls().getCalls().get(0);
+        assertEquals(SendOutGrant.GATE_REASON, loadedCall.getGateReason(), backend + ": the expiry still rejects it");
+        assertEquals("ab".repeat(32), loadedCall.getRequestFingerprint(), backend + ": the approval stays bound to the mail");
+        if (loaded instanceof ConversationMemory next) {
+            next.startNextStep();
+        }
+        assertNull(SendOutGrant.of(loaded), backend + ": a later turn no mail started has no sendMail");
     }
 
     static Stream<Arguments> scheduleStores() {

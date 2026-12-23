@@ -1,0 +1,1 @@
+Can read an email integration's send-out settings (GET /channelstore/channels/{id}/email-send-out) and points to the email-integration docs page for send-out; it cannot change them.

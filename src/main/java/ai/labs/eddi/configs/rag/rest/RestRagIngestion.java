@@ -13,6 +13,7 @@ import ai.labs.eddi.configs.rag.IRestRagIngestion;
 import ai.labs.eddi.configs.rag.IRestRagStore;
 import ai.labs.eddi.configs.rag.model.IngestionSource;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
+import ai.labs.eddi.engine.documents.index.DocumentIndexEligibility;
 import ai.labs.eddi.modules.ingestion.IngestionPipeline;
 import ai.labs.eddi.configs.rag.model.VectorSpace;
 import ai.labs.eddi.modules.ingestion.KnowledgeBaseInspector;
@@ -223,6 +224,15 @@ public class RestRagIngestion implements IRestRagIngestion {
         // existing clients keep working, and refused otherwise rather than ignored:
         // a client that meant another knowledge base must not be told 202.
         requireMayUseReferences(ragConfig);
+
+        // A document index holds document chunks only (rag.md, Document index): the
+        // library's indexer writes them, never this endpoint.
+        if (DocumentIndexEligibility.isDocumentIndex(ragConfig)) {
+            return Response.status(Response.Status.BAD_REQUEST)
+                    .entity(Map.of("error", "This RAG configuration is a document index: it holds document chunks only, which EDDI writes "
+                            + "itself. Ingest into an ordinary knowledge base instead."))
+                    .build();
+        }
 
         if (kbId != null && !kbId.isBlank() && !kbId.equals(ragConfigId) && !kbId.equals(ragConfig.getName())) {
             return Response.status(Response.Status.BAD_REQUEST)
@@ -1340,7 +1350,13 @@ public class RestRagIngestion implements IRestRagIngestion {
                         () -> Files.readAllBytes(file.uploadedFile())))
                 .toList();
 
-        var outcome = ingestedFileService.upload(ragConfigId, resolved.source(), incoming);
+        // With the media the source reads: an image is stored only on a source whose
+        // settings.media reads images, and refused with the fix everywhere else.
+        // The version may be one the editor chose: the current one has to allow the
+        // image too.
+        var media = sourceIngestionService.admissibleMedia(ragConfigId, resolved.knowledgeBase(), resolved.source());
+        var outcome = ingestedFileService.upload(ragConfigId, resolved.source(), incoming, media.modalities(),
+                media.maxMediaBytes());
         List<Map<String, Object>> rejected = new ArrayList<>();
         outcome.rejected().forEach(rejection -> rejected
                 .add(Map.of("fileName", rejection.fileName(), "reason", rejection.reason())));

@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { AlertTriangle, Plus, Undo2, X } from "lucide-react";
@@ -28,12 +28,16 @@ function normalise(entry: string): string {
  */
 export function EmailSenderListsEditor({
   integrationId,
+  canEdit = true,
   disabled = false,
   onChanged,
   pending,
   onPendingChange,
+  onDirtyChange,
 }: {
   integrationId: string;
+  /** The caller may edit the integration; without it the lists are shown, not offered for change. */
+  canEdit?: boolean;
   /** The page has unsaved changes; applying is not offered. */
   disabled?: boolean;
   /** Called with the new version after a change was stored. */
@@ -41,6 +45,8 @@ export function EmailSenderListsEditor({
   /** Held by the page, so a save or a type switch that unmounts this keeps them. */
   pending: SenderEdits;
   onPendingChange: (update: (pending: SenderEdits) => SenderEdits) => void;
+  /** Whether entries are queued and not applied yet. */
+  onDirtyChange?: (dirty: boolean) => void;
 }) {
   const { t } = useTranslation();
   const uid = useId();
@@ -53,6 +59,9 @@ export function EmailSenderListsEditor({
   const [reason, setReason] = useState("");
   const [confirmOpen, setConfirmOpen] = useState(false);
   const hasPending = hasSenderEdits(pending);
+  useEffect(() => {
+    onDirtyChange?.(hasPending);
+  }, [hasPending, onDirtyChange]);
 
   if (isError && !data) {
     // The inline sender fields are not shown beside this editor, so a failed load
@@ -159,7 +168,8 @@ export function EmailSenderListsEditor({
 
   const renderList = (list: ListName) => {
     const label = list === "allow" ? t("emailChannel.senderAllowlist", "Allowed senders") : t("emailChannel.senderBlocklist", "Blocked senders");
-    const entries = [...current[list], ...pending.add[list]];
+    // An entry queued to add that a newer version already holds is shown once.
+    const entries = [...current[list], ...pending.add[list].filter((e) => !current[list].includes(e))];
     return (
       <div className="space-y-2" data-testid={`email-senders-${list}`}>
         <span id={`${uid}-${list}-label`} className="text-xs font-medium">{label}</span>
@@ -183,6 +193,7 @@ export function EmailSenderListsEditor({
                 }`}
               >
                 <span>{entry}</span>
+                {canEdit && (
                 <button
                   type="button"
                   className="rounded-full p-0.5 hover:bg-muted disabled:opacity-50"
@@ -196,10 +207,12 @@ export function EmailSenderListsEditor({
                 >
                   {removed ? <Undo2 className="h-3 w-3" /> : <X className="h-3 w-3" />}
                 </button>
+                )}
               </li>
             );
           })}
         </ul>
+        {canEdit && (
         <div className="flex gap-2">
           <Input
             id={`${uid}-${list}-new`}
@@ -221,6 +234,7 @@ export function EmailSenderListsEditor({
             {t("emailSenders.add", "Add")}
           </Button>
         </div>
+        )}
       </div>
     );
   };
@@ -237,12 +251,12 @@ export function EmailSenderListsEditor({
           "Prefer exact addresses. Each applied change is a new version of this integration and is recorded, best effort, in the audit log with its reason. A conversation that an email started can never change these lists.",
         )}
       </p>
-      {disabled && (
+      {canEdit && disabled && (
         <p className="text-[10px] text-muted-foreground" data-testid="email-senders-disabled">
           {t("emailSenders.saveFirst", "Save or discard your other changes first; the sender lists are applied on their own.")}
         </p>
       )}
-      {hasPending && (
+      {canEdit && hasPending && (
         <div className="space-y-2 rounded-lg border border-border/60 p-3">
           <label htmlFor={`${uid}-reason`} className="text-xs font-medium">{t("emailSenders.reason", "Why (for the audit log)")}</label>
           <Input

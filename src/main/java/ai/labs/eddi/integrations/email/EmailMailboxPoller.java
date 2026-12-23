@@ -363,19 +363,37 @@ public class EmailMailboxPoller {
     private PollReport fail(String integrationId, EmailChannelSettings settings, MailboxException e, Instant now) {
         int failures = 1;
         try {
-            failures = stateStore.read(integrationId).map(s -> s.failures() + 1).orElse(1);
+            // A streak of unlinked polls does not feed another failure's backoff: the
+            // first poll after a link that fails for any other reason (an IMAP blip)
+            // counts from one, not from the day of NOT_CONNECTED polls before it.
+            failures = stateStore.read(integrationId)
+                    .map(s -> e.getCategory() != MailboxException.Category.NOT_CONNECTED && s.lastError() != null
+                            && s.lastError().startsWith(MailboxException.Category.NOT_CONNECTED + ":") ? 1 : s.failures() + 1)
+                    .orElse(1);
         } catch (RuntimeException ignored) {
             // keep 1
         }
-        Duration backoff = backoff(settings.pollSeconds(), failures);
+        // An unlinked mailbox costs one grant-store read and no network, and it is
+        // fixed by an administrator linking the mailbox, not by waiting: it is never
+        // backed off beyond one poll interval, so the poll right after a link
+        // connects instead of waiting out up to an hour of escalated backoff.
+        boolean notConnected = e.getCategory() == MailboxException.Category.NOT_CONNECTED;
+        Duration backoff = notConnected ? backoff(settings.pollSeconds(), 1) : backoff(settings.pollSeconds(), failures);
         String reason = e.getCategory() + ": " + truncate(e.getMessage());
         try {
             stateStore.recordFailure(integrationId, failures, now.plus(backoff), reason, now);
         } catch (RuntimeException store) {
             LOGGER.debugf("Could not record the poll failure: %s", store.getMessage());
         }
-        LOGGER.warnf("Email integration %s: poll failed (%s), attempt %d, next try in %s: %s", sanitize(integrationId), e.getCategory(), failures,
-                backoff, sanitize(truncate(e.getMessage())));
+        // Not backed off, an unlinked mailbox fails every poll: its WARN thins out as
+        // an escalating backoff would have (attempts 1, 2, 4, 8, ...).
+        if (!notConnected || Integer.bitCount(failures) == 1) {
+            LOGGER.warnf("Email integration %s: poll failed (%s), attempt %d, next try in %s: %s", sanitize(integrationId), e.getCategory(),
+                    failures, backoff, sanitize(truncate(e.getMessage())));
+        } else {
+            LOGGER.debugf("Email integration %s: poll failed (%s), attempt %d, next try in %s", sanitize(integrationId), e.getCategory(),
+                    failures, backoff);
+        }
         return new PollReport(true, reason);
     }
 

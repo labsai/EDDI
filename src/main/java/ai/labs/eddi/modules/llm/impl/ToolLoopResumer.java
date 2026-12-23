@@ -644,13 +644,15 @@ class ToolLoopResumer {
                 // ApprovedCallScope: the self-ungating rule is also applied to the request
                 // as finally built and sent (ApiCallExecutor), not only to the preview
                 // checked above, which preRequest property instructions can change.
+                var approvedCall = new ApprovedCallScope.ApprovedCall(c.getToolName(), c.getCallId(), c.getArgumentsRaw(),
+                        c.getRequestFingerprint(), amended != null);
                 // A mandatory call's attribution is bound around it, so a record the call
                 // creates can store who approved it and on whose behalf.
                 // An automated approval (a timeout's AUTO_APPROVE, system:timeout) binds
                 // the scope too, so those restrictions hold, but grants nothing: nobody
                 // saw the call, so it unlocks no configuration write of a mail-started
                 // turn and is not stated as approved to a receiving side.
-                String result = ApprovedCallScope.run(protection, conversationId, attribution, decidedByPerson(decision),
+                String result = ApprovedCallScope.run(protection, conversationId, attribution, approvedCall, decidedByPerson(decision),
                         () -> CALLER_CONTEXT.callAsApprover(() -> toolLoopRunner.executeSingleToolCallResult(req, memory, trace,
                                 toolExecutors, toolRateLimits, toolCanonicalNames, toolSources, defaultRateLimit, maxBudget, conversationId,
                                 enableRateLimiting, enableCaching, enableCostTracking, task, isLazy, builtInSpecs, activeSpecs)));

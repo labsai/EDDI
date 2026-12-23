@@ -26,7 +26,14 @@ import {
 } from "lucide-react";
 import type { AgentEdit } from "@/lib/agent-draft";
 import { useSkills } from "@eddi/app-kit/hooks/use-capabilities";
-import type { Agent, AgentPublicKey, ChannelConnector } from "@eddi/app-kit/lib/api/agents";
+import {
+  SIGNATURE_ALGORITHMS,
+  signatureAlgorithmRank,
+  type Agent,
+  type AgentPublicKey,
+  type ChannelConnector,
+  type SignatureAlgorithm,
+} from "@eddi/app-kit/lib/api/agents";
 import {
   DEFAULT_MAX_REVISIONS_PER_TURN,
   MAX_NOTIFY_RECIPIENTS,
@@ -134,15 +141,20 @@ function DraftNumberInput({
 type SecurityFlag = "signInterAgentMessages" | "requirePeerVerification";
 
 /**
- * The page's "Generate signing key" and "Revoke" actions. Absent hides the
- * buttons: both endpoints are admin-only, since whoever can mint or retire a
- * key decides what signs as the agent.
+ * The page's signing-key actions: generate, supersede, revoke, and the minimum
+ * signature algorithm. Absent hides the buttons: the endpoints are admin-only,
+ * since whoever can mint or retire a key decides what signs as the agent.
  */
 export interface SigningKeyAction {
-  onGenerate: () => void;
+  /** Generates a key of `algorithm`. */
+  onGenerate: (algorithm: SignatureAlgorithm) => void;
   /** Revokes key `keyVersion` (0 = the legacy `identity.publicKey`). */
   onRevoke: (keyVersion: number) => void;
-  /** True while a key is being generated or revoked. */
+  /** Supersedes key `keyVersion` (0 = the legacy `identity.publicKey`). Absent hides Supersede. */
+  onSupersede?: (keyVersion: number) => void;
+  /** Sets the agent's minimum signature algorithm; `"none"` removes it. Absent makes the minimum read-only. */
+  onSetMinimumAlgorithm?: (algorithm: SignatureAlgorithm | "none") => void;
+  /** True while a key change is in flight. */
   pending: boolean;
   /** Why changing keys is not possible right now; the buttons are disabled while set. */
   disabledReason?: string;
@@ -169,6 +181,11 @@ function newestSigningKey(keys: AgentPublicKey[]): AgentPublicKey | undefined {
   return newest;
 }
 
+/** Whether `k` is in use: declared, neither revoked nor superseded. */
+function isCurrentKey(k: AgentPublicKey): boolean {
+  return !k.revoked && k.supersededAtMs == null;
+}
+
 export const SecurityIdentitySection = memo(function SecurityIdentitySection({
   agent,
   onChange,
@@ -189,7 +206,75 @@ export const SecurityIdentitySection = memo(function SecurityIdentitySection({
   const signingWithoutKey = !!agent.security?.signInterAgentMessages && !hasUsableKey;
   /** The key the admin asked to revoke, awaiting confirmation. */
   const [revokeVersion, setRevokeVersion] = useState<number | null>(null);
+  /** The key the admin asked to supersede, awaiting confirmation. */
+  const [supersedeVersion, setSupersedeVersion] = useState<number | null>(null);
+  /** The lower floor the admin picked, awaiting confirmation. */
+  const [lowerFloorTo, setLowerFloorTo] = useState<SignatureAlgorithm | "none" | null>(null);
   const keyButtonsDisabled = disabled || !!signingKeyAction?.pending || !!signingKeyAction?.disabledReason;
+  // The backend refuses a new key weaker than the agent's floor or than its
+  // newest key (a legacy-only agent's newest key is Ed25519), so those choices
+  // are not offered. A deployment-wide floor is not known here; the backend's
+  // refusal names it.
+  const floor = agent.security?.minimumSignatureAlgorithm;
+  const floorRank = floor ? signatureAlgorithmRank(floor) : -1;
+  const weakestAllowedRank = Math.max(0, floorRank, signingKey ? signatureAlgorithmRank(signingKey.algorithm) : 0);
+  const [chosenAlgorithm, setChosenAlgorithm] = useState<SignatureAlgorithm>("Ed25519");
+  const algorithm =
+    signatureAlgorithmRank(chosenAlgorithm) >= weakestAllowedRank
+      ? chosenAlgorithm
+      : (SIGNATURE_ALGORITHMS[Math.min(weakestAllowedRank, SIGNATURE_ALGORITHMS.length - 1)] ?? "Ed25519");
+  // A key can be superseded only while a newer key is current, as the backend checks.
+  const newestCurrentVersion = keys.reduce(
+    (highest, k) => (isCurrentKey(k) && (k.version ?? 0) > highest ? (k.version ?? 0) : highest),
+    0,
+  );
+  const legacySuperseded = agent.identity?.publicKeySupersededAtMs != null;
+
+  function supersedeButton(keyVersion: number) {
+    if (!signingKeyAction?.onSupersede || newestCurrentVersion <= keyVersion) return null;
+    return (
+      <button
+        type="button"
+        onClick={() => setSupersedeVersion(keyVersion)}
+        disabled={keyButtonsDisabled}
+        title={signingKeyAction.disabledReason}
+        className="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium text-foreground transition-colors hover:bg-muted disabled:opacity-50"
+        data-testid={`supersede-signing-key-${keyVersion}`}
+      >
+        {t("agentDetail.supersedeSigningKey", "Supersede")}
+      </button>
+    );
+  }
+
+  function algorithmBadge(name: string | undefined, testId: string) {
+    return (
+      <span
+        className="inline-flex shrink-0 items-center rounded border border-border px-1.5 py-0.5 font-mono text-[9px] text-muted-foreground"
+        dir="ltr"
+        data-testid={testId}
+      >
+        {name ?? "Ed25519"}
+      </span>
+    );
+  }
+
+  function supersededBadge(testId: string) {
+    return (
+      <span className="shrink-0 text-[9px] font-medium text-muted-foreground" data-testid={testId}>
+        {t("agentDetail.keySuperseded", "Superseded")}
+      </span>
+    );
+  }
+
+  /** Raising the floor is applied at once; lowering or removing it asks first. */
+  function chooseFloor(value: string) {
+    if (!signingKeyAction?.onSetMinimumAlgorithm) return;
+    const next = value === "none" ? "none" : (value as SignatureAlgorithm);
+    const nextRank = next === "none" ? -1 : signatureAlgorithmRank(next);
+    if (nextRank === floorRank) return;
+    if (nextRank < floorRank) setLowerFloorTo(next);
+    else signingKeyAction.onSetMinimumAlgorithm(next);
+  }
 
   function revokeButton(keyVersion: number) {
     if (!signingKeyAction) return null;
@@ -277,9 +362,11 @@ export const SecurityIdentitySection = memo(function SecurityIdentitySection({
                   <span className="inline-flex items-center rounded bg-muted px-1.5 py-0.5 text-[10px] font-semibold text-muted-foreground">
                     {t("agentDetail.legacyKey", "Legacy key (v0)")}
                   </span>
+                  {algorithmBadge("Ed25519", "signing-key-algorithm-0")}
                   <span className="flex-1 truncate font-mono text-[10px] text-muted-foreground" dir="ltr">
                     {legacyKey.slice(0, 24)}…
                   </span>
+                  {legacySuperseded ? supersededBadge("signing-key-superseded-0") : supersedeButton(0)}
                   {revokeButton(0)}
                 </div>
               )}
@@ -291,6 +378,7 @@ export const SecurityIdentitySection = memo(function SecurityIdentitySection({
                   <span className="inline-flex items-center rounded bg-primary/10 px-1.5 py-0.5 text-[10px] font-semibold text-primary">
                     {t("agentDetail.keyVersion", "Key v{{version}}", { version: k.version ?? ki })}
                   </span>
+                  {algorithmBadge(k.algorithm, `signing-key-algorithm-${k.version ?? ki}`)}
                   <span className="flex-1 truncate font-mono text-[10px] text-muted-foreground" dir="ltr">
                     {k.publicKeyB64 ? `${k.publicKeyB64.slice(0, 24)}…` : "—"}
                   </span>
@@ -305,11 +393,14 @@ export const SecurityIdentitySection = memo(function SecurityIdentitySection({
                     </>
                   ) : (
                     <>
-                      {k.validUntilMs != null && k.validUntilMs > 0 && k.validUntilMs < Date.now() && (
-                        <span className="text-[9px] text-destructive font-medium">
-                          {t("agentDetail.keyExpired", "Expired")}
-                        </span>
-                      )}
+                      {k.supersededAtMs != null
+                        ? supersededBadge(`signing-key-superseded-${k.version}`)
+                        : k.validUntilMs != null &&
+                          k.validUntilMs > 0 &&
+                          k.validUntilMs < Date.now() && (
+                            <span className="text-[9px] text-destructive font-medium">{t("agentDetail.keyExpired", "Expired")}</span>
+                          )}
+                      {k.version != null && k.supersededAtMs == null && supersedeButton(k.version)}
                       {k.version != null && revokeButton(k.version)}
                     </>
                   )}
@@ -325,7 +416,7 @@ export const SecurityIdentitySection = memo(function SecurityIdentitySection({
               type="button"
               variant="outline"
               size="sm"
-              onClick={signingKeyAction.onGenerate}
+              onClick={() => signingKeyAction.onGenerate(algorithm)}
               disabled={keyButtonsDisabled}
               className="shrink-0 gap-1"
               data-testid="generate-signing-key"
@@ -333,11 +424,26 @@ export const SecurityIdentitySection = memo(function SecurityIdentitySection({
               <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
               {t("agentDetail.generateSigningKey", "Generate signing key")}
             </Button>
+            <select
+              value={algorithm}
+              onChange={(e) => setChosenAlgorithm(e.target.value as SignatureAlgorithm)}
+              disabled={keyButtonsDisabled}
+              aria-label={t("agentDetail.keyAlgorithm", "Signature algorithm")}
+              className="h-8 shrink-0 rounded-md border border-input bg-background px-2 text-xs"
+              dir="ltr"
+              data-testid="signing-key-algorithm-select"
+            >
+              {SIGNATURE_ALGORITHMS.map((name, rank) => (
+                <option key={name} value={name} disabled={rank < weakestAllowedRank}>
+                  {name}
+                </option>
+              ))}
+            </select>
             <p className="text-[10px] text-muted-foreground" data-testid="generate-signing-key-hint">
               {signingKeyAction.disabledReason ??
                 t(
                   "agentDetail.generateSigningKeyHint",
-                  "Creates a new Ed25519 key pair and saves it as a new agent version. The private key stays in the secrets vault; the agent signs with the newest key.",
+                  "Creates a new key pair of the chosen algorithm and saves it as a new agent version. The private key stays in the secrets vault; the agent signs with the newest key. Ed25519 is classical; ML-DSA-65 and ML-DSA-87 are post-quantum, with signatures of about 4 KB and 6 KB. An algorithm weaker than the agent's newest key or its minimum is not offered. Upgrade every node of a cluster before generating the first ML-DSA key.",
                 )}
             </p>
           </div>
@@ -359,6 +465,45 @@ export const SecurityIdentitySection = memo(function SecurityIdentitySection({
           onConfirm={() => {
             if (revokeVersion !== null) signingKeyAction.onRevoke(revokeVersion);
             setRevokeVersion(null);
+          }}
+          isPending={signingKeyAction.pending}
+        />
+      )}
+
+      {signingKeyAction && (
+        <AlertDialog
+          open={supersedeVersion !== null}
+          onOpenChange={(open) => !open && setSupersedeVersion(null)}
+          title={t("agentDetail.supersedeSigningKeyConfirm", "Supersede signing key v{{version}}?", { version: supersedeVersion ?? 0 })}
+          description={t(
+            "agentDetail.supersedeSigningKeyDesc",
+            "Use this to retire a key that was not compromised, for example after moving to a stronger algorithm. Audit entries it signed stay verifiable and are reported as signed with a legacy key. In group conversations its signatures are refused after a short grace period, whatever time they claim, so finish running discussions first. Its private key is deleted from the vault once no deployed agent version signs with it. This cannot be undone. If the key may have leaked, revoke it instead.",
+          )}
+          confirmLabel={t("agentDetail.supersedeSigningKey", "Supersede")}
+          cancelLabel={t("common.cancel", "Cancel")}
+          onConfirm={() => {
+            if (supersedeVersion !== null) signingKeyAction.onSupersede?.(supersedeVersion);
+            setSupersedeVersion(null);
+          }}
+          isPending={signingKeyAction.pending}
+        />
+      )}
+
+      {signingKeyAction && (
+        <AlertDialog
+          open={lowerFloorTo !== null}
+          onOpenChange={(open) => !open && setLowerFloorTo(null)}
+          title={t("agentDetail.lowerMinimumAlgorithmConfirm", "Lower the minimum signature algorithm?")}
+          description={t(
+            "agentDetail.lowerMinimumAlgorithmDesc",
+            "Signatures made with weaker keys of this agent are accepted again, and a weaker key can be generated for it. The change is saved as a new agent version and recorded in the audit ledger.",
+          )}
+          confirmLabel={t("agentDetail.lowerMinimumAlgorithm", "Lower")}
+          cancelLabel={t("common.cancel", "Cancel")}
+          variant="destructive"
+          onConfirm={() => {
+            if (lowerFloorTo !== null) signingKeyAction.onSetMinimumAlgorithm?.(lowerFloorTo);
+            setLowerFloorTo(null);
           }}
           isPending={signingKeyAction.pending}
         />
@@ -406,6 +551,38 @@ export const SecurityIdentitySection = memo(function SecurityIdentitySection({
             </div>
           </label>
         ))}
+
+        {/* Not part of the draft: the floor changes through its own admin call,
+            which saves a new agent version, like a key change. */}
+        <div className="flex items-start gap-2.5 py-1" data-testid="minimum-algorithm">
+          <select
+            value={floor ?? "none"}
+            onChange={(e) => chooseFloor(e.target.value)}
+            disabled={!signingKeyAction?.onSetMinimumAlgorithm || keyButtonsDisabled}
+            title={signingKeyAction?.disabledReason}
+            aria-label={t("agentDetail.minimumAlgorithm", "Minimum signature algorithm")}
+            className="h-7 shrink-0 rounded-md border border-input bg-background px-2 text-xs"
+            dir="ltr"
+            data-testid="minimum-algorithm-select"
+          >
+            <option value="none">{t("agentDetail.minimumAlgorithmNone", "None")}</option>
+            {SIGNATURE_ALGORITHMS.map((name) => (
+              <option key={name} value={name}>
+                {name}
+              </option>
+            ))}
+            {floor && floorRank < 0 && <option value={floor}>{floor}</option>}
+          </select>
+          <div>
+            <span className="text-xs font-medium text-foreground">{t("agentDetail.minimumAlgorithm", "Minimum signature algorithm")}</span>
+            <p className="text-[10px] text-muted-foreground">
+              {t(
+                "agentDetail.minimumAlgorithmDesc",
+                "Signatures of this agent made with a weaker key are refused in group conversations and reported as a legacy key by audit verification, and no weaker key can be generated for it. Changing it saves a new agent version at once (administrators only). An agent that signs needs a key at least this strong first.",
+              )}
+            </p>
+          </div>
+        </div>
       </div>
     </EditorSection>
   );

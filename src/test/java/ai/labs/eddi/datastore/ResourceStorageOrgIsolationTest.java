@@ -198,6 +198,36 @@ class ResourceStorageOrgIsolationTest extends MongoTestBase {
         });
     }
 
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"mongo", "postgres"})
+    @DisplayName("another org that holds the exact rows still replaces neither the live row nor the archived one")
+    void replacingAnUnchangedRowIsRefused(String backend) throws Exception {
+        var storage = storage(backend);
+        OrgTestLayout.inMultiMode(() -> {
+            String id = createWithHistory(storage, "acme's");
+            var live = OrgContext.callAs(ACME, () -> storage.read(id, 2));
+            var archived = OrgContext.callAs(ACME, () -> storage.readHistory(id, 1));
+            var before = rawRows(backend, id);
+
+            OrgContext.callAs(BETA, () -> {
+                assertFalse(storage.replaceIfUnchanged(storage.newResource(id, 2, new Config("beta's")), live), "live row");
+                assertFalse(storage.replaceHistoryIfUnchanged(history(storage, id, 1, "beta's"), archived), "archived row");
+                return null;
+            });
+            assertEquals(before, rawRows(backend, id), "nothing of acme's changed");
+
+            OrgContext.callAs(ACME, () -> {
+                assertTrue(storage.replaceIfUnchanged(storage.newResource(id, 2, new Config("rewritten")), live), "the owner's live row");
+                assertTrue(storage.replaceHistoryIfUnchanged(history(storage, id, 1, "rewritten"), archived), "the owner's archived row");
+                assertEquals("rewritten", storage.read(id, 2).getData().name, "still the owner's after the rewrite");
+                assertEquals("rewritten", storage.readHistory(id, 1).getData().name, "still the owner's after the rewrite");
+                assertFalse(storage.replaceIfUnchanged(storage.newResource(id, 2, new Config("late")), live), "changed since it was read");
+                return null;
+            });
+            return null;
+        });
+    }
+
     // ─── creates and archives ───────────────────────────────────
 
     @ParameterizedTest(name = "{0}")

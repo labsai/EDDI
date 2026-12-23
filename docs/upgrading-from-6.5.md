@@ -429,7 +429,9 @@ See [security.md](security.md#ssrf-protection--urlvalidationutils) and [httpcall
 In email conversation mode, `maxRepliesPerThreadPerHour` used to count the replies of one *conversation*. A thread
 with several allowed senders has one conversation per sender, so it could get that many times the cap. It now counts
 the replies of the mail *thread* (its first `References` id, else `In-Reply-To`, else the mail itself) across all of
-its conversations, and a conversation's own count still applies as well. The cap can only get stricter: a busy
+its conversations, and a conversation's own count still applies as well. A reply joins the thread's count only when the
+integration's ledger holds the thread's first message and the sender takes part in that thread; anyone else is counted
+per conversation, as before. The cap can only get stricter: a busy
 thread with several participants may now get fewer replies per hour than before. Replies written before the upgrade
 carry no thread key and do not count, so the first hour after the upgrade allows at most one extra round. Nothing to
 migrate: PostgreSQL adds the `thread_key` column on first use and then builds its index `CONCURRENTLY` in the
@@ -437,9 +439,43 @@ background, so a large ledger keeps taking writes (until it is built, the thread
 the index. See
 [Email Integration](email-integration.md#delivery-retries-limits).
 
-Everything else of the email addressing release is opt-in: `actWhen` defaults to `always` (every mail runs, as
+The rest of the email addressing release is opt-in: `actWhen` defaults to `always` (every mail runs, as
 before), and the new per-target `mentions`, `addresses` and `allowedSenders` do nothing until set. The Manager
-preselects `actWhen: addressed` for **new** email integrations only.
+does not preselect `actWhen: addressed` for a new email integration: choose it knowingly, since saving it warns
+`email.addressed-needs-signed-to`. Five things do change for existing integrations:
+
+- **Routing reads signed headers only.** For an authenticated mail, `To`, `Cc`, `Subject` and `Reply-To` count only
+  as far as the aligned DKIM signature lists them in `h=`. A sender whose provider does not sign `To` therefore no
+  longer reaches a plus-tag target (`invoices+urgent@…`): unless a signed `Cc`, a mention or a signed subject routes it
+  elsewhere, the mail runs on the default target (the fallback when no other rule matches). With
+  `actWhen: addressed`, such a sender's first mail to the mailbox is not addressed either — it needs a mention, or a
+  reply to EDDI's mail. Check which providers your senders use before relying on plus-tags or `actWhen: addressed`.
+- **Unsigned content headers.** A mail whose signature leaves out `Content-Type` authenticates only when the signed body
+  matches the header it arrives with: a multipart body must begin with its boundary (a preamble such as "This is a
+  multi-part message in MIME format." before it makes the mail unauthenticated; the ledger records it as
+  `unauthenticated:multipart_preamble` and `eddi_email_inbound_total` counts it under `outcome="unauthenticated_preamble"`,
+  so affected senders can be found), and a single-part type over a body that begins with a MIME delimiter, or holds a
+  MIME part after a preamble, is refused. A signature older than the limit does not authenticate: seven days by default, set with
+  `eddi.email.dkim.max-signature-age`, and `0` turns the age check off.
+- **The strict rule refuses every unsigned `Content-Type`.** With `eddi.email.dkim.require-signed-content-headers=true`,
+  a mail whose signature leaves out `Content-Type` no longer authenticates, whatever its value: it used to refuse only an
+  unsigned multipart type and pass a single-part one. A deployment that set it now also refuses single-part mail from
+  providers that do not sign `Content-Type` (Gmail among them).
+- **An unknown stored `emailControl.smime.sign` value reads as `required`** (it read as `true`). With a signing
+  connection named, outgoing mail is signed or held and the owners are told; with none, the integration no longer
+  validates and its mailbox is not polled until it is saved again with `true`, `false` or `"required"`. This matters
+  after a rollback from a later version, or for a hand-edited value.
+- **A continuation whose conversation cannot be read** waits, retried every five minutes, for at most one day; past
+  that it is refused (`blocked:owner_unreadable`). It used to wait without a bound.
+
+### Alerts: single-agent rules post only into the agent's own Slack channels
+
+An alert rule scoped to one agent may post only into a Slack channel served by a Slack integration that targets that
+agent; this is checked at save and again at every delivery. A rule stored before this release carries no record of
+having been saved by an administrator, so a **single-agent** rule is checked like an editor's whoever saved it: if it
+posts into a channel of another integration (an ops channel, say), that Slack delivery now ends `FAILED`; the rule's
+other targets still receive the alert. An administrator re-saving the rule records the exemption. Rules covering several or all agents
+are not affected. See [Alerts](alerts.md).
 
 ### Behavior rules with `tagMatches` or a reference-less `dependency`
 
