@@ -78,6 +78,8 @@ class ReservedPrincipalsTest {
                     "derived-blob unit id of a stored document table (DocumentStructureService.TABLE_UNIT_PREFIX + table id), never a principal"),
             Map.entry("key:", "embedding-provider cooldown key component, a hash of the credential (ProviderThrottleKey), never a principal"),
             Map.entry("project:", "embedding-provider cooldown key component naming a cloud project (ProviderThrottleKey), never a principal"),
+            Map.entry("sumreq:",
+                    "derived-blob unit id of a stored summary request (SummaryRequest: prefix + request hash), never a principal"),
             Map.entry("rag-ingestion-cont:", "schedule-name prefix of a RAG ingestion continuation (RagIngestionSchedules), never a principal"),
             Map.entry("dead-letter-replay:", "Idempotency-Key prefix (ClusterAdminService), not a principal"),
             Map.entry("fire:", "toolQuotas run id of a scheduled fire (hashed into a counter name, never a principal)"),
