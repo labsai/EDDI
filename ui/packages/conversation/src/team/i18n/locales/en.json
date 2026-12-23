@@ -7,8 +7,7 @@
     "delegatedNotice": "A member of another team started this discussion. Its answer goes back to that member.",
     "negotiationNotRecorded": "Not recorded because the ledger was full: {{n}}",
     "teamHandoffs": {
-      "title": "Handed to other teams",
-      "live": "just now",
+      "title": "Handed to other teams",
       "to": "to {{team}}",
       "filed": "On their backlog",
       "review": "Waiting for their review",

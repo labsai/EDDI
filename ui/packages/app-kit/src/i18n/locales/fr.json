@@ -512,7 +512,7 @@
       "pausedHelp": "0 (par défaut) : une exécution qui attend une personne bloque toutes les suivantes de cette équipe. Avec un nombre plus élevé, l'exécution en attente est mise de côté et la suivante prend les tâches restantes. Chaque exécution mise de côté peut reprendre et engendrer des coûts.",
       "pausedRange": "Un nombre entier de 0 à {{max}}.",
       "keep": "Une exécution arrêtée conserve ses tâches terminées",
-      "keepHelp": "Désactivé (par défaut) : quand une exécution est annulée, expire ou échoue, toutes ses tâches retournent au backlog. Activé : les tâches terminées restent faites et seul le reste y retourne. Si une personne rejette une phase entière, tout y retourne dans les deux cas.",
+      "keepHelp": "Désactivé (par défaut) : quand une exécution est annulée, expire ou échoue, toutes ses tâches retournent au backlog. Activé : les tâches vérifiées restent faites et seul le reste y retourne. Les tâches approuvées par une personne restent faites aussi si « Une approbation vaut achèvement dans le backlog » est activé. Si une personne rejette une phase entière, tout y retourne dans les deux cas.",
       "sumPaused": "Exécutions en pause mises de côté",
       "sumKeep": "Une exécution arrêtée conserve ses tâches terminées",
       "yes": "Oui"

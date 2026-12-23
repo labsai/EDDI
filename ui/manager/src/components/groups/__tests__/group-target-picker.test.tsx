@@ -72,6 +72,25 @@ describe("Handoff target in the collaboration settings", () => {
   });
 });
 
+describe("Handoff target while the team list is not there", () => {
+  const stored = { ...makeConfig(undefined), handoffConfig: { targets: [{ alias: "old", groupId: "gone" }] } };
+
+  it("waits with a disabled list, never a text field that is swapped away while typing", async () => {
+    renderAndCapture(stored);
+    const loading = screen.getByRole("combobox", { name: "Team" });
+    expect(loading).toBeDisabled();
+    expect(loading).toHaveTextContent("Loading teams");
+    expect(screen.queryByRole("textbox", { name: "target group id" })).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole("combobox", { name: "Team" })).toBeEnabled());
+  });
+
+  it("lets the id be typed when the list is refused", async () => {
+    server.use(http.get("*/groupstore/groups/descriptors", () => new HttpResponse(null, { status: 403 })));
+    renderAndCapture(stored);
+    expect(await screen.findByRole("textbox", { name: "target group id" })).toHaveValue("gone");
+  });
+});
+
 describe("GroupTargetPicker in the collaboration settings", () => {
   it("offers real teams by name, never the team itself, and saves the id beside the other keys", async () => {
     const seen = renderAndCapture(makeConfig(DYNAMIC));

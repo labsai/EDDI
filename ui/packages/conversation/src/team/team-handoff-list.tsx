@@ -53,7 +53,7 @@ const sameHandoff = (a: FiledHandoff, b: FiledHandoff) =>
 export function mergeHandoffs(
   filed: readonly FiledHandoff[],
   live: readonly FiledHandoff[],
-): (FiledHandoff & { live?: boolean })[] {
+): FiledHandoff[] {
   const unmatched = [...filed];
   const fresh = live.filter((l) => {
     const i = unmatched.findIndex((f) => sameHandoff(f, l));
@@ -61,7 +61,7 @@ export function mergeHandoffs(
     unmatched.splice(i, 1);
     return false;
   });
-  return [...filed, ...fresh.map((l) => ({ ...l, live: true }))];
+  return [...filed, ...fresh];
 }
 
 /**
@@ -69,7 +69,7 @@ export function mergeHandoffs(
  * with `topN` shows each of its tasks in rank order. Refused attempts are listed
  * with the reason, because nobody would otherwise learn that nothing was filed.
  */
-export function TeamHandoffList({ handoffs }: { handoffs: readonly (FiledHandoff & { live?: boolean })[] }) {
+export function TeamHandoffList({ handoffs }: { handoffs: readonly FiledHandoff[] }) {
   const { t } = useTranslation();
   if (handoffs.length === 0) return null;
   return (
@@ -89,9 +89,6 @@ export function TeamHandoffList({ handoffs }: { handoffs: readonly (FiledHandoff
             <span className="text-muted-foreground" title={h.targetGroupId ?? undefined}>
               {t("groups.teamHandoffs.to", "to {{team}}", { team: h.targetAlias || h.targetGroupId || "–" })}
             </span>
-            {h.live && (
-              <span className="text-[10px] text-muted-foreground">{t("groups.teamHandoffs.live", "just now")}</span>
-            )}
             <Badge
               variant={HANDED_OVER.has(h.outcome) ? "success" : "secondary"}
               className="ms-auto whitespace-normal px-1.5 py-0 text-[10px]"

@@ -356,7 +356,7 @@ export function GroupHitlEditor({
         <p id={`${uid}-keep-help`} className="text-[10px] text-muted-foreground">
           {t(
             "groups.hitlCadence.keepHelp",
-            "Off (default): when a run is cancelled, times out or fails, all its tasks go back to the backlog. On: finished tasks stay done and only the rest go back. If a person rejects a whole phase, everything goes back either way.",
+            "Off (default): when a run is cancelled, times out or fails, all its tasks go back to the backlog. On: tasks that passed verification stay done and only the rest go back. Tasks a person approved stay done too if “Approval counts as done for the backlog” is on. If a person rejects a whole phase, everything goes back either way.",
           )}
         </p>
       </section>

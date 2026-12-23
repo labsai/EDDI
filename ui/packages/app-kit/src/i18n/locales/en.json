@@ -512,7 +512,7 @@
       "pausedHelp": "0 (default): a run waiting for a person holds up every later run of this team. With a higher number the waiting run is set aside and the next run takes the remaining tasks. Every run set aside can still continue and cost money.",
       "pausedRange": "A whole number from 0 to {{max}}.",
       "keep": "A stopped run keeps the tasks it finished",
-      "keepHelp": "Off (default): when a run is cancelled, times out or fails, all its tasks go back to the backlog. On: finished tasks stay done and only the rest go back. If a person rejects a whole phase, everything goes back either way.",
+      "keepHelp": "Off (default): when a run is cancelled, times out or fails, all its tasks go back to the backlog. On: tasks that passed verification stay done and only the rest go back. Tasks a person approved stay done too if “Approval counts as done for the backlog” is on. If a person rejects a whole phase, everything goes back either way.",
       "sumPaused": "Paused runs set aside",
       "sumKeep": "Stopped run keeps finished tasks",
       "yes": "Yes"

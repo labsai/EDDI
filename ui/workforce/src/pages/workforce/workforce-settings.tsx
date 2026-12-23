@@ -38,6 +38,7 @@ import {
   MAX_GROUP_MEMBERS,
   DEFAULT_MAX_DELEGATION_DEPTH,
   DEFAULT_DELEGATION_TIMEOUT_SECONDS,
+  effectiveDelegationTimeout,
   MAX_REWORKS,
   normalizeLifecyclePolicy,
   type DiscussionStyle,
@@ -1596,7 +1597,7 @@ function WorkforceSettings() {
                         value={dynamicAgents.allowedGroupTargets ?? []}
                         onChange={(targets) => setDynamicAgents((p) => withGroupTargets(p, targets))}
                         selfGroupId={boardId}
-                        waitSeconds={dynamicAgents.delegationTimeoutSeconds ?? DEFAULT_DELEGATION_TIMEOUT_SECONDS}
+                        waitSeconds={effectiveDelegationTimeout(dynamicAgents.delegationTimeoutSeconds)}
                         turnSeconds={protocol.agentTimeoutSeconds || DEFAULT_AGENT_TIMEOUT_SECONDS}
                       />
                     </div>

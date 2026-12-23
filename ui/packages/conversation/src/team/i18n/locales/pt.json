@@ -7,8 +7,7 @@
     "delegatedNotice": "Um membro de outra equipa iniciou esta discussão. A resposta volta para esse membro.",
     "negotiationNotRecorded": "Não registadas porque o registo estava cheio: {{n}}",
     "teamHandoffs": {
-      "title": "Entregue a outras equipas",
-      "live": "agora mesmo",
+      "title": "Entregue a outras equipas",
       "to": "a {{team}}",
       "filed": "No backlog deles",
       "review": "A aguardar a revisão deles",

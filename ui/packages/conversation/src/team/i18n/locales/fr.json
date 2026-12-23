@@ -8,7 +8,6 @@
     "negotiationNotRecorded": "Non inscrites parce que le registre était plein : {{n}}",
     "teamHandoffs": {
       "title": "Confié à d'autres équipes",
-      "live": "à l'instant",
       "to": "à {{team}}",
       "filed": "Dans leur backlog",
       "review": "En attente de leur vérification",

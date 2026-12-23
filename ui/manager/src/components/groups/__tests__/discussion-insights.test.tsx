@@ -130,8 +130,8 @@ describe("DiscussionInsights", () => {
       />,
     );
     expect(screen.getAllByTestId(/^team-handoff-\d/)).toHaveLength(2);
-    expect(screen.getByTestId("team-handoff-0")).not.toHaveTextContent("just now");
-    expect(screen.getByTestId("team-handoff-1")).toHaveTextContent("just now");
+    expect(screen.getByTestId("team-handoff-0")).toHaveTextContent("Acme");
+    expect(screen.getByTestId("team-handoff-1")).toHaveTextContent("Globex");
   });
 
   it("names who shared a file, its pages, and who has received it", () => {

@@ -512,7 +512,7 @@
       "pausedHelp": "0 (predeterminado): una ejecución que espera a una persona retiene todas las siguientes de este equipo. Con un número mayor, la ejecución en espera se aparta y la siguiente toma las tareas restantes. Cada ejecución apartada puede continuar y generar costes.",
       "pausedRange": "Un número entero de 0 a {{max}}.",
       "keep": "Una ejecución detenida conserva las tareas que terminó",
-      "keepHelp": "Desactivado (predeterminado): si una ejecución se cancela, agota su tiempo o falla, todas sus tareas vuelven al backlog. Activado: las tareas terminadas quedan hechas y solo vuelve el resto. Si una persona rechaza una fase completa, todo vuelve en ambos casos.",
+      "keepHelp": "Desactivado (predeterminado): si una ejecución se cancela, agota su tiempo o falla, todas sus tareas vuelven al backlog. Activado: las tareas verificadas quedan hechas y solo vuelve el resto. Las tareas aprobadas por una persona también quedan hechas si «La aprobación cuenta como hecha en el backlog» está activado. Si una persona rechaza una fase completa, todo vuelve en ambos casos.",
       "sumPaused": "Ejecuciones en pausa apartadas",
       "sumKeep": "La ejecución detenida conserva las tareas terminadas",
       "yes": "Sí"

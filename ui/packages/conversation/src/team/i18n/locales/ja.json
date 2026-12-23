@@ -7,8 +7,7 @@
     "delegatedNotice": "この議論は別のチームのメンバーが開始しました。回答はそのメンバーに返されます。",
     "negotiationNotRecorded": "台帳が満杯で記録されなかった件数：{{n}}",
     "teamHandoffs": {
-      "title": "他のチームへの引き渡し",
-      "live": "たった今",
+      "title": "他のチームへの引き渡し",
       "to": "{{team}} へ",
       "filed": "相手のバックログに登録済み",
       "review": "相手の確認待ち",

@@ -509,7 +509,7 @@
       "pausedHelp": "0 (Standard): Ein Lauf, der auf eine Person wartet, hält jeden späteren Lauf dieses Teams auf. Mit einer höheren Zahl wird der wartende Lauf zur Seite gelegt, und der nächste übernimmt die übrigen Aufgaben. Jeder zur Seite gelegte Lauf kann weiterlaufen und Kosten verursachen.",
       "pausedRange": "Eine ganze Zahl von 0 bis {{max}}.",
       "keep": "Ein gestoppter Lauf behält seine fertigen Aufgaben",
-      "keepHelp": "Aus (Standard): Wird ein Lauf abgebrochen, läuft ab oder schlägt fehl, gehen alle seine Aufgaben ins Backlog zurück. Ein: Fertige Aufgaben bleiben erledigt, nur der Rest geht zurück. Lehnt eine Person eine ganze Phase ab, geht in jedem Fall alles zurück.",
+      "keepHelp": "Aus (Standard): Wird ein Lauf abgebrochen, läuft ab oder schlägt fehl, gehen alle seine Aufgaben ins Backlog zurück. Ein: Verifizierte Aufgaben bleiben erledigt, nur der Rest geht zurück. Von einer Person freigegebene Aufgaben bleiben ebenfalls erledigt, wenn „Freigabe gilt im Backlog als erledigt“ eingeschaltet ist. Lehnt eine Person eine ganze Phase ab, geht in jedem Fall alles zurück.",
       "sumPaused": "Zur Seite gelegte Läufe",
       "sumKeep": "Gestoppter Lauf behält fertige Aufgaben",
       "yes": "Ja"

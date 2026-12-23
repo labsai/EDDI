@@ -7,8 +7,7 @@
     "delegatedNotice": "Un miembro de otro equipo inició este debate. La respuesta vuelve a ese miembro.",
     "negotiationNotRecorded": "Sin anotar porque el registro estaba lleno: {{n}}",
     "teamHandoffs": {
-      "title": "Entregado a otros equipos",
-      "live": "ahora mismo",
+      "title": "Entregado a otros equipos",
       "to": "a {{team}}",
       "filed": "En su backlog",
       "review": "Pendiente de su revisión",

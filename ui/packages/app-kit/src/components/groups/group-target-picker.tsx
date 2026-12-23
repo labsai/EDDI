@@ -7,7 +7,7 @@ import { MAX_ALLOWED_GROUP_TARGETS } from "../../lib/group-targets";
 
 /**
  * One team by name. A stored id outside the list stays selectable and is marked;
- * where the list cannot be read (loading, refused, failed) the id can still be typed.
+ * where the list cannot be read (refused, failed) the id can still be typed.
  */
 export function GroupSelect({
   value,
@@ -22,7 +22,15 @@ export function GroupSelect({
   className?: string;
 }) {
   const { t } = useTranslation();
-  const { data: options } = useGroupOptions();
+  const { data: options, isLoading } = useGroupOptions();
+  if (isLoading) {
+    // Not the text field below: it would be swapped for a list under the reader's hands.
+    return (
+      <select value={value} disabled aria-label={t("groups.groupTargets.team", "Team")} className={className}>
+        <option value={value}>{t("groups.groupTargets.loading", "Loading teams…")}</option>
+      </select>
+    );
+  }
   if (!options) {
     return (
       <input

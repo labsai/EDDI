@@ -512,7 +512,7 @@
       "pausedHelp": "0 (predefinição): uma execução à espera de uma pessoa retém todas as seguintes desta equipa. Com um número maior, a execução em espera é posta de lado e a seguinte fica com as tarefas restantes. Cada execução posta de lado pode continuar e gerar custos.",
       "pausedRange": "Um número inteiro de 0 a {{max}}.",
       "keep": "Uma execução parada mantém as tarefas que terminou",
-      "keepHelp": "Desligado (predefinição): quando uma execução é cancelada, expira ou falha, todas as suas tarefas voltam ao backlog. Ligado: as tarefas terminadas ficam feitas e só o resto volta. Se uma pessoa rejeitar uma fase inteira, tudo volta em ambos os casos.",
+      "keepHelp": "Desligado (predefinição): quando uma execução é cancelada, expira ou falha, todas as suas tarefas voltam ao backlog. Ligado: as tarefas verificadas ficam feitas e só o resto volta. As tarefas aprovadas por uma pessoa também ficam feitas se «A aprovação conta como concluída no backlog» estiver ligado. Se uma pessoa rejeitar uma fase inteira, tudo volta em ambos os casos.",
       "sumPaused": "Execuções em pausa postas de lado",
       "sumKeep": "A execução parada mantém as tarefas terminadas",
       "yes": "Sim"
