@@ -1609,4 +1609,23 @@ public interface IngestionStateStoreContract {
 
         assertEquals(2, documents.size());
     }
+
+    @Test
+    @DisplayName("retired documents are not counted as held, and do not use up the count's limit")
+    default void theHeldCountSkipsRetiredDocuments() {
+        String runOne = openRun(SOURCE);
+        for (String id : List.of("gone-1", "gone-2", "gone-3", "kept-1", "kept-2")) {
+            store().recordIngested(SOURCE, id, "hash", null, null, runOne);
+        }
+        closeRun(runOne, SOURCE, IngestionRun.Status.COMPLETED);
+        String runTwo = openRun(SOURCE);
+        store().recordSeen(SOURCE, "kept-1", runTwo);
+        store().recordSeen(SOURCE, "kept-2", runTwo);
+        assertEquals(3, store().tombstoneMissing(SOURCE, runTwo, 1).size());
+        // The orphan sweep's marker is a row, not a document.
+        store().recordIngested(SOURCE, IIngestionStateStore.SWEEP_MARKER, "marker", null, null, runTwo);
+
+        assertEquals(2, store().countHeldDocuments(SOURCE, 2));
+        assertEquals(2, store().countHeldDocuments(SOURCE, 10));
+    }
 }

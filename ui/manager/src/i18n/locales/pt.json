@@ -2857,13 +2857,15 @@
       "stopTimeLimit": "Parou no orçamento de tempo — nada foi tratado como excluído",
       "stopCancelled": "Parou antes — cancelada, substituída ou atingiu o orçamento de fragmentos",
       "throttled": "Aguardando (limite de taxa)",
+      "waitingBudget": "Aguardando (orçamento)",
       "throttledCount": "{{waiting}} aguardando",
       "stopThrottled": "Pausado por um limite de taxa da fonte ou do provedor de incorporação. O trabalho restante é retomado depois e nada falha por isso. Uma listagem completa ainda assim removeu os documentos ausentes pelo número de execuções configurado ou fora de um escopo alterado",
       "stopThrottledUntil": "Pausado por um limite de taxa — a fonte ou o provedor de incorporação aceita solicitações novamente a partir de {{time}}. O trabalho restante é retomado depois e nada falha por isso. Uma listagem completa ainda assim removeu os documentos ausentes pelo número de execuções configurado ou fora de um escopo alterado",
+      "stopBudgetUntil": "Pausado em um orçamento esgotado até {{time}}. Os documentos na fila aguardam até lá; os que ainda não foram listados serão incluídos por uma listagem posterior (conforme o agendamento ou com “Executar agora”). Nada é contado como falha por isso",
       "hoursMinutes": "{{hours}} h {{minutes}} min",
       "minutesSeconds": "{{minutes}} min {{seconds}} s",
       "seconds": "{{seconds}} s",
-      "stopBudgetExhausted": "Em pausa: um limite mensal de custo foi atingido; o restante aguarda uma execução posterior. Uma listagem completa ainda assim removeu os documentos ausentes pelo número de execuções configurado ou fora de um escopo alterado"
+      "stopBudgetExhausted": "Pausado — um teto de custo foi atingido (o da fonte por execução ou mensal, ou o do locatário); o restante aguarda uma execução posterior. Uma listagem completa ainda assim removeu os documentos ausentes pelo número de execuções configurado ou fora de um escopo alterado"
     },
     "schedule": {
       "presetCustom": "Cron personalizado…",
