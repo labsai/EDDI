@@ -410,7 +410,7 @@ public final class DocumentParts {
      */
     public static List<int[]> unreadWindows(IAttachmentStore store, String rootRef, String conversationId) {
         try {
-            return readUnreadWindows(store, rootRef, conversationId);
+            return scannedUnread(store, rootRef, conversationId, false);
         } catch (AttachmentStoreException | RuntimeException e) {
             LOGGER.debugf("A document's unread windows could not be listed: %s", LogSanitizer.sanitize(e.getMessage()));
             return List.of();
@@ -419,12 +419,18 @@ public final class DocumentParts {
 
     /**
      * As {@link #unreadWindows(IAttachmentStore, String, String)}, for a caller
-     * that must not take "could not be looked up" for "none".
+     * that must not take "could not be looked up" for "none": a scan part that
+     * cannot be decoded, or holds other pages than its name says, fails it.
      *
      * @throws AttachmentStoreException
      *             when the parts cannot be read
      */
     public static List<int[]> readUnreadWindows(IAttachmentStore store, String rootRef, String conversationId)
+            throws AttachmentStoreException {
+        return scannedUnread(store, rootRef, conversationId, true);
+    }
+
+    private static List<int[]> scannedUnread(IAttachmentStore store, String rootRef, String conversationId, boolean strict)
             throws AttachmentStoreException {
         List<int[]> unread = new ArrayList<>();
         for (IAttachmentStore.Attachment part : store.listDerived(rootRef, Derivation.Kind.MANIFEST_PART, conversationId)) {
@@ -433,6 +439,9 @@ public final class DocumentParts {
                 continue;
             }
             Optional<WindowPart> window = decodeScan(store.load(part.storageRef(), conversationId));
+            if (strict && (window.isEmpty() || window.get().firstPage() != range[0] || window.get().lastPage() != range[1])) {
+                throw new AttachmentStoreException("A stored scan part could not be read.");
+            }
             if (window.isPresent() && window.get().unread()) {
                 unread.add(range);
             }

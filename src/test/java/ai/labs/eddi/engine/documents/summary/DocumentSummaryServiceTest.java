@@ -365,6 +365,19 @@ class DocumentSummaryServiceTest {
         }
 
         @Test
+        @DisplayName("an active job is answered as it was read: the job service cannot re-open it without a slot")
+        void activeJobIsNotRequestedAgain() {
+            DocumentJob running = job(State.RUNNING, service.configHash(request(null)));
+            when(jobs.statusOfRoot(ROOT_A)).thenReturn(List.of(running));
+
+            Requested requested = service.request(ROOT_A, CONV_A, "user-1", request(null));
+
+            assertEquals(running, requested.job());
+            verify(jobs, never()).request(any());
+            assertEquals(0, counted());
+        }
+
+        @Test
         @DisplayName("a summary that cannot be counted is not queued")
         void uncountedIsRefused() {
             when(jobs.statusOfRoot(ROOT_A)).thenReturn(List.of());

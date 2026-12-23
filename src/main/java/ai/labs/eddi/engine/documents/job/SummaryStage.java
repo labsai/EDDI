@@ -327,6 +327,14 @@ public class SummaryStage implements DocumentJobStage {
                         }
                         texts.put(node, text);
                     }
+                    // On the job before any result can be seen: a run that dies from here on
+                    // leaves what it paid counted against the ceiling.
+                    spent += batchSpent;
+                    progress = new Progress(progress.windowsDone(), progress.failedWindows(), progress.pagesDone(), progress.pagesTotal(),
+                            progress.costUsd() + batchSpent);
+                    if (!context.heartbeat(progress)) {
+                        return context.progress();
+                    }
                     for (Map.Entry<Node, String> made : texts.entrySet()) {
                         Node node = made.getKey();
                         if (!context.mayPublish()) {
@@ -342,12 +350,6 @@ public class SummaryStage implements DocumentJobStage {
                         }
                         results.put(node.id(), made.getValue());
                         done++;
-                    }
-                    spent += batchSpent;
-                    progress = new Progress(progress.windowsDone(), progress.failedWindows(), progress.pagesDone(), progress.pagesTotal(),
-                            progress.costUsd() + batchSpent);
-                    if (!context.heartbeat(progress)) {
-                        return context.progress();
                     }
                     if (failed && stop == null) {
                         stop = "a model call failed or returned nothing";

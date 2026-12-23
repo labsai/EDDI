@@ -134,6 +134,17 @@ docs: [`document-handover.md`](../document-handover.md#summarizedocumentfile-ins
   jobs) leaves queued summary jobs waiting, counted against the queue limits, and lets a stored
   summary job stand for the document's reading status.
 
+### Second review follow-up
+
+- A scan part that cannot be decoded, or holds other pages than its name says, now fails the strict
+  unread-window lookup, so the summary job postpones. The lenient lookup is unchanged.
+- A batch's spend is saved on the job before its results are published, so a crash or takeover during
+  publishing keeps it. A claim lost while the calls run still leaves that batch out of the job's spend.
+- An active job is answered as read, without calling the job service: it could otherwise re-open a
+  job that had just failed without taking a daily slot.
+- Documented, not built: tenant holds expire after the reservation TTL, daily ceilings are not
+  reserved, and cancelling does not stop the retries of a submitted call.
+
 ### Not done / next
 
 - The Manager does not offer the `large.summary.*` fields yet, and the Platform Operator prompt does

@@ -47,6 +47,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
@@ -69,6 +70,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyDouble;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -528,6 +530,55 @@ class SummaryStageTest {
 
         verify(spendGate, times(4)).admit(any(), anyDouble(), any());
         verify(spendGate, times(2)).releaseHolds(any(), any());
+    }
+
+    @Test
+    @DisplayName("a scan part that cannot be decoded, or names other pages than it holds, postpones instead of caching 'no text'")
+    void badScanPartPostpones() throws Exception {
+        flatDocument(2);
+        store.storeDerived("not json".getBytes(StandardCharsets.UTF_8), DocumentParts.MIME, DocumentParts.scanFileName(1, 1),
+                Derivation.of(BOOK, Derivation.Kind.MANIFEST_PART, DocumentParts.windowUnit(1, 1)), CONV);
+
+        assertThrows(Postponed.class, () -> stage().run(new FakeContext(job(request(5.0, null, List.of())), store)));
+        assertThrows(AttachmentStoreException.class, () -> DocumentParts.readUnreadWindows(store, BOOK, CONV));
+        assertTrue(calls.isEmpty());
+        assertEquals(0, storedSummaries());
+    }
+
+    @Test
+    @DisplayName("a scan part under another window's name fails the strict lookup; the lenient one keeps the others")
+    void mismatchedScanPart() throws Exception {
+        unreadWindow(1, 1);
+        store.storeDerived(DocumentParts.encodeScan(new WindowPart(2, 2, new int[1], List.of(), false, List.of(), List.of(), false)),
+                DocumentParts.MIME, DocumentParts.scanFileName(3, 3),
+                Derivation.of(BOOK, Derivation.Kind.MANIFEST_PART, DocumentParts.windowUnit(3, 3)), CONV);
+
+        assertThrows(AttachmentStoreException.class, () -> DocumentParts.readUnreadWindows(store, BOOK, CONV));
+        assertEquals(1, DocumentParts.unreadWindows(store, BOOK, CONV).size());
+    }
+
+    @Test
+    @DisplayName("what a batch cost is on the job before any of its results can be seen, and counted once")
+    void spendIsSavedBeforePublishing() throws Exception {
+        ModelPriceCatalogs.publish(PriceCatalogSnapshot.of(
+                new ModelPriceCatalog(1, UnpricedPolicy.ALLOW, null, null, List.of(ModelPriceEntry.of("openai", "gpt-4o-mini", 2.0, 8.0))),
+                UnpricedPolicy.ALLOW));
+        flatDocument(3);
+        FakeContext finished = new FakeContext(job(request(5.0, null, List.of())), store);
+        stage().run(finished);
+        double perRun = finished.progress().costUsd();
+        assertEquals(calls.size() * 0.0044, perRun, 1e-9);
+
+        InMemoryAttachmentStore dies = spy(new InMemoryAttachmentStore().put(BOOK, "book.pdf", "application/pdf", 1, CONV));
+        store = dies;
+        flatDocument(3);
+        FakeContext context = new FakeContext(job(request(5.0, null, List.of())), dies);
+        doThrow(new IllegalStateException("node died")).when(dies).storeDerived(any(), eq("text/plain"),
+                eq("summary.txt"), any(), any());
+
+        assertThrows(IllegalStateException.class, () -> stage().run(context));
+
+        assertEquals(3 * 0.0044, context.progress().costUsd(), 1e-9);
     }
 
     static final class FakeContext implements DocumentJobStage.Context {

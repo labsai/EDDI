@@ -235,7 +235,8 @@ public class DocumentSummaryService {
      * {@code conversationId}: a new job, the existing one, or the existing one
      * re-opened after it failed or stopped. Counts against
      * {@code eddi.documents.summary.max-calls-per-document-per-day} unless the job
-     * is already queued or running. Never throws.
+     * is already queued or running; such a job is answered as read, so that no job
+     * is re-opened without a slot. Never throws.
      */
     public Requested request(String rootRef, String conversationId, String userId, SummaryRequest request) {
         DocumentJobService service = jobs.get();
@@ -254,7 +255,7 @@ public class DocumentSummaryService {
             Optional<DocumentJob> existing = job(rootRef, request);
             boolean running = existing.isPresent() && !existing.get().state().terminal();
             // READY and PARTIAL jobs are answered as they are: nothing is queued.
-            boolean queues = !running && existing.map(job -> job.state() != DocumentJob.State.READY && job.state() != DocumentJob.State.PARTIAL)
+            boolean queues = existing.map(job -> job.state() != DocumentJob.State.READY && job.state() != DocumentJob.State.PARTIAL)
                     .orElse(true);
             if (!running) {
                 String limit = dailyLimitReached(rootRef);
@@ -263,6 +264,11 @@ public class DocumentSummaryService {
                 }
             }
             request.store(store, rootRef, conversationId);
+            if (running) {
+                // Not asked of the job service: it reads the job again, and would re-open
+                // one that failed meanwhile, for which no slot was taken.
+                return new Requested(existing.get(), null);
+            }
             // The slot is taken before the job is queued, and given back when no job
             // comes of it.
             long day = today();
