@@ -38,6 +38,7 @@ import ai.labs.eddi.engine.runtime.BoundedLogStore;
 import ai.labs.eddi.engine.runtime.client.factory.IRestInterfaceFactory;
 import ai.labs.eddi.engine.runtime.client.factory.RestInterfaceFactory;
 import ai.labs.eddi.engine.security.ClientContextGuard;
+import ai.labs.eddi.engine.security.ConfigurationDetailAudience;
 import ai.labs.eddi.engine.security.ConversationAccessGuard;
 import ai.labs.eddi.modules.llm.impl.ToolBudgetEnforcement;
 import ai.labs.eddi.utils.LogSanitizer;
@@ -427,7 +428,8 @@ public class McpConversationTools {
                 sections.add(SECTION_CONVERSATION_OUTPUTS);
             }
 
-            var snapshot = conversationService.readConversation(conversationId, detailed, stepOnly, List.copyOf(sections));
+            var snapshot = ConfigurationDetailAudience.of(identity, resourceAccessGuard)
+                    .render(conversationService.readConversation(conversationId, detailed, stepOnly, List.copyOf(sections)));
 
             // Field-level filtering on conversationOutputs, on filtered copies so the
             // original snapshot is not mutated. An explicitly requested
@@ -1202,7 +1204,8 @@ public class McpConversationTools {
                 });
 
         try {
-            return responseFuture.get(CONVERSATION_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            return ConfigurationDetailAudience.of(identity, resourceAccessGuard)
+                    .render(responseFuture.get(CONVERSATION_TIMEOUT_SECONDS, TimeUnit.SECONDS));
         } catch (ExecutionException e) {
             // Unwrap the skip signal so callers can catch it directly.
             if (e.getCause() instanceof ConversationSkippedException cse) {

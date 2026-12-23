@@ -30,6 +30,7 @@ import ai.labs.eddi.engine.memory.ConversationMemoryUtilities;
 import ai.labs.eddi.engine.memory.ConversationPurgeService;
 import ai.labs.eddi.engine.memory.ConversationTitles;
 import ai.labs.eddi.engine.memory.IConversationMemoryStore;
+import ai.labs.eddi.engine.memory.RestrictedTaskErrors;
 import ai.labs.eddi.engine.memory.descriptor.IConversationDescriptorStore;
 import ai.labs.eddi.engine.memory.descriptor.model.ConversationDescriptor;
 import ai.labs.eddi.engine.memory.model.ConversationListingSummary;
@@ -40,6 +41,7 @@ import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.memory.model.ConversationStatus;
 import ai.labs.eddi.engine.runtime.IRuntime;
 import ai.labs.eddi.engine.runtime.ThreadContext;
+import ai.labs.eddi.engine.security.ConfigurationDetailAudience;
 import ai.labs.eddi.engine.security.ConversationAccessGuard;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.engine.triggermanagement.IUserConversationStore;
@@ -49,6 +51,7 @@ import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
+import io.quarkus.security.identity.SecurityIdentity;
 import jakarta.inject.Inject;
 import static ai.labs.eddi.engine.exception.SneakyThrow.sneakyThrow;
 import ai.labs.eddi.utils.PageBounds;
@@ -216,6 +219,10 @@ public class RestConversationStore implements IRestConversationStore {
     // (CDI overwrites it with the real registry in production).
     @Inject
     MeterRegistry meterRegistry = new SimpleMeterRegistry();
+
+    /** The caller; nullable in unit tests, which are then told no detail. */
+    @Inject
+    SecurityIdentity identity;
 
     /**
      * Optional so the unit tests that construct this store directly need no vault.
@@ -1038,6 +1045,12 @@ public class RestConversationStore implements IRestConversationStore {
             // here, which JAX-RS renders as 204 No Content — indistinguishable from a
             // conversation that exists and happens to be empty.
             var snapshot = redactRawPendingToolCallsForRead(requireSnapshot(conversationId));
+            // Which vault references the agent uses: on the terms of a refused start, so
+            // an owner who only chats reads the generic sentence even with workspaces off.
+            // Before stripAuditData, which removes the record strip() judges entries by.
+            if (!ConfigurationDetailAudience.of(identity, resourceAccessGuard).sees(snapshot.getAgentId())) {
+                RestrictedTaskErrors.strip(snapshot);
+            }
             // The compiled system prompt (audit:compiled_prompt) is the agent's
             // configuration, which a caller who may only USE the agent must not read —
             // the detailed view and MCP read_audit_trail withhold it on the same terms.
@@ -1086,7 +1099,7 @@ public class RestConversationStore implements IRestConversationStore {
             if (review) {
                 snapshot.setConversationProperties(null);
             }
-            return snapshot;
+            return ConfigurationDetailAudience.of(identity, resourceAccessGuard).render(snapshot);
 
         } catch (ResourceStoreException | ResourceNotFoundException e) {
             throw sneakyThrow(e);

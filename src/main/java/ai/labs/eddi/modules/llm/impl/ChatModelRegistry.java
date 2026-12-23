@@ -16,6 +16,7 @@ import ai.labs.eddi.modules.llm.impl.builder.OpenAiCompatibleEndpoint;
 import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.secrets.ResolvedCredentials;
 import ai.labs.eddi.secrets.SecretCapture;
+import ai.labs.eddi.engine.security.spaces.WorkspaceSettings;
 import ai.labs.eddi.secrets.SecretResolver;
 import ai.labs.eddi.secrets.VaultHostAllowlist;
 import ai.labs.eddi.secrets.VaultReferencePlacement;
@@ -198,6 +199,14 @@ public class ChatModelRegistry {
     @ConfigProperty(name = "eddi.llm.parameter-catalog.drop-rejected", defaultValue = "true")
     boolean dropRejectedParameters = true;
 
+    /**
+     * Says whether the deployment-wide variables are administrator-only; see
+     * {@link RestrictedProviderPointing}. Field-injected: a registry constructed
+     * directly (tests) has none and treats every variable as editor-writable.
+     */
+    @Inject
+    WorkspaceSettings workspaceSettings;
+
     @Inject
     ChatModelRegistry(Map<String, Provider<ILanguageModelBuilder>> languageModelApiConnectorBuilders,
             GlobalVariableResolver globalVariableResolver, SecretResolver secretResolver,
@@ -278,12 +287,38 @@ public class ChatModelRegistry {
     }
 
     /**
+     * Refuses a restricted provider that a variable an editor can write points
+     * somewhere. On the parameters as written, before the expansion hides where a
+     * value came from, and before the cache lookup.
+     */
+    private void requireNotSteerable(String type, Map<String, String> filteredParams) throws RestrictedProviderPointing.SteerableException {
+        RestrictedProviderPointing.require(type, filteredParams, workspaceSettings != null && workspaceSettings.isEnforcing());
+    }
+
+    /**
+     * Refuses a restricted provider pointed by a template that reads a variable an
+     * editor can write. For the caller that templates parameters, on the text the
+     * configuration writes: {@link #getOrCreate} sees only what it rendered to.
+     */
+    void requireNotSteeredByTemplate(String type, Map<String, String> configured) throws RestrictedProviderPointing.SteerableException {
+        RestrictedProviderPointing.requireNoTemplatedVariable(type, configured, workspaceSettings != null && workspaceSettings.isEnforcing());
+    }
+
+    /**
      * {@code params} with their {@code ${vars:…}} expanded as a build expands them
      * ({@link #expandVariables}), vault references left as references: for a caller
      * that prices or keys on the model before it is built (the modality bridge).
      * Pass the parameters that name the model and its endpoint, never a credential.
+     * <p>
+     * The one place an expansion leaves the registry, so it asks first what a build
+     * asks: once expanded, a value no longer shows that a variable held it.
+     *
+     * @throws RestrictedProviderPointing.SteerableException
+     *             when {@code type} is restricted and a variable an editor can
+     *             write points it
      */
-    Map<String, String> withVariablesExpanded(Map<String, String> params) {
+    Map<String, String> withVariablesExpanded(String type, Map<String, String> params) throws RestrictedProviderPointing.SteerableException {
+        requireNotSteerable(type, params);
         return expandVariables(params);
     }
 
@@ -449,6 +484,7 @@ public class ChatModelRegistry {
         var filteredParams = filterParams(processedParams);
         var timeoutMs = filteredParams.get(KEY_TIMEOUT);
 
+        requireNotSteerable(type, filteredParams);
         var expandedParams = expandVariables(filteredParams);
         requireGranted(type, expandedParams, access);
         var cacheKey = new ModelCacheKey(type, cacheKeyParams(type, expandedParams));
@@ -522,7 +558,9 @@ public class ChatModelRegistry {
         if (!languageModelApiConnectorBuilders.containsKey(type)) {
             throw new UnsupportedLlmTaskException(String.format("Type \"%s\" is not supported", type));
         }
-        var expandedParams = expandVariables(filterParams(processedParams));
+        var filteredParams = filterParams(processedParams);
+        requireNotSteerable(type, filteredParams);
+        var expandedParams = expandVariables(filteredParams);
         requireGranted(type, expandedParams, access);
         var resolvedParams = builderParams(expandedParams);
         ConnectionParameterGuard.rejectConnectionReferences(resolvedParams);
@@ -558,6 +596,7 @@ public class ChatModelRegistry {
             throws UnsupportedLlmTaskException {
 
         var filteredParams = filterParams(processedParams);
+        requireNotSteerable(type, filteredParams);
         var expandedParams = expandVariables(filteredParams);
         requireGranted(type, expandedParams, access);
         var cacheKey = new ModelCacheKey(type, cacheKeyParams(type, expandedParams));

@@ -109,8 +109,8 @@ class ChatModelRegistrySideModelTest {
 
     @Test
     @DisplayName("expanding a model's name reads variables only: a vault reference stays a reference")
-    void expandsVariablesOnly() {
-        var expanded = registry.withVariablesExpanded(Map.of("modelName", "${vars:speech}", "baseUrl", "${vault:some-key}"));
+    void expandsVariablesOnly() throws Exception {
+        var expanded = registry.withVariablesExpanded("openai", Map.of("modelName", "${vars:speech}", "baseUrl", "${vault:some-key}"));
 
         assertEquals(Map.of("modelName", "whisper-1", "baseUrl", "${vault:some-key}"), expanded);
         verify(secrets, never()).resolveSecrets(any(), any());
