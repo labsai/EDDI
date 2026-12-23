@@ -288,7 +288,7 @@
     "deleteReload": "Recharger la version actuelle",
     "deleteOpenConversations": "Non supprimé : l'agent est déployé et a {{n}} conversation(s) active(s). Le supprimer y met fin ; les conversations en attente d'une approbation humaine ne sont pas touchées. Cette action est irréversible.",
     "deleteOpenConversationsNoCount": "Non supprimé : l'agent est déployé et a des conversations actives. Le supprimer y met fin ; les conversations en attente d'une approbation humaine ne sont pas touchées. Cette action est irréversible.",
-    "deletedConversationsLeftOpen": "L'agent a été supprimé, mais certaines de ses conversations n'ont pas pu être terminées. Terminez-les sur la page Conversations.",
+    "deletedConversationsLeftOpen": "L'agent a été supprimé, mais certaines de ses conversations n'ont pas pu être terminées. Terminez-les avec l'API : listez-les avec GET /conversationstore/conversations/active/{{id}} et envoyez cette liste à POST /conversationstore/conversations/end. Retirez les entrées à l'état AWAITING_HUMAN pour qu'elles continuent d'attendre l'approbation.",
     "deleteEndConversationsConfirm": "Terminer les conversations et supprimer"
   },
   "agentDetail": {

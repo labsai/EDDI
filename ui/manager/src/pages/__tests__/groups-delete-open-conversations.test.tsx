@@ -139,7 +139,7 @@ describe("GroupsPage — members with active conversations", () => {
     await userEvent.click(screen.getByTestId("alert-dialog-confirm"));
 
     await waitFor(() => expect(toast.warning).toHaveBeenCalledTimes(1));
-    expect(String(vi.mocked(toast.warning).mock.calls[0]![0])).toMatch(/Ben.*Conversations page/s);
+    expect(String(vi.mocked(toast.warning).mock.calls[0]![0])).toMatch(/Ben \(agent-busy\).*POST \/conversationstore\/conversations\/end/s);
     expect(toast.success).toHaveBeenCalled();
   });
 

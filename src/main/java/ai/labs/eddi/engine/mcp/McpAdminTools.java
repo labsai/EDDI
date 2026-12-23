@@ -394,7 +394,8 @@ public class McpAdminTools {
     @McpAudited(refusalsOnly = true, target = 0)
     @Tool(name = "delete_agent", description = "Delete a agent. Optionally cascade-delete all referenced workflows and resources. "
             + "A deployed agent with open conversations is NOT deleted (the error says how many): set endAllActiveConversations=true "
-            + "to end them and delete it. conversationsLeftOpen=true in the answer means the agent was deleted but some of its "
+            + "to end them and delete it. Conversations waiting for a human approval (AWAITING_HUMAN) neither block the delete "
+            + "nor are ended by it. conversationsLeftOpen=true in the answer means the agent was deleted but some of its "
             + "conversations could not be ended and are still open.")
     public String deleteAgent(@ToolArg(description = "Agent ID (required)") String agentId,
                               @ToolArg(description = "Version number (required)") Integer version,

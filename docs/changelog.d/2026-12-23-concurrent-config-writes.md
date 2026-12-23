@@ -49,6 +49,13 @@ a warning, for a single agent and for the members of a group; the header is expo
 enforcement on, against MongoDB and PostgreSQL. See
 [Deployment management](../deployment-management-of-agents.md).
 
+Ending after the delete keeps the caller's authority: the delete keeps the agent's descriptor, marked
+deleted, so the `EDIT` check on the agent still answers for its owner, both inside the delete and for
+`GET /conversationstore/conversations/active/{agentId}` and `POST …/end` afterwards. The parity test
+now covers the second case too. The Manager warnings name those two calls (the Conversations page can
+only delete), and a permanent group delete that fails after its members are gone still reports the
+members whose conversations were left open.
+
 ```decision-log
 | 2026-12-23 | An agent delete with `endAllActiveConversations=true` deletes first and ends the conversations after | Ending first could not be undone when the delete was then refused for a version saved meanwhile (issue 1571) | A cluster-wide lock on the agent for the length of the delete |
 ```
@@ -65,6 +72,11 @@ when the second look fails. A key revoked, or whose agent was deleted, in the me
 that is checked before and after. Still open, and listed in [Agent signing](../agent-signing.md): an older
 version that another node is loading during both looks, or that is deployed after the key is gone, and a
 crash or a vault refusal while the key exists only in memory.
+
+A deploy request registers before it is queued, and the runtime lists it only once it starts, so both
+looks now count the registered versions too. The signing-key endpoints build their own copy of the
+cleanup, which was also missing the cluster's deployment records (since the class was added); it gets
+both now.
 
 ## feat(alerts): alert rules carry a version, and a stale save is refused (2026-12-23)
 
@@ -83,6 +95,9 @@ rule back on that a colleague had switched off.
 - The Manager's rule editor, for every source including agent health, sends the version. On the `409`
   it keeps the edits on screen and offers **Load the current rule**
   ([`alert-rule-editor.tsx`](../../ui/manager/src/components/alerts/alert-rule-editor.tsx)).
+
+Not covered: a server of the previous release drops the version when it saves a rule, so the check
+restarts at `0` there; [Alerts](../alerts.md) says what to do during a rolling upgrade or rollback.
 
 See [Alerts](../alerts.md).
 

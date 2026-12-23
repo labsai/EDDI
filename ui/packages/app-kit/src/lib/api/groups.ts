@@ -808,6 +808,26 @@ export class GroupMembersDeleteError extends Error {
   }
 }
 
+/**
+ * A permanent delete removed every member agent, some of them with conversations
+ * left open, and then could not delete the group. A retry finds those agents gone
+ * and cannot learn about their conversations again, so the failure carries them.
+ * The message and `status` are those of the failed group delete.
+ */
+export class GroupDeleteAfterMembersError extends Error {
+  readonly status: number | undefined;
+
+  constructor(
+    readonly cause: unknown,
+    readonly conversationsLeftOpen: readonly string[],
+    readonly memberNames: Readonly<Record<string, string>>,
+  ) {
+    super(cause instanceof Error ? cause.message : String(cause));
+    this.name = "GroupDeleteAfterMembersError";
+    this.status = httpStatus(cause);
+  }
+}
+
 function httpStatus(err: unknown): number | undefined {
   const status = (err as { status?: unknown } | null)?.status;
   return typeof status === "number" ? status : undefined;
@@ -923,7 +943,12 @@ export async function deleteGroupWithMembers(
     }
     const { failed, withOpenConversations, leftOpen } = await deleteMemberAgents(agentIds, true, endConversationsFor);
     if (failed.length > 0) throw new GroupMembersDeleteError(failed, false, withOpenConversations, names, leftOpen);
-    await deleteGroup(groupId, version, true);
+    try {
+      await deleteGroup(groupId, version, true);
+    } catch (err) {
+      if (leftOpen.length === 0) throw err;
+      throw new GroupDeleteAfterMembersError(err, leftOpen, names);
+    }
     return leftOpen;
   }
 

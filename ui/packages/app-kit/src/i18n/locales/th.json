@@ -792,7 +792,7 @@
     "keepTheseAgents": "เก็บเอเจนต์เหล่านี้ไว้",
     "endConversationsUnavailable": "ไม่สามารถโหลดคำถามเกี่ยวกับสมาชิกที่มีการสนทนาที่ใช้งานอยู่ได้ อาจเป็นเพราะ EDDI ได้รับการอัปเดต สมาชิกเหล่านั้นไม่ได้ถูกลบ โปรดโหลดหน้าใหม่แล้วลบอีกครั้ง",
     "reloadPage": "โหลดหน้าใหม่",
-    "deleteMembersConversationsLeftOpen": "ลบเอเจนต์สมาชิกเหล่านี้แล้ว แต่ไม่สามารถสิ้นสุดการสนทนาบางรายการได้: {{names}} โปรดสิ้นสุดการสนทนาเหล่านั้นในหน้าบทสนทนา",
+    "deleteMembersConversationsLeftOpen": "ลบเอเจนต์สมาชิกเหล่านี้แล้ว แต่ไม่สามารถจบการสนทนาบางรายการได้: {{names}} ให้จบผ่าน API: สำหรับแต่ละรหัสเอเจนต์ แสดงรายการด้วย GET /conversationstore/conversations/active/{id} แล้วส่งรายการนั้นไปที่ POST /conversationstore/conversations/end หากต้องการให้รายการสถานะ AWAITING_HUMAN รอการอนุมัติต่อ ให้นำออกจากรายการ",
     "deleteMembersKeptOpenConversations": "เอเจนต์สมาชิกเหล่านี้ถูกเก็บไว้เพราะมีการสนทนาที่ใช้งานอยู่: {{names}}",
     "deleteGroupDeletedState": "ลบกลุ่มแล้ว",
     "deleteGroupKeptState": "เก็บกลุ่มไว้แล้ว",

@@ -799,7 +799,7 @@
     "keepTheseAgents": "Manter estes agentes",
     "endConversationsUnavailable": "Não foi possível carregar a pergunta sobre os membros com conversas ativas, provavelmente porque o EDDI foi atualizado. Esses membros não foram excluídos. Recarregue a página e exclua-os novamente.",
     "reloadPage": "Recarregar página",
-    "deleteMembersConversationsLeftOpen": "Estes agentes membros foram excluídos, mas algumas de suas conversas não puderam ser encerradas: {{names}}. Encerre-as na página Conversas.",
+    "deleteMembersConversationsLeftOpen": "Estes agentes membros foram excluídos, mas não foi possível encerrar algumas das suas conversas: {{names}}. Encerre-as pela API: para cada id de agente, liste-as com GET /conversationstore/conversations/active/{id} e envie essa lista para POST /conversationstore/conversations/end. Deixe de fora as entradas no estado AWAITING_HUMAN para que continuem aguardando aprovação.",
     "deleteMembersKeptOpenConversations": "Estes agentes membros foram mantidos porque têm conversas ativas: {{names}}.",
     "deleteGroupDeletedState": "O grupo foi excluído.",
     "deleteGroupKeptState": "O grupo foi mantido.",

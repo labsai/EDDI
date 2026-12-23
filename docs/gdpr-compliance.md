@@ -443,7 +443,11 @@ each of their conversations, and every node drains its asynchronous writers — 
     re-run. Every other write of a descriptor (an edit, a rename, a share, a revoke, a delete) is
     likewise stored only on top of the row it read, and is worked out again when that row has
     changed, so one that started from a copy read before the rewrite cannot put the name back, on a
-    current or a historic version. What the pass cannot rule out is a **new** reference: a
+    current or a historic version. One exception, on MongoDB only: a save of a new version writes
+    the archive copy of the old one and the new current row without a transaction. If the erasure
+    rewrote the row in between, the save replaces the outdated copy with a second write; a server
+    that dies, or a database error, before that write leaves the name in the historic version. Run
+    the erasure again: it rewrites historic versions too. What the pass cannot rule out is a **new** reference: a
     configuration created for, or newly shared with, the erased user after its last look-up keeps the
     name even when the erasure reports success. Erase while the user can no longer sign in, or run
     the erasure again afterwards: a

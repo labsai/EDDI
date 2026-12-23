@@ -20,6 +20,8 @@ import ai.labs.eddi.engine.cluster.TransientDeployments;
 import ai.labs.eddi.engine.model.Deployment;
 import ai.labs.eddi.engine.runtime.IAgent;
 import ai.labs.eddi.engine.runtime.IAgentFactory;
+import ai.labs.eddi.engine.runtime.internal.DeploymentListener;
+import ai.labs.eddi.engine.runtime.model.DeploymentEvent;
 import ai.labs.eddi.engine.runtime.service.ServiceException;
 import ai.labs.eddi.secrets.model.SecretReference;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -201,6 +203,32 @@ class RetiredSigningKeysTest {
         when(agentFactory.getAllDeployedAgents(Deployment.Environment.test)).thenReturn(List.of(running));
 
         assertEquals(Set.of(), retired.discardUnused(AGENT_ID));
+    }
+
+    @Test
+    @DisplayName("a deployment requested but not yet on the runtime keeps its key, also when the request arrives during the cleanup")
+    void aRequestedDeploymentKeepsItsKey() throws Exception {
+        newest(agent(true, key(1).supersede(10L), key(2)));
+        when(agentStore.read(AGENT_ID, 3)).thenReturn(agent(true, key(1)));
+        var listener = new DeploymentListener();
+        retired.useRuntimeSources(null, listener);
+        listener.registerAgentDeployment(AGENT_ID, 3);
+
+        assertEquals(Set.of(), retired.discardUnused(AGENT_ID));
+        verify(signing, never()).withdrawKey(anyString(), anyString(), anyInt());
+
+        // Finished without a deployment: nothing holds the key any more. A request
+        // that arrives between the two looks is seen by the second, which puts it
+        // back.
+        listener.onDeploymentEvent(new DeploymentEvent(AGENT_ID, 3, Deployment.Environment.production, Deployment.Status.ERROR));
+        var withdrawn = new AgentSigningService.WithdrawnKey(new SecretReference(TENANT, "k"), AGENT_ID, 1, "private");
+        when(signing.withdrawKey(TENANT, AGENT_ID, 1)).thenAnswer(call -> {
+            listener.registerAgentDeployment(AGENT_ID, 3);
+            return Optional.of(withdrawn);
+        });
+
+        assertEquals(Set.of(), retired.discardUnused(AGENT_ID));
+        verify(signing).restoreKey(withdrawn);
     }
 
     private TransientDeployments cluster(ISharedKv kv) {

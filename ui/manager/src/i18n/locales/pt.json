@@ -288,7 +288,7 @@
     "deleteReload": "Recarregar a versão atual",
     "deleteOpenConversations": "Não foi excluído: o agente está implantado e tem {{n}} conversa(s) ativa(s). Excluí-lo as encerra; as conversas que aguardam uma aprovação humana não são afetadas. Esta ação não pode ser desfeita.",
     "deleteOpenConversationsNoCount": "Não foi excluído: o agente está implantado e tem conversas ativas. Excluí-lo as encerra; as conversas que aguardam uma aprovação humana não são afetadas. Esta ação não pode ser desfeita.",
-    "deletedConversationsLeftOpen": "O agente foi excluído, mas algumas de suas conversas não puderam ser encerradas. Encerre-as na página Conversas.",
+    "deletedConversationsLeftOpen": "O agente foi excluído, mas não foi possível encerrar algumas das suas conversas. Encerre-as pela API: liste-as com GET /conversationstore/conversations/active/{{id}} e envie essa lista para POST /conversationstore/conversations/end. Deixe de fora as entradas no estado AWAITING_HUMAN para que continuem aguardando aprovação.",
     "deleteEndConversationsConfirm": "Encerrar conversas e excluir"
   },
   "agentDetail": {

@@ -287,7 +287,7 @@
     "deleteReload": "Aktuelle Version neu laden",
     "deleteOpenConversations": "Nicht gelöscht: Der Agent ist bereitgestellt und hat {{n}} aktive Unterhaltung(en). Beim Löschen werden sie beendet; Unterhaltungen, die auf eine menschliche Freigabe warten, bleiben unberührt. Das kann nicht rückgängig gemacht werden.",
     "deleteOpenConversationsNoCount": "Nicht gelöscht: Der Agent ist bereitgestellt und hat aktive Unterhaltungen. Beim Löschen werden sie beendet; Unterhaltungen, die auf eine menschliche Freigabe warten, bleiben unberührt. Das kann nicht rückgängig gemacht werden.",
-    "deletedConversationsLeftOpen": "Der Agent wurde gelöscht, aber einige seiner Unterhaltungen konnten nicht beendet werden. Beenden Sie sie auf der Seite „Gespräche“.",
+    "deletedConversationsLeftOpen": "Der Agent wurde gelöscht, aber einige seiner Konversationen konnten nicht beendet werden. Beenden Sie sie über die API: Listen Sie sie mit GET /conversationstore/conversations/active/{{id}} auf und senden Sie diese Liste an POST /conversationstore/conversations/end. Lassen Sie Einträge im Status AWAITING_HUMAN weg, damit sie weiter auf die Freigabe warten.",
     "deleteEndConversationsConfirm": "Unterhaltungen beenden und löschen"
   },
   "agentDetail": {

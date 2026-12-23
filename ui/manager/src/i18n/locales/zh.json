@@ -287,7 +287,7 @@
     "deleteReload": "重新加载当前版本",
     "deleteOpenConversations": "未删除：该智能体已部署，有 {{n}} 个活跃会话。删除会结束这些会话；等待人工审批的会话不受影响。此操作无法撤销。",
     "deleteOpenConversationsNoCount": "未删除：该智能体已部署且有活跃会话。删除会结束这些会话；等待人工审批的会话不受影响。此操作无法撤销。",
-    "deletedConversationsLeftOpen": "智能体已删除，但其部分会话未能结束。请在对话页面结束它们。",
+    "deletedConversationsLeftOpen": "代理已删除，但其部分对话无法结束。请通过 API 结束：用 GET /conversationstore/conversations/active/{{id}} 列出这些对话，再将该列表发送到 POST /conversationstore/conversations/end。如需让状态为 AWAITING_HUMAN 的对话继续等待审批，请从列表中去掉它们。",
     "deleteEndConversationsConfirm": "结束会话并删除"
   },
   "agentDetail": {

@@ -17,6 +17,7 @@ import ai.labs.eddi.engine.cluster.TransientDeployments;
 import ai.labs.eddi.engine.model.Deployment;
 import ai.labs.eddi.engine.runtime.IAgent;
 import ai.labs.eddi.engine.runtime.IAgentFactory;
+import ai.labs.eddi.engine.runtime.internal.IDeploymentListener;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
@@ -69,10 +70,14 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * <strong>Against a concurrent deployment.</strong> A version that is deployed
  * between the look at the deployments and the delete would start with its key
  * gone. So the deployments are looked at again after the delete, and a key a
- * version among them signs with is stored again. In between, for the time of
- * those reads, that version's entries can go unsigned, and the key exists only
- * in this process: if it dies there, or the vault refuses the key, the key is
- * lost.
+ * version among them signs with is stored again. Both looks include the
+ * deployments requested here through the administration API that are still
+ * waiting to start: a request counts from the moment it registers, which is
+ * before it is queued. One that registers after the second look is a version
+ * deployed after the key is gone. In between the delete and that look, for the
+ * time of those reads, that version's entries can go unsigned, and the key
+ * exists only in this process: if it dies there, or the vault refuses the key,
+ * the key is lost.
  * </p>
  *
  * <p>
@@ -96,7 +101,8 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * undeploy is not seen, and its entries then go unsigned and verify as
  * {@code AGENT_SIGNATURE_MISSING}. The same holds for a version older than the
  * supersession that is deployed after the key is gone, or whose deployment on
- * another node is still loading, and so not recorded yet, at the second look.
+ * another node is still loading, or has only queued, and so has not recorded
+ * yet, at the second look.
  * </p>
  *
  * <p>
@@ -124,6 +130,13 @@ public class RetiredSigningKeys {
     @Inject
     TransientDeployments transientDeployments;
 
+    /**
+     * The deployments requested here that are not finished, which the runtime does
+     * not list before they start. Null in tests that build this class by hand.
+     */
+    @Inject
+    IDeploymentListener deploymentListener;
+
     @Inject
     public RetiredSigningKeys(IAgentStore agentStore, IDeploymentStore deploymentStore, IAgentFactory agentFactory,
             AgentSigningService agentSigningService,
@@ -133,6 +146,15 @@ public class RetiredSigningKeys {
         this.agentFactory = agentFactory;
         this.agentSigningService = agentSigningService;
         this.defaultTenantId = defaultTenantId;
+    }
+
+    /**
+     * For an owner that builds this class by hand, where the field injection above
+     * does not happen.
+     */
+    public void useRuntimeSources(TransientDeployments transientDeployments, IDeploymentListener deploymentListener) {
+        this.transientDeployments = transientDeployments;
+        this.deploymentListener = deploymentListener;
     }
 
     /**
@@ -343,6 +365,11 @@ public class RetiredSigningKeys {
                     deployedVersions.add(agent.getAgentVersion());
                 }
             }
+        }
+        // A request registers before it is queued, and the runtime lists it only once
+        // the queued deployment starts.
+        if (deploymentListener != null) {
+            deployedVersions.addAll(deploymentListener.pendingVersions(agentId));
         }
         // After the records: a version they no longer call deployed has its tombstone
         // here. Throws when the answer is unknown, so that nothing is deleted.

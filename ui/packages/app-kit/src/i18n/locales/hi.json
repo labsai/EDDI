@@ -792,7 +792,7 @@
     "keepTheseAgents": "इन एजेंटों को रखें",
     "endConversationsUnavailable": "सक्रिय बातचीत वाले सदस्यों के बारे में प्रश्न लोड नहीं हो सका, संभवतः क्योंकि EDDI अपडेट हुआ है। वे सदस्य हटाए नहीं गए। पेज रीलोड करें और उन्हें फिर से हटाएँ।",
     "reloadPage": "पेज रीलोड करें",
-    "deleteMembersConversationsLeftOpen": "ये सदस्य एजेंट हटा दिए गए, लेकिन इनकी कुछ बातचीत समाप्त नहीं की जा सकीं: {{names}}। उन्हें बातचीत पेज पर समाप्त करें।",
+    "deleteMembersConversationsLeftOpen": "ये सदस्य एजेंट हटा दिए गए, लेकिन उनकी कुछ बातचीत समाप्त नहीं की जा सकीं: {{names}}। उन्हें API से समाप्त करें: हर एजेंट ID के लिए GET /conversationstore/conversations/active/{id} से सूची लें और वह सूची POST /conversationstore/conversations/end पर भेजें। AWAITING_HUMAN स्थिति वाली प्रविष्टियाँ हटा दें ताकि वे अनुमोदन की प्रतीक्षा करती रहें।",
     "deleteMembersKeptOpenConversations": "ये सदस्य एजेंट रखे गए क्योंकि इनकी सक्रिय बातचीत चल रही हैं: {{names}}।",
     "deleteGroupDeletedState": "समूह हटा दिया गया।",
     "deleteGroupKeptState": "समूह रखा गया।",

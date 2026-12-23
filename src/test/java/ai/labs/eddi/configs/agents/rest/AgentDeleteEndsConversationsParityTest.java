@@ -36,6 +36,7 @@ import ai.labs.eddi.datastore.postgres.PostgresTestBase;
 import ai.labs.eddi.datastore.serialization.JsonSerialization;
 import ai.labs.eddi.datastore.serialization.PersistenceMapperProducer;
 import ai.labs.eddi.datastore.serialization.SerializationCustomizer;
+import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.internal.ConversationEndHarness;
 import ai.labs.eddi.engine.memory.ConversationDescriptorStore;
@@ -160,6 +161,26 @@ class AgentDeleteEndsConversationsParityTest extends MongoTestBase {
 
     @ParameterizedTest(name = "{0}, permanent={1}")
     @MethodSource("backendsAndDeleteKinds")
+    @DisplayName("afterwards the owner can still list the deleted agent's leftover conversations and end them")
+    void ownerEndsLeftoversAfterTheDelete(Backend backend, boolean permanent) throws Exception {
+        var wiring = new Wiring(backend, OWNER);
+        String agentId = wiring.deployedAgent();
+        wiring.rest.deleteAgent(agentId, 1, permanent, false, true);
+        // One that the delete could not end.
+        String leftover = wiring.conversation(agentId, ConversationState.READY);
+
+        var open = wiring.restConversations.getActiveConversations(agentId, null);
+        var ended = wiring.restConversations.endActiveConversations(open, IConversationService.END_REASON_AGENT_DELETED);
+
+        assertEquals(200, ended.getStatus());
+        assertEquals(ConversationState.ENDED, backend.conversations().getConversationState(leftover));
+
+        var stranger = new Wiring(backend, "somebody-else");
+        assertThrows(ForbiddenException.class, () -> stranger.restConversations.getActiveConversations(agentId, null));
+    }
+
+    @ParameterizedTest(name = "{0}, permanent={1}")
+    @MethodSource("backendsAndDeleteKinds")
     @DisplayName("a delete refused with 409 for a stale version ends no conversation")
     void staleDeleteEndsNothing(Backend backend, boolean permanent) throws Exception {
         var wiring = new Wiring(backend, OWNER);
@@ -206,6 +227,7 @@ class AgentDeleteEndsConversationsParityTest extends MongoTestBase {
         private final ConversationDescriptorStore conversationDescriptorStore;
         private final IDeploymentStore deploymentStore;
         private final RestAgentStore rest;
+        private final RestConversationStore restConversations;
 
         @SuppressWarnings("unchecked")
         Wiring(Backend backend, String caller) throws Exception {
@@ -227,7 +249,7 @@ class AgentDeleteEndsConversationsParityTest extends MongoTestBase {
             var accessGuard = new ResourceAccessGuard(identity, ownership, new SpaceContext(identity, settings), settings, descriptorStore);
 
             Instance<IAttachmentStore> noAttachments = mock(Instance.class);
-            var restConversations = new RestConversationStore(descriptorStore, conversationDescriptorStore, backend.conversations(),
+            restConversations = new RestConversationStore(descriptorStore, conversationDescriptorStore, backend.conversations(),
                     new ConversationEndHarness(backend.conversations()).service, null, mock(IRuntime.class),
                     new ConversationAccessGuard(identity, ownership, conversationDescriptorStore), accessGuard, -1, -1, noAttachments);
             var inUseGuard = new ResourceInUseGuard(agentStore, workflowStore, deploymentStore, descriptorStore, backend.conversations(),

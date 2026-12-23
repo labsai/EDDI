@@ -33,6 +33,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.UnaryOperator;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -389,11 +390,19 @@ class ResourceSharingServiceTest {
     @Test
     @DisplayName("ownership lost between the check and the write refuses the change")
     void ownershipIsDecidedAgainOnTheRowWritten() throws Exception {
-        when(accessGuard.mayManageSharing(any())).thenReturn(true, false);
+        // The first read is Alice's descriptor; the row the write is applied to is
+        // already Bob's. Separate objects, so a check of the one read first would
+        // still pass and be seen here.
+        DocumentDescriptor stored = descriptor("bob");
+        doAnswer(call -> {
+            UnaryOperator<DocumentDescriptor> change = call.getArgument(2);
+            return change.apply(stored);
+        }).when(store).modifyDescriptor(eq(AGENT), eq(1), any(), any());
 
         var result = service.share(AGENT, Subjects.user("carol"), AccessLevel.VIEW, false);
 
         assertEquals(List.of(AGENT), result.skippedIds());
+        assertNull(grantFor(stored, Subjects.user("carol")));
         assertNull(grantFor(descriptors.get(AGENT), Subjects.user("carol")));
     }
 

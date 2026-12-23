@@ -11,6 +11,7 @@ import {
 vi.mock("@eddi/app-kit/lib/api-client", () => {
   const del = vi.fn();
   return {
+    getErrorMessage: (error: unknown) => (error instanceof Error ? error.message : String(error)),
     api: {
       get: vi.fn(),
       post: vi.fn(),
@@ -429,6 +430,32 @@ describe("deleteGroupWithMembers — members with active conversations", () => {
     const err = await groups.deleteGroupWithMembers("grp1", 3, config as never).catch((e) => e);
     expect(err.failedAgentIds).toEqual(["agent-c"]);
     expect(err.conversationsLeftOpen).toEqual(["agent-b"]);
+  });
+
+  it("keeps the left-open members when the final group delete fails", async () => {
+    const { api } = await import("@eddi/app-kit/lib/api-client");
+    const groups = await import("@eddi/app-kit/lib/api/groups");
+    const { describeGroupDeleteError } = await import("@eddi/app-kit/lib/group-delete-errors");
+    vi.mocked(api.get).mockReset().mockImplementation(async () => 3);
+    const refused = Object.assign(new Error("the group changed"), { status: 409 });
+    vi.mocked(api.delete)
+      .mockReset()
+      .mockImplementation(async (path: string) => {
+        if (path.includes("agentstore/agents/agent-b")) return new Headers({ "X-Conversations-Left-Open": "true" });
+        if (path.includes("groupstore/groups/")) throw refused;
+        return undefined;
+      });
+
+    const err = await groups.deleteGroupWithMembers("grp1", 3, config as never, true).catch((e) => e);
+
+    expect(err).toBeInstanceOf(groups.GroupDeleteAfterMembersError);
+    expect(err.conversationsLeftOpen).toEqual(["agent-b"]);
+    expect(err.cause).toBe(refused);
+    expect(err.status).toBe(409);
+    const t = ((key: string, _fallback: string, vars?: { names?: string }) => `${key} ${vars?.names ?? ""}`) as never;
+    const said = describeGroupDeleteError(err, t);
+    expect(said).toContain("the group changed");
+    expect(said).toContain("groups.deleteMembersConversationsLeftOpen Ben (agent-b)");
   });
 
   it("a 409 without that code (a stale version) is an ordinary failure", async () => {

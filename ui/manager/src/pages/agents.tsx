@@ -134,7 +134,8 @@ export function AgentsPage() {
               toast.warning(
                 t(
                   "agents.deletedConversationsLeftOpen",
-                  "The agent was deleted, but some of its conversations could not be ended. End them on the Conversations page.",
+                  "The agent was deleted, but some of its conversations could not be ended. End them with the API: list them with GET /conversationstore/conversations/active/{{id}} and send that list to POST /conversationstore/conversations/end. Leave out entries in state AWAITING_HUMAN to keep them waiting for approval.",
+                  { id: deleteTarget.id },
                 ),
               );
             }

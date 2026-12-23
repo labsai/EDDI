@@ -24,6 +24,7 @@ import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.engine.exception.ErrorResponses;
 import ai.labs.eddi.engine.health.HealthAgentCleanup;
 import ai.labs.eddi.engine.hitl.oversight.AgentCallOversightGuard;
+import ai.labs.eddi.engine.cluster.TransientDeployments;
 import ai.labs.eddi.engine.model.Deployment;
 import ai.labs.eddi.engine.health.HealthConfigValidator;
 import ai.labs.eddi.engine.health.HealthRefDeclarations;
@@ -32,6 +33,7 @@ import ai.labs.eddi.engine.org.OrgBound;
 import ai.labs.eddi.engine.ratings.RatingConfigValidator;
 import ai.labs.eddi.engine.runtime.IAgent;
 import ai.labs.eddi.engine.runtime.IAgentFactory;
+import ai.labs.eddi.engine.runtime.internal.IDeploymentListener;
 import ai.labs.eddi.configs.descriptors.model.AccessLevel;
 import ai.labs.eddi.engine.security.LlmProviderAuthorPolicy;
 import ai.labs.eddi.engine.security.spaces.DescriptorAccess;
@@ -191,6 +193,16 @@ public class RestAgentStore implements IRestAgentStore {
      */
     @Inject
     Instance<HealthAgentCleanup> healthCleanup;
+
+    /**
+     * Gives the key cleanup built in the constructor what the container would have
+     * field-injected into it: without it a supersession ignores the cluster's
+     * records and the deployments still queued here.
+     */
+    @Inject
+    void retiredKeySources(TransientDeployments transientDeployments, IDeploymentListener deploymentListener) {
+        retiredSigningKeys.useRuntimeSources(transientDeployments, deploymentListener);
+    }
 
     @Inject
     public RestAgentStore(IAgentStore agentStore, IRestWorkflowStore restWorkflowStore, IDocumentDescriptorStore documentDescriptorStore,

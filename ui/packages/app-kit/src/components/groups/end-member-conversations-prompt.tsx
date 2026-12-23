@@ -3,7 +3,7 @@ import { toast } from "sonner";
 import { AlertDialog } from "../ui/alert-dialog";
 import { useResumeGroupDeleteEndingConversations } from "../../hooks/use-groups";
 import { offerEndMemberConversations, useEndMemberConversationsStore } from "../../hooks/use-end-member-conversations";
-import { describeGroupDeleteError, memberLabel } from "../../lib/group-delete-errors";
+import { describeConversationsLeftOpen, describeGroupDeleteError, memberLabel } from "../../lib/group-delete-errors";
 import { GroupMembersDeleteError } from "../../lib/api/groups";
 
 /**
@@ -40,13 +40,7 @@ export function EndMemberConversationsPromptHost() {
     /** Members deleted now whose conversations could not all be ended: nobody else will say so. */
     const warnLeftOpen = (agentIds: readonly string[]) => {
       if (agentIds.length === 0) return;
-      toast.warning(
-        t(
-          "groups.deleteMembersConversationsLeftOpen",
-          "These member agents were deleted, but some of their conversations could not be ended: {{names}}. End them on the Conversations page.",
-          { names: agentIds.map((id) => memberLabel(error, id)).join(", ") },
-        ),
-      );
+      toast.warning(describeConversationsLeftOpen(error.memberNames, agentIds, t));
     };
     resume.mutate(
       { groupId, version, config, previous: error },
