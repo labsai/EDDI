@@ -48,9 +48,9 @@ describe("the server's limits", () => {
     const { result } = renderHook(() => useAttachmentStaging("conv1"));
     await waitFor(async () => {
       await act(async () => result.current.stageFiles([sized("a.txt", 3 * MB, "text/plain")]));
-      expect(result.current.pendingAttachments.at(-1)?.error).toBe("a.txt is too large. Files can be up to 2 MB.");
+      expect(result.current.pendingAttachments.slice(-1)[0]?.error).toBe("a.txt is too large. Files can be up to 2 MB.");
     });
-    expect(result.current.pendingAttachments.at(-1)).toMatchObject({ status: "error", canRetry: false });
+    expect(result.current.pendingAttachments.slice(-1)[0]).toMatchObject({ status: "error", canRetry: false });
   });
 
   it("waits for the server before it refuses a large PDF picked early", async () => {
