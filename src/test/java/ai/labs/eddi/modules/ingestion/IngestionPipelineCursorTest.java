@@ -274,6 +274,8 @@ class IngestionPipelineCursorTest {
         final Map<String, List<List<Entry>>> pages = new HashMap<>();
         List<Partition> partitions = List.of(Partition.IMPLICIT);
         final Set<String> transientIds = new HashSet<>();
+        /** Fetches refused because the source's own daily budget is spent. */
+        final Set<String> budgetSpentIds = new HashSet<>();
         /** Documents whose download now has no text at all. */
         final Set<String> blankIds = new HashSet<>();
         /** Items too large to queue: processed where they are found. */
@@ -409,6 +411,9 @@ class IngestionPipelineCursorTest {
             }
             if (refusedIds.contains(item.documentId())) {
                 throw new SourceException(new SourceError.Auth("credential refused"));
+            }
+            if (budgetSpentIds.contains(item.documentId())) {
+                throw new SourceException(new SourceError.BudgetSpent("the daily units are spent", Duration.ofHours(15)));
             }
             if (transientIds.contains(item.documentId())) {
                 throw new SourceException(new SourceError.Transient("timeout"));
@@ -1004,7 +1009,7 @@ class IngestionPipelineCursorTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"transient", "throttled", "refused"})
+    @ValueSource(strings = {"transient", "throttled", "refused", "budget"})
     @DisplayName("a fetch that says nothing about the file leaves the live item's chunks, and no deletion behind")
     void anInlineItemThatCouldNotBeFetchedKeepsItsChunks(String how) {
         var feed = new Feed().page("default", Entry.upsert("a"));
@@ -1014,6 +1019,7 @@ class IngestionPipelineCursorTest {
         switch (how) {
             case "transient" -> feed.transientIds.add("a");
             case "throttled" -> feed.throttledIds.add("a");
+            case "budget" -> feed.budgetSpentIds.add("a");
             default -> feed.refusedIds.add("a");
         }
 
