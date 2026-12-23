@@ -9,8 +9,11 @@ import ai.labs.eddi.configs.groups.model.GroupConversation.DecisionType;
 import ai.labs.eddi.configs.groups.model.GroupConversation.Dissent;
 import ai.labs.eddi.configs.groups.model.GroupConversation;
 import ai.labs.eddi.engine.lifecycle.GroupConversationEventSink;
+import ai.labs.eddi.engine.org.OrgContext;
+import ai.labs.eddi.engine.org.OrgId;
 import ai.labs.eddi.integrations.slack.hitl.ISlackApprovalRecordStore;
 import ai.labs.eddi.integrations.slack.hitl.InMemorySlackApprovalRecordStore;
+import java.io.IOException;
 import java.time.Instant;
 import java.util.ArrayList;
 import org.junit.jupiter.api.BeforeEach;
@@ -19,7 +22,10 @@ import org.mockito.ArgumentCaptor;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -493,6 +499,91 @@ class SlackGroupDiscussionListenerTest {
                 Instant.ofEpochMilli(42_000L)));
 
         assertEquals(0, records.size(), "an undelivered card must not block a retry, nor be decidable");
+    }
+
+    @Test
+    void onHitlPause_transientFailure_isRetriedAndKeepsTheRecord() {
+        var records = new InMemorySlackApprovalRecordStore();
+        when(slackApi.postBlocksMessage(any(), eq("C_APPROVAL"), any(), anyList(), anyString()))
+                .thenThrow(new SlackDeliveryException("HTTP 503")).thenReturn("1763193600.000200");
+        var withHitl = new SlackGroupDiscussionListener(slackApi, AUTH_TOKEN, CHANNEL, USER_THREAD,
+                "C_APPROVAL", "U1,U2", "acme-int", records);
+        withHitl.onGroupStart(groupStart("ROUND_TABLE", 2));
+
+        withHitl.onHitlPause(new GroupConversationEventSink.HitlPauseEvent(0, "Phase 1", "sign-off", "phase",
+                Instant.ofEpochMilli(42_000L)));
+
+        verify(slackApi, times(2)).postBlocksMessage(any(), eq("C_APPROVAL"), any(), anyList(), anyString());
+        assertEquals(1, records.size());
+        assertNull(records.findBySubject("acme-int", SlackHitlSupport.GROUP_VALUE_PREFIX + "gc1").get(0).messageTs(),
+                "still not tracked by the sweep");
+    }
+
+    @Test
+    void onHitlPause_lostConnection_isNotRetried() {
+        // Slack may have accepted the card: a second post would leave two.
+        when(slackApi.postBlocksMessage(any(), eq("C_APPROVAL"), any(), anyList(), anyString()))
+                .thenThrow(new SlackDeliveryException("Network error", new IOException("reset")));
+        var withHitl = new SlackGroupDiscussionListener(slackApi, AUTH_TOKEN, CHANNEL, USER_THREAD,
+                "C_APPROVAL", "U1,U2", "acme-int", new InMemorySlackApprovalRecordStore());
+        withHitl.onGroupStart(groupStart("ROUND_TABLE", 2));
+
+        withHitl.onHitlPause(new GroupConversationEventSink.HitlPauseEvent(0, "Phase 1", "sign-off", "phase",
+                Instant.ofEpochMilli(42_000L)));
+
+        verify(slackApi, times(1)).postBlocksMessage(any(), eq("C_APPROVAL"), any(), anyList(), anyString());
+    }
+
+    @Test
+    void onHitlPause_doesNotHoldTheDiscussionWhileTheCardIsPosted() {
+        var posts = new ArrayList<Runnable>();
+        var withHitl = new SlackGroupDiscussionListener(slackApi, AUTH_TOKEN, CHANNEL, USER_THREAD,
+                "C_APPROVAL", "U1,U2", "acme-int", new InMemorySlackApprovalRecordStore());
+        withHitl.deliverApprovalCardsWith(null, posts::add);
+        withHitl.onGroupStart(groupStart("ROUND_TABLE", 2));
+
+        withHitl.onHitlPause(new GroupConversationEventSink.HitlPauseEvent(0, "Phase 1", "sign-off", "phase",
+                Instant.ofEpochMilli(42_000L)));
+
+        verify(slackApi, never()).postBlocksMessage(any(), any(), any(), anyList(), anyString());
+        assertEquals(1, posts.size());
+        posts.get(0).run();
+        verify(slackApi).postBlocksMessage(any(), eq("C_APPROVAL"), any(), anyList(), anyString());
+    }
+
+    @Test
+    void onHitlPause_postsTheCardUnderTheDiscussionsOrg() {
+        var posts = new ArrayList<Runnable>();
+        var org = new AtomicReference<Optional<OrgId>>();
+        when(slackApi.postBlocksMessage(any(), eq("C_APPROVAL"), any(), anyList(), anyString())).thenAnswer(inv -> {
+            org.set(OrgContext.current());
+            return "1763193600.000200";
+        });
+        var withHitl = new SlackGroupDiscussionListener(slackApi, AUTH_TOKEN, CHANNEL, USER_THREAD,
+                "C_APPROVAL", "U1,U2", "acme-int", new InMemorySlackApprovalRecordStore());
+        withHitl.deliverApprovalCardsWith(null, posts::add);
+        withHitl.onGroupStart(groupStart("ROUND_TABLE", 2));
+
+        OrgContext.runAs(OrgId.DEFAULT, () -> withHitl.onHitlPause(new GroupConversationEventSink.HitlPauseEvent(0, "Phase 1", "sign-off",
+                "phase", Instant.ofEpochMilli(42_000L))));
+        posts.get(0).run();
+
+        assertEquals(Optional.of(OrgId.DEFAULT), org.get());
+    }
+
+    @Test
+    void onHitlPause_executorShutDown_stillPostsTheCard() {
+        var withHitl = new SlackGroupDiscussionListener(slackApi, AUTH_TOKEN, CHANNEL, USER_THREAD,
+                "C_APPROVAL", "U1,U2", "acme-int", new InMemorySlackApprovalRecordStore());
+        withHitl.deliverApprovalCardsWith(null, post -> {
+            throw new RejectedExecutionException("shutting down");
+        });
+        withHitl.onGroupStart(groupStart("ROUND_TABLE", 2));
+
+        withHitl.onHitlPause(new GroupConversationEventSink.HitlPauseEvent(0, "Phase 1", "sign-off", "phase",
+                Instant.ofEpochMilli(42_000L)));
+
+        verify(slackApi).postBlocksMessage(any(), eq("C_APPROVAL"), any(), anyList(), anyString());
     }
 
     @Test

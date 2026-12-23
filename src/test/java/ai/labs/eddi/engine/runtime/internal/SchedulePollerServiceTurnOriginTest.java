@@ -5,6 +5,7 @@
 package ai.labs.eddi.engine.runtime.internal;
 
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
+import ai.labs.eddi.engine.security.EmailApprovalGate;
 import ai.labs.eddi.engine.security.TurnOrigin;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -47,6 +48,32 @@ class SchedulePollerServiceTurnOriginTest {
         SchedulePollerService.adoptClaimedState(read, claimed);
 
         assertEquals(TurnOrigin.EMAIL, TurnOrigin.fromMetadata(read.getMetadata()));
+    }
+
+    @Test
+    @DisplayName("an approval gate the stored row gained after the caller read it holds for this fire")
+    void adoptsTheClaimedRowsGate() {
+        ScheduleConfiguration read = new ScheduleConfiguration();
+        read.setMetadata(new HashMap<>(Map.of("note", "kept")));
+        ScheduleConfiguration claimed = new ScheduleConfiguration();
+        claimed.setMetadata(new HashMap<>(Map.of(TurnOrigin.CONTEXT_KEY, TurnOrigin.EMAIL,
+                EmailApprovalGate.SCHEDULE_METADATA_KEY, EmailApprovalGate.failClosedCarried())));
+
+        SchedulePollerService.adoptClaimedState(read, claimed);
+
+        assertEquals(EmailApprovalGate.failClosedCarried(), EmailApprovalGate.carriedIn(read.getMetadata()));
+        assertEquals("kept", read.getMetadata().get("note"));
+    }
+
+    @Test
+    @DisplayName("a claimed row without a gate never removes the one the caller's copy carries")
+    void neverRemovesAGate() {
+        ScheduleConfiguration read = new ScheduleConfiguration();
+        read.setMetadata(new HashMap<>(Map.of(EmailApprovalGate.SCHEDULE_METADATA_KEY, EmailApprovalGate.failClosedCarried())));
+
+        SchedulePollerService.adoptClaimedState(read, new ScheduleConfiguration());
+
+        assertEquals(EmailApprovalGate.failClosedCarried(), EmailApprovalGate.carriedIn(read.getMetadata()));
     }
 
     @Test

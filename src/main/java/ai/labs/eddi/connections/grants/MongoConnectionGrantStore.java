@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.connections.grants;
 
+import ai.labs.eddi.engine.org.OrgCollections;
 import static ai.labs.eddi.utils.RuntimeUtilities.checkNotNull;
 import com.mongodb.client.MongoCollection;
 import com.mongodb.client.MongoDatabase;
@@ -81,9 +82,26 @@ public class MongoConnectionGrantStore implements IConnectionGrantStore {
                 Filters.eq(FIELD_PRINCIPAL, principal));
     }
 
+    /**
+     * Every filter on this store's collection goes through
+     * {@link OrgCollections#filter}: unchanged before the marker, limited to the
+     * bound org after it (plan §8.3).
+     */
+    private static Bson scoped(Bson filter) {
+        return OrgCollections.filter(filter);
+    }
+
+    /**
+     * Every upsert this store issues sets the bound org on the document (plan
+     * §8.1).
+     */
+    private static Bson stampedUpdate(Bson update) {
+        return OrgCollections.stampUpdate(update);
+    }
+
     @Override
     public Optional<ConnectionGrant> find(String tenantId, String connectionName, String principal) {
-        Document document = grants.find(key(tenantId, connectionName, principal)).first();
+        Document document = grants.find(scoped(key(tenantId, connectionName, principal))).first();
         return Optional.ofNullable(document).map(MongoConnectionGrantStore::toGrant);
     }
 
@@ -101,7 +119,8 @@ public class MongoConnectionGrantStore implements IConnectionGrantStore {
                 // authorization-code callback must not inherit a stale claim from a
                 // refresh that failed before it.
                 Updates.unset(FIELD_REFRESH_IN_PROGRESS), Updates.unset(FIELD_LEASE_EXPIRES), Updates.inc(FIELD_VERSION, 1L));
-        grants.updateOne(key(grant.getTenantId(), grant.getConnectionName(), grant.getPrincipal()), update, new UpdateOptions().upsert(true));
+        grants.updateOne(scoped(key(grant.getTenantId(), grant.getConnectionName(), grant.getPrincipal())), stampedUpdate(update),
+                new UpdateOptions().upsert(true));
     }
 
     @Override
@@ -143,7 +162,7 @@ public class MongoConnectionGrantStore implements IConnectionGrantStore {
         //
         // matchedCount, not modifiedCount: matching the filter IS winning the claim —
         // the filter is what encodes "the lease was free".
-        return grants.updateOne(filter, update).getMatchedCount() == 1;
+        return grants.updateOne(scoped(filter), update).getMatchedCount() == 1;
     }
 
     @Override
@@ -218,7 +237,7 @@ public class MongoConnectionGrantStore implements IConnectionGrantStore {
      * modified.
      */
     private boolean writeRefreshed(Bson filter, Document set) {
-        return grants.updateOne(filter, List.of(new Document("$set", set))).getMatchedCount() == 1;
+        return grants.updateOne(scoped(filter), List.of(new Document("$set", set))).getMatchedCount() == 1;
     }
 
     private static Document literal(Object value) {
@@ -231,12 +250,12 @@ public class MongoConnectionGrantStore implements IConnectionGrantStore {
         // whose lease already expired clear somebody else's live claim on its way
         // out, reopening the double-refresh window it was supposed to close.
         Bson filter = Filters.and(key(tenantId, connectionName, principal), Filters.eq(FIELD_REFRESH_IN_PROGRESS, claimantId));
-        grants.updateOne(filter, Updates.combine(Updates.unset(FIELD_REFRESH_IN_PROGRESS), Updates.unset(FIELD_LEASE_EXPIRES)));
+        grants.updateOne(scoped(filter), Updates.combine(Updates.unset(FIELD_REFRESH_IN_PROGRESS), Updates.unset(FIELD_LEASE_EXPIRES)));
     }
 
     @Override
     public boolean delete(String tenantId, String connectionName, String principal) {
-        return grants.deleteOne(key(tenantId, connectionName, principal)).getDeletedCount() > 0;
+        return grants.deleteOne(scoped(key(tenantId, connectionName, principal))).getDeletedCount() > 0;
     }
 
     @Override
@@ -247,7 +266,7 @@ public class MongoConnectionGrantStore implements IConnectionGrantStore {
             return false;
         }
         Bson filter = Filters.and(key(tenantId, connectionName, principal), Filters.eq(FIELD_ACCESS_IV, accessTokenIv));
-        return grants.deleteOne(filter).getDeletedCount() > 0;
+        return grants.deleteOne(scoped(filter)).getDeletedCount() > 0;
     }
 
     @Override
@@ -262,19 +281,19 @@ public class MongoConnectionGrantStore implements IConnectionGrantStore {
         // the row the delete removes (see the interface).
         Bson filter = Filters.and(key(tenantId, connectionName, principal), Filters.eq(FIELD_REFRESH_IN_PROGRESS, claimantId),
                 Filters.eq(FIELD_VERSION, expectedVersion), Filters.eq(FIELD_ACCESS_IV, accessTokenIv));
-        return grants.deleteOne(filter).getDeletedCount() > 0;
+        return grants.deleteOne(scoped(filter)).getDeletedCount() > 0;
     }
 
     @Override
     public int deleteByConnection(String tenantId, String connectionName) {
-        return (int) grants.deleteMany(Filters.and(Filters.eq(FIELD_TENANT, tenantId), Filters.eq(FIELD_CONNECTION, connectionName)))
+        return (int) grants.deleteMany(scoped(Filters.and(Filters.eq(FIELD_TENANT, tenantId), Filters.eq(FIELD_CONNECTION, connectionName))))
                 .getDeletedCount();
     }
 
     @Override
     public List<ConnectionGrant> findByPrincipal(String tenantId, String principal) {
         var results = new ArrayList<ConnectionGrant>();
-        for (Document document : grants.find(Filters.and(Filters.eq(FIELD_TENANT, tenantId), Filters.eq(FIELD_PRINCIPAL, principal)))) {
+        for (Document document : grants.find(scoped(Filters.and(Filters.eq(FIELD_TENANT, tenantId), Filters.eq(FIELD_PRINCIPAL, principal))))) {
             results.add(toGrant(document));
         }
         return results;
@@ -283,7 +302,7 @@ public class MongoConnectionGrantStore implements IConnectionGrantStore {
     @Override
     public List<ConnectionGrant> findAllByPrincipal(String principal) {
         var results = new ArrayList<ConnectionGrant>();
-        for (Document document : grants.find(Filters.eq(FIELD_PRINCIPAL, principal))) {
+        for (Document document : grants.find(scoped(Filters.eq(FIELD_PRINCIPAL, principal)))) {
             results.add(toGrant(document));
         }
         return results;
@@ -291,13 +310,13 @@ public class MongoConnectionGrantStore implements IConnectionGrantStore {
 
     @Override
     public int deleteAllByPrincipal(String principal) {
-        return (int) grants.deleteMany(Filters.eq(FIELD_PRINCIPAL, principal)).getDeletedCount();
+        return (int) grants.deleteMany(scoped(Filters.eq(FIELD_PRINCIPAL, principal))).getDeletedCount();
     }
 
     @Override
     public List<ConnectionGrant> findByTenant(String tenantId) {
         var results = new ArrayList<ConnectionGrant>();
-        for (Document document : grants.find(Filters.eq(FIELD_TENANT, tenantId))) {
+        for (Document document : grants.find(scoped(Filters.eq(FIELD_TENANT, tenantId)))) {
             results.add(toGrant(document));
         }
         return results;
@@ -311,8 +330,8 @@ public class MongoConnectionGrantStore implements IConnectionGrantStore {
         // access token's IV, which a re-seal changes; the credential it names does
         // not change (see ConnectionGrantResealer).
         var result = grants.updateOne(
-                Filters.and(key(grant.getTenantId(), grant.getConnectionName(), grant.getPrincipal()),
-                        Filters.eq(FIELD_VERSION, expectedVersion)),
+                scoped(Filters.and(key(grant.getTenantId(), grant.getConnectionName(), grant.getPrincipal()),
+                        Filters.eq(FIELD_VERSION, expectedVersion))),
                 Updates.combine(Updates.set(FIELD_ACCESS, grant.getEncryptedAccessToken()), Updates.set(FIELD_ACCESS_IV, grant.getAccessTokenIv()),
                         Updates.set(FIELD_REFRESH, grant.getEncryptedRefreshToken()), Updates.set(FIELD_REFRESH_IV, grant.getRefreshTokenIv()),
                         Updates.set(FIELD_DEK, grant.getDekId()), Updates.set(FIELD_CREDENTIAL_BINDING, grant.getCredentialBinding())));
@@ -322,12 +341,12 @@ public class MongoConnectionGrantStore implements IConnectionGrantStore {
 
     @Override
     public long countByStatus(String tenantId, ConnectionGrant.Status status) {
-        return grants.countDocuments(Filters.and(Filters.eq(FIELD_TENANT, tenantId), Filters.eq(FIELD_STATUS, status.name())));
+        return grants.countDocuments(scoped(Filters.and(Filters.eq(FIELD_TENANT, tenantId), Filters.eq(FIELD_STATUS, status.name()))));
     }
 
     @Override
     public long countByConnection(String tenantId, String connectionName) {
-        return grants.countDocuments(Filters.and(Filters.eq(FIELD_TENANT, tenantId), Filters.eq(FIELD_CONNECTION, connectionName)));
+        return grants.countDocuments(scoped(Filters.and(Filters.eq(FIELD_TENANT, tenantId), Filters.eq(FIELD_CONNECTION, connectionName))));
     }
 
     private static ConnectionGrant toGrant(Document document) {

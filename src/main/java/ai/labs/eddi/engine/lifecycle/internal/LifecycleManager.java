@@ -10,6 +10,7 @@ import ai.labs.eddi.configs.shared.LlmFailureClassifier;
 import ai.labs.eddi.engine.model.TurnError;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.audit.model.AuditEntry;
+import ai.labs.eddi.engine.hitl.tools.IHitlToolJournalStore.JournalFailedException;
 import ai.labs.eddi.engine.hitl.tools.ToolApprovalRequiredException;
 import ai.labs.eddi.engine.lifecycle.IAnswerEditingTask;
 import ai.labs.eddi.engine.lifecycle.IAnswerRevisingTask;
@@ -722,8 +723,11 @@ public class LifecycleManager implements ILifecycleManager {
 
                 // continueOnFailure: the failure is recorded (digest, task_failed action,
                 // rollback) — carry on with the remaining tasks so one of them can answer
-                // in this turn. An interrupt is never swallowed: shutdown must win.
-                if (continueOnFailure && !(e instanceof LifecycleException.LifecycleInterruptedException)) {
+                // in this turn. An interrupt is never swallowed: shutdown must win. Nor is a
+                // failed execution journal: the turn would end as if the approved tools had
+                // run.
+                if (continueOnFailure && !(e instanceof LifecycleException.LifecycleInterruptedException)
+                        && JournalFailedException.in(e).isEmpty()) {
                     LOGGER.infof("[STRICT_WRITE] Task '%s' failed — continuing the pipeline (continueOnFailure) for conversation '%s'",
                             errTaskId, sanitize(conversationMemory.getConversationId()));
                     continue;

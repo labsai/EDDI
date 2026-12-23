@@ -62,6 +62,7 @@ import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.never;
@@ -296,6 +297,14 @@ class RagSourceIngestionServiceTest {
     @Nested
     @DisplayName("schedules")
     class Schedules {
+
+        /** A fire names the current version unless a test saves a newer one. */
+        @BeforeEach
+        void theFiredVersionIsCurrent() throws Exception {
+            var currentVersion = mock(IResourceStore.IResourceId.class);
+            lenient().when(currentVersion.getVersion()).thenReturn(1);
+            lenient().when(ragStore.getCurrentResourceId(KB_ID)).thenReturn(currentVersion);
+        }
 
         @Test
         @DisplayName("creates one schedule per source that has a cron, under its deterministic name")
@@ -803,6 +812,14 @@ class RagSourceIngestionServiceTest {
     @DisplayName("scheduled fire")
     class ScheduledFire {
 
+        /** A fire names the current version unless a test saves a newer one. */
+        @BeforeEach
+        void theFiredVersionIsCurrent() throws Exception {
+            var currentVersion = mock(IResourceStore.IResourceId.class);
+            lenient().when(currentVersion.getVersion()).thenReturn(1);
+            lenient().when(ragStore.getCurrentResourceId(KB_ID)).thenReturn(currentVersion);
+        }
+
         @Test
         @DisplayName("held back while the last run's throttle lasts: no run claimed, nothing listed")
         void heldBackByTheThrottleGate() throws Exception {
@@ -836,11 +853,174 @@ class RagSourceIngestionServiceTest {
                     any(IngestionSource.class), eq(Mode.INGEST), eq(report.runId()), eq(IIngestionStateStore.IngestionRun.Trigger.SCHEDULED));
         }
 
+        @Test
+        @DisplayName("an old schedule left behind by a failed sync runs under the newest version's ceilings")
+        void newestCeilingsApplyToTheFire() throws Exception {
+            when(ragStore.read(KB_ID, 1)).thenReturn(knowledgeBase(source("0 2 * * *")));
+            var capped = source("0 2 * * *");
+            var settings = new IngestionSource.IngestionSettings();
+            settings.setMaxCostPerRunUsd(2.0);
+            settings.setMaxCostPerDayUsd(1.0);
+            settings.setCostPerMillionTokens(0.5);
+            settings.setMediaCostPerItemUsd(0.25);
+            capped.setSettings(settings);
+            newestVersionIs(knowledgeBase(capped));
+            var ran = ArgumentCaptor.forClass(IngestionSource.class);
+            when(pipeline.run(anyString(), any(), any(), eq(Mode.INGEST), anyString(), any()))
+                    .thenReturn(IngestionReport.skipped(SOURCE_ID, "stub"));
+
+            service.processScheduledFire(KB_ID, 1, SOURCE_ID);
+
+            verify(pipeline, timeout(5_000)).run(eq(KB_ID), any(RagConfiguration.class), ran.capture(), eq(Mode.INGEST),
+                    anyString(), any());
+            var effective = ran.getValue().settings();
+            assertEquals(2.0, effective.getMaxCostPerRunUsd());
+            assertEquals(1.0, effective.getMaxCostPerDayUsd());
+            assertEquals(0.5, effective.getCostPerMillionTokens(), "a ceiling needs the price that goes with it");
+            assertEquals(0.25, effective.getMediaCostPerItemUsd(), "the price of a media call goes with it too");
+        }
+
+        private IngestionSource firedSource(IngestionSource scheduled, IngestionSource newest) throws Exception {
+            when(ragStore.read(KB_ID, 1)).thenReturn(knowledgeBase(scheduled));
+            newestVersionIs(knowledgeBase(newest));
+            return fire();
+        }
+
+        private IngestionSource fire() throws Exception {
+            var ran = ArgumentCaptor.forClass(IngestionSource.class);
+            when(pipeline.run(anyString(), any(), any(), eq(Mode.INGEST), anyString(), any()))
+                    .thenReturn(IngestionReport.skipped(SOURCE_ID, "stub"));
+            service.processScheduledFire(KB_ID, 1, SOURCE_ID);
+            verify(pipeline, timeout(5_000)).run(eq(KB_ID), any(RagConfiguration.class), ran.capture(), eq(Mode.INGEST),
+                    anyString(), any());
+            return ran.getValue();
+        }
+
+        private IngestionSource priced(Double perMillion, double perMediaCall) {
+            var source = source("0 2 * * *");
+            var settings = new IngestionSource.IngestionSettings();
+            settings.setCostPerMillionTokens(perMillion);
+            settings.setMediaCostPerItemUsd(perMediaCall);
+            source.setSettings(settings);
+            return source;
+        }
+
+        @Test
+        @DisplayName("a stale fire keeps the older version's price where the newest is lower or absent")
+        void aStaleFireNeverUnderstatesThePrice() throws Exception {
+            var cheaper = firedSource(priced(1.0, 0.05), priced(0.01, 0.01)).settings();
+
+            assertEquals(1.0, cheaper.getCostPerMillionTokens(), "it embeds with the older model");
+            assertEquals(0.05, cheaper.getMediaCostPerItemUsd());
+        }
+
+        @Test
+        @DisplayName("a stale fire whose newest version names no price keeps the older one")
+        void aStaleFireKeepsItsPriceWhenTheNewestHasNone() throws Exception {
+            assertEquals(1.0, firedSource(priced(1.0, 0.05), priced(null, 0.05)).settings().getCostPerMillionTokens());
+        }
+
+        @Test
+        @DisplayName("an unpriced older model is not given the price of the newest version's other model")
+        void aStaleFireDoesNotPriceAnOlderModelAtAnothersPrice() throws Exception {
+            when(ragStore.read(KB_ID, 1)).thenReturn(knowledgeBase(priced(null, 0.05)));
+            var otherModel = knowledgeBase(priced(0.01, 0.05));
+            otherModel.setEmbeddingParameters(Map.of("model", "text-embedding-3-large"));
+            otherModel.setEmbeddingProvider("openai");
+            newestVersionIs(otherModel);
+
+            assertNull(fire().settings().getCostPerMillionTokens(), "left unpriced, as the older version was");
+        }
+
+        @Test
+        @DisplayName("another Azure deployment is another model, and an omitted one is the default deployment")
+        void aStaleFireComparesAzureDeployments() throws Exception {
+            var older = knowledgeBase(priced(null, 0.05));
+            older.setEmbeddingProvider("azure-openai");
+            older.setEmbeddingParameters(Map.of("deploymentName", "a"));
+            when(ragStore.read(KB_ID, 1)).thenReturn(older);
+            var newer = knowledgeBase(priced(0.01, 0.05));
+            newer.setEmbeddingProvider("azure-openai");
+            newer.setEmbeddingParameters(Map.of("deploymentName", "text-embedding-3-small"));
+            newestVersionIs(newer);
+
+            assertNull(fire().settings().getCostPerMillionTokens(), "deployment a stays unpriced");
+
+            older.setEmbeddingParameters(Map.of());
+            assertEquals(0.01, fire().settings().getCostPerMillionTokens(), "the omitted deployment is the default one");
+        }
+
+        @Test
+        @DisplayName("an omitted model is the provider's default: naming it later is not another model")
+        void aStaleFireTreatsAnOmittedModelAsTheDefault() throws Exception {
+            when(ragStore.read(KB_ID, 1)).thenReturn(knowledgeBase(priced(null, 0.05)));
+            var named = knowledgeBase(priced(0.01, 0.05));
+            named.setEmbeddingProvider("openai");
+            named.setEmbeddingParameters(Map.of("model", "text-embedding-3-small"));
+            newestVersionIs(named);
+
+            assertEquals(0.01, fire().settings().getCostPerMillionTokens());
+        }
+
+        @Test
+        @DisplayName("an old schedule is skipped while the newest version cannot be read, and runs once it can")
+        void aStaleFireWaitsForAReadableNewestVersion() throws Exception {
+            when(ragStore.read(KB_ID, 1)).thenReturn(knowledgeBase(source("0 2 * * *")));
+            newestVersionIs(knowledgeBase(source("0 2 * * *")));
+            when(ragStore.read(KB_ID, 2)).thenThrow(new IResourceStore.ResourceStoreException("database down"));
+
+            IngestionReport report = service.processScheduledFire(KB_ID, 1, SOURCE_ID);
+
+            assertEquals(IngestionReport.Outcome.SKIPPED, report.outcome(), String.valueOf(report));
+            assertTrue(report.message().contains("could not be read"), report.message());
+            verify(pipeline, never()).run(anyString(), any(), any(), any(), anyString(), any());
+
+            when(ragStore.getCurrentResourceId(KB_ID)).thenThrow(new IllegalStateException("database down"));
+            assertEquals(IngestionReport.Outcome.SKIPPED, service.processScheduledFire(KB_ID, 1, SOURCE_ID).outcome());
+
+            newestVersionIs(knowledgeBase(source("0 2 * * *")));
+            fire();
+        }
+
+        @Test
+        @DisplayName("an unpriced older version takes the newest price of the same model")
+        void aStaleFireTakesTheSameModelsNewPrice() throws Exception {
+            assertEquals(0.01, firedSource(priced(null, 0.05), priced(0.01, 0.05)).settings().getCostPerMillionTokens());
+        }
+
+        @Test
+        @DisplayName("a stale fire lists no more files than its schedule named, and no more than the newest allows")
+        void aStaleFireNeverRaisesTheFileLimit() throws Exception {
+            var scheduled = driveSource("folderA", "0 2 * * *");
+            scheduled.getGoogleDrive().setMaxFiles(100);
+            var newest = driveSource("folderA", "0 2 * * *");
+            newest.getGoogleDrive().setMaxFiles(1_000);
+            newest.getGoogleDrive().setMaxQuotaUnitsPerDay(1_000L);
+
+            var fired = firedSource(scheduled, newest);
+
+            assertEquals(100, fired.getGoogleDrive().getMaxFiles());
+            assertEquals(1_000L, fired.getGoogleDrive().getMaxQuotaUnitsPerDay());
+            fired.validate();
+        }
+
+        @Test
+        @DisplayName("a stale fire takes a lower file limit from the newest version, with or without a unit ceiling")
+        void aStaleFireTakesALowerFileLimit() throws Exception {
+            var scheduled = driveSource("folderA", "0 2 * * *");
+            scheduled.getGoogleDrive().setMaxFiles(1_000);
+            var newest = driveSource("folderA", "0 2 * * *");
+            newest.getGoogleDrive().setMaxFiles(100);
+
+            assertEquals(100, firedSource(scheduled, newest).getGoogleDrive().getMaxFiles());
+        }
+
         private void newestVersionIs(RagConfiguration newest) throws Exception {
             var currentVersion = mock(IResourceStore.IResourceId.class);
             when(currentVersion.getVersion()).thenReturn(2);
-            when(ragStore.getCurrentResourceId(KB_ID)).thenReturn(currentVersion);
-            when(ragStore.read(KB_ID, 2)).thenReturn(newest);
+            // doReturn: a test may have made either lookup throw before.
+            doReturn(currentVersion).when(ragStore).getCurrentResourceId(KB_ID);
+            doReturn(newest).when(ragStore).read(KB_ID, 2);
         }
 
         @Test
@@ -982,6 +1162,61 @@ class RagSourceIngestionServiceTest {
             verify(pipeline, never()).reserveRun(anyString(), any());
 
             newestVersionIs(mediaKnowledgeBase(true));
+            when(pipeline.run(anyString(), any(), any(), eq(Mode.INGEST), anyString(), any()))
+                    .thenReturn(IngestionReport.skipped(SOURCE_ID, "stub"));
+            assertEquals(IngestionReport.Outcome.STARTED, service.processScheduledFire(KB_ID, 1, SOURCE_ID).outcome());
+        }
+
+        private RagConfiguration mediaBase(boolean media, boolean paidTier, String captionModel) {
+            IngestionSource source = driveSource("folderA", "0 2 * * *");
+            var settings = new IngestionSource.IngestionSettings();
+            var mediaSettings = new MediaSourceSettings();
+            mediaSettings.setEnabled(media);
+            mediaSettings.setAcknowledgeProviderProcessing(true);
+            mediaSettings.setAcknowledgePaidTier(paidTier);
+            settings.setMedia(mediaSettings);
+            source.setSettings(settings);
+            var companion = new MultimodalSettings.CompanionText();
+            companion.setProvider("gemini");
+            companion.setParameters(Map.of("modelName", captionModel));
+            var multimodal = new MultimodalSettings();
+            multimodal.setEnabled(true);
+            multimodal.setCompanionText(companion);
+            RagConfiguration base = knowledgeBase(source);
+            base.setMultimodal(multimodal);
+            return base;
+        }
+
+        @Test
+        @DisplayName("an old schedule does not send images once the newest version withdrew media or changed its models")
+        void aStaleMediaPermissionStopsTheFire() throws Exception {
+            when(pipeline.requiresPaidTierAck()).thenReturn(true);
+            when(ragStore.read(KB_ID, 1)).thenReturn(mediaBase(true, true, "caption-1"));
+
+            for (RagConfiguration newest : List.of(mediaBase(false, true, "caption-1"), mediaBase(true, false, "caption-1"),
+                    mediaBase(true, true, "caption-2"))) {
+                newestVersionIs(newest);
+                IngestionReport report = service.processScheduledFire(KB_ID, 1, SOURCE_ID);
+                assertEquals(IngestionReport.Outcome.SKIPPED, report.outcome());
+            }
+            RagConfiguration raised = mediaBase(true, true, "caption-1");
+            raised.getSources().getFirst().settings().getMedia().setMaxMediaBytes(1_000_000L);
+            newestVersionIs(raised);
+            assertEquals(IngestionReport.Outcome.SKIPPED, service.processScheduledFire(KB_ID, 1, SOURCE_ID).outcome(),
+                    "another size limit");
+
+            when(ragStore.read(KB_ID, 1)).thenReturn(mediaBase(false, true, "caption-1"));
+            newestVersionIs(mediaBase(true, true, "caption-1"));
+            assertEquals(IngestionReport.Outcome.SKIPPED, service.processScheduledFire(KB_ID, 1, SOURCE_ID).outcome(),
+                    "from before media was on, it would remove the indexed images");
+
+            when(ragStore.read(KB_ID, 1)).thenReturn(mediaBase(true, false, "caption-1"));
+            assertEquals(IngestionReport.Outcome.SKIPPED, service.processScheduledFire(KB_ID, 1, SOURCE_ID).outcome(),
+                    "from before the acknowledgement the deployment requires, it would remove them too");
+            verify(pipeline, never()).reserveRun(anyString(), any());
+
+            when(ragStore.read(KB_ID, 1)).thenReturn(mediaBase(true, true, "caption-1"));
+            newestVersionIs(mediaBase(true, true, "caption-1"));
             when(pipeline.run(anyString(), any(), any(), eq(Mode.INGEST), anyString(), any()))
                     .thenReturn(IngestionReport.skipped(SOURCE_ID, "stub"));
             assertEquals(IngestionReport.Outcome.STARTED, service.processScheduledFire(KB_ID, 1, SOURCE_ID).outcome());

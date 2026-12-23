@@ -15,9 +15,12 @@ import ai.labs.eddi.engine.hitl.tools.MandatoryApprovals;
 import ai.labs.eddi.engine.hitl.tools.ChatTranscriptCodec;
 import ai.labs.eddi.engine.hitl.tools.ClearedToolCalls;
 import ai.labs.eddi.engine.hitl.tools.IHitlToolJournalStore;
+import ai.labs.eddi.engine.hitl.tools.IHitlToolJournalStore.JournalEntry;
+import ai.labs.eddi.engine.hitl.tools.IHitlToolJournalStore.JournalFailedException;
 import ai.labs.eddi.engine.hitl.tools.SelfUngatingGuard;
 import ai.labs.eddi.engine.lifecycle.exceptions.LifecycleException;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision;
+import ai.labs.eddi.engine.org.OrgSecurityException;
 import ai.labs.eddi.engine.lifecycle.ConversationEventSink;
 import ai.labs.eddi.engine.lifecycle.ToolDisplay;
 import ai.labs.eddi.engine.lifecycle.model.ToolCallDecision;
@@ -51,6 +54,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Supplier;
 import java.util.Set;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -121,6 +125,180 @@ class ToolLoopResumer {
         this.gateSupport = gateSupport;
         this.chatTranscriptCodec = chatTranscriptCodec;
         this.journalStore = journalStore;
+    }
+
+    private Optional<JournalEntry> findAttempt(String conversationId, String pauseEpoch, PendingToolCallBatch.PendingToolCall c) {
+        return journal("look up", c, () -> journalStore.find(conversationId, pauseEpoch, c.getCallId()));
+    }
+
+    /**
+     * Every use of the journal goes through here, so its failure keeps its type and
+     * is never taken for one of the model phase that follows.
+     */
+    private static <T> T journal(String step, PendingToolCallBatch.PendingToolCall c, Supplier<T> access) {
+        try {
+            return access.get();
+        } catch (RuntimeException e) {
+            throw new JournalFailedException("The execution journal failed to " + step + " call '" + c.getCallId() + "' of tool '" + c.getToolName()
+                    + "' — the resume stops here", e);
+        }
+    }
+
+    /** The pauses between the attempts to record a result. */
+    static long[] recordRetryPausesMillis = {200L, 800L, 2_000L};
+    /**
+     * No further attempt starts once the earlier ones and the pauses took this
+     * long: against a store that does not answer, one attempt alone can take the
+     * driver's full timeout, and the client is waiting.
+     */
+    static final long RECORD_RETRY_BUDGET_MILLIS = 5_000L;
+
+    /**
+     * Records the result of a call that has just run. Unlike a claim this may be
+     * repeated: it writes the same entry again, and the tool is not involved. Worth
+     * a few attempts, because without the entry the call's outcome counts as
+     * unknown for good.
+     */
+    private void recordExecuted(String conversationId, String pauseEpoch, PendingToolCallBatch.PendingToolCall c, String result) {
+        String capped = ToolApprovalGateSupport.capUtf8(result, AgentOrchestrator.JOURNAL_RESULT_MAX_BYTES);
+        journal("record the result of", c, () -> {
+            long started = System.nanoTime();
+            for (int attempt = 0;; attempt++) {
+                try {
+                    journalStore.markExecuted(conversationId, pauseEpoch, c.getCallId(), capped);
+                    return null;
+                } catch (OrgSecurityException refused) {
+                    throw refused; // another org's entry goes on holding the key
+                } catch (RuntimeException e) {
+                    if (attempt >= recordRetryPausesMillis.length) {
+                        throw e;
+                    }
+                    long pauseMillis = recordRetryPausesMillis[attempt];
+                    long spentMillis = (System.nanoTime() - started) / 1_000_000L;
+                    if (spentMillis + pauseMillis > RECORD_RETRY_BUDGET_MILLIS || !sleep(pauseMillis)) {
+                        throw e;
+                    }
+                    LOGGER.warnf("Recording the result of call '%s' of tool '%s' failed (%s), trying again", sanitize(c.getCallId()),
+                            sanitize(c.getToolName()), sanitize(e.getMessage()));
+                }
+            }
+        });
+    }
+
+    /**
+     * A claim that cannot be given up stays {@code EXECUTING}: a later resume then
+     * reports the call as "outcome unknown" and does not run it.
+     */
+    private void releaseRefusedClaim(String conversationId, String pauseEpoch, PendingToolCallBatch.PendingToolCall c) {
+        try {
+            journalStore.releaseClaim(conversationId, pauseEpoch, c.getCallId());
+        } catch (RuntimeException e) {
+            LOGGER.warnf("Could not release the claim of refused call '%s' of tool '%s': %s", sanitize(c.getCallId()), sanitize(c.getToolName()),
+                    sanitize(e.getMessage()));
+        }
+    }
+
+    /** @return false when the thread is interrupted, which stays set */
+    private static boolean sleep(long millis) {
+        try {
+            Thread.sleep(millis);
+            return true;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+    }
+
+    /**
+     * What became of the calls of a batch whose tool loop is not entered.
+     *
+     * @param trace
+     *            one entry per call, for the turn's tool trace
+     * @param alreadyRan
+     *            the tools an earlier attempt at this pause executed
+     * @param outcomeUnknown
+     *            the tools an earlier attempt started without recording a result
+     * @param approvedNotRun
+     *            the tools that were approved now and are not executed
+     */
+    record CallsWithoutLoop(List<Map<String, Object>> trace, List<String> alreadyRan, List<String> outcomeUnknown,
+            List<String> approvedNotRun) {
+
+        /** Whether an earlier attempt executed, or may have executed, a call. */
+        boolean anyRan() {
+            return !alreadyRan.isEmpty() || !outcomeUnknown.isEmpty();
+        }
+
+        /** For the conversation; empty when every call was rejected and none ran. */
+        String notice() {
+            var sentences = new ArrayList<String>();
+            if (!alreadyRan.isEmpty()) {
+                sentences.add("Already carried out: " + String.join(", ", alreadyRan) + ".");
+            }
+            if (!outcomeUnknown.isEmpty()) {
+                sentences.add("Started earlier with an unknown outcome, please check: " + String.join(", ", outcomeUnknown) + ".");
+            }
+            if (!approvedNotRun.isEmpty()) {
+                sentences.add("Approved but not carried out: " + String.join(", ", approvedNotRun) + ".");
+            }
+            return String.join(" ", sentences);
+        }
+    }
+
+    /**
+     * Asked before anything else of the resume. A database that does not answer can
+     * hold each read for the driver's full timeout (30 s with MongoDB), and what is
+     * read on the way to the tool loop would add up to the turn's time limit: the
+     * resume would then end as interrupted instead of giving the approval back.
+     *
+     * @throws JournalFailedException
+     *             when the journal cannot be asked
+     */
+    static void requireJournal(IHitlToolJournalStore journalStore, String conversationId, PendingToolCallBatch batch) {
+        if (journalStore != null && batch.getCalls() != null && !batch.getCalls().isEmpty()) {
+            var first = batch.getCalls().getFirst();
+            journal("look up", first, () -> journalStore.find(conversationId, batch.getPauseEpoch(), first.getCallId()));
+        }
+    }
+
+    /**
+     * For a resume that ends before the tool loop (a spending limit, a changed
+     * configuration): accounts for every call of the batch, so that one an earlier
+     * attempt at this pause already ran is not reported as never executed, and an
+     * approved one does not vanish without a word. Reads the journal and claims
+     * nothing.
+     *
+     * @throws JournalFailedException
+     *             when the journal cannot be asked
+     */
+    static CallsWithoutLoop withoutLoop(IHitlToolJournalStore journalStore, String conversationId, PendingToolCallBatch batch,
+                                        HitlDecision decision, String reason) {
+        var trace = new ArrayList<Map<String, Object>>();
+        var alreadyRan = new ArrayList<String>();
+        var outcomeUnknown = new ArrayList<String>();
+        var approvedNotRun = new ArrayList<String>();
+        for (PendingToolCallBatch.PendingToolCall c : batch.getCalls() != null ? batch.getCalls() : List.<PendingToolCallBatch.PendingToolCall>of()) {
+            ToolCallDecision perCall = decision != null && decision.getToolDecisions() != null
+                    ? decision.getToolDecisions().get(c.getCallId())
+                    : null;
+            HitlDecision.HitlVerdict verdict = perCall != null && perCall.getVerdict() != null
+                    ? perCall.getVerdict()
+                    : decision != null ? decision.getVerdict() : null;
+            Optional<JournalEntry> prior = journalStore == null
+                    ? Optional.empty()
+                    : journal("look up", c, () -> journalStore.find(conversationId, batch.getPauseEpoch(), c.getCallId()));
+            if (prior.isPresent()) {
+                boolean executed = prior.get().status() == IHitlToolJournalStore.Status.EXECUTED;
+                (executed ? alreadyRan : outcomeUnknown).add(c.getToolName());
+                trace.add(Map.of("type", executed ? "hitl_replayed" : "hitl_outcome_unknown", "tool", c.getToolName(), "callId", c.getCallId()));
+            } else if (verdict == HitlDecision.HitlVerdict.APPROVED) {
+                approvedNotRun.add(c.getToolName());
+                trace.add(Map.of("type", "hitl_not_executed", "tool", c.getToolName(), "callId", c.getCallId(), "reason", reason));
+            } else {
+                trace.add(rejectedEntry(c, perCall));
+            }
+        }
+        return new CallsWithoutLoop(trace, alreadyRan, outcomeUnknown, approvedNotRun);
     }
 
     /**
@@ -208,6 +386,23 @@ class ToolLoopResumer {
                                                      HitlDecision decision, boolean toolHitlEnabled,
                                                      JsonResponseFormatPolicy jsonPolicy,
                                                      AgentOrchestrator.ToolSetup setup)
+            throws LifecycleException {
+        String conversationId = memory.getConversationId();
+        double toolCostAtStart = toolLoopRunner.conversationToolCost(conversationId);
+        try {
+            return applyVerdictsAndContinue(chatModel, task, memory, batch, decision, toolHitlEnabled, jsonPolicy, setup);
+        } catch (JournalFailedException journalFailed) {
+            // Nothing of this resume is stored, but the approved calls before the failure
+            // ran and a later resume does not run them again: their cost rides on the
+            // failure, the one place it can still be recorded from.
+            throw UnrecordedSpend.attach(journalFailed, Map.of(), 0.0, toolLoopRunner.toolCostDelta(conversationId, toolCostAtStart));
+        }
+    }
+
+    private AgentOrchestrator.ExecutionResult applyVerdictsAndContinue(ChatModel chatModel, LlmConfiguration.Task task,
+                                                                       IConversationMemory memory, PendingToolCallBatch batch,
+                                                                       HitlDecision decision, boolean toolHitlEnabled,
+                                                                       JsonResponseFormatPolicy jsonPolicy, AgentOrchestrator.ToolSetup setup)
             throws LifecycleException {
 
         String conversationId = memory.getConversationId();
@@ -348,6 +543,16 @@ class ToolLoopResumer {
             MandatoryApprovalAttribution attribution = c.isMandatory() ? decision.getMandatoryApprovalOf(c.getCallId()) : null;
             trace.add(approvedEntry(c, committedPlanHash, attribution));
 
+            // The journal first, before any check that may refuse the call: after a pause
+            // that was put back, an earlier approval may have run it already, and a check
+            // that fails now must not report it as never executed - the model would
+            // issue it again. What is recorded stands: replayed, or reported as unknown.
+            var priorAttempt = findAttempt(conversationId, pauseEpoch, c);
+            if (priorAttempt.isPresent()) {
+                reportPriorAttempt(priorAttempt, c, amended, memory, task, toolCanonicalNames, currentMessages, trace, clearedCalls);
+                continue;
+            }
+
             // A mandatory call (MandatoryApprovalRule) runs only on an approval the resume
             // path checked against its ApproverRule. Every decision is checked there; this
             // is the execution-side line, so a decision that reached this loop by any
@@ -382,15 +587,6 @@ class ToolLoopResumer {
             // non-execution. A pause written before the flag covered the shown copy is
             // judged again from its raw arguments (HitlToolCallPreview#argsTruncated).
             if (HitlToolCallPreview.argsTruncated(c)) {
-                // A pause the old writer persisted with a cut shown copy and the flag
-                // false let that call run: if the journal holds an attempt of it, that
-                // recorded outcome stands (replayed, or reported as unknown) rather than
-                // being reported as never executed. With no entry, it is refused here.
-                var priorAttempt = journalStore.find(conversationId, pauseEpoch, c.getCallId());
-                if (priorAttempt.isPresent()) {
-                    reportPriorAttempt(priorAttempt, c, amended, memory, task, toolCanonicalNames, currentMessages, trace, clearedCalls);
-                    continue;
-                }
                 currentMessages.add(ToolExecutionResultMessage.from(rebuiltRequest(c),
                         "{\"status\":\"NOT_EXECUTED\",\"reason\":\"arguments exceeded the size an approver can be shown in full\"}"));
                 trace.add(Map.of("type", "hitl_not_executed", "tool", c.getToolName(), "callId", c.getCallId()));
@@ -472,14 +668,17 @@ class ToolLoopResumer {
                             amended != null, toolSources, setup.toolEndpoints(), currentMessages, trace,
                             toolLoopRunner.sideCallSpend(memory, conversationId, enableCostTracking,
                                     () -> toolLoopRunner.toolCostDelta(conversationId, toolCostBefore)),
-                            () -> journalStore.find(conversationId, pauseEpoch, c.getCallId()).isPresent());
+                            () -> findAttempt(conversationId, pauseEpoch, c).isPresent());
             if (guardrailRefusal != null) {
                 currentMessages.add(ToolExecutionResultMessage.from(rebuiltRequest(c), guardrailRefusal));
                 continue;
             }
 
-            // Journal protocol — at-most-once across crashes/re-approvals.
-            if (journalStore.tryClaim(conversationId, pauseEpoch, c.getCallId(), c.getToolName(), decision.getDecidedBy())) {
+            // Journal protocol — at-most-once across crashes/re-approvals. A journal
+            // that fails ends the resume (JournalFailedException): nothing is claimed
+            // twice, and no later approved call of the batch is skipped unseen.
+            if (journal("claim", c,
+                    () -> journalStore.tryClaim(conversationId, pauseEpoch, c.getCallId(), c.getToolName(), decision.getDecidedBy()))) {
                 String args = amended != null ? amended : c.getArgumentsRaw();
                 ToolExecutionRequest req = rebuiltRequest(c, args);
                 // Full per-request pipeline (checkpoint, budget, executeToolWrapped,
@@ -499,18 +698,26 @@ class ToolLoopResumer {
                 // the scope too, so those restrictions hold, but grants nothing: nobody
                 // saw the call, so it unlocks no configuration write of a mail-started
                 // turn and is not stated as approved to a receiving side.
-                String result = ApprovedCallScope.run(protection, conversationId, attribution, approvedCall, decidedByPerson(decision),
-                        () -> CALLER_CONTEXT.callAsApprover(() -> toolLoopRunner.executeSingleToolCallResult(req, memory, trace,
+                ToolLoopRunner.ToolCallResult outcome = ApprovedCallScope.run(protection, conversationId, attribution, approvedCall,
+                        decidedByPerson(decision),
+                        () -> CALLER_CONTEXT.callAsApprover(() -> toolLoopRunner.executeToolCall(req, memory, trace,
                                 toolExecutors, toolRateLimits, toolCanonicalNames, toolSources, defaultRateLimit, maxBudget, conversationId,
-                                enableRateLimiting, enableCaching, enableCostTracking, task, isLazy, builtInSpecs, activeSpecs)));
-                journalStore.markExecuted(conversationId, pauseEpoch, c.getCallId(),
-                        ToolApprovalGateSupport.capUtf8(result, AgentOrchestrator.JOURNAL_RESULT_MAX_BYTES));
+                                enableRateLimiting, enableCaching, enableCostTracking, task, isLazy, builtInSpecs, activeSpecs,
+                                ToolLoopRunner.NO_RUN_SPEND)));
+                String result = outcome.governed();
+                if (outcome.notExecuted()) {
+                    // Refused before the tool ran: the claim is given up, so that no later
+                    // resume of this pause reports the call as carried out.
+                    releaseRefusedClaim(conversationId, pauseEpoch, c);
+                } else {
+                    recordExecuted(conversationId, pauseEpoch, c, result);
+                }
                 String envelope = amended != null ? amendedEnvelope(result) : result;
                 currentMessages.add(ToolExecutionResultMessage.from(rebuiltRequest(c), envelope));
                 clearedCalls.clear(c.getCallId(), c.getToolName(), amended != null ? amended : c.getArgumentsRaw());
             } else {
                 // Duplicate claim — a prior attempt already ran (or crashed mid-tool).
-                reportPriorAttempt(journalStore.find(conversationId, pauseEpoch, c.getCallId()), c, amended, memory, task,
+                reportPriorAttempt(findAttempt(conversationId, pauseEpoch, c), c, amended, memory, task,
                         toolCanonicalNames, currentMessages, trace, clearedCalls);
             }
         }
@@ -886,7 +1093,7 @@ class ToolLoopResumer {
         }
         try {
             ResolvedRequest current = resolver.resolve(rebuiltRequest(c));
-            if (current.fingerprint() == null) {
+            if (current == null || current.fingerprint() == null) {
                 return "the request could no longer be resolved for comparison";
             }
             if (!current.fingerprint().equals(c.getRequestFingerprint())) {
@@ -1155,7 +1362,7 @@ class ToolLoopResumer {
                                            List<ChatMessage> currentMessages, List<Map<String, Object>> trace, IConversationMemory memory,
                                            LlmConfiguration.Task task, Map<String, String> toolCanonicalNames,
                                            ClearedToolCalls clearedCalls) {
-        var prior = journalStore.find(conversationId, pauseEpoch, c.getCallId());
+        var prior = findAttempt(conversationId, pauseEpoch, c);
         if (prior.isEmpty()) {
             return false;
         }

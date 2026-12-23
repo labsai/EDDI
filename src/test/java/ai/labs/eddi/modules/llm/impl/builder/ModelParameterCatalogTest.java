@@ -48,25 +48,29 @@ class ModelParameterCatalogTest {
     static final Map<String, List<String>> KNOWN_MODELS = new LinkedHashMap<>();
 
     static {
-        KNOWN_MODELS.put("openai", List.of("gpt-6-astra", "gpt-6.1-sol", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-sol", "gpt-5.6-terra",
-                "gpt-5.6-luna", "gpt-5.6-cyber", "gpt-5.5", "gpt-5.5-pro", "gpt-5.4", "gpt-5.4-pro", "gpt-5.4-mini", "gpt-5.2",
-                "gpt-5.2-pro", "gpt-5", "gpt-5-mini", "gpt-5-nano", "gpt-5-pro", "o3", "o3-pro", "gpt-4.1", "gpt-4.1-mini", "gpt-4o",
-                "gpt-4o-mini", "gpt-oss-120b", "gpt-oss-20b", "chat-latest", "gpt-5.4-nano", "gpt-5.3-codex", "gpt-5.2-codex",
-                "gpt-5.1", "gpt-5.1-chat-latest", "gpt-5.1-codex", "gpt-5.1-codex-max", "gpt-5.1-codex-mini", "gpt-5-codex",
-                "gpt-5-chat-latest", "o4-mini", "o3-mini", "o1", "o1-pro", "o1-mini", "gpt-4-turbo", "gpt-3.5-turbo",
-                "gpt-5-2025-08-07"));
-        KNOWN_MODELS.put("azure-openai", List.of("gpt-6-astra", "gpt-6-sol", "gpt-6-luna", "gpt-6.1-sol", "gpt-5.6-sol",
+        KNOWN_MODELS.put("openai",
+                List.of("gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6-astra", "gpt-6.1-sol", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-sol",
+                        "gpt-5.6-terra",
+                        "gpt-5.6-luna", "gpt-5.6-cyber", "gpt-5.5", "gpt-5.5-pro", "gpt-5.4", "gpt-5.4-pro", "gpt-5.4-mini", "gpt-5.2",
+                        "gpt-5.2-pro", "gpt-5", "gpt-5-mini", "gpt-5-nano", "gpt-5-pro", "o3", "o3-pro", "gpt-4.1", "gpt-4.1-mini", "gpt-4o",
+                        "gpt-4o-mini", "gpt-oss-120b", "gpt-oss-20b", "chat-latest", "gpt-5.4-nano", "gpt-5.3-codex", "gpt-5.2-codex",
+                        "gpt-5.1", "gpt-5.1-chat-latest", "gpt-5.1-codex", "gpt-5.1-codex-max", "gpt-5.1-codex-mini", "gpt-5-codex",
+                        "gpt-5-chat-latest", "o4-mini", "o3-mini", "o1", "o1-pro", "o1-mini", "gpt-4-turbo", "gpt-3.5-turbo",
+                        "gpt-5-2025-08-07"));
+        KNOWN_MODELS.put("azure-openai", List.of("gpt-6.3-astra", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna", "gpt-6.1-sol", "gpt-5.6-sol",
                 "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.5", "gpt-5.4", "gpt-5.4-mini", "gpt-5.4-nano", "gpt-5.4-pro", "gpt-5.3-codex",
                 "gpt-5.2", "gpt-5.2-codex", "gpt-5.1", "gpt-5.1-chat", "gpt-5.1-codex", "gpt-5.1-codex-max", "gpt-5.1-codex-mini",
                 "gpt-5-pro", "gpt-5-codex", "gpt-5", "gpt-5-mini", "gpt-5-nano", "codex-mini", "o3-pro", "o4-mini", "o3", "o3-mini",
                 "o1", "gpt-4o", "gpt-4.1"));
-        KNOWN_MODELS.put("anthropic", List.of("claude-fable-5-1", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5",
-                "claude-fable-5", "claude-opus-5", "claude-opus-4-8", "claude-opus-4-7", "claude-opus-4-6", "claude-opus-4-5",
-                "claude-opus-4-5-20251101", "claude-sonnet-5", "claude-sonnet-4-6", "claude-haiku-4-5", "claude-haiku-4-5-20251001",
-                "claude-mythos-5-1", "claude-mythos-5", "claude-mythos-preview", "claude-sonnet-4-5", "claude-opus-4-1",
-                "claude-sonnet-4-20250514"));
+        KNOWN_MODELS.put("anthropic",
+                List.of("claude-opus-5-6", "claude-sonnet-5-6", "claude-fable-5-1", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5",
+                        "claude-fable-5", "claude-opus-5", "claude-opus-4-8", "claude-opus-4-7", "claude-opus-4-6", "claude-opus-4-5",
+                        "claude-opus-4-5-20251101", "claude-sonnet-5", "claude-sonnet-4-6", "claude-haiku-4-5", "claude-haiku-4-5-20251001",
+                        "claude-mythos-5-1", "claude-mythos-5", "claude-mythos-preview", "claude-sonnet-4-5", "claude-opus-4-1",
+                        "claude-sonnet-4-20250514"));
         KNOWN_MODELS.put("gemini",
-                List.of("gemini-4-argon", "gemini-4-neon", "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite",
+                List.of("gemini-helium", "gemini-4-argon", "gemini-4-neon", "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash",
+                        "gemini-3.5-flash-lite",
                         "gemini-3.1-flash-lite", "gemini-3.1-pro-preview", "gemini-3-flash-preview", "gemini-2.5-pro", "gemini-2.5-flash",
                         "gemini-2.5-flash-lite", "gemini-3.1-flash-image", "gemini-3-pro-image", "models/gemini-3.8-flash"));
         KNOWN_MODELS.put("gemini-vertex", List.of("gemini-4-argon", "gemini-3.8-flash", "gemini-3.7-flash", "gemini-2.5-pro"));
@@ -80,6 +84,9 @@ class ModelParameterCatalogTest {
             KNOWN_MODELS.put(provider.id(), new ArrayList<>(provider.modelSuggestions()));
         }
         KNOWN_MODELS.get("xai").addAll(List.of("grok-4.20-multi-agent-0309"));
+        // Retired by the end of December 2026, but agents saved with them still get
+        // the right hints.
+        KNOWN_MODELS.get("moonshot").addAll(List.of("kimi-k2.6", "kimi-k2.7-code", "kimi-k2.7-code-highspeed"));
         KNOWN_MODELS.get("deepseek").addAll(List.of("deepseek-v4-flash"));
         KNOWN_MODELS.get("zhipu").addAll(List.of("glm-5.1", "glm-5", "glm-4.7", "glm-4.6"));
         KNOWN_MODELS.get("minimax").addAll(List.of("MiniMax-M2.5", "MiniMax-M2.5-highspeed", "MiniMax-M2.1", "MiniMax-M2"));
@@ -397,6 +404,28 @@ class ModelParameterCatalogTest {
                 arguments("minimax", "MiniMax-M2.7", "presencePenalty", "", i),
                 arguments("minimax", "MiniMax-M3", "logitBias", "", i),
                 arguments("minimax", "MiniMax-M3.1-Flash", "reasoningEffort", "reasoningEffort=none", r),
+                arguments("minimax", "MiniMax-M4", "reasoningEffort", "reasoningEffort=none", r),
+                arguments("minimax", "MiniMax-M4-Highspeed", "thinkingType", "thinkingType=disabled", r),
+                arguments("minimax", "MiniMax-M4", "temperature", "", i),
+                arguments("minimax", "MiniMax-M3", "temperature", "", i),
+                arguments("minimax", "MiniMax-M3.1-Flash", "temperature", "", i),
+                arguments("zhipu", "glm-5.4", "thinkingType", "thinkingType=disabled", r),
+                arguments("zhipu", "glm-5.4", "thinkingType", "thinkingType=enabled", null),
+                arguments("openai", "gpt-6.3-astra", "temperature", "", r),
+                arguments("openai", "gpt-6.3-astra", "reasoningEffort", "reasoningEffort=none", r),
+                arguments("azure-openai", "gpt-6.3-astra", "presencePenalty", "", r),
+                arguments("anthropic", "claude-sonnet-5-6", "temperature", "temperature=0.5", r),
+                arguments("anthropic", "claude-sonnet-5-6", "topK", "", r),
+                arguments("anthropic", "claude-sonnet-5-6", "thinkingType", "thinkingType=disabled", r),
+                arguments("anthropic", "claude-sonnet-5-6", "thinkingType", "thinkingType=between_tools", r),
+                arguments("anthropic", "claude-opus-5-6", "thinkingType", "thinkingType=enabled", r),
+                arguments("anthropic", "claude-opus-5-6", "thinkingBudgetTokens", "", r),
+                arguments("anthropic", "claude-opus-5-6", "thinkingType", "thinkingType=adaptive", null),
+                arguments("gemini", "gemini-helium", "thinkingLevel", "thinkingLevel=minimal", null),
+                arguments("gemini", "gemini-helium", "thinkingLevel", "thinkingLevel=xhigh", null),
+                arguments("gemini", "gemini-helium", "cachedContentName", "", r),
+                // Google does not say how Helium treats sampling settings, so no rule claims it
+                arguments("gemini", "gemini-helium", "temperature", "", null),
                 arguments("minimax", "MiniMax-M3.1-Flash", "reasoningEffort", "reasoningEffort=high", null),
                 arguments("minimax", "MiniMax-M3", "reasoningEffort", "reasoningEffort=none", null),
                 arguments("minimax", "MiniMax-M3.1-Flash", "thinkingType", "thinkingType=disabled", r),

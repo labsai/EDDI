@@ -16,6 +16,7 @@ import ai.labs.eddi.engine.httpclient.outbound.RedirectPolicy;
 import ai.labs.eddi.engine.httpclient.outbound.RequestBody;
 import ai.labs.eddi.engine.httpclient.outbound.SsrfPolicy;
 import ai.labs.eddi.integrations.channels.ChannelConnectionCredentials;
+import ai.labs.eddi.integrations.channels.RequestDelivery;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.benmanes.caffeine.cache.Cache;
@@ -51,9 +52,12 @@ import java.util.function.LongSupplier;
  * in 30 seconds and 1800 an hour in one conversation. A send waits for a slot
  * when the wait is at most {@link #MAX_PACING_WAIT}; beyond that (the hourly
  * cap) it is refused.</li>
- * <li><b>Retries.</b> 429, 412, 502 and 504 are retried with exponential
- * backoff and jitter (2 s to 20 s, at most three retries), honouring a
- * {@code Retry-After} up to 20 s.</li>
+ * <li><b>Retries.</b> 429, 412, 502, 504 and a connection that was never made
+ * are retried with exponential backoff and jitter (2 s to 20 s, at most three
+ * retries), honouring a {@code Retry-After} up to
+ * {@link #MAX_RETRY_AFTER_SECONDS}. A connection lost after the request may
+ * have left is not retried, because Teams may have posted the message already
+ * ({@link TeamsDeliveryException#isOutcomeUnknown}).</li>
  * <li><b>Size.</b> Text longer than {@link #MAX_CHUNK_CHARS} UTF-16 units (at
  * most 80 KB whether Teams counts UTF-8 or UTF-16 bytes; 80 KB is what it
  * guarantees to deliver) is split into several messages, at a line break where
@@ -175,6 +179,10 @@ public class TeamsConnectorClient {
                 Thread.currentThread().interrupt();
                 throw new TeamsDeliveryException("Interrupted while sending to Teams", e);
             } catch (IOException e) {
+                if (RequestDelivery.mayHaveBeenAccepted(e)) {
+                    throw new TeamsDeliveryException("The connection to Teams was lost, the message may have been posted: " + e.getMessage(), e,
+                            true);
+                }
                 if (attempt < MAX_RETRIES) {
                     backoff(attempt, null);
                     continue;

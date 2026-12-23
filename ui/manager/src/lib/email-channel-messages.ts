@@ -13,6 +13,18 @@ import {
   type EmailControlProblem,
   type EmailProblem,
 } from "./email-channel";
+import type { ApprovalConflict, ApprovalField } from "./channel-platform-config";
+
+/** "support – Approval before acting, Read-only tools; billing – …", with the labels of the approval fields. */
+export function approvalConflictList(conflicts: readonly ApprovalConflict[], t: TFunction): string {
+  const label: Record<ApprovalField, string> = {
+    approvalPolicy: t("emailChannel.approval.policyLabel", "Approval before acting"),
+    readOnlyTools: t("emailChannel.approval.readOnlyLabel", "Read-only tools"),
+    rejectedReply: t("emailChannel.approval.rejectedReplyLabel", "Reply when rejected"),
+    sendOutTarget: t("emailChannel.approval.sendOutTarget", "Send-out target (this agent gets sendMail)"),
+  };
+  return conflicts.map(({ name, fields }) => `${name} – ${fields.map((field) => label[field]).join(", ")}`).join("; ");
+}
 
 /** The translated sentence for one `emailControl` problem. */
 export function emailControlProblemMessage(problem: EmailControlProblem, t: TFunction): string {

@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.integrations.email;
 
+import ai.labs.eddi.engine.mail.AddressNormalizer;
 import ai.labs.eddi.engine.mail.AutoReplyDetector;
 import ai.labs.eddi.engine.mail.InboundMail;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger;
@@ -64,7 +65,7 @@ public final class EmailLoopGuard {
         if (verdict.automated()) {
             return Optional.of("loop:" + verdict.reason().name().toLowerCase(Locale.ROOT));
         }
-        String from = mail.fromAddress() == null ? null : mail.fromAddress().toLowerCase(Locale.ROOT);
+        String from = mail.fromAddress() == null ? null : AddressNormalizer.lowerCase(mail.fromAddress());
         if (from != null && ownAddresses != null && ownAddresses.contains(from)) {
             return Optional.of("loop:own_address");
         }

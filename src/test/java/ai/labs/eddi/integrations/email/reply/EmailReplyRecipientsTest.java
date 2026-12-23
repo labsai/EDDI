@@ -158,6 +158,15 @@ class EmailReplyRecipientsTest {
     }
 
     @Test
+    @DisplayName("an address list that was not read to its end names no single Reply-To: back to the From")
+    void replyToOfATruncatedList() {
+        Map<String, Object> mail = mailWith("replyTo", List.of("form-user@example.org"));
+        mail.put("anomalies", List.of("address_list_truncated"));
+
+        assertEquals(SENDER, decide(settings(Map.of("honorReplyTo", "true")), inbound(State.DONE), mail, PER_SENDER).recipient());
+    }
+
+    @Test
     @DisplayName("a Reply-To that is an alias or a plus-address of the mailbox or an alias is the integration's own")
     void replyToOwnAlias() {
         var honoured = settings(Map.of("honorReplyTo", "true", "aliases", "team@contoso.com"));

@@ -30,6 +30,18 @@ class GoogleDriveFilterSignatureTest {
     }
 
     @Test
+    @DisplayName("raising maxMediaBytes changes it, so an image the old limit skipped is listed again")
+    void mediaLimitChangesTheSignature() {
+        var drive = new GoogleDriveSource();
+        Set<MediaModality> images = Set.of(MediaModality.IMAGE);
+
+        assertNotEquals(GoogleDriveSourceConnector.filterSignature(drive, images, "both", 1_000),
+                GoogleDriveSourceConnector.filterSignature(drive, images, "both", 2_000));
+        assertEquals(GoogleDriveSourceConnector.filterSignature(drive),
+                GoogleDriveSourceConnector.filterSignature(drive, Set.of(), "both", 2_000), "media off: no part of it");
+    }
+
+    @Test
     @DisplayName("with media off the signature is what it was before media existed, whatever the settings say")
     void mediaOffIgnoresTheSettings() {
         var drive = new GoogleDriveSource();

@@ -482,7 +482,7 @@ class ToolLoopRunner {
                 if (activeSpecs.stream().noneMatch(spec -> answerToolName.equals(spec.name()))) {
                     activeSpecs.add(setup.answerTool());
                 }
-                answerToolChoice = AnswerTool.toolChoice(task, jsonPolicy != null ? jsonPolicy.provider() : null);
+                answerToolChoice = AnswerTool.toolChoice(task, jsonPolicy);
             }
             // LAZY: the surface this run starts from (a carry-over, a resumed pause, a
             // cascade step's activations, possibly recorded before the ceiling

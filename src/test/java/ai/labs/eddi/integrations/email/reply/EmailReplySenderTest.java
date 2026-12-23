@@ -226,6 +226,21 @@ class EmailReplySenderTest {
     class Reply {
 
         @Test
+        @DisplayName("the pseudonym in the audit is that of the address as it is compared")
+        void pseudonymOfTheSameAddress() {
+            String address = Character.toString(0x212A) + "im@supplier.com";
+            LedgerEntry inbound = inbound("in-1", MESSAGE_ID, address, State.TURN_SUBMITTED);
+            ledger.put(inbound);
+            var answered = snapshot(ConversationState.READY, EmailUserIdentity.perSender(INTEGRATION, address), output("Hello.", null),
+                    output("Your order ships Monday.", mail(MESSAGE_ID, address)));
+
+            sender.onTurnCompleted(INTEGRATION, settings(), inbound, CONVERSATION, answered, NOW);
+
+            verify(pseudonymizer, atLeastOnce()).pseudonymFor(address);
+            verify(pseudonymizer, never()).pseudonymFor("kim@supplier.com");
+        }
+
+        @Test
         @DisplayName("the first reply carries the start output and the mail's turn, to the sender, recorded SENT and audited without content")
         void firstReply() throws Exception {
             LedgerEntry inbound = storedInbound(State.TURN_SUBMITTED);

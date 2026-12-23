@@ -70,8 +70,8 @@ public final class SendOutGrant {
      * @param integrationId
      *            the email integration the mail came in on; the send leaves from it
      * @param requester
-     *            the authenticated sender who asked (the only address the engine
-     *            may add as a copy)
+     *            the authenticated sender who asked, normalised (the only address
+     *            the engine may add as a copy)
      * @param mailRowId
      *            the ledger row of the mail that asked
      * @param agentId
@@ -163,7 +163,7 @@ public final class SendOutGrant {
         if (integrationId == null || requester == null || requester.indexOf('@') <= 0 || agentId == null) {
             return null;
         }
-        return new Grant(integrationId, requester.toLowerCase(Locale.ROOT), text(map.get(FIELD_MAIL_ROW)), agentId);
+        return new Grant(integrationId, requester, text(map.get(FIELD_MAIL_ROW)), agentId);
     }
 
     private static String stepTaint(IData<?> datum) {

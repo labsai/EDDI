@@ -4,15 +4,23 @@
  */
 package ai.labs.eddi.engine.memory;
 
+import ai.labs.eddi.datastore.mongo.codec.JacksonProvider;
+import ai.labs.eddi.datastore.serialization.SerializationCustomizer;
 import ai.labs.eddi.engine.memory.model.MemoryCheckpoint;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import com.mongodb.MongoClientSettings;
 import com.mongodb.client.FindIterable;
 import com.mongodb.client.MongoCollection;
 import com.mongodb.client.MongoDatabase;
 import com.mongodb.client.result.DeleteResult;
+import org.bson.BsonDocument;
+import org.bson.codecs.configuration.CodecRegistries;
 import org.bson.conversions.Bson;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
 import java.time.Instant;
 import java.util.Collections;
@@ -41,10 +49,25 @@ class MongoConversationCheckpointStoreTest {
     @Test
     @DisplayName("create — inserts checkpoint")
     void create() {
+        // The record has no org field: the store encodes it with the collection's codec
+        // and inserts the stamped document.
+        ObjectMapper mapper = new ObjectMapper();
+        mapper.registerModule(new JavaTimeModule());
+        SerializationCustomizer.configureObjectMapper(mapper, false);
+        when(collection.getCodecRegistry()).thenReturn(CodecRegistries.fromRegistries(MongoClientSettings.getDefaultCodecRegistry(),
+                CodecRegistries.fromProviders(new JacksonProvider(mapper))));
+        MongoCollection<BsonDocument> raw = mock(MongoCollection.class);
+        when(collection.withDocumentClass(BsonDocument.class)).thenReturn(raw);
+
         MemoryCheckpoint checkpoint = new MemoryCheckpoint(
                 "ckpt-1", "conv-1", null, 0, Collections.emptyMap(), Instant.now(), "test", "TestClass");
         store.create(checkpoint);
-        verify(collection).insertOne(checkpoint);
+
+        ArgumentCaptor<BsonDocument> inserted = ArgumentCaptor.forClass(BsonDocument.class);
+        verify(raw).insertOne(inserted.capture());
+        assertEquals("ckpt-1", inserted.getValue().getString("checkpointId").getValue());
+        assertEquals("default", inserted.getValue().getString("orgId").getValue(), "the bound org is stamped");
+        verify(collection, never()).insertOne(any(MemoryCheckpoint.class));
     }
 
     // ==================== findByConversationId ====================

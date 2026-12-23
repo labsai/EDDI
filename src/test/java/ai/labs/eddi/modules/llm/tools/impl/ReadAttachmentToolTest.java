@@ -8,6 +8,7 @@ import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.Attachment;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentStoreException;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentTooLargeForMemoryException;
+import ai.labs.eddi.engine.memory.AttachmentContextExtractor.WithheldFiles;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.PDPageContentStream;
@@ -21,8 +22,10 @@ import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.Mockito.*;
 
 /**
@@ -124,7 +127,8 @@ class ReadAttachmentToolTest {
 
     @Test
     void withheldFiles_areNeitherListedNorRead() throws Exception {
-        var withheld = new ReadAttachmentTool(store, new AttachmentTextExtractor(10_000), CONV, Set.of("r-blocked"));
+        var withheld = new ReadAttachmentTool(store, new AttachmentTextExtractor(10_000), CONV,
+                () -> new WithheldFiles(Set.of("r-blocked"), false), null);
         when(store.listAccessible(CONV)).thenReturn(List.of(
                 att("r-blocked", "payload.txt", "text/plain", 40),
                 att("r2", "notes.txt", "text/plain", 12)));
@@ -137,6 +141,28 @@ class ReadAttachmentToolTest {
         assertTrue(withheld.readAttachment("r-blocked", 0).startsWith("No attachment named"));
         assertTrue(withheld.readAttachment("notes.txt", 0).contains("fine"));
         verify(store, never()).load(eq("r-blocked"), any());
+    }
+
+    @Test
+    void unresolvedWithheldFiles_listAndReadNothing_untilTheStoreAnswers() throws Exception {
+        var answer = new AtomicReference<>(new WithheldFiles(Set.of("r-slice"), true));
+        var guarded = new ReadAttachmentTool(store, new AttachmentTextExtractor(10_000), CONV, answer::get, null);
+        when(store.listAccessible(CONV)).thenReturn(List.of(
+                att("r-root", "payload.txt", "text/plain", 40),
+                att("r2", "notes.txt", "text/plain", 12)));
+        when(store.load("r2", CONV)).thenReturn("fine".getBytes(StandardCharsets.UTF_8));
+
+        assertEquals(ReadAttachmentTool.WITHHELD_UNKNOWN, guarded.listAttachments());
+        for (String name : List.of("payload.txt", "r-root", "1", "notes.txt")) {
+            assertEquals(ReadAttachmentTool.WITHHELD_UNKNOWN, guarded.readAttachment(name, 0));
+        }
+        verify(store, never()).load(any(), any());
+
+        // The next call asks again.
+        answer.set(new WithheldFiles(Set.of("r-slice", "r-root"), false));
+        assertFalse(guarded.listAttachments().contains("payload.txt"));
+        assertTrue(guarded.readAttachment("payload.txt", 0).startsWith("No attachment named"));
+        assertTrue(guarded.readAttachment("notes.txt", 0).contains("fine"));
     }
 
     // ==================== readAttachment ====================

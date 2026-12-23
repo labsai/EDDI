@@ -9,10 +9,15 @@ import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.configs.workflows.IWorkflowStore;
 import ai.labs.eddi.datastore.serialization.JsonSerialization;
 import ai.labs.eddi.engine.audit.IAuditEntryCollector;
+import ai.labs.eddi.engine.hitl.tools.IHitlToolJournalStore;
+import ai.labs.eddi.engine.hitl.tools.IHitlToolJournalStore.JournalEntry;
+import ai.labs.eddi.engine.hitl.tools.IHitlToolJournalStore.JournalFailedException;
+import ai.labs.eddi.engine.hitl.tools.IHitlToolJournalStore.Status;
 import ai.labs.eddi.engine.lifecycle.ConversationEventSink;
 import ai.labs.eddi.engine.lifecycle.exceptions.LifecycleException;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision.HitlVerdict;
+import ai.labs.eddi.engine.lifecycle.model.ToolCallDecision;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.IConversationMemory.IWritableConversationStep;
 import ai.labs.eddi.engine.memory.IData;
@@ -22,6 +27,7 @@ import ai.labs.eddi.engine.memory.MemoryKeys;
 import ai.labs.eddi.engine.memory.model.ConversationOutput;
 import ai.labs.eddi.engine.memory.model.ConversationProperties;
 import ai.labs.eddi.engine.memory.model.PendingToolCallBatch;
+import ai.labs.eddi.engine.org.OrgCollisionException;
 import ai.labs.eddi.engine.runtime.client.configuration.IResourceClientLibrary;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.modules.apicalls.impl.IApiCallExecutor;
@@ -50,27 +56,33 @@ import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.stream.Stream;
+import java.util.Optional;
 import java.util.function.Consumer;
+import java.util.stream.Stream;
 
 import static ai.labs.eddi.engine.memory.MemoryKeys.ACTIONS;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atLeast;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.mockito.MockitoAnnotations.openMocks;
 
@@ -248,6 +260,29 @@ class LlmTaskResumeRecoveryTest {
         assertEquals(1, recoveryLines.stream().filter(l -> l.contains(" action=fallback ")).count(), recoveryLines.toString());
     }
 
+    static List<RuntimeException> failuresNoFallbackMayHide() {
+        var collision = OrgCollisionException.refused("fixture key");
+        return List.of(new JournalFailedException("outage", new RuntimeException("Failed to claim HITL tool execution")),
+                new JournalFailedException("collision", collision), collision,
+                new RuntimeException("wrapped by an executor", new JournalFailedException("outage", new RuntimeException("down"))));
+    }
+
+    @ParameterizedTest
+    @MethodSource("failuresNoFallbackMayHide")
+    @DisplayName("onError=fallback: a failed or refused journal claim is no model failure — it propagates, and no answer hides that the tool never ran")
+    void aFailedClaimIsNotAnsweredWithTheFallback(RuntimeException failure) throws Exception {
+        when(agentOrchestrator.resumeToolLoop(any(), any(), any(), any(), any(), anyBoolean(), any())).thenThrow(failure);
+
+        var thrown = assertThrows(RuntimeException.class,
+                () -> run(task(onErrorFallback().andThen(validation(v -> v.setFallbackMessage("Please try again later."))))));
+
+        assertSame(failure, thrown);
+        verify(currentStep, never()).addConversationOutputList(any(), any());
+        verify(dataFactory, never()).createData(eq("llm:fallback:taskA"), any());
+        verify(memory, never()).setHitlPendingToolCalls(null);
+        assertTrue(recoveryLines.isEmpty(), recoveryLines.toString());
+    }
+
     @Test
     @DisplayName("onError=fallback: a provider the registry refuses on resume is a failed model phase — fallback served, pause consumed")
     void refusedProviderOnResumeServesTheFallback() throws Exception {
@@ -302,6 +337,115 @@ class LlmTaskResumeRecoveryTest {
         verify(dataFactory).createData(MemoryKeys.LANGCHAIN_TRACE_PREFIX + "openai:taskA", traceSoFar);
         verify(traceData).setCommitted(false);
         verify(currentStep).storeData(traceData);
+    }
+
+    // ─── a resume that ends before its tool loop accounts for every call ───
+
+    private IHitlToolJournalStore journalOfAnEarlierAttempt() {
+        var calls = new ArrayList<PendingToolCallBatch.PendingToolCall>();
+        for (String name : List.of("bookFlight", "bookHotel", "bookCar", "sendMail")) {
+            var call = new PendingToolCallBatch.PendingToolCall();
+            call.setCallId("id-" + name);
+            call.setToolName(name);
+            calls.add(call);
+        }
+        var batch = memory.getHitlPendingToolCalls();
+        batch.setPauseEpoch("epoch-1");
+        batch.setCalls(calls);
+        var refused = new ToolCallDecision();
+        refused.setVerdict(HitlVerdict.REJECTED);
+        memory.getHitlResumeDecision().setToolDecisions(Map.of("id-sendMail", refused));
+        var journal = mock(IHitlToolJournalStore.class);
+        when(journal.find(any(), any(), any())).thenReturn(Optional.empty());
+        when(journal.find(CONVERSATION, "epoch-1", "id-bookFlight")).thenReturn(
+                Optional.of(new JournalEntry(CONVERSATION, "epoch-1", "id-bookFlight", "bookFlight", Status.EXECUTED, "ok", Instant.now(), "r")));
+        when(journal.find(CONVERSATION, "epoch-1", "id-bookCar")).thenReturn(
+                Optional.of(new JournalEntry(CONVERSATION, "epoch-1", "id-bookCar", "bookCar", Status.EXECUTING, null, null, "r")));
+        llmTask.hitlToolJournal = journal;
+        return journal;
+    }
+
+    private void spendingLimitReached() {
+        llmTask.spendGate = mock(LlmSpendGate.class);
+        when(llmTask.spendGate.check(any())).thenReturn(new LlmSpendGate.Refusal("conversation_ceiling", "spent"));
+    }
+
+    private List<String> visibleTexts() {
+        var captor = ArgumentCaptor.forClass(List.class);
+        verify(currentStep, atLeast(0)).addConversationOutputList(eq("output"), captor.capture());
+        return captor.getAllValues().stream().flatMap(items -> ((List<Object>) items).stream()).map(item -> ((TextOutputItem) item).getText())
+                .toList();
+    }
+
+    @Test
+    @DisplayName("spending limit after a restored pause: no call runs, and each is reported as what it is, in the reply and in the trace")
+    void aSpendRefusalAccountsForEveryCall() throws Exception {
+        var journal = journalOfAnEarlierAttempt();
+        spendingLimitReached();
+
+        run(task(validation(v -> v.setFallbackMessage("Please try again later."))));
+
+        verify(agentOrchestrator, never()).resumeToolLoop(any(), any(), any(), any(), any(), anyBoolean(), any());
+        verify(journal, never()).tryClaim(any(), any(), any(), any(), any());
+        String notice = visibleTexts().getFirst();
+        assertTrue(notice.contains("Already carried out: bookFlight."), notice);
+        assertTrue(notice.contains("unknown outcome, please check: bookCar."), notice);
+        assertTrue(notice.contains("Approved but not carried out: bookHotel."), notice);
+        assertFalse(notice.contains("sendMail"), "the reviewer rejected it: " + notice);
+        var trace = ArgumentCaptor.forClass(Object.class);
+        verify(dataFactory).createData(eq(MemoryKeys.LANGCHAIN_TRACE_PREFIX + "openai:taskA"), trace.capture());
+        assertEquals(List.of("hitl_replayed", "hitl_not_executed", "hitl_outcome_unknown", "hitl_rejected"),
+                ((List<Map<String, Object>>) trace.getValue()).stream().map(entry -> entry.get("type")).toList());
+        verify(memory).setHitlPendingToolCalls(null);
+    }
+
+    @Test
+    @DisplayName("spending limit: a task whose reply is not shown shows no notice either")
+    void aSpendRefusalOfASilentTaskStaysSilent() throws Exception {
+        journalOfAnEarlierAttempt();
+        spendingLimitReached();
+
+        run(task(t -> t.getParameters().put("addToOutput", "false")));
+
+        assertTrue(visibleTexts().isEmpty(), visibleTexts().toString());
+    }
+
+    @Test
+    @DisplayName("spending limit with the journal down: what ran is unknown, so the pause is kept instead of guessing")
+    void aSpendRefusalWithoutTheJournalKeepsThePause() throws Exception {
+        var journal = journalOfAnEarlierAttempt();
+        when(journal.find(any(), any(), any())).thenThrow(new RuntimeException("down"));
+        spendingLimitReached();
+
+        assertThrows(JournalFailedException.class, () -> run(task(onErrorFallback())));
+
+        verify(memory, never()).setHitlPendingToolCalls(null);
+        assertTrue(visibleTexts().isEmpty(), visibleTexts().toString());
+    }
+
+    @Test
+    @DisplayName("journal down: the resume stops before it reads or builds anything else, so the outage costs one timeout and not several")
+    void theJournalIsAskedBeforeAnythingElse() throws Exception {
+        var journal = journalOfAnEarlierAttempt();
+        when(journal.find(any(), any(), any())).thenThrow(new RuntimeException("down"));
+
+        assertThrows(JournalFailedException.class, () -> run(task(onErrorFallback())));
+
+        verify(journal, times(1)).find(any(), any(), any());
+        verifyNoInteractions(agentOrchestrator, chatModelRegistry);
+    }
+
+    @Test
+    @DisplayName("changed configuration after a restored pause: the message does not claim that nothing ran")
+    void aDriftedConfigurationNamesWhatRan() throws Exception {
+        journalOfAnEarlierAttempt();
+
+        run(task(t -> t.setId("another-task")));
+
+        String message = visibleTexts().getFirst();
+        assertFalse(message.contains("No gated action was executed"), message);
+        assertTrue(message.contains("Already carried out: bookFlight."), message);
+        verify(memory).setHitlPendingToolCalls(null);
     }
 
     @Test

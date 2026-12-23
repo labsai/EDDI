@@ -658,7 +658,7 @@ A tool call that carries a file out of the deployment, or adds a document to a t
 
 - **Designer opt-in** (the peer's `files.allow`), and **an approval to ask for**: tool HITL on and the agent's *effective* tool-approval config with a non-empty `requireApproval`. Without the latter the `attachments` argument is not even offered (design question Q5: unavailable, not operator-overridable).
 - **The approval itself.** The tool's mandatory rule (`file-egress`, `ANY_PERMITTED_APPROVER`) pauses every call whose `attachments` is non-empty — or unreadable: the rule and the executor share one strict parser, which also refuses duplicate keys, so the paused call and the executed call cannot be read differently. The gate then refuses unless the call is running as the approved execution of a mandatorily gated call (`ApprovedCallScope.attribution()`), so a call that reached the executor any other way sends nothing.
-- **Per file, on the root:** an exact listed name (never a listing number), a whole file (no page ranges yet), not withheld, readable, and owned by this conversation or its own user. A file another user owns never leaves; a team file only when the operator's `eddi.documents.team-library.allow-external-share` and the team's own `allowExternalShare` both allow it (both default to refusing). One refusal refuses the call: an approver approved the call with every file it names.
+- **Per file, on the root:** an exact listed name (never a listing number), a whole file (no page ranges yet), not withheld (when the store cannot say which files are, the whole call is refused), readable, and owned by this conversation or its own user. A file another user owns never leaves; a team file only when the operator's `eddi.documents.team-library.allow-external-share` and the team's own `allowExternalShare` both allow it (both default to refusing). One refusal refuses the call: an approver approved the call with every file it names.
 - **Bounded:** the peer's media types, `eddi.attachments.max-per-turn` files and `eddi.a2a.files.outbound.max-bytes-per-call` bytes per call (a peer may only lower it), checked on the listed sizes and again on the loaded bytes.
 - **Inline bytes only.** There is no code path that puts a URL into an outbound file part, so no peer is ever handed a link into this deployment. A pre-0.2 peer gets no files at all.
 - **Recorded** in the conversation's audit ledger (`attachment.egress`: destination, media types, sizes, approver; no names, refs or bytes) and counted in `eddi_a2a_files_total{direction="outbound"}`.
@@ -670,7 +670,7 @@ A tool call that carries a file out of the deployment, or adds a document to a t
 A stored attachment's `storageRef` is a capability: whoever holds it, and a conversation that may read it, can have its bytes forwarded to a model. So a model never handles one. Every path that hands a file from one conversation to another (today the nested-group pass-through; delegation, group tasks, handoff, A2A and MCP as they gain file arguments) goes through `AttachmentShareService`, which enforces one rule. The service has two entry points: `share()` does the whole job, while the nested-group pass-through today asks only its read check (`whyNotReadable()`) and grants access itself, so the bounds and the audit and metrics entries below apply to callers of `share()` and not (yet) to that pass-through:
 
 - **Names in, capabilities never.** A model names entries of its *own* conversation's listing — the files `IAttachmentStore.listAccessible` returns for it (owned or granted), minus the ones it withholds because an input guardrail refused the turn they came with. It never supplies a `storageRef`, a source conversation or a target conversation: the source is the conversation the tool is bound to, the target one that server code created.
-- **The listing is checked, not trusted.** A listing records the conversation it was built for and the files that conversation withholds. A share is refused when the listing was built for another conversation, when the file is withheld (even in a listing assembled by hand), and when the source can no longer read the file (`mayRead`: owner or grantee) — so a stale or foreign listing widens nothing. Each is refused as `not found`, the same answer as a file that does not exist, and the file's name is not echoed.
+- **The listing is checked, not trusted.** A listing records the conversation it was built for and the files that conversation withholds. A share is refused when the listing was built for another conversation, when the file is withheld (even in a listing assembled by hand), and when the source can no longer read the file (`mayRead`: owner or grantee) — so a stale or foreign listing widens nothing. While the store cannot say which files are withheld, no listing is built and every name is refused with a request to try again. Each of the others is refused as `not found`, the same answer as a file that does not exist, and the file's name is not echoed.
 - **Bounded.** Files per share, shares per turn (counted on the conversation's step, so a model cascade cannot multiply it) and a hop limit; a refusal uses no slot. Parts of a file cannot be shared yet.
 - **Recorded.** Each share is one audit entry (`taskId` `attachment.share`) in the *source* conversation's ledger — target conversation and agent, reason, MIME type, size; no bytes, no file name and no `storageRef`, because the entry is returned to its owner and a reference is a capability — and `eddi_attachment_shared_total{path}` / `eddi_attachment_share_refused_total{reason}`.
 
@@ -822,6 +822,22 @@ redirect hop. The fetch sends no credentials, refuses a URI with user info or a
 scheme other than `http`/`https`, and reads at most
 `eddi.attachments.max-size-bytes`. The peer learns only that the URI could not be
 fetched, never why. See [A2A — file parts](a2a-protocol.md#file-parts).
+
+An **upload by URL** (`POST /conversations/{id}/attachments/from-url`, only with
+large uploads on — `eddi.attachments.large.max-size-bytes` above `0`) is the
+same case again: the caller chooses the URL. It is fetched through `OutboundHttp`
+with the `default` profile, so `SsrfPolicy.STRICT` applies to the URL and every
+redirect hop; only `http`/`https`; the body is capped at the large limit and
+written to the document work directory, whose disk budget it reserves first;
+the response's `Content-Type` is ignored and the file judged by its first bytes
+(PDF only by default); each user may run
+`eddi.attachments.large.max-concurrent-url-fetches-per-user` (1) fetches at once
+per instance. Both this limit and the disk budget are the instance's own: the
+user's storage quota is reserved only after the download, so it bounds what is
+stored, not what a user may be fetching on several instances at once. The URL is
+logged without its query. Large multipart uploads keep the 411 refusal of chunked
+bodies, and their body limit is raised for the upload route only. See
+[Large uploads](attachments-guide.md#large-uploads).
 
 Server-Side Request Forgery (SSRF) occurs when an attacker tricks a server-side application into making requests to internal services. EDDI prevents this with `UrlValidationUtils.validateUrl(url)`:
 
@@ -1180,9 +1196,10 @@ For Angus Mail, `angusProperties(endpoint)` installs the pinned factory for both
 its own), requires STARTTLS where it is used, and keeps `ssl.checkserveridentity` on. Callers add only their
 authentication settings, never `*.ssl.trust`, socket-factory, proxy or SOCKS properties.
 
-The mail core it serves (`engine/mail`) treats every message as untrusted: size, header, nesting, part and
-attachment limits are enforced before the work they bound, executables never carry content, archives are never
-expanded, HTML is converted with hidden content removed (`display:none`, `hidden`, zero opacity, zero-size or
+The mail core it serves (`engine/mail`) treats every message as untrusted: size, header (the message's own block,
+each MIME part's and all parts' together), nesting, part and attachment limits are enforced before the work they
+bound, a parse that fails halfway refuses the message instead of reaching the caller as an unexpected error, executables never carry content,
+archives are never expanded, HTML is converted with hidden content removed (`display:none`, `hidden`, zero opacity, zero-size or
 transparent text, text the colour of its background, off-screen positioning, comments, and `<style>` hiding
 rules, including those inside `@layer`, `@supports` and screen-wide `@media` blocks but not those behind a media
 feature such as `(max-width:600px)`, where responsive mail hides its alternate copy — `HiddenContentFilter` in
@@ -1190,7 +1207,18 @@ mail mode; web and file ingestion use its conservative page mode, which keeps
 script-revealed content and drops only comments, 1px text, transparent text and explicitly same-coloured text),
 a `multipart/alternative` whose plain and HTML parts say different things is flagged `ALTERNATIVES_DIVERGE`, and
 the plain-text renderer refuses any header value containing a line break. Every one of these passes is linear in
-the input — style blocks are read by a single forward scan, never by a backtracking regular expression.
+the input — style blocks are read by a single forward scan, never by a backtracking regular expression, folded
+headers are unfolded in one pass, Outlook's quoted header block is found by one scan for its labels, hidden elements
+are removed together, and a long address list is read in one pass with the entries the mail library finds in a short
+one, up to 2,000 for `To`, 2,000 for `Cc` and 50 for `Reply-To` (each on its own, so one header cannot use up what
+another needs); a message with more is flagged `ADDRESS_LIST_TRUNCATED`. Plain text is cut at
+`eddi.email.max-plain-characters` (a million; all text parts together, flagged `TEXT_TRUNCATED`) before it is split
+into lines or words, as the HTML is cut at `eddi.email.max-html-characters` before it is parsed. Addresses are
+compared in lower case, in every script, and a letter outside ASCII never becomes an ASCII one. A file name is read as
+mail programs read it: without the quotes it needs up to the next semicolon (`filename=My File.pdf`), and in quotes up
+to the closing one, whatever follows. An executable is recognised by the ending of that name, by the declared type or
+by the first bytes of its content. Two kinds of `Content-Type` must be well-formed all the same: a multipart type, and
+one that makes the message itself an enclosed message. The signature check below reads them the same way.
 
 ---
 
@@ -1356,7 +1384,7 @@ Object streams fall under the same cap, before their header is read. PDFBox read
 
 `BoundedPdfLoader` also refuses a file that chains more than **1,000** cross-reference sections through `/Prev`: a genuine file has one per incremental save, and each section costs heap even when it holds no entry. The structure reader, the slice builder and every window of a large PDF read from disk (`PdfWindowReader`) parse through the same loader and check after reading for a refusal PDFBox swallowed, so no reader of an untrusted PDF calls `Loader.loadPDF` directly.
 
-One path is bounded by the file's size rather than by this cap: when a damaged file is repaired leniently, PDFBox first collects the `N 0 obj` markers it finds by scanning the file in maps of its own, and only then hands them to the resolver. A file packed with tiny objects can therefore cost a multiple of its own size before it is refused, which the upload size limit bounds.
+PDFBox's lenient repair is held to the same cap. The repair scans the whole file for `N 0 obj` markers and keeps what it finds in maps of its own before it hands anything to the resolver, and it runs not only for a broken table: an intact file triggers it as soon as a page names an object the table lacks, after the resolver is gone, so that path was never refused at all. Before a lenient parse, `BoundedPdfLoader` counts in one pass the markers that scan could store an entry for: `obj` after whitespace for its object map and, counted apart, `xref` after whitespace and `/XRef` for its lists of table offsets. A file with more than 500,000 of either is refused. The repair also adds the objects that object streams list to its map. Those have no marker and are held by the separate `/N` total, so that map can reach about twice the cap, not more. Most files have no more markers than table entries and are unaffected, but a file can have more: old object bodies no table lists any longer, an embedded PDF stored uncompressed, or a stray `obj` in uncompressed content. Such a file is refused past 500,000 markers even if its table is small. In a standalone measurement, a 20 MB file of markers behind one dangling reference used to load and hold about 150 MB; it is now refused in under 0.1 s. A file just under the cap still loads: a full rebuild of about 480,000 objects holds about 170 MB, which fits a 256 MB heap with little room and is what the cap itself allows.
 
 ---
 
@@ -1497,7 +1525,7 @@ Tool Call ──▶ Rate Limiter ──▶ Cache Check ──▶ Execute Tool �
       "enforceBudget": true,
       "parameters": {
         "apiKey": "...",
-        "modelName": "gpt-4o",
+        "modelName": "gpt-6.2-sol",
         "systemMessage": "You are a helpful assistant."
       }
     }

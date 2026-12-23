@@ -45,13 +45,13 @@ User Input → Parser → Behavior Rules → [LLM Task] → Output Generation
 
 The LLM task integrates with multiple LLM providers via the langchain4j library:
 
-- **OpenAI** (ChatGPT, GPT-4, GPT-4o)
+- **OpenAI** (GPT-5 and GPT-6 families)
 - **OpenAI-compatible providers** with their own type: `xai`, `deepseek`, `moonshot`, `qwen`, `zhipu`, `minimax`, `openrouter`, `groq` ([details](#openai-compatible-providers))
 - **Self-hosted OpenAI-compatible servers** — vLLM, llama.cpp's `llama-server`, TGI, KServe, LiteLLM and the like — with type `openai-compatible` and per-endpoint capability flags ([details](#self-hosted-openai-compatible-servers))
 - **Anthropic** (Claude)
 - **Google Gemini** (`gemini` - AI Studio API, `gemini-vertex` - Vertex AI)
-- **Mistral AI** (Mistral Large, Codestral, Pixtral)
-- **Azure OpenAI** (GPT-4o via Azure-hosted endpoints)
+- **Mistral AI** (Mistral Large and others)
+- **Azure OpenAI** (GPT models via Azure-hosted endpoints)
 - **Amazon Bedrock** (Claude, Llama, Titan via AWS credential chain)
 - **Oracle GenAI** (Cohere Command A, Meta Llama and others via OCI authentication)
 - **Ollama** (Local models)
@@ -94,7 +94,7 @@ This is the standard way to use the LLM task - just connect to an LLM and start 
       "description": "Simple chat interaction",
       "parameters": {
         "apiKey": "your-api-key",
-        "modelName": "gpt-4o",
+        "modelName": "gpt-6.2-sol",
         "systemMessage": "You are a helpful assistant",
         "prompt": "",
         "logSizeLimit": "-1",
@@ -112,7 +112,7 @@ This is the standard way to use the LLM task - just connect to an LLM and start 
 | -------------------------- | ------- | ----------------------------------------------------- | ----------------- |
 | **Core Parameters**        |         |                                                       |                   |
 | `apiKey`                   | string  | API key for providers that authenticate with one: `openai`, `anthropic`, `gemini`, `mistral`, `azure-openai` and the OpenAI-compatible types. Prefer a `${vault:...}` reference over a plaintext key. Other providers authenticate differently and take no `apiKey`: `ollama` needs none, `bedrock` uses the AWS credential chain, `gemini-vertex` uses Google application default credentials, `oracle-genai` an OCI config profile (`configProfile`), `huggingface` an `accessToken` and `jlama` an optional `authToken` | Provider-specific |
-| `modelName`                | string  | Model identifier (e.g., "gpt-4o", "Claude")           | Provider-specific |
+| `modelName`                | string  | Model identifier (e.g., "gpt-6.2-sol", "Claude")           | Provider-specific |
 | `systemMessage`            | string  | System message for LLM context                        | ""                |
 | `prompt`                   | string  | Override user input (if not set, uses actual input). It takes the place of this turn's input in the request when that input is the last message. When the turn already has output before this task runs (an earlier LLM task or an output step), or has no input at all, the prompt is added as the next user message and nothing is removed | ""                |
 | **Context Control**        |         |                                                       |                   |
@@ -209,7 +209,7 @@ Both stored shapes therefore keep working: a config that sets only `streamingTim
   "streamingTimeoutSeconds": 300,
   "parameters": {
     "apiKey": "your-openai-api-key",
-    "modelName": "gpt-4o",
+    "modelName": "gpt-6.2-sol",
     "timeout": "300000"
   }
 }
@@ -298,11 +298,10 @@ Deployment settings: `eddi.llm.streaming.require-finish-reason` and `eddi.llm.st
       "actions": ["send_message"],
       "id": "openaiChat",
       "type": "openai",
-      "description": "OpenAI GPT-4o chat",
+      "description": "OpenAI chat",
       "parameters": {
         "apiKey": "your-openai-api-key",
-        "modelName": "gpt-4o",
-        "temperature": "0.7",
+        "modelName": "gpt-6.2-sol",
         "timeout": "15000",
         "logRequests": "true",
         "logResponses": "true",
@@ -318,23 +317,21 @@ Deployment settings: `eddi.llm.streaming.require-finish-reason` and `eddi.llm.st
 
 OpenAI serves two chat APIs, and some models call tools only through the newer one. OpenAI's
 [function-calling guide](https://developers.openai.com/api/docs/guides/function-calling) and model pages say so for
-`gpt-6-astra`, `gpt-6.1-sol` and `gpt-6.1-terra`. `gpt-6-luna` calls tools on Chat Completions only with
-`reasoningEffort` `none`, and `o1-pro` and `o3-pro` are not served on Chat Completions at all. The `api` parameter
+`gpt-6-astra`, `gpt-6.1-sol` and `gpt-6.1-terra`, and its changelog for `gpt-6.2-astra` and `gpt-6.2-sol`.
+`gpt-6-sol` and `gpt-6-luna` call tools on Chat Completions only with `reasoningEffort` `none`, and `o1-pro` and `o3-pro` are not served on Chat Completions at all. The `api` parameter
 chooses the API:
 
 | `api` | Endpoint |
 | --- | --- |
-| `auto` (default) | `/v1/responses` for the six models above (dated snapshots such as `gpt-6-astra-2026-05-01` included), `/v1/chat/completions` for every other model |
+| `auto` (default) | `/v1/responses` for the models above and `gpt-6.3-astra` (dated snapshots such as `gpt-6-astra-2026-05-01` included), `/v1/chat/completions` for every other model |
 | `chat-completions` | always `/v1/chat/completions` |
 | `responses` | always `/v1/responses` |
 
 - **`auto` routes only on OpenAI's own endpoint**, with no `baseUrl` set or one on `api.openai.com`. An
   OpenAI-compatible provider (xAI, OpenRouter, Groq, a self-hosted server and so on) stays on Chat Completions
   unless you set `"api": "responses"`, because not every compatible server has `/responses`.
-- **`gpt-6.2-astra` and `gpt-6.2-sol` stay on Chat Completions.** Their model pages list both APIs and function
-  calling, and nothing on them limits function tools to Responses. The `gpt-6.2-sol` page does point to the
-  Responses API for its built-in tools such as web search. Whether their function tools work on Chat Completions
-  is not confirmed either way, so if a tool call is rejected there, set `"api": "responses"`.
+- **`gpt-6.3-astra` goes to Responses as a precaution.** OpenAI does not say whether its function tools work on Chat
+  Completions. To use Chat Completions anyway, set `"api": "chat-completions"`.
 - **Reasoning survives tool rounds.** Responses are not stored at OpenAI unless `store` is `true` (EDDI sends `store: false` explicitly when it is unset, because the Responses API would otherwise store). The tool loop never continues a stored response (it resends the history), so for the
   reasoning families (`o*`, `gpt-5*`, `gpt-6*`), stored or not, EDDI asks for `include: ["reasoning.encrypted_content"]`, and the
   encrypted reasoning item goes back with the next request of the tool loop.
@@ -374,8 +371,7 @@ chooses the API:
       "description": "Anthropic Claude chat",
       "parameters": {
         "apiKey": "your-anthropic-api-key",
-        "modelName": "claude-sonnet-4-20250514",
-        "temperature": "0.7",
+        "modelName": "claude-sonnet-5-5",
         "maxTokens": "16384",
         "timeout": "60000",
         "systemMessage": "You are a helpful assistant",
@@ -467,7 +463,7 @@ Both are exposed as parameters:
 > to configure. Fixing it needs an upstream langchain4j change plus a
 > `google-cloud-vertexai` bump. `gemini-vertex` remains correct for Gemini 2.x, and
 > for Gemini 3.x **without** tools. Configuring a Gemini 3.x model id here logs a
-> warning at model-build time naming the alternative.
+> warning at model-build time naming the alternative. The example below runs without tools.
 
 ```json
 {
@@ -480,7 +476,7 @@ Both are exposed as parameters:
       "parameters": {
         "projectId": "your-project-id",
         "location": "us-central1",
-        "modelId": "gemini-2.5-flash",
+        "modelId": "gemini-3.5-flash",
         "temperature": "0.7",
         "timeout": "15000",
         "systemMessage": "You are a helpful assistant",
@@ -558,7 +554,7 @@ Both are exposed as parameters:
       "description": "Hugging Face model chat",
       "parameters": {
         "accessToken": "your-huggingface-access-token",
-        "modelId": "llama3",
+        "modelId": "meta-llama/Llama-3.1-8B-Instruct",
         "temperature": "0.7",
         "timeout": "15000",
         "systemMessage": "You are a helpful assistant",
@@ -734,9 +730,8 @@ the builder does read; `threadCount` is deliberately absent from it — see
       "description": "Azure OpenAI chat",
       "parameters": {
         "apiKey": "your-azure-api-key",
-        "deploymentName": "gpt-4o",
+        "deploymentName": "gpt-5.5",
         "endpoint": "https://your-instance.openai.azure.com",
-        "temperature": "0.7",
         "timeout": "15000",
         "systemMessage": "You are a helpful assistant",
         "addToOutput": "true"
@@ -818,7 +813,7 @@ Manager mirrors for its provider picker.
 | `openrouter` | OpenRouter | `https://openrouter.ai/api/v1` | | `openrouter/auto` |
 | `groq` | Groq | `https://api.groq.com/openai/v1` | | `openai/gpt-oss-120b` |
 
-Model ids and endpoints were checked against the vendors' documentation on 2026-09-29. Vendors
+Model ids and endpoints were checked against the vendors' documentation on 2026-12-22. Vendors
 retire models often, so treat the defaults as a starting point and set `modelName` explicitly
 in production. Alibaba is moving the Singapore and Beijing regions to workspace-specific hosts;
 the shared hosts above still work (they enter maintenance mode on 2026-09-30, which means no
@@ -826,8 +821,8 @@ new features rather than shutdown), and a workspace host
 (`https://{WorkspaceId}.<region>.maas.aliyuncs.com/compatible-mode/v1`) goes in `baseUrl`.
 xAI's `us` region is its US data-residency host: it serves `grok-4.7` and `grok-4.6` only, at
 roughly a 10% premium. DeepSeek's V4.1 Flash (released 2026-09-10) is multimodal and is the
-model DeepSeek recommends; whether `deepseek-v4-pro` is still a distinct model is unconfirmed.
-Moonshot fixes `temperature` on `kimi-k2.7-code` and `kimi-k2.6`, so do not set it there.
+model DeepSeek recommends.
+Moonshot retires every Kimi K2 model by the end of December 2026: move those agents to `kimi-k3`.
 
 **Precedence.**
 - Endpoint: an explicit `baseUrl`, then the `region` parameter (a region id from the table), then
@@ -860,10 +855,10 @@ request-body field `reasoning_split`; that is fixed by the preset. A parameter l
 **Capabilities.** `jsonResponseFormat: auto` sends a JSON response format to `xai`, `deepseek`,
 `moonshot`, `qwen`, `zhipu` and `groq` when the request carries no tools (never with tools), and
 never to `minimax` or `openrouter`. Image input is enabled by model id: `grok-4*`,
-`deepseek-flash`/`deepseek-v4-flash`, `kimi-k3`, `kimi-k2.6`, `kimi-k2.7-code`, the Qwen
+`deepseek-flash`/`deepseek-v4-flash`, `kimi-k3`, the Qwen
 `qwen3.8*`, `qwen3.7-plus`, `qwen3.7-flash`, `qwen3.6-plus`, `qwen3.6-flash` and
-`qwen3-vl`/`qwen-vl`/`qvq` families (not the text-only `qwen3.7-max`), `glm-5.3-flash`,
-`glm-4.6v`/`glm-4.5v` (`glm-5.3` itself is text-only), `minimax-m3`, `openrouter/auto` and
+`qwen3-vl`/`qwen-vl`/`qvq` families (not the text-only `qwen3.7-max`), `glm-5.4`, `glm-5.3-flash`,
+`glm-4.6v`/`glm-4.5v` (`glm-5.3` itself is text-only), `minimax-m4`, `minimax-m3`, `openrouter/auto` and
 Groq's `qwen3.8-27b`. Override either per task or per deployment as usual.
 
 ```json
@@ -1021,7 +1016,7 @@ real capabilities, change `type` to `openai-compatible`, keep `baseUrl`, `modelN
       "description": "AI agent with calculator and web search",
       "parameters": {
         "apiKey": "your-api-key",
-        "modelName": "gpt-4o",
+        "modelName": "gpt-6.2-sol",
         "systemMessage": "You are a helpful assistant with access to tools."
       },
       "enableBuiltInTools": true,
@@ -1112,7 +1107,7 @@ Counterweights append behavioral safety instructions to the system prompt. Three
     {
       "actions": ["send_message"],
       "type": "openai",
-      "parameters": { "apiKey": "...", "modelName": "gpt-4o" },
+      "parameters": { "apiKey": "...", "modelName": "gpt-6.2-sol" },
       "counterweight": {
         "enabled": true,
         "level": "cautious",
@@ -1146,7 +1141,7 @@ Identity masking prepends identity concealment rules to the system prompt. This 
     {
       "actions": ["send_message"],
       "type": "openai",
-      "parameters": { "apiKey": "...", "modelName": "gpt-4o" },
+      "parameters": { "apiKey": "...", "modelName": "gpt-6.2-sol" },
       "identityMasking": {
         "enabled": true,
         "rules": [
@@ -1462,7 +1457,7 @@ Exposure is controlled by `enableHttpCallTools` (default `true`). Every `eddi://
       "type": "openai",
       "parameters": {
         "apiKey": "...",
-        "modelName": "gpt-4o"
+        "modelName": "gpt-6.2-sol"
       },
       "enableBuiltInTools": true,
       "enableHttpCallTools": true
@@ -1509,7 +1504,7 @@ The LLM task supports advanced pre-request and post-response processing for fine
       },
       "parameters": {
         "apiKey": "your-api-key",
-        "modelName": "gpt-4o",
+        "modelName": "gpt-6.2-sol",
         "systemMessage": "You are a helpful assistant",
         "addToOutput": "false"
       },
@@ -1583,10 +1578,10 @@ A value substituted into `quickReplyExpressions` is data: `(`, `)` and `,` are r
 
 An LLM task can carry a `documents` block that says how the agent treats PDF documents: their structure, splitting them into chapters ("units"), handing files to other agents, a personal or team library, and documents too large to forward whole. It ships one capability at a time.
 
-**Available so far:** the delegation-sharing keys ([Handing files to a delegated agent](#handing-files-to-a-delegated-agent)), `structure` (`OFF`, `ON_DEMAND` or `AUTO_EXPAND`) with the `split.*` keys, which give the agent the document tools ([Document Handover](document-handover.md)), `unitForm`, the four `images.*` keys ([Images in a document's parts](#images-in-a-documents-parts)), the page-render keys `images.pageRender`, `images.renderDpi` and `tables.image` ([Document Handover](document-handover.md)), the table keys `tables.format` and `tables.maxInlineRows` ([Tables](document-handover.md#tables)), and the personal library's `library.enabled`, `library.promote`, `library.scopes` (`self`, `global`) and `library.retentionDays` ([The personal library](document-handover.md#the-personal-library)). The block exists in full in the configuration model so that the shape is stable, but every other key is refused when the configuration is saved:
+**Available so far:** the delegation-sharing keys ([Handing files to a delegated agent](#handing-files-to-a-delegated-agent)), `structure` (`OFF`, `ON_DEMAND` or `AUTO_EXPAND`) with the `split.*` keys, which give the agent the document tools ([Document Handover](document-handover.md)), `unitForm`, the four `images.*` keys ([Images in a document's parts](#images-in-a-documents-parts)), the page-render keys `images.pageRender`, `images.renderDpi` and `tables.image` ([Document Handover](document-handover.md)), the table keys `tables.format` and `tables.maxInlineRows` ([Tables](document-handover.md#tables)), the personal library's `library.enabled`, `library.promote`, `library.scopes` (`self`, `global`) and `library.retentionDays` ([The personal library](document-handover.md#the-personal-library)), the `large.*` keys listed below, and `index.rag`, the document index that makes `searchDocument` semantic ([Semantic search](#semantic-search-indexrag)). The block exists in full in the configuration model so that the shape is stable, but every other key is refused when the configuration is saved:
 
 ```
-langchain.task[0].documents.sharing.handoff is not available in this version
+langchain.task[0].documents.embeddedFiles.mimeTypes is not available in this version
 ```
 
 An absent block, `{}` and empty nested blocks (`"split": {}`) are accepted and change nothing. An agent that configures nothing behaves exactly as before, including for large PDFs.
@@ -1633,6 +1628,8 @@ The full shape, with every key at its default — except `images.mode`, which is
 | `large.thresholdPages`, `large.thresholdBytes`, `large.processOnUpload`, `large.onReady` (`NONE`, `NOTE`) | 6.8.0 |
 | `audio.extract`, `audio.maxFiles`, `audio.maxPerUnit`, `audio.maxDurationSeconds` | 6.8.0 |
 | `bridge` (`images`, `audio`, `maxCostPerTurn`) | 6.8.0 |
+| `index.rag` | 6.8.0 |
+| `sharing.handoff` — files with `handoff_to_team`, through the receiving team's library ([Cross-Team Handoff](team-handoff.md#files-with-a-handoff)) | 6.8.0 |
 
 ### Document tools (`structure: ON_DEMAND`)
 
@@ -1641,6 +1638,14 @@ With `structure: ON_DEMAND` (or `AUTO_EXPAND`), and while the conversation holds
 ### How a part of a PDF reaches the model (`unitForm`, `AUTO_EXPAND`)
 
 A part of a PDF goes to a model that reads PDFs as a PDF of its pages, and otherwise as its text. With `images.mode` set, or `audio.extract` on, a model that reads no PDFs (or a part whose PDF is too large) gets the part's **text and figures in reading order** instead: one message whose contents alternate text and images, each figure announced with its caption; without vision, figures are named, not sent. `unitForm: BLOCKS` sends every part that way, whatever the model reads. `structure: AUTO_EXPAND` sends a whole PDF that cannot go natively as its units in that form, the first ones that fit and a note naming the rest. The figures are capped per part (`images.maxPerUnit`), per request and provider (`eddi.documents.max-images-per-request.<provider>`) and by the forward byte limits. With `audio.extract: true`, the audio files a PDF embeds join that form too: an audio part after its announcement (`[Audio 'x.mp3', 0:05]`) for a model that hears audio, the announcement alone (`…, not transcribed`) otherwise; only files that are audio by their own bytes are ever stored ([Embedded audio files](document-handover.md#embedded-audio-files)). With `bridge` naming a vision or transcription model, a model that cannot take the medium reads a description or a transcript in its place instead, cached on the file and charged to its owner ([The modality bridge](document-handover.md#the-modality-bridge)). A task with `maxContextTokens` set gets units no larger than it. See [Document Handover → How a part reaches the model](document-handover.md#how-a-part-reaches-the-model).
+
+### Semantic search (`index.rag`)
+
+`index.rag` names a RAG configuration flagged `documentIndex` (an id, or `eddi://ai.labs.rag/ragstore/rags/<id>?version=<n>`); saving a task that names anything else is refused. Unset, the deployment's `eddi.documents.index.default-rag` applies; with neither, `searchDocument` is lexical. With an index, the first search of a PDF asks for a background index job and answers lexically meanwhile; once the job is ready, searches of that PDF are semantic. Every answer's first line says which. See [RAG → Indexing and semantic search](rag.md#indexing-and-semantic-search).
+
+```json
+"documents": { "structure": "ON_DEMAND", "index": { "rag": "65f0aa11bb22cc33dd44ee77" } }
+```
 
 ### Large documents (`large.*`)
 
@@ -1758,7 +1763,7 @@ For production workloads where token costs matter, EDDI supports **token-budget 
       "type": "openai",
       "parameters": {
         "apiKey": "your-api-key",
-        "modelName": "gpt-4o",
+        "modelName": "gpt-6.2-sol",
         "systemMessage": "You are a project planner."
       },
       "enableBuiltInTools": true,
@@ -2267,7 +2272,7 @@ set `toolResponseLimits`, or raise `maxToolContextTokens`.
 ```json
 {
   "type": "openai",
-  "parameters": { "modelName": "gpt-4o" },
+  "parameters": { "modelName": "gpt-6.2-sol" },
   "enableBuiltInTools": true,
   "builtInToolsWhitelist": ["websearch", "webscraper"],
   "maxToolIterations": 10,
@@ -2939,7 +2944,7 @@ bound.
       "toolPricing": { "websearch": 0.005 },
       "maxBudgetPerConversation": 5.0,
       "enforceBudget": true,
-      "parameters": { "apiKey": "...", "modelName": "gpt-4o" }
+      "parameters": { "apiKey": "...", "modelName": "gpt-6.2-sol" }
     }
   ]
 }
@@ -2988,9 +2993,8 @@ See the [Metrics Documentation](metrics.md) for details on configuring Prometheu
       "description": "Universal AI assistant with multiple capabilities",
       "parameters": {
         "apiKey": "your-openai-api-key",
-        "modelName": "gpt-4o",
+        "modelName": "gpt-6.2-sol",
         "systemMessage": "You are a helpful AI assistant with access to calculator, web search, and weather tools.",
-        "temperature": "0.7",
         "timeout": "30000"
       },
       "enableBuiltInTools": true,
@@ -3161,7 +3165,7 @@ request, where native JSON mode is not available (see the matrix above).
 |---|---|---|
 | `answerMode` | `text` — the model writes the JSON as its reply (every existing config); `tool` — it calls the reply tool | `text` |
 | `answerToolName` | The reply tool's name, `[A-Za-z0-9_-]{1,64}` | `reply` |
-| `answerToolChoice` | `required` — the request forces a tool call (OpenAI/Azure `tool_choice: required`, Anthropic `any`, Gemini function-calling mode `ANY`, Mistral `any`); `auto` — the model chooses | `required` |
+| `answerToolChoice` | `required` — the request forces a tool call (OpenAI/Azure `tool_choice: required`, Anthropic `any`, Gemini function-calling mode `ANY`, Mistral `any`); `auto` — the model chooses. Claude Fable and Mythos 5.1 and later, and Opus and Sonnet 5.5 and later, refuse a forced call, so EDDI sends them `auto` | `required` |
 | `toolChoiceGrammarBudget` | Gemini only: the largest tool surface (characters of function names, property names at every depth and enum values) sent with a forced call; above it the request is sent with `auto`. `0` or negative disables this proactive downgrade only; the refusal fallback below still applies | `5000` |
 
 **Gemini and large tool surfaces.** In function-calling mode `ANY` Gemini compiles every declared
@@ -3208,9 +3212,9 @@ with a WARN.
   answer once the other calls ran.
 - `reply` twice in one response: the first is the answer (a WARN once per conversation).
 - The model answers in plain text instead (possible with `answerToolChoice: "auto"` or a provider
-  without a forced mode): the text goes through the **same** invalid-JSON handling as in `text`
+  or model without a forced mode): the text goes through the **same** invalid-JSON handling as in `text`
   mode — local repair, then `onInvalidJson` (including `wrap`, which turns the text into `{"<wrapField>": "<text>"}`). So `tool` never loses an answer `text` would have kept.
-- With `required` the model cannot answer in text at all; `maxToolIterations` still bounds the loop,
+- With a forced call the model cannot answer in text at all; `maxToolIterations` still bounds the loop,
   and a loop that spends it without a reply ends with the budget message, which then goes through
   `onInvalidJson` like any text reply.
 
@@ -3599,7 +3603,7 @@ not a provider requirement.
 ### Model Misconfiguration
 
 - **Problem**: "Model not found" errors
-- **Solution**: Verify model names match those supported by the provider (e.g., "gpt-4o" for OpenAI, not "gpt4")
+- **Solution**: Verify model names match those supported by the provider (e.g., "gpt-6.2-sol" for OpenAI, not "gpt4")
 
 ### Timeout Issues
 
@@ -3638,7 +3642,7 @@ not a provider requirement.
 - **Solution**:
   - Verify `enableBuiltInTools: true` is set
   - Check `builtInToolsWhitelist` includes the desired tool
-  - Ensure the model supports tool calling (e.g., gpt-4o, not gpt-3.5-turbo)
+  - Ensure the model supports tool calling (e.g., gpt-6.2-sol, not gpt-3.5-turbo)
 
 ### Response Not Added to Output
 

@@ -1904,7 +1904,7 @@ function TaskEditor({
                       <p className="text-[10px] text-sky-800 dark:text-sky-300 leading-relaxed">
                         {t(
                           "llmEditor.summarizeInfoBanner",
-                          "The summarizer uses the same provider and API key as this task. Only the model name is swapped to a cheaper variant (e.g., gpt-4o-mini)."
+                          "The summarizer uses the same provider and API key as this task. Only the model name is swapped to a cheaper variant (e.g., gpt-6-luna)."
                         )}
                       </p>
                     </div>
@@ -1925,7 +1925,7 @@ function TaskEditor({
                           })
                         }
                         readOnly={readOnly}
-                        placeholder={t("llmEditor.summarizerModelPlaceholder", "e.g. gpt-4o-mini")}
+                        placeholder={t("llmEditor.summarizerModelPlaceholder", "e.g. gpt-6-luna")}
                         className="h-7 w-48 rounded border border-input bg-background px-2 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
                       />
                       <span className="text-[10px] text-muted-foreground">

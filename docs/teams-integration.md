@@ -1,6 +1,6 @@
 # Microsoft Teams Integration
 
-> **Since**: v6.7.0
+> **Since**: v6.8.0
 
 A **Teams integration** connects an EDDI agent to Microsoft Teams through an Azure Bot. People chat with the bot in
 personal chats, group chats and channel threads, and every message they send starts one agent turn; the answer is
@@ -156,16 +156,26 @@ most three digits each, without leading zeros.
    whose text renders empty is replaced by a short "finished without a text reply" notice, so the user is not left
    waiting.
    Text longer than 20,000 characters is split, so each message stays under the 80 KB Teams guarantees to deliver. Sends are paced to Teams' per-conversation limits (7 a second, 8 in 2 seconds, 60 in
-   30 seconds, 1800 an hour), and 429, 412, 502 and 504 are retried with backoff. The token comes from the connection
+   30 seconds, 1800 an hour), and 429, 412, 502 and 504 are retried with backoff, as is a connection that could not be made.
+   A connection lost after the request may have left is not retried, because Teams may have posted the message already;
+   the user is told to ask again if the answer is not there. The token comes from the connection
    on every send, with the activity's `serviceUrl` as the target, so the connection's `baseUrlAllowlist` decides where
    it may go.
 
 A paused conversation (HITL) answers with a notice; approval cards in Teams are not available yet, so a reviewer
-decides in the Manager, over REST or MCP. Group-discussion targets are not supported in Teams yet. Being added to a
-conversation posts a short welcome.
+decides in the Manager, over REST or MCP. The outcome is then posted in the same chat or channel thread, followed by the
+agent's answer when it was approved. It is sent only while the bot is still in the conversation, an integration still
+serves the app and accepts the tenants of the user and of the conversation, and its connection is the app's own;
+otherwise the reason is logged and the answer stays in the conversation's history. The delivery is best effort: a send
+that still fails after its retries, or whose outcome is unknown, is logged and not repeated later, so the chat can show
+nothing, or only the first part of a long answer. When the agent is no longer a target
+of the integration, the outcome is posted without the answer. When the resumed turn stops for another approval, nothing
+is posted: the user sees the waiting notice again with their next message.
+
+Group-discussion targets are not supported in Teams yet. Being added to a conversation posts a short welcome.
 
 The last verified `serviceUrl` and ids of each conversation are stored (`teams_conversation_references`), for messages
-sent later. A personal chat's record names its user and is removed with that user's data on a GDPR erasure.
+sent later, such as the outcome of an approval. A personal chat's record names its user and is removed with that user's data on a GDPR erasure.
 
 ## Settings
 

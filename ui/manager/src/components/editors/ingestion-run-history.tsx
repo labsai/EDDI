@@ -288,7 +288,11 @@ function RunCounters({ run }: { run: IngestionRun }) {
       <Counter label={t("ragEditor.runs.chunks", "Chunks stored")} value={run.segmentsStored} />
       {(run.documentsThrottled ?? 0) > 0 && (
         <Counter
-          label={t("ragEditor.runs.throttled", "Waiting (rate limit)")}
+          label={
+            run.stopReason === "BUDGET_EXHAUSTED"
+              ? t("ragEditor.runs.waitingBudget", "Waiting (budget)")
+              : t("ragEditor.runs.throttled", "Waiting (rate limit)")
+          }
           value={run.documentsThrottled ?? 0}
         />
       )}
@@ -325,8 +329,8 @@ function StatusIcon({ run }: { run: IngestionRun }) {
   if (run.status === "CANCELLED") {
     return <Ban className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />;
   }
-  if (run.status === "COMPLETED" && run.stopReason === "THROTTLED") {
-    // Paused by the provider, not failed: the rest waits for the next run.
+  if (run.status === "COMPLETED" && (run.stopReason === "THROTTLED" || run.stopReason === "BUDGET_EXHAUSTED")) {
+    // Paused by the provider or by the source's budget, not failed: the rest waits.
     return <PauseCircle className="h-3.5 w-3.5 shrink-0 text-warn-600 dark:text-warn-400" />;
   }
   if (run.status === "COMPLETED") {
@@ -506,11 +510,21 @@ function stopReasonText(t: TFunction, reason: string, resumeAfter?: string | nul
             "Paused by a rate limit of the source or the embedding provider. The remaining work is picked up later and nothing is failed for it. A complete listing still removed documents missing for the configured number of runs, or outside a changed scope",
           );
     }
-    case "BUDGET_EXHAUSTED":
-      return t(
-        "ragEditor.runs.stopBudgetExhausted",
-        "Paused — a monthly cost ceiling was reached; the rest waits for a later run. A complete listing still removed documents missing for the configured number of runs, or outside a changed scope",
-      );
+    case "BUDGET_EXHAUSTED": {
+      // A budget with a day's window names when it can resume; a
+      // run's own or a monthly ceiling names nothing: the next run takes the rest, or next month.
+      const resume = resumeAfter ? Date.parse(resumeAfter) : NaN;
+      return Number.isFinite(resume)
+        ? t(
+            "ragEditor.runs.stopBudgetUntil",
+            "Paused at a budget that is spent until {{time}}. Queued documents wait until then; documents not listed yet are picked up by a later listing (the schedule, or Run now). Nothing is failed for it",
+            { time: formatUpcomingTime(resume) },
+          )
+        : t(
+            "ragEditor.runs.stopBudgetExhausted",
+            "Paused — a cost ceiling was reached (the source's run or monthly one, or the tenant's); the rest waits for a later run. A complete listing still removed documents missing for the configured number of runs, or outside a changed scope",
+          );
+    }
     default:
       return reason;
   }

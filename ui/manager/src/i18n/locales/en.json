@@ -1254,10 +1254,10 @@
     "strategyTruncate": "Truncate (hard cut)",
     "summarizationPrompt": "Custom Summarization Prompt (optional)",
     "summarizationPromptPlaceholder": "Leave empty to use the default structured prompt that preserves goals, decisions, reasoning, and tone.",
-    "summarizeInfoBanner": "The summarizer uses the same provider and API key as this task. Only the model name is swapped to a cheaper variant (e.g., gpt-4o-mini).",
+    "summarizeInfoBanner": "The summarizer uses the same provider and API key as this task. Only the model name is swapped to a cheaper variant (e.g., gpt-6-luna).",
     "summarizerModel": "Summarizer Model",
     "summarizerModelHint": "(falls back to truncate if empty)",
-    "summarizerModelPlaceholder": "e.g. gpt-4o-mini",
+    "summarizerModelPlaceholder": "e.g. gpt-6-luna",
     "summaryModel": "Summary Model",
     "summaryProvider": "Summary Provider",
     "summaryProviderHint": "Use a cheap/fast model for summarization",
@@ -2279,7 +2279,7 @@
     "keyPlaceholder": "e.g., default-model",
     "keyError": "Letters, digits, dots, underscores, hyphens only.",
     "valueLabel": "Value",
-    "valuePlaceholder": "e.g., gpt-4.1",
+    "valuePlaceholder": "e.g., gpt-6.2-sol",
     "valueWarning": "Values are visible in UI and logs. Use the Secrets Vault for sensitive data.",
     "descriptionLabel": "Description (optional)",
     "descriptionPlaceholder": "Optional description…",
@@ -2880,7 +2880,7 @@
       "media": "Media",
       "mediaCounts": "{{segments}} images indexed, {{companionFailed}} without a caption, {{skipped}} skipped",
       "mediaCallsLabel": "Media calls",
-      "mediaCalls": "{{nativeEmbeds}} image embeddings and {{captionCalls}} caption calls, not in the cost estimate; {{captionsPending}} captions owed to the next run",
+      "mediaCalls": "{{nativeEmbeds}} image embeddings and {{captionCalls}} caption calls; {{captionsPending}} captions owed to the next run",
       "feedStarted": "Listed the whole source, and started reading its changes from before the listing",
       "feedNotStarted": "Listed the whole source, but could not take a starting point for reading its changes; the next run tries again",
       "feedApplied": "Read only what changed since the last run ({{changes}} in the feed); nothing was listed",
@@ -2912,13 +2912,15 @@
       "stopTimeLimit": "Stopped at its time budget — nothing was treated as deleted",
       "stopCancelled": "Stopped early — cancelled, superseded, or its chunk budget was reached",
       "throttled": "Waiting (rate limit)",
+      "waitingBudget": "Waiting (budget)",
       "throttledCount": "{{waiting}} waiting",
       "stopThrottled": "Paused by a rate limit of the source or the embedding provider. The remaining work is picked up later and nothing is failed for it. A complete listing still removed documents missing for the configured number of runs, or outside a changed scope",
       "stopThrottledUntil": "Paused by a rate limit — the source or the embedding provider takes requests again from {{time}}. The remaining work is picked up later and nothing is failed for it. A complete listing still removed documents missing for the configured number of runs, or outside a changed scope",
+      "stopBudgetUntil": "Paused at a budget that is spent until {{time}}. Queued documents wait until then; documents not listed yet are picked up by a later listing (the schedule, or Run now). Nothing is failed for it",
       "hoursMinutes": "{{hours}} h {{minutes}} min",
       "minutesSeconds": "{{minutes}} min {{seconds}} s",
       "seconds": "{{seconds}} s",
-      "stopBudgetExhausted": "Paused — a monthly cost ceiling was reached; the rest waits for a later run. A complete listing still removed documents missing for the configured number of runs, or outside a changed scope"
+      "stopBudgetExhausted": "Paused — a cost ceiling was reached (the source's run or monthly one, or the tenant's); the rest waits for a later run. A complete listing still removed documents missing for the configured number of runs, or outside a changed scope"
     },
     "schedule": {
       "presetCustom": "Custom cron…",
@@ -3793,7 +3795,6 @@
     "duplicated": "Channel duplicated"
   },
   "channelDetail": {
-    "targetsBroughtBack": "The stored integration no longer has the target {{targets}}, but your unsaved routing still does: saving would bring it back. Check the targets before you save.",
     "saveSuccess": "Channel saved",
     "addTarget": "Add Target",
     "addTrigger": "Add trigger...",
@@ -6356,7 +6357,7 @@
     "targetAddresses": "Addresses",
     "targetAddressesHint": "Mail to one of these in To or Cc routes here first. Each must be an alias of the integration or a plus-address of its mailbox (invoices+finance@…).",
     "targetAllowedSenders": "Allowed senders for this target",
-    "targetAllowedSendersHint": "When set, only authenticated senders matching one of these reach this target, however the mail was routed. Anyone else is refused, never sent to the default target instead.",
+    "targetAllowedSendersHint": "When set, only authenticated senders matching one of these reach this target, however the mail was routed. Anyone else is refused, never sent to the default target instead. A send-out recipient's answer is exempt.",
     "approval": {
       "policyLabel": "Approval before acting",
       "policy": {
@@ -6533,6 +6534,8 @@
     "saveFirst": "Save or discard the changes in the Settings view first; each section here is applied on its own.",
     "saved": "Saved as version {{version}}.",
     "conflict": "Someone changed this integration meanwhile. It was reloaded with your changes kept; check them and apply again.",
+    "targetsRemoved": "Removed, renamed or given another agent in the stored version, but still in your unsaved Settings: {{targets}}. Saving writes your version back; check them first.",
+    "approvalReplaced": "An approval value stored meanwhile replaced the different one you had set in Settings for: {{targets}}. Check them in the Mail control tab.",
     "discard": "Discard",
     "senders": {
       "title": "Sender lists",
@@ -6546,6 +6549,7 @@
       "title": "Approval before acting",
       "description": "Per agent target: which mail turns wait for a person before the agent acts.",
       "apply": "Apply approval changes",
+      "unmatched": "Your unapplied approval changes no longer fit a stored target, because it was renamed, removed or given another agent: {{targets}}. Make the change again on the current target, or discard.",
       "noTargets": "No targets yet: add one in the Settings view.",
       "unnamed": "Unnamed target",
       "groupTarget": "A group target has no email approval gate; its members' own approvals apply."
@@ -6634,13 +6638,13 @@
         "sendOut": {
           "off": "No mail goes to third parties.",
           "unreachable": "Send-out is on, but no role may ask for it or no target is a send-out target, so nothing is sent.",
-          "repliesToEarlier": "An authenticated answer to a mail sent earlier, within the reply window, still reaches a separate conversation without tools and waits for approval before the agent runs. The agent that sent it must still be a target of this integration.",
+          "repliesToEarlier": "An authenticated answer to a mail sent earlier, within the reply window and while the agent that sent it is still a target, still reaches a separate conversation without tools and waits for approval before the agent runs. A target's own sender list does not apply to it.",
           "on": "Send-out agents may mail only addresses on the outbound recipient list, when asked by {{roles}}; each send outside the internal domains is approved by a person.",
           "internalEvery": "Each internal send is approved too.",
           "internalNever": "Internal sends need no approval.",
           "internalNew": "The first send to an internal address is approved.",
           "cap": "Daily send limit: {{n}}.",
-          "replies": "A recipient's answer reaches a separate conversation without tools, also from outside the allowlist, and waits for approval before the agent runs."
+          "replies": "A recipient's answer reaches a separate conversation without tools, also from outside the allowlist, and waits for approval before the agent runs. A target's own sender list does not apply to it."
         }
       }
     },
