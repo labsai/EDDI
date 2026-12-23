@@ -831,6 +831,8 @@ const WORKSPACES_DISABLED = {
   // nulls would let a `=== null` check pass here and fail in production.
   spaces: [] as { id: string; kind: string; label: string }[],
   seesEverything: true,
+  // `eddi.config-changes.note.*` at its defaults.
+  changeNotes: { mode: "optional", maxLength: 280 },
 };
 
 /** Where an E2E spec plants the workspace context it wants. */
@@ -5057,6 +5059,21 @@ export const auditHandlers = [
 
   // Administrative actions (EDDI 6.6+) — before `/:conversationId`, which would
   // otherwise match the literal segment. `actor` is the server's only filter.
+  // `IRestAuditCheckpoints.StatusView` as a deployment with the default settings
+  // answers it: switched off, nothing stored, both sinks off. NON_NULL, so
+  // `latest` is absent.
+  http.get("*/auditstore/checkpoints/status", () =>
+    HttpResponse.json({
+      enabled: false,
+      intervalSeconds: 3600,
+      checkpoints: 0,
+      keys: [],
+      publications: [
+        { sink: "log", enabled: false },
+        { sink: "webhook", enabled: false },
+      ],
+    }),
+  ),
   http.get("*/auditstore/admin-actions", ({ request }) => {
     const url = new URL(request.url);
     const actor = url.searchParams.get("actor");

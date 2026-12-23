@@ -268,6 +268,16 @@ export function createsResources(path: string): boolean {
   return /^\/[a-z]+store\//i.test(bare);
 }
 
+/** The reason for a configuration change, percent-encoded UTF-8. */
+export const CHANGE_NOTE_HEADER = "X-EDDI-Change-Note";
+
+/**
+ * Asks the user why they are making a change, for a write the server refused
+ * because the deployment requires a reason. Resolves the headers to send with the
+ * write, or rejects when the user gives none.
+ */
+export type ChangeNoteProvider = () => Promise<Record<string, string>>;
+
 class ApiClient {
   private baseUrl: string;
   private headers: Record<string, string> = {
@@ -320,6 +330,35 @@ class ApiClient {
   /** Called when a request is still answered 401 after a token refresh. */
   setUnauthorizedHandler(handler: (() => void) | null) {
     this.unauthorizedHandler = handler;
+  }
+
+  /**
+   * Registers who to ask for a reason (see {@link ChangeNoteProvider}). Every
+   * configuration write that carries none of its own (a create, a delete, a
+   * duplicate, a wizard) is covered here, so no list of them is kept: the server
+   * says which writes need a reason, and refuses them before writing anything,
+   * which is what makes sending the request a second time safe.
+   */
+  setChangeNoteProvider(provider: ChangeNoteProvider | null) {
+    this.changeNoteProvider = provider;
+  }
+
+  private changeNoteProvider: ChangeNoteProvider | null = null;
+
+  /** The refusal names the header it misses (`ChangeNotePolicy`). */
+  private async needsChangeNote(
+    response: Response,
+    method: string,
+    requestHeaders: Record<string, string> | undefined,
+  ): Promise<boolean> {
+    if (response.status !== 400 || method === "GET" || !this.changeNoteProvider) return false;
+    if (requestHeaders && CHANGE_NOTE_HEADER in requestHeaders) return false;
+    try {
+      const text = await response.clone().text();
+      return text.startsWith("This deployment requires a change note") && text.includes(CHANGE_NOTE_HEADER);
+    } catch {
+      return false;
+    }
   }
 
   private tokenRefresher: ((force: boolean) => Promise<boolean>) | null = null;
@@ -524,7 +563,11 @@ class ApiClient {
   ): Promise<ApiResponse<T>> {
     const url = `${this.baseUrl}${path}`;
 
-    const response = await this.sendWithRefresh(url, method, path, body, requestHeaders);
+    let response = await this.sendWithRefresh(url, method, path, body, requestHeaders);
+    if (this.changeNoteProvider && (await this.needsChangeNote(response, method, requestHeaders))) {
+      const noteHeaders = await this.changeNoteProvider();
+      response = await this.sendWithRefresh(url, method, path, body, { ...noteHeaders, ...requestHeaders });
+    }
 
     if (!response.ok) {
       throw await apiErrorFromResponse(response, response.statusText, url);

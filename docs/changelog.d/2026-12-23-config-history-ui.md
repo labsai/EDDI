@@ -17,4 +17,12 @@ EDDI records every configuration change, but the rows could only be read in the 
 
 - **Manager: Change history** on the agent, workflow, configuration, group, channel and connection pages: version, what happened, author, origin, time and reason. It is closed until opened and asks for nothing before that. Versions open from it on the agent, workflow and configuration pages, and not while edits are unsaved. An empty history says that EDDI records changes since 6.8, and a history that starts late says from which version. Reasons are rendered as text only.
 
+- **Manager: reason for a change.** The save bars of agents, workflows and configurations have a reason field that follows the deployment's note mode. One save is one changeset, across the whole cascade. For any other write that a `required` deployment refuses for lack of a reason, a dialog asks for it and the write is sent again; the server refuses before it writes anything, so nothing happens twice.
+- **Manager: signed checkpoints on the audit page**, for administrators: on or off, the newest checkpoint and what it covers, and per sink whether publishing works or why it fails. It reads the existing `GET /auditstore/checkpoints/status`.
+
+### Not done
+
+- The Platform Operator cannot read the history. The plan wants reasons wrapped as untrusted data in everything an LLM reads, and the REST answer does not do that.
+- The Platform Operator, the MCP tools and Workforce send no reason yet.
+
 **Files:** [`ConfigChangeHistory.java`](../../src/main/java/ai/labs/eddi/configs/changes/ConfigChangeHistory.java), [`IRestVersionInfo.java`](../../src/main/java/ai/labs/eddi/configs/IRestVersionInfo.java), [`config-change-history.md`](../config-change-history.md)

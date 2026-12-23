@@ -19,6 +19,7 @@ import {
   useCascadeSave,
 } from "@/hooks/use-resources";
 import { useJsonSchema } from "@/hooks/use-json-schema";
+import { changeNoteProblemText, useChangeNote } from "@/hooks/use-change-note";
 import { DOCUMENT_VALIDATORS } from "@/components/editors/document-validators";
 import { ConfigEditorLayout, type EditorDraft } from "@/components/editors/config-editor-layout";
 import { CompatibleVersionCheckbox } from "@eddi/app-kit/components/agents/compatible-version-checkbox";
@@ -170,6 +171,7 @@ export function StudioEditorPanel({
 
   // Save with cascade
   const cascadeSave = useCascadeSave(slug);
+  const changeNote = useChangeNote(resourceId);
 
   // Every save here writes a new agent version. Unticked by default and reset
   // after each save that wrote one — a stale tick would let running
@@ -233,7 +235,9 @@ export function StudioEditorPanel({
           body: parsed,
           context: cascadeContext,
           compatible,
+          change: changeNote.change(),
         });
+        changeNote.clear();
         setCompatible(false);
         setSaveSuccess(true);
         setCurrentVersion(result.newResourceVersion);
@@ -254,7 +258,7 @@ export function StudioEditorPanel({
         throw new Error(describeSaveError(err, t), { cause: err });
       }
     },
-    [resourceId, currentVersion, cascadeSave, cascadeContext, compatible, onCascadeContextChange, onResourceVersionSaved, t],
+    [resourceId, currentVersion, cascadeSave, cascadeContext, compatible, changeNote, onCascadeContextChange, onResourceVersionSaved, t],
   );
 
   /** Plain save: the agent gets a new version that is NOT what is running. */
@@ -326,10 +330,14 @@ export function StudioEditorPanel({
         toast.error(blockedBy);
         return false;
       }
+      if (!changeNote.check()) {
+        toast.error(changeNoteProblemText(t, changeNote));
+        return false;
+      }
       return saveJson(draft);
     });
     return () => registerSaver?.(panelId, null);
-  }, [registerSaver, panelId, saveJson]);
+  }, [registerSaver, panelId, saveJson, changeNote, t]);
   useEffect(
     () => () => {
       if (draftRef.current.dirty) onDirtyChange?.(panelId, false);
@@ -445,6 +453,7 @@ export function StudioEditorPanel({
         saveWarnings={cascadeSave.data?.warnings}
         renderFormEditor={EDITOR_MAP[slug]}
         validateDocument={DOCUMENT_VALIDATORS[slug]}
+        changeNote={changeNote}
         jsonSchema={jsonSchema}
       />
       </OwningAgentContext.Provider>

@@ -1016,6 +1016,18 @@
       "SYSTEM": "System"
     }
   },
+  "changeNote": {
+    "labelOptional": "Grund für diese Änderung (optional)",
+    "labelRequired": "Grund für diese Änderung (erforderlich)",
+    "placeholder": "Zum Beispiel: Temperatur für den Support-Bot senken",
+    "hint": "Wird mit Ihrem Namen im Änderungsverlauf gespeichert. Geben Sie keine Passwörter oder Schlüssel ein.",
+    "missing": "Geben Sie vor dem Speichern an, warum Sie diese Änderung vornehmen.",
+    "tooLong": "Der Grund darf höchstens {{max}} Zeichen lang sein.",
+    "cancelled": "Es wurde nichts geändert: Diese Installation verlangt für jede Änderung einen Grund.",
+    "promptTitle": "Warum nehmen Sie diese Änderung vor?",
+    "promptText": "Diese Installation speichert zu jeder Konfigurationsänderung einen Grund.",
+    "promptConfirm": "Weiter"
+  },
   "editor": {
     "compare": "Vergleichen",
     "compareVersions": "Versionen vergleichen",

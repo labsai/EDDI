@@ -3,6 +3,7 @@ import { getDescriptorVersions, type AgentDescriptor } from "./descriptors";
 // Defined in descriptors.ts, which reads it, so the two modules do not import each other.
 export type { AgentDescriptor } from "./descriptors";
 import { ENVIRONMENTS, type Environment } from "../constants";
+import { changeHeaders, type ChangeInfo } from "./change-note";
 import { seg } from "./path-segment";
 
 // Re-export from shared constants for backward compatibility
@@ -478,6 +479,8 @@ export interface UpdateAgentOptions {
    * `true` is sent.
    */
   compatible?: boolean;
+  /** Why the change was made and which save it belongs to. */
+  change?: ChangeInfo;
 }
 
 export function updateAgent(
@@ -488,7 +491,7 @@ export function updateAgent(
 ): Promise<{ location: string }> {
   const params = new URLSearchParams({ version: String(version) });
   if (options?.compatible === true) params.set("compatible", "true");
-  return api.put(`/agentstore/agents/${seg(id)}?${params.toString()}`, agent);
+  return api.put(`/agentstore/agents/${seg(id)}?${params.toString()}`, agent, changeHeaders(options?.change));
 }
 
 /**

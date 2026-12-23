@@ -8,6 +8,7 @@ import { ChatDrawer } from "@/components/chat/chat-drawer";
 import { WelcomeModal } from "@/components/onboarding/welcome-modal";
 import { GuidedTour } from "@/components/onboarding/guided-tour";
 import { TourOfferBar } from "@/components/onboarding/tour-offer-bar";
+import { ChangeNotePrompt } from "@/components/changes/change-note-prompt";
 import { MockDataBanner } from "./mock-data-banner";
 import { UserEventBridge } from "@eddi/app-kit/components/layout/user-event-bridge";
 import { UpdateBanner } from "./update-banner";
@@ -204,6 +205,7 @@ export function AppLayout() {
           </div>
         </main>
       </div>
+      <ChangeNotePrompt />
       <ChatDrawer />
       <WelcomeModal />
       <GuidedTour />

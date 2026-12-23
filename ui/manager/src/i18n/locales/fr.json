@@ -1028,6 +1028,18 @@
       "SYSTEM": "Système"
     }
   },
+  "changeNote": {
+    "labelOptional": "Raison de cette modification (facultatif)",
+    "labelRequired": "Raison de cette modification (obligatoire)",
+    "placeholder": "Par exemple : baisser la température du bot de support",
+    "hint": "Conservée dans l'historique des modifications avec votre nom. N'indiquez ni mot de passe ni clé.",
+    "missing": "Indiquez pourquoi vous effectuez cette modification avant d'enregistrer.",
+    "tooLong": "La raison peut comporter au maximum {{max}} caractères.",
+    "cancelled": "Rien n'a été modifié : ce déploiement demande une raison pour chaque modification.",
+    "promptTitle": "Pourquoi effectuez-vous cette modification ?",
+    "promptText": "Ce déploiement enregistre une raison pour chaque modification de configuration.",
+    "promptConfirm": "Continuer"
+  },
   "editor": {
     "compare": "Comparer",
     "compareVersions": "Comparer les versions",

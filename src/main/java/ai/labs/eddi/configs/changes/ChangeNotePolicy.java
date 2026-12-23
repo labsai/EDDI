@@ -89,6 +89,8 @@ public class ChangeNotePolicy {
         }
         if (note == null) {
             if (mode == Mode.REQUIRED && noteRequired) {
+                // The Manager recognises this refusal by its first words and the header name
+                // (needsChangeNote in ui/packages/app-kit/src/lib/api-client.ts), and asks.
                 throw new NoteRejectedException("This deployment requires a change note: send the X-EDDI-Change-Note header "
                         + "(percent-encoded UTF-8, at most " + maxLength + " characters)");
             }
