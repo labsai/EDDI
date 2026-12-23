@@ -105,7 +105,7 @@ export function MailControlTab({
           {t("mailControl.viewOnly", "You can view this integration, not change it.")}
         </p>
       )}
-      {ctx.access.canEdit && ctx.disabled && (
+      {ctx.access.canEdit && ctx.disabled && !ctx.versionLoading && (
         <p className="rounded-lg border border-warning/40 bg-warning/5 px-3 py-2 text-xs" data-testid="mail-control-save-first">
           {t("mailControl.saveFirst", "Save or discard the changes in the Settings view first; each section here is applied on its own.")}
         </p>
@@ -116,6 +116,8 @@ export function MailControlTab({
         const sectionCtx: MailControlContext = {
           ...ctx,
           disabled: ctx.disabled || saving,
+          // While a section is being applied there is nothing to save first either.
+          versionLoading: ctx.versionLoading || (saving && !ctx.disabled),
           onDirtyChange: reporters[section.id],
         };
         return (

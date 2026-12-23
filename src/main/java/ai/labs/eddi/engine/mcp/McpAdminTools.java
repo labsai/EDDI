@@ -1505,7 +1505,7 @@ public class McpAdminTools {
             + "To before Cc), the address plus-tag, targets[].mentions (handles written as @handle in the sender's own text, never in "
             + "quotes or signatures; max 10 per target, unique), targets[].triggers as a subject word, then the default target. "
             + "targets[].allowedSenders (sender patterns) limits a target to matching authenticated senders on every path; others "
-            + "are refused blocked:target_not_allowed, never rerouted. targets[].consultable (names of other AGENT targets, max 10): "
+            + "are refused blocked:target_not_allowed, never rerouted; a send-out recipient's answer is exempt. targets[].consultable (names of other AGENT targets, max 10): "
             + "when an authenticated mail run by this target's agent also names one of them by address, plus-tag or mention, and "
             + "that target admits the sender, the agent may consult it with converse_with_agent (mail.consultRequested); it stays "
             + "the only voice in the thread, and the consulted agent runs memory-less and the email channel sends no reply from its conversation. "
