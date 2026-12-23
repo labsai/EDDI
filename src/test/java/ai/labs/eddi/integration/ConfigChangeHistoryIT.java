@@ -70,9 +70,17 @@ public class ConfigChangeHistoryIT extends BaseIntegrationIT {
     void everyStoreAnswers(String collection) {
         String body = switch (collection) {
             case "/snippetstore/snippets" -> "{\"name\":\"history_it\",\"content\":\"x\"}";
+            case "/mcpcallsstore/mcpcalls" -> "{\"name\":\"history_it\",\"mcpServerUrl\":\"https://mcp.example.com/mcp\"}";
+            case "/channelstore/channels" ->
+                "{\"name\":\"history_it\",\"channelType\":\"slack\",\"platformConfig\":{\"channelId\":\"C0HISTORYIT\"},\"targets\":[{\"name\":\"a\",\"type\":\"AGENT\",\"targetId\":\"agent-1\"}],\"defaultTargetName\":\"a\"}";
+            case "/connectionstore/connections" ->
+                "{\"name\":\"history_it\",\"authType\":\"STATIC\",\"baseUrlAllowlist\":[\"https://api.example.com\"],\"staticAuth\":{\"headerName\":\"Authorization\",\"valueTemplate\":\"Bearer ${vault:history-it}\"}}";
+            case "/groupstore/groups" ->
+                "{\"name\":\"history_it\",\"members\":[{\"agentId\":\"agent-1\",\"displayName\":\"A\",\"speakingOrder\":1,\"memberType\":\"AGENT\"}]}";
             default -> "{}";
         };
-        String location = given().body(body).contentType(ContentType.JSON).post(collection).then().statusCode(201).extract().header("Location");
+        String location = given().body(body).contentType(ContentType.JSON).post(collection).then().log().ifValidationFails().statusCode(201).extract()
+                .header("Location");
         String id = location.substring(location.lastIndexOf('/') + 1).replaceAll("\\?.*", "");
 
         given().get(collection + "/" + id + "/changes").then().statusCode(200).body("$", hasSize(1)).body("[0].kind", equalTo("CREATE"));
