@@ -19,7 +19,8 @@ import {
   useCascadeSave,
 } from "@/hooks/use-resources";
 import { useJsonSchema } from "@/hooks/use-json-schema";
-import { changeNoteProblemText, useChangeNote } from "@/hooks/use-change-note";
+import { useChangeNote } from "@/hooks/use-change-note";
+import { changeNoteProblemText } from "@eddi/app-kit/lib/change-note-state";
 import { DOCUMENT_VALIDATORS } from "@/components/editors/document-validators";
 import { ConfigEditorLayout, type EditorDraft } from "@/components/editors/config-editor-layout";
 import { CompatibleVersionCheckbox } from "@eddi/app-kit/components/agents/compatible-version-checkbox";

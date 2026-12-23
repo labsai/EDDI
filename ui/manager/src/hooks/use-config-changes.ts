@@ -13,6 +13,8 @@ export function useConfigChanges(collection: ConfigCollection, id: string, lates
     queryKey: ["config-changes", collection.store, collection.plural, id, latestVersion],
     queryFn: ({ pageParam }) => getConfigChanges(collection, id, pageParam, CONFIG_CHANGES_PAGE_SIZE),
     enabled: enabled && !!id,
+    // A rename, a share or a colleague adds rows without a new version here: opening the panel reads again.
+    staleTime: 0,
     initialPageParam: 0,
     getNextPageParam: (lastPage, allPages) =>
       lastPage.length === CONFIG_CHANGES_PAGE_SIZE ? allPages.length : undefined,

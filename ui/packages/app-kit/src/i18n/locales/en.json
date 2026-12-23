@@ -37,6 +37,19 @@
     "signedIn": "Signed in",
     "initFailedBodyWorkforce": "Workforce could not complete sign-in. The login service may be unreachable or your session may have been rejected."
   },
+  "changeNote": {
+    "labelOptional": "Reason for this change (optional)",
+    "labelRequired": "Reason for this change (required)",
+    "placeholder": "For example: lower the temperature for the support bot",
+    "hint": "Kept in the change history with your name. Do not enter passwords or keys.",
+    "missing": "Say why you are making this change before saving.",
+    "tooLong": "The reason can be at most {{max}} characters long.",
+    "cancelled": "This change was not made: this deployment asks for a reason with every change.",
+    "promptTitle": "Why are you making this change?",
+    "promptText": "This deployment records a reason with every configuration change.",
+    "promptConfirm": "Continue",
+    "refusedCredential": "That reason looks like it contains a password or key. Describe the change without it."
+  },
   "nav": {
     "modeManager": "Manager",
     "modeWorkforce": "Workforce",

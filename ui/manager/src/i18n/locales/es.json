@@ -1028,18 +1028,6 @@
       "SYSTEM": "Sistema"
     }
   },
-  "changeNote": {
-    "labelOptional": "Motivo de este cambio (opcional)",
-    "labelRequired": "Motivo de este cambio (obligatorio)",
-    "placeholder": "Por ejemplo: bajar la temperatura del bot de soporte",
-    "hint": "Se guarda en el historial de cambios con su nombre. No introduzca contraseñas ni claves.",
-    "missing": "Indique por qué hace este cambio antes de guardar.",
-    "tooLong": "El motivo puede tener como máximo {{max}} caracteres.",
-    "cancelled": "No se cambió nada: este despliegue pide un motivo para cada cambio.",
-    "promptTitle": "¿Por qué hace este cambio?",
-    "promptText": "Este despliegue registra un motivo con cada cambio de configuración.",
-    "promptConfirm": "Continuar"
-  },
   "editor": {
     "compare": "Comparar",
     "compareVersions": "Comparar versiones",

@@ -89,8 +89,10 @@ public class ChangeNotePolicy {
         }
         if (note == null) {
             if (mode == Mode.REQUIRED && noteRequired) {
-                // The Manager recognises this refusal by its first words and the header name
-                // (needsChangeNote in ui/packages/app-kit/src/lib/api-client.ts), and asks.
+                // The UIs recognise this refusal by its start, up to the bracket
+                // (isMissingChangeNote in ui/packages/app-kit/src/lib/api-client.ts), ask for a
+                // reason and send the request again. The refusal of a forwarded context in
+                // ConfigChangeRequestFilter must keep a different wording after "header".
                 throw new NoteRejectedException("This deployment requires a change note: send the X-EDDI-Change-Note header "
                         + "(percent-encoded UTF-8, at most " + maxLength + " characters)");
             }

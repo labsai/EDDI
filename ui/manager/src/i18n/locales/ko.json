@@ -1016,18 +1016,6 @@
       "SYSTEM": "시스템"
     }
   },
-  "changeNote": {
-    "labelOptional": "이 변경의 사유(선택 사항)",
-    "labelRequired": "이 변경의 사유(필수)",
-    "placeholder": "예: 지원 봇의 온도 낮추기",
-    "hint": "이름과 함께 변경 기록에 보관됩니다. 비밀번호나 키를 입력하지 마세요.",
-    "missing": "저장하기 전에 변경 사유를 입력하세요.",
-    "tooLong": "사유는 최대 {{max}}자까지 입력할 수 있습니다.",
-    "cancelled": "변경된 내용이 없습니다. 이 배포 환경은 모든 변경에 사유를 요구합니다.",
-    "promptTitle": "왜 이 변경을 하시나요?",
-    "promptText": "이 배포 환경은 모든 구성 변경에 사유를 기록합니다.",
-    "promptConfirm": "계속"
-  },
   "editor": {
     "compare": "비교",
     "compareVersions": "버전 비교",

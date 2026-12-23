@@ -32,6 +32,8 @@ import java.util.Set;
  * flag;</li>
  * <li>an administrator: also the raw principal.</li>
  * </ul>
+ * A deleted resource keeps its descriptor, so the same levels apply to it. Once
+ * that is purged too, only a caller who sees everything still reads the rows.
  */
 // Unremovable: IRestVersionInfo's default method reaches this bean through
 // CDI.current().select, which ArC's unused-bean removal does not see.
@@ -76,6 +78,12 @@ public class ConfigChangeHistory {
         PageBounds.require(index, limit);
         String type = RestUtilities.extractDescriptorType(resourceUri);
         AccessLevel level = accessGuard.requireAccess(id, AccessLevel.VIEW, type.substring(type.lastIndexOf('.') + 1));
+
+        if (!accessGuard.seesEverything() && !accessGuard.isRecorded(id)) {
+            // Rows outlive the descriptor of a purged resource, and with it the record of
+            // whose it was. Answered like an unknown id, not on the legacy fallback.
+            return List.of();
+        }
 
         int pageSize = limit == null || limit < 1 ? DEFAULT_LIMIT : limit;
         long offset = (index == null ? 0L : index) * pageSize;

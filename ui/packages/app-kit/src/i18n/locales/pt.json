@@ -37,6 +37,19 @@
     "signedIn": "Sessão iniciada",
     "initFailedBodyWorkforce": "O Workforce não conseguiu concluir o início de sessão. O serviço de início de sessão pode estar inacessível ou a sua sessão pode ter sido rejeitada."
   },
+  "changeNote": {
+    "labelOptional": "Motivo desta alteração (opcional)",
+    "labelRequired": "Motivo desta alteração (obrigatório)",
+    "placeholder": "Por exemplo: reduzir a temperatura do bot de suporte",
+    "hint": "Fica no histórico de alterações com o seu nome. Não insira senhas nem chaves.",
+    "missing": "Informe por que você está fazendo esta alteração antes de salvar.",
+    "tooLong": "O motivo pode ter no máximo {{max}} caracteres.",
+    "cancelled": "Esta alteração não foi feita: esta implantação pede um motivo para cada alteração.",
+    "promptTitle": "Por que você está fazendo esta alteração?",
+    "promptText": "Esta implantação registra um motivo em cada alteração de configuração.",
+    "promptConfirm": "Continuar",
+    "refusedCredential": "Esse motivo parece conter uma senha ou chave. Descreva a alteração sem ela."
+  },
   "nav": {
     "modeManager": "Gerenciador",
     "modeWorkforce": "Equipe",

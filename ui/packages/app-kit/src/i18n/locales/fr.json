@@ -37,6 +37,19 @@
     "signedIn": "Session ouverte",
     "initFailedBodyWorkforce": "Workforce n’a pas pu terminer la connexion. Le service d’authentification est peut-être injoignable ou votre session a été rejetée."
   },
+  "changeNote": {
+    "labelOptional": "Raison de cette modification (facultatif)",
+    "labelRequired": "Raison de cette modification (obligatoire)",
+    "placeholder": "Par exemple : baisser la température du bot de support",
+    "hint": "Conservée dans l'historique des modifications avec votre nom. N'indiquez ni mot de passe ni clé.",
+    "missing": "Indiquez pourquoi vous effectuez cette modification avant d'enregistrer.",
+    "tooLong": "La raison peut comporter au maximum {{max}} caractères.",
+    "cancelled": "Cette modification n'a pas été effectuée : ce déploiement demande une raison pour chaque modification.",
+    "promptTitle": "Pourquoi effectuez-vous cette modification ?",
+    "promptText": "Ce déploiement enregistre une raison pour chaque modification de configuration.",
+    "promptConfirm": "Continuer",
+    "refusedCredential": "Cette raison semble contenir un mot de passe ou une clé. Décrivez la modification sans cette information."
+  },
   "nav": {
     "modeManager": "Gestionnaire",
     "modeWorkforce": "Équipe",

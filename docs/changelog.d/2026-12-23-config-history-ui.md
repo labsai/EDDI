@@ -13,16 +13,19 @@ EDDI records every configuration change, but the rows could only be read in the 
 ### Design decisions
 
 - One default method instead of sixteen copies. A default method cannot inject, so it looks up `ConfigChangeHistory`, which is marked `@Unremovable`.
+- A purged resource (its descriptor gone too) has no owner left to check, so with workspaces enforced only an administrator reads its rows. The legacy-visibility fallback, made for resources older than ownership, does not apply.
 - A person the directory does not know is left unnamed for an editor. The raw principal is never the fallback.
 
 - **Manager: Change history** on the agent, workflow, configuration, group, channel and connection pages: version, what happened, author, origin, time and reason. It is closed until opened and asks for nothing before that. Versions open from it on the agent, workflow and configuration pages, and not while edits are unsaved. An empty history says that EDDI records changes since 6.8, and a history that starts late says from which version. Reasons are rendered as text only.
 
-- **Manager: reason for a change.** The save bars of agents, workflows and configurations have a reason field that follows the deployment's note mode. One save is one changeset, across the whole cascade. For any other write that a `required` deployment refuses for lack of a reason, a dialog asks for it and the write is sent again; the server refuses before it writes anything, so nothing happens twice.
+- **Manager: reason for a change.** The save bars of agents, workflows and configurations have a reason field that follows the deployment's note mode. One save is one changeset, across the whole cascade. For any other write that a `required` deployment refuses for lack of a reason, a dialog asks for it and the write is sent again; the server refuses before it writes anything, so nothing happens twice. A write the server made on a request's behalf and refused is worded differently and is never sent again. A reason the server refuses (it looks like a credential) can be corrected in the dialog.
+- **Workforce: the same dialog**, so creating or changing a team works in `required` mode. The dialog and its strings are in `@eddi/app-kit`; each app names itself in the history.
 - **Manager: signed checkpoints on the audit page**, for administrators: on or off, the newest checkpoint and what it covers, and per sink whether publishing works or why it fails. It reads the existing `GET /auditstore/checkpoints/status`.
 
 ### Not done
 
 - The Platform Operator cannot read the history. The plan wants reasons wrapped as untrusted data in everything an LLM reads, and the REST answer does not do that.
-- The Platform Operator, the MCP tools and Workforce send no reason yet.
+- The Platform Operator and the MCP tools send no reason yet; in `required` mode the operator's configuration writes are refused.
+- Workforce does not offer a reason in `optional` mode.
 
 **Files:** [`ConfigChangeHistory.java`](../../src/main/java/ai/labs/eddi/configs/changes/ConfigChangeHistory.java), [`IRestVersionInfo.java`](../../src/main/java/ai/labs/eddi/configs/IRestVersionInfo.java), [`config-change-history.md`](../config-change-history.md)

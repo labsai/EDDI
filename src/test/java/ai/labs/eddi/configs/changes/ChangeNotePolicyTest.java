@@ -37,8 +37,10 @@ class ChangeNotePolicyTest {
         ChangeNotePolicy policy = policy("required", 280);
 
         NoteRejectedException e = assertThrows(NoteRejectedException.class, () -> policy.accept(null, true));
-        // needsChangeNote in the Manager's api-client.ts recognises exactly this.
-        assertTrue(e.getMessage().startsWith("This deployment requires a change note"), e.getMessage());
+        // isMissingChangeNote in the UIs' api-client.ts recognises exactly this start,
+        // the bracket included.
+        assertTrue(e.getMessage().startsWith("This deployment requires a change note: send the X-EDDI-Change-Note header ("), e.getMessage());
+        assertTrue(e.getMessage().contains("at most 280 characters"), e.getMessage());
         assertTrue(e.getMessage().contains("X-EDDI-Change-Note"), e.getMessage());
         assertNull(policy.accept(null, false), "a write outside the configuration collections is not asked");
         assertEquals("why", policy.accept("why", true));

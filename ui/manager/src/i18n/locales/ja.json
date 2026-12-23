@@ -1016,18 +1016,6 @@
       "SYSTEM": "システム"
     }
   },
-  "changeNote": {
-    "labelOptional": "この変更の理由（任意）",
-    "labelRequired": "この変更の理由（必須）",
-    "placeholder": "例: サポートボットの温度を下げる",
-    "hint": "あなたの名前とともに変更履歴に保存されます。パスワードやキーは入力しないでください。",
-    "missing": "保存する前に、この変更の理由を入力してください。",
-    "tooLong": "理由は最大 {{max}} 文字です。",
-    "cancelled": "何も変更されていません。この環境ではすべての変更に理由が必要です。",
-    "promptTitle": "なぜこの変更を行いますか？",
-    "promptText": "この環境では、設定を変更するたびに理由が記録されます。",
-    "promptConfirm": "続行"
-  },
   "editor": {
     "compare": "比較",
     "compareVersions": "バージョンを比較",

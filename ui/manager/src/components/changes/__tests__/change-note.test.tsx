@@ -7,8 +7,9 @@ import { server } from "@eddi/app-kit/test/mocks/server";
 import { api } from "@eddi/app-kit/lib/api-client";
 import { changeHeaders } from "@eddi/app-kit/lib/api/change-note";
 import { useChangeNote } from "@/hooks/use-change-note";
-import { ChangeNoteField } from "../change-note-field";
-import { ChangeNotePrompt } from "../change-note-prompt";
+import { ChangeNoteField } from "@eddi/app-kit/components/shared/change-note-field";
+import { ChangeNotePrompt } from "@eddi/app-kit/components/shared/change-note-prompt";
+import { AlertDialog } from "@eddi/app-kit/components/ui/alert-dialog";
 
 /** `ChangeNotePolicy`'s refusal, as `ConfigChangeRequestFilter` answers it (text/plain). */
 const REFUSAL =
@@ -127,7 +128,7 @@ describe("ChangeNotePrompt", () => {
 
   it("asks for a reason a refused write lacks, sends it again, and covers the writes right behind it", async () => {
     const written = serveRequired();
-    wrap(<ChangeNotePrompt />);
+    wrap(<ChangeNotePrompt client="manager" />);
     const action = (async () => {
       await api.post("/llmstore/llms", {});
       await api.delete("/llmstore/llms/a?version=1");
@@ -144,19 +145,107 @@ describe("ChangeNotePrompt", () => {
 
   it("writes nothing when the user gives no reason", async () => {
     const written = serveRequired();
-    wrap(<ChangeNotePrompt />);
+    wrap(<ChangeNotePrompt client="manager" />);
     const failure = api.delete("/llmstore/llms/a?version=1").catch((e: Error) => e.message);
     await screen.findByTestId("change-note-prompt");
     await userEvent.click(screen.getByTestId("change-note-confirm"));
     expect(screen.getByRole("alert")).toHaveTextContent("Say why");
     await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    expect(await failure).toContain("Nothing was changed");
+    expect(await failure).toContain("This change was not made");
     expect(written).toEqual([]);
+  });
+
+  it("asks again, with the words kept, when the server refuses the reason itself", async () => {
+    const sent: string[] = [];
+    server.use(
+      http.delete("*/llmstore/llms/:id", ({ request }) => {
+        const note = request.headers.get("X-EDDI-Change-Note");
+        if (!note) return new HttpResponse(REFUSAL, { status: 400 });
+        sent.push(decodeURIComponent(note));
+        return note.includes("sk-")
+          ? new HttpResponse("Change notes must not contain credentials", { status: 400 })
+          : new HttpResponse(null, { status: 204 });
+      }),
+    );
+    wrap(<ChangeNotePrompt client="workforce" />);
+    const action = api.delete("/llmstore/llms/a?version=1");
+    await userEvent.type(await screen.findByTestId("change-note-input"), "sk-1{Enter}");
+    expect(await screen.findByTestId("change-note-refused")).toHaveTextContent("password or key");
+    const input = screen.getByTestId("change-note-input");
+    expect(input).toHaveValue("sk-1");
+    await userEvent.clear(input);
+    await userEvent.type(input, "clean up{Enter}");
+    await action;
+    expect(sent).toEqual(["sk-1", "clean up"]);
+  });
+
+  it("never repeats a request whose inner write was refused: it may have written something", async () => {
+    let calls = 0;
+    server.use(
+      http.post("*/administration/agents/other", () => {
+        calls += 1;
+        return new HttpResponse(
+          "This deployment requires a change note: send the X-EDDI-Change-Note header with the request that made this change " +
+            "(percent-encoded UTF-8, at most 280 characters)",
+          { status: 400 },
+        );
+      }),
+    );
+    wrap(<ChangeNotePrompt client="manager" />);
+    await expect(api.post("/administration/agents/other", {})).rejects.toThrow("requires a change note");
+    expect(calls).toBe(1);
+    expect(screen.queryByTestId("change-note-prompt")).not.toBeInTheDocument();
+  });
+
+  it("covers the next write of an action however long the write before it took", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const written = serveRequired();
+      server.use(
+        http.post("*/administration/agents/setup", ({ request }) => {
+          if (!request.headers.get("X-EDDI-Change-Note")) return new HttpResponse(REFUSAL, { status: 400 });
+          vi.setSystemTime(Date.now() + 20_000);
+          return new HttpResponse(null, { status: 204 });
+        }),
+      );
+      wrap(<ChangeNotePrompt client="manager" />);
+      const action = (async () => {
+        await api.post("/administration/agents/setup", {});
+        await api.post("/llmstore/llms", {});
+      })();
+      await userEvent.type(await screen.findByTestId("change-note-input"), "new bot{Enter}");
+      await action;
+      expect(written).toHaveLength(1);
+      vi.setSystemTime(Date.now() + 4000);
+      const later = api.delete("/llmstore/llms/a?version=1").catch(() => "cancelled");
+      await screen.findByTestId("change-note-prompt");
+      await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      expect(await later).toBe("cancelled");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("can be answered over a confirmation that is still waiting for the request", async () => {
+    const written = serveRequired();
+    wrap(
+      <>
+        <ChangeNotePrompt client="manager" />
+        <AlertDialog open isPending onOpenChange={() => {}} title="Delete it?" description="Sure?" onConfirm={() => {}} />
+      </>,
+    );
+    const action = api.delete("/llmstore/llms/a?version=1");
+    const input = await screen.findByTestId("change-note-input");
+    await waitFor(() => expect(input).toHaveFocus());
+    await userEvent.type(input, "unused");
+    await userEvent.click(screen.getByTestId("change-note-confirm"));
+    await action;
+    expect(written).toHaveLength(1);
   });
 
   it("leaves any other refusal alone", async () => {
     server.use(http.delete("*/llmstore/llms/:id", () => new HttpResponse("Bad version", { status: 400 })));
-    wrap(<ChangeNotePrompt />);
+    wrap(<ChangeNotePrompt client="manager" />);
     await expect(api.delete("/llmstore/llms/a?version=1")).rejects.toThrow("Bad version");
     expect(screen.queryByTestId("change-note-prompt")).not.toBeInTheDocument();
   });

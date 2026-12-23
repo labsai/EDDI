@@ -10,6 +10,7 @@ import ai.labs.eddi.configs.descriptors.model.AccessLevel;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.configs.descriptors.model.ResourceGrant;
 import ai.labs.eddi.configs.descriptors.model.ResourceVisibility;
+import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.security.OwnershipValidator;
 import ai.labs.eddi.engine.security.spaces.DescriptorAccess;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
@@ -180,6 +181,16 @@ class ConfigChangeHistoryTest {
         var views = historyFor("bob", false, "eddi-editor").read(LLM_URI, ID, 0, 20);
 
         assertEquals(List.of("system", "anonymous"), views.stream().map(ConfigChangeView::actorLabel).toList());
+    }
+
+    @Test
+    @DisplayName("once the descriptor is purged nobody can tell whose it was: only an administrator reads the rows")
+    void purgedResource() throws Exception {
+        when(descriptors.readCurrentDescriptor(ID)).thenThrow(new IResourceStore.ResourceNotFoundException("gone"));
+        when(changes.history(ID, 0, 20)).thenReturn(List.of(row("ai.labs.llm", "alice")));
+
+        assertTrue(historyFor("bob", true, "eddi-editor").read(LLM_URI, ID, 0, 20).isEmpty());
+        assertEquals(1, historyFor("root", true, "eddi-admin").read(LLM_URI, ID, 0, 20).size());
     }
 
     @Test

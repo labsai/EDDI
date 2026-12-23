@@ -3,6 +3,9 @@ import { CHANGE_NOTE_HEADER } from "../api-client";
 export const CHANGESET_HEADER = "X-EDDI-Changeset";
 export const CHANGE_CLIENT_HEADER = "X-EDDI-Client";
 
+/** The app a write came from, as the change history names it. */
+export type ChangeClient = "manager" | "workforce";
+
 /** One save, as the change history records it: why, and which writes belong together. */
 export interface ChangeInfo {
   /** The author's reason; blank or absent sends none. */
@@ -26,11 +29,14 @@ function newChangesetId(): string {
 }
 
 /** The headers a configuration write carries for this change; none without one. */
-export function changeHeaders(change: ChangeInfo | undefined): Record<string, string> | undefined {
+export function changeHeaders(
+  change: ChangeInfo | undefined,
+  client: ChangeClient = "manager",
+): Record<string, string> | undefined {
   if (!change) return undefined;
   const note = change.note?.trim();
   return {
-    [CHANGE_CLIENT_HEADER]: "manager",
+    [CHANGE_CLIENT_HEADER]: client,
     [CHANGESET_HEADER]: change.changesetId,
     // Percent-encoded UTF-8: a header cannot carry it raw. A lone surrogate, which
     // encodeURIComponent throws on, is replaced.

@@ -191,6 +191,26 @@ public class ResourceAccessGuard {
     }
 
     /**
+     * Whether a current descriptor records this resource. Without one
+     * {@link #requireAccess} falls back to the legacy-visibility policy, which is
+     * meant for resources older than ownership; data that outlives a purged
+     * resource must not be served on that fallback.
+     *
+     * @throws ForbiddenException
+     *             if the descriptor store cannot answer
+     */
+    public boolean isRecorded(String resourceId) {
+        try {
+            return documentDescriptorStore.readCurrentDescriptor(resourceId) != null;
+        } catch (ResourceNotFoundException e) {
+            return false;
+        } catch (ResourceStoreException e) {
+            LOGGER.warnf("Could not load descriptor of %s: %s", sanitize(resourceId), e.getMessage());
+            throw new ForbiddenException("Access denied: unable to verify ownership of this resource");
+        }
+    }
+
+    /**
      * Non-throwing {@link #requireAccess}: whether the caller holds at least
      * {@code required} on the resource. See {@link #currentLevel(String)}.
      */

@@ -42,7 +42,7 @@ Every configuration store answers `GET /{store}/{collection}/{id}/changes`: that
 
 - `actorLabel` is the name the user directory knows the person by, or `system` or `anonymous`. The directory knows people who signed in while ownership is recorded. A person it does not know has no label.
 - `redacted` is `true` when the caller has view access only, so a missing `note` then means "not shown", not "none given". Other absent fields are fields the row does not have.
-- The list outlives the resource. An unknown id answers an empty list.
+- The list outlives the resource, and the same access levels apply after a delete. Once the descriptor of a deleted resource is purged as well (the orphan clean-up), nothing says whose it was: with workspaces enforced only an administrator still reads its rows, anyone else gets an empty list. An unknown id answers an empty list too.
 
 In the Manager, **Change history** on an agent, a workflow, a configuration, a group, a channel or a connection shows the same list. On the first three, a version opens from there.
 
@@ -76,9 +76,11 @@ With `required`, every `POST`, `PUT`, `PATCH` or `DELETE` under a configuration 
 
 `GET /workspaces` tells a client the mode and the length limit (`changeNotes`).
 
-**In the Manager**, the save bar of an agent, a workflow and a configuration has a **Reason for this change** field, optional or required as the mode says, and absent with `off`. The reason goes to every version the save writes, including the workflow and agent versions of a cascade, and all of them share one changeset. In `required` mode the Manager asks in a dialog for every other configuration write that lacks a reason (create, delete, duplicate, groups, channels, connections); the answer also covers writes that follow within three seconds.
+**In the Manager**, the save bar of an agent, a workflow and a configuration has a **Reason for this change** field, optional or required as the mode says, and absent with `off`. The reason goes to every version the save writes, including the workflow and agent versions of a cascade, and all of them share one changeset. In `required` mode the Manager asks in a dialog for every other configuration write that lacks a reason (create, delete, duplicate, groups, channels, connections, a file uploaded to a knowledge base), and sends the write again with it. The server refuses such a write before anything is stored, so nothing is written twice. The answer also covers writes that start within three seconds after the last one it was used for, which is how a wizard that creates several resources asks once.
 
-> **Before you use `required`:** the Platform Operator, the MCP tools and the Workforce app send no reason yet. Writes of the operator and of Workforce are refused in this mode; MCP writes are not asked for one.
+**In Workforce**, the same dialog appears in `required` mode when someone creates, changes or deletes a team or an agent. In `optional` mode Workforce does not offer a reason.
+
+> **Before you use `required`:** the Platform Operator sends no reason yet, so its configuration writes are refused in this mode with "This deployment requires a change note". Make such a change in the Manager instead. The MCP tools send none either, but their writes are not asked for one.
 
 ## Where the origin comes from
 

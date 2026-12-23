@@ -1016,18 +1016,6 @@
       "SYSTEM": "系统"
     }
   },
-  "changeNote": {
-    "labelOptional": "此更改的原因（可选）",
-    "labelRequired": "此更改的原因（必填）",
-    "placeholder": "例如：降低客服机器人的温度",
-    "hint": "将与您的姓名一起保存在更改历史中。请勿输入密码或密钥。",
-    "missing": "保存前请说明为何进行此更改。",
-    "tooLong": "原因最多可包含 {{max}} 个字符。",
-    "cancelled": "未进行任何更改：此部署要求每次更改都提供原因。",
-    "promptTitle": "您为何进行此更改？",
-    "promptText": "此部署会为每次配置更改记录原因。",
-    "promptConfirm": "继续"
-  },
   "editor": {
     "compare": "比较",
     "compareVersions": "比较版本",

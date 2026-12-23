@@ -9,6 +9,8 @@ import io.quarkus.test.junit.TestProfile;
 import io.restassured.http.ContentType;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
@@ -54,6 +56,26 @@ public class ConfigChangeHistoryIT extends BaseIntegrationIT {
         given().delete(ROOT_PATH + created.id() + VERSION_STRING + (created.version() + 1)).then().statusCode(200);
         given().get(ROOT_PATH + created.id() + "/changes").then().statusCode(200)
                 .body("$", hasSize(3)).body("[0].kind", equalTo("DELETE"));
+    }
+
+    /**
+     * The type a row is recorded under must be the one the store asks for, or its
+     * history would read as empty.
+     */
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"/agentstore/agents", "/workflowstore/workflows", "/llmstore/llms", "/rulestore/rulesets", "/apicallstore/apicalls",
+            "/mcpcallsstore/mcpcalls", "/ragstore/rags", "/outputstore/outputsets", "/parserstore/parsers", "/dictionarystore/dictionaries",
+            "/snippetstore/snippets", "/channelstore/channels", "/connectionstore/connections", "/groupstore/groups"})
+    @DisplayName("every store answers for its own resources")
+    void everyStoreAnswers(String collection) {
+        String body = switch (collection) {
+            case "/snippetstore/snippets" -> "{\"name\":\"history_it\",\"content\":\"x\"}";
+            default -> "{}";
+        };
+        String location = given().body(body).contentType(ContentType.JSON).post(collection).then().statusCode(201).extract().header("Location");
+        String id = location.substring(location.lastIndexOf('/') + 1).replaceAll("\\?.*", "");
+
+        given().get(collection + "/" + id + "/changes").then().statusCode(200).body("$", hasSize(1)).body("[0].kind", equalTo("CREATE"));
     }
 
     @Test

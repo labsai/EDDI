@@ -1,19 +1,17 @@
 import { useId } from "react";
 import { useTranslation } from "react-i18next";
-import { cn } from "@eddi/app-kit/lib/utils";
-import { changeNoteProblemText, noteLength, type ChangeNoteState } from "@/hooks/use-change-note";
+import { cn } from "../../lib/utils";
+import { changeNoteProblemText, noteLength, type ChangeNoteState } from "../../lib/change-note-state";
 
 /** The one-line reason for a change. Renders nothing where reasons are switched off. */
 export function ChangeNoteField({
   note,
   disabled,
-  autoFocus,
   onEnter,
   className,
 }: {
-  note: ChangeNoteState;
+  note: Omit<ChangeNoteState, "check" | "change" | "clear">;
   disabled?: boolean;
-  autoFocus?: boolean;
   onEnter?: () => void;
   className?: string;
 }) {
@@ -51,7 +49,6 @@ export function ChangeNoteField({
           }
         }}
         disabled={disabled}
-        autoFocus={autoFocus}
         autoComplete="off"
         required={note.mode === "required"}
         aria-invalid={problem ? true : undefined}

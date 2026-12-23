@@ -54,8 +54,9 @@ import { useLatestVersions } from "@/hooks/use-latest-versions";
 import { allowNextNavigation, useUnsavedChangesGuard } from "@eddi/app-kit/hooks/use-unsaved-changes-guard";
 import { useSaveAndDeploy } from "@/hooks/use-save-and-deploy";
 import { getAgent, updateAgent, type Agent } from "@eddi/app-kit/lib/api/agents";
-import { changeNoteProblemText, useChangeNote } from "@/hooks/use-change-note";
-import { ChangeNoteField } from "@/components/changes/change-note-field";
+import { useChangeNote } from "@/hooks/use-change-note";
+import { changeNoteProblemText } from "@eddi/app-kit/lib/change-note-state";
+import { ChangeNoteField } from "@eddi/app-kit/components/shared/change-note-field";
 import { ChangeHistoryPanel } from "@/components/changes/change-history-panel";
 import { CompatibleVersionCheckbox } from "@eddi/app-kit/components/agents/compatible-version-checkbox";
 import {

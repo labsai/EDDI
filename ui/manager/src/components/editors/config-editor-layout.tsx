@@ -11,8 +11,8 @@ import { VersionPicker, type VersionInfo } from "./version-picker";
 import { Save, Undo2, FileCode, FormInput, AlertCircle, GitCompareArrows, Rocket } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { afterCommit, commitFocusedField } from "@/lib/commit-focused-field";
-import type { ChangeNoteState } from "@/hooks/use-change-note";
-import { ChangeNoteField } from "@/components/changes/change-note-field";
+import type { ChangeNoteState } from "@eddi/app-kit/lib/change-note-state";
+import { ChangeNoteField } from "@eddi/app-kit/components/shared/change-note-field";
 
 export interface ConfigEditorLayoutProps {
   /** Resource display name (e.g. "Behavior Rules") */
