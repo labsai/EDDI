@@ -62,6 +62,18 @@ class SecretScrubberSourceLocatorTest {
     }
 
     @Test
+    @DisplayName("a credential named in a locator value's query is redacted, the path around it kept")
+    void namedCredentialsAreStillRedacted() throws Exception {
+        String secret = "tenant" + "Password";
+        String scrubbed = scrubber.scrubJson("""
+                {"sources": [{"id": "a", "web": {"pathPrefix": "/private?api_key=%s",
+                  "excludePatterns": ["/a?client_secret=%s"]}}]}
+                """.formatted(secret, secret));
+        assertFalse(scrubbed.contains(secret), scrubbed);
+        assertTrue(scrubbed.contains("/private?"), scrubbed);
+    }
+
+    @Test
     @DisplayName("the same names anywhere else are judged as before, and the strict view grants nothing")
     void onlyThere() throws Exception {
         String elsewhere = """

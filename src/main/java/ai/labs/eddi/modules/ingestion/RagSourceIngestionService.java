@@ -542,7 +542,7 @@ public class RagSourceIngestionService {
         try {
             History history = claim.map(claimId -> historySince(sourceKey, runId, claimId)).orElse(History.ANOTHER_RUN);
             if (history == History.THIS_RUN_NEWEST) {
-                purged = discardSourceContent(ragConfigId, ranWith, source);
+                purged = discardSourceContent(ragConfigId, ranWith, source).vectors();
                 return;
             }
             // Another run owns the state: its rows are forgotten before this run's
@@ -1747,15 +1747,20 @@ public class RagSourceIngestionService {
      * {@link #removeSchedules} it throws when something could not be removed.
      */
     public void eraseContent(String ragConfigId, RagConfiguration knowledgeBase) {
+        // What earlier removals still owe is part of what has to be gone.
+        retryPendingCleanups(ragConfigId);
         boolean complete = true;
         if (knowledgeBase.getSources() != null) {
             for (IngestionSource source : knowledgeBase.getSources()) {
                 deleteScheduleQuietly(ragConfigId, sourceIdOf(source));
-                complete &= discardSourceContent(ragConfigId, knowledgeBase, source);
+                Discarded discarded = discardSourceContent(ragConfigId, knowledgeBase, source);
+                complete &= discarded.vectors() && discarded.files();
             }
         }
         pipeline.removeAllVectors(ragConfigId, knowledgeBase);
-        if (!complete) {
+        // Settles what only the removal above was needed for.
+        retryPendingCleanups(ragConfigId);
+        if (!complete || !stateStore.pendingCleanups(ragConfigId).isEmpty()) {
             throw new IllegalStateException("Not everything knowledge base " + ragConfigId + " ingested could be removed");
         }
     }
@@ -1838,10 +1843,17 @@ public class RagSourceIngestionService {
     }
 
     /**
+     * What a removal got rid of: the source's vectors, and its uploaded files (true
+     * when it has none).
+     */
+    private record Discarded(boolean vectors, boolean files) {
+    }
+
+    /**
      * Vectors and ingestion state first, then — for a file source — the files that
      * produced them.
      */
-    private boolean discardSourceContent(String ragConfigId, RagConfiguration knowledgeBase, IngestionSource source) {
+    private Discarded discardSourceContent(String ragConfigId, RagConfiguration knowledgeBase, IngestionSource source) {
         boolean removed = false;
         // The store failed (or the removal could not be confirmed): owed whatever the
         // files
@@ -1886,7 +1898,7 @@ public class RagSourceIngestionService {
                             ? "until the removal succeeds: it is retried on the knowledge base's next update or ingestion "
                                     + "run, and at startup, once the grant allows it."
                             : "— and the removal could not be recorded for a retry, so it has to be repeated by hand.");
-            return false;
+            return new Discarded(false, false);
         } catch (RuntimeException e) {
             removalFailed = true;
             // Where the failed removal addressed, not a fresh expansion: a variable
@@ -1895,7 +1907,8 @@ public class RagSourceIngestionService {
             LOGGER.errorf(e, "Could not remove what source %s put into knowledge base %s; its chunks stay "
                     + "retrievable", LogSanitizer.sanitize(source.getName()), LogSanitizer.sanitize(ragConfigId));
         }
-        if (listingFailed || !deleteFiles(ragConfigId, source, listed, null)) {
+        boolean filesRemoved = !listingFailed && deleteFiles(ragConfigId, source, listed, null);
+        if (!filesRemoved) {
             if (removed) {
                 // The vectors are gone and the files are not. Recorded with the vectors
                 // acknowledged, so a retry deletes the files — the file store used to fail
@@ -1915,7 +1928,75 @@ public class RagSourceIngestionService {
             // nothing would ever ask for them again once the store recovers.
             recordPendingCleanup(ragConfigId, knowledgeBase, source, false, failedAt);
         }
-        return removed;
+        return new Discarded(removed, filesRemoved);
+    }
+
+    /**
+     * The kind of a record that owes everything at a knowledge base's old location.
+     */
+    private static final String KNOWLEDGE_BASE_REMOVAL = "knowledge-base";
+
+    /**
+     * Records that everything {@code previous} addresses is to be removed, before a
+     * move to another vector store is saved: from the save on, nothing else knows
+     * where that was. Retried like any owed removal, and only acted on while the
+     * knowledge base is somewhere else.
+     *
+     * @return the record, or null for a store that needs none (in-memory)
+     * @throws IllegalStateException
+     *             when it could not be recorded, so that the move is not saved
+     */
+    public PendingCleanup oweKnowledgeBaseRemoval(String ragConfigId, RagConfiguration previous) {
+        if (previous.getStoreType() == null || "in-memory".equals(previous.getStoreType())) {
+            return null;
+        }
+        var marker = new IngestionSource();
+        marker.setId(KNOWLEDGE_BASE_REMOVAL);
+        marker.setName(KNOWLEDGE_BASE_REMOVAL);
+        marker.setType(KNOWLEDGE_BASE_REMOVAL);
+        try {
+            String destination = pipeline.destinationOf(ragConfigId, previous);
+            // Not a source's key: no source of the knowledge base is ever taken for it.
+            String key = ragConfigId + "::left@" + (destination != null ? destination : KnowledgeBaseStorage.locationKey(ragConfigId, previous));
+            var owed = new PendingCleanup(key, ragConfigId,
+                    jsonSerialization.serialize(deletionTarget(previous)), jsonSerialization.serialize(sourceIdentity(marker)),
+                    Instant.now(), destination, 0, null, false, UUID.randomUUID().toString(), null);
+            stateStore.recordPendingCleanup(owed);
+            return owed;
+        } catch (IOException e) {
+            throw new IllegalStateException("Could not record what knowledge base " + ragConfigId + " leaves behind", e);
+        }
+    }
+
+    /** Drops a record of {@link #oweKnowledgeBaseRemoval} that is owed no more. */
+    public void dropOwedRemoval(PendingCleanup owed) {
+        if (owed != null) {
+            clearPendingCleanup(owed);
+        }
+    }
+
+    private void retryKnowledgeBaseRemoval(PendingCleanup recorded, RagConfiguration target) {
+        String ragConfigId = recorded.ragConfigId();
+        try {
+            Optional<RagConfiguration> current = currentKnowledgeBase(ragConfigId);
+            // Moved back, or not moved yet: what is there is the knowledge base's own.
+            if (current.isEmpty() || !Objects.equals(KnowledgeBaseStorage.locationKey(ragConfigId, current.get()),
+                    KnowledgeBaseStorage.locationKey(ragConfigId, target))) {
+                if (recorded.destination() != null && IngestionPipeline.compareDestinations(recorded.destination(),
+                        pipeline.destinationOf(ragConfigId, target)) != IngestionPipeline.DestinationMatch.SAME) {
+                    LOGGER.errorf("The owed removal at the old location of knowledge base %s is held: its store parameters now "
+                            + "resolve to another destination", LogSanitizer.sanitize(ragConfigId));
+                    noteAttempt(recorded);
+                    return;
+                }
+                pipeline.removeAllVectors(ragConfigId, target);
+            }
+            clearPendingCleanup(recorded);
+        } catch (RuntimeException e) {
+            LOGGER.warnf("The documents knowledge base %s left in its old vector store are still owed a removal: %s",
+                    LogSanitizer.sanitize(ragConfigId), e.getClass().getSimpleName());
+            noteAttempt(recorded);
+        }
     }
 
     /**
@@ -2169,6 +2250,10 @@ public class RagSourceIngestionService {
             LOGGER.errorf("The owed cleanup %s of knowledge base %s is incomplete; it stays owed",
                     LogSanitizer.sanitize(recorded.cleanupKey()), LogSanitizer.sanitize(ragConfigId));
             noteAttempt(recorded);
+            return;
+        }
+        if (KNOWLEDGE_BASE_REMOVAL.equals(source.getType())) {
+            retryKnowledgeBaseRemoval(recorded, target);
             return;
         }
         if (recorded.vectorsRemoved()) {

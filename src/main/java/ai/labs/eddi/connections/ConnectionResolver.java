@@ -537,7 +537,7 @@ public class ConnectionResolver {
         try {
             connection = connectionRegistry.require(parsed);
         } catch (ConnectionException e) {
-            countLookupFailure(e);
+            countLookupFailure(e, PURPOSE_INGESTION);
             throw e;
         }
         Timer.Sample sample = meterRegistry == null ? null : Timer.start(meterRegistry);
@@ -2013,11 +2013,15 @@ public class ConnectionResolver {
      * omitted.
      */
     private void countLookupFailure(ConnectionException failure) {
+        countLookupFailure(failure, PURPOSE_CALL);
+    }
+
+    private void countLookupFailure(ConnectionException failure, String purpose) {
         if (meterRegistry == null) {
             return;
         }
         meterRegistry.counter("eddi.connection.resolve.count", "authType", "unknown", "binding", "unknown", "outcome",
-                failure.getReason().name().toLowerCase(Locale.ROOT), "purpose", PURPOSE_CALL).increment();
+                failure.getReason().name().toLowerCase(Locale.ROOT), "purpose", purpose).increment();
     }
 
     /**

@@ -728,9 +728,19 @@ public class IngestionPipeline {
             // so it concludes nothing about what is gone: INCREMENTAL coverage.
             boolean drainOnly = mode == Mode.INGEST && trigger == IngestionRun.Trigger.CONTINUATION;
             SourceRun sourceRun;
+            boolean drains = true;
             if (drainOnly) {
                 sourceRun = new SourceRun(WebCrawler.StopReason.COMPLETED, Coverage.INCREMENTAL, false, null, null,
                         null);
+                if (KnowledgeBaseAudience.readsPersonalAccount(source)) {
+                    // Listing nothing, a continuation would never see that another account
+                    // was linked, and would drain what the previous one queued.
+                    SourceRun stopped = checkLinkedAccount(connector, context, source, mode, collector);
+                    if (stopped != null) {
+                        sourceRun = stopped;
+                        drains = false;
+                    }
+                }
             } else {
                 sourceRun = discover(connector, context, source, mode, collector);
                 collector.flushQueue();
@@ -749,7 +759,9 @@ public class IngestionPipeline {
                 // drain then meets — a throttle, the deadline — says nothing about which
                 // documents exist.
                 collector.retryWithdrawals();
-                drain(connector, context, ragConfigId, source, sourceKey, runId, collector);
+                if (drains) {
+                    drain(connector, context, ragConfigId, source, sourceKey, runId, collector);
+                }
                 sourceRun = afterDrain(sourceRun, collector);
                 if (!collector.claimsKept) {
                     // cancelWork leaves this run's own claims alone and reports nothing
@@ -2543,6 +2555,38 @@ public class IngestionPipeline {
     }
 
     /**
+     * The account check of a run that lists nothing.
+     *
+     * @return null to go on, or how the run ends when the account could not be
+     *         asked for now: it then drains nothing. Any other failure fails the
+     *         run, which drains nothing either.
+     */
+    private SourceRun checkLinkedAccount(SourceConnector connector, SourceContext context, IngestionSource source, Mode mode,
+                                         Collector collector) {
+        List<Partition> partitions;
+        try {
+            partitions = connector.listPartitions(context);
+        } catch (SourceException e) {
+            if (e.error() instanceof SourceError.BudgetSpent) {
+                collector.onFailure(null, e.error());
+                return new SourceRun(WebCrawler.StopReason.BUDGET_EXHAUSTED, Coverage.PARTIAL, false,
+                        "the source's own budget stopped the run: " + e.error().reason(), null, null);
+            }
+            if (e.error() instanceof SourceError.Throttled throttled) {
+                collector.listingThrottled(throttled);
+                return new SourceRun(WebCrawler.StopReason.THROTTLED, Coverage.PARTIAL, false,
+                        "the source throttled its partition lookup", null, null);
+            }
+            throw new OperatorFailureException(e.getMessage(), e);
+        }
+        if (partitions.isEmpty()) {
+            throw new IllegalStateException("Source type '" + connector.type() + "' lists no partitions");
+        }
+        startOverForAnotherAccount(source, context.sourceKey(), partitions, mode, collector);
+        return null;
+    }
+
+    /**
      * A source that reads its owner's own drive names one drive, so another drive
      * than the recorded one means the owner has linked a different account. What
      * the first account held is removed before the new one is read. Waiting for a
@@ -2553,6 +2597,13 @@ public class IngestionPipeline {
      * The new drive is recorded last: until the removal succeeds, every run finds
      * the old one, tries again and reads nothing. Recorded on its own, because a
      * source with a folder scope keeps no cursor.
+     *
+     * <p>
+     * A run that was taken over deletes and resets nothing: it asks again once it
+     * holds the store, which can wait on a grant, and once more before the state is
+     * reset. Neither check fences the delete itself, so a takeover between the
+     * check and the store call can still remove what the successor wrote; its next
+     * run embeds that again.
      */
     private void startOverForAnotherAccount(IngestionSource source, String sourceKey, List<Partition> partitions, Mode mode,
                                             Collector collector) {
@@ -2574,13 +2625,22 @@ public class IngestionPipeline {
         LOGGER.infof("Source '%s' now reads another account; everything it stored from the previous one is removed",
                 LogSanitizer.sanitize(source.getName()));
         try {
-            collector.store().removeAll(metadataKey(METADATA_SOURCE_KEY).isEqualTo(sourceKey));
+            EmbeddingStore<TextSegment> store = collector.store();
+            if (!collector.stillOwnsRun(true)) {
+                throw new IllegalStateException("Another run took over this source");
+            }
+            // What the previous account queued is not to be read with the new one.
+            stateStore.cancelUnlistedWork(sourceKey, collector.runId);
+            store.removeAll(metadataKey(METADATA_SOURCE_KEY).isEqualTo(sourceKey));
         } catch (UnsupportedFeatureException e) {
             throw new OperatorFailureException("Another account was linked, and this vector store cannot delete what the previous one "
                     + "left. Remove this source and add it to a new knowledge base", e);
         }
+        if (!collector.stillOwnsRun(true)) {
+            throw new IllegalStateException("Another run took over this source");
+        }
         stateStore.invalidateContent(sourceKey);
-        stateStore.cursors(sourceKey).forEach(cursor -> stateStore.clearCursor(sourceKey, cursor.partitionId()));
+        stateStore.cursors(sourceKey).forEach(cursor -> stateStore.clearCursorOwnedBy(sourceKey, cursor.partitionId(), collector.runId));
         collector.cursorReset(CURSOR_RESET_PARTITION_REMOVED);
         stateStore.recordStoreFingerprint(accountKey(sourceKey), linked);
     }

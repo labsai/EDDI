@@ -129,23 +129,55 @@ public class RagStore extends AbstractResourceStore<RagConfiguration> implements
         } catch (ResourceNotFoundException e) {
             return;
         }
-        boolean live = resourceStore.hasCurrentVersionOnPrimary(id);
-        deleteAllPermanently(id);
-        if (!live) {
+        if (!resourceStore.hasCurrentVersionOnPrimary(id)) {
+            deleteAllPermanently(id);
             return;
         }
-        RagConfiguration blank = new RagConfiguration();
-        blank.setName("Erased personal knowledge base");
-        blank.setAudience(KnowledgeBaseAudience.OWNER);
-        blank.setStoreNamespace(KnowledgeBaseStorage.NAMESPACE_ID);
+        RagConfiguration blank = blank();
+        resourceStorage.removeHistory(id);
         try {
             for (int version = 1; version < newest; version++) {
                 resourceStorage.store(resourceStorage.newHistoryResourceFor(resourceStorage.newResource(id, version, blank), false));
             }
-            resourceStorage.createNew(resourceStorage.newResource(id, newest, blank));
+            // Last, and over the current record: until here it still names its owner,
+            // so an erasure that failed part way finds it again.
+            resourceStorage.store(resourceStorage.newResource(id, newest, blank));
         } catch (IOException e) {
             throw new ResourceStoreException(e.getLocalizedMessage(), e);
         }
+    }
+
+    @Override
+    public void holdForErasure(String id, String userId) throws ResourceStoreException {
+        int newest;
+        try {
+            newest = resourceStore.getNewestVersionIncludingDeleted(id);
+        } catch (ResourceNotFoundException e) {
+            return;
+        }
+        if (!resourceStore.hasCurrentVersionOnPrimary(id)) {
+            return;
+        }
+        RagConfiguration current;
+        try {
+            current = read(id, newest);
+        } catch (ResourceNotFoundException e) {
+            return;
+        }
+        current.setOwner(KnowledgeBaseAudience.beingErased(userId));
+        try {
+            resourceStorage.store(resourceStorage.newResource(id, newest, current));
+        } catch (IOException e) {
+            throw new ResourceStoreException(e.getLocalizedMessage(), e);
+        }
+    }
+
+    private static RagConfiguration blank() {
+        RagConfiguration blank = new RagConfiguration();
+        blank.setName("Erased personal knowledge base");
+        blank.setAudience(KnowledgeBaseAudience.OWNER);
+        blank.setStoreNamespace(KnowledgeBaseStorage.NAMESPACE_ID);
+        return blank;
     }
 
     private void normalizeLegacyChunkStrategy(RagConfiguration content) {

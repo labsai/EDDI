@@ -949,6 +949,14 @@ public class MongoResourceStorage<T> implements IResourceStorage<T> {
         historyCollection.deleteMany(scoped(historyRowsOf(id)));
     }
 
+    @Override
+    public void removeHistory(String id) {
+        if (!isStorableId(id)) {
+            return;
+        }
+        historyCollection.deleteMany(scoped(historyRowsOf(id)));
+    }
+
     /**
      * Checks the current collection on the primary, then removes the history rows.
      * Two steps without a transaction: see

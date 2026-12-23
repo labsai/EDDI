@@ -18,7 +18,7 @@ that person's OneDrive with their own `PER_USER` grant. Rules and limits:
 
 **Independent review:** it found that an administrator writing in the owner's conversation got answers, that
 moving the vector store stranded documents, and that a direct ingestion could finish after an erasure. These are
-fixed with tests. Moving the store now removes the documents from the old one first, and a copy or export made by
+fixed with tests. Moving the store now removes the documents from the old one, and a copy or export made by
 somebody else leaves the sources out. What was not changed is listed under known limits.
 
 **Also fixed:** a permanent delete that followed an ordinary delete of any knowledge base answered 404
@@ -65,11 +65,32 @@ somebody else leaves the sources out. What was not changed is listed under known
 
 **Known limits:** against a pgvector server that drops packets instead of refusing them, a borrow can wait 2 seconds
 for each idle pooled connection. A credential of no known shape pasted into a source's folder or filter field leaves
-an export as written. A move whose save fails loses documents that were ingested directly. If the old
+an export as written. If the old
 store cannot be reached at the moment a stopped run takes back its last chunks, they stay there and an ERROR names
 the run. The note to the model that a knowledge base was not searched is marked as retrieved content, like
-the rest of the context. An erasure is several steps, not one transaction; a failed one can be repeated until the
-stored versions are blanked.
+the rest of the context. An erasure is several steps, not one transaction; a failed one can be repeated. A run
+taken over between the account check and its delete can still remove what the successor wrote; the successor's next
+run embeds it again.
+
+**Review of the pull request** (CodeRabbit). Fixed, each with a test:
+
+- Ingestion status and warnings were readable with VIEW. They are the owner's now.
+- An erasure that failed late could not be repeated (the owner was gone already), a failed rewrite of the stored
+  versions could lose the knowledge base's id, and files that could not be deleted did not fail it. The owner is
+  marked `erasure-pending:<userId>` (a reserved principal) until everything is gone.
+- A move removed from the old store before the save, so a failed save lost documents ingested directly. It saves
+  first; a removal that fails stays owed and is retried, and the move is not refused because the old store is down.
+- A run that only continued queued work did not check whether another account was linked.
+- An export kept a `?api_key=` value in a restored crawl filter or path.
+- A SharePoint path restriction was dropped when the ingestion state could not be read (same for Drive), an
+  exclusion of the library's root by id did not apply to named folders, and a root named by id was not retrievable.
+- A failed connection lookup during ingestion was counted as `purpose=call`.
+
+Deleting a personal knowledge base stays open to whoever may delete the configuration (a leaver's, say); it reads
+nothing.
+
+**Older servers** ignore `audience`, `owner` and the folder scope: see
+[the upgrade notes](../upgrading-from-6.5.md#personal-knowledge-bases-and-sharepoint-folder-scopes-need-every-node-on-68).
 
 **Not tested** against a live tenant. Google "My Drive" stays refused.
 

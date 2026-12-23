@@ -28,6 +28,12 @@ public final class KnowledgeBaseAudience {
     public static final String OWNER = "OWNER";
 
     /**
+     * What the owner of a knowledge base is prefixed with while it is being erased.
+     * No principal carries it ({@code ReservedPrincipals}), so it is nobody's.
+     */
+    public static final String BEING_ERASED_PREFIX = "erasure-pending:";
+
+    /**
      * References that only an administrator or a connection's owner can repoint.
      */
     private static final Pattern CREDENTIAL_REFERENCE = Pattern
@@ -50,6 +56,16 @@ public final class KnowledgeBaseAudience {
     /** Whether {@code principal} is the recorded owner; false when none is. */
     public static boolean isOwnedBy(RagConfiguration config, String principal) {
         return config != null && principal != null && !principal.isBlank() && principal.equals(config.getOwner());
+    }
+
+    /** The owner recorded while {@code userId}'s knowledge base is being erased. */
+    public static String beingErased(String userId) {
+        return BEING_ERASED_PREFIX + userId;
+    }
+
+    /** Whether an erasure of {@code userId} began here and has not finished. */
+    public static boolean isBeingErasedFor(RagConfiguration config, String userId) {
+        return config != null && userId != null && !userId.isBlank() && beingErased(userId).equals(config.getOwner());
     }
 
     /** Whether a source reads the knowledge base owner's own account. */

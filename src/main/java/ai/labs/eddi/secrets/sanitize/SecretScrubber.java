@@ -484,8 +484,8 @@ public class SecretScrubber {
      * Collects, before the walk, how to put each value at one of the
      * {@link #SOURCE_LOCATOR_PATHS} back after it. The walk edits the document in
      * place, so the containers stay the same objects. A URL is left to the walk,
-     * which takes a credential out of it part by part, and a token that is a
-     * credential by its shape is still redacted.
+     * which takes a credential out of it part by part. A value put back has had the
+     * name-bound and shape rules applied ({@link #locatorValue}).
      */
     private static void sourceLocators(JsonNode node, String pattern, List<Runnable> restore) {
         if (node instanceof ObjectNode object) {
@@ -517,9 +517,19 @@ public class SecretScrubber {
         return value.isTextual() && SOURCE_LOCATOR_PATHS.contains(path) && !looksLikeUrl(value.asText());
     }
 
+    /**
+     * A locator as it leaves the export: only the entropy decision is waived. A
+     * credential named as one — in a query string, or as {@code api_key=…} — is
+     * redacted there as anywhere, and so is a token with a credential's shape.
+     */
     private static TextNode locatorValue(String value) {
-        String redacted = redactCredentialShapes(value);
-        return new TextNode(redacted == null ? value : redacted);
+        String result = redactCredentialQueryValues(value);
+        String named = redactFreeText(result);
+        if (named != null) {
+            result = named;
+        }
+        String shaped = redactCredentialShapes(result);
+        return new TextNode(shaped == null ? result : shaped);
     }
 
     /**

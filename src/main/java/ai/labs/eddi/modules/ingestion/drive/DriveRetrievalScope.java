@@ -48,6 +48,19 @@ public record DriveRetrievalScope(String driveId, Set<String> roots, Set<String>
     /** Stands for a SharePoint library's root folder. */
     static final String LIBRARY_ROOT = "root";
 
+    /** The recorded key of a library root that the configuration names by id. */
+    public static final String RECORDED_ROOT = "library-root";
+
+    /** A marker no chain can hold: a scope with it admits no chunk at all. */
+    private static final String NOTHING = "/nothing/";
+
+    /**
+     * The scope of a source whose restriction cannot be told: it admits nothing.
+     */
+    public static DriveRetrievalScope nothing() {
+        return new DriveRetrievalScope(NOTHING, Set.of(), Set.of(), null);
+    }
+
     /**
      * The scope of a source.
      *
@@ -65,7 +78,28 @@ public record DriveRetrievalScope(String driveId, Set<String> roots, Set<String>
      * stands for it.
      */
     public static DriveRetrievalScope of(Microsoft365FilesSource files, String recordedState) {
-        return of(LIBRARY_ROOT, files.getFolders(), files.getExcludeFolders(), files.isIncludeSubfolders(), recordedState);
+        DriveRetrievalScope scope = of(LIBRARY_ROOT, files.getFolders(), files.getExcludeFolders(), files.isIncludeSubfolders(),
+                recordedState);
+        String rootId = DriveScope.recordedPaths(recordedState).get(RECORDED_ROOT);
+        return rootId == null ? scope : scope.withRootNamed(rootId);
+    }
+
+    /**
+     * A configuration that names the library's root by its id means the same folder
+     * as {@value #LIBRARY_ROOT}, which is what stands for it here.
+     */
+    private DriveRetrievalScope withRootNamed(String rootId) {
+        return new DriveRetrievalScope(driveId, renamed(roots, rootId), excluded, renamed(parents, rootId));
+    }
+
+    private Set<String> renamed(Set<String> ids, String rootId) {
+        if (ids == null || !ids.contains(rootId)) {
+            return ids;
+        }
+        Set<String> renamed = new LinkedHashSet<>(ids);
+        renamed.remove(rootId);
+        renamed.add(driveId);
+        return Set.copyOf(renamed);
     }
 
     /**
@@ -136,6 +170,9 @@ public record DriveRetrievalScope(String driveId, Set<String> roots, Set<String>
      *            written before chains were recorded, which is kept
      */
     public boolean admits(String chain) {
+        if (NOTHING.equals(driveId)) {
+            return false;
+        }
         if (chain == null || !chain.startsWith("/")) {
             return true;
         }

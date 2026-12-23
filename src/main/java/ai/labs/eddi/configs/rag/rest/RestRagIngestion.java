@@ -358,6 +358,24 @@ public class RestRagIngestion implements IRestRagIngestion {
         // The service answers only for an ingestion of *this* RAG config: an ingestion
         // id is global, so an id of another knowledge base is unknown here.
         resourceAccessGuard.requireAccess(ragConfigId, AccessLevel.VIEW, "RAG configuration");
+        // VIEW is not enough for a personal knowledge base, whose statuses and
+        // warnings are its owner's: it is resolved as for any other request, which
+        // refuses everybody else. A deleted one has no version to judge, and is not
+        // answered about.
+        IResourceStore.IResourceId current;
+        try {
+            current = restRagStore.getCurrentResourceId(ragConfigId);
+        } catch (IResourceStore.ResourceNotFoundException e) {
+            current = null;
+        }
+        if (current == null || current.getVersion() == null) {
+            return Response.status(Response.Status.NOT_FOUND)
+                    .entity(Map.of("error", "RAG configuration not found: " + ragConfigId)).build();
+        }
+        ResolvedSource knowledgeBase = resolveKnowledgeBase(ragConfigId, current.getVersion());
+        if (knowledgeBase.error() != null) {
+            return knowledgeBase.error();
+        }
         String status = ragIngestionService.getStatus(ragConfigId, ingestionId);
         if (RagIngestionService.STATUS_UNKNOWN.equals(status)) {
             // Never started for this knowledge base, or its status has already expired. A

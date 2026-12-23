@@ -21,13 +21,16 @@ import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.mockito.InOrder;
 
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -44,13 +47,13 @@ class PersonalIngestionInFlightTest {
 
     private final EmbeddingStore<TextSegment> vectors = mock(EmbeddingStore.class);
     private final IRagStore ragStore = mock(IRagStore.class);
+    private final EmbeddingModel model = mock(EmbeddingModel.class);
     private RagIngestionService service;
 
     @BeforeEach
     void setUp() throws Exception {
         var models = mock(EmbeddingModelFactory.class);
         var stores = mock(EmbeddingStoreFactory.class);
-        EmbeddingModel model = mock(EmbeddingModel.class);
         when(model.embedAll(any())).thenReturn(Response.from(List.of(Embedding.from(new float[]{0.1f}))));
         when(models.getOrCreate(any(), any(), any())).thenReturn(model);
         when(stores.getOrCreateForIngestion(anyString(), any(), any())).thenReturn(vectors);
@@ -75,6 +78,25 @@ class PersonalIngestionInFlightTest {
         return "timeout";
     }
 
+    /** What happens to the stored configuration while the provider answers. */
+    private void whileEmbedding(Change change) {
+        when(model.embedAll(any())).thenAnswer(invocation -> {
+            change.apply();
+            return Response.from(List.of(Embedding.from(new float[]{0.1f})));
+        });
+    }
+
+    private interface Change {
+        void apply() throws Exception;
+    }
+
+    /** Written first, then taken out: not merely refused beforehand. */
+    private void takenOutAfterTheWrite() {
+        InOrder order = inOrder(vectors);
+        order.verify(vectors).addAll(anyList(), anyList());
+        order.verify(vectors).removeAll(any(Filter.class));
+    }
+
     @Test
     @DisplayName("stays when the knowledge base is still the owner's")
     void stays() throws Exception {
@@ -86,9 +108,10 @@ class PersonalIngestionInFlightTest {
     @Test
     @DisplayName("is taken out again when it was erased")
     void erased() throws Exception {
-        when(ragStore.read(KB, 1)).thenReturn(new RagConfiguration());
+        when(ragStore.read(KB, 1)).thenReturn(PersonalKnowledgeBases.ownedBy("alice"));
+        whileEmbedding(() -> when(ragStore.read(KB, 1)).thenReturn(new RagConfiguration()));
         assertTrue(ingest().startsWith("failed"));
-        verify(vectors).removeAll(any(Filter.class));
+        takenOutAfterTheWrite();
     }
 
     @Test
@@ -96,16 +119,18 @@ class PersonalIngestionInFlightTest {
     void moved() throws Exception {
         RagConfiguration elsewhere = PersonalKnowledgeBases.ownedBy("alice");
         elsewhere.setStoreType("qdrant");
-        when(ragStore.read(KB, 1)).thenReturn(elsewhere);
+        when(ragStore.read(KB, 1)).thenReturn(PersonalKnowledgeBases.ownedBy("alice"));
+        whileEmbedding(() -> when(ragStore.read(KB, 1)).thenReturn(elsewhere));
         assertTrue(ingest().startsWith("failed"));
-        verify(vectors).removeAll(any(Filter.class));
+        takenOutAfterTheWrite();
     }
 
     @Test
     @DisplayName("and when it was deleted")
     void deleted() throws Exception {
-        when(ragStore.getCurrentResourceId(KB)).thenThrow(new IResourceStore.ResourceNotFoundException("gone"));
+        when(ragStore.read(KB, 1)).thenReturn(PersonalKnowledgeBases.ownedBy("alice"));
+        whileEmbedding(() -> when(ragStore.getCurrentResourceId(KB)).thenThrow(new IResourceStore.ResourceNotFoundException("gone")));
         assertTrue(ingest().startsWith("failed"));
-        verify(vectors).removeAll(any(Filter.class));
+        takenOutAfterTheWrite();
     }
 }

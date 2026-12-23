@@ -69,8 +69,9 @@ class PersonalKnowledgeBaseGdprParticipantTest {
         assertEquals(1, participant.erase("alice"));
         var order = inOrder(store, sources);
         order.verify(sources).eraseContent(ALICES, alices);
-        order.verify(store).blankForErasure(ALICES);
+        order.verify(store).holdForErasure(ALICES, "alice");
         order.verify(sources).eraseContent(ALICES, alices);
+        order.verify(store).blankForErasure(ALICES);
         assertEquals("Erased personal knowledge base", listed.getName());
         verify(store, never()).blankForErasure(BOBS);
         verify(sources, never()).eraseContent(eq(BOBS), any());

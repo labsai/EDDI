@@ -234,16 +234,17 @@ class KnowledgeBaseOwnerGuardTest {
     }
 
     @Test
-    @DisplayName("moving to another vector store removes the documents from the old one first, or saves nothing")
+    @DisplayName("moving to another vector store saves first, then removes the documents from the old one")
     void moveLeavesNothingBehind() throws Exception {
         when(ragStore.read(KB, 1)).thenAnswer(invocation -> storedIn("in-memory"));
         doThrow(new IllegalStateException("down")).when(stores).removeKnowledgeBaseVectors(any(), any());
-        assertThrows(ServiceUnavailableException.class, () -> rest.updateRag(KB, 1, storedIn("pgvector")));
-        verify(ragStore, never()).update(anyString(), anyInt(), any());
-
-        doReturn(null).when(stores).removeKnowledgeBaseVectors(any(), any());
+        // The move is saved; what the old store still holds stays owed.
         rest.updateRag(KB, 1, storedIn("pgvector"));
-        verify(ragStore).update(anyString(), anyInt(), any());
+
+        InOrder order = inOrder(ragStore, stores);
+        order.verify(ragStore).update(anyString(), anyInt(), any());
+        order.verify(stores).removeKnowledgeBaseVectors(any(), any());
+        verify(sources, never()).dropOwedRemoval(any());
     }
 
     @Test
@@ -276,28 +277,30 @@ class KnowledgeBaseOwnerGuardTest {
     }
 
     @Test
-    @DisplayName("a move forgets what was embedded before it removes it, and stops a running source before the second removal")
+    @DisplayName("a move forgets what was embedded, saves, stops a running source and only then removes")
     void moveOrder() throws Exception {
         when(ragStore.read(KB, 1)).thenAnswer(invocation -> storedIn("qdrant"));
         rest.updateRag(KB, 1, storedIn("pgvector"));
         InOrder order = inOrder(sources, stores, ragStore);
         order.verify(sources).forgetContent(any(), any());
-        order.verify(stores).removeKnowledgeBaseVectors(any(), any());
         order.verify(ragStore).update(anyString(), anyInt(), any());
         order.verify(sources).forgetStateAfterRename(any(), any());
         order.verify(stores).removeKnowledgeBaseVectors(any(), any());
         order.verify(sources).forgetContent(any(), any());
+        verify(stores, times(1)).removeKnowledgeBaseVectors(any(), any());
+        InOrder owed = inOrder(sources, ragStore);
+        owed.verify(sources).oweKnowledgeBaseRemoval(any(), any());
+        owed.verify(ragStore).update(anyString(), anyInt(), any());
     }
 
     @Test
-    @DisplayName("a move whose save fails has the sources read everything again, and stops a running one")
-    void failedSaveForgetsAgain() throws Exception {
+    @DisplayName("a move whose save fails removes nothing")
+    void failedSaveRemovesNothing() throws Exception {
         when(ragStore.read(KB, 1)).thenAnswer(invocation -> storedIn("qdrant"));
         when(ragStore.update(anyString(), anyInt(), any())).thenThrow(new IResourceStore.ResourceModifiedException("changed"));
         assertThrows(Exception.class, () -> rest.updateRag(KB, 1, storedIn("pgvector")));
-        InOrder order = inOrder(sources, ragStore);
-        order.verify(ragStore).update(anyString(), anyInt(), any());
-        order.verify(sources).forgetStateAfterRename(any(), any());
+        verify(stores, never()).removeKnowledgeBaseVectors(any(), any());
+        verify(sources).dropOwedRemoval(any());
     }
 
     @Test

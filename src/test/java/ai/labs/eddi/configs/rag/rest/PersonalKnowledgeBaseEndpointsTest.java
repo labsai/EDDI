@@ -7,6 +7,7 @@ package ai.labs.eddi.configs.rag.rest;
 import ai.labs.eddi.configs.rag.IRestRagIngestion.KnowledgeBaseSearch;
 import ai.labs.eddi.configs.rag.IRestRagStore;
 import ai.labs.eddi.configs.rag.PersonalKnowledgeBases;
+import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.engine.security.spaces.SpaceReferenceGuard;
 import ai.labs.eddi.modules.ingestion.files.IngestedFileService;
@@ -41,10 +42,12 @@ class PersonalKnowledgeBaseEndpointsTest {
     private final RagSourceIngestionService sources = mock(RagSourceIngestionService.class);
     private final KnowledgeBaseInspector inspector = mock(KnowledgeBaseInspector.class);
     private RestRagIngestion rest;
+    private IRestRagStore configs;
 
     @BeforeEach
     void setUp() {
         IRestRagStore store = mock(IRestRagStore.class);
+        configs = store;
         when(store.readRag(eq(KB), anyInt())).thenAnswer(invocation -> PersonalKnowledgeBases.ownedBy("alice"));
         rest = new RestRagIngestion(store, documents, sources, mock(IngestedFileService.class), inspector,
                 mock(ResourceAccessGuard.class), mock(SpaceReferenceGuard.class));
@@ -67,5 +70,16 @@ class PersonalKnowledgeBaseEndpointsTest {
             assertThrows(ForbiddenException.class, call);
         }
         verifyNoInteractions(documents, sources, inspector);
+    }
+
+    @Test
+    @DisplayName("the status of a direct ingestion, warning included, is the owner's")
+    void statusIsTheOwners() throws Exception {
+        var current = mock(IResourceStore.IResourceId.class);
+        when(current.getVersion()).thenReturn(1);
+        when(configs.getCurrentResourceId(KB)).thenReturn(current);
+
+        assertThrows(ForbiddenException.class, () -> rest.getIngestionStatus(KB, "ing-1"));
+        verifyNoInteractions(documents);
     }
 }

@@ -18,6 +18,7 @@ import ai.labs.eddi.integrations.microsoft.graph.GraphCall;
 import ai.labs.eddi.integrations.microsoft.graph.GraphClient;
 import ai.labs.eddi.integrations.microsoft.graph.GraphException;
 import ai.labs.eddi.modules.ingestion.IngestionPipeline.Mode;
+import ai.labs.eddi.modules.ingestion.IIngestionStateStore.IngestionRun;
 import ai.labs.eddi.modules.ingestion.connector.SourceConnectors;
 import ai.labs.eddi.modules.ingestion.connector.SourceContext;
 import ai.labs.eddi.modules.ingestion.connector.SourceException;
@@ -42,6 +43,8 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -51,6 +54,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -77,6 +81,8 @@ class PersonalOneDrivePipelineTest {
     private String drive = "alice-drive";
     private GraphException refusal;
     private String unreadable;
+    private final InMemoryIngestionStateStore stateStore = new InMemoryIngestionStateStore();
+    private Runnable whileStoreIsAcquired;
 
     @SuppressWarnings("unchecked")
     @BeforeEach
@@ -85,7 +91,18 @@ class PersonalOneDrivePipelineTest {
         var models = mock(EmbeddingModelFactory.class);
         EmbeddingModel model = mock(EmbeddingModel.class);
         when(stores.getOrCreate(anyString(), any(RagConfiguration.class), any())).thenReturn(vectors);
-        when(stores.getOrCreateForIngestion(anyString(), any(RagConfiguration.class), any())).thenReturn(vectors);
+        doAnswer(invocation -> {
+            if (whileStoreIsAcquired != null) {
+                whileStoreIsAcquired.run();
+            }
+            return null;
+        }).when(stores).requireGranted(any(), any(), any());
+        when(stores.getOrCreateForIngestion(anyString(), any(RagConfiguration.class), any())).thenAnswer(invocation -> {
+            if (whileStoreIsAcquired != null) {
+                whileStoreIsAcquired.run();
+            }
+            return vectors;
+        });
         when(models.getOrCreate(any(RagConfiguration.class), any(EmbeddingInputType.class), any())).thenReturn(model);
         when(model.embedAll(any())).thenAnswer(invocation -> Response
                 .from(Collections.nCopies(((List<TextSegment>) invocation.getArgument(0)).size(), Embedding.from(new float[]{0.1f}))));
@@ -97,7 +114,7 @@ class PersonalOneDrivePipelineTest {
         });
         var extractors = new DocumentExtractors(List.of(new PlainTextExtractor()));
         connector = new Microsoft365FilesSourceConnector(graph, extractors, JSON);
-        pipeline = new IngestionPipeline(SourceConnectors.of(connector), new HtmlToMarkdownConverter(), new InMemoryIngestionStateStore(),
+        pipeline = new IngestionPipeline(SourceConnectors.of(connector), new HtmlToMarkdownConverter(), stateStore,
                 extractors, models, stores, new SimpleMeterRegistry());
         Instance<AuditLedgerService> instance = mock(Instance.class);
         when(instance.isResolvable()).thenReturn(true);
@@ -187,6 +204,46 @@ class PersonalOneDrivePipelineTest {
         unreadable = "/children";
         run(Mode.INGEST);
         assertTrue(vectors.segmentsOf("alice-drive-doc").isEmpty());
+    }
+
+    @Test
+    @DisplayName("a continuation run notices a new account before it drains anything")
+    void continuationChecksTheAccountFirst() {
+        run(Mode.INGEST);
+        String sourceKey = IngestionPipeline.stateKey(KB, mine.getSources().getFirst());
+        String runId = stateStore.startRun(sourceKey).orElseThrow();
+        stateStore.enqueueWork(sourceKey, runId, new IngestionWorkQueue.WorkRequest("alice-drive-queued", "v", "{}"), Instant.now());
+        stateStore.releaseClaims(sourceKey, runId);
+        stateStore.finishRun(new IngestionRun(runId, sourceKey, IngestionRun.Status.COMPLETED,
+                Instant.now(), Instant.now(), 0, 0, 0, 0, 0, 0, 0.0, null, 0, null, IngestionRun.Trigger.MANUAL, 0, null));
+        drive = "work-drive";
+
+        pipeline.run(KB, mine, mine.getSources().getFirst(), Mode.INGEST, null, IngestionRun.Trigger.CONTINUATION);
+
+        assertTrue(vectors.segmentsOf("alice-drive-doc").isEmpty(), "nothing of the previous account stays answerable");
+        assertEquals(0, stateStore.workCounts(sourceKey, Instant.now()).outstanding(), "and nothing of it is queued");
+    }
+
+    @Test
+    @DisplayName("a run that lost the source while it acquired the store removes nothing")
+    void takeoverDuringStoreAcquisition() {
+        run(Mode.INGEST);
+        String sourceKey = IngestionPipeline.stateKey(KB, mine.getSources().getFirst());
+        drive = "work-drive";
+        var takenOver = new AtomicBoolean();
+        // Only while the account check asks for the store: earlier the run itself
+        // would notice, and the test would prove nothing.
+        whileStoreIsAcquired = () -> {
+            if (StackWalker.getInstance().walk(frames -> frames.anyMatch(f -> f.getMethodName().equals("startOverForAnotherAccount")))) {
+                takenOver.set(true);
+                stateStore.purgeSource(sourceKey);
+            }
+        };
+
+        run(Mode.INGEST);
+
+        assertTrue(takenOver.get(), "the takeover happened while the store was being acquired");
+        assertFalse(vectors.segmentsOf("alice-drive-doc").isEmpty());
     }
 
     @Test

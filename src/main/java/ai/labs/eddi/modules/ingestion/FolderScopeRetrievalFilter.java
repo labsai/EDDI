@@ -5,6 +5,7 @@
 package ai.labs.eddi.modules.ingestion;
 
 import ai.labs.eddi.configs.rag.model.IngestionSource;
+import ai.labs.eddi.configs.rag.model.IngestionSource.DriveFolder;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.modules.ingestion.connector.SourceMetadataKeys;
 import ai.labs.eddi.modules.ingestion.drive.DriveRetrievalScope;
@@ -14,7 +15,9 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -64,8 +67,16 @@ public class FolderScopeRetrievalFilter {
             try {
                 recorded = stateStore.resolvedScope(sourceKey).orElse(null);
             } catch (RuntimeException e) {
-                // Without the resolved paths only the scope's ids apply; better than
-                // failing the turn.
+                if (namesAPath(source)) {
+                    // What the path resolved to cannot be told, and a restriction that was
+                    // applied a moment ago must not be dropped: nothing of this source is
+                    // returned until the state can be read again.
+                    LOGGER.warnf(e, "Could not read the resolved folder scope of source '%s'; nothing of it is retrieved",
+                            LogSanitizer.sanitize(source.getName()));
+                    scopes.put(sourceKey, DriveRetrievalScope.nothing());
+                    continue;
+                }
+                // A scope of folder ids needs no state.
                 LOGGER.warnf(e, "Could not read the resolved folder scope of source '%s'",
                         LogSanitizer.sanitize(source.getName()));
             }
@@ -77,6 +88,16 @@ public class FolderScopeRetrievalFilter {
             }
         }
         return new Scopes(scopes);
+    }
+
+    /** Whether the scope rests on a folder named by its path. */
+    private static boolean namesAPath(IngestionSource source) {
+        boolean drive = IngestionSource.TYPE_GOOGLE_DRIVE.equals(source.getType());
+        List<DriveFolder> folders = new ArrayList<>(drive
+                ? source.getGoogleDrive().includedFolders()
+                : source.getMicrosoft365Files().getFolders());
+        folders.addAll(drive ? source.getGoogleDrive().getExcludeFolders() : source.getMicrosoft365Files().getExcludeFolders());
+        return folders.stream().anyMatch(folder -> (folder.getId() == null || folder.getId().isBlank()) && folder.getPath() != null);
     }
 
     /** Whether a source is of a type that has a folder scope to apply. */

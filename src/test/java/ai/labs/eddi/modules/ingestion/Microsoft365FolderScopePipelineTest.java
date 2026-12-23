@@ -470,6 +470,48 @@ class Microsoft365FolderScopePipelineTest {
     }
 
     @Test
+    @DisplayName("excluding the library's root excludes everything, also with folders named below it")
+    void rootExclusionAppliesToNamedFolders() {
+        files().setFolders(paths("Policies"));
+        files().setExcludeFolders(List.of(DriveFolder.ofId("ROOT")));
+
+        assertEquals(IngestionReport.Outcome.FAILED, run().outcome());
+        assertEquals(Set.of(), held());
+    }
+
+    @Test
+    @DisplayName("the library's root named by its id is the root at retrieval too")
+    void rootNamedByIdIsRetrievable() {
+        files().setFolders(List.of(DriveFolder.ofId("ROOT")));
+        completed();
+
+        assertTrue(retrievable("top"));
+        assertTrue(retrievable("pol"));
+
+        files().setIncludeSubfolders(false);
+        completed();
+        assertTrue(retrievable("top"));
+    }
+
+    @Test
+    @DisplayName("an unreadable ingestion state does not lift a restriction that rests on a path")
+    void unreadableStateFailsClosed() {
+        files().setFolders(paths("Policies"));
+        completed();
+        var chunk = embeddingStore.segmentsOf("pol").getFirst().metadata();
+        var knowledgeBase = new RagConfiguration();
+        knowledgeBase.setSources(List.of(source));
+        var broken = mock(IIngestionStateStore.class);
+        when(broken.resolvedScope(anyString())).thenThrow(new IllegalStateException("database down"));
+
+        assertFalse(new FolderScopeRetrievalFilter(broken).forKnowledgeBase(KB, knowledgeBase).admits(chunk));
+
+        files().setFolders(List.of(DriveFolder.ofId("POL")));
+        assertTrue(new FolderScopeRetrievalFilter(broken).forKnowledgeBase(KB, knowledgeBase).admits(chunk),
+                "ids need no state");
+    }
+
+    @Test
     @DisplayName("a shortcut into another library is not followed")
     void shortcutsAreNotFollowed() {
         shortcuts.add("HR");

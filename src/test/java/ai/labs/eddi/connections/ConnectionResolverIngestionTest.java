@@ -92,6 +92,16 @@ class ConnectionResolverIngestionTest {
     }
 
     @Test
+    @DisplayName("a connection that cannot be found is counted as an ingestion failure")
+    void lookupFailureKeepsThePurpose() {
+        when(registry.require(any(ConnectionReference.class))).thenThrow(new ConnectionException(Reason.NOT_CONNECTED, "removed"));
+
+        assertThrows(ConnectionException.class, () -> resolve(GRAPH, SOURCE));
+        assertEquals(1.0, meters.counter("eddi.connection.resolve.count", "authType", "unknown", "binding", "unknown", "outcome",
+                "not_connected", "purpose", "ingestion").count());
+    }
+
+    @Test
     @DisplayName("uses the grant of the person who saved the source")
     void usesTheOwnersGrant() {
         assertEquals("Bearer alices-token", resolve(GRAPH, SOURCE).headerValue());

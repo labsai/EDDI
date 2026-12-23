@@ -156,6 +156,18 @@ public interface IResourceStorage<T> {
         throw new UnsupportedOperationException("removeHistoryIfNoCurrentVersion is not supported by " + getClass().getSimpleName());
     }
 
+    /**
+     * Removes {@code id}'s version history and nothing else, whether or not it has
+     * a current version. For an erasure that rewrites the history of a resource
+     * which stays: {@link #store(IHistoryResource)} does not overwrite a row that
+     * exists.
+     * <p>
+     * The default refuses: only the MongoDB and PostgreSQL backends implement it.
+     */
+    default void removeHistory(String id) {
+        throw new UnsupportedOperationException("removeHistory is not supported by " + getClass().getSimpleName());
+    }
+
     IHistoryResource<T> readHistory(String id, Integer version);
 
     IHistoryResource<T> readHistoryLatest(String id);

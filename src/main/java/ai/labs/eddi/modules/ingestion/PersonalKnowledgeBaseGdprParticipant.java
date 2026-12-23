@@ -30,8 +30,8 @@ import java.util.Set;
  * What such a knowledge base holds is removed first, then every stored version
  * of its configuration is replaced by an empty one without an owner. The id
  * stays, because a workflow that names a missing knowledge base no longer
- * deploys. Content first, so a removal that fails leaves the owner recorded and
- * the erasure can be repeated.
+ * deploys. The person stays recorded until the last removal succeeded, so a
+ * failed erasure can be repeated.
  */
 @ApplicationScoped
 public class PersonalKnowledgeBaseGdprParticipant implements IGdprParticipant {
@@ -64,10 +64,12 @@ public class PersonalKnowledgeBaseGdprParticipant implements IGdprParticipant {
             try {
                 sources.eraseContent(owned.getKey(), owned.getValue());
                 blankDescriptor(owned.getKey());
-                // Last of what can be repeated: afterwards nothing names the person.
-                ragStore.blankForErasure(owned.getKey());
-                // Again: a run in flight could still write between the two.
+                // Nobody's from here on, so a run in flight keeps nothing more.
+                ragStore.holdForErasure(owned.getKey(), userId);
+                // Again: a run could still write between the first sweep and that.
                 sources.eraseContent(owned.getKey(), owned.getValue());
+                // Last, once everything is gone: afterwards nothing names the person.
+                ragStore.blankForErasure(owned.getKey());
                 erased++;
             } catch (Exception e) {
                 failed.add(owned.getKey() + " (" + e.getClass().getSimpleName() + ")");
@@ -126,7 +128,7 @@ public class PersonalKnowledgeBaseGdprParticipant implements IGdprParticipant {
         Map<String, RagConfiguration> owned = new LinkedHashMap<>();
         for (String id : ids) {
             RagConfiguration newest = ragStore.readNewestIncludingDeleted(id);
-            if (KnowledgeBaseAudience.isOwnedBy(newest, userId)) {
+            if (KnowledgeBaseAudience.isOwnedBy(newest, userId) || KnowledgeBaseAudience.isBeingErasedFor(newest, userId)) {
                 owned.put(id, newest);
             }
         }
