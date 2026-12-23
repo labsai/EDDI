@@ -93,7 +93,7 @@ class PostgresTenantQuotaStoreTest {
 
             sut.getQuota(TENANT_ID);
 
-            verify(statement, times(2)).execute(anyString());
+            verify(statement, times(4)).execute(anyString());
         }
 
         @Test
@@ -104,8 +104,8 @@ class PostgresTenantQuotaStoreTest {
             sut.getQuota(TENANT_ID);
             sut.getQuota(TENANT_ID);
 
-            // Statement.execute called only 2 times (for the 2 CREATE TABLE statements)
-            verify(statement, times(2)).execute(anyString());
+            // Statement.execute called only 4 times (3 CREATE TABLE, 1 CREATE INDEX)
+            verify(statement, times(4)).execute(anyString());
         }
 
         /**
@@ -904,8 +904,8 @@ class PostgresTenantQuotaStoreTest {
             // Trigger ensureSchema + bootstrap
             bootstrapStore.getQuota("any");
 
-            // CREATE TABLE x2 + bootstrap INSERT + getQuota SELECT
-            verify(statement, times(2)).execute(anyString());
+            // CREATE TABLE x3 + CREATE INDEX + bootstrap INSERT + getQuota SELECT
+            verify(statement, times(4)).execute(anyString());
             verify(preparedStatement, atLeastOnce()).executeUpdate();
 
             // Assert the bootstrap used ON CONFLICT DO NOTHING (not DO UPDATE)
