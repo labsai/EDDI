@@ -22,6 +22,7 @@ import ai.labs.eddi.engine.groups.budget.TeamBudgetSnapshot;
 import ai.labs.eddi.engine.internal.GroupConversationService;
 import ai.labs.eddi.engine.internal.groups.GroupSigningGuard;
 import ai.labs.eddi.engine.internal.groups.GroupSigningGuard.RecordedFeedback;
+import ai.labs.eddi.engine.security.EmailApprovalGate;
 import ai.labs.eddi.modules.templating.ITemplatingEngine;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
@@ -32,6 +33,7 @@ import org.mockito.ArgumentCaptor;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -139,6 +141,48 @@ class TeamCadenceServiceTest {
         assertFalse(result.isSuccess(), "a forged cadence schedule must fail, so it dead-letters where an operator sees it");
         assertTrue(result.error().contains("not the one registered"), result.error());
         verify(groupConversationService, never()).prepareCadenceDiscussion(any(), any(), any(), any(), any(), any());
+    }
+
+    /** The gate bound while the discussion of a fire with this metadata is made. */
+    private Map<String, Object> gateOfTheDiscussion(Object storedGate) throws Exception {
+        workspace(cadence(1, null), new TaskItem("Do it", "", 1));
+        var gc = startedGc();
+        List<Map<String, Object>> bound = new ArrayList<>();
+        when(groupConversationService.prepareCadenceDiscussion(eq(GROUP_ID), anyString(), anyString(), anyList(), any(), any()))
+                .thenAnswer(inv -> {
+                    bound.add(EmailApprovalGate.discussionGate());
+                    return prepared;
+                });
+        Map<String, Object> metadata = new HashMap<>(metadata());
+        if (storedGate != null) {
+            metadata.put(EmailApprovalGate.SCHEDULE_METADATA_KEY, storedGate);
+        }
+
+        var result = service.processScheduledFire("sched-1", metadata);
+
+        assertTrue(result.isSuccess(), String.valueOf(result.error()));
+        assertEquals(gc.getId(), result.discussionId());
+        assertEquals(1, bound.size());
+        assertNull(EmailApprovalGate.discussionGate(), "the binding ends with the preparation");
+        return bound.get(0);
+    }
+
+    @Test
+    @DisplayName("the email approval gate a cadence's schedule carries is the gate of its discussion")
+    void fire_handsTheSchedulesEmailGateToTheDiscussion() throws Exception {
+        assertEquals(EmailApprovalGate.failClosedCarried(), gateOfTheDiscussion(EmailApprovalGate.failClosedCarried()));
+    }
+
+    @Test
+    @DisplayName("a gate that cannot be read fails closed")
+    void fire_unreadableEmailGate_failsClosed() throws Exception {
+        assertEquals(EmailApprovalGate.failClosedCarried(), gateOfTheDiscussion("garbage"));
+    }
+
+    @Test
+    @DisplayName("a cadence no mail touched starts an ungated discussion")
+    void fire_withoutEmailGate_bindsNone() throws Exception {
+        assertNull(gateOfTheDiscussion(null));
     }
 
     @Test

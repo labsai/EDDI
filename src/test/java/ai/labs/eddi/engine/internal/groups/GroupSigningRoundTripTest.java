@@ -58,8 +58,8 @@ import static org.mockito.Mockito.when;
  * verdict: an admin provisions a key through the REST method, signing is
  * switched on through an ordinary agent save (which checks the key), the group
  * guard signs a transcript entry, and the same guard decides what a receiving
- * agent that requires peer verification may see. Real Ed25519 throughout, over
- * an in-memory vault and an in-memory agent store whose versions are
+ * agent that requires peer verification may see. Real signatures throughout,
+ * over an in-memory vault and an in-memory agent store whose versions are
  * independent snapshots, as a real store's are.
  */
 class GroupSigningRoundTripTest {

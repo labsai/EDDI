@@ -10,7 +10,10 @@ import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.serialization.IDocumentBuilder;
 import com.mongodb.MongoClientSettings;
 import com.mongodb.MongoException;
+import com.mongodb.MongoWriteException;
 import com.mongodb.ReadPreference;
+import com.mongodb.ServerAddress;
+import com.mongodb.WriteError;
 import com.mongodb.client.FindIterable;
 import com.mongodb.client.MongoCollection;
 import com.mongodb.client.MongoCursor;
@@ -29,6 +32,7 @@ import org.mockito.InOrder;
 
 import java.io.IOException;
 import java.util.List;
+import java.util.Set;
 import java.util.function.Consumer;
 
 import com.mongodb.client.result.DeleteResult;
@@ -82,6 +86,21 @@ class MongoResourceStorageTest {
         assertNotNull(resource);
         assertEquals(VALID_ID, resource.getId());
         assertEquals(5, resource.getVersion());
+    }
+
+    // ==================== createNew ====================
+
+    @Test
+    @DisplayName("createNew — before the org marker a taken id fails with the driver's error, and nothing asks whose it is")
+    void createNewOnATakenIdBeforeTheMarker() throws Exception {
+        when(documentBuilder.toString(any())).thenReturn("{\"data\":\"test\"}");
+        var duplicate = new MongoWriteException(new WriteError(11000, "duplicate key", new BsonDocument()), new ServerAddress(), Set.of());
+        when(currentCollection.insertOne(any(Document.class))).thenThrow(duplicate);
+        IResourceStorage.IResource<String> resource = storage.newResource(VALID_ID, 1, "test");
+
+        assertSame(duplicate, assertThrows(RuntimeException.class, () -> storage.createNew(resource)));
+        verify(currentCollection, never()).withReadPreference(any());
+        verify(currentCollection, never()).countDocuments(any(Bson.class));
     }
 
     // ==================== store ====================

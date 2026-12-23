@@ -1249,9 +1249,9 @@ public class RestAgentStore implements IRestAgentStore {
         restVersionInfo.requireEditAccess(id);
         version = restVersionInfo.validateParameters(id, version);
         // Absent is the default. A value that names no algorithm is refused rather
-        // than read as the default: the caller asked for something, and Ed25519 in
-        // its place would be a downgrade nobody chose.
-        SignatureAlgorithm algorithm = SignatureAlgorithm.ED25519;
+        // than read as the default: the caller asked for something, and another
+        // algorithm in its place would be a choice nobody made.
+        SignatureAlgorithm algorithm = SignatureAlgorithm.DEFAULT_FOR_NEW_KEYS;
         if (algorithmName != null && !algorithmName.isBlank()) {
             algorithm = SignatureAlgorithm.parse(algorithmName);
             if (algorithm == null) {
@@ -1327,11 +1327,11 @@ public class RestAgentStore implements IRestAgentStore {
     /**
      * Refuses a new key of {@code algorithm} that would downgrade the agent: weaker
      * than the minimum signature algorithm in force for it, or weaker than its
-     * newest key. Without this a single default (Ed25519) key generation would
-     * quietly move an agent that had reached ML-DSA back, since the newest key is
-     * the one that signs. The newest key's strength is read from the key itself; a
-     * revoked or superseded newest key still counts, because its algorithm is what
-     * the agent had reached.
+     * newest key. Without this a single weaker key generation would quietly move an
+     * agent that had reached ML-DSA back, since the newest key is the one that
+     * signs. The newest key's strength is read from the key itself; a revoked or
+     * superseded newest key still counts, because its algorithm is what the agent
+     * had reached.
      *
      * @throws BadRequestException
      *             naming the weakest algorithm that is accepted

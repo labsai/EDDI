@@ -14,6 +14,7 @@ import ai.labs.eddi.engine.documents.library.DocumentLibraryService.LibraryRefus
 import ai.labs.eddi.engine.documents.library.DocumentLibraryService.Reason;
 import ai.labs.eddi.engine.documents.library.DocumentLibraryService.Scope;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
+import ai.labs.eddi.engine.memory.AttachmentContextExtractor.WithheldFiles;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.modules.llm.tools.TurnCounter;
@@ -133,7 +134,14 @@ public class LibrarySaveTool {
         }
         changes.increment();
 
-        Set<String> withheld = AttachmentContextExtractor.withheldStorageRefsIncludingCurrentStep(memory);
+        WithheldFiles withheldFiles = AttachmentContextExtractor.withheldFiles(memory, store);
+        if (withheldFiles.unresolved()) {
+            // The root of a refused view is unknown, so no file is known to be clear of
+            // it: none is moved.
+            return library.refuse(Reason.UNAVAILABLE, "Not saved: whether this file may be saved could not be checked just now. Try again.")
+                    .getMessage();
+        }
+        Set<String> withheld = withheldFiles.refs();
         ConversationListing listing = ConversationListing.of(memory.getConversationId(), store, withheld,
                 AttachmentContextExtractor.recordedDerived(memory));
         Lookup lookup = lookup(library, file, listing, "Not saved");

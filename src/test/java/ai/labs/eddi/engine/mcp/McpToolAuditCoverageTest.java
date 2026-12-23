@@ -67,7 +67,10 @@ class McpToolAuditCoverageTest {
             // rollup
             "read_agent_health", "list_agent_health", "compare_agent_versions_health", "list_agent_health_sessions", "suggest_outcome_mappings",
             // prompt snippets: GET-only IRestPromptSnippetStore reads
-            "list_prompt_snippets", "read_prompt_snippet");
+            "list_prompt_snippets", "read_prompt_snippet",
+            // document library: RestDocumentLibrary's list (no query, so no search record)
+            // and details reads; neither touches the documents' last opening
+            "list_library_documents", "read_library_document");
 
     /**
      * Reads with a deterministic, system-driven write the caller does not direct:

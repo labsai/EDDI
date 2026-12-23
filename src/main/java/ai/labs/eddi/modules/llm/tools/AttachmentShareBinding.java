@@ -14,6 +14,7 @@ import ai.labs.eddi.engine.attachments.SharePolicy;
 import ai.labs.eddi.engine.attachments.ShareReason;
 import ai.labs.eddi.engine.attachments.ShareResult;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
+import ai.labs.eddi.engine.memory.AttachmentContextExtractor.WithheldFiles;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.IConversationMemory.IWritableConversationStep;
 import ai.labs.eddi.engine.memory.IData;
@@ -47,6 +48,9 @@ import java.util.Objects;
  * @since 6.7.0
  */
 public final class AttachmentShareBinding {
+
+    /** Why nothing is shared while the store cannot say what is withheld. */
+    static final String WITHHELD_UNKNOWN = "whether this file may be shared could not be checked just now; try again";
 
     private final IConversationMemory memory;
     private final AttachmentShareService service;
@@ -135,8 +139,9 @@ public final class AttachmentShareBinding {
      * {@code targetConversationId}, which must be one it started
      * ({@link #startedHere}); otherwise every name is refused and nothing is read
      * or granted. Names resolve against the conversation's listing (built here, on
-     * demand, minus withheld files); the shared files are recorded on the current
-     * step under {@link MemoryKeys#ATTACHMENTS_SHARED}.
+     * demand, minus withheld files; every name is refused when the store cannot say
+     * which files are withheld); the shared files are recorded on the current step
+     * under {@link MemoryKeys#ATTACHMENTS_SHARED}.
      *
      * @param targetConversationId
      *            the conversation the tool is about to message
@@ -156,11 +161,16 @@ public final class AttachmentShareBinding {
         if (!startedHere(targetConversationId)) {
             return refuseAll(requested, Refusal.TARGET);
         }
+        WithheldFiles withheld = AttachmentContextExtractor.withheldFiles(memory, store);
+        if (withheld.unresolved()) {
+            // The root of a refused view is unknown, so no file is known to be clear of
+            // it: nothing is shared.
+            return refuseAll(requested, WITHHELD_UNKNOWN);
+        }
         String source = memory.getConversationId();
         // The parts this conversation recorded (readDocumentUnit) are listed too, so
         // a part can be handed on by the name the tool reported.
-        ConversationListing listing = ConversationListing.of(source, store,
-                AttachmentContextExtractor.withheldStorageRefs(memory, store),
+        ConversationListing listing = ConversationListing.of(source, store, withheld.refs(),
                 AttachmentContextExtractor.recordedDerived(memory));
         Resolution resolution = service.resolveNames(listing, requested);
         ShareParties parties = new ShareParties(memory.getUserId(), memory.getAgentId(), memory.getAgentVersion(), targetAgentId, null);
@@ -191,9 +201,12 @@ public final class AttachmentShareBinding {
         if (requested.isEmpty()) {
             return new ShareResult(List.of(), List.of());
         }
+        WithheldFiles withheld = AttachmentContextExtractor.withheldFiles(memory, store);
+        if (withheld.unresolved()) {
+            return refuseAll(requested, WITHHELD_UNKNOWN);
+        }
         String source = memory.getConversationId();
-        ConversationListing listing = ConversationListing.of(source, store,
-                AttachmentContextExtractor.withheldStorageRefs(memory, store),
+        ConversationListing listing = ConversationListing.of(source, store, withheld.refs(),
                 AttachmentContextExtractor.recordedDerived(memory));
         Resolution resolution = service.resolveNames(listing, requested);
         ShareResult vetted = service.vet(source, listing, resolution.selectors(), ShareReason.GROUP_DELEGATION, policy);

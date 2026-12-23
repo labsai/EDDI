@@ -968,10 +968,10 @@ eddi_document_job_duration_seconds          # How long one stage of one run of a
 A steady `eddi_document_job_requeued_total` rate means runners keep dying or stalling mid-window; jobs that run out of `eddi.documents.processing.max-attempts` end `FAILED`. No tag carries a file name, a reference or a user id.
 
 ```text
-eddi_document_search_total                  # searchDocument calls that searched a document; tag: mode (lexical; semantic once a document index answers)
+eddi_document_search_total                  # searchDocument calls that searched a document; tag: mode (lexical, or semantic when a document index answered)
 ```
 
-`eddi_document_search_total` is recorded by `LexicalDocumentSearch` each time `searchDocument` searches a document's text ([document-handover.md → searchDocument](document-handover.md#searchdocumentfile-query-maxresults)), whether or not anything matched; a call refused before the text is read (the per-turn cap, a query that is too long) is not counted. Neither the query nor the file is ever a tag.
+`eddi_document_search_total` is recorded by `LexicalDocumentSearch` (`mode=lexical`) or `SemanticDocumentSearch` (`mode=semantic`) each time `searchDocument` searches a document's text ([document-handover.md → searchDocument](document-handover.md#searchdocumentfile-query-maxresults)), whether or not anything matched; a call refused before the text is read (the per-turn cap, a query that is too long) is not counted. Neither the query nor the file is ever a tag.
 
 ### Document Library Metrics
 
@@ -1022,6 +1022,7 @@ eddi_hitl_timeout_count_total               # Approvals that expired unanswered
 eddi_hitl_timeout_arm_failures_total        # Timeouts that could not be scheduled at pause time, or that crash recovery could not re-arm because reading the pause's timeout rows kept failing (nothing written; an armed timeout for the pause still fires, and without one the pause waits for a human); tag: surface (regular, group, group-human) — a later recovery pass re-creates them
 eddi_hitl_timeout_undecidable_total         # Timeout decisions that can never apply (the stored plan changed); tags: surface (regular), reason (plan_changed: the pause was cancelled; unbound_plan_changed: an older build's row names no pause, so it was NOT cancelled — under a finite policy recovery arms a bound timeout about an hour later, a single node at its next start; under WAIT_INDEFINITELY nothing automatic ends it, a person must cancel it)
 eddi_hitl_timeout_rearmed_spent_total       # Timeouts that fired and completed while their pause still waits, re-armed an hour later by crash recovery; tag: surface
+eddi_hitl_decision_not_applied_total        # Accepted decisions that were not, or not completely, carried out, so their pause was put back; tags: surface (regular), reason (store_failed: the database or the execution journal failed; lease_lost: the resume lost its cluster lease; dropped: it was dropped before it ran), decider (timeout: an expired AUTO_APPROVE/AUTO_REJECT; other: anyone else)
 eddi_hitl_tool_pause_count_total            # Per-tool-call pauses
 eddi_hitl_tool_resume_count_total           # Per-tool-call resumes; tag: verdict
 eddi_hitl_tool_guard_count_total            # Guard evaluations; tag: guard
@@ -1118,9 +1119,9 @@ counter is for deciding, not enforcing.
 **Email channel** ([email-integration.md](email-integration.md#metrics)):
 
 ```text
-eddi_email_inbound_total                    # Inbound mail by outcome; tags: integration, transport (imap), mode (trigger|conversation), outcome (processed|duplicate|unauthenticated|unauthenticated_preamble|blocked|loop|bounce|throttled|budget|too_large|parse_error|deferred|unroutable|not_addressed|failed)
+eddi_email_inbound_total                    # Inbound mail by outcome; tags: integration, transport (imap|graph), mode (trigger|conversation), outcome (processed|duplicate|unauthenticated|unauthenticated_preamble|blocked|loop|bounce|throttled|budget|too_large|gone|parse_error|deferred|unroutable|not_addressed|failed)
 eddi_email_poll_duration_seconds            # One mailbox poll (timer); tags: integration, transport, mode, outcome (ok|error)
-eddi_email_poll_cursor_resets_total         # UIDVALIDITY changes that restarted a folder scan; tags: integration, transport, mode
+eddi_email_poll_cursor_resets_total         # Cursors that could not be continued (IMAP UIDVALIDITY change, an expired Graph delta token); tags: integration, transport, mode
 eddi_email_poll_marked_total                # Processed mail marked in the mailbox; tags: integration, transport, mode, result (flagged|moved|flagged_not_moved|nothing)
 eddi_email_ledger_stranded_recovered_total  # Claims given back and submitted turns resolved after a crash; tag: outcome (requeued|done|failed|awaiting_human|lost|resubmitted|reply_rebuilt)
 eddi_email_outbound_latency_seconds         # Conversation mode: from a reply being queued to the relay accepting it, retries included (timer); tag: kind (reply)
@@ -1134,7 +1135,8 @@ eddi_email_smime_certificate_days_left      # Days until an email integration's 
 `deferred` mail stays in the mailbox and is retried by a later poll (a temporary authentication result, an agent that
 is not deployed, a busy conversation); `throttled` and `budget` mail waits for the next UTC day or the next poll, and
 the integration's owners hear about it once a day (`eddi_email_outbound_total{kind="notice"}` when a system mailer is
-configured). Every refusal (`unauthenticated`, `unauthenticated_preamble`, `blocked`, `loop`, `too_large`, `parse_error`, `unroutable`) is recorded
+configured). `gone` is a mail deleted between being listed and being fetched (a Graph delta entry whose message
+no longer exists); it is settled rather than retried. Every refusal (`unauthenticated`, `unauthenticated_preamble`, `blocked`, `loop`, `too_large`, `gone`, `parse_error`, `unroutable`) is recorded
 in the email ledger and never answered. `unauthenticated_preamble` is usually genuine mail that fails only because the
 sender's client wrote a MIME preamble and their provider does not sign `Content-Type` (see
 [Email Integration](email-integration.md)); a signed mail whose `Content-Type` was swapped looks the same, which is why
@@ -1648,7 +1650,7 @@ The cursor resets also carry a `reason`:
 `invalid` (the provider rejected the cursor, so the partition was listed again in the same
 run), `resync` (`fullResyncEveryDays` passed), `partition_removed` (the source stopped listing
 a partition), `removal_pending` (a complete listing could not remove a deleted document, so the
-next listing starts in full to retry; a vault refusal of the store key counts too. A steady rate means one document's removal keeps failing, and every listing starts in full until it succeeds), `drain-failure` (a queued document could not be settled after the feed moved past it, so the next run lists in full), or `operator` (`POST …/sources/{sourceId}/reset-cursor`). A source whose cursor is
+next listing starts in full to retry; a vault refusal of the store key counts too. A steady rate means one document's removal keeps failing, and every listing starts in full until it succeeds), `drain-failure` (a queued document could not be settled after the feed moved past it, or a queued image removal was dropped because media is on again, so the next run lists in full), or `operator` (`POST …/sources/{sourceId}/reset-cursor`). A source whose cursor is
 held on every run has a document that fails transiently each time; see
 [rag.md](rag.md#source-connectors-for-contributors).
 

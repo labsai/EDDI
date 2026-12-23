@@ -55,6 +55,7 @@ export function EmailSenderRolesEditor({
   integrationId,
   canEdit = true,
   disabled = false,
+  versionLoading = false,
   onChanged,
   onDirtyChange,
 }: {
@@ -62,6 +63,8 @@ export function EmailSenderRolesEditor({
   /** The caller may edit the integration; without it only the summary is shown. */
   canEdit?: boolean;
   disabled?: boolean;
+  /** Disabled only while a saved version loads: there is nothing for the user to save first. */
+  versionLoading?: boolean;
   onChanged: (version: number) => void;
   /** Whether the JSON holds an edit not applied yet. */
   onDirtyChange?: (dirty: boolean) => void;
@@ -235,7 +238,7 @@ export function EmailSenderRolesEditor({
           "First matching role wins. A role binds to an authenticated sender only; unauthenticated mail is 'anonymous' and gets no tools. A role can only narrow: targets, tools and a lower maxTurnsPerSenderPerDay. A conversation that an email started can never change these roles.",
         )}
       </p>
-      {disabled && (
+      {disabled && !versionLoading && (
         <p className="text-[10px] text-muted-foreground" data-testid="email-roles-disabled">
           {t("emailRoles.saveFirst", "Save or discard your other changes first; the sender roles are applied on their own.")}
         </p>

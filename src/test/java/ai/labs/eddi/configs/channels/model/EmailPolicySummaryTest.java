@@ -389,8 +389,8 @@ class EmailPolicySummaryTest {
             assertTrue(codes(noRole).contains("sendOut.unreachable"), codes(noRole).toString());
             assertFalse(noRole.effective().sendOut().reachable());
             assertTrue(codes(noRole).contains("sendOut.repliesToEarlier"), "an earlier send-out's answer still arrives: " + codes(noRole));
-            // Only while its agent is still a target (EmailInboundProcessor.sendOutAnswer).
-            assertTrue(noRole.summary().text().contains("must still be a target"), noRole.summary().text());
+            assertTrue(noRole.summary().text().contains("while the agent that sent it is still a target"), noRole.summary().text());
+            assertTrue(noRole.summary().text().contains("A target's own sender list does not apply to it."), noRole.summary().text());
 
             View noTarget = EmailPolicySummary.of(1, integration(conversation(), control(true, true, null), agent("desk", null)));
             assertTrue(codes(noTarget).contains("sendOut.unreachable"), codes(noTarget).toString());
@@ -418,6 +418,7 @@ class EmailPolicySummaryTest {
             assertEquals(List.of("sales"), only(granted, "sendOut.on", null, null).params().get("roles"));
             only(granted, "roles.sendOut", "role", "sales");
             assertTrue(codes(granted).contains("sendOut.replies"), "allowReplies defaults to true");
+            assertTrue(granted.summary().text().contains("A target's own sender list does not apply to it."), granted.summary().text());
         }
 
         @Test

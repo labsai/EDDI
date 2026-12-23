@@ -496,6 +496,20 @@ public interface IngestionWorkQueueContract {
     }
 
     @Test
+    @DisplayName("a real deletion replaces a queued media withdrawal, though both carry the deletion token")
+    default void aDeletionReplacesAQueuedWithdrawal() {
+        String run = runWithRow("doc-a", true);
+        WorkRequest withdrawal = new WorkRequest("doc-a", IngestionWorkQueue.DELETE_TOKEN, "withdrawal");
+        WorkRequest deletion = new WorkRequest("doc-a", IngestionWorkQueue.DELETE_TOKEN, "deletion");
+        store().enqueueWork(WORK_SOURCE, run, withdrawal, now());
+
+        assertEquals(EnqueueOutcome.ALREADY_QUEUED, store().enqueueWork(WORK_SOURCE, run, withdrawal, now()));
+        assertEquals(EnqueueOutcome.QUEUED, store().enqueueWork(WORK_SOURCE, run, deletion, now()));
+
+        assertEquals("deletion", claimAll(WORK_SOURCE, run, now().plusSeconds(1)).get(0).payload());
+    }
+
+    @Test
     @DisplayName("the live document then its deletion, in one page: the deletion is queued")
     default void aLaterDeletionWins() {
         String run = runWithRow("doc-a", true);
@@ -649,6 +663,111 @@ public interface IngestionWorkQueueContract {
         // The owner claims them at once, long before the lease ends.
         assertEquals(2, store().claimWork(WORK_SOURCE, second, 10, start, start.plus(Duration.ofHours(1))).size(),
                 "the claims of a run that has ended are not stranded until their lease");
+    }
+
+    @Test
+    @DisplayName("a budget stop defers what is due to the window's end; deletions, later rows and attempts are kept")
+    default void budgetDeferralMovesOnlyDueWork() {
+        String run = openRun(WORK_SOURCE);
+        Instant start = now();
+        Instant windowEnd = start.plus(Duration.ofHours(6));
+        Instant later = start.plus(Duration.ofHours(9));
+        store().enqueueWork(WORK_SOURCE, run, request("doc-due", "v1"), start);
+        store().enqueueWork(WORK_SOURCE, run, request("doc-failed", "v1"), start);
+        store().enqueueWork(WORK_SOURCE, run, request("doc-later", "v1"), start);
+        store().enqueueWork(WORK_SOURCE, run, new WorkRequest("doc-gone", IngestionWorkQueue.DELETE_TOKEN,
+                "{\"p\":\"implicit\",\"a\":\"delete\"}"), start);
+        store().enqueueWork(WORK_OTHER_SOURCE, openRun(WORK_OTHER_SOURCE), request("doc-other", "v1"), start);
+        List<WorkClaim> claims = claimAll(WORK_SOURCE, run, start);
+        store().failWork(WORK_SOURCE, "doc-failed", run, version(claims, "doc-failed"), "boom", start, 5);
+        store().deferWork(WORK_SOURCE, "doc-later", run, version(claims, "doc-later"), later);
+        store().deferWork(WORK_SOURCE, "doc-due", run, version(claims, "doc-due"), start);
+        store().deferWork(WORK_SOURCE, "doc-gone", run, version(claims, "doc-gone"), start);
+
+        assertEquals(2, store().deferDueWork(WORK_SOURCE, run, windowEnd), "the due document and the failed one");
+
+        assertEquals(List.of("doc-gone"),
+                claimAll(WORK_SOURCE, run, windowEnd.minusSeconds(1)).stream().map(WorkClaim::documentId).toList(),
+                "before the window ends only the deletion is due — it costs nothing");
+        List<WorkClaim> atEnd = claimAll(WORK_SOURCE, run, windowEnd);
+        Set<String> dueAtEnd = new HashSet<>();
+        atEnd.forEach(claim -> dueAtEnd.add(claim.documentId()));
+        assertTrue(dueAtEnd.containsAll(Set.of("doc-due", "doc-failed")), "both are due at the window's end");
+        assertFalse(dueAtEnd.contains("doc-later"), "a row due after the window keeps its own time");
+        assertEquals(1, atEnd.stream().filter(claim -> claim.documentId().equals("doc-failed")).findFirst()
+                .orElseThrow().attempts(), "a deferral is not an attempt: the failure's count is kept");
+        assertEquals(1, claimAll(WORK_OTHER_SOURCE, store().activeRun(WORK_OTHER_SOURCE).orElseThrow().runId(),
+                start).size(), "another source's work is its own");
+    }
+
+    @Test
+    @DisplayName("what was deferred to exactly a window's end can be made due again, and nothing else")
+    default void deferredWorkCanBeResumed() {
+        String run = openRun(WORK_SOURCE);
+        Instant start = now();
+        Instant windowEnd = start.plus(Duration.ofHours(6));
+        Instant later = start.plus(Duration.ofHours(7));
+        store().enqueueWork(WORK_SOURCE, run, request("doc-held", "v1"), start);
+        store().deferDueWork(WORK_SOURCE, run, windowEnd);
+        store().enqueueWork(WORK_SOURCE, run, request("doc-later", "v1"), later);
+
+        assertEquals(0, store().resumeDeferredWork(WORK_SOURCE, "not-the-owner", windowEnd, start), "fenced");
+        assertEquals(1, store().resumeDeferredWork(WORK_SOURCE, run, windowEnd, start));
+
+        assertEquals(List.of("doc-held"),
+                claimAll(WORK_SOURCE, run, start).stream().map(WorkClaim::documentId).toList());
+    }
+
+    @Test
+    @DisplayName("a run that no longer owns the source defers nothing")
+    default void aSupersededRunDefersNothing() {
+        String old = openRun(WORK_SOURCE);
+        Instant start = now();
+        store().enqueueWork(WORK_SOURCE, old, request("doc-due", "v1"), start);
+        store().finishRun(new IIngestionStateStore.IngestionRun(old, WORK_SOURCE,
+                IIngestionStateStore.IngestionRun.Status.COMPLETED, null, start, 0, 0, 0, 0, 0, 0, 0.0, null, 0, null,
+                IIngestionStateStore.IngestionRun.Trigger.MANUAL, 0, null));
+        String next = openRun(WORK_SOURCE);
+
+        assertEquals(0, store().deferDueWork(WORK_SOURCE, old, start.plus(Duration.ofHours(6))));
+
+        assertEquals(1, claimAll(WORK_SOURCE, next, start).size(), "the work is still due");
+    }
+
+    @Test
+    @DisplayName("a priced-out document is queued again only once a ceiling covers its cost")
+    default void aPricedOutDocumentReturnsWhenACeilingCoversIt() {
+        String run = openRun(WORK_SOURCE);
+        store().enqueueWork(WORK_SOURCE, run, request("doc-big", "v1"), now());
+        long claimed = version(claimAll(WORK_SOURCE, run, now()), "doc-big");
+        assertTrue(store().completeWorkPricedOut(WORK_SOURCE, "doc-big", run, claimed, 5_000));
+        assertEquals(EnqueueOutcome.ALREADY_QUEUED,
+                store().enqueueWork(WORK_SOURCE, run, request("doc-big", "v1"), now()), "nothing changed");
+
+        assertEquals(0, store().forgetPricedOut(WORK_SOURCE, run, 4_999), "still too costly");
+        assertEquals(0, store().forgetPricedOut(WORK_SOURCE, "not-the-owner", Long.MAX_VALUE), "fenced");
+        assertEquals(1, store().forgetPricedOut(WORK_SOURCE, run, 5_000), "exactly the ceiling fits");
+
+        assertEquals(EnqueueOutcome.QUEUED, store().enqueueWork(WORK_SOURCE, run, request("doc-big", "v1"), now()));
+    }
+
+    @Test
+    @DisplayName("a later run that queued nothing removes a document: cleared, tombstoned, its work withdrawn")
+    default void aListingRemovalByALaterRun() {
+        String first = openRun("src-removal");
+        store().recordIngested("src-removal", "gone", "hash-1", null, null, first);
+        store().enqueueWork("src-removal", first, request("gone", "v2"), now());
+        closeRun(first, "src-removal");
+        String second = openRun("src-removal");
+
+        store().recordContentVersion("src-removal", "gone", second, null, null, null);
+        store().markTombstoned("src-removal", List.of("gone"));
+        assertTrue(store().cancelWork("src-removal", "gone", second));
+
+        var state = store().lookup("src-removal", "gone").orElseThrow();
+        assertNull(state.contentHash());
+        assertTrue(state.tombstoned());
+        assertEquals(0, store().workCounts("src-removal", now()).outstanding());
     }
 
     private static long version(List<WorkClaim> claims, String documentId) {

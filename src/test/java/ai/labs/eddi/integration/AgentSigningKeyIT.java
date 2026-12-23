@@ -107,14 +107,16 @@ public class AgentSigningKeyIT extends BaseIntegrationIT {
         String keys = AGENT_STORE + id + "/signing-keys";
         String minimum = AGENT_STORE + id + "/minimum-signature-algorithm/";
 
-        // The default is Ed25519, and the key says so.
-        given().post(keys + VERSION_STRING + agent.version()).then().statusCode(200).header("location", endsWith(VERSION_STRING + 2))
+        // Ed25519 is made only when asked for, and the key says so.
+        given().post(keys + VERSION_STRING + agent.version() + "&algorithm=Ed25519").then().statusCode(200)
+                .header("location", endsWith(VERSION_STRING + 2))
                 .body("algorithm", equalTo("Ed25519"));
 
         // A value that names no algorithm is refused, not read as the default.
         given().post(keys + VERSION_STRING + 2 + "&algorithm=ML-DSA").then().statusCode(400).body(containsString("ML-DSA-65"));
 
-        Response mlDsa = given().post(keys + VERSION_STRING + 2 + "&algorithm=ML-DSA-65");
+        // No algorithm named: the default, ML-DSA-65.
+        Response mlDsa = given().post(keys + VERSION_STRING + 2);
         mlDsa.then().statusCode(200).header("location", endsWith(VERSION_STRING + 3)).body("algorithm", equalTo("ML-DSA-65"))
                 .body("version", equalTo(2));
         assertTrue(mlDsa.jsonPath().getString("publicKeyB64").length() > 2_000, "an ML-DSA-65 public key is about 2.6 KB of Base64");
@@ -127,8 +129,8 @@ public class AgentSigningKeyIT extends BaseIntegrationIT {
         assertTrue(stored.getLong("identity.keys[0].validUntilMs") > 0, "the replaced key got an expiry");
         assertEquals(0L, stored.getLong("identity.keys[1].validUntilMs"));
 
-        // No silent downgrade: the default algorithm is weaker than the newest key.
-        given().post(keys + VERSION_STRING + 3).then().statusCode(400).body(containsString("newest key"));
+        // No downgrade: Ed25519 is weaker than the newest key.
+        given().post(keys + VERSION_STRING + 3 + "&algorithm=Ed25519").then().statusCode(400).body(containsString("newest key"));
 
         // The agent's own save carries the new key fields through the strict body
         // parser, and signing on is accepted with the ML-DSA key.

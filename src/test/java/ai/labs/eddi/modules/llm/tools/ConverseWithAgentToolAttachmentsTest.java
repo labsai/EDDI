@@ -9,6 +9,7 @@ import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.api.IConversationService.ConversationResult;
 import ai.labs.eddi.engine.attachments.AttachmentSelector;
 import ai.labs.eddi.engine.attachments.AttachmentShareService;
+import ai.labs.eddi.engine.attachments.Derivation;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentAccessDeniedException;
 import ai.labs.eddi.engine.attachments.InMemoryAttachmentStore;
@@ -52,6 +53,8 @@ import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -454,5 +457,30 @@ class ConverseWithAgentToolAttachmentsTest {
         assertTrue(result.startsWith("⚠️ Delegating to another agent is not enabled"), result);
         verify(store, never()).grantAccess(any(), any());
         verify(store, never()).listAccessible(any());
+    }
+
+    @Test
+    @DisplayName("while the store cannot say what a refused reference is a view of, no file is shared; once it can, only its root is withheld")
+    void unresolvedWithheldFilesAreNotShareable() throws Exception {
+        String slice = "2123456789abcdef0123456f";
+        store.putDerived(slice, "slice.pdf", "application/pdf", REPORT, Derivation.Kind.TEXT_PART);
+        memory.getCurrentStep().storeData(new Data<>(MemoryKeys.ATTACHMENTS.key(),
+                List.of(new Attachment("application/pdf", "slice.pdf", 1, slice))));
+        memory.getCurrentStep().storeData(new Data<>(MemoryKeys.LLM_INPUT_WITHHELD_PREFIX + "t", true));
+        memory.startNextStep();
+        doThrow(new IAttachmentStore.AttachmentStoreException("down")).when(store).rootOf(eq(slice), any());
+
+        String unresolved = tool().converseWithAgent("agent-b", "hi", null, List.of("report.pdf", "notes.txt"));
+
+        verify(store, never()).grantAccess(any(), any());
+        assertTrue(unresolved.startsWith("⚠️ Not shared: report.pdf (" + AttachmentShareBinding.WITHHELD_UNKNOWN + "); notes.txt ("
+                + AttachmentShareBinding.WITHHELD_UNKNOWN + ")."), unresolved);
+
+        doReturn(REPORT).when(store).rootOf(eq(slice), any());
+        String resolved = tool().converseWithAgent("agent-b", "hi", null, List.of("report.pdf", "notes.txt"));
+
+        verify(store, never()).grantAccess(eq(REPORT), any());
+        verify(store).grantAccess(eq(NOTES), any());
+        assertTrue(resolved.contains("report.pdf (not found)"), resolved);
     }
 }

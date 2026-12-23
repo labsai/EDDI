@@ -78,7 +78,7 @@ opened it (see [Clustering](../../docs/clustering.md#residual-limitations)).
 | 10 | A paginated tool response stored on node 1 | Its page 2 is fetched through node 2 |
 | 11 | HITL pause on node 1 | Resumed through node 2 |
 | 12 | Audit chains of the conversations above, written by three nodes | `/auditstore/verify` reports no break, no sequence-collision warning |
-| 13 | A zombie write: the lease is deleted under a running turn and another node takes the conversation | The late write is fenced and dead-lettered; every node lists it; replay on node 3 stores it; discard answers 204 then 404 |
+| 13 | A zombie write: the lease is deleted under a running turn and another node takes the conversation | The late write is fenced and dead-lettered; every node lists it; replay on node 3 is refused with 409, because the caller was already told to send the turn again; discard answers 204 then 404 |
 | 14 | `--baseline`: the stock image with three nodes | Shows the overlapping turns cluster mode prevents |
 
 The mock LLM (`mock_llm.py`) answers in OpenAI format and logs each request with its start and

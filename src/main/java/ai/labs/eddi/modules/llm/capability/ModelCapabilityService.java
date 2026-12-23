@@ -361,7 +361,7 @@ public class ModelCapabilityService {
                 || model.contains("gpt-4-turbo")
                 || model.contains("gpt-4.1") || model.contains("gpt-4-1")
                 || model.contains("gpt-4.5")
-                || model.contains("gpt-5")
+                || model.contains("gpt-5") || model.contains("gpt-6")
                 || model.startsWith("o1") || model.startsWith("o3") || model.startsWith("o4")) {
             return true;
         }
@@ -372,7 +372,8 @@ public class ModelCapabilityService {
                 || compact.contains("gpt4turbo")
                 || compact.contains("gpt41")
                 || compact.contains("gpt45")
-                || compact.contains("gpt5");
+                || compact.contains("gpt5")
+                || compact.contains("gpt6");
     }
 
     /** Any Claude model, including the legacy pre-Claude-3 ones. */

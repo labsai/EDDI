@@ -1720,18 +1720,11 @@ public class ScheduleFireExecutor {
 
     /**
      * The email gate a check-back carries in its metadata
-     * ({@link EmailApprovalGate#SCHEDULE_METADATA_KEY}), or null for none. A value
-     * that is not a map cannot be read, and an unreadable gate fails closed (an
-     * unknown policy name parses to the fail-closed gate).
+     * ({@link EmailApprovalGate#carriedIn}), or null for none; an unreadable one
+     * fails closed.
      */
-    @SuppressWarnings("unchecked")
     static Map<String, Object> carriedGateOf(ScheduleConfiguration schedule) {
-        Map<String, Object> metadata = schedule.getMetadata();
-        Object carried = metadata == null ? null : metadata.get(EmailApprovalGate.SCHEDULE_METADATA_KEY);
-        if (carried == null) {
-            return null;
-        }
-        return carried instanceof Map<?, ?> map ? (Map<String, Object>) map : Map.of("policy", "unreadable");
+        return EmailApprovalGate.carriedIn(schedule.getMetadata());
     }
 
     /**

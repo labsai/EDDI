@@ -1,0 +1,5 @@
+# Lines of the default operator instructions that revision note 2026-12-23-feat-graph-mail-transport added. Generated; see history.txt.
+4b6c36fb
+6b8ec16d
+92d58a91
+bcafca30

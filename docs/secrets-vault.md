@@ -281,7 +281,7 @@ The way through is to not send what does not change. `PATCH /{store}/{id}?versio
 ```bash
 curl -X PATCH "$EDDI/llmstore/llms/$ID?version=2" \
   -H "Content-Type: application/json-patch+json" \
-  -d '[{"op":"replace","path":"/tasks/0/parameters/modelName","value":"claude-sonnet-4-5"}]'
+  -d '[{"op":"replace","path":"/tasks/0/parameters/modelName","value":"claude-sonnet-5-5"}]'
 ```
 
 The reference already in the document is untouched, and a patch that tried to *introduce* one is refused by the same check as any other call — so a caller restricted this way can edit everything in the document **except** its credentials. `add`, `replace`, `remove` and `test` all work; `test` makes an edit conditional on what it expects to find.

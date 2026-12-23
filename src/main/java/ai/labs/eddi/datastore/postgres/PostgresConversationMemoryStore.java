@@ -17,6 +17,7 @@ import ai.labs.eddi.engine.memory.model.ConversationGenerationCandidate;
 import ai.labs.eddi.engine.memory.model.GenerationUpgradeOutcome;
 import ai.labs.eddi.engine.memory.model.ConversationListingSummary;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
+import ai.labs.eddi.engine.org.OrgSql;
 import ai.labs.eddi.engine.lifecycle.exceptions.ConversationPauseException;
 import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.engine.model.Deployment;
@@ -171,10 +172,11 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
         if (schemaInitialized)
             return;
         try {
-            PostgresSchema.runOnce(dataSourceInstance.get(), "PostgresConversationMemoryStore", stmt -> {
+            PostgresSchema.runOnce(dataSourceInstance.get(), "PostgresConversationMemoryStore", (conn, stmt) -> {
                 stmt.execute(CREATE_TABLE);
-                stmt.execute(CREATE_INDEX_STATE);
-                stmt.execute(CREATE_INDEX_AGENT);
+                PostgresSchema.ensureIndex(conn, stmt, "conversation_memories", CREATE_INDEX_STATE);
+                PostgresSchema.ensureIndex(conn, stmt, "conversation_memories", CREATE_INDEX_AGENT);
+                OrgSql.ensureOrgColumn(conn, "conversation_memories");
             });
             schemaInitialized = true;
         } catch (SQLException e) {
@@ -299,6 +301,7 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
     }
 
     private static boolean advisoryLock(Connection conn, String sql) throws SQLException {
+        // org-scoped: takes or releases an advisory lock, and reads no table
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setInt(1, PENDING_CONTINUATION_INDEX_LOCK);
             try (ResultSet rs = ps.executeQuery()) {
@@ -323,6 +326,7 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
     public String storeConversationMemorySnapshot(ConversationMemorySnapshot snapshot) throws IResourceStore.ResourceStoreException {
         IConversationMemoryStore.carryQueuePlace(this, snapshot);
         ensureSchema();
+        stamp(snapshot);
         try {
             String conversationId = snapshot.getConversationId();
 
@@ -365,6 +369,8 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
                 if (fenceToken != null) {
                     sql = sql.stripTrailing() + FENCE_CLAUSE;
                 }
+                OrgSql.Predicate org = OrgSql.predicate();
+                sql = sql.stripTrailing() + org.sql();
                 try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
                     int i = 1;
                     ps.setString(i++, snapshot.getAgentId());
@@ -379,8 +385,9 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
                     ps.setLong(i++, expectedRevision);
                     ps.setString(i++, snapshot.getConversationState().name());
                     if (fenceToken != null) {
-                        ps.setLong(i, fenceToken);
+                        ps.setLong(i++, fenceToken);
                     }
+                    org.bind(ps, i);
                     // No upsert on purpose: zero affected rows means either the row was
                     // deleted while the turn was running (GDPR erasure, retention sweep) or
                     // another writer committed first. Discarding the count dropped the
@@ -393,7 +400,7 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
                         snapshot.setRevision(expectedRevision);
                         snapshot.setHistoryRevision(loadedHistoryRevision);
                         snapshot.setFence(loadedFence);
-                        throw conversationNotWritten(conn, conversationId, expectedRevision, fenceToken);
+                        throw conversationNotWritten(conn, conversationId, expectedRevision, fenceToken, org);
                     }
                 }
                 snapshot.setPersistedStepCount(snapshot.getConversationSteps().size());
@@ -408,8 +415,8 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
                 snapshot.setPersistedStepCount(snapshot.getConversationSteps().size());
                 String json2 = PostgresText.json(jsonSerialization.serialize(snapshot)); // re-serialize with ID and revision
                 String sql = """
-                        INSERT INTO conversation_memories (id, AGENT_ID, AGENT_VERSION, conversation_state, data)
-                        VALUES (?::uuid, ?, ?, ?, ?::jsonb)
+                        INSERT INTO conversation_memories (id, AGENT_ID, AGENT_VERSION, conversation_state, data, org_id)
+                        VALUES (?::uuid, ?, ?, ?, ?::jsonb, ?)
                         """;
                 try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
                     ps.setString(1, conversationId);
@@ -417,6 +424,7 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
                     ps.setInt(3, snapshot.getAgentVersion());
                     ps.setString(4, snapshot.getConversationState() != null ? snapshot.getConversationState().name() : "IN_PROGRESS");
                     ps.setString(5, json2);
+                    ps.setString(6, snapshot.getOrgId());
                     ps.executeUpdate();
                 }
             }
@@ -431,6 +439,7 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
             throws IResourceStore.ResourceStoreException {
         IConversationMemoryStore.carryQueuePlace(this, snapshot);
         ensureSchema();
+        stamp(snapshot);
         String conversationId = snapshot.getConversationId();
         if (conversationId == null || expectedState == null) {
             // A conditional store only makes sense against an existing row with a known
@@ -463,6 +472,8 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
             if (fenceToken != null) {
                 sql = sql.stripTrailing() + FENCE_CLAUSE;
             }
+            OrgSql.Predicate org = OrgSql.predicate();
+            sql = sql.stripTrailing() + org.sql();
             try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
                 int i = 1;
                 ps.setString(i++, snapshot.getAgentId());
@@ -477,8 +488,9 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
                 ps.setString(i++, expectedState.name());
                 ps.setLong(i++, expectedRevision);
                 if (fenceToken != null) {
-                    ps.setLong(i, fenceToken);
+                    ps.setLong(i++, fenceToken);
                 }
+                org.bind(ps, i);
                 if (ps.executeUpdate() > 0) {
                     snapshot.setPersistedStepCount(snapshot.getConversationSteps().size());
                     return true;
@@ -489,7 +501,7 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
                 // A6: a miss caused by the fence is a fenced write, not a state handover —
                 // reported so the turn is dead-lettered instead of silently discarded.
                 if (fenceToken != null && conversationNotWritten(conn, conversationId, expectedRevision,
-                        fenceToken) instanceof ConversationFencedException fenced) {
+                        fenceToken, org) instanceof ConversationFencedException fenced) {
                     throw fenced;
                 }
                 return false;
@@ -592,6 +604,8 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
         if (fenceToken != null) {
             sql = sql + FENCE_CLAUSE;
         }
+        OrgSql.Predicate org = OrgSql.predicate();
+        sql = sql + org.sql();
 
         long attemptRevision = loadedRevision;
         try (Connection conn = dataSourceInstance.get().getConnection()) {
@@ -612,8 +626,9 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
                     ps.setLong(i++, attemptRevision);
                     ps.setLong(i++, loadedRevision);
                     if (fenceToken != null) {
-                        ps.setLong(i, fenceToken);
+                        ps.setLong(i++, fenceToken);
                     }
+                    org.bind(ps, i);
                     if (ps.executeUpdate() > 0) {
                         if (attempt == 1) {
                             snapshot.setRevision(loadedRevision + 1);
@@ -630,7 +645,7 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
                 }
                 Long maxDocumentBytes = snapshot.getMaxDocumentBytes();
                 boolean sizeBound = maxDocumentBytes != null && maxDocumentBytes > 0;
-                StoredMarkers stored = readMarkers(conn, conversationId, sizeBound);
+                StoredMarkers stored = readMarkers(conn, conversationId, sizeBound, org);
                 if (stored == null) {
                     throw new IResourceStore.ResourceStoreException(
                             "Conversation '" + conversationId + "' no longer exists — the turn was NOT persisted. "
@@ -697,6 +712,17 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
     }
 
     /**
+     * Sets the snapshot's org to the bound org before any write, overwriting what
+     * it carried (plan §6.4, §8.1). Every write serializes the snapshot, so the org
+     * lands in {@code data} with the write; an insert also binds it to
+     * {@code org_id}. Updates leave the column alone: the predicate already limits
+     * them to rows of the bound org.
+     */
+    private static void stamp(ConversationMemorySnapshot snapshot) {
+        snapshot.setOrgId(OrgSql.stampValue());
+    }
+
+    /**
      * The stored A2A peer mark, carried over a write of a body that lacks it: the
      * mark is only ever set, possibly after the writer loaded the conversation.
      */
@@ -743,13 +769,14 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
      *            also read the row's size as JSON text (the whole document is
      *            rendered for it, so only for a size-guarded retry); 0 otherwise
      */
-    private StoredMarkers readMarkers(Connection conn, String conversationId, boolean withSize) throws SQLException {
+    private StoredMarkers readMarkers(Connection conn, String conversationId, boolean withSize, OrgSql.Predicate org) throws SQLException {
         try (PreparedStatement ps = conn.prepareStatement(
                 "SELECT COALESCE((data->>'_rev')::bigint, 0) AS rev, COALESCE((data->>'_histRev')::bigint, 0) AS hist, "
                         + "COALESCE((data->>'_fence')::bigint, 0) AS fence, "
                         + (withSize ? "octet_length(data::text)" : "0") + " AS size, "
-                        + "conversation_state FROM conversation_memories WHERE id = ?::uuid")) {
+                        + "conversation_state FROM conversation_memories WHERE id = ?::uuid" + org.sql())) {
             ps.setString(1, conversationId);
+            org.bind(ps, 2);
             try (ResultSet rs = ps.executeQuery()) {
                 return rs.next()
                         ? new StoredMarkers(rs.getLong("rev"), rs.getLong("hist"), rs.getString("conversation_state"), rs.getLong("fence"),
@@ -767,15 +794,18 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
      * load can still land).
      */
     private IResourceStore.ResourceStoreException conversationNotWritten(Connection conn, String conversationId, long expectedRevision,
-                                                                         Long fenceToken)
+                                                                         Long fenceToken, OrgSql.Predicate org)
             throws SQLException {
         // An unfenced write keeps the probe it always ran; a fenced one also reads the
         // stored fence, to tell "taken over by another node" from a plain conflict.
-        String probeSql = fenceToken == null
+        // The probe takes the write's own predicate: another org's row is "gone", not a
+        // concurrent modification.
+        String probeSql = (fenceToken == null
                 ? "SELECT 1 FROM conversation_memories WHERE id = ?::uuid"
-                : "SELECT COALESCE((data->>'_fence')::bigint, 0) AS fence FROM conversation_memories WHERE id = ?::uuid";
+                : "SELECT COALESCE((data->>'_fence')::bigint, 0) AS fence FROM conversation_memories WHERE id = ?::uuid") + org.sql();
         try (PreparedStatement probe = conn.prepareStatement(probeSql)) {
             probe.setString(1, conversationId);
+            org.bind(probe, 2);
             try (ResultSet rs = probe.executeQuery()) {
                 if (rs.next()) {
                     if (fenceToken != null) {
@@ -879,8 +909,10 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
             return null;
         }
         ensureSchema();
-        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(TAIL_SQL)) {
+        OrgSql.Predicate org = OrgSql.predicate();
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(TAIL_SQL + org.sql())) {
             ps.setString(1, conversationId);
+            org.bind(ps, 2);
             try (ResultSet rs = ps.executeQuery()) {
                 if (!rs.next()) {
                     return null;
@@ -903,9 +935,15 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
         }
     }
 
+    /**
+     * {@code sql} ends with its {@code WHERE id = ?::uuid}; the org predicate
+     * follows it.
+     */
     private ConversationMemorySnapshot loadSnapshot(String conversationId, String sql) {
-        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+        OrgSql.Predicate org = OrgSql.predicate();
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql + org.sql())) {
             ps.setString(1, conversationId);
+            org.bind(ps, 2);
             try (ResultSet rs = ps.executeQuery()) {
                 if (rs.next()) {
                     ConversationMemorySnapshot snapshot = jsonSerialization.deserialize(rs.getString("data"), ConversationMemorySnapshot.class);
@@ -929,13 +967,15 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
         String sql = agentVersion != null
                 ? "SELECT conversation_state, data FROM conversation_memories WHERE AGENT_ID = ? AND AGENT_VERSION = ? AND conversation_state != ?"
                 : "SELECT conversation_state, data FROM conversation_memories WHERE AGENT_ID = ? AND conversation_state != ?";
-        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+        OrgSql.Predicate org = OrgSql.predicate();
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql + org.sql())) {
             int index = 1;
             ps.setString(index++, agentId);
             if (agentVersion != null) {
                 ps.setInt(index++, agentVersion);
             }
-            ps.setString(index, ENDED.toString());
+            ps.setString(index++, ENDED.toString());
+            org.bind(ps, index);
             try (ResultSet rs = ps.executeQuery()) {
                 List<ConversationMemorySnapshot> results = new ArrayList<>();
                 while (rs.next()) {
@@ -1007,6 +1047,8 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
         if (afterConversationId != null) {
             sql.append(" AND id > ?::uuid");
         }
+        OrgSql.Predicate org = OrgSql.predicate();
+        sql.append(org.sql());
         sql.append(" ORDER BY id LIMIT ?");
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql.toString())) {
             int index = 1;
@@ -1018,6 +1060,7 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
             if (afterConversationId != null) {
                 ps.setString(index++, afterConversationId);
             }
+            index = org.bind(ps, index);
             ps.setInt(index, limit);
             try (ResultSet rs = ps.executeQuery()) {
                 List<ConversationActivitySummary> batch = new ArrayList<>();
@@ -1039,9 +1082,11 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
         } catch (IllegalArgumentException | NullPointerException e) {
             return null;
         }
+        OrgSql.Predicate org = OrgSql.predicate();
         try (Connection conn = dataSourceInstance.get().getConnection();
-                PreparedStatement ps = conn.prepareStatement(ACTIVITY_SELECT + " WHERE id = ?::uuid")) {
+                PreparedStatement ps = conn.prepareStatement(ACTIVITY_SELECT + " WHERE id = ?::uuid" + org.sql())) {
             ps.setString(1, conversationId);
+            org.bind(ps, 2);
             try (ResultSet rs = ps.executeQuery()) {
                 return rs.next() ? toActivitySummary(rs) : null;
             }
@@ -1090,6 +1135,8 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
         if (afterConversationId != null) {
             sql.append(" AND id > ?::uuid");
         }
+        OrgSql.Predicate org = OrgSql.predicate();
+        sql.append(org.sql());
         sql.append(" ORDER BY id LIMIT ?");
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql.toString())) {
             int index = 1;
@@ -1103,6 +1150,7 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
             if (afterConversationId != null) {
                 ps.setString(index++, afterConversationId);
             }
+            index = org.bind(ps, index);
             ps.setInt(index, limit);
             try (ResultSet rs = ps.executeQuery()) {
                 List<ConversationGenerationCandidate> batch = new ArrayList<>();
@@ -1133,6 +1181,8 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
         if (versionFilter) {
             sql.append(" AND AGENT_VERSION IN (").append(String.join(",", Collections.nCopies(agentVersions.size(), "?"))).append(")");
         }
+        OrgSql.Predicate org = OrgSql.predicate();
+        sql.append(org.sql());
         sql.append(" GROUP BY AGENT_VERSION");
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql.toString())) {
             int index = 1;
@@ -1143,6 +1193,7 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
                     ps.setInt(index++, version);
                 }
             }
+            org.bind(ps, index);
             try (ResultSet rs = ps.executeQuery()) {
                 Map<Integer, Long> counts = new HashMap<>();
                 while (rs.next()) {
@@ -1171,20 +1222,23 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
                 + "'{_rev}', to_jsonb(COALESCE((data->>'_rev')::bigint, 0) + 1)), "
                 + "'{_histRev}', to_jsonb(COALESCE((data->>'_rev')::bigint, 0) + 1)) "
                 + "WHERE id = ?::uuid AND AGENT_ID = ? AND conversation_state IN (" + states + ") AND " + GENERATION_BELOW;
+        OrgSql.Predicate org = OrgSql.predicate();
         try (Connection conn = dataSourceInstance.get().getConnection()) {
-            try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            try (PreparedStatement ps = conn.prepareStatement(sql + org.sql())) {
                 ps.setInt(1, targetGeneration);
                 ps.setString(2, conversationId);
                 ps.setString(3, agentId);
                 ps.setInt(4, targetGeneration);
+                org.bind(ps, 5);
                 if (ps.executeUpdate() > 0) {
                     return GenerationUpgradeOutcome.UPGRADED;
                 }
             }
             try (PreparedStatement probe = conn
                     .prepareStatement("SELECT AGENT_ID, conversation_state, data->>'compatibilityGeneration' AS generation "
-                            + "FROM conversation_memories WHERE id = ?::uuid")) {
+                            + "FROM conversation_memories WHERE id = ?::uuid" + org.sql())) {
                 probe.setString(1, conversationId);
+                org.bind(probe, 2);
                 try (ResultSet rs = probe.executeQuery()) {
                     if (!rs.next()) {
                         return GenerationUpgradeOutcome.NOT_FOUND;
@@ -1212,7 +1266,11 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
     public long endIdleConversations(Instant idleSince, String agentId, String endReason, boolean dryRun)
             throws IResourceStore.ResourceStoreException {
         ensureSchema();
-        String predicate = "conversation_state = 'READY' AND " + (agentId != null ? "AGENT_ID = ? AND " : "") + LAST_INTERACTION_MS + " < ?";
+        // The org fragment ends the predicate, so each use of it (the count, the inner
+        // selection, the outer re-check) binds it after its cutoff.
+        OrgSql.Predicate org = OrgSql.predicate();
+        String predicate = "conversation_state = 'READY' AND " + (agentId != null ? "AGENT_ID = ? AND " : "") + LAST_INTERACTION_MS + " < ?"
+                + org.sql();
         long cutoffMs = idleSince.toEpochMilli();
         try (Connection conn = dataSourceInstance.get().getConnection()) {
             if (dryRun) {
@@ -1221,7 +1279,8 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
                     if (agentId != null) {
                         ps.setString(index++, agentId);
                     }
-                    ps.setLong(index, cutoffMs);
+                    ps.setLong(index++, cutoffMs);
+                    org.bind(ps, index);
                     try (ResultSet rs = ps.executeQuery()) {
                         rs.next();
                         return rs.getLong(1);
@@ -1246,6 +1305,7 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
                             ps.setString(index++, agentId);
                         }
                         ps.setLong(index++, cutoffMs);
+                        index = org.bind(ps, index);
                     }
                     updated = ps.executeUpdate();
                 }
@@ -1285,10 +1345,12 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
         // document readers can never observe the pre-transition state.
         String sql = "UPDATE conversation_memories SET conversation_state = ?, "
                 + "data = jsonb_set(data, '{conversationState}', to_jsonb(?::text)) WHERE id = ?::uuid";
-        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+        OrgSql.Predicate org = OrgSql.predicate();
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql + org.sql())) {
             ps.setString(1, conversationState.name());
             ps.setString(2, conversationState.name());
             ps.setString(3, conversationId);
+            org.bind(ps, 4);
             ps.executeUpdate();
         } catch (SQLException e) {
             throw new RuntimeException("Failed to set conversation state", e);
@@ -1301,11 +1363,13 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
             return;
         }
         ensureSchema();
+        OrgSql.Predicate org = OrgSql.predicate();
         // Matches an unmarked conversation only: a peer's later messages write nothing.
         String sql = "UPDATE conversation_memories SET data = jsonb_set(data, '{a2aPeer}', 'true'::jsonb) "
-                + "WHERE id = ?::uuid AND data->'a2aPeer' IS DISTINCT FROM 'true'::jsonb";
+                + "WHERE id = ?::uuid AND data->'a2aPeer' IS DISTINCT FROM 'true'::jsonb" + org.sql();
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, conversationId);
+            org.bind(ps, 2);
             ps.executeUpdate();
         } catch (SQLException e) {
             throw new RuntimeException("Failed to mark a conversation as an A2A peer's", e);
@@ -1318,9 +1382,11 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
             return false;
         }
         ensureSchema();
-        String sql = "SELECT 1 FROM conversation_memories WHERE id = ?::uuid AND data->'a2aPeer' = 'true'::jsonb";
+        OrgSql.Predicate org = OrgSql.predicate();
+        String sql = "SELECT 1 FROM conversation_memories WHERE id = ?::uuid AND data->'a2aPeer' = 'true'::jsonb" + org.sql();
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, conversationId);
+            org.bind(ps, 2);
             try (ResultSet rs = ps.executeQuery()) {
                 return rs.next();
             }
@@ -1339,14 +1405,16 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
             return null;
         }
         ensureSchema();
-        String sql = "WITH previous AS (SELECT id, conversation_state FROM conversation_memories WHERE id = ?::uuid FOR UPDATE) "
+        OrgSql.Predicate org = OrgSql.predicate();
+        String sql = "WITH previous AS (SELECT id, conversation_state FROM conversation_memories WHERE id = ?::uuid" + org.sql() + " FOR UPDATE) "
                 + "UPDATE conversation_memories c SET conversation_state = ?, "
                 + "data = jsonb_set(c.data, '{conversationState}', to_jsonb(?::text)) "
                 + "FROM previous WHERE c.id = previous.id RETURNING previous.conversation_state";
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, conversationId);
-            ps.setString(2, conversationState.name());
-            ps.setString(3, conversationState.name());
+            int index = org.bind(ps, 2);
+            ps.setString(index++, conversationState.name());
+            ps.setString(index, conversationState.name());
             try (ResultSet rs = ps.executeQuery()) {
                 if (rs.next()) {
                     // Already written: an unknown value must not fail the end after the fact.
@@ -1366,9 +1434,11 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
         }
         ensureSchema();
         String sql = "UPDATE conversation_memories SET data = jsonb_set(data, '{endReason}', to_jsonb(?::text)) WHERE id = ?::uuid";
-        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+        OrgSql.Predicate org = OrgSql.predicate();
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql + org.sql())) {
             ps.setString(1, endReason);
             ps.setString(2, conversationId);
+            org.bind(ps, 3);
             ps.executeUpdate();
         } catch (SQLException e) {
             throw new RuntimeException("Failed to set conversation end reason", e);
@@ -1382,8 +1452,10 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
         }
         ensureSchema();
         String sql = "DELETE FROM conversation_memories WHERE id = ?::uuid";
-        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+        OrgSql.Predicate org = OrgSql.predicate();
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql + org.sql())) {
             ps.setString(1, conversationId);
+            org.bind(ps, 2);
             ps.executeUpdate();
         } catch (SQLException e) {
             throw new RuntimeException("Failed to delete conversation memory", e);
@@ -1417,8 +1489,10 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
                 + "COALESCE(jsonb_array_length(CASE WHEN jsonb_typeof(data->'conversationSteps') = 'array' "
                 + "THEN data->'conversationSteps' END), 0) AS step_count "
                 + "FROM conversation_memories WHERE id = ANY(?)";
-        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+        OrgSql.Predicate org = OrgSql.predicate();
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql + org.sql())) {
             ps.setArray(1, conn.createArrayOf("uuid", requested.keySet().toArray()));
+            org.bind(ps, 2);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
                     String conversationId = requested.get(rs.getObject("id", UUID.class));
@@ -1464,8 +1538,10 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
         }
         ensureSchema();
         String sql = "SELECT id FROM conversation_memories WHERE id = ANY(?)";
-        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+        OrgSql.Predicate org = OrgSql.predicate();
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql + org.sql())) {
             ps.setArray(1, conn.createArrayOf("uuid", requested.keySet().toArray()));
+            org.bind(ps, 2);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
                     List<String> spellings = requested.get(rs.getObject("id", UUID.class));
@@ -1487,8 +1563,10 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
         }
         ensureSchema();
         String sql = "SELECT conversation_state FROM conversation_memories WHERE id = ?::uuid";
-        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+        OrgSql.Predicate org = OrgSql.predicate();
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql + org.sql())) {
             ps.setString(1, conversationId);
+            org.bind(ps, 2);
             try (ResultSet rs = ps.executeQuery()) {
                 if (rs.next()) {
                     return ConversationState.valueOf(rs.getString("conversation_state"));
@@ -1507,8 +1585,10 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
         }
         ensureSchema();
         String sql = "SELECT COALESCE((data->>'_rev')::bigint, 0) AS rev FROM conversation_memories WHERE id = ?::uuid";
-        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+        OrgSql.Predicate org = OrgSql.predicate();
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql + org.sql())) {
             ps.setString(1, conversationId);
+            org.bind(ps, 2);
             try (ResultSet rs = ps.executeQuery()) {
                 return rs.next() ? rs.getLong("rev") : null;
             }
@@ -1528,8 +1608,10 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
         ensureSchema();
         String sql = "SELECT conversation_state, COALESCE((data->>'_rev')::bigint, 0) AS rev, (data->>'_fence')::bigint AS fence, "
                 + "data->'continuationWithdrawal' AS withdrawal_json FROM conversation_memories WHERE id = ?::uuid";
-        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+        OrgSql.Predicate org = OrgSql.predicate();
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql + org.sql())) {
             ps.setString(1, conversationId);
+            org.bind(ps, 2);
             try (ResultSet rs = ps.executeQuery()) {
                 if (!rs.next()) {
                     return new StateAndRevision(null, null);
@@ -1557,14 +1639,16 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
         // we.
         String sql = "SELECT COUNT(*) FROM conversation_memories WHERE AGENT_ID = ? AND "
                 + (agentVersion == null ? "AGENT_VERSION IS NULL" : "AGENT_VERSION = ?") + " AND conversation_state NOT IN (?, ?)";
-        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+        OrgSql.Predicate org = OrgSql.predicate();
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql + org.sql())) {
             int index = 1;
             ps.setString(index++, agentId);
             if (agentVersion != null) {
                 ps.setInt(index++, agentVersion);
             }
             ps.setString(index++, ENDED.toString());
-            ps.setString(index, ConversationState.AWAITING_HUMAN.toString());
+            ps.setString(index++, ConversationState.AWAITING_HUMAN.toString());
+            org.bind(ps, index);
             try (ResultSet rs = ps.executeQuery()) {
                 rs.next();
                 return rs.getLong(1);
@@ -1579,12 +1663,14 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
         ensureSchema();
         // The generation lives in the snapshot JSON; a conversation without one has a
         // NULL there and groups under a null key.
+        OrgSql.Predicate org = OrgSql.predicate();
         String sql = "SELECT (data ->> 'compatibilityGeneration')::int, COUNT(*) FROM conversation_memories "
-                + "WHERE AGENT_ID = ? AND conversation_state NOT IN (?, ?) GROUP BY 1";
+                + "WHERE AGENT_ID = ? AND conversation_state NOT IN (?, ?)" + org.sql() + " GROUP BY 1";
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, agentId);
             ps.setString(2, ENDED.toString());
             ps.setString(3, ConversationState.AWAITING_HUMAN.toString());
+            org.bind(ps, 4);
             Map<Integer, Long> counts = new LinkedHashMap<>();
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
@@ -1602,9 +1688,11 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
         ensureSchema();
         String sql = "SELECT COUNT(*), COUNT(*) FILTER (WHERE conversation_state <> ?), COUNT(DISTINCT data ->> 'userId') "
                 + "FROM conversation_memories WHERE AGENT_ID = ?";
-        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+        OrgSql.Predicate org = OrgSql.predicate();
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql + org.sql())) {
             ps.setString(1, ENDED.toString());
             ps.setString(2, agentId);
+            org.bind(ps, 3);
             try (ResultSet rs = ps.executeQuery()) {
                 rs.next();
                 return new ConversationUsage(rs.getLong(1), rs.getLong(2), rs.getLong(3));
@@ -1618,8 +1706,10 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
     public List<String> getEndedConversationIds() {
         ensureSchema();
         String sql = "SELECT id FROM conversation_memories WHERE conversation_state = ?";
-        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+        OrgSql.Predicate org = OrgSql.predicate();
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql + org.sql())) {
             ps.setString(1, ENDED.toString());
+            org.bind(ps, 2);
             try (ResultSet rs = ps.executeQuery()) {
                 List<String> ids = new ArrayList<>();
                 while (rs.next()) {
@@ -1644,11 +1734,13 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
         String sql = "UPDATE conversation_memories SET conversation_state = ?, "
                 + "data = jsonb_set(data, '{conversationState}', to_jsonb(?::text)) "
                 + "WHERE id = ?::uuid AND conversation_state = ?";
-        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+        OrgSql.Predicate org = OrgSql.predicate();
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql + org.sql())) {
             ps.setString(1, target.name());
             ps.setString(2, target.name());
             ps.setString(3, conversationId);
             ps.setString(4, expected.name());
+            org.bind(ps, 5);
             return ps.executeUpdate() > 0;
         } catch (SQLException e) {
             throw new IResourceStore.ResourceStoreException("Failed to compare-and-set conversation state", e);
@@ -1665,8 +1757,10 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
         // The pause test is endIfStateAndNotPaused's, negated.
         String sql = "SELECT conversation_state, (data->'hitlPausedAt' IS NOT NULL AND jsonb_typeof(data->'hitlPausedAt') <> 'null') AS paused "
                 + "FROM conversation_memories WHERE id = ?::uuid";
-        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+        OrgSql.Predicate org = OrgSql.predicate();
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql + org.sql())) {
             ps.setString(1, conversationId);
+            org.bind(ps, 2);
             try (ResultSet rs = ps.executeQuery()) {
                 if (!rs.next()) {
                     return null;
@@ -1690,11 +1784,13 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
                 + "data = jsonb_set(data, '{conversationState}', to_jsonb(?::text)) "
                 + "WHERE id = ?::uuid AND conversation_state = ? "
                 + "AND (data->'hitlPausedAt' IS NULL OR jsonb_typeof(data->'hitlPausedAt') = 'null')";
-        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+        OrgSql.Predicate org = OrgSql.predicate();
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql + org.sql())) {
             ps.setString(1, ConversationState.ENDED.name());
             ps.setString(2, ConversationState.ENDED.name());
             ps.setString(3, conversationId);
             ps.setString(4, expected.name());
+            org.bind(ps, 5);
             return ps.executeUpdate() > 0;
         } catch (SQLException e) {
             throw new IResourceStore.ResourceStoreException("Failed to end conversation", e);
@@ -1711,12 +1807,14 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
         String sql = "UPDATE conversation_memories SET conversation_state = ?, "
                 + "data = jsonb_set(data, '{conversationState}', to_jsonb(?::text)) "
                 + "WHERE id = ?::uuid AND conversation_state = ?" + FENCE_CLAUSE;
-        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+        OrgSql.Predicate org = OrgSql.predicate();
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql + org.sql())) {
             ps.setString(1, target.name());
             ps.setString(2, target.name());
             ps.setString(3, conversationId);
             ps.setString(4, expected.name());
             ps.setLong(5, fence);
+            org.bind(ps, 6);
             return ps.executeUpdate() > 0;
         } catch (SQLException e) {
             throw new IResourceStore.ResourceStoreException("Failed to compare-and-set conversation state", e);
@@ -1726,10 +1824,11 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
     @Override
     public List<String> findConversationIdsByState(ConversationState state, int limit) throws IResourceStore.ResourceStoreException {
         ensureSchema();
-        String sql = "SELECT id FROM conversation_memories WHERE conversation_state = ? LIMIT ?";
+        OrgSql.Predicate org = OrgSql.predicate();
+        String sql = "SELECT id FROM conversation_memories WHERE conversation_state = ?" + org.sql() + " LIMIT ?";
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, state.name());
-            ps.setInt(2, Math.max(1, limit));
+            ps.setInt(org.bind(ps, 2), Math.max(1, limit));
             try (ResultSet rs = ps.executeQuery()) {
                 List<String> ids = new ArrayList<>();
                 while (rs.next()) {
@@ -1746,8 +1845,10 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
     public List<String> findConversationIdsByState(ConversationState state) throws IResourceStore.ResourceStoreException {
         ensureSchema();
         String sql = "SELECT id FROM conversation_memories WHERE conversation_state = ?";
-        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+        OrgSql.Predicate org = OrgSql.predicate();
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql + org.sql())) {
             ps.setString(1, state.name());
+            org.bind(ps, 2);
             try (ResultSet rs = ps.executeQuery()) {
                 List<String> ids = new ArrayList<>();
                 while (rs.next()) {
@@ -1770,17 +1871,20 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
         String raise = "UPDATE conversation_memories SET data = jsonb_set(data, '{_fence}', to_jsonb(?::bigint)) "
                 + "WHERE id = ?::uuid AND COALESCE((data->>'_fence')::bigint, 0) < ?";
         String read = "SELECT (data->>'_fence')::bigint FROM conversation_memories WHERE id = ?::uuid";
+        OrgSql.Predicate org = OrgSql.predicate();
         try (Connection conn = dataSourceInstance.get().getConnection()) {
-            try (PreparedStatement ps = conn.prepareStatement(raise)) {
+            try (PreparedStatement ps = conn.prepareStatement(raise + org.sql())) {
                 ps.setLong(1, fence);
                 ps.setString(2, conversationId);
                 ps.setLong(3, fence);
+                org.bind(ps, 4);
                 if (ps.executeUpdate() > 0) {
                     return 0; // moved it
                 }
             }
-            try (PreparedStatement ps = conn.prepareStatement(read)) {
+            try (PreparedStatement ps = conn.prepareStatement(read + org.sql())) {
                 ps.setString(1, conversationId);
+                org.bind(ps, 2);
                 try (ResultSet rs = ps.executeQuery()) {
                     if (rs.next()) {
                         long stored = rs.getLong(1);
@@ -1799,10 +1903,12 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
         ensureSchema();
         String sql = "UPDATE conversation_memories SET data = jsonb_set(data, '{_fence}', to_jsonb(?::bigint)) "
                 + "WHERE id = ?::uuid AND (data->>'_fence')::bigint = ?";
-        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+        OrgSql.Predicate org = OrgSql.predicate();
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql + org.sql())) {
             ps.setLong(1, lifted);
             ps.setString(2, conversationId);
             ps.setLong(3, expected);
+            org.bind(ps, 4);
             return ps.executeUpdate() == 1;
         } catch (SQLException e) {
             throw new IResourceStore.ResourceStoreException("Failed to lift the fence of conversation " + conversationId, e);
@@ -1822,8 +1928,10 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
                 + "- 'hitlPauseReason' - 'hitlTimeoutPolicy' - 'hitlApprovalTimeout' - 'hitlApprovalContext' - 'hitlPlanHash' "
                 + "- 'hitlPauseType' - 'hitlPendingToolCalls' "
                 + "WHERE id = ?::uuid";
-        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+        OrgSql.Predicate org = OrgSql.predicate();
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql + org.sql())) {
             ps.setString(1, conversationId);
+            org.bind(ps, 2);
             ps.executeUpdate();
         } catch (SQLException e) {
             throw new IResourceStore.ResourceStoreException("Failed to clear HITL bookmark", e);
@@ -1834,10 +1942,11 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
     public List<PendingContinuationCandidate> findPendingContinuations(long dueBefore, int limit)
             throws IResourceStore.ResourceStoreException {
         ensureSchema();
+        OrgSql.Predicate org = OrgSql.predicate();
         String sql = "SELECT id, AGENT_ID, conversation_state, data->>'userId' AS user_id, data->'pendingContinuation' AS pending_json, "
                 + PENDING_CONTINUATION_SWEEP_AT + " AS sweep_at, data->'pendingContinuation'->>'sweepAttempts' AS sweep_attempts"
                 + " FROM conversation_memories WHERE " + PENDING_CONTINUATION_UNHANDLED + " AND "
-                + PENDING_CONTINUATION_SWEEP_AT + " < ? ORDER BY " + PENDING_CONTINUATION_SWEEP_AT + " ASC LIMIT ?";
+                + PENDING_CONTINUATION_SWEEP_AT + " < ?" + org.sql() + " ORDER BY " + PENDING_CONTINUATION_SWEEP_AT + " ASC LIMIT ?";
         List<PendingContinuationCandidate> out = new ArrayList<>();
         try (Connection conn = dataSourceInstance.get().getConnection()) {
             if (!pendingContinuationIndexReady(conn)) {
@@ -1849,18 +1958,18 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
                 }
                 return out;
             }
-            return readPendingContinuations(conn, sql, dueBefore, limit, out);
+            return readPendingContinuations(conn, sql, org, dueBefore, limit, out);
         } catch (SQLException e) {
             throw new IResourceStore.ResourceStoreException("Failed to list pending continuations", e);
         }
     }
 
-    private List<PendingContinuationCandidate> readPendingContinuations(Connection conn, String sql, long dueBefore, int limit,
+    private List<PendingContinuationCandidate> readPendingContinuations(Connection conn, String sql, OrgSql.Predicate org, long dueBefore, int limit,
                                                                         List<PendingContinuationCandidate> out)
             throws SQLException {
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setLong(1, dueBefore);
-            ps.setInt(2, Math.max(1, limit));
+            ps.setInt(org.bind(ps, 2), Math.max(1, limit));
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
                     PendingContinuation pending = readPendingContinuation(rs.getString("id"), rs.getString("pending_json"));
@@ -1888,8 +1997,10 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
         ensureSchema();
         String sql = "SELECT AGENT_ID, conversation_state, data->>'userId' AS user_id, data->'pendingContinuation' AS pending_json"
                 + " FROM conversation_memories WHERE id = ?::uuid AND " + PENDING_CONTINUATION_PRESENT;
-        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+        OrgSql.Predicate org = OrgSql.predicate();
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql + org.sql())) {
             ps.setString(1, conversationId);
+            org.bind(ps, 2);
             try (ResultSet rs = ps.executeQuery()) {
                 if (!rs.next()) {
                     return null;
@@ -1917,10 +2028,12 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
         // continuation.
         String sql = "UPDATE conversation_memories SET data = data #- '{pendingContinuation,decidedAt}' #- '{pendingContinuation,sweepAt}' "
                 + "WHERE id = ?::uuid AND " + PENDING_CONTINUATION_PRESENT + PENDING_CONTINUATION_NUMBER;
-        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+        OrgSql.Predicate org = OrgSql.predicate();
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql + org.sql())) {
             ps.setString(1, conversationId);
             ps.setInt(2, number);
             ps.setString(3, decisionId);
+            org.bind(ps, 4);
             return ps.executeUpdate() > 0;
         } catch (SQLException e) {
             throw new IResourceStore.ResourceStoreException("Failed to mark the pending continuation handled", e);
@@ -1941,15 +2054,18 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
         String sql = "UPDATE conversation_memories SET data = jsonb_set(jsonb_set(data, '{pendingContinuation,sweepAt}', to_jsonb(?::bigint)), "
                 + "'{pendingContinuation,sweepAttempts}', to_jsonb(?::int)) WHERE id = ?::uuid AND " + PENDING_CONTINUATION_PRESENT + " AND "
                 + PENDING_CONTINUATION_SWEEP_AT + " = ?" + (number != null ? PENDING_CONTINUATION_NUMBER : "");
-        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+        OrgSql.Predicate org = OrgSql.predicate();
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql + org.sql())) {
             ps.setLong(1, sweepAt);
             ps.setInt(2, attempts);
             ps.setString(3, conversationId);
             ps.setLong(4, expectedSweepAt);
+            int index = 5;
             if (number != null) {
-                ps.setInt(5, number);
-                ps.setString(6, decisionId);
+                ps.setInt(index++, number);
+                ps.setString(index++, decisionId);
             }
+            org.bind(ps, index);
             return ps.executeUpdate() > 0;
         } catch (SQLException e) {
             throw new IResourceStore.ResourceStoreException("Failed to defer the pending continuation", e);
@@ -1966,15 +2082,18 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
         // One statement: the row is locked and read as it was, then the record is
         // removed, so whether it was still unhandled comes from the same write. Neither
         // _rev nor _fence moves.
+        OrgSql.Predicate org = OrgSql.predicate();
         String sql = "WITH old AS (SELECT id, " + PENDING_CONTINUATION_UNHANDLED + " AS unhandled FROM conversation_memories WHERE id = ?::uuid AND "
-                + PENDING_CONTINUATION_PRESENT + (expectedNumber != null ? PENDING_CONTINUATION_NUMBER : "") + " FOR UPDATE)"
+                + PENDING_CONTINUATION_PRESENT + (expectedNumber != null ? PENDING_CONTINUATION_NUMBER : "") + org.sql() + " FOR UPDATE)"
                 + " UPDATE conversation_memories c SET data = c.data - 'pendingContinuation' FROM old WHERE c.id = old.id RETURNING old.unhandled";
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, conversationId);
+            int index = 2;
             if (expectedNumber != null) {
-                ps.setInt(2, expectedNumber);
-                ps.setString(3, expectedDecisionId);
+                ps.setInt(index++, expectedNumber);
+                ps.setString(index++, expectedDecisionId);
             }
+            org.bind(ps, index);
             try (ResultSet rs = ps.executeQuery()) {
                 return rs.next() && rs.getBoolean(1);
             }
@@ -2011,9 +2130,10 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
         }
         ensureSchema();
         String read = "SELECT data->'pendingContinuation' AS pending_json, data->'continuationWithdrawal' AS withdrawal_json, "
-                + PENDING_CONTINUATION_UNHANDLED + " AS unhandled FROM conversation_memories WHERE id = ?::uuid FOR UPDATE";
+                + PENDING_CONTINUATION_UNHANDLED + " AS unhandled FROM conversation_memories WHERE id = ?::uuid";
         String write = "UPDATE conversation_memories SET data = (data - ?::text) || jsonb_build_object('continuationWithdrawal', ?::jsonb) "
                 + "WHERE id = ?::uuid";
+        OrgSql.Predicate org = OrgSql.predicate();
         try (Connection conn = dataSourceInstance.get().getConnection()) {
             boolean autoCommit = conn.getAutoCommit();
             conn.setAutoCommit(false);
@@ -2021,8 +2141,9 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
                 PendingContinuation pending;
                 ContinuationWithdrawal stored;
                 boolean unhandled;
-                try (PreparedStatement ps = conn.prepareStatement(read)) {
+                try (PreparedStatement ps = conn.prepareStatement(read + org.sql() + " FOR UPDATE")) {
                     ps.setString(1, conversationId);
+                    org.bind(ps, 2);
                     try (ResultSet rs = ps.executeQuery()) {
                         if (!rs.next()) {
                             conn.rollback();
@@ -2045,10 +2166,11 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
                 var next = new ContinuationWithdrawal(number == null ? Math.max(epoch + 1, epochAtLeast) : epoch,
                         Math.max((stored != null ? stored.version() : 0) + 1, System.currentTimeMillis()),
                         withdrawn.subList(Math.max(0, withdrawn.size() - ContinuationWithdrawal.MAX_WITHDRAWN), withdrawn.size()));
-                try (PreparedStatement ps = conn.prepareStatement(write)) {
+                try (PreparedStatement ps = conn.prepareStatement(write + org.sql())) {
                     ps.setString(1, removes ? "pendingContinuation" : "");
                     ps.setString(2, PostgresText.json(jsonSerialization.serialize(next)));
                     ps.setString(3, conversationId);
+                    org.bind(ps, 4);
                     ps.executeUpdate();
                 }
                 conn.commit();
@@ -2070,10 +2192,11 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
             return null;
         }
         ensureSchema();
-        try (Connection conn = dataSourceInstance.get().getConnection();
-                PreparedStatement ps = conn.prepareStatement(
-                        "SELECT data->'continuationWithdrawal' AS withdrawal_json FROM conversation_memories WHERE id = ?::uuid")) {
+        String sql = "SELECT data->'continuationWithdrawal' AS withdrawal_json FROM conversation_memories WHERE id = ?::uuid";
+        OrgSql.Predicate org = OrgSql.predicate();
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql + org.sql())) {
             ps.setString(1, conversationId);
+            org.bind(ps, 2);
             try (ResultSet rs = ps.executeQuery()) {
                 return rs.next() ? readWithdrawal(rs.getString("withdrawal_json")) : null;
             }
@@ -2139,10 +2262,11 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
         // Single bounded query with JSONB field extraction — this listing is
         // polled and backs the crash-recovery sweep; deserializing full multi-MB
         // documents here violates the interface's projection contract.
-        String sql = PENDING_SUMMARY_SELECT + PENDING_OLDEST_FIRST + " LIMIT ?";
+        OrgSql.Predicate org = OrgSql.predicate();
+        String sql = PENDING_SUMMARY_SELECT + org.sql() + PENDING_OLDEST_FIRST + " LIMIT ?";
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, ConversationState.AWAITING_HUMAN.name());
-            ps.setInt(2, limit);
+            ps.setInt(org.bind(ps, 2), limit);
             return readPendingSummaries(ps);
         } catch (SQLException e) {
             throw new IResourceStore.ResourceStoreException("Failed to list pending approvals", e);
@@ -2155,11 +2279,12 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
         ensureSchema();
         // Owner filter INSIDE the query: the limit applies after the restriction,
         // so a user's inbox is complete even behind a large global backlog.
-        String sql = PENDING_SUMMARY_SELECT + " AND data->>'userId' = ?" + PENDING_OLDEST_FIRST + " LIMIT ?";
+        OrgSql.Predicate org = OrgSql.predicate();
+        String sql = PENDING_SUMMARY_SELECT + " AND data->>'userId' = ?" + org.sql() + PENDING_OLDEST_FIRST + " LIMIT ?";
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, ConversationState.AWAITING_HUMAN.name());
             ps.setString(2, ownerUserId);
-            ps.setInt(3, limit);
+            ps.setInt(org.bind(ps, 3), limit);
             return readPendingSummaries(ps);
         } catch (SQLException e) {
             throw new IResourceStore.ResourceStoreException("Failed to list pending approvals for owner", e);
@@ -2294,8 +2419,10 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
     public List<String> getConversationIdsByUserId(String userId) {
         ensureSchema();
         String sql = "SELECT id FROM conversation_memories WHERE data->>'userId' = ?";
-        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+        OrgSql.Predicate org = OrgSql.predicate();
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql + org.sql())) {
             ps.setString(1, userId);
+            org.bind(ps, 2);
             try (ResultSet rs = ps.executeQuery()) {
                 List<String> ids = new ArrayList<>();
                 while (rs.next()) {
@@ -2312,8 +2439,10 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
     public long deleteConversationsByUserId(String userId) {
         ensureSchema();
         String sql = "DELETE FROM conversation_memories WHERE data->>'userId' = ?";
-        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+        OrgSql.Predicate org = OrgSql.predicate();
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql + org.sql())) {
             ps.setString(1, userId);
+            org.bind(ps, 2);
             return ps.executeUpdate();
         } catch (SQLException e) {
             throw new RuntimeException("Failed to delete conversations by userId", e);

@@ -6,6 +6,7 @@ package ai.labs.eddi.integrations.email.reply;
 
 import ai.labs.eddi.configs.channels.model.EmailChannelSettings;
 import ai.labs.eddi.engine.mail.AddressNormalizer;
+import ai.labs.eddi.engine.mail.MailAnomaly;
 import ai.labs.eddi.integrations.email.EmailUserIdentity;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.Direction;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.Kind;
@@ -13,6 +14,7 @@ import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.LedgerEntry;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.State;
 
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -59,6 +61,9 @@ public final class EmailReplyRecipients {
 
     /** The verdict the inbound processor records for an authenticated sender. */
     static final String ALIGNED_PASS = "aligned-pass";
+
+    /** As the inbound processor records it under {@code mail.anomalies}. */
+    private static final String ADDRESS_LIST_TRUNCATED = MailAnomaly.ADDRESS_LIST_TRUNCATED.name().toLowerCase(Locale.ROOT);
 
     /**
      * The decision.
@@ -177,11 +182,15 @@ public final class EmailReplyRecipients {
      * mail. {@code replyReview: external} asks for a review then: a copy outside
      * the internal domains must not receive a reply nobody approved. It looks at
      * who is on the mail, not at who ends up copied, so it can ask for more reviews
-     * than strictly needed but never fewer.
+     * than strictly needed but never fewer. A mail with more recipients than are
+     * read counts as naming one: nobody looked at the rest.
      */
     public static boolean threadNamesExternal(EmailChannelSettings settings, Map<String, Object> mail) {
         if (!settings.repliesToThread() || mail == null) {
             return false;
+        }
+        if (isTruncated(mail)) {
+            return true;
         }
         for (String key : List.of("to", "cc")) {
             if (mail.get(key) instanceof List<?> addresses) {
@@ -195,6 +204,11 @@ public final class EmailReplyRecipients {
             }
         }
         return false;
+    }
+
+    /** Whether an address list of the mail was not read to its end. */
+    private static boolean isTruncated(Map<String, Object> mail) {
+        return mail.get("anomalies") instanceof List<?> anomalies && anomalies.contains(ADDRESS_LIST_TRUNCATED);
     }
 
     /**
@@ -240,9 +254,12 @@ public final class EmailReplyRecipients {
 
     /**
      * The one valid {@code Reply-To} address of the step's mail, if exactly one.
+     * None for a mail whose address lists were not read to their end: what was not
+     * read could name a second one.
      */
     static Optional<String> singleReplyTo(Map<String, Object> stepMail) {
-        if (!(stepMail.get("replyTo") instanceof List<?> replyTo) || replyTo.size() != 1 || !(replyTo.get(0) instanceof String only)) {
+        if (isTruncated(stepMail) || !(stepMail.get("replyTo") instanceof List<?> replyTo) || replyTo.size() != 1
+                || !(replyTo.get(0) instanceof String only)) {
             return Optional.empty();
         }
         return AddressNormalizer.tryNormalize(only);

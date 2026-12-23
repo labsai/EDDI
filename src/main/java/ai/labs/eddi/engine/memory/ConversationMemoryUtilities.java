@@ -1021,6 +1021,8 @@ public class ConversationMemoryUtilities {
         snapshot.setHitlApprovalContext(null);
         // Engine bookkeeping of cancels, of no use to a reader.
         snapshot.setContinuationWithdrawal(null);
+        // Where the record is stored, not part of the conversation.
+        snapshot.setOrgId(null);
         redactRevisionCandidateTranscripts(snapshot.getConversationSteps());
         redactRevisionCandidateTranscripts(snapshot.getRedoCache());
         return snapshot;
@@ -1208,6 +1210,8 @@ public class ConversationMemoryUtilities {
             snapshot.setHitlApprovalContext(ApprovalContextViews.reRedacted(snapshot.getHitlApprovalContext()));
             // Engine bookkeeping of cancels, of no use to a reader.
             snapshot.setContinuationWithdrawal(null);
+            // Where the record is stored, not part of the conversation.
+            snapshot.setOrgId(null);
         }
         if (snapshot == null || snapshot.getHitlPendingToolCalls() == null) {
             return snapshot;

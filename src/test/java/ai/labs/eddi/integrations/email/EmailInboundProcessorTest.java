@@ -22,6 +22,7 @@ import ai.labs.eddi.engine.audit.model.AuditEntry;
 import ai.labs.eddi.engine.gdpr.GdprPseudonymizer;
 import ai.labs.eddi.engine.mail.MailAddress;
 import ai.labs.eddi.engine.mail.MailAuthentication;
+import ai.labs.eddi.engine.mail.MailLimits;
 import ai.labs.eddi.engine.mail.MimeMessageParser;
 import ai.labs.eddi.engine.mail.SenderAuthenticator;
 import ai.labs.eddi.engine.mail.SignedHeaders;
@@ -45,6 +46,7 @@ import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.Direction;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.Kind;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.LedgerEntry;
+import ai.labs.eddi.integrations.email.transport.MailboxException;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.State;
 import ai.labs.eddi.integrations.email.ledger.InMemoryEmailMailboxStateStore;
 import ai.labs.eddi.integrations.email.ledger.InMemoryEmailMessageLedger;
@@ -581,6 +583,23 @@ class EmailInboundProcessorTest {
         }
 
         @Test
+        @DisplayName("the configured limit on plain text holds for the mail")
+        @SuppressWarnings("unchecked")
+        void configuredPlainTextLimit() throws Exception {
+            processor.maxPlainCharacters = 10;
+            processor.process(context(Map.of()), EmailTestMail.mail().body("Please find the invoice attached.").polled(1), Instant.now());
+
+            Map<String, Object> mailMap = (Map<String, Object>) inputs.get(0).getContext().get("mail").getValue();
+            assertEquals(List.of("text_truncated"), mailMap.get("anomalies"));
+
+            processor.maxPlainCharacters = MailLimits.DEFAULT_MAX_PLAIN_CHARACTERS;
+            processor.process(context(Map.of()), EmailTestMail.mail().body("Please find the invoice attached.").polled(2), Instant.now());
+
+            mailMap = (Map<String, Object>) inputs.get(1).getContext().get("mail").getValue();
+            assertEquals(List.of(), mailMap.get("anomalies"));
+        }
+
+        @Test
         @DisplayName("headers the signature does not cover neither route nor reach the agent")
         void uncoveredHeadersIgnored() throws Exception {
             verdict = passCovering("d3", "from", "date", "message-id");
@@ -648,6 +667,21 @@ class EmailInboundProcessorTest {
         }
 
         @Test
+        @DisplayName("the pseudonym in the audit is that of the address as it is compared")
+        void refusalPseudonymOfTheSameAddress() {
+            String kelvinSign = Character.toString(0x212A);
+            AuditLedgerService audit = mock(AuditLedgerService.class);
+            when(audit.isEnabled()).thenReturn(true);
+            when(audits.isResolvable()).thenReturn(true);
+            when(audits.get()).thenReturn(audit);
+
+            processor.process(context(Map.of("senderAllowlist", "*@other.com")), EmailTestMail.mail().from(kelvinSign + "IM@Supplier.com").polled(1),
+                    Instant.now());
+
+            verify(pseudonymizer).pseudonymFor(kelvinSign + "im@supplier.com");
+        }
+
+        @Test
         @DisplayName("the integration's own address is always refused")
         void ownAddress() throws Exception {
             EmailTestMail mail = EmailTestMail.mail().from("invoices@contoso.com");
@@ -684,6 +718,21 @@ class EmailInboundProcessorTest {
             assertEquals(Disposition.SETTLED, processor.process(context(Map.of("maxMessageBytes", "5000")), polled, Instant.now()));
             assertEquals(0, polled.fetches.get());
             assertEquals("too_large", row(mail).lastError());
+        }
+
+        @Test
+        @DisplayName("a mail deleted between listing and fetching is settled as gone; any other fetch failure is deferred")
+        void goneIsSettledFetchIsDeferred() {
+            EmailTestMail gone = EmailTestMail.mail();
+            EmailTestMail.Polled deleted = gone.polled(1);
+            deleted.failFetch = MailboxException.Category.GONE;
+            assertEquals(Disposition.SETTLED, processor.process(context(Map.of()), deleted, Instant.now()));
+            assertEquals("gone", row(gone).lastError());
+
+            EmailTestMail flaky = EmailTestMail.mail();
+            EmailTestMail.Polled failing = flaky.polled(2);
+            failing.failFetch = MailboxException.Category.FETCH;
+            assertEquals(Disposition.DEFERRED, processor.process(context(Map.of()), failing, Instant.now()));
         }
     }
 

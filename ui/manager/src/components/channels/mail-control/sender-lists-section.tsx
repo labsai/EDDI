@@ -16,6 +16,7 @@ export function SenderListsSection({ ctx }: { ctx: MailControlContext }) {
       integrationId={ctx.integrationId}
       canEdit={ctx.access.canEdit}
       disabled={ctx.disabled}
+      versionLoading={ctx.versionLoading}
       onChanged={ctx.onChanged}
       onDirtyChange={ctx.onDirtyChange}
       pending={pending}

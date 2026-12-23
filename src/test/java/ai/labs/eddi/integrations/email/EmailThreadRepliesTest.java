@@ -704,6 +704,17 @@ class EmailThreadRepliesTest {
         }
 
         @Test
+        @DisplayName("a mail whose recipient list was cut waits too: nobody looked at the rest of it")
+        void cutRecipientListWaits() {
+            EmailChannelSettings settings = external(Map.of());
+            Map<String, Object> cut = new HashMap<>(mailTo(List.of(BOB)));
+            cut.put("anomalies", List.of("address_list_truncated"));
+
+            assertTrue(EmailReplyRecipients.threadNamesExternal(settings, cut));
+            assertFalse(EmailReplyRecipients.threadNamesExternal(external(Map.of("replyAudience", "sender")), cut));
+        }
+
+        @Test
         @DisplayName("without a thread audience nobody is copied, so the Cc is not looked at")
         void senderAudienceIgnoresCopies() {
             EmailChannelSettings settings = external(Map.of("replyAudience", "sender"));

@@ -174,11 +174,11 @@
       } ]
     } ],
     "quickReplies" : [ {
-      "value" : "claude-sonnet-4-6",
-      "expressions" : "claude-sonnet-4-6"
+      "value" : "claude-sonnet-5-5",
+      "expressions" : "claude-sonnet-5-5"
     }, {
-      "value" : "gpt-5.4",
-      "expressions" : "gpt-5.4"
+      "value" : "gpt-6.2-sol",
+      "expressions" : "gpt-6.2-sol"
     }, {
       "value" : "gemini-3.1-pro-preview",
       "expressions" : "gemini-3.1-pro-preview"
@@ -231,11 +231,11 @@
       } ]
     } ],
     "quickReplies" : [ {
-      "value" : "anthropic.claude-sonnet-4-6-20250514-v1:0",
-      "expressions" : "anthropic.claude-sonnet-4-6-20250514-v1:0"
+      "value" : "global.anthropic.claude-sonnet-5-5",
+      "expressions" : "global.anthropic.claude-sonnet-5-5"
     }, {
-      "value" : "amazon.titan-text-premier-v1:0",
-      "expressions" : "amazon.titan-text-premier-v1:0"
+      "value" : "amazon.nova-pro-v1:0",
+      "expressions" : "amazon.nova-pro-v1:0"
     } ]
   }, {
     "action" : "ask_for_model_oracle",
@@ -248,8 +248,8 @@
       } ]
     } ],
     "quickReplies" : [ {
-      "value" : "cohere.command-r-plus",
-      "expressions" : "cohere.command-r-plus"
+      "value" : "cohere.command-a-03-2025",
+      "expressions" : "cohere.command-a-03-2025"
     } ]
   }, {
     "action" : "confirm_creation",

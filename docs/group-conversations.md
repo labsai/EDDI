@@ -212,9 +212,9 @@ the raw entries:
   "maxRecentEntries": 30,
   "summarizeOverflow": true,
   "llmProvider": "openai",
-  "llmModel": "gpt-4o-mini",
-  "inputPricePer1M": 0.15,
-  "outputPricePer1M": 0.60
+  "llmModel": "gpt-6-luna",
+  "inputPricePer1M": 0.10,
+  "outputPricePer1M": 0.50
 }
 ```
 
@@ -253,9 +253,9 @@ said:
 "stanceSummary": {
   "maxChars": 160,
   "llmProvider": "openai",
-  "llmModel": "gpt-4o-mini",
-  "inputPricePer1M": 0.15,
-  "outputPricePer1M": 0.60,
+  "llmModel": "gpt-6-luna",
+  "inputPricePer1M": 0.10,
+  "outputPricePer1M": 0.50,
   "maxInputChars": 8000,
   "maxEntryChars": 2000
 }
@@ -595,6 +595,8 @@ claim/lease/retry/dead-letter; the executor branches on
    (the stored config is never written) and the cadence's `maxCostPerRun`
    rides the inherited-ceiling slot: dollar-primary, per the Dream precedent.
    The discussion runs under the cadence *creator's* identity.
+   A cadence that a turn started by a mail added or edited runs without tools: see
+   [the email approval gate](email-integration.md#the-approval-gate-of-a-target).
 4. **Claim** — a conditional store write on `runningDiscussionId`, taken before
    any task turn can complete and without any in-JVM lock. Two pods firing
    concurrently both start a discussion; the one that loses the CAS cancels its
@@ -923,6 +925,8 @@ A member can hand a file of its **own** conversation to the discussion with the 
 - **Already shared** — a file (or the same pages of one) the discussion already has.
 
 The shared files are recorded on the group conversation document (`memberShares`, with the member conversations each has reached, and in `attachmentSelectors`), so a resumed discussion keeps them. The tool works only while the discussion runs on this node, like the task and artifact tools.
+
+In the Manager, the switch "Members may share files" in a group's collaboration settings writes this block; an empty cap is left out, so the default of 20 applies.
 
 ## Nested Groups (Group-of-Groups)
 
@@ -1420,6 +1424,15 @@ Not available yet, and refused at save: `assign: "BID"`, `merge.strategy: "HIERA
 `merge.maxInputTokens` (reducing along the document's outline when the results are too long for one turn).
 The model accepts the keys, so a client may send the full shape.
 
+**In the Manager.** A TASK_FORCE or CUSTOM group's collaboration settings (the group page, **Edit**) hold the panel
+"Split a document across the team": the switch, the instruction with its three placeholders as buttons, assignment,
+merge, chapters per member, parallel chapters, the cost ceiling per chapter and the failure policy, plus the
+capacity rule for the group's members. A field left empty is not written, so the default applies; `split.*`,
+`waitForStructure` and `retryOnOtherMember` have no control and are kept as stored. Turning the switch off removes
+the block. Two blocks stay, because their split still decides how configured tasks' file parts resolve: one that sets
+`split` is saved with `enabled: false`, and one that was already off when loaded is kept as stored. The estimate is not shown there: there is no endpoint for it, and a run above the ceiling is refused when
+it starts.
+
 **How it runs.** At the PLAN phase (or an EXECUTE phase with no PLAN before it), after the configured `tasks`:
 
 1. The discussion must hold **exactly one stored PDF** among its attachments. With none or several, a `PLAN`
@@ -1657,7 +1670,7 @@ Guardrails for dynamic agent creation are configured per-group via `AgentGroupCo
     "allowedProviders": ["anthropic", "openai"],
     "allowedModels": {
       "anthropic": ["claude-sonnet-4-6"],
-      "openai": ["gpt-4o"]
+      "openai": ["gpt-6.2-sol"]
     }
   }
 }
@@ -1779,8 +1792,8 @@ values after inheritance and defaults are applied, not the raw arguments. Omitti
   means *no restriction for that provider*.
 - **No provider named**: the model is about to be paired with the default
   provider, so that provider must itself appear in `allowedModels`. A config
-  restricting `openai` to `gpt-4o-mini` will not silently build an *anthropic*
-  agent running `gpt-4o-mini`.
+  restricting `openai` to `gpt-6-luna` will not silently build an *anthropic*
+  agent running `gpt-6-luna`.
 
 #### Cost ceilings across delegations
 

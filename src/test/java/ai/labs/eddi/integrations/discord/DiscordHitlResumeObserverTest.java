@@ -5,6 +5,7 @@
 package ai.labs.eddi.integrations.discord;
 
 import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
+import ai.labs.eddi.configs.channels.model.ChannelTarget;
 import ai.labs.eddi.engine.events.HitlPauseCommittedEvent;
 import ai.labs.eddi.engine.events.HitlResumeCompletedEvent;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision;
@@ -34,6 +35,7 @@ import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -72,9 +74,18 @@ class DiscordHitlResumeObserverTest {
         pc.put("applicationId", APP);
         pc.put("channelId", CHANNEL);
         integration.setPlatformConfig(pc);
+        integration.setTargets(List.of(agentTarget("agent-1")));
         when(router.getIntegration("discord", CHANNEL)).thenReturn(Optional.of(integration));
         when(api.createMessage(any(), anyString(), anyString())).thenReturn(new DiscordResponse(200, new ObjectMapper().createObjectNode(), 0));
         mapping(USER, DiscordHitlResumeObserver.intent(APP, CHANNEL, THREAD, "agent-1"));
+    }
+
+    private static ChannelTarget agentTarget(String agentId) {
+        var target = new ChannelTarget();
+        target.setName("helper");
+        target.setType(ChannelTarget.TargetType.AGENT);
+        target.setTargetId(agentId);
+        return target;
     }
 
     private void mapping(String userId, String intent) throws Exception {
@@ -111,6 +122,18 @@ class DiscordHitlResumeObserverTest {
         verify(api).createMessage(eq(integration), eq(THREAD), text.capture());
         assertTrue(text.getValue().startsWith("✅ Approved by <@222222222222222222>"), text.getValue());
         assertTrue(text.getValue().endsWith("Invoice sent."));
+    }
+
+    @Test
+    @DisplayName("the outcome is posted without the answer once the agent is no longer a target of the integration")
+    void agentNoLongerATarget() throws Exception {
+        integration.setTargets(List.of(agentTarget("agent-2")));
+        observer.deliver(new HitlResumeCompletedEvent("conv-1", HitlVerdict.APPROVED, "discord:222222222222222222",
+                snapshot(ConversationState.READY, "Invoice sent.")));
+        var text = ArgumentCaptor.forClass(String.class);
+        verify(api).createMessage(eq(integration), eq(THREAD), text.capture());
+        assertTrue(text.getValue().startsWith("✅ Approved by <@222222222222222222>"), text.getValue());
+        assertFalse(text.getValue().contains("Invoice sent."), text.getValue());
     }
 
     @Test

@@ -694,19 +694,19 @@ public class RestAgentEngine implements IRestAgentEngine {
         String reason;
         if (state == ConversationState.AWAITING_HUMAN) {
             reason = resume
-                    ? "Conversation is awaiting human approval — your decision was not applied;"
-                            + " decide again via POST /agents/" + conversationId + "/resume (or cancel)"
+                    ? "Conversation is awaiting human approval — your decision was not applied, or only in part"
+                            + " (a call that already ran is not run again); decide again via POST /agents/" + conversationId + "/resume (or cancel)"
                     : "Conversation is awaiting human approval — your message was not processed;"
                             + " a reviewer must resolve it via POST /agents/" + conversationId + "/resume (or cancel)";
         } else if (state == ConversationState.IN_PROGRESS) {
-            reason = "Conversation is processing another turn — your " + (resume ? "decision was not applied" : "message was not processed")
+            reason = "Conversation is processing another turn — your " + (resume ? "decision was not fully applied" : "message was not processed")
                     + "; retry shortly";
         } else {
             // Idle, yet skipped: the conversation changed while the message was
             // queued (a superseded rerun, or a turn that could not be rebuilt over
             // the current conversation). Retrying blindly is not necessarily right.
             reason = "The conversation changed while your " + (resume ? "decision" : "message") + " was queued — it was not "
-                    + (resume ? "applied" : "processed") + "; reload the conversation before sending it again";
+                    + (resume ? "fully applied" : "processed") + "; reload the conversation before sending it again";
         }
         var conflict = Response.status(Response.Status.CONFLICT).type(TEXT_PLAIN).entity(reason);
         if (state == ConversationState.IN_PROGRESS) {

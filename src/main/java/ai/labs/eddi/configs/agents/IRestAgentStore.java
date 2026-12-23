@@ -188,14 +188,14 @@ public interface IRestAgentStore extends IRestVersionInfo {
     @Produces(MediaType.APPLICATION_JSON)
     @RolesAllowed("eddi-admin")
     @Operation(operationId = "createAgentSigningKey", summary = "Generate a signing key for this agent",
-               description = "Creates a key pair for the agent: Ed25519 unless algorithm says ML-DSA-65 or ML-DSA-87 (FIPS 204, "
-                       + "post-quantum; signatures of 3,309 and 4,627 bytes against 64). A key weaker than the agent's minimum "
+               description = "Creates a key pair for the agent: ML-DSA-65 unless algorithm says ML-DSA-87 (both FIPS 204, "
+                       + "post-quantum; signatures of 3,309 and 4,627 bytes) or Ed25519 (classical, 64 bytes). A key weaker than the agent's minimum "
                        + "signature algorithm (security.minimumSignatureAlgorithm, or the deployment's "
                        + "eddi.agents.signing.minimum-algorithm) or than the agent's newest key is refused, so one Ed25519 key "
                        + "cannot quietly downgrade an agent. Generating a key also gives the key it replaces an expiry "
                        + "(validUntilMs, after eddi.agents.signing.retired-key-grace): it signs nothing from then on, and what it "
-                       + "signed before still verifies. In a cluster, upgrade every node before generating the first ML-DSA key: "
-                       + "an older node reads such a key as malformed and refuses to save the agent. "
+                       + "signed before still verifies. In a cluster, upgrade every node to 6.8 before changing any key: "
+                       + "an older node cannot sign with an ML-DSA key and drops the revoked flag when it rewrites the agent. "
                        + "The private key is stored in the secrets vault under "
                        + "agent-signing-key:{id}:v{n} and never leaves it; the public key is appended to identity.keys as "
                        + "version n, one above the highest version the agent declares, and saved as a new, compatible agent "
@@ -220,7 +220,7 @@ public interface IRestAgentStore extends IRestVersionInfo {
                                          description = "The agent's current version; 0 means current.")
                               @QueryParam("version") Integer version,
                               @Parameter(name = "algorithm", example = "ML-DSA-65",
-                                         description = "Ed25519 (the default when absent), ML-DSA-65 or ML-DSA-87.")
+                                         description = "ML-DSA-65 (the default when absent), ML-DSA-87 or Ed25519.")
                               @QueryParam("algorithm") String algorithm);
 
     @POST

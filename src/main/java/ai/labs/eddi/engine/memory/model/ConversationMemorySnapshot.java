@@ -148,6 +148,13 @@ public class ConversationMemorySnapshot {
      * only while the descriptor lags the conversation's version.
      */
     private Integer staleDescriptorAgentVersion;
+    /**
+     * The org the conversation belongs to (plan §6.4). The store sets it from the
+     * bound org on every write, overwriting whatever the snapshot carried, so a
+     * caller cannot choose it. Absent in documents written before Phase 1 until
+     * their next write, or until the enablement backfills them.
+     */
+    private String orgId;
     private String userId;
     /**
      * How {@link #userId} came to be, fixed at creation. Absent in documents
@@ -645,6 +652,14 @@ public class ConversationMemorySnapshot {
 
     public void setStaleDescriptorAgentVersion(Integer staleDescriptorAgentVersion) {
         this.staleDescriptorAgentVersion = staleDescriptorAgentVersion;
+    }
+
+    public String getOrgId() {
+        return orgId;
+    }
+
+    public void setOrgId(String orgId) {
+        this.orgId = orgId;
     }
 
     public String getUserId() {

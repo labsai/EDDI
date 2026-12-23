@@ -396,6 +396,8 @@ schedule is tainted) gets the fail-closed gate, and so does one such a request e
 no armed gate; a `persistent` schedule whose conversation does not record its gate moves to a
 new conversation under it. See
 [Email Integration → the approval gate of a target](email-integration.md#the-approval-gate-of-a-target).
+A team cadence a mail-tainted request adds or edits carries the same gate, and hands it to every
+discussion it starts: their members' tool calls and rule-driven calls do not run.
 
 ### Who Can See and Manage a Schedule
 
@@ -511,7 +513,7 @@ Dream cycles consume LLM tokens. Use `maxCostPerRun` (in the **Agent Configurati
 
 When the budget is exceeded, the agent stops processing. This prevents runaway costs on large memory stores.
 
-> **Tip:** Use a cheaper model (e.g., `claude-sonnet-4-6` or `gpt-4o-mini`) for dream consolidation — the task doesn't require top-tier reasoning.
+> **Tip:** Use a cheaper model (e.g., `claude-sonnet-4-6` or `gpt-6-luna`) for dream consolidation — the task doesn't require top-tier reasoning.
 
 ## Fire Logging
 

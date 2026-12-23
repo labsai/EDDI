@@ -1226,10 +1226,10 @@
     "strategyTruncate": "Tronquer (coupure nette)",
     "summarizationPrompt": "Prompt de résumé personnalisé (facultatif)",
     "summarizationPromptPlaceholder": "Laisser vide pour utiliser le prompt structuré par défaut qui préserve les objectifs, les décisions, le raisonnement et le ton.",
-    "summarizeInfoBanner": "Le résumeur utilise le même fournisseur et la même clé API que cette tâche. Seul le nom du modèle est remplacé par une variante moins chère (p. ex. gpt-4o-mini).",
+    "summarizeInfoBanner": "Le résumeur utilise le même fournisseur et la même clé API que cette tâche. Seul le nom du modèle est remplacé par une variante moins chère (p. ex. gpt-6-luna).",
     "summarizerModel": "Modèle de résumé",
     "summarizerModelHint": "(repli sur troncature si vide)",
-    "summarizerModelPlaceholder": "ex. gpt-4o-mini",
+    "summarizerModelPlaceholder": "ex. gpt-6-luna",
     "summaryModel": "Modèle de résumé",
     "summaryProvider": "Fournisseur de résumé",
     "summaryProviderHint": "Utilisez un modèle économique/rapide pour le résumé",
@@ -2747,7 +2747,6 @@
       "sitemapUrlsSitemapHint": "Obligatoire, séparés par des virgules. Le site est l'origine du premier plan ; les plans de robots.txt et les index de plans sont aussi lus",
       "switchTypeTitleOther": "Changer le type de cette source ?",
       "switchTypeConfirmOther": "Changer le type",
-
       "switchTypeDescriptionContent": "À l'enregistrement, tout ce que la base de connaissances a appris de cette source est supprimé, et le nouveau type repart de zéro. Cette action est irréversible.",
       "typeSharePoint": "SharePoint",
       "typeSharePointHint": "Lire une bibliothèque de documents SharePoint via Microsoft Graph, puis seulement ce qui change",
@@ -2825,7 +2824,7 @@
       "media": "Médias",
       "mediaCounts": "{{segments}} images indexées, {{companionFailed}} sans description, {{skipped}} ignorées",
       "mediaCallsLabel": "Appels médias",
-      "mediaCalls": "{{nativeEmbeds}} embeddings d’image et {{captionCalls}} appels de description, hors coût estimé ; {{captionsPending}} descriptions dues à la prochaine exécution",
+      "mediaCalls": "{{nativeEmbeds}} embeddings d’image et {{captionCalls}} appels de description ; {{captionsPending}} descriptions dues à la prochaine exécution",
       "feedStarted": "Toute la source a été listée, et la lecture de ses modifications commence à un point antérieur au listage",
       "feedNotStarted": "La source entière a été listée, mais aucun point de départ pour lire ses modifications n'a pu être obtenu ; la prochaine exécution réessaiera",
       "feedApplied": "Seules les modifications depuis la dernière exécution ont été lues ({{changes}} dans le flux) ; rien n'a été listé",
@@ -2857,13 +2856,15 @@
       "stopTimeLimit": "Arrêtée à son budget de temps — rien n'a été considéré comme supprimé",
       "stopCancelled": "Arrêtée tôt — annulée, remplacée, ou budget de fragments atteint",
       "throttled": "En attente (limite de débit)",
+      "waitingBudget": "En attente (budget)",
       "throttledCount": "{{waiting}} en attente",
       "stopThrottled": "Mis en pause par une limite de débit de la source ou du fournisseur d’embeddings. Le travail restant est repris plus tard et rien n'échoue pour autant. Un listage complet a tout de même supprimé les documents absents pendant le nombre d’exécutions configuré, ou hors d’un périmètre modifié",
       "stopThrottledUntil": "Mis en pause par une limite de débit — la source ou le fournisseur d’embeddings accepte à nouveau les requêtes à partir de {{time}}. Le travail restant est repris plus tard et rien n'échoue pour autant. Un listage complet a tout de même supprimé les documents absents pendant le nombre d’exécutions configuré, ou hors d’un périmètre modifié",
+      "stopBudgetUntil": "En pause à un budget épuisé jusqu'à {{time}}. Les documents en file attendent jusque-là ; ceux qui ne sont pas encore répertoriés seront repris par un parcours ultérieur (selon la planification ou avec « Exécuter »). Rien n'est compté en échec pour autant",
       "hoursMinutes": "{{hours}} h {{minutes}} min",
       "minutesSeconds": "{{minutes}} min {{seconds}} s",
       "seconds": "{{seconds}} s",
-      "stopBudgetExhausted": "En pause : un plafond de coût mensuel a été atteint ; le reste attend une exécution ultérieure. Un listage complet a tout de même supprimé les documents absents pendant le nombre d’exécutions configuré, ou hors d’un périmètre modifié"
+      "stopBudgetExhausted": "En pause : un plafond de coût a été atteint (celui de la source par exécution ou mensuel, ou celui du locataire) ; le reste attend une exécution ultérieure. Un listage complet a tout de même supprimé les documents absents pendant le nombre d’exécutions configuré, ou hors d’un périmètre modifié"
     },
     "schedule": {
       "presetCustom": "Cron personnalisé…",
@@ -3784,7 +3785,6 @@
     "duplicated": "Canal dupliqué"
   },
   "channelDetail": {
-    "targetsBroughtBack": "L'intégration enregistrée n'a plus la cible {{targets}}, mais votre routage non enregistré la contient encore : l'enregistrement la rétablirait. Vérifiez les cibles avant d'enregistrer.",
     "saveSuccess": "Canal enregistré",
     "addTarget": "Ajouter une cible",
     "addTrigger": "Ajouter un déclencheur…",
@@ -4573,7 +4573,7 @@
     "keyPlaceholder": "ex. default-model",
     "keyError": "Lettres, chiffres, points, tirets bas et tirets uniquement.",
     "valueLabel": "Valeur",
-    "valuePlaceholder": "ex. gpt-4.1",
+    "valuePlaceholder": "ex. gpt-6.2-sol",
     "valueWarning": "Les valeurs sont visibles dans l'interface et les journaux. Utilisez le coffre-fort de secrets pour les données sensibles.",
     "descriptionLabel": "Description (facultatif)",
     "descriptionPlaceholder": "Description facultative…",
@@ -6326,7 +6326,11 @@
       "consultableObserver": "Un observateur ne peut pas être consulté ; seule une cible adressable peut l'être.",
       "smimeConnectionRequired": "La signature « required » nécessite une connexion de signature : sans elle, chaque message sortant serait retenu.",
       "smimeConnectionInvalid": "Un nom de connexion ne contient que des lettres, des chiffres, '.', '_' et '-'.",
-      "smimeNeedsSmtpHost": "La signature s'applique au courrier envoyé par le relais SMTP : renseignez un hôte SMTP ou désactivez la signature."
+      "smimeNeedsSmtpHost": "La signature s'applique au courrier envoyé par le relais SMTP : renseignez un hôte SMTP ou désactivez la signature.",
+      "graphMoveRequired": "Microsoft Graph déplace les e-mails traités vers un dossier : choisissez-en un.",
+      "mailboxInvalid": "Saisissez l'adresse de la boîte aux lettres ou son identifiant d'objet Entra.",
+      "canaryInvalid": "Saisissez l'adresse de la boîte aux lettres témoin ou son identifiant d'objet Entra.",
+      "canarySameMailbox": "La boîte témoin doit être une autre boîte aux lettres : une que l'application ne doit pas pouvoir lire."
     },
     "warning": {
       "openTrigger": "Enregistré, mais n'importe qui sur Internet peut faire agir cet agent : il n'y a pas de liste d'expéditeurs autorisés et les e-mails non authentifiés sont traités.",
@@ -6349,7 +6353,10 @@
       "anonymousTools": "Enregistré. Les courriels non authentifiés sont traités : ils s'exécutent anonymement avec tous les outils de l'agent cible. Un courriel non authentifié libéré après examen jamais — il est limité aux outils en lecture seule.",
       "addressedNeedsSignedTo": "Enregistré, mais « Uniquement les e-mails adressés à {{productName}} » ne lit que le champ À signé par le fournisseur de messagerie de l'expéditeur. Un premier e-mail envoyé à la boîte par un expéditeur dont le fournisseur ne signe pas le champ À est enregistré comme non adressé et reste sans réponse.",
       "guardedPathForeignHost": "Enregistré, mais un agent ciblé par cette intégration possède un appel HTTP qui écrit, sur l'hôte d'un autre système, dans un chemin protégé par la garde d'escalade des e-mails. Cet appel est refusé à l'exécution pour un tour déclenché par un e-mail.",
-      "replyAudienceThread": "Enregistré. Les réponses sont copiées aux destinataires autorisés du fil : ce que l'agent consulte leur parvient aussi, et cette intégration ne garde aucune mémoire à long terme par personne."
+      "replyAudienceThread": "Enregistré. Les réponses sont copiées aux destinataires autorisés du fil : ce que l'agent consulte leur parvient aussi, et cette intégration ne garde aucune mémoire à long terme par personne.",
+      "graphCanaryReadable": "Enregistré, mais l'application peut lire la boîte aux lettres témoin : son autorisation de messagerie n'est pas limitée à cette boîte. Supprimez tout consentement Entra Mail.* et limitez le rôle Exchange à cette boîte ; les modifications de rôle prennent jusqu'à 2 heures pour s'appliquer.",
+      "graphCanaryUnchecked": "Enregistré, mais la boîte aux lettres témoin n'a pas pu être vérifiée (introuvable, ou échec de Graph) ; la limitation à la boîte aux lettres n'a donc pas été testée.",
+      "graphNoCanary": "Enregistré. Indiquez une boîte aux lettres témoin pour vérifier que l'application ne peut lire que cette boîte : sans elle, rien ne contrôle la limitation."
     },
     "defaultTargetHint": "La cible par défaut reçoit chaque e-mail dont le plus-tag (invoices+urgent@…) ou l'objet ne correspond au déclencheur d'aucune autre cible. Vous pourrez ajouter d'autres cibles après la création.",
     "triggerLabel": "Plus-tags ou mots de l'objet",
@@ -6412,7 +6419,7 @@
     "targetAddresses": "Adresses",
     "targetAddressesHint": "Un e-mail à l'une de ces adresses en À ou Cc est acheminé ici en premier. Chacune doit être un alias de l'intégration ou une adresse plus de sa boîte (invoices+finance@…).",
     "targetAllowedSenders": "Expéditeurs autorisés pour cette cible",
-    "targetAllowedSendersHint": "Si défini, seuls les expéditeurs authentifiés correspondant à l'un de ces motifs atteignent cette cible, quel que soit l'acheminement de l'e-mail. Les autres sont refusés, jamais envoyés à la cible par défaut à la place.",
+    "targetAllowedSendersHint": "Si défini, seuls les expéditeurs authentifiés correspondant à l'un de ces motifs atteignent cette cible, quel que soit l'acheminement de l'e-mail. Les autres sont refusés, jamais envoyés à la cible par défaut à la place. La réponse du destinataire d'un envoi à des tiers en est exemptée.",
     "approval": {
       "policyLabel": "Approbation avant d'agir",
       "policy": {
@@ -6504,7 +6511,16 @@
       "internalDomainsLabel": "Domaines internes",
       "internalDomainsHint": "Domaines dont les adresses sont internes, par exemple contoso.com ou *.contoso.com (sous-domaines uniquement). Sans domaine, tout destinataire est externe.",
       "internalDomainInvalid": "Saisissez un domaine comme contoso.com, ou *.contoso.com pour ses sous-domaines."
-    }
+    },
+    "transport": "Mode de transport",
+    "transportImap": "IMAP et SMTP",
+    "transportGraph": "Microsoft Graph (pour Exchange Online)",
+    "graphConnectionHint": "Obligatoire. Le nom d'une connexion OAUTH2_CLIENT_CREDENTIALS vers Microsoft Graph (un certificat ou un secret client) dont la liste d'autorisation contient https://graph.microsoft.com.",
+    "mailbox": "Boîte aux lettres Graph",
+    "mailboxHint": "Facultatif. Le nom d'utilisateur principal ou l'identifiant d'objet à lire, s'il diffère de l'adresse de la boîte aux lettres.",
+    "canaryMailbox": "Boîte aux lettres témoin",
+    "canaryMailboxHint": "Recommandé. Une boîte aux lettres que l'application ne doit pas pouvoir lire ; l'enregistrement avertit si elle le peut.",
+    "graphSendNote": "Les réponses sont envoyées depuis la boîte aux lettres via Microsoft Graph (sendMail) et conservées dans ses Éléments envoyés ; aucun serveur SMTP n'intervient."
   },
   "emailSenders": {
     "loading": "Chargement des listes d'expéditeurs…",
@@ -6589,6 +6605,8 @@
     "saveFirst": "Enregistrez ou annulez d’abord les modifications de la vue Paramètres ; chaque section ici s’applique séparément.",
     "saved": "Enregistré comme version {{version}}.",
     "conflict": "Quelqu’un a modifié cette intégration entre-temps. Elle a été rechargée en conservant vos modifications ; vérifiez-les et appliquez à nouveau.",
+    "targetsRemoved": "Supprimées, renommées ou confiées à un autre agent dans la version enregistrée, mais encore présentes dans vos Paramètres non enregistrés : {{targets}}. L'enregistrement rétablit votre version ; vérifiez-les d'abord.",
+    "approvalReplaced": "Une valeur d'approbation enregistrée entre-temps a remplacé celle, différente, que vous aviez définie dans les Paramètres pour : {{targets}}. Vérifiez-les dans l'onglet Contrôle du courrier.",
     "discard": "Annuler",
     "senders": {
       "title": "Listes d’expéditeurs",
@@ -6602,6 +6620,7 @@
       "title": "Approbation avant d’agir",
       "description": "Par cible agent : quels tours de courrier attendent une personne avant que l’agent n’agisse.",
       "apply": "Appliquer les modifications d’approbation",
+      "unmatched": "Vos modifications d'approbation non appliquées ne correspondent plus à une cible enregistrée, car elle a été renommée, supprimée ou confiée à un autre agent : {{targets}}. Refaites la modification sur la cible actuelle ou annulez-la.",
       "noTargets": "Aucune cible : ajoutez-en une dans la vue Paramètres.",
       "unnamed": "Cible sans nom",
       "groupTarget": "Une cible de groupe n’a pas de contrôle d’approbation e-mail ; les approbations de ses membres s’appliquent."
@@ -6690,13 +6709,13 @@
         "sendOut": {
           "off": "Aucun e-mail ne part vers des tiers.",
           "unreachable": "L'envoi à des tiers est activé, mais aucun rôle ne peut le demander ou aucune cible n'est une cible d'envoi : rien n'est envoyé.",
-          "repliesToEarlier": "Une réponse authentifiée à un courrier envoyé plus tôt atteint, dans le délai de réponse, une conversation distincte sans outils et attend une approbation avant l'exécution de l'agent. L'agent qui l'a envoyé doit toujours être une cible de cette intégration.",
+          "repliesToEarlier": "Une réponse authentifiée à un courrier envoyé plus tôt atteint, dans le délai de réponse et tant que l'agent expéditeur est encore une cible, une conversation distincte sans outils et attend une approbation avant l'exécution de l'agent. La liste d'expéditeurs propre à une cible ne s'y applique pas.",
           "on": "Les agents d'envoi ne peuvent écrire qu'aux adresses de la liste des destinataires, à la demande de {{roles}} ; chaque envoi hors des domaines internes est approuvé par une personne.",
           "internalEvery": "Chaque envoi interne est aussi approuvé.",
           "internalNever": "Les envois internes ne nécessitent aucune approbation.",
           "internalNew": "Le premier envoi à une adresse interne est approuvé.",
           "cap": "Limite quotidienne d'envois : {{n}}.",
-          "replies": "La réponse d'un destinataire arrive dans une conversation séparée sans outils, même hors de la liste d'autorisation, et attend une approbation avant que l'agent ne s'exécute."
+          "replies": "La réponse d'un destinataire arrive dans une conversation séparée sans outils, même hors de la liste d'autorisation, et attend une approbation avant que l'agent ne s'exécute. La liste d'expéditeurs propre à une cible ne s'y applique pas."
         }
       }
     },

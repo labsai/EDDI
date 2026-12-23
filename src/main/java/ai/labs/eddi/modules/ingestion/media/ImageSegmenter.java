@@ -165,15 +165,7 @@ public final class ImageSegmenter {
                 int longEdge = Math.max(info.width(), info.height());
                 // Subsampled by a whole factor that keeps the long edge at or above
                 // MAX_EDGE, so the final resize only ever shrinks.
-                int subsampling = Math.max(1, longEdge / MAX_EDGE);
-                long decodedPixels = (long) ceilDiv(info.width(), subsampling) * ceilDiv(info.height(), subsampling);
-                long decodedBytes = decodedPixels * (bytesPerPixel(info.bitsPerPixel()) + CANVAS_BYTES_PER_PIXEL);
-                if (decodedBytes > MAX_DECODED_BYTES) {
-                    throw new UnreadableDocumentException("Decoding this " + info.width() + " × " + info.height()
-                            + " image (" + info.bitsPerPixel() + " bits a pixel) would take "
-                            + (decodedBytes / (1024 * 1024)) + " MB, more than the "
-                            + (MAX_DECODED_BYTES / (1024 * 1024)) + " MB EDDI decodes.");
-                }
+                int subsampling = subsampling(info.width(), info.height());
                 int orientation = "image/jpeg".equals(mimeType) ? exifOrientation(content) : 1;
                 boolean downscale = longEdge > MAX_EDGE;
                 String outMime = downscale || "image/jpeg".equals(mimeType) ? "image/jpeg" : "image/png";
@@ -233,8 +225,42 @@ public final class ImageSegmenter {
             throw new UnreadableDocumentException("This image is " + width + " × " + height
                     + " pixels, more than the " + (MAX_PIXELS / 1_000_000) + " megapixels EDDI decodes.");
         }
-        return new ImageInfo(mimeType, reader.getFormatName().toLowerCase(Locale.ROOT), width, height,
-                bitsPerPixel(reader));
+        int bitsPerPixel = bitsPerPixel(reader);
+        requireDecodable(reader, mimeType, width, height, bitsPerPixel);
+        return new ImageInfo(mimeType, reader.getFormatName().toLowerCase(Locale.ROOT), width, height, bitsPerPixel);
+    }
+
+    private static int subsampling(int width, int height) {
+        return Math.max(1, Math.max(width, height) / MAX_EDGE);
+    }
+
+    /**
+     * Refuses an image whose decode would take more than {@link #MAX_DECODED_BYTES}
+     * — from the header, so an upload is refused by the same sum a run would refuse
+     * it by. Counted: the subsampled raster, the canvas, and for a TIFF one whole
+     * strip or tile, which its reader decodes at full size before subsampling.
+     */
+    private static void requireDecodable(ImageReader reader, String mimeType, int width, int height,
+                                         int bitsPerPixel)
+            throws IOException {
+        int subsampling = subsampling(width, height);
+        long decodedPixels = (long) ceilDiv(width, subsampling) * ceilDiv(height, subsampling);
+        long decodedBytes = decodedPixels * (bytesPerPixel(bitsPerPixel) + CANVAS_BYTES_PER_PIXEL);
+        if ("image/tiff".equals(mimeType)) {
+            // A strip may declare more rows than the image has; its reader clips it. A tile
+            // is decoded whole.
+            int rows = reader.isImageTiled(0) ? reader.getTileHeight(0) : Math.min(reader.getTileHeight(0), height);
+            long block = (long) Math.max(1, reader.getTileWidth(0)) * Math.max(1, rows);
+            // Divided, not multiplied: a header can declare a tile whose size overflows.
+            decodedBytes = block > MAX_DECODED_BYTES / bytesPerPixel(bitsPerPixel)
+                    ? Long.MAX_VALUE
+                    : decodedBytes + block * bytesPerPixel(bitsPerPixel);
+        }
+        if (decodedBytes > MAX_DECODED_BYTES) {
+            throw new UnreadableDocumentException("Decoding this " + width + " × " + height + " image (" + bitsPerPixel
+                    + " bits a pixel) would take more than the " + (MAX_DECODED_BYTES / (1024 * 1024))
+                    + " MB EDDI decodes.");
+        }
     }
 
     /** The decoder's own sample depth for this image, from its raw type. */

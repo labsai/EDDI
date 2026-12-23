@@ -36,7 +36,13 @@ public class MailboxException extends Exception {
          * A Message-ID search stopped at its fetch budget before it saw the copy asked
          * for: neither found nor absent, so a caller retries rather than refuses.
          */
-        INCOMPLETE
+        INCOMPLETE,
+        /**
+         * The message was listed but no longer exists when it was fetched (deleted in
+         * between). Retrying cannot succeed, so it is settled, not left for the next
+         * poll.
+         */
+        GONE
     }
 
     private final Category category;

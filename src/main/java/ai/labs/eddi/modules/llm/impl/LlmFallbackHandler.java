@@ -6,6 +6,7 @@ package ai.labs.eddi.modules.llm.impl;
 
 import ai.labs.eddi.configs.shared.LlmFailureClassifier;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
+import ai.labs.eddi.engine.hitl.tools.IHitlToolJournalStore.JournalFailedException;
 import ai.labs.eddi.engine.hitl.tools.ToolApprovalRequiredException;
 import ai.labs.eddi.engine.internal.GroupConversationService;
 import ai.labs.eddi.engine.lifecycle.exceptions.ConversationPauseException;
@@ -13,6 +14,7 @@ import ai.labs.eddi.engine.lifecycle.exceptions.LifecycleException;
 import ai.labs.eddi.engine.memory.IConversationMemory.IWritableConversationStep;
 import ai.labs.eddi.engine.memory.IDataFactory;
 import ai.labs.eddi.engine.memory.MemoryKeys;
+import ai.labs.eddi.engine.org.OrgSecurityException;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration.ResponseValidation;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration.Task;
 import ai.labs.eddi.modules.output.model.QuickReply;
@@ -312,9 +314,11 @@ final class LlmFallbackHandler {
     /**
      * Whether {@code failure} is control flow that must propagate, never a model
      * failure to absorb: a HITL tool pause, a conversation pause, a cancelled group
-     * member turn, a graceful-shutdown interrupt, a cancelled future, or a thread
-     * interrupt — looked for through the whole cause chain, because the executors
-     * wrap what they catch.
+     * member turn, a graceful-shutdown interrupt, a cancelled future, a thread
+     * interrupt, a failed execution journal on a resume (a fallback answer would
+     * hide that an approved tool never ran), or a refusal that protects the data of
+     * another organization — looked for through the whole cause chain, because the
+     * executors wrap what they catch.
      */
     static boolean isControlFlow(Throwable failure) {
         if (Thread.currentThread().isInterrupted()) {
@@ -325,7 +329,8 @@ final class LlmFallbackHandler {
             if (current instanceof ToolApprovalRequiredException || current instanceof ConversationPauseException
                     || current instanceof LifecycleException.LifecycleInterruptedException
                     || current instanceof GroupConversationService.MemberTurnCancelledException || current instanceof InterruptedException
-                    || current instanceof CancellationException) {
+                    || current instanceof CancellationException || current instanceof JournalFailedException
+                    || current instanceof OrgSecurityException) {
                 return true;
             }
             current = current.getCause() == current ? null : current.getCause();

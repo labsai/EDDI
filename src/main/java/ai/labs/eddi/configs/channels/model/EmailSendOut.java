@@ -163,7 +163,7 @@ public final class EmailSendOut {
      *
      * @param conversationMode
      *            whether the integration replies (conversation mode); send-out
-     *            needs its SMTP settings, which belong to that mode in this version
+     *            needs its reply path, which belongs to that mode in this version
      * @return {@code control} with the two normalised, or unchanged when it has
      *         neither
      */
@@ -246,7 +246,7 @@ public final class EmailSendOut {
         if (enabled) {
             if (!conversationMode) {
                 errors.add("emailControl.sendOut needs email conversation mode in this version: the mail leaves through the "
-                        + "integration's SMTP settings (smtpHost), which only that mode has.");
+                        + "integration's own reply path (its SMTP relay, or Graph), which only that mode has.");
             }
             boolean anyTarget = targets != null && targets.stream().anyMatch(t -> t != null && t.sendsOut());
             if (!anyTarget) {

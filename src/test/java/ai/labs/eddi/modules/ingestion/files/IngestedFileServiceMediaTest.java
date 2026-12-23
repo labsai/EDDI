@@ -19,6 +19,7 @@ import org.junit.jupiter.api.Test;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Set;
+import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -78,6 +79,27 @@ class IngestedFileServiceMediaTest {
 
         assertEquals(1, outcome.accepted().size(), String.valueOf(outcome.rejected()));
         assertEquals("text/markdown", outcome.accepted().getFirst().mimeType());
+    }
+
+    @Test
+    @DisplayName("an image stored before the store failed is accepted, and not also listed as rejected")
+    void aFailureAfterStoringListsTheFileOnce() throws Exception {
+        var failing = new InMemoryIngestedFileStore() {
+            @Override
+            public <T> T withUploadAdmission(String sourceKey, Supplier<T> action) {
+                super.withUploadAdmission(sourceKey, action);
+                throw new IIngestedFileStore.IngestedFileStoreException("could not release the admission", null);
+            }
+        };
+        var onFailing = new IngestedFileService(failing, new DocumentExtractors(List.of(new PlainTextExtractor())),
+                mock(IngestionPipeline.class), new InMemoryIngestionStateStore(), new SimpleMeterRegistry());
+
+        var outcome = onFailing.upload(KB_ID, source(),
+                List.of(IngestedFileService.IncomingFile.of("bike.png", ImageSegmenterTest.image(8, 8, "png"))),
+                Set.of(MediaModality.IMAGE));
+
+        assertEquals(1, outcome.accepted().size());
+        assertTrue(outcome.rejected().isEmpty(), String.valueOf(outcome.rejected()));
     }
 
     @Test

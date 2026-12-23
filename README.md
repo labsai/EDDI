@@ -22,13 +22,13 @@ EDDI is built around the four things you need before an agent is allowed to act:
 
 - **Run.** Agents work alone or [as a team](docs/group-conversations.md), with any of 19 model providers, local models included, on your own servers. It installs with one Docker command or on Kubernetes and OpenShift, on MongoDB or PostgreSQL.
 - **Limit.** An agent holds only the tools its configuration grants, within rate limits and cost budgets. Agents cannot run arbitrary code: there is no `eval` and no script engine, and custom logic runs in external MCP servers. Secrets sit in an envelope-encrypted [vault](docs/secrets-vault.md).
-- **Approve.** Whole turns, single tool calls or phases of a group discussion can [wait for a person](docs/hitl.md), in the Manager, in Slack or over MCP.
+- **Approve.** Whole turns, single tool calls or phases of a group discussion can [wait for a person](docs/hitl.md), in the Manager, in Slack or Discord, or over MCP.
 - **Record.** Every step lands in an append-only [audit ledger](docs/audit-ledger.md), HMAC-signed once a signing key is configured. GDPR/CCPA erasure and export are built in, and there are deployment guides (guides, not certifications) for HIPAA and the EU AI Act.
 
 Two design choices make that practical:
 
 - **Agents are configuration.** Models, prompts, tools, API calls and knowledge bases are versioned JSON documents. Change an agent without rebuilding or restarting EDDI, diff it, export it as a ZIP, or sync it to another instance.
-- **Open protocols.** EDDI is an [MCP](docs/mcp-server.md) server (144 tools) and an MCP client, speaks [A2A](docs/a2a-protocol.md), and can serve deployed agents through an [OpenAI-compatible `/v1` API](docs/open-webui-integration.md) (off by default).
+- **Open protocols.** EDDI is an [MCP](docs/mcp-server.md) server (149 tools) and an MCP client, speaks [A2A](docs/a2a-protocol.md), and can serve deployed agents through an [OpenAI-compatible `/v1` API](docs/open-webui-integration.md) (off by default).
 
 EDDI is a service you deploy, not a library you import. If you want agent logic inside your own Java application, a library such as [LangChain4j](https://github.com/langchain4j/langchain4j), which EDDI itself builds on, is the closer fit. The [project philosophy](docs/project-philosophy.md) explains the design: "the engine is strict so the AI can be creative."
 
@@ -42,7 +42,7 @@ Everything in EDDI can be set up and inspected by hand in the Manager. The bette
 - **It consults agents that can reach what it cannot.** An EDDI agent can hold a connection to a database, an internal API or a knowledge base that your personal assistant has no access to. Your assistant asks the agent, or a whole group of agents, and works with the answer. The credentials stay in EDDI's vault and the exchange lands in the audit ledger.
 - **It collaborates across systems.** Other agent platforms reach EDDI agents the same way, over [A2A](docs/a2a-protocol.md) or the [OpenAI-compatible API](docs/open-webui-integration.md).
 
-EDDI also stands on its own. End users can talk to agents and teams of agents directly in [Workforce](docs/workforce-guide.md), in the embeddable [chat UI](docs/chat-ui-embedding.md), or in Slack. For Claude Code there is a [plugin](integrations/claude-plugin/README.md) with ready-made skills.
+EDDI also stands on its own. End users can talk to agents and teams of agents directly in [Workforce](docs/workforce-guide.md) or in Slack, Discord and email, and to single agents in the embeddable [chat UI](docs/chat-ui-embedding.md) and in Microsoft Teams. For Claude Code there is a [plugin](integrations/claude-plugin/README.md) with ready-made skills.
 
 ## Quick start
 
@@ -151,13 +151,15 @@ Underneath, each message runs through a pipeline of steps that share the convers
 | 🤖 **Multi-agent** | Group conversations in 7 preset discussion styles, with voting, shared artifacts, humans as members and standing teams; intent-routed managed conversations; capability matching | [Groups](docs/group-conversations.md) · [Managed agents](docs/managed-agents.md) · [Capabilities](docs/capability-match-guide.md) |
 | 🧠 **LLMs** | 19 providers, among them OpenAI, Anthropic, Gemini, Mistral, Azure OpenAI, Bedrock, Vertex AI and Ollama, plus any OpenAI-compatible endpoint; tool calling; cost-aware model cascading | [LLM configuration](docs/langchain.md) · [Model cascading](docs/model-cascade.md) |
 | 💭 **Memory** | Persistent user memory across conversations, background consolidation, token-aware windowing, rolling summaries with recall | [User memory](docs/user-memory.md) · [Conversation memory](docs/conversation-memory.md) |
-| 📚 **RAG** | 8 embedding providers, 6 vector stores, a web crawler, file uploads and scheduled ingestion | [RAG](docs/rag.md) |
+| 📚 **RAG** | 8 embedding providers, 6 vector stores, a web crawler, Google Shared Drives, SharePoint, file uploads and scheduled ingestion | [RAG](docs/rag.md) |
+| 📄 **Documents** | Agents work through a PDF chapter by chapter, with its tables and figures; search inside it, hand parts to other agents or to the group, and keep files in a personal library | [Document handover](docs/document-handover.md) · [LLM configuration](docs/langchain.md#documents-documents) |
 | 🛠️ **Tools** | Built-in tools (web search, calculator, web scraper, PDF reader and more), your own REST APIs as tools, external MCP servers, multimodal attachments | [HTTP calls](docs/httpcalls.md) · [MCP client](docs/mcp-client.md) · [Attachments](docs/attachments-guide.md) |
-| 🔗 **Protocols** | MCP server, A2A, an OpenAI-compatible API, SSE streaming, Slack | [MCP server](docs/mcp-server.md) · [A2A](docs/a2a-protocol.md) · [OpenAI-compatible API](docs/open-webui-integration.md) · [Slack](docs/slack-integration.md) |
-| ✋ **Human-in-the-loop** | Approval gates per turn, per tool call and per group phase, with timeout policies; resolved from the Manager, Slack or MCP | [HITL](docs/hitl.md) |
+| 💬 **Channels** | Slack, Microsoft Teams, Discord and email, each routing to agents through the same integration model | [Slack](docs/slack-integration.md) · [Teams](docs/teams-integration.md) · [Discord](docs/discord.md) · [Email](docs/email-integration.md) |
+| 🔗 **Protocols** | MCP server, A2A, an OpenAI-compatible API, SSE streaming | [MCP server](docs/mcp-server.md) · [A2A](docs/a2a-protocol.md) · [OpenAI-compatible API](docs/open-webui-integration.md) |
+| ✋ **Human-in-the-loop** | Approval gates per turn, per tool call and per group phase, with timeout policies; resolved from the Manager, Slack, Discord or MCP | [HITL](docs/hitl.md) |
 | 🔐 **Security** | Secrets vault, one credential model including per-user OAuth, SSRF-protected tools, Keycloak/OIDC, workspaces and sharing, optional agent signing | [Security](docs/security.md) · [Secrets vault](docs/secrets-vault.md) · [Connections](docs/connections.md) · [Workspaces](docs/workspaces.md) |
 | 📋 **Compliance** | Audit ledger, GDPR/CCPA erasure and export, HIPAA and EU AI Act guides | [Audit ledger](docs/audit-ledger.md) · [GDPR](docs/gdpr-compliance.md) · [HIPAA](docs/hipaa-compliance.md) · [EU AI Act](docs/eu-ai-act-compliance.md) · [Privacy](PRIVACY.md) |
-| 🚀 **Operations** | Cron schedules and heartbeats, tenant quotas and cost budgets, Prometheus metrics with a Grafana dashboard, OpenTelemetry traces, clustering | [Scheduling](docs/scheduling.md) · [Quotas](docs/tenant-quotas.md) · [Monitoring](docs/monitoring/monitoring-guide.md) · [Clustering](docs/clustering.md) |
+| 🚀 **Operations** | Cron schedules and heartbeats, tenant quotas and cost budgets, Prometheus metrics with a Grafana dashboard, OpenTelemetry traces, Agent Health, clustering | [Scheduling](docs/scheduling.md) · [Quotas](docs/tenant-quotas.md) · [Monitoring](docs/monitoring/monitoring-guide.md) · [Agent Health](docs/agent-health.md) · [Clustering](docs/clustering.md) |
 | 🖥️ **UIs** | The Manager (in 11 languages), Workforce and a standalone chat UI, all inside the same image | [Manager](docs/agent-manager-gui.md) · [Workforce](docs/workforce-guide.md) · [Chat UI](docs/chat-ui-embedding.md) |
 
 The complete list, feature by feature, is [at the end of this page](#full-feature-list).
@@ -261,13 +263,16 @@ Everything in one place, for reading or searching without leaving the page. Each
 
 | Standard | Role | What it gives you |
 | --- | --- | --- |
-| [MCP](docs/mcp-server.md) | Server (144 tools) and [client](docs/mcp-client.md) | Operate EDDI from Claude Desktop, Cursor or any MCP client, and connect agents to external MCP tool servers |
+| [MCP](docs/mcp-server.md) | Server (149 tools) and [client](docs/mcp-client.md) | Operate EDDI from Claude Desktop, Cursor or any MCP client, and connect agents to external MCP tool servers |
 | [A2A](docs/a2a-protocol.md) | Full implementation | Agent-to-agent communication across platforms, Agent Cards and skill discovery |
 | OpenAPI 3.1 | Generation and consumption | A generated spec for EDDI, and an API-calling agent from any OpenAPI spec you paste |
 | OAuth 2.0 / OIDC | Keycloak integration | Authentication and authorization. [Connections](docs/connections.md) give agents per-user OAuth grants to external systems |
 | [OpenAI Chat Completions](docs/open-webui-integration.md) | Server at `/v1`, off by default | Deployed agents appear as OpenAI models to Open WebUI, the `openai` SDK and other compatible clients |
 | SSE | Streaming | Token-by-token replies, live tool-call status, group discussion feeds and log streaming |
 | [Slack](docs/slack-integration.md) | Channel | Agents in Slack channels, group discussions in threads, approvals as interactive cards |
+| [Microsoft Teams](docs/teams-integration.md) | Channel | Agents in personal chats, group chats and channel threads, through an Azure Bot |
+| [Discord](docs/discord.md) | Channel | Agents through a slash command, group discussions in a thread, approval cards with buttons |
+| [Email](docs/email-integration.md) | Channel | A mailbox that starts agent turns, with replies in the mail thread and approved send-out to third parties |
 
 ### 💭 Memory and context
 
@@ -291,6 +296,7 @@ Everything in one place, for reading or searching without leaving the page. Each
 - **6 vector stores:** pgvector, Chroma, in-memory, MongoDB Atlas, Elasticsearch and Qdrant.
 - **Web crawler:** follows robots rules and sitemaps, bounded by depth, page count and time.
 - **File uploads:** PDF, Word, Excel, PowerPoint, CSV, HTML, Markdown and text.
+- **Google Shared Drives and SharePoint:** document libraries as knowledge-base sources.
 - **Scheduled ingestion:** each source runs on its own cron or on demand, with a run history.
 - **httpCall RAG:** retrieval through any search API, with no vector infrastructure.
 - **Ingestion API:** asynchronous document ingestion over REST, with status tracking.
@@ -318,6 +324,18 @@ Everything in one place, for reading or searching without leaving the page. Each
 - **Content-type routing:** a behavior rule condition routes by MIME type.
 - **Groups:** attachments reach every member of a group discussion.
 
+### 📄 Documents
+
+[Document handover](docs/document-handover.md) · [Settings](docs/langchain.md#documents-documents)
+
+Everything here is off until an agent configures it.
+
+- **Chapter by chapter:** an agent sees how a PDF is structured and reads one part at a time.
+- **Tables, figures and rendered pages:** passed on with the part they belong to.
+- **Search:** a word search inside a document, with no embedding model.
+- **Handing on:** exactly one part goes to another agent, or a file goes to the whole discussion.
+- **Personal library:** a verified user's saved documents outlive the conversation, with a retention period and GDPR erasure.
+
 ### ⏰ Scheduling
 
 [Scheduling guide](docs/scheduling.md)
@@ -334,7 +352,7 @@ Everything in one place, for reading or searching without leaving the page. Each
 - **Tool-call approval:** individual tool calls can wait for approval, selected by glob pattern.
 - **Group phase approval:** discussion phases can need sign-off per phase or per task.
 - **Timeout policies:** wait indefinitely, approve, reject or abort.
-- **Where you approve:** the Manager, Slack cards, or MCP tools.
+- **Where you approve:** the Manager, Slack or Discord cards, or MCP tools.
 - **Recovery:** pending approvals survive a restart.
 
 ### 🔐 Security
@@ -349,7 +367,7 @@ Everything in one place, for reading or searching without leaving the page. Each
 - **Authentication:** OAuth 2.0 with Keycloak, role-based access, and enforced token audience.
 - **Workspaces and sharing:** opt-in per-user and per-team spaces with `USE`, `VIEW`, `EDIT` and `OWN` shares.
 - **Restricted templates:** runtime templates run in a locked-down engine, and fetched data is never rendered as a template.
-- **Agent signing:** optionally, an Ed25519 identity per agent that signs its messages and audit entries.
+- **Agent signing:** optionally, a [signing key](docs/agent-signing.md) per agent (post-quantum ML-DSA-65 by default) that signs its messages and audit entries.
 
 ### 📋 Compliance
 
@@ -384,6 +402,7 @@ Everything in one place, for reading or searching without leaving the page. Each
 - **Metrics:** Micrometer metrics for tools, vault, memory, scheduling and conversations at `/q/metrics`, and a ready-made Grafana dashboard.
 - **Tracing:** an OpenTelemetry span per pipeline task and per model call.
 - **Health checks:** liveness and readiness probes.
+- **[Agent Health](docs/agent-health.md):** trends, conversation outcomes and a status with reasons per agent, with alerts.
 - **Recovery:** retries with backoff, MCP circuit breakers and model response validation.
 - **Database choice:** MongoDB or PostgreSQL from the same image.
 - **Red Hat certification:** every image is checked against Red Hat's container certification requirements in CI, and each stable release is submitted for certification.
