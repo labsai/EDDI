@@ -7,6 +7,7 @@ package ai.labs.eddi.engine.runtime.internal;
 import ai.labs.eddi.engine.runtime.IConversationCoordinator;
 import io.quarkus.runtime.ShutdownDelayInitiatedEvent;
 import io.quarkus.runtime.ShutdownEvent;
+import io.quarkus.runtime.StartupEvent;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.eclipse.microprofile.health.HealthCheckResponse;
 import org.junit.jupiter.api.DisplayName;
@@ -30,6 +31,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -280,6 +282,7 @@ class GracefulShutdownServiceTest {
         when(coordinator.getQueueDepths()).thenReturn(Map.of());
         GracefulShutdownService shutdownService = service(coordinator, 20_000);
 
+        shutdownService.onStartup(new StartupEvent());
         shutdownService.onShutdownInitiated(new ShutdownDelayInitiatedEvent());
 
         assertTrue(shutdownService.isShuttingDown());
@@ -289,6 +292,18 @@ class GracefulShutdownServiceTest {
 
         verify(coordinator).beginShutdown();
         verify(coordinator).completeShutdown();
+    }
+
+    @Test
+    @DisplayName("a failed startup is not held up by a grace and a drain")
+    void failedStartupSkipsTheDrain() {
+        IConversationCoordinator coordinator = mock(IConversationCoordinator.class);
+        GracefulShutdownService shutdownService = service(coordinator, 20_000);
+
+        shutdownService.onShutdownInitiated(new ShutdownDelayInitiatedEvent());
+
+        assertFalse(shutdownService.isReadinessDown());
+        verifyNoInteractions(coordinator);
     }
 
     /**

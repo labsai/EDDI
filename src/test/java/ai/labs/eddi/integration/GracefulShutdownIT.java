@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.integration;
 
+import io.restassured.path.json.JsonPath;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -46,7 +47,7 @@ class GracefulShutdownIT extends ContainerBaseIT {
         while (elapsedMillis(signalled) < 60_000) {
             try {
                 HttpResponse<String> ready = get("/q/health/ready");
-                if (ready.statusCode() == 503 && ready.body().contains(CHECK_NAME)) {
+                if (ready.statusCode() == 503 && "DOWN".equals(eddiCheckStatus(ready.body()))) {
                     sawDown = true;
                     if (get("/q/health/live").statusCode() == 200) {
                         servedAfterDown++;
@@ -64,6 +65,14 @@ class GracefulShutdownIT extends ContainerBaseIT {
         assertTrue(lastAnswerMillis >= 2_000,
                 "the server must answer through the 3 s readiness grace, but its last answer came after " + lastAnswerMillis + " ms");
         assertTrue(lastAnswerMillis < 30_000, "with nothing in flight the server must close soon after the grace");
+    }
+
+    /**
+     * EDDI's own check: Quarkus' built-in shutdown check turns the total to 503
+     * too.
+     */
+    private static String eddiCheckStatus(String body) {
+        return JsonPath.from(body).getString("checks.find { it.name == '" + CHECK_NAME + "' }.status");
     }
 
     private static long elapsedMillis(long sinceNanos) {

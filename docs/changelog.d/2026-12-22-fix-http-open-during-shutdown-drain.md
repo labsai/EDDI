@@ -31,8 +31,11 @@ while its caller got no answer. Behind a proxy that is a 502.
 ### Design decisions
 
 - `quarkus.shutdown.delay` stays unset: it would add a second wait after the drain.
-- The extra second fits every shipped budget, so Helm and k8s are unchanged: 5 + 3 + 20 + 1 = 29 s of 30 s,
-  and 5 + 3 + 65 + 1 = 74 s of 75 s in cluster mode.
+- Helm and k8s are unchanged, but the margin is thinner. A drain that uses its whole budget now ends after
+  5 + 3 + 20 + 1 = 29 s of 30 s, or 5 + 3 + 65 + 1 = 74 s of 75 s in cluster mode, which leaves 1 s (before: 2 s)
+  for the rest of the shutdown. The chart's grace-period check does not count the extra second.
+- Quarkus also fires the pre-shutdown event when startup failed. The drain is skipped then, so the startup
+  error is not logged 3 s late.
 - A stream that stays open (MCP, for example) makes a shutdown use the full second, and Quarkus then logs
   `Timed out waiting for graceful shutdown`.
 - Turns that arrive after the grace, while the drain runs, now get EDDI's own 503. Before, the connection

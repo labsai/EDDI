@@ -7,11 +7,14 @@ package ai.labs.eddi.engine.runtime.internal;
 import ai.labs.eddi.engine.runtime.IConversationCoordinator;
 import io.quarkus.runtime.ShutdownDelayInitiatedEvent;
 import io.quarkus.runtime.ShutdownEvent;
+import io.quarkus.runtime.StartupEvent;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
 
+import jakarta.annotation.Priority;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
+import jakarta.enterprise.event.Reception;
 import jakarta.inject.Inject;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -28,7 +31,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * </p>
  *
  * <p>
- * On {@link ShutdownEvent} this observer, in order:
+ * On the shutdown signal this observer, in order:
  * </p>
  * <ol>
  * <li><b>flips readiness</b> — {@link ShutdownReadinessHealthCheck} is a
@@ -123,6 +126,9 @@ public class GracefulShutdownService {
      */
     private volatile boolean readinessDown;
 
+    /** Set once every other startup observer has succeeded. */
+    private volatile boolean started;
+
     /** The shutdown runs once, whichever of the two events comes first. */
     private final AtomicBoolean shutdownStarted = new AtomicBoolean();
 
@@ -161,14 +167,25 @@ public class GracefulShutdownService {
         return readinessDown;
     }
 
+    /** Runs last, so a startup that another observer refuses never gets here. */
+    void onStartup(@Observes
+    @Priority(Integer.MAX_VALUE) StartupEvent event) {
+        started = true;
+    }
+
     /**
      * The regular trigger. Quarkus fires this event before it stops any service and
      * waits for its observers, so the HTTP server still answers during the
      * readiness grace and the drain. It is only fired when the application was
      * built with {@code quarkus.shutdown.delay-enabled=true}.
+     * <p>
+     * Unlike {@link ShutdownEvent} it is also fired when startup failed. Nothing
+     * was served then, and a grace would only delay the log line that says why.
      */
-    void onShutdownInitiated(@Observes ShutdownDelayInitiatedEvent event) {
-        shutDownOnce();
+    void onShutdownInitiated(@Observes(notifyObserver = Reception.IF_EXISTS) ShutdownDelayInitiatedEvent event) {
+        if (started) {
+            shutDownOnce();
+        }
     }
 
     /**
