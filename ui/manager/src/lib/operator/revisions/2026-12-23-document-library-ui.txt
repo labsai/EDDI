@@ -1,0 +1,2 @@
+Can list the documents of the admin's own library and of every team library
+(`GET /documentlibrary/documents`) and read one document's details, never its text.

@@ -77,6 +77,8 @@ export interface MessageAttachment {
   previewUrl?: string;
   /** `false` when the file was too large to forward inline to the model. */
   forwardableInline?: boolean;
+  /** The stored file, when the upload is known (what "Save to library" names). */
+  storageRef?: string;
 }
 
 export interface ChatMessage {

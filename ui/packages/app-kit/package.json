@@ -24,6 +24,7 @@
     "./components/groups/*": "./src/components/groups/*.tsx",
     "./components/groups/overview/*": "./src/components/groups/overview/*.tsx",
     "./components/hitl/*": "./src/components/hitl/*.tsx",
+    "./components/library/*": "./src/components/library/*.tsx",
     "./components/layout/*": "./src/components/layout/*.tsx",
     "./components/quotas/*": "./src/components/quotas/*.tsx",
     "./components/secrets/*": "./src/components/secrets/*.tsx",
