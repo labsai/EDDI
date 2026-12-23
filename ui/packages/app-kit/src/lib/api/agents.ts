@@ -79,6 +79,8 @@ export interface Agent {
    * off. See `RatingConfigSection` and docs/conversation-ratings.md.
    */
   ratingConfig?: AgentRatingConfig;
+  /** How Agent Health judges this version's conversations. See docs/agent-health.md#conversation-outcomes. */
+  healthConfig?: AgentHealthConfig;
   /** How chat windows present the agent. All optional; validated on save. */
   appearance?: AgentAppearance;
   /**
@@ -814,6 +816,22 @@ export async function getDeploymentStatuses(
       ? r.value
       : { environment: ENVIRONMENTS[i]!, status: "NOT_FOUND" as const }
   );
+}
+
+/** `HealthConfig` in the backend. Every field is optional; absent ones take the backend defaults. */
+export interface AgentHealthConfig {
+  /** Action name → outcome (`RESOLVED`, `ESCALATED`, `DEFLECTED`, `FAILED`, `ABANDONED`). */
+  outcomes?: Record<string, string>;
+  /** Default true. */
+  assumeResolvedOnSilence?: boolean;
+  /** Origin → hours without a message after which a session is over (1..720). */
+  inactivityWindowHours?: Record<string, number>;
+  selfReportTool?: boolean;
+  /** Property names that identify the business object a conversation is about (at most 10). */
+  externalRefs?: string[];
+  /** Business event type → outcome, or `NONE` to only count it (at most 50). */
+  outcomeEvents?: Record<string, string>;
+  hashRefs?: boolean;
 }
 
 /** `AgentConfiguration.RatingConfig`. Every field is optional; absent ones take the backend defaults. */

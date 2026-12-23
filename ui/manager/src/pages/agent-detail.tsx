@@ -4,6 +4,7 @@ import { CatalogListingToggle } from "@eddi/app-kit/components/shared/catalog-li
 import { AgentPresentationSection } from "@/components/editors/agent-presentation-section";
 import { ConversationReviewSection } from "@/components/editors/conversation-review-section";
 import { RatingConfigSection } from "@/components/editors/rating-config-section";
+import { HealthConfigSection } from "@/components/editors/health-config-section";
 import { AgentFeedbackStrip } from "@/components/feedback/agent-feedback-strip";
 import { isImeComposing } from "@eddi/app-kit/lib/ime";
 import { RequestAccessPanel } from "@/components/workspaces/request-access-panel";
@@ -372,6 +373,8 @@ export function AgentDetailPage() {
   const [discardCount, setDiscardCount] = useState(0);
   /** Whether the Ratings section holds a value the backend would refuse (see `RatingConfigSection`). */
   const [ratingInvalid, setRatingInvalid] = useState(false);
+  /** Whether the Conversation outcomes section holds a value the backend would refuse (see `HealthConfigSection`). */
+  const [healthInvalid, setHealthInvalid] = useState(false);
 
   /** Writes the draft as one new version. Resolves whether it landed. */
   const saveDraft = useCallback(async (): Promise<boolean> => {
@@ -427,6 +430,10 @@ export function AgentDetailPage() {
       toast.error(t("agentDetail.rating.invalid", "Fix the highlighted fields in Ratings before saving."));
       return false;
     }
+    if (healthInvalid) {
+      toast.error(t("agentDetail.outcomes.invalid", "Fix the highlighted fields in Conversation outcomes before saving."));
+      return false;
+    }
     // Only an unsavable HITL value was pending, and it was refused above.
     if (!draft) return true;
     const sent = draft;
@@ -477,6 +484,7 @@ export function AgentDetailPage() {
     hitlTimeoutInvalid,
     hitlToolApprovalsInvalid,
     ratingInvalid,
+    healthInvalid,
   ]);
 
   useEffect(() => {
@@ -816,6 +824,7 @@ export function AgentDetailPage() {
     touched("maxContinuations", "continuationInput"),
     touched("conversationReview"),
     touched("ratingConfig"),
+    touched("healthConfig"),
     touched("appearance", "conversationControls", "titleGeneration"),
     touched("hitlConfig"),
     touched("channels"),
@@ -1375,6 +1384,17 @@ export function AgentDetailPage() {
         disabled={sectionsDisabled}
         modified={touched("ratingConfig")}
         onValidityChange={setRatingInvalid}
+      />
+
+      {/* How Agent Health judges the conversations */}
+      <HealthConfigSection
+        key={`outcomes-${id}-${discardCount}`}
+        agent={doc}
+        agentId={id!}
+        onChange={editAgent}
+        disabled={sectionsDisabled}
+        modified={touched("healthConfig")}
+        onValidityChange={setHealthInvalid}
       />
 
       {/* Appearance, chat controls and conversation titles */}
