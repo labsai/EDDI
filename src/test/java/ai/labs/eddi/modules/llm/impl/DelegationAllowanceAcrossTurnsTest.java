@@ -22,7 +22,10 @@ import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
 import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.engine.model.InputData;
 import ai.labs.eddi.engine.security.ClientContextGuard;
+import ai.labs.eddi.engine.setup.AgentSetupService;
+import ai.labs.eddi.engine.setup.SetupResult;
 import ai.labs.eddi.modules.llm.tools.ConverseWithAgentTool;
+import ai.labs.eddi.modules.llm.tools.CreateSubAgentTool;
 import ai.labs.eddi.modules.llm.tools.DelegationBudget;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.AfterEach;
@@ -35,7 +38,9 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -359,6 +364,86 @@ class DelegationAllowanceAcrossTurnsTest {
         tool(caller).converseWithAgent("agent-b", "hello", null);
         assertEquals(0.75, left(caller), 1e-9);
         assertTrue(store.rows().isEmpty());
+    }
+
+    @Test
+    @DisplayName("a cut-off call that fails with another exception charges nothing either")
+    void cutOffWithAnotherException() throws Exception {
+        var context = new HashMap<String, Context>();
+        when(service.startConversation(any(), anyString(), any(), anyMap())).thenAnswer(call -> {
+            context.putAll(call.getArgument(3));
+            calleeRan(CALLEE, context, 0.05, 0.05, ConversationState.IN_PROGRESS);
+            return new ConversationResult(CALLEE, null);
+        });
+        doAnswer(call -> {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("driver interrupted");
+        }).when(service).say(any(), anyString(), anyString(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+        ConversationMemory caller = turn(1);
+
+        tool(caller).converseWithAgent("agent-b", "hello", null);
+
+        assertTrue(Thread.interrupted(), "still set");
+        assertNull(caller.getCurrentStep().getData(MemoryKeys.AUDIT_DELEGATED_COST));
+        calleeRan(CALLEE, context, 0.05, 0.4, ConversationState.READY);
+        assertEquals(0.55, left(turn(2)), 1e-9);
+    }
+
+    private CreateSubAgentTool creator(ConversationMemory caller) throws Exception {
+        var config = new DynamicAgentConfig();
+        config.setEnabled(true);
+        config.setAllowCreation(true);
+        AgentSetupService setup = mock(AgentSetupService.class);
+        when(setup.setupAgent(any(), any())).thenReturn(SetupResult.builder().action("setup_complete").agentId("sub-1").agentName("helper")
+                .provider("openai").model("gpt-4o").deployed(true).deploymentStatus("READY").build());
+        return new CreateSubAgentTool(setup, service, "agent-a", "user-1", config, new ArrayList<>(), new HashSet<>(), null, null,
+                new MemoryDelegationBudget(caller, config.getDelegationBudgetShare()));
+    }
+
+    @Test
+    @DisplayName("create_sub_agent: an answered first message is charged and leaves no record")
+    void subAgentAnswered() throws Exception {
+        when(service.startConversation(any(), anyString(), any(), anyMap())).thenAnswer(call -> {
+            calleeRan(CALLEE, call.getArgument(3), 0.0, 0.0, ConversationState.READY);
+            return new ConversationResult(CALLEE, null);
+        });
+        doAnswer(call -> {
+            assertEquals(1, store.rows().size(), "stored while the sub-agent runs");
+            var answer = new SimpleConversationMemorySnapshot();
+            answer.setConversationCost(0.25);
+            call.<IConversationService.ConversationResponseHandler>getArgument(8).onComplete(answer);
+            return null;
+        }).when(service).say(any(), anyString(), anyString(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+        ConversationMemory caller = turn(1);
+
+        creator(caller).createSubAgent("helper", "You help.", null, null, "hello", false);
+
+        assertEquals(0.75, left(caller), 1e-9);
+        assertTrue(store.rows().isEmpty());
+    }
+
+    @Test
+    @DisplayName("create_sub_agent cut off by its own timeout: the record carries the whole spend")
+    void subAgentCutOff() throws Exception {
+        var context = new HashMap<String, Context>();
+        when(service.startConversation(any(), anyString(), any(), anyMap())).thenAnswer(call -> {
+            context.putAll(call.getArgument(3));
+            calleeRan(CALLEE, context, 0.05, 0.05, ConversationState.IN_PROGRESS);
+            return new ConversationResult(CALLEE, null);
+        });
+        doAnswer(call -> {
+            Thread.currentThread().interrupt();
+            return null;
+        }).when(service).say(any(), anyString(), anyString(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+        ConversationMemory caller = turn(1);
+
+        creator(caller).createSubAgent("helper", "You help.", null, null, "hello", false);
+
+        assertTrue(Thread.interrupted(), "restored");
+        assertNull(caller.getCurrentStep().getData(MemoryKeys.AUDIT_DELEGATED_COST));
+        assertEquals(0.2, left(turn(2)), 1e-9);
+        calleeRan(CALLEE, context, 0.05, 0.4, ConversationState.READY);
+        assertEquals(0.55, left(turn(2)), 1e-9);
     }
 
     @Test
