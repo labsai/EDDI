@@ -254,6 +254,22 @@ public class RequestBodyLimitGuard {
                 + "quarkus.http.limits.max-body-size to at least " + neededMb + "M, or lower eddi.attachments.large.max-size-bytes.";
     }
 
+    /**
+     * The largest file a multipart upload to the attachment route can bring, given
+     * a configured limit: the request body it travels in must pass this filter and
+     * the HTTP layer's ceiling. What the attachment limits endpoint reports, so a
+     * client is never told a size that would end in a bare 413.
+     *
+     * @param configuredBytes
+     *            the configured file limit
+     * @param large
+     *            whether it is the large-upload limit
+     */
+    public long reachableUploadBytes(long configuredBytes, boolean large) {
+        long bodyLimit = large ? largeUploadLimit() : effectiveLimit();
+        return Math.max(0, Math.min(configuredBytes, bodyLimit - MULTIPART_OVERHEAD_BYTES));
+    }
+
     private static long saturatedAdd(long a, long b) {
         long sum = a + b;
         return sum < a ? Long.MAX_VALUE : sum;
