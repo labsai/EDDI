@@ -15,6 +15,7 @@ EDDI records every configuration change, but the rows could only be read in the 
 - One default method instead of sixteen copies. A default method cannot inject, so it looks up `ConfigChangeHistory`, which is marked `@Unremovable`.
 - A purged resource (its descriptor gone too) has no owner left to check, so with workspaces enforced only an administrator reads its rows. The legacy-visibility fallback, made for resources older than ownership, does not apply.
 - A person the directory does not know is left unnamed for an editor. The raw principal is never the fallback.
+- Agent page, with the merge of unsaved edits after a 409: the reason and the edits are kept for the retry, and a save with open conflicts is refused before the reason is checked, so nothing is sent.
 
 - **Manager: Change history** on the agent, workflow, configuration, group, channel and connection pages: version, what happened, author, origin, time and reason. It is closed until opened and asks for nothing before that. Versions open from it on the agent, workflow and configuration pages, and not while edits are unsaved. An empty history says that changes are recorded since server version 6.8 (the product named as the brand names it), and a history that starts late says from which version. Reasons are rendered as text only.
 
