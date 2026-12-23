@@ -325,6 +325,21 @@ def wait_ready_everywhere(agent, version=1, timeout=60):
                                   .get("status") == "READY" for n in NODES), timeout)
 
 
+def last_errors(infra, i):
+    errors = [l for l in infra.logs(i).splitlines() if " ERROR " in l or "Exception: " in l]
+    return f"Last errors of node {i + 1}:\n" + "\n".join(l[:600] for l in errors[-8:])
+
+
+def not_ready(infra, agent, version=1):
+    """Which nodes have not deployed the agent, with their last errors."""
+    out = []
+    for i, node in enumerate(NODES):
+        status = jl(http(node, "GET", f"/administration/production/deploymentstatus/{agent}?version={version}")[2]).get("status")
+        if status != "READY":
+            out.append(f"Node {i + 1} reports {status}. {last_errors(infra, i)}")
+    return "\n".join(out)
+
+
 def require_llm(infra, agent):
     """One turn has to reach the mock LLM and leave its conversation READY, or the run stops here.
     A turn whose LLM task failed still answers 200, so against nodes that cannot call the mock the
@@ -337,19 +352,20 @@ def require_llm(infra, agent):
             if not conv:
                 time.sleep(2)
                 continue
-            tag = f"[pre-{conv[-6:]}]"
+            # one tag per attempt: a call whose answer got lost must not count for the next attempt
+            tag = f"[pre-{conv[-6:]}-{attempt}]"
             s, _, b, _ = say(node, conv, f"{tag} hello {attempt}")
             state = wait_until(lambda: conv_state(conv, node) == "READY" and "READY", 5) or conv_state(conv, node)
             calls = len(mock_entries(tag))
             if s == 200 and state == "READY" and calls:
                 break
         if not conv:
-            raise SystemExit(f"preflight: node {i + 1} did not start a conversation in three attempts")
+            raise SystemExit(f"preflight: node {i + 1} did not start a conversation in three attempts.\n"
+                             + last_errors(infra, i))
         if s != 200 or state != "READY" or calls < 1:
-            errors = [l for l in infra.logs(i).splitlines() if " ERROR " in l or "Exception: " in l]
             raise SystemExit(f"preflight: a turn on node {i + 1} answered {s}, left its conversation {state} and made {calls} "
                              f"mock LLM call(s); the LLM scenarios would prove nothing.\n"
-                             f"Last errors of the node:\n" + "\n".join(l[:600] for l in errors[-8:]) + f"\nResponse: {b[:500]}")
+                             + last_errors(infra, i) + f"\nResponse: {b[:500]}")
 
 
 def start_conv(base, agent, user="demo-user"):
@@ -919,7 +935,8 @@ def main():
             infra.up()
         ctx = {"llm": setup_llm_agent(NODES[0], f"p11-llm-{int(time.time())}", "sk-demo-0123456789")}
         if not wait_ready_everywhere(ctx["llm"]):
-            raise SystemExit("preflight: the LLM agent was not READY on every node within 60 s")
+            raise SystemExit("preflight: the LLM agent was not READY on every node within 60 s.\n"
+                             + not_ready(infra, ctx["llm"]))
         require_llm(infra, ctx["llm"])
         if args.baseline:
             s14_baseline(infra, ctx)
