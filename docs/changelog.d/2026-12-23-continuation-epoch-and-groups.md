@@ -22,8 +22,7 @@ write and enable the schedule again; the job then carried on although the cancel
   recorded, in any state and with or without an epoch, plus any the stored withdrawal covers. A queued message that
   takes the new epoch and arms a job while the cancel is still deleting keeps that job's schedule, and it is not
   counted as cancelled. The end of a conversation and a user's erasure still delete everything. No store change.
-  A schedule row that cannot be decoded is no longer removed by a cancel; it cannot fire, and the end of the
-  conversation removes it.
+  A schedule row that cannot be decoded is no longer removed by a cancel; the end of the conversation removes it.
 - **Every write keeps it.** The full replace, the replace guarded by the state and the append keep the stored
   withdrawal and leave out a pending decision it covers. The write itself succeeds: a cancel moves neither the revision
   nor the fence, so it never fails a turn in flight.
@@ -54,8 +53,8 @@ of a task under review settles that task, so two tasks with the same label can b
 label name different tasks approves neither, and fails both when it rejects; when several entries name a task and one
 of them does so by id, a rejection wins in either order. An entry without a known
 id is matched by its label exactly as before, fail-closed for a shared one. Custom prompts keep working unchanged and
-may use `{task.id}`. An entry with a task's id and no label counts only when it carries `passed`: an array that
-merely refers to tasks by id, beside the verdict, does not make the reply ambiguous. See [Group conversations](../group-conversations.md).
+may use `{task.id}`. An array that only refers to tasks, by id or by echoing their labels, no longer
+competes with the array that carries `passed`: the reply stays readable and a rejection is applied. See [Group conversations](../group-conversations.md).
 
 ## fix(cluster): a full nonce cache no longer loses an erasure mark (2026-12-23)
 

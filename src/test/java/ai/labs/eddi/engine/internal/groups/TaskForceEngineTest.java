@@ -623,8 +623,10 @@ class TaskForceEngineTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"PASS, true", "PASS, false", "FAIL, true", "FAIL, false"})
-    void anArrayOfTaskReferencesDoesNotHideTheVerdict(AgentGroupConfiguration.UnparseableVerdictPolicy policy, boolean referencesFirst)
+    @CsvSource({"PASS, true, false", "PASS, false, false", "FAIL, true, false", "FAIL, false, false", "PASS, true, true", "PASS, false, true",
+            "FAIL, true, true", "FAIL, false, true"})
+    void anArrayOfTaskReferencesDoesNotHideTheVerdict(AgentGroupConfiguration.UnparseableVerdictPolicy policy, boolean referencesFirst,
+                                                      boolean echoesTheSubject)
             throws Exception {
         var gc = taskGc();
         var rejected = completedTask(gc, "Review logs");
@@ -632,8 +634,10 @@ class TaskForceEngineTest {
         var engine = engine();
         var mapper = new ObjectMapper();
         when(jsonSerialization.deserialize(anyString(), eq(List.class))).thenAnswer(inv -> mapper.readValue((String) inv.getArgument(0), List.class));
-        // Names tasks by id, decides nothing about them.
-        String references = "[{\"id\":\"" + rejected.id() + "\",\"evidence\":\"app.log\"}]";
+        // Names tasks by id, or echoes the list it was shown: decides nothing about
+        // them.
+        String references = "[{\"id\":\"" + rejected.id() + "\"," + (echoesTheSubject ? "\"subject\":\"Review logs\"," : "")
+                + "\"evidence\":\"app.log\"}]";
         String verdict = "[{\"id\":\"" + rejected.id() + "\",\"passed\":false,\"feedback\":\"thin\"},{\"id\":\"" + accepted.id()
                 + "\",\"passed\":true}]";
         String reply = referencesFirst ? "Read " + references + "\n\nVerdict: " + verdict : "Verdict: " + verdict + "\n\nRead " + references;

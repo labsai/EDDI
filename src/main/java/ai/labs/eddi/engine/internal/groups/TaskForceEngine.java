@@ -56,7 +56,9 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
 /**
@@ -2003,7 +2005,8 @@ public class TaskForceEngine {
             // a markdown fence or prose). Not first '[' to last ']': a bracketed
             // aside such as "Checked [details]: [...]" made that slice unparseable,
             // which sent the whole phase down the fail-open auto-verify path.
-            List<?> items = EmbeddedJson.soleArray(content, json -> readVerdictList(json, completedTasks));
+            var verdictArray = verdictArray(content, completedTasks);
+            List<?> items = verdictArray != null ? verdictArray.value() : null;
             if (items == null || items.isEmpty()) {
                 return false;
             }
@@ -2059,19 +2062,44 @@ public class TaskForceEngine {
     }
 
     /**
-     * Whether a decoded array element looks like a verification verdict: an object
-     * that names a task by its {@code subject}, or decides ({@code passed}) on the
-     * {@code id} of one of {@code tasks}; {@code feedback} is optional, and so is
-     * {@code passed} beside a subject (it defaults to true). An id alone only
-     * refers to a task: an array of such references beside the verdict must not
-     * make the reply ambiguous. Decoding succeeding says nothing about shape - a
-     * {@code Sources: [{"title": ...}]} list in the same reply is a map too, and
-     * counting it made the reply ambiguous, which auto-verified every task instead
-     * of applying the failed verdict.
+     * The one array of {@code content} that is the verdict on {@code tasks}, or
+     * {@code null} when there is none or more than one. Arrays that decide on a
+     * task ({@link #decidesOnTask}) are looked for first, so that a list which only
+     * refers to tasks - by id, or echoing their subjects - does not compete with
+     * the verdict and make the reply ambiguous. Without such an array, one that
+     * names a task by its {@code subject} is read: {@code passed} is optional in a
+     * verdict.
      */
-    private static boolean isVerdictShaped(Object item, List<TaskItem> tasks) {
-        return item instanceof Map<?, ?> map
-                && (map.get("subject") != null || map.containsKey("passed") && taskById(tasks, map.get("id")) != null);
+    private EmbeddedJson.Match<List<?>> verdictArray(String content, List<TaskItem> tasks) {
+        var anyDecides = new AtomicBoolean();
+        EmbeddedJson.Match<List<?>> decided = EmbeddedJson.soleArrayMatch(content, json -> {
+            List<?> list = readVerdictList(json, item -> decidesOnTask(item, tasks));
+            if (list != null) {
+                anyDecides.set(true);
+            }
+            return list;
+        });
+        if (anyDecides.get()) {
+            return decided; // null when two arrays decide: neither is picked
+        }
+        return EmbeddedJson.soleArrayMatch(content, json -> readVerdictList(json, TaskForceEngine::namesSubject));
+    }
+
+    /**
+     * Whether a decoded array element carries a decision ({@code passed}) on a task
+     * it names, by {@code subject} or by the {@code id} of one of {@code tasks}.
+     * Decoding succeeding says nothing about shape - a {@code Sources: [{"title":
+     * ...}]} list in the same reply is a map too, and counting it made the reply
+     * ambiguous, which auto-verified every task instead of applying the failed
+     * verdict.
+     */
+    private static boolean decidesOnTask(Object item, List<TaskItem> tasks) {
+        return item instanceof Map<?, ?> map && map.containsKey("passed")
+                && (map.get("subject") != null || taskById(tasks, map.get("id")) != null);
+    }
+
+    private static boolean namesSubject(Object item) {
+        return item instanceof Map<?, ?> map && map.get("subject") != null;
     }
 
     /**
@@ -2081,9 +2109,9 @@ public class TaskForceEngine {
      * first and falls back to the lenient reader, so it renders the verdicts that
      * were applied, or else whatever the verifier wrote.)
      */
-    private List<?> readVerdictList(String json, List<TaskItem> tasks) {
+    private List<?> readVerdictList(String json, Predicate<Object> isVerdict) {
         List<?> list = readJsonList(json);
-        return list != null && list.stream().anyMatch(item -> isVerdictShaped(item, tasks)) ? list : null;
+        return list != null && list.stream().anyMatch(isVerdict) ? list : null;
     }
 
     /**
@@ -2333,7 +2361,7 @@ public class TaskForceEngine {
             // The verdicts the engine applied first, so a reply with a second array still
             // shows them, with their feedback decoded: a task's verification note is
             // traced to the verifier's entry by that text (TaskRecordView).
-            var match = EmbeddedJson.soleArrayMatch(rawContent, json -> readVerdictList(json, tasks));
+            var match = verdictArray(rawContent, tasks);
             if (match == null) {
                 match = EmbeddedJson.soleArrayMatch(rawContent, this::readJsonList);
             }
