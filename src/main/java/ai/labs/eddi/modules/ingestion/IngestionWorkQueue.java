@@ -9,6 +9,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.function.Function;
 
@@ -274,6 +275,34 @@ public interface IngestionWorkQueue {
     boolean completeWork(String sourceId, String documentId, String claimer, long workVersion);
 
     /**
+     * Marks a claimed row done, as {@link #completeWork} does, for a document whose
+     * embedding costs more than a whole dollar ceiling, and keeps that cost on the
+     * row for {@link #forgetPricedOut}. Conditional on the claimer and the version.
+     */
+    boolean completeWorkPricedOut(String sourceId, String documentId, String claimer, long workVersion,
+                                  long costMicros);
+
+    /**
+     * Forgets the version token of every priced-out document a whole ceiling of
+     * {@code affordableMicros} now covers, so the next listing that names it queues
+     * it again. A change feed does not name an unchanged document: the caller lists
+     * in full when this returns more than zero. Fenced on {@code runId}.
+     *
+     * @return how many documents were forgotten
+     */
+    int forgetPricedOut(String sourceId, String runId, long affordableMicros);
+
+    /**
+     * What a priced-out row keeps as its last error. Fixed width, so the cost
+     * compares as text on every database.
+     */
+    static String pricedOutNote(long costMicros) {
+        return PRICED_OUT_PREFIX + String.format(Locale.ROOT, "%019d", Math.max(0, costMicros));
+    }
+
+    String PRICED_OUT_PREFIX = "priced-out=";
+
+    /**
      * Returns a claimed row to pending, due at {@code notBefore}, with its attempts
      * unchanged. Conditional on the claimer and the version.
      */
@@ -298,6 +327,27 @@ public interface IngestionWorkQueue {
      * @return how many rows were released
      */
     int releaseClaims(String sourceId, String claimer);
+
+    /**
+     * Moves every pending row of a source that is due before {@code notBefore} to
+     * {@code notBefore}, attempts unchanged — a budget stop: nothing more can be
+     * spent before then, so nothing is due before then. Queued deletions
+     * ({@link #DELETE_TOKEN}) cost nothing and stay due. Rows due later keep their
+     * time; claimed and poisoned rows are untouched. Fenced on {@code runId}: a run
+     * that no longer owns the source moves nothing.
+     *
+     * @return how many rows were deferred
+     */
+    int deferDueWork(String sourceId, String runId, Instant notBefore);
+
+    /**
+     * Makes the pending rows held until exactly {@code deferredUntil} due at
+     * {@code now}: what a daily budget stop deferred, once a listing run may find
+     * that the ceiling was raised or removed. A row waiting for another time (a
+     * throttle, a retry backoff) is left alone, and attempts are not touched.
+     * Fenced on {@code runId}. Returns the number of rows moved.
+     */
+    int resumeDeferredWork(String sourceId, String runId, Instant deferredUntil, Instant now);
 
     /**
      * Withdraws the pending and poisoned work of every document this run's complete
