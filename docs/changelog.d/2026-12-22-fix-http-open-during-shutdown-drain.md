@@ -25,6 +25,8 @@ while its caller got no answer. Behind a proxy that is a 502.
 - `quarkus.shutdown.timeout=1s`: a turn leaves the queue when its reply is handed over, not when it is
   written, so HTTP waits up to 1 s more for open responses. Quarkus also answers with `Connection: close`
   from SIGTERM on.
+- `scripts/cluster-demo/demo.py` sets `eddi.vault.allow-plaintext-remote-hosts` for its nodes. The mock LLM is
+  plain `http`, so the vault refused its made-up key and every scenario that needs a model call failed.
 - `GracefulShutdownIT` sends a real SIGTERM and requires answers through the grace. A unit test pins the
   two properties.
 

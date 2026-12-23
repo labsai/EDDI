@@ -182,6 +182,8 @@ class Infra:
         env = {
             "EDDI_VAULT_MASTER_KEY": VAULT_KEY,
             "EDDI_SECURITY_ALLOW_UNAUTHENTICATED": "true",
+            # The mock LLM is plain http on host.docker.internal, and its key is made up.
+            "EDDI_VAULT_ALLOW_PLAINTEXT_REMOTE_HOSTS": "true",
             "EDDI_MCP_ALLOW_UNAUTHENTICATED": "true",
             "EDDI_SECRETSTORE_ALLOW_UNAUTHENTICATED": "true",
             "QUARKUS_OIDC_TENANT_ENABLED": "false",

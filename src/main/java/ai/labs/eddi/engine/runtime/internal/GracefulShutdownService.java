@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.runtime.internal;
 
+import ai.labs.eddi.engine.org.OrgJobs;
 import ai.labs.eddi.engine.runtime.IConversationCoordinator;
 import io.quarkus.runtime.ShutdownDelayInitiatedEvent;
 import io.quarkus.runtime.ShutdownEvent;
@@ -170,7 +171,7 @@ public class GracefulShutdownService {
     /** Runs last, so a startup that another observer refuses never gets here. */
     void onStartup(@Observes
     @Priority(Integer.MAX_VALUE) StartupEvent event) {
-        started = true;
+        OrgJobs.run("startup:GracefulShutdownService.onStartup", () -> started = true);
     }
 
     /**
