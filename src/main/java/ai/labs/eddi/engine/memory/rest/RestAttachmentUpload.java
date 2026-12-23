@@ -438,11 +438,20 @@ public class RestAttachmentUpload {
     /**
      * A downloaded file: at or below {@code eddi.attachments.max-size-bytes} it is
      * stored as any upload (in memory, inline, the conversation's quotas); above it
-     * it takes the large path. Either way only a type the large path accepts.
+     * it takes the large path. Either way only a type the large path accepts, and
+     * only while the conversation still exists: a download may take minutes, and
+     * the store creates a record for any id, so a file stored after the
+     * conversation was deleted (or its user erased) would never be deleted with it.
      */
     private Response storeDownloaded(AttachmentUrlFetcher.Download download, String fileName, String conversationId, String tenantId,
                                      String ownerUserId)
-            throws IOException {
+            throws IOException, IResourceStore.ResourceStoreException {
+        if (!conversationExists(conversationId)) {
+            LOGGER.infof("Conversation '%s' was deleted while a file was fetched for it; the file is dropped", sanitize(conversationId));
+            return Response.status(Response.Status.NOT_FOUND)
+                    .entity(Map.of("error", "The conversation was deleted while the file was being fetched", "code", "CONVERSATION_NOT_FOUND"))
+                    .build();
+        }
         long size = download.size();
         if (size < 1) {
             return refused("The downloaded file is empty.", "ATTACHMENT_REJECTED");
@@ -463,6 +472,18 @@ public class RestAttachmentUpload {
             return Response.status(Response.Status.CREATED).entity(attachmentBody(attachment, null)).build();
         } catch (IAttachmentStore.AttachmentStoreException e) {
             return storeRefused(e, conversationId);
+        }
+    }
+
+    /**
+     * Whether the conversation is still there, read from the primary: a replica may
+     * not have seen its deletion yet.
+     */
+    private boolean conversationExists(String conversationId) throws IResourceStore.ResourceStoreException {
+        try {
+            return conversationDescriptorStore.readDescriptorFromPrimary(conversationId, 0) != null;
+        } catch (IResourceStore.ResourceNotFoundException e) {
+            return false;
         }
     }
 
@@ -589,12 +610,15 @@ public class RestAttachmentUpload {
     }
 
     private static Response fetchRefused(FetchRefused e) {
-        if (e.busy()) {
-            boolean disk = e.getMessage() != null && e.getMessage().contains("disk space");
-            return Response.status(disk ? Response.Status.SERVICE_UNAVAILABLE : Response.Status.TOO_MANY_REQUESTS)
-                    .entity(Map.of("error", e.getMessage(), "code", "URL_UPLOAD_BUSY")).build();
-        }
-        return refused(e.getMessage(), "URL_UPLOAD_REFUSED");
+        return switch (e.reason()) {
+            case USER_LIMIT -> busy(Response.Status.TOO_MANY_REQUESTS, e.getMessage());
+            case DISK_BUDGET -> busy(Response.Status.SERVICE_UNAVAILABLE, e.getMessage());
+            case REFUSED -> refused(e.getMessage(), "URL_UPLOAD_REFUSED");
+        };
+    }
+
+    private static Response busy(Response.Status status, String message) {
+        return Response.status(status).entity(Map.of("error", message, "code", "URL_UPLOAD_BUSY")).build();
     }
 
     /**

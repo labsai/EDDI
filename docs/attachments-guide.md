@@ -182,6 +182,7 @@ Off by default. With `eddi.attachments.large.max-size-bytes` above `eddi.attachm
 | `400 ATTACHMENT_REJECTED` | A quota (`"quota": "user"`), a content check, or no user on the conversation |
 | `400 URL_UPLOAD_REFUSED` | A URL that is not `http`/`https`, a refused address or redirect, a status other than `200`, a body over the cap, a timeout |
 | `404 URL_UPLOAD_DISABLED` | `from-url` with large uploads off |
+| `404 CONVERSATION_NOT_FOUND` | The conversation was deleted while the URL was being fetched; the file is not stored |
 | `411` | A chunked body |
 | `429 URL_UPLOAD_BUSY` / `503 URL_UPLOAD_BUSY` | The user's fetch limit / the work directory's disk budget |
 

@@ -43,8 +43,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * WP-4.5 end to end, in the real image, on MongoDB and on PostgreSQL: a
- * generated PDF of more than 100 MB is uploaded as multipart into a container
- * whose heap is 384 MB, streamed into the blob backend, processed in the
+ * generated PDF of 300 MB is uploaded as multipart into a container whose heap
+ * is 256 MB — reading the file into memory anywhere on the way would end in an
+ * OutOfMemoryError — streamed into the blob backend, processed in the
  * background (the agent sets {@code large.processOnUpload}), and its outline is
  * read back from the structure endpoint. Around it: a non-PDF large file is
  * refused with nothing stored, upload by URL refuses metadata, loopback and
@@ -54,7 +55,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class LargeAttachmentUploadIT extends BaseIntegrationIT {
 
     private static final long MB = 1024L * 1024;
-    private static final long FIXTURE_BYTES = 105 * MB;
+    private static final long FIXTURE_BYTES = 300 * MB;
+    /** Smaller than the fixture, so the file cannot be held in memory. */
+    private static final String HEAP = "-Xmx256m";
     private static final int FIXTURE_PAGES = 1_200;
     private static final String USER = "large-upload-it-user";
     private static final Duration PROCESSING_TIMEOUT = Duration.ofMinutes(10);
@@ -130,18 +133,18 @@ class LargeAttachmentUploadIT extends BaseIntegrationIT {
                 .withEnv("QUARKUS_OIDC_TENANT_ENABLED", "false").withEnv("AUTHORIZATION_ENABLED", "false")
                 .withEnv("EDDI_SECURITY_ALLOW_UNAUTHENTICATED", "true").withEnv("EDDI_MCP_ALLOW_UNAUTHENTICATED", "true")
                 .withEnv("EDDI_SECRETSTORE_ALLOW_UNAUTHENTICATED", "true")
-                // a small heap: the file is three times larger than it
-                .withEnv("JAVA_OPTS_APPEND", "-Xmx384m")
+                // a small heap: the file is larger than it
+                .withEnv("JAVA_OPTS_APPEND", HEAP)
                 // the properties to raise together (attachments-guide.md → Large uploads)
-                .withEnv("EDDI_ATTACHMENTS_LARGE_MAX_SIZE_BYTES", String.valueOf(200 * MB))
-                .withEnv("QUARKUS_HTTP_LIMITS_MAX_BODY_SIZE", "201M")
-                // room for the fixture once, not twice: the parallel pair must split
-                .withEnv("EDDI_ATTACHMENTS_MAX_TOTAL_BYTES_PER_USER", String.valueOf(260 * MB))
+                .withEnv("EDDI_ATTACHMENTS_LARGE_MAX_SIZE_BYTES", String.valueOf(400 * MB))
+                .withEnv("QUARKUS_HTTP_LIMITS_MAX_BODY_SIZE", "401M")
+                // room for the fixture twice, not three times: the parallel pair must split
+                .withEnv("EDDI_ATTACHMENTS_MAX_TOTAL_BYTES_PER_USER", String.valueOf(700 * MB))
                 .waitingFor(Wait.forHttp("/q/health/ready").forPort(7070).withStartupTimeout(Duration.ofSeconds(180)));
     }
 
     private void scenario(GenericContainer<?> eddi, String databaseHost) throws Exception {
-        assertEquals("-Xmx384m", lastXmx(eddi), "the server runs on the small heap");
+        assertEquals(HEAP, lastXmx(eddi), "the server runs on the small heap");
         RestAssured.baseURI = "http://localhost";
         RestAssured.port = eddi.getMappedPort(7070);
         RestAssured.config = RestAssuredConfig.config()
@@ -161,7 +164,7 @@ class LargeAttachmentUploadIT extends BaseIntegrationIT {
         List<String> titles = structure.jsonPath().getList("outline.title");
         assertFalse(titles.isEmpty(), structure.asString());
         assertEquals(FIXTURE_PAGES, structure.jsonPath().getInt("pageCount"), structure.asString());
-        assertTrue(eddi.isRunning(), "the container survived the upload and the reading on a 384 MB heap");
+        assertTrue(eddi.isRunning(), "the container survived the upload and the reading on a heap smaller than the file");
 
         // 2. A large file that is not a PDF: refused after its first bytes, nothing
         // stored.
@@ -185,7 +188,7 @@ class LargeAttachmentUploadIT extends BaseIntegrationIT {
         assertEquals(before, attachmentCount(conversationId));
 
         // 4. Two large uploads at once into a fresh conversation of the same user: the
-        // quota (260 MiB, 105 MiB already used) holds one more 105 MiB file, not two.
+        // quota (700 MiB, 300 MiB already used) holds one more 300 MiB file, not two.
         String other = conversationWithProcessingOnUpload();
         ExecutorService pool = Executors.newFixedThreadPool(2);
         try {

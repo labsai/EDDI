@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.memory.rest;
 
+import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.attachments.AttachmentUrlFetcher;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.Attachment;
@@ -32,6 +33,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
 import java.io.InputStream;
@@ -40,6 +43,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
+import java.time.Duration;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
@@ -99,6 +103,7 @@ class RestAttachmentLargeUploadTest {
         descriptor = mock(ConversationDescriptor.class);
         when(descriptor.getAgentResource()).thenReturn(URI.create("eddi://ai.labs.agent/agentstore/agents/" + AGENT + "?version=3"));
         when(descriptors.readDescriptor(any(), any())).thenReturn(descriptor);
+        when(descriptors.readDescriptorFromPrimary(any(), any())).thenReturn(descriptor);
         executor = ManagedExecutor.builder().build();
         processing = mock(DocumentProcessing.class);
         when(processing.status(any())).thenReturn(new Status(Phase.NOT_STARTED, 0, null, List.of(), "not started yet."));
@@ -446,6 +451,33 @@ class RestAttachmentLargeUploadTest {
             Response third = capture(a -> endpoint.uploadAttachmentFromUrl(CONVERSATION,
                     new UrlUploadRequest("https://files.example.com/c.pdf", null), null, a));
             assertEquals(201, third.getStatus());
+        }
+
+        @Test
+        void aFullWorkDirectoryIsA503AndFetchesNothing() throws Exception {
+            try (var taken = workDir.reserve(10 * LARGE_MAX, Duration.ZERO)) {
+                Response response = capture(a -> endpoint.uploadAttachmentFromUrl(CONVERSATION,
+                        new UrlUploadRequest("https://files.example.com/a.pdf", null), null, a));
+
+                assertEquals(503, response.getStatus());
+                assertEquals("URL_UPLOAD_BUSY", body(response).get("code"));
+            }
+            verifyNoInteractions(http);
+        }
+
+        @ParameterizedTest
+        @ValueSource(ints = {500, 20_000})
+        void aConversationDeletedDuringTheDownloadStoresNothing(int size) throws Exception {
+            serve(Files.readAllBytes(pdfFile(size)));
+            when(descriptors.readDescriptorFromPrimary(any(), any())).thenThrow(new IResourceStore.ResourceNotFoundException("deleted"));
+
+            Response response = capture(a -> endpoint.uploadAttachmentFromUrl(CONVERSATION,
+                    new UrlUploadRequest("https://files.example.com/a.pdf", null), null, a));
+
+            assertEquals(404, response.getStatus());
+            assertEquals("CONVERSATION_NOT_FOUND", body(response).get("code"));
+            verifyNothingStored();
+            assertEquals(0, workDir.usedBytes(), "the disk budget is given back");
         }
 
         @Test

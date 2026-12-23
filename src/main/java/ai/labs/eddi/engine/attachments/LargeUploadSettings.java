@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.attachments;
 
+import ai.labs.eddi.engine.org.OrgJobs;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
@@ -73,6 +74,10 @@ public class LargeUploadSettings {
     }
 
     void onStart(@Observes StartupEvent event) {
+        OrgJobs.run("startup:LargeUploadSettings.onStart", this::checkAtStartup);
+    }
+
+    private void checkAtStartup() {
         validate();
         if (enabled()) {
             LOGGER.infof("Large uploads are on: up to %d bytes (%s), at most %d concurrent URL fetch(es) per user.", maxSizeBytes,

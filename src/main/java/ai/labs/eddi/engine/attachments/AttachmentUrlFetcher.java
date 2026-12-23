@@ -131,7 +131,7 @@ public class AttachmentUrlFetcher {
         if (!taken[0]) {
             throw new FetchRefused("Another download from a URL is still running for this user (at most " + limit
                     + " at a time, eddi.attachments.large.max-concurrent-url-fetches-per-user). Try again when it has finished.",
-                    true);
+                    Reason.USER_LIMIT);
         }
         return new Slot(userId);
     }
@@ -166,7 +166,7 @@ public class AttachmentUrlFetcher {
         try {
             reservation = workDir.reserve(cap, WORK_DIR_WAIT);
         } catch (DocumentWorkDir.BudgetExceeded e) {
-            throw new FetchRefused(e.getMessage(), true);
+            throw new FetchRefused(e.getMessage(), Reason.DISK_BUDGET);
         }
         Path target = null;
         Path written = null;
@@ -285,22 +285,32 @@ public class AttachmentUrlFetcher {
 
     /**
      * A fetch that is not made, or failed; the message is safe to return to the
-     * caller. {@link #busy()} marks a refusal that may succeed later (429/503).
+     * caller, and {@link #reason()} decides the status it is answered with.
      */
     public static final class FetchRefused extends RuntimeException {
-        private final boolean busy;
+        private final Reason reason;
 
         public FetchRefused(String message) {
-            this(message, false);
+            this(message, Reason.REFUSED);
         }
 
-        public FetchRefused(String message, boolean busy) {
+        public FetchRefused(String message, Reason reason) {
             super(message);
-            this.busy = busy;
+            this.reason = reason;
         }
 
-        public boolean busy() {
-            return busy;
+        public Reason reason() {
+            return reason;
         }
+    }
+
+    /** Why a fetch was refused. */
+    public enum Reason {
+        /** The URL, the server's answer or the file: asking again changes nothing. */
+        REFUSED,
+        /** The user's concurrent fetches on this node are all taken. */
+        USER_LIMIT,
+        /** The work directory's disk budget does not hold the download. */
+        DISK_BUDGET
     }
 }

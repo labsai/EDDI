@@ -6,6 +6,7 @@ package ai.labs.eddi.engine.attachments;
 
 import ai.labs.eddi.engine.attachments.AttachmentUrlFetcher.Download;
 import ai.labs.eddi.engine.attachments.AttachmentUrlFetcher.FetchRefused;
+import ai.labs.eddi.engine.attachments.AttachmentUrlFetcher.Reason;
 import ai.labs.eddi.engine.attachments.AttachmentUrlFetcher.Slot;
 import ai.labs.eddi.engine.documents.DocumentWorkDir;
 import ai.labs.eddi.engine.httpclient.outbound.BodyMode;
@@ -156,7 +157,7 @@ class AttachmentUrlFetcherTest {
             FetchRefused refused = assertThrows(FetchRefused.class, () -> fetcher.fetch(URI.create("http://metadata.example.com/")));
 
             assertTrue(refused.getMessage().contains("not allowed"), refused.getMessage());
-            assertFalse(refused.busy());
+            assertEquals(Reason.REFUSED, refused.reason());
             assertNoFilesLeft();
         }
 
@@ -192,7 +193,7 @@ class AttachmentUrlFetcherTest {
 
             FetchRefused refused = assertThrows(FetchRefused.class, () -> tight.fetch(URI.create("https://files.example.com/a.pdf")));
 
-            assertTrue(refused.busy());
+            assertEquals(Reason.DISK_BUDGET, refused.reason());
             verify(http, never()).send(any(), any());
         }
 
@@ -238,7 +239,7 @@ class AttachmentUrlFetcherTest {
         void aSecondConcurrentFetchBySameUserIsRefused() {
             try (Slot first = fetcher.acquireSlot(USER)) {
                 FetchRefused refused = assertThrows(FetchRefused.class, () -> fetcher.acquireSlot(USER));
-                assertTrue(refused.busy());
+                assertEquals(Reason.USER_LIMIT, refused.reason());
                 assertTrue(refused.getMessage().contains("max-concurrent-url-fetches-per-user"), refused.getMessage());
             }
             // given back: the next one is admitted, and the map does not keep the user
