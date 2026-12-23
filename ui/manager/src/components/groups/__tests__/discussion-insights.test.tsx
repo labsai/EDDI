@@ -153,6 +153,23 @@ describe("DiscussionInsights", () => {
     expect(screen.getByTestId("member-share-1")).toHaveTextContent("No other member has received it yet");
   });
 
+  it("does not name the engine's own conversations as receivers of a shared file", () => {
+    renderWithProviders(
+      <DiscussionInsights
+        conversation={conversation({
+          memberConversationIds: { a1: "c1", a2: "c2", "__dissent__a1": "c3", __convergence_judge: "c4" },
+          memberDisplayNames: { a1: "Ann", a2: "Ben" },
+          memberShares: [
+            { selector: { storageRef: "ref" }, sharedByConversationId: "c1", deliveredTo: ["c1", "c2", "c3", "c4"] },
+            { selector: { storageRef: "ref2" }, sharedByConversationId: "c1", deliveredTo: ["c1", "c3"] },
+          ],
+        })}
+      />,
+    );
+    expect(screen.getByTestId("member-share-0")).toHaveTextContent(/Received by Ben$/);
+    expect(screen.getByTestId("member-share-1")).toHaveTextContent("No other member has received it yet");
+  });
+
   it("counts concessions a full ledger did not record", () => {
     renderWithProviders(
       <DiscussionInsights

@@ -17,6 +17,9 @@ export function MemberShareList({
   if (shares.length === 0) return null;
 
   const agentOf = new Map(Object.entries(conversation.memberConversationIds ?? {}).map(([agent, conv]) => [conv, agent]));
+  // The engine's own conversations (`__dissent__<agent>`, `__convergence_judge`)
+  // sit in the same map and get the file too, but are not members.
+  const isMember = (conversationId: string) => !agentOf.get(conversationId)?.startsWith("__");
   const nameOf = (conversationId: string | null | undefined): string => {
     const agent = conversationId ? agentOf.get(conversationId) : undefined;
     return agent ? (conversation.memberDisplayNames?.[agent] ?? agent) : t("groups.filesShared.unknownMember", "a member");
@@ -30,7 +33,7 @@ export function MemberShareList({
       </h3>
       <ul className="space-y-1.5">
         {shares.map((share, i) => {
-          const receivers = (share.deliveredTo ?? []).filter((c) => c !== share.sharedByConversationId).map(nameOf);
+          const receivers = (share.deliveredTo ?? []).filter((c) => c !== share.sharedByConversationId && isMember(c)).map(nameOf);
           return (
             <li
               key={i}
