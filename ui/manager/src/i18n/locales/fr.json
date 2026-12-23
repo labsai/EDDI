@@ -7592,7 +7592,7 @@
     "maxConcurrentJobs": "Traitements simultanés",
     "allowExternalShare": "Autoriser les fichiers à quitter ce déploiement",
     "shareHint": "Un agent peut alors envoyer un fichier de l’équipe à un autre système, par exemple dans un appel d’API. Sinon, le fichier est refusé.",
-    "retentionHint": "Compté depuis la dernière ouverture. Cette version ne supprime pas encore automatiquement les documents d’équipe.",
+    "retentionHint": "Compté depuis la dernière ouverture. Les documents non ouverts depuis plus longtemps sont supprimés définitivement.",
     "shareOperatorOff": "L’opérateur ne l’autorise pas ; ce réglage est donc sans effet.",
     "saved": "Limites enregistrées",
     "conflict": "Non enregistré : quelqu’un d’autre a modifié ces valeurs pendant que vous les éditiez. Vos saisies sont toujours dans le formulaire ; enregistrez à nouveau pour les appliquer.",

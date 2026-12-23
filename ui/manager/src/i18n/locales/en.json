@@ -7536,7 +7536,7 @@
     "maxConcurrentJobs": "Processing jobs at the same time",
     "allowExternalShare": "Let files leave this deployment",
     "shareHint": "An agent may then send a team file to another system, for example in an API call. Without this, the file is refused.",
-    "retentionHint": "Counted from the last opening. This version does not delete team documents by schedule yet.",
+    "retentionHint": "Counted from the last opening. Documents not opened for longer are deleted for good.",
     "shareOperatorOff": "The operator does not allow this, so it has no effect.",
     "saved": "Limits saved",
     "conflict": "Not saved: someone else changed these values while you were editing. Your entries are still in the form; save again to apply them.",

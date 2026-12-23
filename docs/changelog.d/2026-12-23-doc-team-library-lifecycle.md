@@ -18,6 +18,7 @@
   are for administrators only, and are deleted after `eddi.documents.team-library.orphan-grace-days` (90).
 - **Team retention.** The team setting `retentionDays` (and the operator's bound) is enforced by the
   `document-library-reaper`; an active team document shows its `expiresAt`.
+  The team settings form in the Manager says so now, instead of that nothing is deleted yet.
 
 - **Fixed:** on MongoDB, listing the known teams without a search text failed as soon as one person in the user
   directory was in no team. No team could then ever be told to be gone, and an administrator's empty team search found

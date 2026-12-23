@@ -7592,7 +7592,7 @@
     "maxConcurrentJobs": "Processamentos simultâneos",
     "allowExternalShare": "Permitir que arquivos saiam desta implantação",
     "shareHint": "Um agente pode então enviar um arquivo da equipe a outro sistema, por exemplo em uma chamada de API. Sem isso, o arquivo é recusado.",
-    "retentionHint": "Contado desde a última abertura. Esta versão ainda não exclui documentos de equipe automaticamente.",
+    "retentionHint": "Contado desde a última abertura. Documentos não abertos por mais tempo são excluídos definitivamente.",
     "shareOperatorOff": "O operador não permite isso, portanto não tem efeito.",
     "saved": "Limites salvos",
     "conflict": "Não salvo: outra pessoa alterou estes valores enquanto você os editava. O que você digitou continua no formulário; salve novamente para aplicar.",

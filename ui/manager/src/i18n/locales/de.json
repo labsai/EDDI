@@ -7536,7 +7536,7 @@
     "maxConcurrentJobs": "Gleichzeitige Verarbeitungen",
     "allowExternalShare": "Dateien dürfen dieses Deployment verlassen",
     "shareHint": "Ein Agent darf dann eine Teamdatei an ein anderes System senden, zum Beispiel in einem API-Aufruf. Ohne diese Einstellung wird die Datei abgelehnt.",
-    "retentionHint": "Gezählt ab dem letzten Öffnen. Diese Version löscht Teamdokumente noch nicht automatisch.",
+    "retentionHint": "Gezählt ab dem letzten Öffnen. Dokumente, die länger nicht geöffnet wurden, werden endgültig gelöscht.",
     "shareOperatorOff": "Der Betreiber erlaubt das nicht, daher hat es keine Wirkung.",
     "saved": "Grenzen gespeichert",
     "conflict": "Nicht gespeichert: Jemand anderes hat diese Werte geändert, während Sie sie bearbeitet haben. Ihre Eingaben stehen noch im Formular; speichern Sie erneut, um sie anzuwenden.",
