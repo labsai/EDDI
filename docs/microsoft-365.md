@@ -1,6 +1,6 @@
 # Microsoft 365 Setup (Entra ID)
 
-> **Since**: v6.7.0
+> **Since**: v6.8.0
 
 Every EDDI feature that talks to Microsoft 365 authenticates as an **app registration in Microsoft Entra ID**,
 through an EDDI [connection](connections.md). This page is the one place that explains how to set those up. The
@@ -82,7 +82,7 @@ Record its expiry: Entra secrets expire, and nothing in EDDI warns you before th
 | [Teams bot](#teams-bot) | available | **None on Graph.** An Azure Bot resource only | `https://api.botframework.com/.default` | `https://smba.trafficmanager.net` |
 | [Mailbox over IMAP/SMTP](#mailbox-over-imap-and-smtp) | available | `IMAP.AccessAsApp` (+ `SMTP.SendAsApp`), scoped with `Add-MailboxPermission` | `https://outlook.office365.com/.default` | `imaps://outlook.office365.com` (+ `smtp://smtp.office365.com:587`) |
 | [Mailbox over Graph](#mailbox-over-graph) | planned | **No Entra `Mail.*` consent.** Exchange roles `Application Mail.ReadWrite` + `Application Mail.Send`, scoped to one mailbox | `https://graph.microsoft.com/.default` | `https://graph.microsoft.com` |
-| [SharePoint knowledge base](#sharepoint-and-onedrive) | planned | `Sites.Selected` per site, or `Lists.SelectedOperations.Selected` per library | `https://graph.microsoft.com/.default` | `https://graph.microsoft.com` |
+| [SharePoint knowledge base](#sharepoint-and-onedrive) | available | `Sites.Selected` per site, or `Lists.SelectedOperations.Selected` per library | `https://graph.microsoft.com/.default` | `https://graph.microsoft.com` |
 | [Personal OneDrive](#sharepoint-and-onedrive) | recipe: [read-only tools](onedrive-tools.md); no first-class feature yet | Delegated `Files.Read` (+ `Files.ReadWrite` for tools) and `offline_access`, or delegated `Files.SelectedOperations.Selected` | per user (`PER_USER` connection) | `https://graph.microsoft.com` |
 
 "Planned" rows describe the intended setup for features of the Microsoft 365 plan that are not released yet.
@@ -149,8 +149,6 @@ be an administrative unit; group-based scopes match direct members only.
 **Negative test:** read an unrelated mailbox (`GET /users/ceo@contoso.com/messages`); expect 403.
 
 ### SharePoint and OneDrive
-
-Planned.
 
 - **A SharePoint site:** grant `Sites.Selected` (application) and consent. That grants **nothing** until a site owner
   or admin adds the app to a specific site, with Graph

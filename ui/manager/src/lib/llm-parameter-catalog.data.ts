@@ -19,7 +19,7 @@ export const LLM_PARAMETER_CATALOG_DATA: RawParameterCatalog = {
           "max": 2,
           "rules": [
             {
-              "models": "^(o\\d|gpt-5(-mini|-nano|-pro)?(-\\d{4}-\\d{2}-\\d{2})?$|gpt-5\\.5-pro|gpt-6-astra|gpt-6\\.1-sol|gpt-6\\.2)",
+              "models": "^(o\\d|gpt-5(-mini|-nano|-pro)?(-\\d{4}-\\d{2}-\\d{2})?$|gpt-5\\.5-pro|gpt-6-astra|gpt-6\\.1-sol|gpt-6\\.[23])",
               "effect": "rejected",
               "note": "This reasoning model rejects sampling settings such as temperature and topP."
             },
@@ -60,7 +60,7 @@ export const LLM_PARAMETER_CATALOG_DATA: RawParameterCatalog = {
           "max": 1,
           "rules": [
             {
-              "models": "^(o\\d|gpt-5(-mini|-nano|-pro)?(-\\d{4}-\\d{2}-\\d{2})?$|gpt-5\\.5-pro|gpt-6-astra|gpt-6\\.1-sol|gpt-6\\.2)",
+              "models": "^(o\\d|gpt-5(-mini|-nano|-pro)?(-\\d{4}-\\d{2}-\\d{2})?$|gpt-5\\.5-pro|gpt-6-astra|gpt-6\\.1-sol|gpt-6\\.[23])",
               "effect": "rejected",
               "note": "This reasoning model rejects sampling settings such as temperature and topP."
             },
@@ -236,7 +236,7 @@ export const LLM_PARAMETER_CATALOG_DATA: RawParameterCatalog = {
               "note": "This model has no reasoning effort setting."
             },
             {
-              "models": "^(gpt-5(-mini|-nano|-pro)?(-\\d{4}-\\d{2}-\\d{2})?$|gpt-5\\.5-pro|gpt-6-astra|gpt-6\\.1-sol|gpt-6\\.2)",
+              "models": "^(gpt-5(-mini|-nano|-pro)?(-\\d{4}-\\d{2}-\\d{2})?$|gpt-5\\.5-pro|gpt-6-astra|gpt-6\\.1-sol|gpt-6\\.[23])",
               "effect": "rejected",
               "note": "This model does not support reasoningEffort none.",
               "when": {
@@ -343,7 +343,7 @@ export const LLM_PARAMETER_CATALOG_DATA: RawParameterCatalog = {
           "type": "enum",
           "group": "connection",
           "label": "API",
-          "description": "auto uses the Responses API for models that call tools only there (gpt-6-astra, gpt-6.1-sol, gpt-6.1-terra, gpt-6-luna, o1-pro, o3-pro) on OpenAI's own endpoint, Chat Completions otherwise.",
+          "description": "auto uses the Responses API for models that call tools only there (gpt-6.2-astra, gpt-6.2-sol, gpt-6.1-sol, gpt-6.1-terra, gpt-6-astra, gpt-6-sol, gpt-6-luna, o1-pro, o3-pro) and, as a precaution, for gpt-6.3-astra, on OpenAI's own endpoint, Chat Completions otherwise.",
           "enum": [
             "auto",
             "chat-completions",
@@ -460,7 +460,7 @@ export const LLM_PARAMETER_CATALOG_DATA: RawParameterCatalog = {
           "default": 1,
           "rules": [
             {
-              "models": "^claude-(fable-5(-[12])?|mythos-(5(-[12])?|preview)|opus-(5-5|5|4-8|4-7)|sonnet-5(-5)?|haiku-5-5)(-\\d{8})?$",
+              "models": "^claude-(fable-5(-[12])?|mythos-(5(-[12])?|preview)|opus-(5-[56]|5|4-8|4-7)|sonnet-5(-[56])?|haiku-5-5)(-\\d{8})?$",
               "effect": "rejected",
               "note": "This Claude model accepts only the default temperature of 1.",
               "unless": {
@@ -501,7 +501,7 @@ export const LLM_PARAMETER_CATALOG_DATA: RawParameterCatalog = {
           "max": 1,
           "rules": [
             {
-              "models": "^claude-(fable-5(-[12])?|mythos-(5(-[12])?|preview)|opus-(5-5|5|4-8|4-7)|sonnet-5(-5)?|haiku-5-5)(-\\d{8})?$",
+              "models": "^claude-(fable-5(-[12])?|mythos-(5(-[12])?|preview)|opus-(5-[56]|5|4-8|4-7)|sonnet-5(-[56])?|haiku-5-5)(-\\d{8})?$",
               "effect": "rejected",
               "note": "This Claude model rejects temperature and topP sent together.",
               "when": {
@@ -509,7 +509,7 @@ export const LLM_PARAMETER_CATALOG_DATA: RawParameterCatalog = {
               }
             },
             {
-              "models": "^claude-(fable-5(-[12])?|mythos-(5(-[12])?|preview)|opus-(5-5|5|4-8|4-7)|sonnet-5(-5)?|haiku-5-5)(-\\d{8})?$",
+              "models": "^claude-(fable-5(-[12])?|mythos-(5(-[12])?|preview)|opus-(5-[56]|5|4-8|4-7)|sonnet-5(-[56])?|haiku-5-5)(-\\d{8})?$",
               "effect": "rejected",
               "note": "This Claude model accepts only the default topP of 0.99.",
               "unless": {
@@ -539,7 +539,7 @@ export const LLM_PARAMETER_CATALOG_DATA: RawParameterCatalog = {
           "min": 0,
           "rules": [
             {
-              "models": "^claude-(fable-5(-[12])?|mythos-(5(-[12])?|preview)|opus-(5-5|5|4-8|4-7)|sonnet-5(-5)?|haiku-5-5)(-\\d{8})?$",
+              "models": "^claude-(fable-5(-[12])?|mythos-(5(-[12])?|preview)|opus-(5-[56]|5|4-8|4-7)|sonnet-5(-[56])?|haiku-5-5)(-\\d{8})?$",
               "effect": "rejected",
               "note": "This Claude model rejects topK."
             },
@@ -591,7 +591,7 @@ export const LLM_PARAMETER_CATALOG_DATA: RawParameterCatalog = {
           ],
           "rules": [
             {
-              "models": "^claude-(fable-5(-[12])?|mythos-5(-[12])?|opus-(5-5|5|4-8|4-7)|sonnet-5(-5)?|haiku-5-5)(-\\d{8})?$",
+              "models": "^claude-(fable-5(-[12])?|mythos-5(-[12])?|opus-(5-[56]|5|4-8|4-7)|sonnet-5(-[56])?|haiku-5-5)(-\\d{8})?$",
               "effect": "rejected",
               "note": "Thinking mode enabled (with a fixed budget) is not supported on this model; use adaptive.",
               "when": {
@@ -613,7 +613,7 @@ export const LLM_PARAMETER_CATALOG_DATA: RawParameterCatalog = {
               }
             },
             {
-              "models": "^claude-(fable-5(-[12])?|mythos-(5(-[12])?|preview)|opus-5-5|sonnet-5-5)(-\\d{8})?$",
+              "models": "^claude-(fable-5(-[12])?|mythos-(5(-[12])?|preview)|opus-5-[56]|sonnet-5-[56])(-\\d{8})?$",
               "effect": "rejected",
               "note": "This model always thinks; disabled is not accepted.",
               "when": {
@@ -688,7 +688,7 @@ export const LLM_PARAMETER_CATALOG_DATA: RawParameterCatalog = {
           "min": 1024,
           "rules": [
             {
-              "models": "^claude-(fable-5(-[12])?|mythos-5(-[12])?|opus-(5-5|5|4-8|4-7)|sonnet-5(-5)?|haiku-5-5)(-\\d{8})?$",
+              "models": "^claude-(fable-5(-[12])?|mythos-5(-[12])?|opus-(5-[56]|5|4-8|4-7)|sonnet-5(-[56])?|haiku-5-5)(-\\d{8})?$",
               "effect": "rejected",
               "note": "A fixed thinking budget is not supported on this model; use effort."
             }
@@ -1003,9 +1003,9 @@ export const LLM_PARAMETER_CATALOG_DATA: RawParameterCatalog = {
               }
             },
             {
-              "models": "^(models/)?gemini-(?!4-(neon|hydrogen))",
+              "models": "^(models/)?gemini-(?!4-(neon|hydrogen)|helium)",
               "effect": "rejected",
-              "note": "Thinking level xhigh exists only on Gemini 4 Neon and Hydrogen.",
+              "note": "Thinking level xhigh exists only on Gemini Helium and Gemini 4 Neon and Hydrogen.",
               "when": {
                 "key": "thinkingLevel",
                 "values": [
@@ -1105,7 +1105,7 @@ export const LLM_PARAMETER_CATALOG_DATA: RawParameterCatalog = {
           "description": "Name of an explicit context cache to reuse, such as cachedContents/abc123.",
           "rules": [
             {
-              "models": "^(models/)?gemini-[4-9][-.]",
+              "models": "^(models/)?gemini-([4-9][-.]|helium)",
               "effect": "rejected",
               "note": "Gemini 4 and later support only implicit caching."
             }
@@ -1356,7 +1356,7 @@ export const LLM_PARAMETER_CATALOG_DATA: RawParameterCatalog = {
           "max": 2,
           "rules": [
             {
-              "models": "^(o\\d|codex|gpt-5(?!.*chat)|gpt-6-(sol|luna)|gpt-6\\.[12])",
+              "models": "^(o\\d|codex|gpt-5(?!.*chat)|gpt-6-(sol|luna)|gpt-6\\.[123])",
               "effect": "rejected",
               "note": "Azure reasoning models reject frequencyPenalty."
             }
@@ -1373,7 +1373,7 @@ export const LLM_PARAMETER_CATALOG_DATA: RawParameterCatalog = {
           "max": 2,
           "rules": [
             {
-              "models": "^(o\\d|codex|gpt-5(?!.*chat)|gpt-6-(sol|luna)|gpt-6\\.[12])",
+              "models": "^(o\\d|codex|gpt-5(?!.*chat)|gpt-6-(sol|luna)|gpt-6\\.[123])",
               "effect": "rejected",
               "note": "Azure reasoning models reject presencePenalty."
             }
@@ -2852,7 +2852,7 @@ export const LLM_PARAMETER_CATALOG_DATA: RawParameterCatalog = {
           "type": "enum",
           "group": "reasoning",
           "label": "Reasoning effort",
-          "description": "How much GLM-5.2 and GLM-5.3 think while thinking is on.",
+          "description": "How much GLM-5.2 and later think while thinking is on.",
           "enum": [
             "none",
             "minimal",
@@ -2917,6 +2917,17 @@ export const LLM_PARAMETER_CATALOG_DATA: RawParameterCatalog = {
                   "disabled"
                 ]
               }
+            },
+            {
+              "models": "^glm-5\\.4$",
+              "effect": "rejected",
+              "note": "glm-5.4 always thinks and answers disabled with an error.",
+              "when": {
+                "key": "thinkingType",
+                "values": [
+                  "disabled"
+                ]
+              }
             }
           ],
           "source": "https://docs.z.ai/guides/capabilities/thinking-mode"
@@ -2965,6 +2976,13 @@ export const LLM_PARAMETER_CATALOG_DATA: RawParameterCatalog = {
           "min": 0,
           "max": 2,
           "default": 1,
+          "rules": [
+            {
+              "models": "^MiniMax-(M3|M4)",
+              "effect": "ignored",
+              "note": "MiniMax-M3, M3.1-Flash and M4 fix temperature at 1."
+            }
+          ],
           "source": "https://platform.minimax.io/docs/api-reference/text-openai-api"
         },
         {
@@ -3017,7 +3035,7 @@ export const LLM_PARAMETER_CATALOG_DATA: RawParameterCatalog = {
           "type": "enum",
           "group": "reasoning",
           "label": "Reasoning effort",
-          "description": "How much MiniMax-M3.1-Flash thinks.",
+          "description": "How much MiniMax-M4 and MiniMax-M3.1-Flash think.",
           "enum": [
             "low",
             "medium",
@@ -3027,9 +3045,9 @@ export const LLM_PARAMETER_CATALOG_DATA: RawParameterCatalog = {
           ],
           "rules": [
             {
-              "models": "^MiniMax-M3\\.1-Flash(-Preview)?$",
+              "models": "^MiniMax-(M3\\.1-Flash(-Preview)?|M4(-Highspeed)?)$",
               "effect": "rejected",
-              "note": "MiniMax-M3.1-Flash rejects reasoningEffort none.",
+              "note": "MiniMax-M4 and MiniMax-M3.1-Flash reject reasoningEffort none.",
               "when": {
                 "key": "reasoningEffort",
                 "values": [
@@ -3078,9 +3096,9 @@ export const LLM_PARAMETER_CATALOG_DATA: RawParameterCatalog = {
           "body": true,
           "rules": [
             {
-              "models": "^MiniMax-M3\\.1-Flash(-Preview)?$",
+              "models": "^MiniMax-(M3\\.1-Flash(-Preview)?|M4(-Highspeed)?)$",
               "effect": "rejected",
-              "note": "MiniMax-M3.1-Flash always thinks.",
+              "note": "MiniMax-M4 and MiniMax-M3.1-Flash always think.",
               "when": {
                 "key": "thinkingType",
                 "values": [

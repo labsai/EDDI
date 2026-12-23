@@ -503,7 +503,7 @@ export function VariablesPage() {
                   onChange={(e) => setFormValue(e.target.value)}
                   placeholder={t(
                     "variables.valuePlaceholder",
-                    "e.g., gpt-4.1",
+                    "e.g., gpt-6.2-sol",
                   )}
                   className="h-9 w-full rounded-lg border border-input bg-background px-3 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary/50"
                   data-testid="var-value-input"
