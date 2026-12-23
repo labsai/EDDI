@@ -855,7 +855,7 @@ class AgentOrchestrator implements IAgentOrchestrator {
         if (answerToolName != null) {
             // answerMode "tool": the re-ask is answered through the reply tool too, so
             // no response format; the forced call where the provider has one.
-            var toolChoice = toolChoiceGuard.choose(AnswerTool.toolChoice(task, jsonPolicy != null ? jsonPolicy.provider() : null), specs);
+            var toolChoice = toolChoiceGuard.choose(AnswerTool.toolChoice(task, jsonPolicy), specs);
             if (toolChoice != null) {
                 requestBuilder.toolChoice(toolChoice);
             }
@@ -1061,7 +1061,8 @@ class AgentOrchestrator implements IAgentOrchestrator {
         var contextual = contextualToolsProvider();
         var phaseOne = new ArrayList<ToolSourceProvider>(List.of(builtinToolsProvider, contextual, dynamicAgentToolsProvider(),
                 new GroupTaskToolsProvider(liveDiscussionRegistry, agentGroupStore),
-                new TeamHandoffToolsProvider(liveDiscussionRegistry, agentGroupStore, teamHandoffService),
+                new TeamHandoffToolsProvider(liveDiscussionRegistry, agentGroupStore, teamHandoffService,
+                        new HandoffFileSupport(attachmentStore, documentLibraryService, documentSettings, teamLibraryEnvironment)),
                 new ArtifactToolsProvider(liveDiscussionRegistry, agentGroupStore, sharedArtifactStore),
                 new GroupShareToolsProvider(liveDiscussionRegistry, agentGroupStore, attachmentShareService, attachmentStore, documentSettings,
                         maxAttachmentsPerTurn),

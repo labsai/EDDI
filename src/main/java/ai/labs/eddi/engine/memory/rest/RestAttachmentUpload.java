@@ -5,17 +5,24 @@
 package ai.labs.eddi.engine.memory.rest;
 
 import ai.labs.eddi.datastore.IResourceStore;
+import ai.labs.eddi.engine.attachments.AttachmentUrlFetcher;
+import ai.labs.eddi.engine.attachments.AttachmentUrlFetcher.FetchRefused;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.Attachment;
+import ai.labs.eddi.engine.attachments.LargeUploadSettings;
 import ai.labs.eddi.engine.attachments.MimeValidator;
+import ai.labs.eddi.engine.attachments.QuotaMode;
+import ai.labs.eddi.engine.attachments.blob.StreamedUpload;
 import ai.labs.eddi.engine.documents.DocumentStructureService;
 import ai.labs.eddi.engine.documents.job.DocumentProcessing;
 import ai.labs.eddi.engine.documents.job.DocumentProcessing.Status;
 import ai.labs.eddi.engine.documents.library.team.TeamGrantPruner;
+import ai.labs.eddi.engine.gdpr.erasure.ErasureGuard;
 import ai.labs.eddi.engine.memory.descriptor.IConversationDescriptorStore;
 import ai.labs.eddi.engine.memory.descriptor.model.ConversationDescriptor;
 import ai.labs.eddi.engine.org.OrgBound;
 import ai.labs.eddi.engine.security.ConversationAccessGuard;
+import ai.labs.eddi.modules.llm.impl.DocumentUploadPolicy;
 import ai.labs.eddi.modules.llm.tools.impl.AttachmentTextExtractor;
 import ai.labs.eddi.modules.llm.tools.impl.AttachmentTextExtractor.AttachmentExtractionException;
 import ai.labs.eddi.modules.ingestion.extract.PdfStructureExtractor.OutlinePart;
@@ -40,9 +47,13 @@ import org.jboss.logging.Logger;
 import org.jboss.resteasy.reactive.RestForm;
 import org.jboss.resteasy.reactive.multipart.FileUpload;
 
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.URI;
 import java.nio.file.Files;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -51,6 +62,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.regex.Pattern;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
+import static ai.labs.eddi.utils.RestUtilities.extractResourceId;
 
 /**
  * REST endpoint for uploading and listing binary attachments on a conversation.
@@ -115,6 +127,33 @@ public class RestAttachmentUpload {
      */
     @Inject
     AttachmentTextExtractor pageCounter;
+
+    /**
+     * The large-upload switch (WP-4.5). {@code null} (direct construction) or
+     * {@code eddi.attachments.large.max-size-bytes=0}: off — the multipart route
+     * refuses anything above {@code eddi.attachments.max-size-bytes} as before, and
+     * {@code from-url} answers 404.
+     */
+    @Inject
+    LargeUploadSettings largeUploads;
+
+    /** Downloads for {@code from-url}; {@code null}: the route answers 404. */
+    @Inject
+    AttachmentUrlFetcher urlFetcher;
+
+    /**
+     * Whether the conversation's agent wants a large document processed on upload;
+     * {@code null}: never requested at upload (the first turn still does it).
+     */
+    @Inject
+    DocumentUploadPolicy uploadPolicy;
+
+    /**
+     * Where a permanent delete records that it has begun; {@code null} (direct
+     * construction): not asked.
+     */
+    @Inject
+    ErasureGuard erasureGuard;
 
     @Inject
     public RestAttachmentUpload(IAttachmentStore attachmentStore,
@@ -250,12 +289,19 @@ public class RestAttachmentUpload {
 
                 // Early size guard — reject before reading into memory
                 long fileSize = Files.size(file.uploadedFile());
+                if (fileSize > maxUploadBytes && largeUploadsOn() && fileSize <= largeUploads.maxSizeBytes()) {
+                    // WP-4.5: streamed from the temp file, never read into memory.
+                    asyncResponse.resume(storeLarge(file.uploadedFile().toFile(), fileSize, mimeType, fileName, conversationId, safeTenantId,
+                            ownerUserId));
+                    return;
+                }
                 if (fileSize > maxUploadBytes) {
+                    long limit = largeUploadsOn() ? largeUploads.maxSizeBytes() : maxUploadBytes;
                     LOGGER.warnf("Attachment rejected for conversation '%s': %s (%d bytes exceeds %d byte limit)",
-                            sanitize(conversationId), sanitize(fileName), fileSize, maxUploadBytes);
+                            sanitize(conversationId), sanitize(fileName), fileSize, limit);
                     asyncResponse.resume(Response.status(Response.Status.BAD_REQUEST)
                             .entity(Map.of(
-                                    "error", String.format("File too large: %d bytes (max %d)", fileSize, maxUploadBytes),
+                                    "error", String.format("File too large: %d bytes (max %d)", fileSize, limit),
                                     "code", "ATTACHMENT_TOO_LARGE"))
                             .build());
                     return;
@@ -265,6 +311,11 @@ public class RestAttachmentUpload {
 
                 Attachment attachment = attachmentStore.store(
                         bytes, mimeType, fileName, conversationId, safeTenantId, ownerUserId);
+                Response dropped = dropIfDeleted(attachment, conversationId);
+                if (dropped != null) {
+                    asyncResponse.resume(dropped);
+                    return;
+                }
                 recordPageCount(attachment, bytes);
 
                 LOGGER.infof("Attachment uploaded for conversation '%s': %s (%s, %d bytes) → %s",
@@ -320,6 +371,354 @@ public class RestAttachmentUpload {
                         .build());
             }
         }, managedExecutor);
+    }
+
+    /**
+     * The body of {@link #uploadAttachmentFromUrl}.
+     *
+     * @param url
+     *            the file to fetch; {@code http} or {@code https}
+     * @param fileName
+     *            the name to store it under; {@code null}: the last segment of the
+     *            URL's path
+     */
+    public record UrlUploadRequest(String url, String fileName) {
+    }
+
+    @POST
+    @Path("/{conversationId}/attachments/from-url")
+    @Consumes(MediaType.APPLICATION_JSON)
+    @Produces(MediaType.APPLICATION_JSON)
+    @Operation(
+               operationId = "uploadAttachmentFromUrl",
+               summary = "Attach a document fetched from a URL",
+               description = "Fetches an http or https URL on the server and stores the file as an attachment of the conversation, "
+                       + "as an upload would. Only when large uploads are on (eddi.attachments.large.max-size-bytes > 0); only the "
+                       + "types in eddi.attachments.large.mime-types (PDF by default), judged by the file's first bytes, never by "
+                       + "the response's Content-Type. Every hop is checked against the server's SSRF policy (no private, loopback, "
+                       + "link-local or metadata addresses). At most eddi.attachments.large.max-concurrent-url-fetches-per-user "
+                       + "fetches per user at a time.")
+    @APIResponse(responseCode = "201", description = "Attachment stored. Response contains storageRef and, for a large file, the processing state.")
+    @APIResponse(responseCode = "400", description = "Bad URL, a refused address, a failed or too large download, a type not accepted, or a quota.")
+    @APIResponse(responseCode = "404", description = "Uploads by URL are not enabled on this server, or the conversation does not exist.")
+    @APIResponse(responseCode = "429", description = "Another download from a URL is still running for this user.")
+    @APIResponse(responseCode = "503", description = "The working disk space for large documents is in use.")
+    public void uploadAttachmentFromUrl(
+                                        @Parameter(description = "Conversation to attach the file to.")
+                                        @PathParam("conversationId") String conversationId,
+                                        UrlUploadRequest body,
+                                        @Parameter(description = "Optional tenant identifier for multi-tenant isolation.")
+                                        @QueryParam("tenantId") String tenantId,
+                                        @Suspended AsyncResponse asyncResponse) {
+        // On the request thread: the caller must own the conversation.
+        String ownerUserId = requireExistingConversationOwner(conversationId);
+        if (!largeUploadsOn() || urlFetcher == null) {
+            asyncResponse.resume(Response.status(Response.Status.NOT_FOUND)
+                    .entity(Map.of("error", "Uploads by URL are not enabled on this server", "code", "URL_UPLOAD_DISABLED")).build());
+            return;
+        }
+        if (ownerUserId == null) {
+            asyncResponse.resume(refused("An upload by URL counts against the conversation's user, and this conversation has none.",
+                    "ATTACHMENT_REJECTED"));
+            return;
+        }
+        URI uri;
+        AttachmentUrlFetcher.Slot slot;
+        try {
+            uri = AttachmentUrlFetcher.parse(body != null ? body.url() : null);
+            slot = urlFetcher.acquireSlot(ownerUserId);
+        } catch (FetchRefused e) {
+            asyncResponse.resume(fetchRefused(e));
+            return;
+        }
+        String fileName = fileNameFor(body.fileName(), uri);
+        String safeTenantId = sanitizeTenantId(tenantId);
+        try {
+            CompletableFuture.runAsync(() -> {
+                // Answered only once the download is deleted and the slot given back, so
+                // a client that retries at once is not refused by its own finished fetch.
+                Response answer;
+                try (slot; AttachmentUrlFetcher.Download download = urlFetcher.fetch(uri)) {
+                    answer = storeDownloaded(download, fileName, conversationId, safeTenantId, ownerUserId);
+                } catch (FetchRefused e) {
+                    answer = fetchRefused(e);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    answer = Response.status(Response.Status.SERVICE_UNAVAILABLE)
+                            .entity(Map.of("error", "The download was interrupted", "code", "ATTACHMENT_UPLOAD_FAILED")).build();
+                } catch (Exception e) {
+                    LOGGER.errorf(e, "Unexpected error during an attachment upload by URL for conversation '%s'", sanitize(conversationId));
+                    answer = Response.status(Response.Status.INTERNAL_SERVER_ERROR)
+                            .entity(Map.of("error", "Internal error", "code", "ATTACHMENT_UPLOAD_FAILED")).build();
+                }
+                asyncResponse.resume(answer);
+            }, managedExecutor);
+        } catch (RuntimeException e) {
+            // The executor refused the task: the slot is not held by anything.
+            slot.close();
+            throw e;
+        }
+    }
+
+    private boolean largeUploadsOn() {
+        return largeUploads != null && largeUploads.enabled();
+    }
+
+    /**
+     * A downloaded file: at or below {@code eddi.attachments.max-size-bytes} it is
+     * stored as any upload (in memory, inline, the conversation's quotas); above it
+     * it takes the large path. Either way only a type the large path accepts, and
+     * only while the conversation still exists: a download may take minutes, and
+     * the store creates a record for any id, so a file stored after the
+     * conversation was deleted (or its user erased) would never be deleted with it.
+     */
+    private Response storeDownloaded(AttachmentUrlFetcher.Download download, String fileName, String conversationId, String tenantId,
+                                     String ownerUserId)
+            throws IOException, IResourceStore.ResourceStoreException {
+        if (!conversationExists(conversationId)) {
+            LOGGER.infof("Conversation '%s' was deleted while a file was fetched for it; the file is dropped", sanitize(conversationId));
+            return Response.status(Response.Status.NOT_FOUND)
+                    .entity(Map.of("error", "The conversation was deleted while the file was being fetched", "code", "CONVERSATION_NOT_FOUND"))
+                    .build();
+        }
+        long size = download.size();
+        if (size < 1) {
+            return refused("The downloaded file is empty.", "ATTACHMENT_REJECTED");
+        }
+        if (size > maxUploadBytes) {
+            return storeLarge(download.path().toFile(), size, null, fileName, conversationId, tenantId, ownerUserId);
+        }
+        String detected = sniff(download.path().toFile());
+        if (!largeUploads.allowsMime(detected)) {
+            return typeRefused(detected);
+        }
+        try {
+            byte[] bytes = Files.readAllBytes(download.path());
+            Attachment attachment = attachmentStore.store(bytes, detected, fileName, conversationId, tenantId, ownerUserId);
+            Response dropped = dropIfDeleted(attachment, conversationId);
+            if (dropped != null) {
+                return dropped;
+            }
+            recordPageCount(attachment, bytes);
+            LOGGER.infof("Attachment fetched by URL for conversation '%s': %s (%s, %d bytes) → %s", sanitize(conversationId),
+                    sanitize(fileName), attachment.mimeType(), attachment.sizeBytes(), attachment.storageRef());
+            return Response.status(Response.Status.CREATED).entity(attachmentBody(attachment, null)).build();
+        } catch (IAttachmentStore.AttachmentStoreException e) {
+            return storeRefused(e, conversationId);
+        }
+    }
+
+    /**
+     * Whether the conversation is still there, read from the primary: a replica may
+     * not have seen its deletion yet.
+     */
+    private boolean conversationExists(String conversationId) throws IResourceStore.ResourceStoreException {
+        try {
+            return conversationDescriptorStore.readDescriptorFromPrimary(conversationId, 0) != null;
+        } catch (IResourceStore.ResourceNotFoundException e) {
+            return false;
+        }
+    }
+
+    /**
+     * The fence against a permanent delete that runs while a file is stored, asked
+     * after the store committed: the delete records the conversation's tombstone
+     * before it scans for attachments, so a file the scan could miss is committed
+     * after the tombstone, and is removed here.
+     *
+     * @return {@code null} when the file stays; else the answer to send
+     */
+    private Response dropIfDeleted(Attachment attachment, String conversationId) {
+        if (erasureGuard == null) {
+            return null;
+        }
+        boolean deleted;
+        boolean unknown = false;
+        try {
+            deleted = erasureGuard.isConversationErased(conversationId);
+        } catch (RuntimeException e) {
+            LOGGER.warnf("Could not check whether conversation '%s' is being deleted; the uploaded file is removed: %s",
+                    sanitize(conversationId), sanitize(e.getMessage()));
+            deleted = true;
+            unknown = true;
+        }
+        if (!deleted) {
+            return null;
+        }
+        try {
+            attachmentStore.delete(attachment.storageRef(), conversationId);
+        } catch (IAttachmentStore.AttachmentStoreException | RuntimeException e) {
+            LOGGER.errorf(e, "Attachment %s of conversation '%s', stored while the conversation was being deleted, could not be removed",
+                    attachment.storageRef(), sanitize(conversationId));
+            return Response.status(Response.Status.INTERNAL_SERVER_ERROR)
+                    .entity(Map.of("error", "The conversation is being deleted and the uploaded file could not be removed",
+                            "code", "ATTACHMENT_UPLOAD_FAILED"))
+                    .build();
+        }
+        if (unknown) {
+            return Response.status(Response.Status.SERVICE_UNAVAILABLE)
+                    .entity(Map.of("error", "The upload could not be verified; try again", "code", "ATTACHMENT_UPLOAD_FAILED"))
+                    .build();
+        }
+        LOGGER.infof("Conversation '%s' was deleted while a file was stored for it; the file is removed", sanitize(conversationId));
+        return Response.status(Response.Status.NOT_FOUND)
+                .entity(Map.of("error", "The conversation was deleted while the file was being stored", "code", "CONVERSATION_NOT_FOUND"))
+                .build();
+    }
+
+    /**
+     * The large path (WP-4.5): a file above {@code eddi.attachments.max-size-bytes}
+     * and at most {@code eddi.attachments.large.max-size-bytes}, on disk already.
+     * <ol>
+     * <li>Its first bytes decide its type, which must be one of
+     * {@code eddi.attachments.large.mime-types}; a declared type must be one too.
+     * Nothing is reserved or stored for a file refused here.</li>
+     * <li>It is streamed from the file into the store with
+     * {@link QuotaMode#LARGE_PER_USER}: the store reserves the quota before the
+     * first byte, checks the type again on the first bytes, computes the SHA-256
+     * while the bytes stream, converts the reservation, and leaves nothing behind
+     * on any failure. The file is never read into memory.</li>
+     * <li>When the agent asks for it ({@code large.processOnUpload}), background
+     * processing is requested; the answer carries the processing state.</li>
+     * </ol>
+     */
+    private Response storeLarge(File file, long size, String declaredMime, String fileName, String conversationId, String tenantId,
+                                String ownerUserId)
+            throws IOException {
+        if (ownerUserId == null) {
+            return refused("A large upload counts against the conversation's user, and this conversation has none.", "ATTACHMENT_REJECTED");
+        }
+        String detected = sniff(file);
+        if (!largeUploads.allowsMime(detected) || (declaredMime != null && !largeUploads.allowsMime(declaredMime))) {
+            LOGGER.infof("Large attachment refused for conversation '%s': %s (declared %s, detected %s)", sanitize(conversationId),
+                    sanitize(fileName), sanitize(declaredMime), detected);
+            return typeRefused(detected);
+        }
+        Attachment attachment;
+        try (InputStream in = Files.newInputStream(file.toPath())) {
+            attachment = attachmentStore.store(in, size, detected, fileName, conversationId, tenantId, ownerUserId, null,
+                    QuotaMode.LARGE_PER_USER);
+        } catch (IAttachmentStore.AttachmentStoreException e) {
+            return storeRefused(e, conversationId);
+        }
+        Response dropped = dropIfDeleted(attachment, conversationId);
+        if (dropped != null) {
+            return dropped;
+        }
+        LOGGER.infof("Large attachment uploaded for conversation '%s': %s (%s, %d bytes) → %s", sanitize(conversationId),
+                sanitize(fileName), attachment.mimeType(), attachment.sizeBytes(), attachment.storageRef());
+        return Response.status(Response.Status.CREATED).entity(attachmentBody(attachment, processingAfterUpload(attachment, conversationId,
+                ownerUserId))).build();
+    }
+
+    /**
+     * Requests background processing of a large upload when the conversation's
+     * agent asks for it, else reports where it stands. Never fails the upload.
+     */
+    private Status processingAfterUpload(Attachment attachment, String conversationId, String ownerUserId) {
+        if (documentProcessing == null) {
+            return null;
+        }
+        try {
+            if (uploadPolicy != null && agentProcessesOnUpload(conversationId)) {
+                return documentProcessing.request(attachment.storageRef(), conversationId, ownerUserId);
+            }
+            return documentProcessing.status(attachment.storageRef());
+        } catch (RuntimeException e) {
+            LOGGER.debugf("The processing of a large upload could not be requested: %s", e.getClass().getSimpleName());
+            return null;
+        }
+    }
+
+    private boolean agentProcessesOnUpload(String conversationId) {
+        try {
+            ConversationDescriptor descriptor = conversationDescriptorStore.readDescriptor(conversationId, 0);
+            if (descriptor == null || descriptor.getAgentResource() == null) {
+                return false;
+            }
+            var agent = extractResourceId(descriptor.getAgentResource());
+            return agent != null && uploadPolicy.processOnUpload(agent.getId(), agent.getVersion());
+        } catch (IResourceStore.ResourceStoreException | IResourceStore.ResourceNotFoundException | RuntimeException e) {
+            return false;
+        }
+    }
+
+    /** What the upload endpoints answer for a stored attachment. */
+    private Map<String, Object> attachmentBody(Attachment attachment, Status processing) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("storageRef", attachment.storageRef());
+        body.put("fileName", attachment.filename() != null ? attachment.filename() : "");
+        body.put("mimeType", attachment.mimeType());
+        body.put("sizeBytes", attachment.sizeBytes());
+        body.put("conversationId", attachment.conversationId());
+        body.put("forwardableInline", attachment.sizeBytes() <= maxForwardBytes);
+        if (processing != null) {
+            body.put("processingState", processing.phase().label());
+            body.put("processingMessage", processing.sentence());
+        }
+        return body;
+    }
+
+    /** The type the first bytes of {@code file} say it has. */
+    private static String sniff(File file) throws IOException {
+        byte[] head = new byte[StreamedUpload.SNIFF_BYTES];
+        int filled;
+        try (InputStream in = Files.newInputStream(file.toPath())) {
+            filled = in.readNBytes(head, 0, head.length);
+        }
+        return MimeValidator.detectMime(filled == head.length ? head : Arrays.copyOf(head, filled));
+    }
+
+    private Response typeRefused(String detected) {
+        return Response.status(Response.Status.BAD_REQUEST).entity(Map.of(
+                "error", "A large or fetched file must be one of " + String.join(", ", largeUploads.mimeTypes()) + "; this one is "
+                        + detected + " (judged by its first bytes)",
+                "code", "ATTACHMENT_TYPE_NOT_ALLOWED")).build();
+    }
+
+    private Response storeRefused(IAttachmentStore.AttachmentStoreException e, String conversationId) {
+        if (e instanceof IAttachmentStore.AttachmentQuotaExceededException quota) {
+            LOGGER.warnf("Attachment upload over the %s quota for conversation '%s': %s", quota.getScope(), sanitize(conversationId),
+                    e.getMessage());
+            meterRegistry.counter("eddi.attachments.quota.rejected", "scope", quota.getScope()).increment();
+            return Response.status(Response.Status.BAD_REQUEST)
+                    .entity(Map.of("error", e.getMessage(), "code", "ATTACHMENT_REJECTED", "quota", quota.getScope())).build();
+        }
+        LOGGER.warnf("Attachment upload rejected for conversation '%s': %s", sanitize(conversationId), e.getMessage());
+        return refused(e.getMessage(), "ATTACHMENT_REJECTED");
+    }
+
+    private static Response refused(String message, String code) {
+        return Response.status(Response.Status.BAD_REQUEST).entity(Map.of("error", message, "code", code)).build();
+    }
+
+    private static Response fetchRefused(FetchRefused e) {
+        return switch (e.reason()) {
+            case USER_LIMIT -> busy(Response.Status.TOO_MANY_REQUESTS, e.getMessage());
+            case DISK_BUDGET -> busy(Response.Status.SERVICE_UNAVAILABLE, e.getMessage());
+            case REFUSED -> refused(e.getMessage(), "URL_UPLOAD_REFUSED");
+        };
+    }
+
+    private static Response busy(Response.Status status, String message) {
+        return Response.status(status).entity(Map.of("error", message, "code", "URL_UPLOAD_BUSY")).build();
+    }
+
+    /**
+     * The caller's file name, or the last segment of the URL's path, or
+     * {@code document}; never longer than 255 characters.
+     */
+    static String fileNameFor(String requested, URI uri) {
+        String name = requested;
+        if (name == null || name.isBlank()) {
+            String path = uri.getPath();
+            name = path == null ? null : path.substring(path.lastIndexOf('/') + 1);
+        }
+        if (name == null || name.isBlank()) {
+            name = "document";
+        }
+        name = name.replaceAll("[\\\\/\\p{Cntrl}]", "_").strip();
+        return name.length() > 255 ? name.substring(0, 255) : name;
     }
 
     @GET

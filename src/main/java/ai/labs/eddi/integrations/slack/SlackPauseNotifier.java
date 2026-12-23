@@ -22,12 +22,15 @@ import ai.labs.eddi.engine.events.HitlPauseCommittedEvent;
 import ai.labs.eddi.engine.events.HitlResumeCompletedEvent;
 import ai.labs.eddi.engine.hitl.HitlPlanHash;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision;
+import ai.labs.eddi.engine.memory.ConversationMemoryTail;
 import ai.labs.eddi.engine.memory.IConversationMemoryStore;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.integrations.channels.ChannelTargetRouter;
 import ai.labs.eddi.integrations.slack.hitl.ISlackApprovalRecordStore;
 import ai.labs.eddi.integrations.slack.hitl.ISlackApprovalRecordStore.SlackApprovalRecord;
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.quarkus.scheduler.Scheduled;
@@ -38,14 +41,12 @@ import jakarta.inject.Inject;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
 
-import java.net.ConnectException;
-import java.net.NoRouteToHostException;
-import java.net.UnknownHostException;
-import java.net.http.HttpConnectTimeoutException;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.LongSupplier;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
@@ -77,7 +78,8 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * <b>One card per pause and integration.</b> The record doubles as the
  * idempotency marker, so a pause that the Slack thread path also announces
  * through the same integration gets one card, whichever path writes the record
- * first.
+ * first. That path then posts it with the retries both share
+ * ({@link SlackApprovalCardPoster}), since the other one does not come back.
  * <p>
  * <b>Resolution.</b> The card's {@code ts} is kept on the record. When the
  * pause ends anywhere — a button, the Manager, REST or MCP, a timeout, a cancel
@@ -85,10 +87,12 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * ({@link HitlResumeCompletedEvent}, on the card of the pause it decided only),
  * and by {@link #sweep()} for everything that event does not cover (group
  * discussions, a cancel, a pause replaced by a new one, a deleted subject). The
- * record is then removed, unless Slack could not be reached, in which case the
- * next sweep retries. The sweep leaves a conversation's card alone while the
- * conversation is {@code IN_PROGRESS}, since that may be a resume of the card's
- * own pause that fails and restores it.
+ * record is then removed. It is kept, and the next sweep retries, while Slack
+ * cannot be reached and while no integration of the card's name with a usable
+ * bot token is found — for {@link #KEEP_WITHOUT_INTEGRATION} at most, after
+ * which the card is given up. The sweep leaves a conversation's card alone
+ * while the conversation is {@code IN_PROGRESS}, since that may be a resume of
+ * the card's own pause that fails and restores it.
  * <p>
  * <b>Known limits.</b> A group discussion stays {@code IN_PROGRESS} for the
  * rest of its run after an approval and has no resume event, so its card is
@@ -118,8 +122,24 @@ public class SlackPauseNotifier {
     static final int SWEEP_BATCH = 50;
     /** Pages one sweep reads at most. */
     static final int SWEEP_PAGES = 20;
+    /**
+     * How long a card whose pause has ended waits for its integration, from the
+     * moment this node first missed it. "Not found" does not mean deleted: the
+     * integration can be unreadable right now, being renamed, or without its bot
+     * token because the vault does not answer, and without the record nothing
+     * replaces the card's buttons any more.
+     */
+    static final Duration KEEP_WITHOUT_INTEGRATION = Duration.ofHours(24);
     /** Where the next sweep resumes in the oldest-first list of tracked cards. */
     private volatile int sweepCursor;
+    /**
+     * Card id → when the card's integration was first missed. In memory: a restart
+     * starts the wait again, and the record's own expiry ends it in any case.
+     */
+    private final Cache<String, Long> integrationMissedAt = Caffeine.newBuilder().expireAfterWrite(KEEP_WITHOUT_INTEGRATION.multipliedBy(2))
+            .maximumSize(10_000).build();
+    /** The clock of that wait. Package-private for tests. */
+    LongSupplier clock = System::currentTimeMillis;
 
     static final String RESOLVED_TEXT = "✔️ This approval request is no longer waiting — it was decided, cancelled or expired.";
     static final String GROUP_REJECTED_TEXT = "⛔ Rejected — the discussion did not continue past this approval.";
@@ -554,7 +574,8 @@ public class SlackPauseNotifier {
 
         Card card = builder.build(new CardSlot(cardId, includeButtons, null));
         String auth = "Bearer " + botToken;
-        String ts = post(auth, approvalChannel, card, subject);
+        String ts = SlackApprovalCardPoster.post(slackApi, slackConfig, auth, approvalChannel, card.blocks(), card.fallback(), card.contextShown(),
+                subject);
         if (ts == null) {
             count("failed");
             if (recorded) {
@@ -572,76 +593,6 @@ public class SlackPauseNotifier {
                         sanitize(subject), e.getMessage());
             }
         }
-    }
-
-    /**
-     * Posts the card, retrying an HTTP 429 or 5xx answer
-     * ({@link SlackDeliveryException} without a cause; a lost connection is not
-     * retried, since Slack may already have accepted the card) with the Slack API's
-     * backoff ({@code eddi.slack.api-max-retries},
-     * {@code eddi.slack.api-retry-base-ms}). Nothing else announces a schedule,
-     * cadence, webhook, REST or MCP pause, so a single failed attempt left that
-     * pause without a card. A non-retryable API error ({@code null}) is not
-     * retried.
-     *
-     * @return the card's {@code ts}, or {@code null} when it was not posted
-     */
-    private String post(String auth, String approvalChannel, Card card, String subject) {
-        int attempts = slackConfig != null ? slackConfig.getApiMaxRetries() : SlackConfig.DEFAULT_API_MAX_RETRIES;
-        long baseMs = slackConfig != null ? slackConfig.getApiRetryBaseMs() : 0L;
-        for (int attempt = 1;; attempt++) {
-            try {
-                return card.contextShown()
-                        // Conversation text on the card: no link or media preview of anything a
-                        // model wrote.
-                        ? slackApi.postBlocksMessage(auth, approvalChannel, null, card.blocks(), card.fallback(), false)
-                        : slackApi.postBlocksMessage(auth, approvalChannel, null, card.blocks(), card.fallback());
-            } catch (SlackDeliveryException e) {
-                // A failure after the request left (a lost connection, a timeout, an
-                // interruption): Slack may already have accepted the card, and a second post
-                // would leave a copy the record does not track (one ts is kept). An HTTP 429
-                // or 5xx answer, and a connection that was never made, are retried.
-                if (mayHaveBeenAccepted(e)) {
-                    LOGGER.warnf("Not retrying the Slack approval card for %s: Slack may have accepted it: %s", sanitize(subject),
-                            e.getMessage());
-                    return null;
-                }
-                if (attempt >= attempts) {
-                    LOGGER.warnf("Failed to post the Slack approval card for %s after %d attempt(s): %s", sanitize(subject), attempt,
-                            e.getMessage());
-                    return null;
-                }
-                long backoff = baseMs * (1L << (attempt - 1));
-                LOGGER.debugf("Slack approval card for %s not posted (attempt %d/%d), retrying in %dms: %s", sanitize(subject), attempt,
-                        attempts, backoff, e.getMessage());
-                if (backoff > 0) {
-                    try {
-                        Thread.sleep(backoff);
-                    } catch (InterruptedException interrupted) {
-                        Thread.currentThread().interrupt();
-                        return null;
-                    }
-                }
-            }
-        }
-    }
-
-    /**
-     * Whether Slack may have taken the message: the failure carries a cause that is
-     * not a connection that was never made (refused, unresolved host, no route,
-     * connect timeout).
-     */
-    static boolean mayHaveBeenAccepted(SlackDeliveryException e) {
-        if (e.getCause() == null) {
-            return false;
-        }
-        for (Throwable t = e.getCause(); t != null; t = t.getCause() == t ? null : t.getCause()) {
-            if (t instanceof ConnectException || t instanceof UnknownHostException || t instanceof NoRouteToHostException
-                    || t instanceof HttpConnectTimeoutException) {
-                return false;
-            }
-        }
-        return true;
     }
 
     private void forget(String integrationName, String subject, String pauseEpoch) {
@@ -809,8 +760,10 @@ public class SlackPauseNotifier {
                 return null;
             }
             if (state == ConversationState.AWAITING_HUMAN) {
-                ConversationMemorySnapshot snapshot = conversationMemoryStore.loadConversationMemorySnapshot(subject);
-                if (snapshot != null && record.matchesPause(snapshot.getHitlPausedAt())) {
+                // Without the history: the sweep asks this for every pending card, every
+                // minute, and only the pause time is needed.
+                ConversationMemoryTail tail = conversationMemoryStore.loadConversationMemoryTail(subject);
+                if (tail != null && record.matchesPause(tail.snapshot().getHitlPausedAt())) {
                     return null;
                 }
             }
@@ -825,35 +778,80 @@ public class SlackPauseNotifier {
     /**
      * Replaces the card's buttons with {@code text} and drops its record.
      * <p>
-     * The record is kept only when Slack could not be reached (a retryable
-     * {@link SlackDeliveryException}), so the next sweep tries the update again
-     * until the record expires; a click on the kept card is still refused, since
-     * its pause is no longer the subject's current one. Otherwise the record goes —
-     * after the update, after Slack refused it ({@code ok:false}, which no retry
-     * changes), and when the integration has no token or channel to update with.
+     * The record is kept, and the next sweep tries the update again, in two cases:
+     * Slack could not be reached (a retryable {@link SlackDeliveryException}; until
+     * the record expires), and the card's integration, or its bot token, cannot be
+     * found (for {@link #KEEP_WITHOUT_INTEGRATION}). A click on the kept card is
+     * still refused, since its pause is no longer the subject's current one.
+     * Otherwise the record goes — after the update, after Slack refused it
+     * ({@code ok:false}, which no retry changes), when that wait is over, and when
+     * the record names no channel to update.
      *
      * @return {@code true} if the record was removed, {@code false} if it was kept
      *         for a retry
      */
     boolean finalizeCard(SlackApprovalRecord record, String text) {
-        try {
-            var integration = channelTargetRouter.getIntegrationByName(CHANNEL_TYPE_SLACK, record.integrationName());
-            String botToken = integration.map(ChannelIntegrationConfiguration::getPlatformConfig).map(c -> c.get("botToken")).orElse(null);
-            if (botToken != null && !botToken.isBlank() && record.approvalChannelId() != null) {
-                if (slackApi.updateMessage("Bearer " + botToken, record.approvalChannelId(), record.messageTs(), text,
-                        SlackHitlSupport.buildResolvedBlocks(text))) {
-                    count("resolved");
-                } else {
-                    LOGGER.warnf("Slack refused to update the resolved approval card for %s — it keeps its buttons, and a click on it "
-                            + "is refused", sanitize(record.subject()));
+        if (record.approvalChannelId() != null) {
+            String botToken = channelTargetRouter.getIntegrationByName(CHANNEL_TYPE_SLACK, record.integrationName())
+                    .map(ChannelIntegrationConfiguration::getPlatformConfig).map(c -> c.get("botToken")).filter(token -> !token.isBlank())
+                    .orElse(null);
+            if (botToken == null) {
+                if (waitsForIntegration(record)) {
+                    return false;
                 }
+            } else if (!updateCard("Bearer " + botToken, record, text)) {
+                integrationMissedAt.invalidate(missedKey(record)); // found: a later absence is a new wait
+                return false;
             }
+        }
+        integrationMissedAt.invalidate(missedKey(record));
+        forget(record.integrationName(), record.subject(), record.pauseEpoch());
+        return true;
+    }
+
+    /**
+     * @return {@code false} when Slack could not be reached and the update is worth
+     *         another try; {@code true} once Slack answered, a refusal included
+     */
+    private boolean updateCard(String auth, SlackApprovalRecord record, String text) {
+        try {
+            if (slackApi.updateMessage(auth, record.approvalChannelId(), record.messageTs(), text, SlackHitlSupport.buildResolvedBlocks(text))) {
+                count("resolved");
+            } else {
+                LOGGER.warnf("Slack refused to update the resolved approval card for %s — it keeps its buttons, and a click on it "
+                        + "is refused", sanitize(record.subject()));
+            }
+            return true;
         } catch (SlackDeliveryException e) {
             LOGGER.warnf("Could not update the resolved Slack approval card for %s (the next sweep retries): %s",
                     sanitize(record.subject()), e.getMessage());
             return false;
         }
-        forget(record.integrationName(), record.subject(), record.pauseEpoch());
-        return true;
+    }
+
+    /**
+     * Whether a card whose integration (or its bot token) is not found stays for
+     * another sweep. Logged when the wait begins and when it is given up, not on
+     * every sweep.
+     */
+    private boolean waitsForIntegration(SlackApprovalRecord record) {
+        long now = clock.getAsLong();
+        Long since = integrationMissedAt.asMap().putIfAbsent(missedKey(record), now);
+        if (since == null) {
+            LOGGER.warnf("Slack integration '%s' cannot be found, or has no usable bot token — its resolved approval card for %s keeps its "
+                    + "buttons until the integration is back (%d hours at most); a click on it is refused", sanitize(record.integrationName()),
+                    sanitize(record.subject()), KEEP_WITHOUT_INTEGRATION.toHours());
+            return true;
+        }
+        if (now - since < KEEP_WITHOUT_INTEGRATION.toMillis()) {
+            return true;
+        }
+        LOGGER.warnf("Slack integration '%s' has been missing for %d hours — giving up on its resolved approval card for %s",
+                sanitize(record.integrationName()), KEEP_WITHOUT_INTEGRATION.toHours(), sanitize(record.subject()));
+        return false;
+    }
+
+    private static String missedKey(SlackApprovalRecord record) {
+        return record.integrationName() + "\n" + record.subject() + "\n" + record.pauseEpoch();
     }
 }

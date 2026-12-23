@@ -34,7 +34,7 @@ Entries run in the order written. For each call, every entry whose `tools` match
   { "tools": ["mcp:add_issue_comment"], "fields": ["/body"],
     "type": "judge", "action": "reprompt", "maxRetries": 1,
     "parameters": {
-      "provider": "openai", "modelName": "gpt-4.1-mini", "apiKey": "${vault:openai-key}",
+      "provider": "openai", "modelName": "gpt-6-luna", "apiKey": "${vault:openai-key}",
       "promptTemplate": "Approved product claims:\n1. ...\n2. ...\n\nA public GitHub comment about to be posted:\n{output}\n\nCheck the comment only against the approved claims.",
       "issues": "{\"UNAPPROVED_CLAIM\": \"Remove every product claim that is not in the approved list.\", \"NAMES_CUSTOMER\": \"Do not name any customer, pilot or prospect.\"}",
       "timeoutMs": "8000", "failMode": "closed" } },

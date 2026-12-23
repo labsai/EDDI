@@ -1167,6 +1167,61 @@ class RagSourceIngestionServiceTest {
             assertEquals(IngestionReport.Outcome.STARTED, service.processScheduledFire(KB_ID, 1, SOURCE_ID).outcome());
         }
 
+        private RagConfiguration mediaBase(boolean media, boolean paidTier, String captionModel) {
+            IngestionSource source = driveSource("folderA", "0 2 * * *");
+            var settings = new IngestionSource.IngestionSettings();
+            var mediaSettings = new MediaSourceSettings();
+            mediaSettings.setEnabled(media);
+            mediaSettings.setAcknowledgeProviderProcessing(true);
+            mediaSettings.setAcknowledgePaidTier(paidTier);
+            settings.setMedia(mediaSettings);
+            source.setSettings(settings);
+            var companion = new MultimodalSettings.CompanionText();
+            companion.setProvider("gemini");
+            companion.setParameters(Map.of("modelName", captionModel));
+            var multimodal = new MultimodalSettings();
+            multimodal.setEnabled(true);
+            multimodal.setCompanionText(companion);
+            RagConfiguration base = knowledgeBase(source);
+            base.setMultimodal(multimodal);
+            return base;
+        }
+
+        @Test
+        @DisplayName("an old schedule does not send images once the newest version withdrew media or changed its models")
+        void aStaleMediaPermissionStopsTheFire() throws Exception {
+            when(pipeline.requiresPaidTierAck()).thenReturn(true);
+            when(ragStore.read(KB_ID, 1)).thenReturn(mediaBase(true, true, "caption-1"));
+
+            for (RagConfiguration newest : List.of(mediaBase(false, true, "caption-1"), mediaBase(true, false, "caption-1"),
+                    mediaBase(true, true, "caption-2"))) {
+                newestVersionIs(newest);
+                IngestionReport report = service.processScheduledFire(KB_ID, 1, SOURCE_ID);
+                assertEquals(IngestionReport.Outcome.SKIPPED, report.outcome());
+            }
+            RagConfiguration raised = mediaBase(true, true, "caption-1");
+            raised.getSources().getFirst().settings().getMedia().setMaxMediaBytes(1_000_000L);
+            newestVersionIs(raised);
+            assertEquals(IngestionReport.Outcome.SKIPPED, service.processScheduledFire(KB_ID, 1, SOURCE_ID).outcome(),
+                    "another size limit");
+
+            when(ragStore.read(KB_ID, 1)).thenReturn(mediaBase(false, true, "caption-1"));
+            newestVersionIs(mediaBase(true, true, "caption-1"));
+            assertEquals(IngestionReport.Outcome.SKIPPED, service.processScheduledFire(KB_ID, 1, SOURCE_ID).outcome(),
+                    "from before media was on, it would remove the indexed images");
+
+            when(ragStore.read(KB_ID, 1)).thenReturn(mediaBase(true, false, "caption-1"));
+            assertEquals(IngestionReport.Outcome.SKIPPED, service.processScheduledFire(KB_ID, 1, SOURCE_ID).outcome(),
+                    "from before the acknowledgement the deployment requires, it would remove them too");
+            verify(pipeline, never()).reserveRun(anyString(), any());
+
+            when(ragStore.read(KB_ID, 1)).thenReturn(mediaBase(true, true, "caption-1"));
+            newestVersionIs(mediaBase(true, true, "caption-1"));
+            when(pipeline.run(anyString(), any(), any(), eq(Mode.INGEST), anyString(), any()))
+                    .thenReturn(IngestionReport.skipped(SOURCE_ID, "stub"));
+            assertEquals(IngestionReport.Outcome.STARTED, service.processScheduledFire(KB_ID, 1, SOURCE_ID).outcome());
+        }
+
         @Test
         @DisplayName("with the paid-tier acknowledgement required, withdrawing only that one stops the fire too")
         void aWithdrawnPaidTierAcknowledgementStopsTheFire() throws Exception {

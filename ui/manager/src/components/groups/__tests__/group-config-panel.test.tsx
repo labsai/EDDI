@@ -424,6 +424,24 @@ describe("GroupConfigPanel", () => {
       expect(screen.getByText("Transcript window")).toBeInTheDocument();
     });
 
+    it("summarizes an enabled document split and member sharing instead of the empty state", () => {
+      renderWithProviders(
+        <GroupConfigPanel
+          config={{
+            ...mockConfig,
+            documentSplit: { enabled: true },
+            attachmentConfig: { allowMemberSharing: true, maxSharedPerDiscussion: 4 },
+          }}
+          groupId="g1"
+          groupVersion={2}
+        />,
+      );
+
+      expect(screen.queryByTestId("group-advanced-none")).not.toBeInTheDocument();
+      expect(screen.getByTestId("group-summary-document-split")).toHaveTextContent("one task per chapter, 6 per member");
+      expect(screen.getByTestId("group-summary-member-sharing")).toHaveTextContent("max 4 files/discussion");
+    });
+
     it("keeps the advanced editor open when another editor is requested", async () => {
       const user = userEvent.setup();
       renderWithProviders(<GroupConfigPanel config={mockConfig} groupId="g1" groupVersion={2} />);

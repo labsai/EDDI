@@ -563,8 +563,13 @@ public final class AttachmentContextExtractor {
      * ({@link AttachmentSelector#META_ROOT}) counts for its root, so a child of a
      * withheld file is withheld too. The set holds the roots, and a view's own
      * reference where it differs.
+     * <p>
+     * From the memory alone: a refused view recorded without its lineage does not
+     * withhold its root here. Whoever lists, reads, shares or sends a file asks
+     * {@link #withheldFiles}, which resolves such a view through the store and says
+     * when it could not.
      */
-    public static Set<String> withheldStorageRefs(IConversationMemory memory) {
+    static Set<String> withheldStorageRefs(IConversationMemory memory) {
         return withheldStorageRefs(memory, ref -> null, Set.of(), new boolean[1]);
     }
 
@@ -577,25 +582,6 @@ public final class AttachmentContextExtractor {
     }
 
     /**
-     * {@link #withheldStorageRefs(IConversationMemory)}, with every recorded
-     * reference also resolved through the store. What a step records is what the
-     * client sent: a derived blob named by its bare reference carries no
-     * {@link AttachmentSelector#META_ROOT}, and one blob can be spelled in more
-     * than one way. Resolved, a refused view withholds its root and so its
-     * siblings, and a refused spelling withholds the others. The store is asked
-     * only when a turn of the conversation was refused at all, once per reference.
-     * A reference it cannot resolve counts as recorded.
-     * <p>
-     * An attachment that carries the lineage intake wrote on it
-     * ({@link #recordedIdentity}) is not looked up at all. That is every stored
-     * attachment taken in since intake writes it, so the lookups are for older
-     * steps only.
-     */
-    public static Set<String> withheldStorageRefs(IConversationMemory memory, IAttachmentStore store) {
-        return withheldFiles(memory, store).refs();
-    }
-
-    /**
      * The withheld references of a conversation, and whether the store failed to
      * resolve a reference a refused turn recorded. A failed lookup for a reference
      * only accepted turns recorded does not count: it can only withhold more.
@@ -603,14 +589,27 @@ public final class AttachmentContextExtractor {
      * Unresolved, the set may hold a refused view under its own reference only,
      * without its root. A file that is not in the set is then not known to be clear
      * of it: its root or a sibling view may be what was refused. A caller that
-     * sends files on a miss must not send on one made against an unresolved set.
+     * lists, reads, shares or sends files on a miss must not do so on one made
+     * against an unresolved set.
      */
     public record WithheldFiles(Set<String> refs, boolean unresolved) {
     }
 
     /**
-     * {@link #withheldStorageRefs(IConversationMemory, IAttachmentStore)}, with
-     * whether every recorded reference could be resolved.
+     * {@link #withheldStorageRefs(IConversationMemory)}, with every recorded
+     * reference also resolved through the store, and whether each could be. What a
+     * step records is what the client sent: a derived blob named by its bare
+     * reference carries no {@link AttachmentSelector#META_ROOT}, and one blob can
+     * be spelled in more than one way. Resolved, a refused view withholds its root
+     * and so its siblings, and a refused spelling withholds the others. The store
+     * is asked only when a turn of the conversation was refused at all, once per
+     * reference. A reference it cannot resolve counts as recorded, and one of a
+     * refused turn makes the answer {@link WithheldFiles#unresolved}.
+     * <p>
+     * An attachment that carries the lineage intake wrote on it
+     * ({@link #recordedIdentity}) is not looked up at all. That is every stored
+     * attachment taken in since intake writes it, so the lookups are for older
+     * steps only.
      */
     public static WithheldFiles withheldFiles(IConversationMemory memory, IAttachmentStore store) {
         if (memory == null) {
@@ -692,17 +691,6 @@ public final class AttachmentContextExtractor {
             withhold(current, withheld, accepted, store, failed, unresolved);
         }
         return withheld;
-    }
-
-    /**
-     * {@link #withheldStorageRefs(IConversationMemory)}, which covers the current
-     * step itself.
-     *
-     * @deprecated use {@link #withheldStorageRefs(IConversationMemory)}
-     */
-    @Deprecated
-    public static Set<String> withheldStorageRefsIncludingCurrentStep(IConversationMemory memory) {
-        return withheldStorageRefs(memory);
     }
 
     /**

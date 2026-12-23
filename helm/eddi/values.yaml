@@ -55,9 +55,10 @@ eddi:
   # old and the new pod coordinate through NATS like any two replicas.
   updateStrategy: ""
 
-  # Pod termination grace. Empty picks 75 s in cluster mode (it must exceed
-  # the drain timeout plus the readiness grace, which the chart checks) and
-  # 30 s otherwise.
+  # Pod termination grace. Empty picks 80 s in cluster mode and 35 s
+  # otherwise. It must exceed the preStop sleep, the drain timeout, the readiness
+  # grace (3 s) and the wait for open responses (1 s) together, which the chart
+  # checks; leave a few seconds more for the final audit flush.
   terminationGracePeriodSeconds: ""
 
   # Graceful-shutdown drain (EDDI_SHUTDOWN_DRAIN_TIMEOUT_SECONDS): how long a

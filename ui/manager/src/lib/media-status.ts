@@ -30,6 +30,8 @@ export interface MediaSourceSettings {
   modalities?: string[];
   maxMediaBytes?: number;
   acknowledgeProviderProcessing?: boolean;
+  /** Required only by a deployment that sets eddi.rag.multimodal.require-paid-tier-ack. */
+  acknowledgePaidTier?: boolean;
 }
 
 /** What a run did with media files (`IngestionRun.media`). */
@@ -39,9 +41,9 @@ export interface MediaCounts {
   skipped: number;
   /** Images stored by their native vector with the caption owed to the next run. */
   captionsPending?: number;
-  /** Paid native image embeddings, not in the run's cost estimate. */
+  /** Native image embedding calls. */
   nativeEmbeds?: number;
-  /** Paid companion-model calls, not in the run's cost estimate. */
+  /** Companion-model calls. */
   captionCalls?: number;
 }
 
@@ -128,7 +130,7 @@ export function mediaCountsText(t: TFunction, media: MediaCounts): string {
   );
 }
 
-/** The paid media calls a run's cost estimate leaves out, in one sentence; null when none. */
+/** The media calls a run made, in one sentence; null when none. */
 export function mediaCallsText(t: TFunction, media: MediaCounts): string | null {
   const nativeEmbeds = media.nativeEmbeds ?? 0;
   const captionCalls = media.captionCalls ?? 0;
@@ -136,12 +138,20 @@ export function mediaCallsText(t: TFunction, media: MediaCounts): string | null 
   if (nativeEmbeds + captionCalls + captionsPending === 0) return null;
   return t(
     "ragEditor.runs.mediaCalls",
-    "{{nativeEmbeds}} image embeddings and {{captionCalls}} caption calls, not in the cost estimate; {{captionsPending}} captions owed to the next run",
+    "{{nativeEmbeds}} image embeddings and {{captionCalls}} caption calls; {{captionsPending}} captions owed to the next run",
     { nativeEmbeds, captionCalls, captionsPending },
   );
 }
 
 /** Whether a run did anything with media worth a line in its details. */
 export function hasMediaActivity(media: MediaCounts | null | undefined): media is MediaCounts {
-  return Boolean(media && (media.segments > 0 || media.companionFailed > 0 || media.skipped > 0));
+  return Boolean(
+    media &&
+      (media.segments > 0 ||
+        media.companionFailed > 0 ||
+        media.skipped > 0 ||
+        (media.captionsPending ?? 0) > 0 ||
+        (media.nativeEmbeds ?? 0) > 0 ||
+        (media.captionCalls ?? 0) > 0),
+  );
 }

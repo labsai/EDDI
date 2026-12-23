@@ -16,6 +16,7 @@ import ai.labs.eddi.engine.audit.model.AuditEntry;
 import ai.labs.eddi.engine.events.HitlPauseCommittedEvent;
 import ai.labs.eddi.engine.gdpr.GdprPseudonymizer;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision;
+import ai.labs.eddi.engine.mail.AddressNormalizer;
 import ai.labs.eddi.engine.mail.MailAddress;
 import ai.labs.eddi.engine.mail.MailSendException;
 import ai.labs.eddi.engine.mail.MessageIds;
@@ -54,7 +55,6 @@ import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -699,7 +699,7 @@ public class HitlEmailNotifier {
      * address, so its token for the same person differs.
      */
     String recipientPseudonym(String recipient) {
-        return pseudonymizer.pseudonymFor(recipient.toLowerCase(Locale.ROOT));
+        return pseudonymizer.pseudonymFor(AddressNormalizer.lowerCase(recipient));
     }
 
     private static String truncate(String value, int max) {

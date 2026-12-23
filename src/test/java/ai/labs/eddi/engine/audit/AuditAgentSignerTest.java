@@ -9,6 +9,7 @@ import ai.labs.eddi.configs.agents.AgentSigningService;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.agents.SigningTestSupport;
 import ai.labs.eddi.configs.agents.crypto.AgentPublicKey;
+import ai.labs.eddi.configs.agents.crypto.SignatureAlgorithm;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration.AgentIdentity;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration.SecurityConfig;
@@ -37,8 +38,8 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * {@link AuditAgentSigner} with real Ed25519 keys over an in-memory vault, and
- * the agent's versions from a stubbed store read through the real
+ * {@link AuditAgentSigner} with real keys over an in-memory vault, and the
+ * agent's versions from a stubbed store read through the real
  * {@link AgentConfigurationCache}: sign, verify, and the ways a stored
  * signature can be wrong.
  */
@@ -89,6 +90,12 @@ class AuditAgentSignerTest {
         return new AgentPublicKey(generated.version(), generated.publicKeyB64(), 0, 0);
     }
 
+    /** A key for the legacy {@code identity.publicKey}, which is always Ed25519. */
+    private AgentPublicKey generateLegacy(int version) throws Exception {
+        var generated = signingService.generateKey(TENANT, AGENT, version, SignatureAlgorithm.ED25519);
+        return new AgentPublicKey(generated.version(), generated.publicKeyB64(), 0, 0);
+    }
+
     private static AuditEntry entry(int agentVersion, String hmac) {
         return entry(agentVersion, hmac, Instant.EPOCH);
     }
@@ -116,8 +123,8 @@ class AuditAgentSignerTest {
     }
 
     /**
-     * The stored form an external verifier needs: {@code v<n>:} and an Ed25519
-     * signature over {@code eddi-audit-entry:} followed by the HMAC.
+     * The stored form an external verifier needs: {@code v<n>:} and a signature
+     * over {@code eddi-audit-entry:} followed by the HMAC.
      */
     @Test
     void theSignedBytesAreTheDomainPrefixAndTheHmac() throws Exception {
@@ -352,7 +359,7 @@ class AuditAgentSignerTest {
      * whenever the vault held the agent's unversioned key, whatever its settings.
      */
     private AgentPublicKey legacyAgentVersion(int version) throws Exception {
-        AgentPublicKey legacy = generate(3);
+        AgentPublicKey legacy = generateLegacy(3);
         AgentConfiguration config = signing(List.of());
         config.getSecurity().setSignInterAgentMessages(false);
         config.getIdentity().setPublicKey(legacy.publicKeyB64());
@@ -381,7 +388,7 @@ class AuditAgentSignerTest {
 
         assertEquals(Verdict.INVALID, signer.verify(entry(1, HMAC).withAgentSignature(legacySignatureBy(legacy, "v5:key-id:fedcba9876543210"))),
                 "over another HMAC");
-        assertEquals(Verdict.INVALID, signer.verify(entry(1, HMAC).withAgentSignature(legacySignatureBy(generate(7), HMAC))),
+        assertEquals(Verdict.INVALID, signer.verify(entry(1, HMAC).withAgentSignature(legacySignatureBy(generateLegacy(7), HMAC))),
                 "by another key");
         assertEquals(Verdict.INVALID,
                 signer.verify(entry(1, HMAC).withAgentSignature(
@@ -619,7 +626,7 @@ class AuditAgentSignerTest {
      */
     @Test
     void aLegacyKeyRemovedSinceNoLongerVouchesForTheEntry() throws Exception {
-        AgentPublicKey legacy = generate(3);
+        AgentPublicKey legacy = generateLegacy(3);
         AgentConfiguration legacyVersion = signing(List.of());
         legacyVersion.getIdentity().setPublicKey(legacy.publicKeyB64());
         agentVersion(1, legacyVersion);

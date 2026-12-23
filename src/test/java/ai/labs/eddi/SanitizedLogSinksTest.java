@@ -136,8 +136,9 @@ class SanitizedLogSinksTest {
                     sink("Group '%s' phase '%s' is restricted to MODERATOR but the group names no moderatorAgentId —",
                             "groupConfiguration.getName()", "name")),
 
-            sinksOf("src/main/java/ai/labs/eddi/integrations/slack/SlackGroupDiscussionListener.java",
-                    sink("Failed to post group HITL approval notification for %s: %s", "e.getMessage()", "groupConversationId")));
+            // The listener posts its card through the poster all Slack paths share.
+            sinksOf("src/main/java/ai/labs/eddi/integrations/slack/SlackApprovalCardPoster.java",
+                    sink("Failed to post the Slack approval card for %s after %d attempt(s): %s", "e.getMessage()", "subject")));
 
     /**
      * A Java string literal, so a fragment inside a message never counts as code.

@@ -416,6 +416,18 @@ class ConversationMemoryUtilitiesHitlTest {
         }
 
         @Test
+        @DisplayName("leaves the org out, with and without a pending tool call")
+        void leavesTheOrgOut() {
+            var toolPause = pausedSnapshot();
+            toolPause.setOrgId("default");
+            var rulePause = new ConversationMemorySnapshot();
+            rulePause.setOrgId("default");
+
+            assertNull(ConversationMemoryUtilities.sanitizePendingToolCallsForApprover(toolPause).getOrgId());
+            assertNull(ConversationMemoryUtilities.sanitizePendingToolCallsForApprover(rulePause).getOrgId());
+        }
+
+        @Test
         @DisplayName("A2: drops the batch fingerprint — an unsalted digest over the raw arguments")
         void dropsBatchFingerprint() {
             // Served next to the redacted arguments it is an offline guessing oracle:

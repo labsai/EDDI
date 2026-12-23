@@ -423,9 +423,8 @@ public final class EmailPolicySummary {
             // roles allow now.
             if (sendOut.allowReplies()) {
                 out.add(statement("sendOut.repliesToEarlier", Map.of(),
-                        "An authenticated answer to a mail sent earlier, within the reply window, still reaches a separate conversation "
-                                + "without tools and waits for approval before the agent runs. The agent that sent it must still be a "
-                                + "target of this integration."));
+                        "An authenticated answer to a mail sent earlier, within the reply window and while the agent that sent it is "
+                                + "still a target, still reaches a separate conversation without tools and waits for approval before the agent runs. A target's own sender list does not apply to it."));
             }
             return;
         }
@@ -442,7 +441,7 @@ public final class EmailPolicySummary {
         if (sendOut.allowReplies()) {
             out.add(statement("sendOut.replies", Map.of(),
                     "A recipient's answer reaches a separate conversation without tools, also from outside the allowlist, "
-                            + "and waits for approval before the agent runs."));
+                            + "and waits for approval before the agent runs. A target's own sender list does not apply to it."));
         }
     }
 

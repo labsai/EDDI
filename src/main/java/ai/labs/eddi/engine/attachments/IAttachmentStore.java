@@ -669,7 +669,7 @@ public interface IAttachmentStore {
      * <p>
      * <b>Precondition the store cannot check:</b> the caller must refuse a root
      * that is withheld in the owning conversation
-     * ({@code AttachmentContextExtractor.withheldStorageRefs(memory)}). "Withheld"
+     * ({@code AttachmentContextExtractor.withheldFiles(memory, store)}). "Withheld"
      * is conversation-memory state; the store never sees it.
      * <p>
      * Fires {@link AttachmentOwnerChanged} once, after the change committed.

@@ -1212,10 +1212,10 @@
     "strategyTruncate": "截断（硬切）",
     "summarizationPrompt": "自定义摘要提示（可选）",
     "summarizationPromptPlaceholder": "留空则使用默认的结构化提示，该提示会保留目标、决策、推理和语气。",
-    "summarizeInfoBanner": "摘要器使用与此任务相同的提供商和 API 密钥。仅将模型名称替换为更便宜的变体（例如 gpt-4o-mini）。",
+    "summarizeInfoBanner": "摘要器使用与此任务相同的提供商和 API 密钥。仅将模型名称替换为更便宜的变体（例如 gpt-6-luna）。",
     "summarizerModel": "摘要器模型",
     "summarizerModelHint": "（留空则回退到截断）",
-    "summarizerModelPlaceholder": "例如 gpt-4o-mini",
+    "summarizerModelPlaceholder": "例如 gpt-6-luna",
     "summaryModel": "摘要模型",
     "summaryProvider": "摘要提供商",
     "summaryProviderHint": "使用低成本/快速模型进行摘要",
@@ -2719,7 +2719,6 @@
       "sitemapUrlsSitemapHint": "必填，用逗号分隔。站点为第一个站点地图的源；robots.txt 中的站点地图和站点地图索引也会读取",
       "switchTypeTitleOther": "要更改此来源的类型吗？",
       "switchTypeConfirmOther": "更改类型",
-
       "switchTypeDescriptionContent": "保存后，知识库从此来源学到的所有内容都会被删除，新类型将从头开始。此操作无法撤销。",
       "typeSharePoint": "SharePoint",
       "typeSharePointHint": "通过 Microsoft Graph 读取 SharePoint 文档库，之后只读取变化的内容",
@@ -2797,7 +2796,7 @@
       "media": "媒体",
       "mediaCounts": "已索引图片：{{segments}}，无描述：{{companionFailed}}，已跳过：{{skipped}}",
       "mediaCallsLabel": "媒体调用",
-      "mediaCalls": "图片嵌入：{{nativeEmbeds}}，描述调用：{{captionCalls}}，未计入估算成本；留待下次运行的描述：{{captionsPending}}",
+      "mediaCalls": "图片嵌入：{{nativeEmbeds}}，描述调用：{{captionCalls}}；留待下次运行的描述：{{captionsPending}}",
       "feedStarted": "已列出整个来源，并从列出之前的时间点开始读取其变更",
       "feedNotStarted": "已列出整个来源，但未能获取读取其更改的起点；下次运行将重试",
       "feedApplied": "只读取了上次运行以来的变更（源中 {{changes}} 条）；未进行列出",
@@ -3754,7 +3753,6 @@
     "duplicated": "已复制频道"
   },
   "channelDetail": {
-    "targetsBroughtBack": "已保存的集成中已没有目标 {{targets}}，但您未保存的路由中仍然包含它：保存会将其恢复。保存前请检查目标。",
     "saveSuccess": "频道已保存",
     "addTarget": "添加目标",
     "addTrigger": "添加触发器…",
@@ -4534,7 +4532,7 @@
     "keyPlaceholder": "例如 default-model",
     "keyError": "仅限字母、数字、点、下划线和连字符。",
     "valueLabel": "值",
-    "valuePlaceholder": "例如 gpt-4.1",
+    "valuePlaceholder": "例如 gpt-6.2-sol",
     "valueWarning": "值会显示在界面和日志中。敏感数据请使用密钥保管库。",
     "descriptionLabel": "描述（可选）",
     "descriptionPlaceholder": "可选描述…",
@@ -6272,7 +6270,11 @@
       "consultableObserver": "不能咨询观察者；只能咨询可被点名的目标。",
       "smimeConnectionRequired": "签名设为 'required' 时需要一个签名连接：否则所有外发邮件都会被暂扣。",
       "smimeConnectionInvalid": "连接名称只能包含字母、数字、'.'、'_' 和 '-'。",
-      "smimeNeedsSmtpHost": "签名适用于通过 SMTP 中继发送的邮件：请填写 SMTP 主机，或关闭签名。"
+      "smimeNeedsSmtpHost": "签名适用于通过 SMTP 中继发送的邮件：请填写 SMTP 主机，或关闭签名。",
+      "graphMoveRequired": "Microsoft Graph 会将已处理的邮件移动到文件夹：请选择一个。",
+      "mailboxInvalid": "请输入邮箱地址或其 Entra 对象 ID。",
+      "canaryInvalid": "请输入金丝雀邮箱的地址或其 Entra 对象 ID。",
+      "canarySameMailbox": "金丝雀必须是另一个邮箱：应用不应能读取的邮箱。"
     },
     "warning": {
       "openTrigger": "已保存，但互联网上的任何人都能让此智能体运行：没有发件人允许列表，且未经验证的邮件也会被处理。",
@@ -6295,7 +6297,10 @@
       "anonymousTools": "已保存。未验证的邮件会被处理：它会以匿名方式使用目标代理的全部工具运行。从审核中放行的未验证邮件不会——它仅限只读工具。",
       "addressedNeedsSignedTo": "已保存，但“仅处理发给 {{productName}} 的邮件”只读取发件人邮件服务商签名的“收件人”。如果发件人的服务商不对“收件人”签名，其发往该邮箱的第一封邮件会被记录为未寻址，且不会得到回复。",
       "guardedPathForeignHost": "已保存，但此集成指向的某个智能体有一个 HTTP 调用，会在其他系统的主机上写入受邮件升级防护保护的路径。由邮件启动的轮次在运行时会被拒绝执行该调用。",
-      "replyAudienceThread": "已保存。回复会抄送给会话中允许的收件人：代理查到的内容也会传给他们，并且此集成不为每个人保留长期记忆。"
+      "replyAudienceThread": "已保存。回复会抄送给会话中允许的收件人：代理查到的内容也会传给他们，并且此集成不为每个人保留长期记忆。",
+      "graphCanaryReadable": "已保存，但应用可以读取金丝雀邮箱：其邮件权限并未限定于此邮箱。请删除所有 Entra Mail.* 同意，并将 Exchange 角色限定于此邮箱；角色更改最多需要 2 小时生效。",
+      "graphCanaryUnchecked": "已保存，但无法检查金丝雀邮箱（未找到或 Graph 出错），因此未测试邮箱范围限制。",
+      "graphNoCanary": "已保存。请指定一个金丝雀邮箱，以测试应用只能读取此邮箱：没有它，就无法检查范围限制。"
     },
     "defaultTargetHint": "默认目标接收所有加号标签（invoices+urgent@…）或主题都不匹配其他目标触发词的邮件。创建后可以添加更多目标。",
     "triggerLabel": "加号标签或主题词",
@@ -6358,7 +6363,7 @@
     "targetAddresses": "地址",
     "targetAddressesHint": "“收件人”或“抄送”中含有其中某个地址的邮件会优先路由到这里。每个地址必须是此集成的别名，或其邮箱的加号地址（invoices+finance@…）。",
     "targetAllowedSenders": "此目标允许的发件人",
-    "targetAllowedSendersHint": "设置后，无论邮件如何路由，只有与其中之一匹配的已认证发件人才能到达此目标。其他人会被拒绝，绝不会改为发送到默认目标。",
+    "targetAllowedSendersHint": "设置后，无论邮件如何路由，只有与其中之一匹配的已认证发件人才能到达此目标。其他人会被拒绝，绝不会改为发送到默认目标。向第三方外发的收件人的回复不受此限制。",
     "approval": {
       "policyLabel": "执行前审批",
       "policy": {
@@ -6450,7 +6455,16 @@
       "internalDomainsLabel": "内部域",
       "internalDomainsHint": "其地址视为内部的域，例如 contoso.com 或 *.contoso.com（仅子域）。未设置时，所有收件人都是外部。",
       "internalDomainInvalid": "请输入 contoso.com 这样的域，或用 *.contoso.com 表示其子域。"
-    }
+    },
+    "transport": "传输方式",
+    "transportImap": "IMAP 和 SMTP",
+    "transportGraph": "Microsoft Graph（Exchange Online）",
+    "graphConnectionHint": "必填。指向 Microsoft Graph 的 OAUTH2_CLIENT_CREDENTIALS 连接名称（证书或客户端密钥），其允许列表需包含 https://graph.microsoft.com。",
+    "mailbox": "Graph 邮箱",
+    "mailboxHint": "可选。要读取的用户主体名称或对象 ID（与邮箱地址不同时填写）。",
+    "canaryMailbox": "金丝雀邮箱",
+    "canaryMailboxHint": "推荐。应用不应能读取的邮箱；如果能读取，保存时会发出警告。",
+    "graphSendNote": "回复通过 Microsoft Graph（sendMail）从该邮箱发送，并保存在其“已发送邮件”中；不使用 SMTP 服务器。"
   },
   "emailSenders": {
     "loading": "正在加载发件人列表…",
@@ -6535,6 +6549,8 @@
     "saveFirst": "请先保存或放弃“设置”视图中的更改；此处每个部分单独应用。",
     "saved": "已保存为版本 {{version}}。",
     "conflict": "在此期间有人更改了此集成。已重新加载并保留了您的更改；请检查后再次应用。",
+    "targetsRemoved": "在存储的版本中已被删除、重命名或改用其他智能体，但仍在您未保存的设置中：{{targets}}。保存会写回您的版本；请先检查。",
+    "approvalReplaced": "期间存储的审批值替换了您在设置中为以下目标设定的不同值：{{targets}}。请在“邮件控制”标签页中检查。",
     "discard": "放弃",
     "senders": {
       "title": "发件人名单",
@@ -6548,6 +6564,7 @@
       "title": "执行前审批",
       "description": "按智能体目标：哪些邮件轮次在智能体执行前需等待人工。",
       "apply": "应用审批更改",
+      "unmatched": "您未应用的审批更改不再对应任何已存储的目标，因为该目标已被重命名、删除或改用其他智能体：{{targets}}。请在当前目标上重新更改，或放弃更改。",
       "noTargets": "尚无目标：请在“设置”视图中添加。",
       "unnamed": "未命名目标",
       "groupTarget": "群组目标没有邮件审批关口；适用其成员自己的审批。"
@@ -6636,13 +6653,13 @@
         "sendOut": {
           "off": "不会向第三方发送邮件。",
           "unreachable": "已开启发送给第三方，但没有角色可以请求它或没有发送目标，因此不会发送任何内容。",
-          "repliesToEarlier": "对此前已发送邮件的已认证回复,在回复窗口内仍会进入一个没有工具的独立对话,并在代理运行前等待批准。发送该邮件的代理必须仍是此集成的目标。",
+          "repliesToEarlier": "对此前已发送邮件的已认证回复,在回复窗口内且发送该邮件的智能体仍是目标时,仍会进入一个没有工具的独立对话,并在智能体运行前等待批准。目标自己的发件人列表不适用于该回复。",
           "on": "发送智能体只能在 {{roles}} 请求时给收件人列表中的地址发邮件；每次发往内部域之外的发送都由人审批。",
           "internalEvery": "每次内部发送也需审批。",
           "internalNever": "内部发送无需审批。",
           "internalNew": "首次发往某个内部地址的发送需审批。",
           "cap": "每日发送上限：{{n}}。",
-          "replies": "收件人的回复会进入一个没有工具的单独对话，即使来自允许列表之外，并在智能体运行前等待审批。"
+          "replies": "收件人的回复会进入一个没有工具的单独对话，即使来自允许列表之外，并在智能体运行前等待审批。目标自己的发件人列表不适用于该回复。"
         }
       }
     },

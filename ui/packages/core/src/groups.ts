@@ -536,6 +536,23 @@ export interface TaskDefinition {
   priority: number;
   /** Per-task override of the group's `taskListConfig.assignmentMode` (I18). `null`/absent defers to the group default. */
   assignmentMode?: AssignmentMode | null;
+  /**
+   * The file parts this task's turn carries (WP-3.1) instead of the
+   * discussion's whole files. Absent or empty: the discussion's files, as before.
+   */
+  attachments?: TaskAttachmentRef[] | null;
+}
+
+/**
+ * Backend `AgentGroupConfiguration.TaskAttachmentRef`: a part of one of the
+ * discussion's stored files, by its 0-based position among the discussion's
+ * attachments. `unit` (a chapter id such as `u3`) or `pages` (`"12-19"`) picks
+ * the part; neither means the whole file.
+ */
+export interface TaskAttachmentRef {
+  attachmentIndex: number;
+  unit?: string | null;
+  pages?: string | null;
 }
 
 export const LIFECYCLE_POLICIES = [
@@ -762,7 +779,7 @@ export interface TranscriptEntry {
   timestamp: string;
   errorReason: string | null;
   targetAgentId: string | null;
-  /** Base64 Ed25519 signature when the speaker has `signInterAgentMessages`. */
+  /** Base64 signature when the speaker has `signInterAgentMessages`. */
   signature?: string | null;
   /** Replay-protection nonce; null on unsigned entries. */
   signatureNonce?: string | null;

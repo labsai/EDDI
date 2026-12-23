@@ -32,6 +32,18 @@ class WorkPayloadsTokenTest {
     }
 
     @Test
+    @DisplayName("a queued media withdrawal still says it is one after the round trip; a plain deletion does not")
+    void mediaWithdrawalSurvivesTheQueue() {
+        for (WorkItem item : new WorkItem[]{WorkItem.withdrawMedia("img", Partition.IMPLICIT, "image", null),
+                WorkItem.delete("img", Partition.IMPLICIT)}) {
+            WorkItem back = WorkPayloads.decode(new IngestionWorkQueue.WorkClaim("img", 1, IngestionWorkQueue.DELETE_TOKEN,
+                    WorkPayloads.encode(item), 0));
+            assertEquals(WorkItem.Action.DELETE, back.action());
+            assertEquals(item.hints(), back.hints());
+        }
+    }
+
+    @Test
     @DisplayName("a new validator or a new segment limit is different work")
     void validatorAndLimitMakeNewWork() {
         String first = WorkPayloads.storedToken(item(null, Map.of("version", "r1")), "version", 100);

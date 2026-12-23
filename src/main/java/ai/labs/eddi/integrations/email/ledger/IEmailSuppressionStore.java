@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.integrations.email.ledger;
 
+import ai.labs.eddi.engine.mail.AddressNormalizer;
+
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -88,10 +90,13 @@ public interface IEmailSuppressionStore {
     /** Removes the entries of one address, for GDPR erasure. */
     long deleteByAddress(String normalizedAddress);
 
-    /** {@code sha256:<hex>} of the lower-cased address. */
+    /**
+     * {@code sha256:<hex>} of the address in lower case.
+     */
     static String hash(String normalizedAddress) {
         try {
-            byte[] digest = MessageDigest.getInstance("SHA-256").digest(normalizedAddress.toLowerCase(Locale.ROOT).getBytes(StandardCharsets.UTF_8));
+            byte[] digest = MessageDigest.getInstance("SHA-256")
+                    .digest(AddressNormalizer.lowerCase(normalizedAddress).getBytes(StandardCharsets.UTF_8));
             return "sha256:" + HexFormat.of().formatHex(digest);
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException("SHA-256 is not available", e);

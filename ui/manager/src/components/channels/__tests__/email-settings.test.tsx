@@ -357,4 +357,53 @@ describe("EmailPlatformFields — sending and S/MIME", () => {
     expect(onEmailControlChange).toHaveBeenLastCalledWith({ smime: { sign: false, connection: "cert" } });
     expect(screen.getByTestId("email-smime-connection")).toBeDisabled();
   });
+
+  it("follows a list changed underneath it and keeps the separator just typed", async () => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    const { rerender } = renderWithProviders(<EmailTargetRules target={{ mentions: ["Finance"] }} index={0} onChange={onChange} />);
+    const mentions = screen.getByTestId("email-target-mentions-0");
+    await user.type(mentions, ", ");
+    rerender(<EmailTargetRules target={{ mentions: ["finance"] }} index={0} onChange={onChange} />);
+    expect(mentions).toHaveValue("finance, ");
+    await user.type(mentions, "legal");
+    expect(onChange).toHaveBeenLastCalledWith({ mentions: ["finance", "legal"] });
+  });
+});
+
+describe("EmailPlatformFields — Microsoft Graph", () => {
+  const BASE = { connection: "graph-mail", address: "support@example.com", mailbox: "support@example.com" };
+
+  it.each([["trigger"], ["conversation"]])("in %s mode hides the SMTP relay and S/MIME, and keeps the sender name", (mode) => {
+    renderWithProviders(
+      <EmailPlatformFields advancedOpen platformConfig={{ ...BASE, mode, transport: "graph" }} onChange={vi.fn()} onEmailControlChange={vi.fn()} />,
+    );
+    expect(screen.getByTestId("email-sending-section")).toBeInTheDocument();
+    expect(screen.queryByTestId("email-smtp-host")).toBeNull();
+    expect(screen.queryByTestId("email-smtp-port")).toBeNull();
+    expect(screen.queryByTestId("email-smtp-trigger-hint")).toBeNull();
+    expect(screen.queryByTestId("email-smime-section")).toBeNull();
+    expect(screen.getByTestId("email-from-name")).toBeInTheDocument();
+  });
+
+  it("switching to Graph drops S/MIME, which the form then hides, and keeps the other email controls", async () => {
+    const user = userEvent.setup();
+    const onEmailControlChange = vi.fn();
+    renderWithProviders(
+      <EmailPlatformFields advancedOpen platformConfig={{ ...BASE, mode: "conversation" }} onChange={vi.fn()}
+        emailControl={{ smime: { sign: "required", connection: "cert" }, replyReview: "always" }} onEmailControlChange={onEmailControlChange} />,
+    );
+    await user.selectOptions(screen.getByTestId("email-transport"), "graph");
+    expect(onEmailControlChange).toHaveBeenCalledExactlyOnceWith({ replyReview: "always" });
+  });
+
+  it("the same form over IMAP shows the relay and S/MIME", () => {
+    renderWithProviders(
+      <EmailPlatformFields advancedOpen platformConfig={{ ...BASE, mode: "trigger" }} onChange={vi.fn()} onEmailControlChange={vi.fn()} />,
+    );
+    expect(screen.getByTestId("email-smtp-host")).toBeInTheDocument();
+    expect(screen.getByTestId("email-smtp-port")).toBeInTheDocument();
+    expect(screen.getByTestId("email-smtp-trigger-hint")).toBeInTheDocument();
+    expect(screen.getByTestId("email-smime-section")).toBeInTheDocument();
+  });
 });

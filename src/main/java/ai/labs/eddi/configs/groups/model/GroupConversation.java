@@ -126,7 +126,12 @@ public class GroupConversation {
     // user's document library. Not folded into v9, although no release has v9
     // either: v9 builds without the field are deployed from main, and only a higher
     // version makes them refuse. Identity hop: a v9 document has no mark.
-    public static final int CURRENT_SCHEMA_VERSION = 10;
+    // v11: emailApprovalGate. Resume-consumed: a pod that drops it re-saves a
+    // gated discussion without its gate, and the member turns after the resume run
+    // their calls ungated. Not folded into v10, although no release has v10 either:
+    // v10 builds without the field are deployed from main, and only a higher
+    // version makes them refuse. Identity hop: a v10 document has no gate.
+    public static final int CURRENT_SCHEMA_VERSION = 11;
     /**
      * The version a stored document claims when its JSON carries no
      * {@code schemaVersion} key — i.e. it was written before F6 existed, which is
@@ -299,6 +304,13 @@ public class GroupConversation {
      * §5.3). An old document reads as untainted.
      */
     private String origin;
+    /**
+     * The email approval gate ({@code EmailApprovalGate}, its sticky form) every
+     * member turn and nested discussion runs under, or {@code null} for none: set
+     * when the team cadence that started the discussion carries one, because a turn
+     * a mail started added or edited it. Resume-consumed (schema 11).
+     */
+    private Map<String, Object> emailApprovalGate;
     /**
      * Whether a conversation an A2A peer reached delegated this discussion: every
      * member conversation and nested discussion is then a peer's too, and gets no
@@ -914,7 +926,7 @@ public class GroupConversation {
      * @param targetAgentId
      *            who this entry addresses (for CRITIQUE), null if broadcast
      * @param signature
-     *            Base64-encoded Ed25519 signature if the agent has
+     *            Base64-encoded signature if the agent has
      *            {@code signInterAgentMessages=true}, null otherwise
      * @param signatureNonce
      *            UUID nonce for replay protection (null if unsigned)
@@ -1886,6 +1898,17 @@ public class GroupConversation {
     public void setOrigin(String origin) {
         if (this.origin == null) {
             this.origin = origin;
+        }
+    }
+
+    public Map<String, Object> getEmailApprovalGate() {
+        return emailApprovalGate;
+    }
+
+    /** Sets the gate once: a set gate is never cleared, like {@link #setOrigin}. */
+    public void setEmailApprovalGate(Map<String, Object> emailApprovalGate) {
+        if (this.emailApprovalGate == null) {
+            this.emailApprovalGate = emailApprovalGate;
         }
     }
 

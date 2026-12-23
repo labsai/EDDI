@@ -107,12 +107,12 @@ class AgentSigningServiceAlgorithmTest {
         }
 
         @Test
-        @DisplayName("the default algorithm of a generated key is Ed25519")
-        void defaultIsEd25519() throws Exception {
+        @DisplayName("the default algorithm of a generated key is ML-DSA-65")
+        void defaultIsMlDsa65() throws Exception {
             var generated = service.generateKey(TENANT, AGENT, 1);
 
-            assertSame(SignatureAlgorithm.ED25519, service.algorithmOf(generated.publicKeyB64()));
-            assertTrue(AgentSigningService.isEd25519PublicKey(generated.publicKeyB64()));
+            assertSame(SignatureAlgorithm.ML_DSA_65, service.algorithmOf(generated.publicKeyB64()));
+            assertFalse(AgentSigningService.isEd25519PublicKey(generated.publicKeyB64()));
         }
 
         @Test

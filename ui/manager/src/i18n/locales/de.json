@@ -1212,10 +1212,10 @@
     "strategyTruncate": "Abschneiden (harter Schnitt)",
     "summarizationPrompt": "Benutzerdefinierter Zusammenfassungs-Prompt (optional)",
     "summarizationPromptPlaceholder": "Leer lassen, um den strukturierten Standard-Prompt zu verwenden, der Ziele, Entscheidungen, Begründungen und Tonfall bewahrt.",
-    "summarizeInfoBanner": "Der Summarizer verwendet denselben Anbieter und API-Schlüssel wie diese Aufgabe. Nur der Modellname wird gegen eine günstigere Variante ausgetauscht (z. B. gpt-4o-mini).",
+    "summarizeInfoBanner": "Der Summarizer verwendet denselben Anbieter und API-Schlüssel wie diese Aufgabe. Nur der Modellname wird gegen eine günstigere Variante ausgetauscht (z. B. gpt-6-luna).",
     "summarizerModel": "Summarizer-Modell",
     "summarizerModelHint": "(fällt bei leerem Feld auf Abschneiden zurück)",
-    "summarizerModelPlaceholder": "z. B. gpt-4o-mini",
+    "summarizerModelPlaceholder": "z. B. gpt-6-luna",
     "summaryModel": "Zusammenfassungs-Modell",
     "summaryProvider": "Zusammenfassungs-Anbieter",
     "summaryProviderHint": "Verwenden Sie ein günstiges/schnelles Modell für die Zusammenfassung",
@@ -2719,7 +2719,6 @@
       "sitemapUrlsSitemapHint": "Erforderlich, durch Kommas getrennt. Die Website ist der Ursprung der ersten Sitemap; Sitemaps aus robots.txt und Sitemap-Indizes werden ebenfalls gelesen",
       "switchTypeTitleOther": "Typ dieser Quelle ändern?",
       "switchTypeConfirmOther": "Typ ändern",
-
       "switchTypeDescriptionContent": "Beim Speichern wird alles gelöscht, was die Wissensbasis aus dieser Quelle gelernt hat, und der neue Typ beginnt von vorn. Das kann nicht rückgängig gemacht werden.",
       "typeSharePoint": "SharePoint",
       "typeSharePointHint": "Eine SharePoint-Dokumentbibliothek über Microsoft Graph lesen, danach nur noch Änderungen",
@@ -2797,7 +2796,7 @@
       "media": "Medien",
       "mediaCounts": "{{segments}} Bilder indexiert, {{companionFailed}} ohne Beschreibung, {{skipped}} übersprungen",
       "mediaCallsLabel": "Medienaufrufe",
-      "mediaCalls": "{{nativeEmbeds}} Bild-Embeddings und {{captionCalls}} Beschreibungsaufrufe, nicht in den geschätzten Kosten; {{captionsPending}} Beschreibungen stehen für den nächsten Lauf aus",
+      "mediaCalls": "{{nativeEmbeds}} Bild-Embeddings und {{captionCalls}} Beschreibungsaufrufe; {{captionsPending}} Beschreibungen stehen für den nächsten Lauf aus",
       "feedStarted": "Die ganze Quelle wurde aufgelistet, und ihre Änderungen werden ab einem Zeitpunkt vor der Auflistung gelesen",
       "feedNotStarted": "Die gesamte Quelle wurde aufgelistet, aber es konnte kein Ausgangspunkt zum Lesen ihrer Änderungen festgelegt werden; der nächste Lauf versucht es erneut",
       "feedApplied": "Nur die Änderungen seit dem letzten Lauf gelesen ({{changes}} im Feed); nichts wurde aufgelistet",
@@ -3754,7 +3753,6 @@
     "duplicated": "Kanal dupliziert"
   },
   "channelDetail": {
-    "targetsBroughtBack": "Die gespeicherte Integration hat das Ziel {{targets}} nicht mehr, Ihr ungespeichertes Routing enthält es aber noch: Speichern würde es wiederherstellen. Prüfen Sie vor dem Speichern die Ziele.",
     "saveSuccess": "Kanal gespeichert",
     "addTarget": "Ziel hinzufügen",
     "addTrigger": "Trigger hinzufügen…",
@@ -4534,7 +4532,7 @@
     "keyPlaceholder": "z. B. default-model",
     "keyError": "Nur Buchstaben, Ziffern, Punkte, Unterstriche und Bindestriche.",
     "valueLabel": "Wert",
-    "valuePlaceholder": "z. B. gpt-4.1",
+    "valuePlaceholder": "z. B. gpt-6.2-sol",
     "valueWarning": "Werte sind in der Oberfläche und in Logs sichtbar. Verwenden Sie für sensible Daten den Secrets-Vault.",
     "descriptionLabel": "Beschreibung (optional)",
     "descriptionPlaceholder": "Optionale Beschreibung …",
@@ -6272,7 +6270,11 @@
       "consultableObserver": "Ein Beobachter kann nicht konsultiert werden; nur ein adressierbares Ziel.",
       "smimeConnectionRequired": "Signierung „required“ braucht eine Signaturverbindung: ohne sie würde jede ausgehende Mail zurückgehalten.",
       "smimeConnectionInvalid": "Ein Verbindungsname enthält nur Buchstaben, Ziffern, '.', '_' und '-'.",
-      "smimeNeedsSmtpHost": "Die Signatur gilt für Mail, die über das SMTP-Relay gesendet wird: Tragen Sie einen SMTP-Host ein oder schalten Sie das Signieren aus."
+      "smimeNeedsSmtpHost": "Die Signatur gilt für Mail, die über das SMTP-Relay gesendet wird: Tragen Sie einen SMTP-Host ein oder schalten Sie das Signieren aus.",
+      "graphMoveRequired": "Microsoft Graph verschiebt verarbeitete Mails in einen Ordner: Wählen Sie einen.",
+      "mailboxInvalid": "Geben Sie die Adresse des Postfachs oder seine Entra-Objekt-ID ein.",
+      "canaryInvalid": "Geben Sie die Adresse des Kanarien-Postfachs oder seine Entra-Objekt-ID ein.",
+      "canarySameMailbox": "Das Kanarien-Postfach muss ein anderes sein: eines, das die App nicht lesen dürfen soll."
     },
     "warning": {
       "openTrigger": "Gespeichert, aber jeder im Internet kann diesen Agenten auslösen: Es gibt keine Absender-Allowlist, und nicht authentifizierte E-Mails werden verarbeitet.",
@@ -6295,7 +6297,10 @@
       "anonymousTools": "Gespeichert. Nicht authentifizierte Mails werden verarbeitet: sie laufen anonym mit allen Tools des Ziel-Agenten. Nicht authentifizierte, aus der Prüfung freigegebene Mails nie – sie sind auf schreibgeschützte Tools beschränkt.",
       "addressedNeedsSignedTo": "Gespeichert, aber „Nur E-Mails, die {{productName}} adressieren“ liest nur das An, das der Mailanbieter des Absenders signiert. Eine erste E-Mail an das Postfach von einem Absender, dessen Anbieter das An nicht signiert, wird als nicht adressiert vermerkt und bleibt unbeantwortet.",
       "guardedPathForeignHost": "Gespeichert, aber ein Agent, den diese Integration anspricht, hat einen HTTP-Aufruf, der auf dem Host eines anderen Systems in einen Pfad schreibt, den der E-Mail-Eskalationsschutz schützt. Einem durch eine E-Mail gestarteten Turn wird dieser Aufruf bei der Ausführung verweigert.",
-      "replyAudienceThread": "Gespeichert. Antworten gehen in Kopie an die erlaubten Empfänger des Threads: Was der Agent nachschlägt, erreicht auch sie, und diese Integration speichert kein Langzeitgedächtnis pro Person."
+      "replyAudienceThread": "Gespeichert. Antworten gehen in Kopie an die erlaubten Empfänger des Threads: Was der Agent nachschlägt, erreicht auch sie, und diese Integration speichert kein Langzeitgedächtnis pro Person.",
+      "graphCanaryReadable": "Gespeichert, aber die App kann das Kanarien-Postfach lesen: Ihre Mail-Berechtigung ist nicht auf dieses Postfach beschränkt. Entfernen Sie jede Entra-Mail.*-Zustimmung und beschränken Sie die Exchange-Rolle auf dieses Postfach; Rollenänderungen werden erst nach bis zu 2 Stunden wirksam.",
+      "graphCanaryUnchecked": "Gespeichert, aber das Kanarien-Postfach konnte nicht geprüft werden (nicht gefunden, oder Graph ist fehlgeschlagen), daher wurde die Beschränkung auf das Postfach nicht getestet.",
+      "graphNoCanary": "Gespeichert. Geben Sie ein Kanarien-Postfach an, um zu testen, dass die App nur dieses Postfach lesen kann: Ohne eines prüft nichts die Beschränkung."
     },
     "defaultTargetHint": "Das Standardziel erhält jede E-Mail, deren Plus-Tag (invoices+urgent@…) oder Betreff zu keinem Trigger eines anderen Ziels passt. Weitere Ziele können Sie nach dem Erstellen hinzufügen.",
     "triggerLabel": "Plus-Tags oder Betreffwörter",
@@ -6358,7 +6363,7 @@
     "targetAddresses": "Adressen",
     "targetAddressesHint": "E-Mails an eine dieser Adressen in An oder Cc gehen zuerst hierher. Jede muss ein Alias der Integration oder eine Plus-Adresse ihres Postfachs sein (invoices+finance@…).",
     "targetAllowedSenders": "Erlaubte Absender für dieses Ziel",
-    "targetAllowedSendersHint": "Wenn gesetzt, erreichen nur authentifizierte Absender, die einem dieser Muster entsprechen, dieses Ziel — gleich, wie die E-Mail geleitet wurde. Alle anderen werden abgewiesen, nie stattdessen an das Standardziel geleitet.",
+    "targetAllowedSendersHint": "Wenn gesetzt, erreichen nur authentifizierte Absender, die einem dieser Muster entsprechen, dieses Ziel — gleich, wie die E-Mail geleitet wurde. Alle anderen werden abgewiesen, nie stattdessen an das Standardziel geleitet. Ausgenommen ist die Antwort des Empfängers eines Versands an Dritte.",
     "approval": {
       "policyLabel": "Freigabe vor dem Handeln",
       "policy": {
@@ -6450,7 +6455,16 @@
       "internalDomainsLabel": "Interne Domains",
       "internalDomainsHint": "Domains, deren Adressen als intern gelten, etwa contoso.com oder *.contoso.com (nur Subdomains). Ohne Eintrag ist jeder Empfänger extern.",
       "internalDomainInvalid": "Geben Sie eine Domain wie contoso.com ein, oder *.contoso.com für ihre Subdomains."
-    }
+    },
+    "transport": "Übertragungsweg",
+    "transportImap": "IMAP und SMTP",
+    "transportGraph": "Microsoft Graph (für Exchange Online)",
+    "graphConnectionHint": "Erforderlich. Der Name einer OAUTH2_CLIENT_CREDENTIALS-Verbindung zu Microsoft Graph (ein Zertifikat oder ein Client-Secret), deren Allowlist https://graph.microsoft.com enthält.",
+    "mailbox": "Graph-Postfach",
+    "mailboxHint": "Optional. Der User Principal Name oder die Objekt-ID des zu lesenden Postfachs, wenn sie von der Postfachadresse abweicht.",
+    "canaryMailbox": "Kanarien-Postfach",
+    "canaryMailboxHint": "Empfohlen. Ein Postfach, das die App nicht lesen dürfen soll; beim Speichern wird gewarnt, wenn sie es kann.",
+    "graphSendNote": "Antworten werden über Microsoft Graph (sendMail) aus dem Postfach gesendet und in dessen „Gesendete Elemente“ abgelegt; kein SMTP-Server ist beteiligt."
   },
   "emailSenders": {
     "loading": "Absenderlisten werden geladen…",
@@ -6535,6 +6549,8 @@
     "saveFirst": "Speichern oder verwerfen Sie zuerst die Änderungen in der Ansicht Einstellungen; jeder Abschnitt hier wird für sich angewendet.",
     "saved": "Als Version {{version}} gespeichert.",
     "conflict": "Jemand hat diese Integration inzwischen geändert. Sie wurde neu geladen, Ihre Änderungen blieben erhalten; prüfen Sie sie und wenden Sie sie erneut an.",
+    "targetsRemoved": "In der gespeicherten Version entfernt, umbenannt oder einem anderen Agenten zugewiesen, aber noch in Ihren ungespeicherten Einstellungen: {{targets}}. Speichern schreibt Ihre Fassung zurück; prüfen Sie sie vorher.",
+    "approvalReplaced": "Ein inzwischen gespeicherter Freigabewert hat den abweichenden Wert ersetzt, den Sie in den Einstellungen gesetzt hatten, für: {{targets}}. Prüfen Sie sie im Tab Mail-Steuerung.",
     "discard": "Verwerfen",
     "senders": {
       "title": "Absenderlisten",
@@ -6548,6 +6564,7 @@
       "title": "Freigabe vor dem Handeln",
       "description": "Pro Agenten-Ziel: welche Mail-Durchläufe auf eine Person warten, bevor der Agent handelt.",
       "apply": "Freigabe-Änderungen anwenden",
+      "unmatched": "Ihre nicht angewendeten Freigabe-Änderungen passen zu keinem gespeicherten Ziel mehr, weil es umbenannt, entfernt oder einem anderen Agenten zugewiesen wurde: {{targets}}. Nehmen Sie die Änderung am aktuellen Ziel erneut vor oder verwerfen Sie sie.",
       "noTargets": "Noch keine Ziele: Fügen Sie eines in der Ansicht Einstellungen hinzu.",
       "unnamed": "Unbenanntes Ziel",
       "groupTarget": "Ein Gruppenziel hat kein E-Mail-Freigabetor; es gelten die Freigaben seiner Mitglieder."
@@ -6636,13 +6653,13 @@
         "sendOut": {
           "off": "Keine Mail geht an Dritte.",
           "unreachable": "Der Versand an Dritte ist an, aber keine Rolle darf ihn anfordern oder kein Ziel ist ein Versandziel, daher wird nichts gesendet.",
-          "repliesToEarlier": "Eine authentifizierte Antwort auf eine früher gesendete Mail erreicht innerhalb des Antwortfensters weiterhin eine eigene Konversation ohne Werkzeuge und wartet auf Freigabe, bevor der Agent läuft. Der Agent, der sie gesendet hat, muss noch ein Ziel dieser Integration sein.",
+          "repliesToEarlier": "Eine authentifizierte Antwort auf eine früher gesendete Mail erreicht innerhalb des Antwortfensters, solange der sendende Agent noch ein Ziel ist, weiterhin eine eigene Konversation ohne Werkzeuge und wartet auf Freigabe, bevor der Agent läuft. Die eigene Absenderliste eines Ziels gilt dafür nicht.",
           "on": "Versand-Agenten dürfen nur Adressen der Empfängerliste anschreiben, auf Bitte von {{roles}}; jeder Versand außerhalb der internen Domains wird von einer Person freigegeben.",
           "internalEvery": "Auch jeder interne Versand wird freigegeben.",
           "internalNever": "Interne Sendungen brauchen keine Freigabe.",
           "internalNew": "Die erste Sendung an eine interne Adresse wird freigegeben.",
           "cap": "Tageslimit für Sendungen: {{n}}.",
-          "replies": "Die Antwort eines Empfängers erreicht eine eigene Unterhaltung ohne Werkzeuge, auch von außerhalb der Positivliste, und wartet auf Freigabe, bevor der Agent läuft."
+          "replies": "Die Antwort eines Empfängers erreicht eine eigene Unterhaltung ohne Werkzeuge, auch von außerhalb der Positivliste, und wartet auf Freigabe, bevor der Agent läuft. Die eigene Absenderliste eines Ziels gilt dafür nicht."
         }
       }
     },

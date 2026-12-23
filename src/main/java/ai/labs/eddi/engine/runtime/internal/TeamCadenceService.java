@@ -27,6 +27,7 @@ import ai.labs.eddi.engine.groups.budget.TeamBudgetService;
 import ai.labs.eddi.engine.internal.GroupConversationService;
 import ai.labs.eddi.engine.internal.groups.GroupSigningGuard.RecordedFeedback;
 import ai.labs.eddi.engine.runtime.internal.handoff.HandoffLineage;
+import ai.labs.eddi.engine.security.EmailApprovalGate;
 import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.engine.lifecycle.model.ControlSignal;
 import ai.labs.eddi.modules.templating.ITemplatingEngine;
@@ -341,9 +342,14 @@ public class TeamCadenceService {
             // every member conversation inherits it from there.
             String runOrigin = originOf(pulled);
             List<TaskDefinition> taskDefinitions = toTaskDefinitions(pulled, descriptions);
+            // The email approval gate of a cadence a mail-started turn added or edited:
+            // the discussion carries it and hands it to every member turn, so their
+            // tool calls and rule-driven calls are gated. Bound like the taint, for
+            // createGroupConversation to stamp.
             GroupConversationService.CadenceDiscussion prepared = TurnOrigin.callWith(runOrigin,
-                    () -> groupConversationService.prepareCadenceDiscussion(groupId, question, userId, taskDefinitions,
-                            cadence.maxCostPerRun(), null));
+                    () -> EmailApprovalGate.callWithDiscussionGate(EmailApprovalGate.carriedIn(metadata),
+                            () -> groupConversationService.prepareCadenceDiscussion(groupId, question, userId, taskDefinitions,
+                                    cadence.maxCostPerRun(), null)));
             GroupConversation gc = prepared.conversation();
             HandoffLineage.stamp(gc, pulled, workspace);
 
