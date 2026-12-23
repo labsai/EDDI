@@ -1,0 +1,18 @@
+## ✨ feat(config-changes): read a configuration's change history (2026-12-23)
+
+**Repo:** EDDI (`feat/config-history-ui`)
+
+### What changed and why
+
+EDDI records every configuration change, but the rows could only be read in the database.
+
+- **`GET /{store}/{collection}/{id}/changes?index=&limit=`** on every configuration store, one default method on `IRestVersionInfo`. Newest first, bounded by the shared page limits, `eddi-admin` or `eddi-editor`, and at least VIEW on the resource.
+- **Redaction as the plan sets it (§8).** VIEW reads kind, time, version, origin and the author's directory name. EDIT also reads the note, client, detail, changeset and the version numbers. Only an administrator reads the raw principal. `redacted` tells "not shown" from "none given".
+- **`GET /workspaces` gains `changeNotes`** (`mode`, `maxLength`), so the Manager knows whether to ask for a reason. The plan asks for an existing endpoint, and the Manager already loads this one before it saves anything.
+
+### Design decisions
+
+- One default method instead of sixteen copies. A default method cannot inject, so it looks up `ConfigChangeHistory`, which is marked `@Unremovable`.
+- A person the directory does not know is left unnamed for an editor. The raw principal is never the fallback.
+
+**Files:** [`ConfigChangeHistory.java`](../../src/main/java/ai/labs/eddi/configs/changes/ConfigChangeHistory.java), [`IRestVersionInfo.java`](../../src/main/java/ai/labs/eddi/configs/IRestVersionInfo.java), [`config-change-history.md`](../config-change-history.md)

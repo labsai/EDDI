@@ -13,7 +13,6 @@ import ai.labs.eddi.datastore.IResourceStore.ResourceNotFoundException;
 import ai.labs.eddi.datastore.IResourceStore.ResourceStoreException;
 import ai.labs.eddi.engine.security.OwnershipValidator;
 import ai.labs.eddi.engine.security.ReservedPrincipals;
-import ai.labs.eddi.engine.security.spaces.directory.DirectoryUser;
 import ai.labs.eddi.engine.security.spaces.directory.UserDirectory;
 import io.quarkus.security.ForbiddenException;
 import io.quarkus.security.identity.SecurityIdentity;
@@ -25,8 +24,10 @@ import org.jboss.logging.Logger;
 import java.util.LinkedHashSet;
 import java.util.Collection;
 import java.util.Date;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
@@ -816,11 +817,24 @@ public class ResourceAccessGuard {
     }
 
     private String ownerLabel(String ownerId) {
-        if (directory == null || ownerId == null || ownerId.isBlank()) {
+        if (ownerId == null || ownerId.isBlank()) {
             return null;
         }
-        DirectoryUser owner = directory.lookup(List.of(ownerId)).get(ownerId);
-        return owner == null ? null : owner.label();
+        return principalLabels(List.of(ownerId)).get(ownerId);
+    }
+
+    /**
+     * How to show these principals by name, as {@code ownerName} does: the
+     * directory's label for each one it knows. A principal it does not know is
+     * absent from the answer, never answered with the raw principal.
+     */
+    public Map<String, String> principalLabels(Collection<String> principals) {
+        Map<String, String> labels = new HashMap<>();
+        if (directory == null || principals == null || principals.isEmpty()) {
+            return labels;
+        }
+        directory.lookup(principals).forEach((principal, user) -> labels.put(principal, user.label()));
+        return labels;
     }
 
     /** The caller's principal name, or {@code null} when unauthenticated. */

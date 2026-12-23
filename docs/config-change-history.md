@@ -2,7 +2,7 @@
 
 Every write to an agent's configuration creates a new version. EDDI records who made each version, how the change arrived, when, and, if the author gave one, why. The record is an append-only change log, kept apart from the configurations and their descriptors.
 
-> **Status:** recording is in place. Reading the history through REST, MCP and the Manager follows in later releases. Until then the rows can be read in the database: the `configchanges` collection on MongoDB, the `config_changes` table on PostgreSQL. The plan is [`planning/config-change-tracking-plan.md`](../planning/config-change-tracking-plan.md).
+> **Status:** recording, and reading one resource's history through REST and the Manager, are in place. Reading it through MCP, and a view that groups an agent's versions by action, follow later. The rows are in the `configchanges` collection on MongoDB and the `config_changes` table on PostgreSQL. The plan is [`planning/config-change-tracking-plan.md`](../planning/config-change-tracking-plan.md).
 
 ## What a row holds
 
@@ -25,6 +25,26 @@ One row per event:
 | `compatible` | For an agent save, its `compatible` flag |
 
 Rows outlive their resource, a permanent delete included. Nothing updates or deletes them.
+
+## Reading the history
+
+```http
+GET /llmstore/llms/6740832a2b0f614abcaee7a1/changes?index=0&limit=20
+```
+
+Every configuration store answers `GET /{store}/{collection}/{id}/changes`: that resource's rows, newest first. `index` is the page number from 0, `limit` the rows a page (20 by default). It needs the `eddi-admin` or `eddi-editor` role, and with [workspaces](workspaces.md) enforced at least view access to the resource. How much of a row comes back depends on the caller:
+
+| Caller | Sees |
+| --- | --- |
+| View access | `kind`, `at`, `resourceVersion`, `origin` and `actorLabel` |
+| Edit access | also `note`, `client`, `via`, `changesetId`, `basedOnVersion`, `restoredFrom` and `compatible` |
+| `eddi-admin` | also `actor`, the raw principal |
+
+- `actorLabel` is the name the user directory knows the person by, or `system` or `anonymous`. The directory knows people who signed in while ownership is recorded. A person it does not know has no label.
+- `redacted` is `true` when the caller has view access only, so a missing `note` then means "not shown", not "none given". Other absent fields are fields the row does not have.
+- The list outlives the resource. An unknown id answers an empty list.
+
+In the Manager, **Change history** on an agent, a workflow, a configuration, a group, a channel or a connection shows the same list. On the first three, a version opens from there.
 
 ## Giving a reason
 
