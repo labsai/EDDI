@@ -728,8 +728,9 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
             library.audit().searched(actor(), Surface.REST, space.spaceId(), matched.size());
         }
         List<LibraryDocumentView> items = new ArrayList<>();
+        Integer retentionDays = teamRetentionDays(space);
         for (int i = from; i < matched.size() && items.size() < size; i++) {
-            items.add(teamView(caller, space, matched.get(i)));
+            items.add(teamView(caller, space, matched.get(i), retentionDays));
         }
         return new LibraryDocumentPage(items, from, size, matched.size(), scanned.truncated());
     }
@@ -792,6 +793,8 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
         }
         LibraryEntry moved;
         try {
+            // Like an add: the team is noted before a document goes into its library.
+            teams.settings().noteTeam(to);
             moved = store.moveOwner(entry.storageRef(), from.ownerKey(), new OwnerRef(OwnerScope.TEAM, to.ownerKey(), null));
         } catch (AttachmentQuotaExceededException e) {
             library.countRefusal(Reason.LIBRARY_FULL);
@@ -909,12 +912,29 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
     /**
      * The view of a team document; the contributor's name only for a member of the
      * team — an administrator who is not one sees none. {@code expiresAt} is the
-     * purge date of a removed document; an active team document is not expired by
-     * schedule, so it shows none.
+     * purge date of a removed document, and of an active one its last opening plus
+     * the shorter of its own and the team's retention.
      */
     private LibraryDocumentView teamView(TeamCaller caller, TeamSpace space, LibraryEntry entry) {
+        return teamView(caller, space, entry, teamRetentionDays(space));
+    }
+
+    /**
+     * The team's effective retention; {@code null} when it cannot be read, and no
+     * date is then shown.
+     */
+    private Integer teamRetentionDays(TeamSpace space) {
+        try {
+            return teams.settings().effective(space).retentionDays();
+        } catch (RuntimeException e) {
+            LOGGER.debugf("Could not read a team library's retention: %s", e.getClass().getSimpleName());
+            return null;
+        }
+    }
+
+    private LibraryDocumentView teamView(TeamCaller caller, TeamSpace space, LibraryEntry entry, Integer teamRetentionDays) {
         String contributedBy = caller.isMember(space) ? teams.contributorLabel(entry.contributedBy()) : null;
-        Instant expiresAt = entry.removedAt() != null ? purgeAt(entry) : null;
+        Instant expiresAt = entry.removedAt() != null ? purgeAt(entry) : teamExpiresAt(entry, teamRetentionDays);
         return LibraryDocumentView.team(entry, space, processingState(entry.storageRef()), expiresAt, contributedBy);
     }
 
@@ -959,6 +979,17 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
             throw unavailable("The document library could not be read right now.");
         }
         return entry.orElseThrow(RestDocumentLibrary::notFound);
+    }
+
+    /** As {@code IAttachmentStore.expiredOfTeam} decides it. */
+    private static Instant teamExpiresAt(LibraryEntry entry, Integer teamRetentionDays) {
+        if (teamRetentionDays == null || entry.lastAccessedAt() == null) {
+            return null;
+        }
+        int own = entry.retentionDays() != null ? Math.max(0, entry.retentionDays()) : 0;
+        int team = Math.max(0, teamRetentionDays);
+        int days = own == 0 || team == 0 ? Math.max(own, team) : Math.min(own, team);
+        return days == 0 ? null : entry.lastAccessedAt().plus(Duration.ofDays(days));
     }
 
     private LibraryDocumentView view(LibraryEntry entry) {

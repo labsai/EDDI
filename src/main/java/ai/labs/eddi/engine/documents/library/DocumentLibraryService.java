@@ -19,6 +19,7 @@ import ai.labs.eddi.engine.documents.EffectiveDocumentsConfig;
 import ai.labs.eddi.engine.documents.library.LibraryIdentity.LibraryUser;
 import ai.labs.eddi.engine.documents.library.audit.DocumentLibraryAudit;
 import ai.labs.eddi.engine.documents.library.audit.DocumentLibraryAudit.Surface;
+import ai.labs.eddi.engine.documents.library.team.TeamLibrarySettingsService;
 import ai.labs.eddi.engine.documents.library.team.TeamSpace;
 import ai.labs.eddi.engine.hitl.tools.MandatoryApprovalAttribution;
 import ai.labs.eddi.engine.security.TurnOrigin;
@@ -262,6 +263,38 @@ public class DocumentLibraryService {
 
     /** Tests: the memory card writer, or {@code null} for none. */
     private DocumentCardWriter directCardWriter;
+
+    /** CDI: the register of team libraries (WP-5b.3). */
+    @Inject
+    Instance<TeamLibrarySettingsService> teamSettingsInstance;
+    /** Tests: the register, or {@code null} for none. */
+    private TeamLibrarySettingsService directTeamSettings;
+
+    /** Tests: notes teams in {@code settings}. */
+    public DocumentLibraryService withTeamSettings(TeamLibrarySettingsService settings) {
+        this.directTeamSettings = settings;
+        return this;
+    }
+
+    /**
+     * Notes the team before a document goes into its library. Refused as
+     * unavailable when that fails: a library nobody noted could never be told from
+     * one whose team is gone.
+     */
+    private void noteTeam(TeamSpace team) throws LibraryRefusal {
+        TeamLibrarySettingsService settings = directTeamSettings != null
+                ? directTeamSettings
+                : teamSettingsInstance != null && teamSettingsInstance.isResolvable() ? teamSettingsInstance.get() : null;
+        if (settings == null) {
+            return;
+        }
+        try {
+            settings.noteTeam(team);
+        } catch (RuntimeException e) {
+            LOGGER.warnf("Could not note a team library before adding to it: %s", e.getClass().getSimpleName());
+            throw refuse(Reason.UNAVAILABLE, "The file could not be added to the team library right now.");
+        }
+    }
 
     /** CDI: the team library's audit records (WP-5b.2). */
     @Inject
@@ -900,6 +933,7 @@ public class DocumentLibraryService {
         String slugSource = fromFileName ? EXTENSION.matcher(cleanTitle).replaceFirst("") : cleanTitle;
         String approvedBy = approval == null ? null : approval.approvedBy();
         String onBehalfOf = approval == null ? null : approval.onBehalfOf();
+        noteTeam(team);
         LibraryEntry saved;
         try {
             LibraryMeta meta = new LibraryMeta(cleanTitle, QualifiedName.slugOf(slugSource), null, null, approvedBy, onBehalfOf);

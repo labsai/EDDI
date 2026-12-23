@@ -6,6 +6,7 @@ package ai.labs.eddi.engine.memory.rest;
 
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
+import ai.labs.eddi.engine.documents.library.team.TeamGrantPruner;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.Attachment;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentNotFoundException;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentStoreException;
@@ -816,6 +817,18 @@ class RestAttachmentUploadTest {
                     () -> endpoint.listAttachments(INVENTED, mock(AsyncResponse.class)));
 
             verifyNoInteractions(attachmentStore);
+        }
+
+        @Test
+        void aDownloadWithdrawsTheGrantsOfTeamsLeftBeforeItReads() throws Exception {
+            when(conversationAccessGuard.requireExistingConversationOwner("conv-1")).thenReturn("owner-7");
+            endpoint.teamGrantPruner = mock(TeamGrantPruner.class);
+
+            captureAsync(ar -> endpoint.downloadAttachment("conv-1", "ref-1", ar));
+
+            var order = inOrder(endpoint.teamGrantPruner, attachmentStore);
+            order.verify(endpoint.teamGrantPruner).beforeDownload("conv-1", "owner-7");
+            order.verify(attachmentStore).getMetadata("ref-1", "conv-1");
         }
 
         @Test

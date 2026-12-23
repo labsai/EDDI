@@ -37,6 +37,7 @@ import dev.langchain4j.model.chat.response.StreamingChatResponseHandler;
 import dev.langchain4j.model.output.FinishReason;
 import ai.labs.eddi.engine.lifecycle.ConversationEventSink;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import ai.labs.eddi.engine.documents.library.team.TeamGrantPruner;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -56,6 +57,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockingDetails;
@@ -164,6 +167,22 @@ class LlmTaskEmptyInputTest {
 
     private void run(LlmConfiguration.Task task) throws Exception {
         llmTask.execute(memory, new LlmConfiguration(List.of(task)));
+    }
+
+    /**
+     * WP-5b.3: here because this fixture drives the smallest whole task.
+     */
+    @Test
+    @DisplayName("the grants of teams the user has left are withdrawn before the task calls its model")
+    void withdrawsTheGrantsOfTeamsLeft() throws Exception {
+        when(memory.getConversationId()).thenReturn("conv-1");
+        when(memory.getUserId()).thenReturn("alice");
+        llmTask.teamGrantPruner = mock(TeamGrantPruner.class);
+        liveModel();
+        run(greetingTask());
+        var order = inOrder(llmTask.teamGrantPruner, chatModelRegistry);
+        order.verify(llmTask.teamGrantPruner).beforeTurn("conv-1", "alice");
+        order.verify(chatModelRegistry, atLeastOnce()).getOrCreate(anyString(), any(), any());
     }
 
     private static boolean hasConversationalContent(List<ChatMessage> messages) {

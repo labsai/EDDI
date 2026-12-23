@@ -87,7 +87,7 @@ class RestDocumentLibraryTeamTest {
             assertEquals("team", handbook.scope());
             assertEquals("team:engineering", handbook.team());
             assertNull(handbook.agentId());
-            assertNull(handbook.expiresAt(), "no schedule expires a team document");
+            assertNotNull(handbook.expiresAt(), "the reaper deletes it by then (WP-5b.3)");
         }
 
         @Test
@@ -188,6 +188,7 @@ class RestDocumentLibraryTeamTest {
             assertNull(entry.approvedBy(), "a direct add needs no approval, so none is recorded");
             ArgumentCaptor<AuditEntry> audit = ArgumentCaptor.forClass(AuditEntry.class);
             verify(f.ledger).submit(audit.capture());
+            assertEquals("team:engineering", f.settingsStore.record(ENG.ownerKey()).orElseThrow().spaceId(), "the library is noted with its team");
             assertEquals("TEAM_LIBRARY_ADDED", audit.getValue().input().get("action"));
             assertEquals("carol", audit.getValue().userId());
             assertEquals("rest", audit.getValue().output().get("surface"));
@@ -379,7 +380,30 @@ class RestDocumentLibraryTeamTest {
             var removed = f.rest.removeDocument(ENG_DOC, "engineering");
             assertEquals(removed.removedAt().plus(Duration.ofDays(30)), removed.expiresAt());
             var restored = f.rest.restoreDocument(ENG_DOC, "engineering");
-            assertNull(restored.expiresAt());
+            assertEquals(restored.lastAccessedAt().plus(Duration.ofDays(365)), restored.expiresAt(), "the operator's retention");
+        }
+
+        @Test
+        @DisplayName("WP-5b.3: an active team document shows when the shorter of the operator's and the team's retention deletes it")
+        void activeShowsItsRetention() {
+            f.as("carol", "engineering");
+            f.settingsStore.write(ENG.ownerKey(), new TeamLibrarySettings(ENG.spaceId(), null, null, 30, false, null));
+            var listed = f.rest.listDocuments(null, null, null, null, null, "engineering").items();
+            listed.forEach(d -> assertEquals(d.lastAccessedAt().plus(Duration.ofDays(30)), d.expiresAt()));
+            assertEquals(2, listed.size());
+        }
+
+        @Test
+        @DisplayName("WP-5b.3: a move notes the target team, and is refused when that is impossible: an unnoted library is never cleaned up")
+        void moveNotesTheTeam() {
+            f.as("carol", "engineering", "sales");
+            f.settingsStore.failing = true;
+            assertEquals(503, status(() -> f.rest.moveDocument(ENG_DOC, "engineering", new MoveLibraryDocumentRequest("sales"))));
+            f.settingsStore.failing = false;
+            assertTrue(f.store.getLibraryEntry(ENG.ownerKey(), ENG_DOC).isPresent(), "it did not move");
+            assertTrue(f.settingsStore.record(SALES.ownerKey()).isEmpty());
+            f.rest.moveDocument(ENG_DOC, "engineering", new MoveLibraryDocumentRequest("sales"));
+            assertEquals("team:sales", f.settingsStore.record(SALES.ownerKey()).orElseThrow().spaceId());
         }
 
         @Test

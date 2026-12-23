@@ -429,6 +429,11 @@ class LibraryToolsProvider implements ToolSourceProvider {
                 // A discussion that cannot be read has a roster nobody can vouch for.
                 group = teamEnvironment.group(groupConversationId).orElse(GroupFacts.unreadable());
             }
+            // A cadence run is admitted by where its group is filed, not by anybody's
+            // membership: the only way into the library of a team that is gone.
+            if (group != null && group.cadenceRun() && teamEnvironment.orphaned(group.groupSpaceId())) {
+                return TeamLibraryTurn.none();
+            }
             return TeamLibraryTurn.of(new TeamLibraryTurn.Facts(true, teamScope, config.teams(), agentSpace, memory.getUserId(),
                     memory.getResolutionProvenance(), memberSpaceIds, group));
         };

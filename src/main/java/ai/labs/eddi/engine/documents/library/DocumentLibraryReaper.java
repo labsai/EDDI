@@ -20,6 +20,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.function.Consumer;
 import java.util.function.Function;
 
 /**
@@ -31,8 +32,9 @@ import java.util.function.Function;
  * <li><b>Retention:</b> deletes the user-owned documents whose retention ran
  * out ({@link IAttachmentStore#expired}: {@code retentionDays} after the last
  * opening, see {@link LibraryRetention}). A soft-removed document is not among
- * them — the grace period decides for it. A team's document is not among them
- * either: team documents are not expired by schedule yet;</li>
+ * them — the grace period decides for it;</li>
+ * <li><b>Teams:</b> the retention of team documents, and the libraries of teams
+ * whose space no longer exists ({@link TeamLibraryReaper});</li>
  * <li><b>Purge:</b> deletes the soft-removed documents whose removal is older
  * than {@value LibraryRetention#REMOVAL_GRACE_DAYS_PROPERTY} days
  * ({@link IAttachmentStore#removedBefore});</li>
@@ -57,8 +59,9 @@ import java.util.function.Function;
  * makes a pass spin. No step can starve another: each has its own batch budget
  * and its own error handling.
  * <p>
- * Meter: {@value #METER_REAPED}{@code {reason=expired|removed}} counts deleted
- * documents.
+ * Meter:
+ * {@value #METER_REAPED}{@code {reason=expired|removed|team-expired|orphaned}}
+ * counts deleted documents.
  *
  * @since 6.8.0
  */
@@ -79,9 +82,12 @@ public class DocumentLibraryReaper {
      * What one pass did.
      *
      * @param expired
-     *            documents deleted because their retention ran out
+     *            documents, of users and teams, deleted because their retention ran
+     *            out
      * @param purged
      *            soft-removed documents deleted after the grace period
+     * @param orphaned
+     *            documents deleted because their team's space no longer exists
      * @param skipped
      *            documents listed but no longer due (opened, restored, gone) when
      *            read again
@@ -89,10 +95,10 @@ public class DocumentLibraryReaper {
      *            documents whose deletion failed, plus steps that failed; retried
      *            at the next pass
      */
-    public record Result(int expired, int purged, int skipped, int failed) {
+    public record Result(int expired, int purged, int orphaned, int skipped, int failed) {
         /** Whether the pass found nothing to do. */
         public boolean isEmpty() {
-            return expired == 0 && purged == 0 && skipped == 0 && failed == 0;
+            return expired == 0 && purged == 0 && orphaned == 0 && skipped == 0 && failed == 0;
         }
     }
 
@@ -101,6 +107,12 @@ public class DocumentLibraryReaper {
     private final DocumentSettings settings;
     private final MeterRegistry meterRegistry;
     private final Clock clock;
+
+    /** CDI: the team libraries' part of a pass (WP-5b.3). */
+    @Inject
+    Instance<TeamLibraryReaper> teamReaperInstance;
+    /** Tests: that part, or {@code null} for none. */
+    private TeamLibraryReaper directTeamReaper;
 
     @Inject
     public DocumentLibraryReaper(Instance<IAttachmentStore> attachmentStore, DocumentSettings settings, MeterRegistry meterRegistry) {
@@ -120,6 +132,18 @@ public class DocumentLibraryReaper {
         this.clock = clock != null ? clock : Clock.systemUTC();
     }
 
+    /** Tests: with the team libraries' part. */
+    public DocumentLibraryReaper withTeams(TeamLibraryReaper teams) {
+        this.directTeamReaper = teams;
+        return this;
+    }
+
+    private TeamLibraryReaper teams() {
+        return directTeamReaper != null || teamReaperInstance == null || !teamReaperInstance.isResolvable()
+                ? directTeamReaper
+                : teamReaperInstance.get();
+    }
+
     private IAttachmentStore store() {
         if (storeInstance != null) {
             return storeInstance.isResolvable() ? storeInstance.get() : null;
@@ -127,34 +151,45 @@ public class DocumentLibraryReaper {
         return directStore;
     }
 
-    /** One pass: retention, then the purge. Never throws. */
+    /** One pass: retention, the purge, the teams. Never throws. */
     public Result reap() {
         IAttachmentStore store = store();
         if (store == null) {
-            return new Result(0, 0, 0, 0);
+            return new Result(0, 0, 0, 0, 0);
         }
         Instant now = clock.instant();
         Counts expired = new Counts();
         Counts purged = new Counts();
         try {
-            step(store, "expired", offset -> store.expired(now, offset, BATCH), DocumentLibraryReaper::stillExpired, expired);
+            step(store, meterRegistry, "expired", offset -> store.expired(now, offset, BATCH), DocumentLibraryReaper::stillExpired, expired,
+                    new Budget(MAX_BATCHES), deleted -> {
+                    });
         } catch (RuntimeException e) {
             LOGGER.warnf("Library retention step failed; retried at the next pass: %s", e.getClass().getSimpleName());
             expired.failed++;
         }
         try {
             Instant cutoff = now.minus(Duration.ofDays(settings.libraryRemovalGraceDays()));
-            step(store, "removed", offset -> store.removedBefore(cutoff, offset, BATCH), DocumentLibraryReaper::stillRemoved, purged);
+            step(store, meterRegistry, "removed", offset -> store.removedBefore(cutoff, offset, BATCH), DocumentLibraryReaper::stillRemoved, purged,
+                    new Budget(MAX_BATCHES), deleted -> {
+                    });
         } catch (RuntimeException e) {
             LOGGER.warnf("Library purge step failed; retried at the next pass: %s", e.getClass().getSimpleName());
             purged.failed++;
         }
+        Counts teamExpired = new Counts();
+        Counts orphaned = new Counts();
+        TeamLibraryReaper teams = teams();
+        if (teams != null) {
+            teams.reap(store, now, teamExpired, orphaned);
+        }
         int failedSweeps = sweepPendingBytes(store) ? 0 : 1;
-        Result result = new Result(expired.deleted, purged.deleted, expired.skipped + purged.skipped,
-                expired.failed + purged.failed + failedSweeps);
+        Result result = new Result(expired.deleted + teamExpired.deleted, purged.deleted, orphaned.deleted,
+                expired.skipped + purged.skipped + teamExpired.skipped + orphaned.skipped,
+                expired.failed + purged.failed + teamExpired.failed + orphaned.failed + failedSweeps);
         if (!result.isEmpty()) {
-            LOGGER.infof("Library reaper: %d expired and %d removed documents deleted, %d skipped, %d failed", result.expired(),
-                    result.purged(), result.skipped(), result.failed());
+            LOGGER.infof("Library reaper: %d expired, %d removed and %d orphaned documents deleted, %d skipped, %d failed", result.expired(),
+                    result.purged(), result.orphaned(), result.skipped(), result.failed());
         }
         return result;
     }
@@ -185,10 +220,33 @@ public class DocumentLibraryReaper {
         }
     }
 
-    private static final class Counts {
+    static final class Counts {
         int deleted;
         int skipped;
         int failed;
+
+        void add(Counts other) {
+            deleted += other.deleted;
+            skipped += other.skipped;
+            failed += other.failed;
+        }
+    }
+
+    /** How many more batches a step may read; shared by the teams of one pass. */
+    static final class Budget {
+        private int batches;
+
+        Budget(int batches) {
+            this.batches = batches;
+        }
+
+        boolean take() {
+            return batches-- > 0;
+        }
+
+        boolean spent() {
+            return batches <= 0;
+        }
     }
 
     /**
@@ -198,8 +256,9 @@ public class DocumentLibraryReaper {
      * the failures: they cannot keep later due documents from being reached, and
      * the next pass tries them again.
      */
-    private void step(IAttachmentStore store, String reason, Function<Integer, List<LibraryEntry>> dueFrom, StillDue stillDue, Counts counts) {
-        for (int batch = 0; batch < MAX_BATCHES; batch++) {
+    static void step(IAttachmentStore store, MeterRegistry meterRegistry, String reason, Function<Integer, List<LibraryEntry>> dueFrom,
+                     StillDue stillDue, Counts counts, Budget budget, Consumer<LibraryEntry> onDeleted) {
+        while (budget.take()) {
             List<LibraryEntry> page = dueFrom.apply(counts.failed);
             for (LibraryEntry listed : page) {
                 try {
@@ -211,6 +270,7 @@ public class DocumentLibraryReaper {
                     if (store.deleteLibraryDocument(listed.ownerKey(), listed.storageRef())) {
                         counts.deleted++;
                         meterRegistry.counter(METER_REAPED, "reason", reason).increment();
+                        onDeleted.accept(listed);
                     } else {
                         counts.skipped++;
                     }
@@ -230,7 +290,7 @@ public class DocumentLibraryReaper {
      * Whether a document listed with {@code listed} is still due when read again.
      */
     @FunctionalInterface
-    private interface StillDue {
+    interface StillDue {
         boolean test(LibraryEntry listed, LibraryEntry current);
     }
 

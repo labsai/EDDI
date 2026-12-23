@@ -7,6 +7,7 @@ package ai.labs.eddi.modules.llm.impl;
 import ai.labs.eddi.engine.lifecycle.ResourceUris;
 import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.documents.EffectiveDocumentsConfig;
+import ai.labs.eddi.engine.documents.library.team.TeamGrantPruner;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.apicalls.model.ApiCall;
 import ai.labs.eddi.configs.apicalls.model.ApiCallsConfiguration;
@@ -215,6 +216,13 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
     DocumentSettings documentSettings;
 
     /**
+     * Withdraws the conversation's grants on documents of teams its user has left
+     * (WP-5b.3); {@code null} under direct construction: nothing is withdrawn.
+     */
+    @Inject
+    TeamGrantPruner teamGrantPruner;
+
+    /**
      * Input/output guardrails (WS4). Field-injected for the same reason as
      * {@link #attachmentForwarder}; null-guarded, and only touched by a task that
      * configures {@code inputGuardrails} or {@code outputGuardrails} — a task
@@ -380,6 +388,11 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
             var actions = latestData.getResult();
             if (actions == null) {
                 return;
+            }
+
+            if (teamGrantPruner != null) {
+                // Before anything of this task reads a file.
+                teamGrantPruner.beforeTurn(memory.getConversationId(), memory.getUserId());
             }
 
             // === HITL tool-pause resume detection ===
