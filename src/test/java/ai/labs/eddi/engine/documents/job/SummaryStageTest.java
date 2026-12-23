@@ -22,9 +22,13 @@ import ai.labs.eddi.engine.documents.summary.SummaryRequest;
 import ai.labs.eddi.engine.documents.summary.SummaryTreePlannerFixtures;
 import ai.labs.eddi.engine.pricing.ModelPriceCatalogs;
 import ai.labs.eddi.engine.pricing.PriceCatalogSnapshot;
+import ai.labs.eddi.engine.pricing.SpendOwner;
+import ai.labs.eddi.engine.pricing.SpendSinks;
+import ai.labs.eddi.engine.pricing.SystemSpendMeter;
 import ai.labs.eddi.engine.pricing.model.ModelPriceCatalog;
 import ai.labs.eddi.engine.pricing.model.ModelPriceEntry;
 import ai.labs.eddi.engine.pricing.model.UnpricedPolicy;
+import ai.labs.eddi.engine.tenancy.TenantQuotaService;
 import ai.labs.eddi.modules.ingestion.extract.PdfStructureExtractor.WindowPart;
 import ai.labs.eddi.modules.ingestion.extract.PdfWindowReader;
 import ai.labs.eddi.modules.ingestion.extract.document.Block;
@@ -39,9 +43,11 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
 import java.nio.file.Path;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
@@ -49,6 +55,9 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -57,6 +66,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyDouble;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -101,6 +112,7 @@ class SummaryStageTest {
     @AfterEach
     void clearCatalog() {
         ModelPriceCatalogs.publish(null);
+        SystemSpendMeter.install(null);
     }
 
     static Admission granted() {
@@ -405,6 +417,67 @@ class SummaryStageTest {
         assertTrue(calls.isEmpty());
     }
 
+    @Test
+    @DisplayName("a run that may no longer publish hands no text to a model")
+    void movedDocumentIsNotSummarized() throws Exception {
+        flatDocument(3);
+        FakeContext context = new FakeContext(job(request(5.0, null, List.of())), store);
+        context.publishable = 0;
+
+        stage().run(context);
+
+        assertTrue(calls.isEmpty());
+        assertEquals(0, storedSummaries());
+    }
+
+    @Test
+    @DisplayName("calls in flight when the claim is lost are paid for without the user, and nothing is stored")
+    void lostClaimChargesWithoutTheUser() throws Exception {
+        flatDocument(3);
+        SummaryRequest request = request(5.0, null, List.of());
+        SystemSpendMeter.install(new SystemSpendMeter(mock(TenantQuotaService.class), new SpendSinks(List.of()), spendGate));
+        ArgumentCaptor<SpendOwner> payers = ArgumentCaptor.forClass(SpendOwner.class);
+        FakeContext context = new FakeContext(job(request), store);
+        context.publishable = 1;
+
+        stage().run(context);
+
+        assertEquals(3, calls.size());
+        assertEquals(0, storedSummaries());
+        verify(spendGate, times(3)).record(payers.capture(), anyDouble());
+        assertTrue(payers.getAllValues().stream().allMatch(owner -> owner.userId() == null && CONV.equals(owner.ownerKey())));
+        // the same calls by a run that keeps its claim count against the user
+        calls.clear();
+        stage().run(new FakeContext(job(request), store));
+        verify(spendGate, times(7)).record(payers.capture(), anyDouble());
+        assertEquals(USER, payers.getValue().userId());
+    }
+
+    @Test
+    @DisplayName("the claim is renewed while a slow model call runs")
+    void heartbeatDuringASlowCall() throws Exception {
+        manifest = new DocumentManifest(BOOK, "sha", 1, SplitStrategy.OUTLINE, List.of(new DocumentUnit("u1", "One", 1, null, 1, 1, 100, 0, 0, 0)),
+                List.of(), List.of());
+        window(1, "Text.");
+        FakeContext context = new FakeContext(job(request(5.0, null, List.of())), store);
+        AtomicBoolean renewed = new AtomicBoolean();
+        SummaryStage slow = new SummaryStage(summaries, (root, conversation, split) -> Optional.ofNullable(manifest),
+                (content, instructions, model, agent) -> {
+                    try {
+                        renewed.set(context.heartbeats.await(5, TimeUnit.SECONDS));
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                    return new SummarizationResult("summary", 10, 10, null);
+                }, () -> spendGate, task -> Thread.ofVirtual().start(task));
+        slow.heartbeatEvery = Duration.ofMillis(10);
+
+        slow.run(context);
+
+        assertTrue(renewed.get(), "no heartbeat arrived while the call ran");
+        assertEquals(1, storedSummaries());
+    }
+
     private static int occurrences(String text, String needle) {
         int count = 0;
         for (int at = text.indexOf(needle); at >= 0; at = text.indexOf(needle, at + 1)) {
@@ -417,6 +490,10 @@ class SummaryStageTest {
         private final DocumentJob job;
         private final IAttachmentStore store;
         private Progress progress = new Progress(1, List.of(), 1, 1, 0.0);
+        /** How many more times {@link #mayPublish} answers yes. */
+        private int publishable = Integer.MAX_VALUE;
+        /** Reaches zero with the second heartbeat. */
+        private final CountDownLatch heartbeats = new CountDownLatch(2);
 
         FakeContext(DocumentJob job, IAttachmentStore store) {
             this.job = job;
@@ -435,6 +512,7 @@ class SummaryStageTest {
 
         @Override
         public boolean heartbeat(Progress update) {
+            heartbeats.countDown();
             if (update != null) {
                 progress = update;
             }
@@ -487,7 +565,7 @@ class SummaryStageTest {
 
         @Override
         public boolean mayPublish() {
-            return true;
+            return publishable-- > 0;
         }
 
         @Override

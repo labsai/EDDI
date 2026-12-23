@@ -38,7 +38,9 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
 import java.io.InputStream;
+import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -46,8 +48,10 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionException;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.function.Supplier;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
@@ -81,7 +85,14 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * <b>Threads.</b> Up to {@code maxParallelUnits} model calls of one level run
  * at once on virtual threads that carry the org binding. They only call the
  * model and need no PDF budget; reading text, admitting, charging, storing and
- * heartbeating stay on the job's own thread.
+ * heartbeating stay on the job's own thread, which renews the claim while it
+ * waits: slow calls must not let the sweeper take the job for dead and have
+ * another node pay for the same calls again.
+ * <p>
+ * <b>Owner and erasure.</b> The run asks {@link Context#mayPublish()} before it
+ * hands text to a model and before every write. Calls that were already made
+ * when the claim was lost (the document moved, the user was erased) are charged
+ * without the user id, so an erased user gets no new daily counter.
  *
  * @since 6.8.0
  */
@@ -95,6 +106,9 @@ public class SummaryStage implements DocumentJobStage {
 
     /** What a leaf of pages without extractable text is summarized as, free. */
     static final String NO_TEXT = "(These pages have no extractable text.)";
+
+    /** How often the claim is renewed while model calls run; tests shorten it. */
+    Duration heartbeatEvery = Duration.ofSeconds(30);
 
     /** Makes one summary call. */
     @FunctionalInterface
@@ -247,6 +261,11 @@ public class SummaryStage implements DocumentJobStage {
                     batchEstimate += callEstimate;
                     contents.put(node, content);
                 }
+                // The document may have moved to a library or been deleted since the last
+                // batch: its text then goes to no model.
+                if (!context.mayPublish()) {
+                    return context.progress();
+                }
                 Map<Node, CompletableFuture<SummarizationResult>> calls = new LinkedHashMap<>();
                 for (Map.Entry<Node, String> entry : contents.entrySet()) {
                     Node node = entry.getKey();
@@ -262,12 +281,18 @@ public class SummaryStage implements DocumentJobStage {
                 }
                 boolean failed = false;
                 double batchSpent = 0.0;
+                await(context, progress, calls.values());
+                // Every call that was made is paid for, also when the run may no longer
+                // publish; then without the user, who may just have been erased.
+                boolean publish = context.mayPublish();
+                SpendOwner payer = publish ? owner : new SpendOwner(owner.ownerKey(), null, owner.teamSpaceId(), owner.tenantId());
+                Map<Node, String> texts = new LinkedHashMap<>();
                 for (Map.Entry<Node, CompletableFuture<SummarizationResult>> call : calls.entrySet()) {
                     Node node = call.getKey();
                     SummarizationResult result;
                     try {
-                        result = call.getValue().join();
-                    } catch (CompletionException | CancellationException e) {
+                        result = call.getValue().get();
+                    } catch (ExecutionException | CancellationException e) {
                         LOGGER.warnf("A summary call of document job %s failed: %s", sanitize(job.id()),
                                 sanitize(String
                                         .valueOf(e.getCause() != null ? e.getCause().getClass().getSimpleName() : e.getClass().getSimpleName())));
@@ -275,7 +300,7 @@ public class SummaryStage implements DocumentJobStage {
                         continue;
                     }
                     if (contents.get(node) != null) {
-                        double usd = SystemSpendMeter.charge(owner, "document summary " + node.pages(), null, usage(result, model),
+                        double usd = SystemSpendMeter.charge(payer, "document summary " + node.pages(), null, usage(result, model),
                                 "document summary");
                         batchSpent += usd;
                         summaries.spent(usd);
@@ -285,17 +310,21 @@ public class SummaryStage implements DocumentJobStage {
                         failed = true;
                         continue;
                     }
+                    texts.put(node, text);
+                }
+                for (Map.Entry<Node, String> made : texts.entrySet()) {
+                    Node node = made.getKey();
                     if (!context.mayPublish()) {
                         return context.progress();
                     }
                     try {
-                        DocumentSummaryService.store(store, root, conversation, keys.get(node.id()), text);
+                        DocumentSummaryService.store(store, root, conversation, keys.get(node.id()), made.getValue());
                     } catch (AttachmentStoreException e) {
                         LOGGER.warnf("A summary part of document job %s could not be stored: %s", sanitize(job.id()), e.getClass().getSimpleName());
                         failed = true;
                         continue;
                     }
-                    results.put(node.id(), text);
+                    results.put(node.id(), made.getValue());
                     done++;
                 }
                 spent += batchSpent;
@@ -318,6 +347,24 @@ public class SummaryStage implements DocumentJobStage {
                     + ". The finished parts are kept and reused when the summary is asked for again.");
         }
         return progress;
+    }
+
+    /**
+     * Waits until every call has ended, however it ended, renewing the claim every
+     * {@link #heartbeatEvery}. A lost claim does not cut the wait short: the calls
+     * run on and have to be paid for.
+     */
+    private void await(Context context, Progress progress, Collection<CompletableFuture<SummarizationResult>> calls) throws InterruptedException {
+        CompletableFuture<Void> all = CompletableFuture.allOf(calls.toArray(CompletableFuture[]::new));
+        while (!all.isDone()) {
+            try {
+                all.get(heartbeatEvery.toMillis(), TimeUnit.MILLISECONDS);
+            } catch (TimeoutException e) {
+                context.heartbeat(progress);
+            } catch (ExecutionException | CancellationException e) {
+                return; // each call's own outcome is read by the caller
+            }
+        }
     }
 
     /** What a leaf whose pages could not be read is summarized as. */

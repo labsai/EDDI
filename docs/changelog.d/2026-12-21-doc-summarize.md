@@ -1,6 +1,6 @@
 ## feat(documents): SUMMARY stage (map-reduce) and summarizeDocument (WP-4b.2) (2026-12-21)
 
-**Repo:** EDDI (`feat/doc-summarize`, stacked on WP-4.4b / PR #1738, which sits on `origin/main` after WP-4.4a #1697)
+**Repo:** EDDI (`feat/doc-summarize`)
 
 ### What changed and why
 
@@ -55,8 +55,8 @@ new stage 3 `SUMMARY`, which works only from the stored text.
   text too, so a summary that repeats one cannot close its own data section. A partial summary is cut at 50,000
   characters, saying so.
 - **Settings.** Live keys `large.summary.llm`, `.leafOutputTokens`, `.reduceFanIn`, `.maxLevels`,
-  `.maxParallelUnits`, `.maxCostPerDocument`, `.images=CAPTIONS` (`KEY` and `ALL` stay refused until
-  the modality bridge). Operator bounds for the five numbers (`eddi.documents.summary.*`), which are
+  `.maxParallelUnits`, `.maxCostPerDocument`, `.images=CAPTIONS` (`KEY` and `ALL` stay refused in
+  this version). Operator bounds for the five numbers (`eddi.documents.summary.*`), which are
   also what a task that sets none gets (as for the 4.4a thresholds), plus the per-turn and per-day
   call limits and `eddi.documents.estimate.tokens-per-page`.
 - **Metrics.** `eddi.document.summary.cost` (dollars) and `eddi.document.summary.partial`, in
@@ -78,40 +78,25 @@ new stage 3 `SUMMARY`, which works only from the stored text.
 - **A daily ceiling mid-run stops the run** (partial result), where `IndexStage` postpones: a summary
   is useful in part, an index is not.
 - `DocumentProcessing` no longer takes a summary job (which also contains `STRUCTURE`) for the
-  document's reading job — the same one-line change WP-6.2 makes for `INDEX` on its branch; expect a
-  trivial conflict when both land.
+  document's reading job — WP-6.2 excludes `INDEX` jobs in the same filter; when both land, the
+  filter excludes both stages. The library's `processingState` skips summary jobs for the same reason: a
+  failed summary does not make the document look failed.
 - Every call is asked for at most `leafOutputTokens`, the root included; it is an instruction in the
   prompt, not a cap on the model's output.
 - All five summary numbers are operator bounds (a designer may only lower them); the design marks only
   the cost as lower-only. Raising a bound raises the default too.
-- The heartbeat and the job's time check run between batches of calls, not during one. A batch of
-  `maxParallelUnits` calls that retries for longer than `eddi.documents.processing.heartbeat-stale-seconds`
-  (300) would be re-queued by the sweeper; not tested.
+- While model calls run, the job's own thread renews the claim every 30 seconds, so slow calls do not let
+  the sweeper (`eddi.documents.processing.heartbeat-stale-seconds`, 300) re-queue the job and pay for
+  the same calls twice. The job's time check runs between batches of calls, not during one.
+- The stage asks `mayPublish()` before it hands text to a model and before every write. Calls already
+  made when the claim is lost (the document moved to a library, the user was erased) are charged to the
+  tenant but not to the user, so an erased user gets no new daily bucket.
 - The request file is a `SUMMARY` derived file (unit `sumreq:<hash>`), so anything that lists a
   root's `SUMMARY` files sees it next to the summaries.
 - The first task of the named LLM configuration is used. A configuration that takes its credentials
   through a connection rather than parameters is not verified (no live run).
 - `DOCUMENT` spend buckets hold a storage reference and outlive the document for up to
   `eddi.documents.spend.retention-days` (35); `gdpr-compliance.md` now says so.
-
-### Merge of `origin/main`
-
-The branch carried the pre-squash WP-4.3b commits that main holds as `9c3f54b` plus later review
-fixes. The merge was made against `6e555f0` (the branch's last pre-4.4a commit) as the base, so main's
-later 4.3b fixes and 4.4a/4.4b combine instead of conflicting line by line. Twelve files conflicted
-(4.4a/4.4b next to WP-2b.4, 5a.3, 8.1 and the file hand-on of #1732); both sides were kept. The k8s
-dashboard was rebuilt from main's reformatted file with the `searchDocument` target re-added.
-
-### Rebase onto #1738
-
-After WP-4.4a (#1697), WP-8.3 (#1723) and WP-7.5 (#1703) merged, WP-4.4b was rebased onto main as
-#1738 and this branch's four commits were replayed onto it (the merge commit above was dropped).
-Three conflicts: the `DocumentToolsProvider` imports (both `DocumentTableTools` and
-`DocumentSummaryTools` kept); `EffectiveDocumentsConfigTest.everythingIgnored`, where WP-8.3 made the
-`tables` keys live and this branch makes `large.summary.*` live (four warnings remain); and
-`DocumentParts.unreadWindows`, which 4.4a added as a ranged lookup that answers "unknown" while a
-window is unfinished. The summary stage keeps its own whole-document overload, which lists every
-unread window recorded so far.
 
 **Files:** [`SummaryTreePlanner.java`](../../src/main/java/ai/labs/eddi/engine/documents/summary/SummaryTreePlanner.java),
 [`SummaryRequest.java`](../../src/main/java/ai/labs/eddi/engine/documents/summary/SummaryRequest.java),

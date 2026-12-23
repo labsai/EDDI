@@ -14,6 +14,7 @@ import ai.labs.eddi.engine.documents.job.DocumentJob;
 import ai.labs.eddi.engine.documents.job.DocumentJobService;
 import ai.labs.eddi.engine.documents.library.DocumentLibraryService;
 import ai.labs.eddi.engine.documents.library.LibraryIdentity;
+import ai.labs.eddi.engine.documents.summary.DocumentSummaryService;
 import ai.labs.eddi.engine.memory.ConversationMemory;
 import ai.labs.eddi.engine.memory.ConversationMemoryUtilities;
 import ai.labs.eddi.engine.memory.IConversationMemoryStore;
@@ -589,6 +590,23 @@ class RestDocumentLibraryTest {
             when(jobs.isResolvable()).thenReturn(true);
             when(jobs.get()).thenReturn(service);
             assertEquals("running", rest.readDocument(PDF, null).processingState());
+        }
+
+        @Test
+        @DisplayName("a failed summary, newest, does not make the document look failed")
+        void failedSummaryIsNotTheDocuments() {
+            DocumentJobService service = mock(DocumentJobService.class);
+            DocumentJob reading = mock(DocumentJob.class);
+            when(reading.state()).thenReturn(DocumentJob.State.READY);
+            DocumentJob summary = mock(DocumentJob.class);
+            when(summary.stages()).thenReturn(DocumentSummaryService.STAGES);
+            when(summary.state()).thenReturn(DocumentJob.State.FAILED);
+            when(service.statusOfRoot(PDF)).thenReturn(List.of(summary, reading));
+            when(jobs.isResolvable()).thenReturn(true);
+            when(jobs.get()).thenReturn(service);
+            assertEquals("ready", rest.readDocument(PDF, null).processingState());
+            when(service.statusOfRoot(PDF)).thenReturn(List.of(summary));
+            assertEquals("none", rest.readDocument(PDF, null).processingState());
         }
 
         @Test

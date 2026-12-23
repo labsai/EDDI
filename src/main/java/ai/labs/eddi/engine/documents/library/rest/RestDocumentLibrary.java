@@ -32,6 +32,7 @@ import ai.labs.eddi.engine.documents.library.team.TeamLibraryRequests.TeamCaller
 import ai.labs.eddi.engine.documents.library.team.TeamLibrarySettings;
 import ai.labs.eddi.engine.documents.library.team.TeamLibrarySettingsService.InvalidSettings;
 import ai.labs.eddi.engine.documents.library.team.TeamSpace;
+import ai.labs.eddi.engine.documents.summary.DocumentSummaryService;
 import ai.labs.eddi.engine.hitl.oversight.AgentOriginatedRequests;
 import ai.labs.eddi.engine.hitl.oversight.OversightErrors;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
@@ -966,8 +967,10 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
     }
 
     /**
-     * The newest background job's state, lower-cased; {@code none} without a job;
-     * {@code null} (left out) when the job store could not be read.
+     * The state of the newest background job that reads the document, lower-cased;
+     * {@code none} without one; {@code null} (left out) when the job store could
+     * not be read. A summary job is skipped: its failure is the summary's, never
+     * the document's.
      */
     private String processingState(String rootRef) {
         if (jobs == null || !jobs.isResolvable()) {
@@ -975,10 +978,13 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
         }
         try {
             List<DocumentJob> found = jobs.get().statusOfRoot(rootRef);
-            if (found == null || found.isEmpty() || found.get(0) == null || found.get(0).state() == null) {
+            DocumentJob newest = found == null
+                    ? null
+                    : found.stream().filter(job -> job != null && !DocumentSummaryService.isSummaryJob(job)).findFirst().orElse(null);
+            if (newest == null || newest.state() == null) {
                 return "none";
             }
-            return found.get(0).state().name().toLowerCase(Locale.ROOT);
+            return newest.state().name().toLowerCase(Locale.ROOT);
         } catch (RuntimeException e) {
             LOGGER.debugf("Could not read the jobs of a library document: %s", e.getClass().getSimpleName());
             return null;
