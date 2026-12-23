@@ -12,6 +12,7 @@ import {
   BarChart3,
   LayoutDashboard,
   Brain,
+  LibraryBig,
 } from "lucide-react";
 import { Button, useTheme } from "@eddi/ui";
 import { cn } from "@eddi/app-kit/lib/utils";
@@ -310,8 +311,26 @@ export function WorkforceSidebar({
         </ul>
       </nav>
 
-      {/* ── Footer: the person's own things — their memory (T2.4), the theme ── */}
+      {/* ── Footer: the person's own things — their documents, their memory (T2.4), the theme ── */}
       <div className="shrink-0 space-y-0.5 border-t border-border ps-3 pe-3 py-2">
+        <Link
+          to="/workforce/documents"
+          className={cn(
+            "flex w-full items-center gap-2 rounded-lg ps-2 pe-2 py-2 text-sm transition-colors",
+            "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+            collapsed && "justify-center ps-0 pe-0",
+            location.pathname === "/workforce/documents"
+              ? "bg-muted text-foreground font-medium"
+              : "text-muted-foreground hover:bg-muted hover:text-foreground",
+          )}
+          title={collapsed ? t("documentLibrary.title") : undefined}
+          aria-label={collapsed ? t("documentLibrary.title") : undefined}
+          data-testid="workforce-documents-link"
+          {...(location.pathname === "/workforce/documents" ? { "aria-current": "page" as const } : {})}
+        >
+          <LibraryBig className="h-4 w-4 shrink-0" aria-hidden="true" />
+          {!collapsed && <span>{t("documentLibrary.title")}</span>}
+        </Link>
         <Link
           to="/workforce/memory"
           className={cn(

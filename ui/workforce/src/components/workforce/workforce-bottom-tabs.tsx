@@ -1,6 +1,6 @@
 import { useLocation, useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
-import { Home, MessageSquare, BarChart3 } from "lucide-react";
+import { Home, LibraryBig, MessageSquare, BarChart3 } from "lucide-react";
 import { cn } from "@eddi/app-kit/lib/utils";
 import { WORKFORCE_SUBPAGES } from "@/components/workforce/workforce-subpages";
 import { useWorkforceAccess } from "@eddi/app-kit/hooks/use-workforce-access";
@@ -67,6 +67,14 @@ export function WorkforceBottomTabs() {
       // several presses. That is the same dead-control complaint that motivated
       // fixing the "Manage Workforce" tile, so it must not be reintroduced here.
       disabled: !boardId || isBoardRoot,
+    },
+    {
+      key: "documents" as const,
+      label: t("documentLibrary.title"),
+      icon: LibraryBig,
+      active: location.pathname === "/workforce/documents",
+      to: "/workforce/documents",
+      disabled: false,
     },
     {
       key: "insights" as const,

@@ -1,0 +1,87 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { screen, waitFor, within } from "@testing-library/react";
+import { http, HttpResponse } from "msw";
+import { renderWithProviders, userEvent } from "@eddi/app-kit/test/test-utils";
+import { server } from "@eddi/app-kit/test/mocks/server";
+import { resetDocumentLibraryMock } from "@eddi/app-kit/test/mocks/document-library-handlers";
+import { ChatMessage } from "@eddi/app-kit/components/chat/chat-message";
+import type { MessageAttachment } from "@eddi/app-kit/lib/api/chat";
+import { AttachmentSaveAction, ChatFilesButton } from "@/components/workforce/chat-library-actions";
+
+vi.mock("sonner", () => ({
+  toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn(), info: vi.fn() },
+}));
+
+const FILE: MessageAttachment = { storageRef: "attachment-1", fileName: "document.pdf", mimeType: "application/pdf", sizeBytes: 102_400 };
+
+/** The conversation's own listing: a saved file leaves it. */
+function listing(...refs: string[]) {
+  const files = new Set(refs);
+  server.use(
+    http.get("*/conversations/:id/attachments", ({ params }) =>
+      HttpResponse.json([...files].map((storageRef) => ({ storageRef, filename: "document.pdf", mimeType: "application/pdf", sizeBytes: 102_400, conversationId: params.id }))),
+    ),
+  );
+  return files;
+}
+
+const bubble = () =>
+  renderWithProviders(
+    <ChatMessage
+      message={{ id: "m1", role: "user", content: "Please read this", timestamp: 0, attachments: [FILE] }}
+      renderAttachmentAction={(attachment) => <AttachmentSaveAction conversationId="c1" attachment={attachment} agentName="Support" />}
+    />,
+  );
+
+describe("saving a chat's file to the library", () => {
+  beforeEach(() => resetDocumentLibraryMock());
+
+  it("offers it under the sent file, saves it, and stops offering it", async () => {
+    const files = listing("attachment-1");
+    const user = userEvent.setup();
+    bubble();
+    await user.click(await screen.findByTestId("attachment-save"));
+    const dialog = await screen.findByTestId("save-to-library-dialog");
+    expect(within(dialog).getByRole("radio", { name: "Only you, through the agent Support" })).toBeChecked();
+    await user.click(within(dialog).getByRole("radio", { name: "Only you, through all your agents" }));
+    files.clear();
+    await user.click(within(dialog).getByTestId("save-to-library-submit"));
+    await waitFor(() => expect(screen.queryByTestId("save-to-library-dialog")).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByTestId("attachment-save")).not.toBeInTheDocument());
+  });
+
+  it("does not offer it for a file the chat no longer lists", async () => {
+    listing();
+    let read = false;
+    server.events.on("response:mocked", () => {
+      read = true;
+    });
+    bubble();
+    await waitFor(() => expect(read).toBe(true));
+    expect(screen.queryByTestId("attachment-save")).not.toBeInTheDocument();
+    server.events.removeAllListeners();
+  });
+
+  it.each([
+    [409, "WITHHELD", /safety check/],
+    [409, "LIBRARY_FULL", /library is full/],
+    [503, "UNAVAILABLE", /still answering/],
+    [400, "SCOPE_NOT_OFFERED", /turned off here/],
+  ])("keeps the dialog open and explains a refusal (%i %s)", async (status, code, sentence) => {
+    listing("attachment-1");
+    server.use(http.post("*/documentlibrary/documents", () => HttpResponse.json({ error: "raw", code }, { status })));
+    const user = userEvent.setup();
+    bubble();
+    await user.click(await screen.findByTestId("attachment-save"));
+    await user.click(await screen.findByTestId("save-to-library-submit"));
+    expect(await screen.findByTestId("save-to-library-error")).toHaveTextContent(sentence);
+  });
+
+  it("lists the files of the chat, for after a reload", async () => {
+    listing("attachment-1");
+    const user = userEvent.setup();
+    renderWithProviders(<ChatFilesButton conversationId="c1" agentName="Support" />);
+    await user.click(screen.getByRole("button", { name: "Files in this chat" }));
+    expect(await screen.findByRole("button", { name: "Save “document.pdf” to the library" })).toBeInTheDocument();
+  });
+});
