@@ -428,7 +428,98 @@ class ConversationMemoryOrgIsolationTest extends MongoTestBase {
         });
     }
 
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"mongo", "postgres"})
+    @DisplayName("in multi mode another org neither withdraws a continuation nor reads what was withdrawn")
+    void anotherOrgCannotWithdrawAContinuation(String backend) throws Exception {
+        var store = store(backend);
+        String agentId = newAgentId();
+        OrgTestLayout.inMultiMode(() -> {
+            String id = OrgContext.callAs(ACME, () -> {
+                var conversation = conversation(agentId, "u-" + agentId, 1);
+                conversation.setPendingContinuation(
+                        new PendingContinuation(1, 5, "carry on", "production", System.currentTimeMillis(), "decision-1"));
+                return store.storeConversationMemorySnapshot(conversation);
+            });
+
+            OrgContext.callAs(BETA, () -> {
+                assertFalse(store.withdrawContinuation(id, 1, "decision-1", "row"), "one decision");
+                assertFalse(store.withdrawContinuations(id, 0, List.of("row")), "all of them");
+                return null;
+            });
+            OrgContext.callAs(ACME, () -> {
+                assertNull(store.readContinuationWithdrawal(id), "another org recorded nothing");
+                assertNotNull(store.loadConversationMemorySnapshot(id).getPendingContinuation(), "nor removed the record");
+                assertTrue(store.withdrawContinuation(id, 1, "decision-1", "row"), "its own org withdraws it");
+                assertNotNull(store.readContinuationWithdrawal(id));
+                assertEquals(store.readContinuationWithdrawal(id), store.getStateAndRevision(id).withdrawal());
+                assertFalse(store.withdrawContinuations(id, 0, List.of()), "nothing is left to remove");
+                return null;
+            });
+            OrgContext.callAs(BETA, () -> {
+                assertNull(store.readContinuationWithdrawal(id), "read");
+                assertNull(store.getStateAndRevision(id).withdrawal(), "state and revision");
+                return null;
+            });
+            return null;
+        });
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"mongo", "postgres"})
+    @DisplayName("in multi mode every turn write, fenced or not, keeps the withdrawal and drops the decision it covers")
+    void everyTurnWriteKeepsTheWithdrawalInItsOrg(String backend) throws Exception {
+        var store = store(backend);
+        String agentId = newAgentId();
+        OrgTestLayout.inMultiMode(() -> OrgContext.callAs(ACME, () -> {
+            for (String write : List.of("append", "full replace", "conditional store")) {
+                for (Long fenceToken : new Long[]{null, 7L}) {
+                    String path = write + (fenceToken == null ? "" : ", fenced");
+                    String id = store.storeConversationMemorySnapshot(conversation(agentId, "u-" + agentId, 2));
+                    var loadedBefore = store.loadConversationMemorySnapshot(id);
+                    store.withdrawContinuations(id, 0, List.of());
+                    var withdrawal = store.readContinuationWithdrawal(id);
+                    assertNotNull(withdrawal, path);
+
+                    var decided = new PendingContinuation(1, 5, "carry on", "production", System.currentTimeMillis(), "decision-1");
+                    decided.setEpoch(0L);
+                    write(store, write, loadedBefore, decided, fenceToken);
+                    assertEquals(withdrawal, store.readContinuationWithdrawal(id), path + ": the withdrawal stays");
+                    var stored = store.loadConversationMemorySnapshot(id);
+                    assertNull(stored.getPendingContinuation(), path + ": without the withdrawn decision");
+                    assertEquals(write.equals("append") ? 3 : 2, stored.getConversationSteps().size(), path + ": the write landed");
+
+                    var newer = new PendingContinuation(2, 5, "carry on", "production", System.currentTimeMillis(), "decision-2");
+                    newer.setEpoch(withdrawal.epoch());
+                    write(store, write, stored, newer, fenceToken);
+                    assertEquals(withdrawal, store.readContinuationWithdrawal(id), path + ": still there");
+                    assertNotNull(store.loadConversationMemorySnapshot(id).getPendingContinuation(), path + ": a newer decision is stored");
+                    assertEquals("acme", rawOrg(backend, id), path);
+                }
+            }
+            return null;
+        }));
+    }
+
     // ─── fixtures ───────────────────────────────────────────────
+
+    private static void write(IConversationMemoryStore store, String write, ConversationMemorySnapshot snapshot, PendingContinuation decided,
+                              Long fenceToken)
+            throws Exception {
+        snapshot.setPendingContinuation(decided);
+        snapshot.setFenceToken(fenceToken);
+        if (write.equals("conditional store")) {
+            assertTrue(store.storeConversationMemorySnapshotIfState(snapshot, ConversationState.READY));
+            return;
+        }
+        if (write.equals("append")) {
+            snapshot.setPersistedStepCount(snapshot.getConversationSteps().size());
+            addTurn(snapshot, 9);
+        } else {
+            snapshot.setPersistedStepCount(ConversationMemorySnapshot.UNKNOWN_PERSISTED_STEP_COUNT);
+        }
+        store.storeConversationMemorySnapshot(snapshot);
+    }
 
     private static IConversationMemoryStore store(String backend) {
         return backend.equals("mongo") ? mongoStore : postgresStore;

@@ -21,6 +21,8 @@ write and enable the schedule again; the job then carried on although the cancel
 - **Every write keeps it.** The full replace, the replace guarded by the state and the append keep the stored
   withdrawal and leave out a pending decision it covers. The write itself succeeds: a cancel moves neither the revision
   nor the fence, so it never fails a turn in flight.
+- **Scoped to the org,** like every other statement on the conversations: recording a withdrawal, reading it, and the
+  re-read a write makes after missing all carry the bound org (merged with `main`, organizations Phase 1).
 - **It is asked at every step to a run:** after the turn's own arm, before and after the recovery sweep enables a
   schedule, at fire time, and once more when the queued turn is about to start. Refused fires count as
   `eddi_continuation_refused_total{reason="withdrawn"}`.
