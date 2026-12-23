@@ -21,6 +21,8 @@ const CHANNEL_PLATFORM_KEYS: Record<string, readonly string[]> = {
     "inputTemplate",
     "eventTypeHeader",
     "eventTypePath",
+    "eventIdHeader",
+    "maxDeliveriesPerWindow",
   ],
   teams: ["appId", "tenantId", "connection", "allowedTenantIds", "conversationId", "hitlApprovalConversationId", "hitlApproverAadObjectIds"],
   discord: ["applicationId", "publicKey", "connection", "allowedGuildIds", "channelId", "commandName", "hitlApproverUserIds", "mode"],

@@ -11,6 +11,7 @@ import {
   Upload,
   FileText,
   Globe,
+  Image as ImageIcon,
   Plus,
   X,
   Loader2,
@@ -27,12 +28,15 @@ import { useOwningAgentId } from "@/hooks/use-owning-agent";
 import { ConnectionReferenceWarning } from "@eddi/app-kit/components/shared/connection-reference-warning";
 import { IngestionSourcesPanel } from "@/components/editors/ingestion-sources-panel";
 import { RagStoragePanel } from "@/components/editors/rag-storage-panel";
+import { DocumentIndexSetting, RagMediaSettings } from "@/components/editors/rag-media-section";
 import { RetrievalTester } from "@/components/editors/retrieval-tester";
 import { getSourceRuns, type IngestionSource } from "@/lib/api/ingestion-sources";
 import { ingestionKeys } from "@/hooks/use-ingestion-sources";
 import { embeddingChanges, type EmbeddingChange } from "@/lib/rag-embedding-change";
 import { useQueries } from "@tanstack/react-query";
 import type { MultimodalSettings } from "@/lib/media-status";
+import { knowledgeBaseProblem, ragProblemText } from "@/lib/rag-config-problems";
+import { useReportInvalid } from "@eddi/app-kit/components/editors/editor-validity";
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -58,6 +62,8 @@ export interface RagConfig {
   sources?: IngestionSource[];
   /** How media (images) is indexed; absent means no media. */
   multimodal?: MultimodalSettings;
+  /** Holds users' document chunks instead of an agent's knowledge; cannot be switched off once saved. */
+  documentIndex?: boolean;
 }
 
 // ─── Constants ───────────────────────────────────────────────────────────────
@@ -1084,6 +1090,9 @@ export function RagEditor({
   savedData,
 }: RagEditorProps) {
   const { t } = useTranslation();
+  // Reported here and not by the sections, which unmount their fields when closed.
+  const problem = knowledgeBaseProblem(data, !resourceId);
+  useReportInvalid(problem && ragProblemText(t, problem), "rag");
 
   // Cache per-store-type params so switching back preserves values
   const storeParamCache = useRef<Record<string, Record<string, string>>>({});
@@ -1360,6 +1369,13 @@ export function RagEditor({
           )}
 
           <RagStoragePanel data={data} onChange={onChange} readOnly={readOnly} resourceId={resourceId} version={version} />
+          <DocumentIndexSetting
+            knowledgeBase={data}
+            saved={(savedData ?? baselineRef.current.settings).documentIndex === true}
+            isNew={!resourceId}
+            onChange={(documentIndex) => onChange({ ...data, documentIndex })}
+            readOnly={readOnly}
+          />
         </div>
       </Section>
 
@@ -1586,6 +1602,33 @@ export function RagEditor({
         </div>
       </Section>
 
+      {/* ══════ Images ══════ */}
+      <Section
+        label={t("ragEditor.media.section", "Images")}
+        icon={ImageIcon}
+        accent="text-pink-500"
+        defaultOpen={false}
+        badge={data.multimodal?.enabled ? t("ragEditor.media.on", "On") : undefined}
+        testId="rag-media-section-toggle"
+      >
+        <RagMediaSettings
+          knowledgeBase={data}
+          minScore={data.minScore ?? 0.6}
+          onChange={(multimodal) => onChange({ ...data, multimodal })}
+          readOnly={readOnly}
+          renderParameters={(provider, entries, setEntries, hints) => (
+            <KeyValueEditor
+              key={provider}
+              entries={entries}
+              onChange={setEntries}
+              readOnly={readOnly}
+              hints={hints}
+              testIdPrefix="caption"
+            />
+          )}
+        />
+      </Section>
+
       {/* ══════ Ingestion Sources ══════ */}
       <Section
         label={t("ragEditor.sources.title", "Ingestion Sources")}
@@ -1653,7 +1696,14 @@ export function RagEditor({
             "For one-off text. Documents added here cannot be listed, updated or removed later — for documents you will maintain, add a Files source under Ingestion Sources instead.",
           )}
         </p>
-        {resourceId ? (
+        {data.documentIndex ? (
+          <p className="text-xs text-muted-foreground italic" data-testid="rag-index-no-ingestion">
+            {t(
+              "ragEditor.documentIndex.noIngestion",
+              "A document index takes only the documents users add, so nothing can be added here.",
+            )}
+          </p>
+        ) : resourceId ? (
           <IngestionPanel
             kbId={resourceId}
             version={version}

@@ -491,6 +491,18 @@ export const MAX_NOTIFY_INTEGRATION_NAME = 255;
 export const MAX_NOTIFY_RECIPIENTS = 20;
 
 /** Group-level HITL configuration (extends agent-level with granularity). */
+/** A group's `hitlConfig.review` (`GroupHitlReviewConfig`). */
+export interface GroupHitlReviewConfig {
+  /** An approver may replace a task's result or a synthesis phase's output. Absent = false. */
+  allowResultEdits?: boolean | null;
+  /** Longest edited result in characters, 1..65536. Absent = 16000. */
+  maxEditChars?: number | null;
+  /** Phase name to approval category; absent = derived from the group and phase. */
+  phaseCategories?: Record<string, string> | null;
+  /** Code to label; replaces the built-in reasons. Edited in the JSON only. */
+  reasonCodes?: Record<string, string> | null;
+}
+
 export interface GroupHitlConfig {
   approvalTimeout?: string | null;
   timeoutPolicy?: HitlTimeoutPolicy;
@@ -506,6 +518,8 @@ export interface GroupHitlConfig {
   approvalContext?: ApprovalContextBlock[] | null;
   /** `notify.slack` only — the backend refuses `notify.email` for groups (6.8+). */
   notify?: HitlNotifyConfig | null;
+  /** What an approver may edit and how decisions are recorded; absent = approve or reject only. */
+  review?: GroupHitlReviewConfig | null;
 }
 
 // ── SSE payload types (group surface) ─────────────────────────────

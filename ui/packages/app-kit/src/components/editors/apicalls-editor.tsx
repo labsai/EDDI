@@ -1,5 +1,5 @@
 import { isNonIdempotentMethod } from "../../lib/http-methods";
-import { useState, useCallback, useMemo } from "react";
+import { useState, useCallback, useId, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { ActionTags } from "./action-tags";
 import { NumberInput } from "./number-input";
@@ -41,6 +41,15 @@ import { EditorSection } from "./editor-section";
 import { PropertyValueField } from "./property-value-field";
 import { hasOwnKey, nextFreeKey, renameKey } from "./editor-value-utils";
 import { RenamableKeyInput } from "./renamable-key-input";
+import { useReportInvalid } from "./editor-validity";
+import { followQueryParams, httpCallProblem, httpCallProblemText } from "./apicalls-validation";
+import {
+  BatchRequestsEditor,
+  CallLimitFields,
+  ForEachEditor,
+  OptionalQueryParams,
+  ToolArgumentFields,
+} from "./apicalls-advanced";
 import type {
   HttpCodeValidator,
   PropertyInstruction,
@@ -915,6 +924,7 @@ export function RetryApiCallEditor({
 }) {
   const { t } = useTranslation();
   const nonIdempotent = isNonIdempotentMethod(method);
+  const maxBackoffHintId = useId();
 
   if (!retry) {
     if (readOnly) {
@@ -1010,6 +1020,24 @@ export function RetryApiCallEditor({
             data-testid="retry-backoff-delay"
             className="h-6 w-full rounded border border-input bg-background px-1.5 text-[10px] text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
           />
+        </div>
+        <div className="col-span-2">
+          <label className="mb-0.5 block text-[10px] text-muted-foreground">
+            {t("apiCallsEditor.maxBackoffDelayMs", "Longest wait between tries (ms)")}
+          </label>
+          <NumberInput aria-label={t("apiCallsEditor.maxBackoffDelayMs", "Longest wait between tries (ms)")} placeholder="30000" integer
+            min={1}
+            max={30000}
+            value={retry.maxBackoffDelayInMillis}
+            onChange={(v) => onChange({ ...retry, maxBackoffDelayInMillis: v })}
+            readOnly={readOnly}
+            aria-describedby={maxBackoffHintId}
+            data-testid="retry-max-backoff-delay"
+            className="h-6 w-full rounded border border-input bg-background px-1.5 text-[10px] text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+          />
+          <p id={maxBackoffHintId} className="mt-0.5 text-[10px] text-muted-foreground">
+            {t("apiCallsEditor.maxBackoffDelayHint", "The wait grows with every try up to this. Empty, or more than 30000, means 30000.")}
+          </p>
         </div>
       </div>
       <div>
@@ -1159,10 +1187,13 @@ function PreRequestEditor({
   preRequest,
   onChange,
   readOnly,
+  fireAndForget,
 }: {
   preRequest?: HttpPreRequest;
   onChange: (pr: HttpPreRequest | undefined) => void;
   readOnly?: boolean;
+  /** Whether the call waits for no answer: the only kind that reads `batchRequests`. */
+  fireAndForget: boolean;
 }) {
   const { t } = useTranslation();
   const data = preRequest ?? { propertyInstructions: [] };
@@ -1196,6 +1227,13 @@ function PreRequestEditor({
           readOnly={readOnly}
         />
       </div>
+
+      <BatchRequestsEditor
+        batch={data.batchRequests}
+        onChange={(batchRequests) => onChange({ ...data, batchRequests })}
+        fireAndForget={fireAndForget}
+        readOnly={readOnly}
+      />
     </div>
   );
 }
@@ -1296,6 +1334,19 @@ function HttpCallEditor({
   // `"request": null`. Dereferencing it threw during render and took the whole
   // page — and every unsaved edit on it — down through the root error boundary.
   const request: Partial<HttpRequest> = call.request ?? {};
+
+  // Reported from here, not from the section that shows it: a collapsed call or
+  // section is not rendered, and the server would refuse the save all the same.
+  const problem = httpCallProblem(call);
+  useReportInvalid(
+    problem
+      ? t("apiCallsEditor.callProblem", "HTTP call \"{{name}}\": {{problem}}", {
+          name: call.name ?? "",
+          problem: httpCallProblemText(t, problem),
+        })
+      : null,
+    "http-call",
+  );
 
   const updateRequest = useCallback(
     (patch: Partial<HttpRequest>) => {
@@ -1509,13 +1560,25 @@ function HttpCallEditor({
           >
             <KvEditor
               entries={request.queryParams ?? {}}
-              onChange={(q) => updateRequest({ queryParams: q })}
+              onChange={(q) => {
+                const optional = followQueryParams(request.optionalQueryParams, request.queryParams ?? {}, q);
+                updateRequest({
+                  queryParams: q,
+                  ...("optionalQueryParams" in request ? { optionalQueryParams: optional } : {}),
+                });
+              }}
               keyPlaceholder="Param name"
               valuePlaceholder="Param value"
               addLabel={t("apiCallsEditor.addQueryParam", "Add Query Param")}
               readOnly={readOnly}
               refusesConnections
               testIdPrefix="query"
+            />
+            <OptionalQueryParams
+              names={Object.keys(request.queryParams ?? {})}
+              optional={request.optionalQueryParams ?? []}
+              onChange={(optionalQueryParams) => updateRequest({ optionalQueryParams })}
+              readOnly={readOnly}
             />
           </EditorSection>
 
@@ -1572,10 +1635,20 @@ function HttpCallEditor({
             />
           </EditorSection>
 
+          {/* What a model may pass to this call */}
+          <EditorSection
+            label={t("apiCallsEditor.toolArguments", "Checks on a model's arguments")}
+            defaultOpen={!!call.argumentSchema || call.escapeToolArguments === false || problem === "unknownFieldsValue"}
+            toggleTestId="tool-arguments-toggle"
+          >
+            <ToolArgumentFields call={call} onChange={onChange} problem={problem} readOnly={readOnly} />
+          </EditorSection>
+
           {/* Options */}
           <EditorSection
             label={t("apiCallsEditor.options", "Options")}
-            defaultOpen={false}
+            defaultOpen={problem === "responseNameMissing"}
+            toggleTestId="call-options-toggle"
           >
             <div className="space-y-2">
               <label className="inline-flex items-center gap-2 text-xs text-foreground">
@@ -1602,8 +1675,15 @@ function HttpCallEditor({
                     "apiCallsEditor.responseObjectName",
                     "Response Object Name"
                   )}
-                  className="h-7 w-full rounded border border-input bg-background px-2 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+                  aria-label={t("apiCallsEditor.responseObjectName", "Response Object Name")}
+                  aria-invalid={problem === "responseNameMissing" || undefined}
+                  className="h-7 w-full rounded border border-input bg-background px-2 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring aria-[invalid=true]:border-destructive"
                 />
+              )}
+              {problem === "responseNameMissing" && (
+                <p role="alert" className="text-[11px] text-destructive" data-testid="response-name-missing">
+                  {httpCallProblemText(t, problem)}
+                </p>
               )}
               {call.saveResponse && (
                 <input
@@ -1635,18 +1715,29 @@ function HttpCallEditor({
                 />
                 {t("apiCallsEditor.fireAndForget", "Fire and Forget")}
               </label>
+              <CallLimitFields call={call} onChange={onChange} readOnly={readOnly} />
             </div>
+          </EditorSection>
+
+          {/* One request per item */}
+          <EditorSection
+            label={t("apiCallsEditor.forEach", "Repeat for each item")}
+            defaultOpen={!!call.forEach}
+            toggleTestId="for-each-toggle"
+          >
+            <ForEachEditor call={call} onChange={onChange} problem={problem} readOnly={readOnly} />
           </EditorSection>
 
           {/* Pre-Request */}
           <EditorSection
             label={t("apiCallsEditor.preRequest", "Pre-Request")}
             defaultOpen={
-              !!(call.preRequest?.propertyInstructions?.length || call.preRequest?.delayBeforeExecutingInMillis)
+              !!(call.preRequest?.propertyInstructions?.length || call.preRequest?.delayBeforeExecutingInMillis || call.preRequest?.batchRequests)
             }
           >
             <PreRequestEditor
               preRequest={call.preRequest}
+              fireAndForget={call.fireAndForget === true}
               onChange={(pr) => onChange({ ...call, preRequest: pr })}
               readOnly={readOnly}
             />
@@ -1810,6 +1901,7 @@ export function ApiCallsEditor({
   readOnly,
 }: ApiCallsEditorProps) {
   const { t } = useTranslation();
+  const descriptionId = useId();
 
   // Discovery state
   const [specUrl, setSpecUrl] = useState("");
@@ -1977,6 +2069,29 @@ export function ApiCallsEditor({
           className="h-9 w-full rounded-lg border border-input bg-background px-3 text-sm font-mono text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
           data-testid="server-url-input"
         />
+      </div>
+
+      {/* What this group of calls is for */}
+      <div>
+        <label htmlFor={descriptionId} className="mb-1.5 block text-sm font-medium text-foreground">
+          {t("apiCallsEditor.groupDescription", "What these calls are for")}
+        </label>
+        <input
+          id={descriptionId}
+          type="text"
+          value={data.description ?? ""}
+          onChange={(e) => onChange({ ...data, description: e.target.value || undefined })}
+          readOnly={readOnly}
+          aria-describedby={`${descriptionId}-hint`}
+          className="h-9 w-full rounded-lg border border-input bg-background px-3 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+          data-testid="group-description-input"
+        />
+        <p id={`${descriptionId}-hint`} className="mt-1 text-[11px] text-muted-foreground">
+          {t(
+            "apiCallsEditor.groupDescriptionHint",
+            "Optional, one line. Helps a model that loads its tools on demand find this group; without it the model sees the call names.",
+          )}
+        </p>
       </div>
 
       {/* OpenAPI Discovery */}

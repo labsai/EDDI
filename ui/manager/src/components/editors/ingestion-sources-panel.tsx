@@ -43,6 +43,7 @@ import { describeCron } from "@/lib/ingestion-schedule";
 import { GOOGLE_DRIVE_FORMATS } from "@/lib/api/ingestion-sources";
 import type { IngestionReport, IngestionSource, WebSource } from "@/lib/api/ingestion-sources";
 import { MediaStatusLine } from "@/components/editors/ingestion-media-status";
+import { SourceExtraSettings } from "@/components/editors/ingestion-source-extras";
 import { mediaStatus, type KnowledgeBaseMedia } from "@/lib/media-status";
 
 export interface IngestionSourcesPanelProps {
@@ -1011,6 +1012,14 @@ function SourceCard({
               testId={`${testId}-media`}
             />
           )}
+
+          <SourceExtraSettings
+            source={source}
+            multimodal={knowledgeBase?.multimodal}
+            onChange={(settings) => onChange({ settings })}
+            readOnly={readOnly}
+            testId={testId}
+          />
 
           {(isWeb || isSitemap) && (
             <Field
