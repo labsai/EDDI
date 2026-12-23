@@ -82,6 +82,8 @@ beforeEach(() => {
 
 /** The router's navigate, for a test that changes `:id` while the page is mounted. */
 let navigateTo: NavigateFunction | null = null;
+/** The page's cache, for a test that stands in for a background refetch. */
+let pageCache: QueryClient;
 function NavigateProbe() {
   navigateTo = useNavigate();
   return null;
@@ -91,6 +93,7 @@ function renderPage() {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
+  pageCache = queryClient;
   return render(
     <MemoryRouter initialEntries={[`/manage/agentview/${agentId}`]}>
       <QueryClientProvider client={queryClient}>
@@ -103,6 +106,13 @@ function renderPage() {
       </QueryClientProvider>
     </MemoryRouter>,
   );
+}
+
+/** Refetches everything, as a window focus would, and waits until the page has seen the new list. */
+async function refetchAll() {
+  await act(() => pageCache.invalidateQueries({ queryKey: ["agents"] }));
+  await act(() => new Promise((r) => setTimeout(r, 50)));
+  await waitFor(() => expect(pageCache.isFetching()).toBe(0));
 }
 
 function snapshotToggle() {
@@ -366,5 +376,215 @@ describe("Agent detail — a save that conflicts", () => {
 
     await waitFor(() => expect(screen.queryByTestId("delete-agent-open-conversations")).toBeNull());
     expect(deletes).toEqual([false]);
+  });
+});
+
+/** Both editors work on `hitlConfig`; the other one's change must survive the retry. */
+describe("Agent detail — a conflicting save over hitlConfig", () => {
+  const review = { allowAnswerEdits: false };
+
+  async function refusedReviewSave(theirs: Agent["hitlConfig"]) {
+    docs[1] = { workflows: [], hitlConfig: { timeoutPolicy: "WAIT_INDEFINITELY", review } };
+    const user = userEvent.setup();
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("version-badge")).toHaveTextContent("v1"));
+    await user.click(screen.getByTestId("hitl-review-allow-edits"));
+
+    current = 2;
+    docs[2] = { workflows: [], hitlConfig: theirs };
+    await user.click(screen.getByTestId("save-btn"));
+    await waitFor(() => expect(toast.error).toHaveBeenCalled());
+    await waitFor(() => expect(screen.getByTestId("version-picker")).toHaveValue("2"));
+    return user;
+  }
+
+  it("keeps a tool-approval requirement somebody else restored", async () => {
+    const toolApprovals = { requireApproval: ["http.post:*"] };
+    const user = await refusedReviewSave({ timeoutPolicy: "WAIT_INDEFINITELY", toolApprovals, review });
+
+    expect(screen.queryByTestId("merge-conflicts")).not.toBeInTheDocument();
+    await user.click(screen.getByTestId("save-btn"));
+    await waitFor(() => expect(current).toBe(3));
+    expect(docs[3]!.hitlConfig).toEqual({
+      timeoutPolicy: "WAIT_INDEFINITELY",
+      toolApprovals,
+      review: { allowAnswerEdits: true },
+    });
+  });
+
+  it("an open choice stays single and unresolved when yet another version arrives by refetch", async () => {
+    const user = await refusedReviewSave({ review: { allowAnswerEdits: false, approvalCategory: "a.b" } });
+    expect(screen.getByTestId("merge-conflict-review")).toBeInTheDocument();
+
+    current = 3;
+    docs[3] = { ...docs[2]!, description: "edited again" };
+    await refetchAll();
+
+    expect(screen.getByTestId("version-picker")).toHaveValue("2");
+    expect(screen.getAllByTestId("merge-conflict-review")).toHaveLength(1);
+    await user.click(screen.getByTestId("save-btn"));
+    expect(puts).toEqual([1]);
+
+    await user.click(screen.getByTestId("merge-keep-mine-review"));
+    await user.click(screen.getByTestId("save-btn"));
+    await waitFor(() => expect(screen.getByTestId("version-picker")).toHaveValue("3"));
+    await user.click(screen.getByTestId("save-btn"));
+    await waitFor(() => expect(current).toBe(4));
+    expect(puts).toEqual([1, 2, 3]);
+    expect(docs[4]).toMatchObject({ description: "edited again", hitlConfig: { review: { allowAnswerEdits: true } } });
+  });
+
+  it.each([
+    ["merge-keep-mine-review", { allowAnswerEdits: true }],
+    ["merge-use-saved-review", { allowAnswerEdits: false, approvalCategory: "a.b" }],
+  ])("asks which value to keep when both changed it, and saves nothing until then (%s)", async (choice, saved) => {
+    const user = await refusedReviewSave({ review: { allowAnswerEdits: false, approvalCategory: "a.b" } });
+
+    expect(screen.getByTestId("merge-conflict-review")).toBeInTheDocument();
+    await user.click(screen.getByTestId("save-btn"));
+    expect(puts).toEqual([1]);
+
+    await user.click(screen.getByTestId(choice));
+    expect(screen.queryByTestId("merge-conflicts")).not.toBeInTheDocument();
+    if (choice === "merge-keep-mine-review") {
+      await user.click(screen.getByTestId("save-btn"));
+      await waitFor(() => expect(current).toBe(3));
+      expect(docs[3]!.hitlConfig?.review).toEqual(saved);
+    } else {
+      // The saved value was all there was to change.
+      expect(screen.queryByTestId("dirty-indicator")).not.toBeInTheDocument();
+    }
+  });
+});
+
+/** A window focus or an invalidation can bring in a version somebody else saved while a draft is open. */
+describe("Agent detail — a newer version arriving by refetch while a draft is open", () => {
+  const review = { allowAnswerEdits: false };
+  const toolApprovals = { requireApproval: ["http.post:*"] };
+
+  async function openDraft() {
+    docs[1] = { workflows: [], description: "original", hitlConfig: { timeoutPolicy: "WAIT_INDEFINITELY", review } };
+    const user = userEvent.setup();
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("version-badge")).toHaveTextContent("v1"));
+    await user.click(screen.getByTestId("hitl-review-allow-edits"));
+    expect(screen.getByTestId("dirty-indicator")).toBeInTheDocument();
+    return user;
+  }
+
+  function saveElsewhere() {
+    current = 2;
+    docs[2] = {
+      workflows: [],
+      description: "edited elsewhere",
+      hitlConfig: { timeoutPolicy: "WAIT_INDEFINITELY", toolApprovals, review },
+    };
+  }
+
+  it("does not overwrite the other change: the save is refused, merged, and lands with both", async () => {
+    const user = await openDraft();
+    saveElsewhere();
+    await refetchAll();
+
+    await user.click(screen.getByTestId("save-btn"));
+    await waitFor(() => expect(puts.length).toBe(1));
+    await act(() => new Promise((r) => setTimeout(r, 50)));
+    // Addressed to the version the draft was built on, so the backend refuses it.
+    expect(puts).toEqual([1]);
+    await waitFor(() => expect(toast.error).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.getByTestId("version-picker")).toHaveValue("2"));
+
+    await user.click(screen.getByTestId("save-btn"));
+    await waitFor(() => expect(current).toBe(3));
+    expect(puts).toEqual([1, 2]);
+    expect(docs[3]).toEqual({
+      workflows: [],
+      description: "edited elsewhere",
+      hitlConfig: { timeoutPolicy: "WAIT_INDEFINITELY", toolApprovals, review: { allowAnswerEdits: true } },
+    });
+  });
+
+  it("stays on the draft's version, keeping the edit, and follows the newest again once discarded", async () => {
+    const user = await openDraft();
+    saveElsewhere();
+    await refetchAll();
+
+    expect(screen.getByTestId("version-picker")).toHaveValue("1");
+    expect(screen.getByTestId("non-latest-warning")).toBeInTheDocument();
+    expect(screen.getByTestId("dirty-indicator")).toBeInTheDocument();
+
+    await user.click(screen.getByTestId("discard-btn"));
+    await user.click(screen.getByTestId("unsaved-confirm"));
+    await waitFor(() => expect(screen.getByTestId("version-picker")).toHaveValue("2"));
+  });
+
+  it("follows the newest version when the edit was undone by hand, leaving no stale draft", async () => {
+    const user = await openDraft();
+    await user.click(screen.getByTestId("hitl-review-allow-edits"));
+    expect(screen.queryByTestId("dirty-indicator")).not.toBeInTheDocument();
+
+    saveElsewhere();
+    await refetchAll();
+
+    await waitFor(() => expect(screen.getByTestId("version-picker")).toHaveValue("2"));
+    expect(screen.queryByTestId("dirty-indicator")).not.toBeInTheDocument();
+  });
+
+  it("an unchanged refetch leaves the draft alone", async () => {
+    await openDraft();
+    await refetchAll();
+
+    expect(screen.getByTestId("version-badge")).toHaveTextContent("v1");
+    expect(screen.getByTestId("dirty-indicator")).toBeInTheDocument();
+    expect(screen.queryByTestId("merge-conflicts")).not.toBeInTheDocument();
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+});
+
+describe("Agent detail — edits held outside the draft", () => {
+  it("a refused outcome action counts as unsaved, and Discard drops it", async () => {
+    docs[1] = { workflows: [], healthConfig: {} };
+    const user = userEvent.setup();
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("version-badge")).toHaveTextContent("v1"));
+    expect(screen.getByTestId("discard-btn")).toBeDisabled();
+
+    await user.type(screen.getByTestId("outcome-actions-input"), "CONVERSATION_START");
+    await user.tab();
+
+    expect(screen.getByTestId("discard-btn")).toBeEnabled();
+    await user.click(screen.getByTestId("discard-btn"));
+    await user.click(screen.getByTestId("unsaved-confirm"));
+    expect(screen.queryByTestId("dirty-indicator")).not.toBeInTheDocument();
+  });
+
+  it("Discard also forgets the memory rules the section had kept", async () => {
+    docs[1] = { workflows: [], enableMemoryTools: false };
+    const user = userEvent.setup();
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("version-badge")).toHaveTextContent("v1"));
+    const open = () => user.click(screen.getByRole("button", { name: /User Memory/ }));
+
+    await open();
+    await user.click(screen.getByTestId("memory-own-rules"));
+    await user.selectOptions(screen.getByTestId("memory-default-visibility"), "global");
+    await user.click(screen.getByTestId("discard-btn"));
+    await user.click(screen.getByTestId("unsaved-confirm"));
+
+    await open();
+    await user.click(screen.getByTestId("memory-own-rules"));
+    expect(screen.getByTestId("memory-default-visibility")).toHaveValue("self");
+  });
+
+  it("says that all-default pause settings next to review settings are not stored", async () => {
+    docs[1] = { workflows: [], hitlConfig: { timeoutPolicy: "WAIT_INDEFINITELY", onRejection: "SKIP", review: {} } };
+    const user = userEvent.setup();
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("version-badge")).toHaveTextContent("v1"));
+    await user.click(screen.getByTestId("hitl-config-toggle"));
+    expect(screen.queryByTestId("hitl-defaults-not-stored")).not.toBeInTheDocument();
+
+    await user.click(screen.getByTestId("hitl-config-enabled"));
+    expect(screen.getByTestId("hitl-defaults-not-stored")).toBeInTheDocument();
   });
 });

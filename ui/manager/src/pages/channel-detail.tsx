@@ -37,6 +37,7 @@ import { accessForDetail } from "@/lib/access";
 import { useSpaces } from "@/hooks/use-spaces";
 import { useHasRole } from "@eddi/app-kit/hooks/use-auth";
 import { WebhookPlatformFields, WebhookSigningInstructions } from "@/components/channels/webhook-settings";
+import { webhookDeliveryProblems, webhookDeliveryProblemText } from "@/lib/webhook-channel";
 import { EmailPlatformFields, EmailSecurityNotes, EmailTargetRules } from "@/components/channels/email-settings";
 import { EmailMailLog } from "@/components/channels/email-mail-log";
 import { MailControlTab } from "@/components/channels/mail-control/mail-control-tab";
@@ -620,6 +621,11 @@ export function ChannelDetailPage() {
           defaultValue: `Store ${literal.join(", ")} in the secrets vault and reference it as \${vault:…} — plaintext credentials are not saved.`,
         }),
       );
+      return;
+    }
+    const deliveryProblem = isWebhook ? webhookDeliveryProblems(draft.platformConfig)[0] : undefined;
+    if (deliveryProblem) {
+      toast.error(webhookDeliveryProblemText(t, deliveryProblem));
       return;
     }
     // An email integration's rules are checked again by the backend; this only
