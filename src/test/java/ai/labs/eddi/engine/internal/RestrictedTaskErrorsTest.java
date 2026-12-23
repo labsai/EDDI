@@ -4,6 +4,10 @@
  */
 package ai.labs.eddi.engine.internal;
 
+import org.junit.jupiter.params.provider.CsvSource;
+import ai.labs.eddi.modules.llm.impl.RestrictedProviderPointing;
+import ai.labs.eddi.engine.security.LlmProviderAuthorPolicy;
+import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision;
 import ai.labs.eddi.configs.descriptors.model.AccessLevel;
 import ai.labs.eddi.datastore.IResourceStore;
@@ -94,6 +98,10 @@ class RestrictedTaskErrorsTest {
 
     /** Runs a turn whose only task fails with {@code failure}. */
     private static ConversationMemory failedTurn(Exception failure, ConversationEventSink sink) throws Exception {
+        return failedTurn(failure, sink, false);
+    }
+
+    private static ConversationMemory failedTurn(Exception failure, ConversationEventSink sink, boolean strictWrite) throws Exception {
         var workflowId = mock(IResourceStore.IResourceId.class);
         when(workflowId.getId()).thenReturn("bbbbbbbbbbbbbbbbbbbbbbbb");
         when(workflowId.getVersion()).thenReturn(1);
@@ -108,17 +116,28 @@ class RestrictedTaskErrorsTest {
         var memory = new ConversationMemory("conv-1", AGENT, 1, "user-1");
         memory.setConversationState(ConversationState.ERROR);
         memory.setEventSink(sink);
+        if (strictWrite) {
+            var discipline = new AgentConfiguration.StrictWriteDiscipline();
+            discipline.setEnabled(true);
+            var policy = new AgentConfiguration.MemoryPolicy();
+            policy.setStrictWriteDiscipline(discipline);
+            memory.setMemoryPolicy(policy);
+        }
         assertThrows(LifecycleException.class, () -> manager.executeLifecycle(memory, null));
         return memory;
     }
 
     private static Exception refusal(String kind) {
-        RuntimeException cause = switch (kind) {
+        Exception cause = switch (kind) {
             case "missing" -> new SecretResolver.SecretMissingException("header uses " + REFERENCE + ", which does not exist");
             case "notGranted" -> new SecretResolver.SecretNotGrantedException("Vault secret " + REFERENCE + " is not granted to agent " + AGENT);
             case "changing" -> new SecretResolver.SecretChangingException("Vault secret " + REFERENCE + " is being changed");
             case "misconfigured" -> new SecretResolver.MisconfiguredVaultReferenceException("header references " + REFERENCE);
             case "host" -> new VaultHostAllowlist.HostRefusedException("call sends " + REFERENCE + " to evil.example");
+            case "steered" -> new RestrictedProviderPointing.SteerableException("parameter crm-key " + LlmProviderAuthorPolicy.STEERED);
+            // A cascade lists the steps that failed before the one it reports as the cause.
+            case "steeredStep" -> new IllegalStateException("all steps failed: Step 0: parameter crm-key " + LlmProviderAuthorPolicy.STEERED
+                    + "; Step 1: timeout");
             // An api call rewraps the refusal and keeps only its message.
             default -> new IllegalArgumentException("API call 'crm': header references " + REFERENCE);
         };
@@ -156,7 +175,7 @@ class RestrictedTaskErrorsTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"missing", "notGranted", "changing", "misconfigured", "host", "rewrapped"})
+    @ValueSource(strings = {"missing", "notGranted", "changing", "misconfigured", "host", "rewrapped", "steered", "steeredStep"})
     @DisplayName("every projection of the turn withholds the reference, by default and detailed")
     void projectionsAreGeneric(String kind) throws Exception {
         var memory = failedTurn(refusal(kind), null);
@@ -186,13 +205,31 @@ class RestrictedTaskErrorsTest {
         assertFalse(RestrictedTaskErrors.GENERIC_NOT_GRANTED_MESSAGE.contains("no conversation"));
     }
 
-    @Test
-    @DisplayName("any other failure still tells every caller its reason")
-    void otherFailuresUnchanged() throws Exception {
-        var snapshot = simple(failedTurn(new LifecycleException("quota exceeded"), null), false);
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "quota exceeded | quota exceeded",
+            "header references ${caller:token}, but nobody is signed in | header references $(details omitted), but nobody is signed in",
+            "${connection:crm} is not connected for this user | $(details omitted) is not connected for this user"})
+    @DisplayName("any other failure still tells every caller its reason, on every read and in the stream alike")
+    void otherFailuresUnchanged(String failure, String reason) throws Exception {
+        String told = "Task 'eddi://ai.labs.httpcalls' failed: " + reason;
+        var sink = mock(ConversationEventSink.class);
+        var memory = failedTurn(new LifecycleException(failure), sink, true);
 
-        assertEquals("Task 'eddi://ai.labs.httpcalls' failed: quota exceeded", snapshot.getError().message());
-        assertFalse(RestrictedTaskErrors.hasDetail(snapshot));
+        verify(sink).onTaskFailed(any(), anyString(), anyLong(), anyString(), eq(told));
+        for (boolean detailed : new boolean[]{false, true}) {
+            var snapshot = simple(memory, detailed);
+            assertEquals(told, snapshot.getError().message());
+            assertTrue(MAPPER.writeValueAsString(snapshot.getConversationOutputs()).contains(reason));
+            assertEquals(detailed, MAPPER.writeValueAsString(snapshot.getConversationSteps()).contains(reason));
+            assertFalse(RestrictedTaskErrors.hasDetail(snapshot));
+        }
+        var raw = stored(memory);
+        assertTrue(MAPPER.writeValueAsString(RestrictedTaskErrors.withholdIn(raw)).contains(reason));
+        RestrictedTaskErrors.strip(raw);
+        assertTrue(MAPPER.writeValueAsString(raw.getConversationOutputs()).contains(reason));
+        assertTrue(MAPPER.writeValueAsString(raw.getConversationSteps()).contains(reason));
+        assertFalse(MAPPER.writeValueAsString(raw).contains("taskErrors:restricted"));
     }
 
     @Test
@@ -265,7 +302,7 @@ class RestrictedTaskErrorsTest {
 
         assertFalse(MAPPER.writeValueAsString(read).contains("crm-key"));
         assertEquals(text, RestrictedTaskErrors.reveal(read).getError().message());
-        assertFalse(MAPPER.writeValueAsString(RestrictedTaskErrors.withholdIn(snapshot.getConversationOutputs())).contains("crm-key"));
+        assertFalse(MAPPER.writeValueAsString(RestrictedTaskErrors.withholdIn(snapshot)).contains("crm-key"));
         assertTrue(MAPPER.writeValueAsString(snapshot.getConversationOutputs()).contains("crm-key"), "the stored outputs are not changed");
     }
 

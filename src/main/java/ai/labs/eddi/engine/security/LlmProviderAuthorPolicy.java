@@ -293,6 +293,13 @@ public class LlmProviderAuthorPolicy {
     }
 
     /**
+     * What every refusal of a restricted provider pointed by an editor's variable
+     * says. A wrapper that quotes only the message (a cascade listing its failed
+     * steps) is recognised by it, so the text is told by audience there too.
+     */
+    public static final String STEERED = "is read from a global variable that is not reserved for administrators";
+
+    /**
      * A restricted chat provider somewhere in a document, and the parameters that
      * point it, as written.
      */

@@ -690,7 +690,7 @@ public class ConversationMemoryUtilities {
                     }
 
                     var result = secretTurn ? maskedSecretTurnValue(key, resultSnapshot.getResult(), needles) : resultSnapshot.getResult();
-                    result = RestrictedTaskErrors.withholdDatum(key, result);
+                    result = RestrictedTaskErrors.withholdDatum(key, result, conversationStepSnapshot);
                     if (returnDetailed) {
                         result = redactDetailedValue(result, isCredentialValueKey(key));
                     }

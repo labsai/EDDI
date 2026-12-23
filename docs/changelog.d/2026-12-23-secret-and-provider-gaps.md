@@ -17,7 +17,9 @@ reference was meant. A conversation *start* already answers by audience; a turn 
   `eddi-admin`, or an `eddi-editor` with VIEW on the agent, the rule of `RestAgentEngine`. It is in the server log
   either way.
 - Turns stored before this change are made generic when they are read. An earlier release cut the reference out of the
-  text, so any stored entry with `$(details omitted)` counts as one, whichever kind of reference it was.
+  text, so an entry it stored with `$(details omitted)` counts as one, whichever kind of reference it was. New entries
+  are marked as judged in `taskErrors:restricted`, so a failure that names another reference (`${caller:token}`,
+  `${connection:x}`) still tells every caller its reason.
 
 ### Decisions
 
@@ -37,12 +39,16 @@ reference was meant. A conversation *start* already answers by audience; a turn 
 The authoring check compares a configuration's text, so `"modelId": "${vars:m}"` on an administrator's Bedrock task
 passed as unchanged while an editor changed the variable, and with it the model, region or endpoint used on the
 server's own cloud identity. `ChatModelRegistry` now refuses a restricted provider with such a parameter on all three
-build paths, before the cache is consulted. The parameters are the ones `LlmProviderAuthorPolicy` already protects.
+build paths, before the cache is consulted, and when the document bridge asks it to expand a model's variables, since
+the build that follows only sees the values. The parameters are the ones `LlmProviderAuthorPolicy` already protects.
 
 - **Upgrade:** a stored configuration that does this stops building its model. A `[LLM-PROVIDER]` warning at startup
-  names each one. See the upgrade note in [Security](../security.md#llm-provider-settings-only-an-administrator-may-author).
+  names each one: LLM, agent, group and knowledge-base (`companionText`) configurations. See the upgrade note in [Security](../security.md#llm-provider-settings-only-an-administrator-may-author).
 - A refused cascade judge fails the cascade before any step runs unless `heuristic.fallbackWhenJudgeUnavailable` is on,
   as a refused judge `type` already does.
+- The refusal is told by audience like a vault refusal: provider and parameter go to an administrator, or an editor who
+  may view the agent. A conversation start that hits it answers `422 agent_misconfigured` instead of
+  `agent_start_failed`.
 
 ### Decisions
 

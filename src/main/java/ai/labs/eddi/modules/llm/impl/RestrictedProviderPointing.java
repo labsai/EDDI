@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.llm.impl;
 
+import ai.labs.eddi.engine.lifecycle.exceptions.AgentConfigurationRefusal;
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.configs.variables.model.GlobalVariable;
 import ai.labs.eddi.configs.variables.rest.RestGlobalVariableStore;
@@ -43,9 +44,13 @@ public final class RestrictedProviderPointing {
     private RestrictedProviderPointing() {
     }
 
-    /** The model was not built because an editor could steer it. */
-    public static final class SteerableException extends UnsupportedLlmTaskException {
-        SteerableException(String message) {
+    /**
+     * The model was not built because an editor could steer it. A refusal of the
+     * agent's configuration: a caller who may not read that configuration is told
+     * only that it cannot run.
+     */
+    public static final class SteerableException extends UnsupportedLlmTaskException implements AgentConfigurationRefusal {
+        public SteerableException(String message) {
             super(message);
         }
     }
@@ -61,7 +66,7 @@ public final class RestrictedProviderPointing {
      *            unknown
      * @throws SteerableException
      *             naming the parameter; the variable is named in the log only,
-     *             since the message can reach whoever chats with the agent
+     *             since the message can reach an editor who may not read it
      */
     static void require(String type, Map<String, String> params, boolean workspacesEnforced) throws SteerableException {
         for (Map.Entry<String, String> parameter : params.entrySet()) {
@@ -74,7 +79,7 @@ public final class RestrictedProviderPointing {
                         + "value literally, or keep it in a variable only an administrator can write (docs/security.md).", sanitize(type),
                         sanitize(parameter.getKey()), sanitize(steerable.get()));
                 throw new SteerableException("Provider \"" + type + "\" is restricted, and its parameter \"" + parameter.getKey()
-                        + "\" is read from a global variable that is not reserved for administrators. Write the value literally.");
+                        + "\" " + LlmProviderAuthorPolicy.STEERED + ". Write the value literally.");
             }
         }
     }

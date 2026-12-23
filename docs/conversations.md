@@ -52,7 +52,7 @@ is on every snapshot in the `ERROR` state, a plain read of the conversation as w
 - **A failure that names a vault reference is told by audience.** When a task fails because a `${vault:…}`
   reference does not exist, is not granted to the agent or may not go to that host, the sentence names the
   reference. Only an `eddi-admin`, or an `eddi-editor` with VIEW on the agent, reads it; every other caller
-  reads a generic one (`This agent's configuration cannot run. An administrator can see the reason in the
+  reads a generic one, as for a [restricted provider an editor's variable points](security.md#llm-provider-settings-only-an-administrator-may-author) (`This agent's configuration cannot run. An administrator can see the reason in the
   server log.`), in `error.message`, `taskErrors`, the stream's `task_failed` event and the stored
   conversation alike. The full text is always in the server log. `/v1`, A2A, the channels and a data
   export always carry the generic sentence. A conversation start follows the same rule.

@@ -1550,7 +1550,7 @@ public class GdprComplianceService {
                             snapshot.getAgentId(),
                             snapshot.getAgentVersion(),
                             snapshot.getConversationState(),
-                            RestrictedTaskErrors.withholdIn(snapshot.getConversationOutputs()),
+                            RestrictedTaskErrors.withholdIn(snapshot),
                             descriptor != null ? descriptor.getTitle() : null,
                             descriptor != null && descriptor.isPinned()));
                 } else {

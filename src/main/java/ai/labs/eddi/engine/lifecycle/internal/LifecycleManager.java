@@ -1338,14 +1338,19 @@ public class LifecycleManager implements ILifecycleManager {
             errorOutput.put(TurnError.KEY_RETRY_AFTER_MS, turnError.retryAfterMs());
         }
         errorOutput.put(TurnError.KEY_MESSAGE, turnError.message());
-        if (restricted != null) {
-            keepRestrictedText(step, RestrictedTaskErrors.digest(task.getId(), restricted.full()), restricted.full());
+        int entry = step.getConversationOutput().get(TASK_ERRORS) instanceof List<?> earlier ? earlier.size() : 0;
+        if (restricted == null) {
+            keepJudgement(step, RestrictedTaskErrors.judged(entry, task.getId()));
+        } else {
+            String fullText = RestrictedTaskErrors.digest(task.getId(), restricted.full());
+            LOGGER.warnf("The agent's configuration stopped a task; its caller is told only that it cannot run. %s", sanitize(fullText));
+            keepJudgement(step, RestrictedTaskErrors.stored(entry, fullText, restricted.full()));
         }
         step.addConversationOutputList(TASK_ERRORS, List.of(errorOutput));
         return digestText;
     }
 
-    /** A failure a vault reference caused: what every caller reads, and why. */
+    /** A refused configuration: what every caller reads, and why. */
     private record RestrictedFailure(String generic, String full) {
     }
 
@@ -1377,19 +1382,17 @@ public class LifecycleManager implements ILifecycleManager {
     }
 
     /**
-     * Keeps the full text of the {@code taskErrors} entry about to be added, which
-     * itself says only that the configuration cannot run. See
-     * {@link RestrictedTaskErrors}.
+     * Keeps what was decided about the {@code taskErrors} entry about to be added:
+     * its full text when the entry says only that the configuration cannot run, or
+     * that its text is for everyone. See {@link RestrictedTaskErrors}.
      */
-    private void keepRestrictedText(ConversationStep step, String fullText, String fullMessage) {
-        LOGGER.warnf("A vault reference stopped a task; its caller is told only that the configuration cannot run. %s", sanitize(fullText));
-        int entry = step.getConversationOutput().get(TASK_ERRORS) instanceof List<?> earlier ? earlier.size() : 0;
+    private static void keepJudgement(ConversationStep step, Map<String, Object> judgement) {
         List<Map<String, Object>> kept = new ArrayList<>();
         IData<List<Map<String, Object>>> existing = step.getLatestData(MemoryKeys.RESTRICTED_TASK_ERRORS);
         if (existing != null && existing.getResult() != null) {
             kept.addAll(existing.getResult());
         }
-        kept.add(RestrictedTaskErrors.stored(entry, fullText, fullMessage));
+        kept.add(judgement);
         step.set(MemoryKeys.RESTRICTED_TASK_ERRORS, kept);
     }
 

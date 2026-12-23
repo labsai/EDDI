@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.memory;
 
+import ai.labs.eddi.engine.security.LlmProviderAuthorPolicy;
 import ai.labs.eddi.engine.lifecycle.exceptions.AgentConfigurationRefusal;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot.ConversationStepSnapshot;
@@ -73,8 +74,9 @@ public final class RestrictedTaskErrors {
     }
 
     /**
-     * The generic sentence for a failure that a vault reference caused, or
-     * {@code null} when the failure's own text may be shown to every caller.
+     * The generic sentence for a failure that a vault reference or another
+     * {@link AgentConfigurationRefusal} caused, or {@code null} when the failure's
+     * own text may be shown to every caller.
      * <p>
      * Judged by the exception, and by the text as well: a refusal is rewrapped on
      * its way up (an api call keeps only the message), and what must not reach the
@@ -95,7 +97,14 @@ public final class RestrictedTaskErrors {
             Throwable cause = current.getCause();
             current = cause == current ? null : cause;
         }
-        return AgentConfigurationRefusal.find(failure) != null || namesVaultReference(text) ? GENERIC_MISCONFIGURED_MESSAGE : null;
+        return AgentConfigurationRefusal.find(failure) != null || namesVaultReference(text) || namesSteeredProvider(text)
+                ? GENERIC_MISCONFIGURED_MESSAGE
+                : null;
+    }
+
+    /** Whether {@code text} quotes the refusal of a steerable provider (#1621). */
+    private static boolean namesSteeredProvider(String text) {
+        return text != null && text.contains(LlmProviderAuthorPolicy.STEERED);
     }
 
     /**
@@ -106,7 +115,19 @@ public final class RestrictedTaskErrors {
         return text != null && (text.contains("${vault:") || text.contains("${eddivault:"));
     }
 
-    /** What the step keeps about a withheld entry; see {@link #detailOf}. */
+    /**
+     * What the step keeps about an entry whose own text every caller may read: that
+     * it was judged. Without it, a new entry that lost another kind of reference
+     * (${caller:token}) looks like one an earlier release stored.
+     */
+    public static Map<String, Object> judged(int entry, Object taskId) {
+        var judged = new LinkedHashMap<String, Object>();
+        judged.put(KEY_ENTRY, entry);
+        judged.put(TurnError.KEY_TASK_ID, String.valueOf(taskId));
+        return judged;
+    }
+
+    /** What the step keeps about a withheld entry. */
     public static Map<String, Object> stored(int entry, String text, String message) {
         var stored = new LinkedHashMap<String, Object>();
         stored.put(KEY_ENTRY, entry);
@@ -132,6 +153,11 @@ public final class RestrictedTaskErrors {
             Object entry = entries.get(index);
             boolean turnError = lastOutput && index == entries.size() - 1;
             Map<?, ?> full = kept.get(index);
+            if (full != null && full.get(TurnError.KEY_TEXT) == null) {
+                // Judged when it was written, and found to be for every caller.
+                rendered.add(entry);
+                continue;
+            }
             if (full != null) {
                 details.add(new Detail(output, index, text(full.get(TurnError.KEY_TEXT)), text(full.get(TurnError.KEY_MESSAGE)), turnError));
             } else if (entry instanceof Map<?, ?> map && quotesReference(map)) {
@@ -174,7 +200,7 @@ public final class RestrictedTaskErrors {
 
     /**
      * Whether a stored digest came from a reference, whole or cut by an earlier
-     * release.
+     * release. Only for a digest the step does not mark as {@link #judged}.
      */
     private static boolean storedReference(String text) {
         return namesVaultReference(text) || text != null && text.contains(CUT_REFERENCE);
@@ -208,29 +234,39 @@ public final class RestrictedTaskErrors {
      * stored before this rule ({@value #TASK_ERROR_DATUM_PREFIX}…) is made generic
      * when it quotes a reference.
      */
-    static Object withholdDatum(String key, Object value) {
-        return key != null && key.startsWith(TASK_ERROR_DATUM_PREFIX) && value instanceof String text && storedReference(text)
-                ? genericDigest(key.substring(TASK_ERROR_DATUM_PREFIX.length()))
-                : value;
+    static Object withholdDatum(String key, Object value, ConversationStepSnapshot step) {
+        if (key == null || !key.startsWith(TASK_ERROR_DATUM_PREFIX) || !(value instanceof String text) || !storedReference(text)) {
+            return value;
+        }
+        String taskId = key.substring(TASK_ERROR_DATUM_PREFIX.length());
+        boolean judged = keptIn(step).values().stream().anyMatch(kept -> taskId.equals(kept.get(TurnError.KEY_TASK_ID)));
+        return judged ? value : genericDigest(taskId);
     }
 
     /**
-     * {@code outputs} with every {@code taskErrors} entry as every caller may read
-     * it, for a reader that hands out stored outputs without the simple projection.
+     * The outputs of {@code snapshot} with every {@code taskErrors} entry as every
+     * caller may read it, for a reader that hands out stored outputs without the
+     * simple projection.
      */
-    public static List<ConversationOutput> withholdIn(List<ConversationOutput> outputs) {
+    public static List<ConversationOutput> withholdIn(ConversationMemorySnapshot snapshot) {
+        List<ConversationOutput> outputs = snapshot.getConversationOutputs();
         if (outputs == null) {
             return null;
         }
+        // Outputs and steps of a drifted document do not line up; none is judged then.
+        List<ConversationStepSnapshot> steps = snapshot.getConversationSteps();
+        boolean paired = steps != null && steps.size() == outputs.size();
         List<ConversationOutput> rendered = new ArrayList<>(outputs.size());
-        for (ConversationOutput output : outputs) {
+        for (int index = 0; index < outputs.size(); index++) {
+            ConversationOutput output = outputs.get(index);
             if (output == null || !(output.get(MemoryKeys.TASK_ERRORS) instanceof List<?>)) {
                 rendered.add(output);
                 continue;
             }
             var copy = new ConversationOutput();
             copy.putAll(output);
-            copy.put(MemoryKeys.TASK_ERRORS, withhold(output.get(MemoryKeys.TASK_ERRORS), null, 0, false, new ArrayList<>()));
+            copy.put(MemoryKeys.TASK_ERRORS,
+                    withhold(output.get(MemoryKeys.TASK_ERRORS), paired ? steps.get(index) : null, index, false, new ArrayList<>()));
             rendered.add(copy);
         }
         return rendered;
@@ -245,7 +281,7 @@ public final class RestrictedTaskErrors {
         if (snapshot == null) {
             return;
         }
-        snapshot.setConversationOutputs(withholdIn(snapshot.getConversationOutputs()));
+        snapshot.setConversationOutputs(withholdIn(snapshot));
         stripSteps(snapshot.getConversationSteps());
         stripSteps(snapshot.getRedoCache());
     }
@@ -262,12 +298,16 @@ public final class RestrictedTaskErrors {
                 if (workflow == null || workflow.getLifecycleTasks() == null) {
                     continue;
                 }
-                workflow.getLifecycleTasks()
-                        .removeIf(datum -> datum != null && MemoryKeys.RESTRICTED_TASK_ERRORS.key().equals(datum.getKey()));
                 for (var datum : workflow.getLifecycleTasks()) {
                     if (datum != null) {
-                        datum.setResult(withholdDatum(datum.getKey(), datum.getResult()));
+                        datum.setResult(withholdDatum(datum.getKey(), datum.getResult(), step));
                     }
+                }
+            }
+            for (var workflow : step.getWorkflows()) {
+                if (workflow != null && workflow.getLifecycleTasks() != null) {
+                    workflow.getLifecycleTasks()
+                            .removeIf(datum -> datum != null && MemoryKeys.RESTRICTED_TASK_ERRORS.key().equals(datum.getKey()));
                 }
             }
         }

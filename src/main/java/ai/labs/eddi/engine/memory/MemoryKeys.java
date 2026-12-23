@@ -438,9 +438,10 @@ public final class MemoryKeys {
 
     /**
      * Step data with the full text of the {@link #TASK_ERRORS} entries whose
-     * caller-facing text is a generic sentence, because the failure names a vault
-     * reference: {@code [{entry, text, message}]}. Never part of a response; see
-     * {@link RestrictedTaskErrors}.
+     * caller-facing text is a generic sentence, because the agent's configuration
+     * was refused: {@code [{entry, text, message}]}. An entry whose text every
+     * caller may read is only marked as judged: {@code [{entry, taskId}]}. Never
+     * part of a response; see {@link RestrictedTaskErrors}.
      */
     public static final MemoryKey<List<Map<String, Object>>> RESTRICTED_TASK_ERRORS = MemoryKey.of("taskErrors:restricted");
 

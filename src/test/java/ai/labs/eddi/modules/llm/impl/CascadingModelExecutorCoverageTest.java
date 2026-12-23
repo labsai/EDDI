@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.llm.impl;
 
+import ai.labs.eddi.engine.lifecycle.exceptions.AgentConfigurationRefusal;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.configs.shared.RetryConfiguration;
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
@@ -39,6 +40,7 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicLong;
 
 import java.net.ConnectException;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
@@ -990,6 +992,7 @@ class CascadingModelExecutorCoverageTest {
                 () -> executorWithJudgeVariable(registry, "ollama").execute(cascadeJudgedThroughVariable(null), messages(), "sys",
                         Map.of("apiKey", "k"), task(), memory(null), mock(AgentOrchestrator.class), Map.of(), false, false, false));
         assertTrue(failure.getMessage().contains("steerable"), failure.getMessage());
+        assertInstanceOf(RestrictedProviderPointing.SteerableException.class, AgentConfigurationRefusal.find(failure));
         verify(model, never()).chat(anyList());
 
         ModelCascadeConfig optedIn = cascadeJudgedThroughVariable(true);
