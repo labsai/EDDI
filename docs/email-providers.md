@@ -167,8 +167,10 @@ cannot.
   `eddi.microsoft.graph.max-concurrent-per-key` (3) requests per mailbox run at once on a node — Graph allows 4 per app
   per mailbox [[M10]](#sources); replies sent from another node add to that, and Graph's own `429` is the backstop.
 - [Send-out](email-integration.md#send-out-to-third-parties) works over Graph as well: the mail and the requester's
-  `Cc` copy are one `sendMail` call.
-- Changing `mailbox` (or, without one, `address`) or naming a new `canaryMailbox` is a new use of the connection: whoever
+  `Cc` copy are one `sendMail` call. A send-out call that times out is reported as failed although Graph may have
+  accepted it, so a second request can deliver the mail twice.
+- Changing `mailbox` or `address`, naming a new `canaryMailbox` or switching from trigger to conversation
+  mode is a new use of the connection: whoever
   saves it needs use access to the connection, even when its name stays the same.
 - A reply's MIME must name exactly its envelope — the sender, plus the allowed `Cc` recipients under
   `replyAudience: thread` — in `To`, `Cc` and `Bcc`, each once, because Graph delivers to the MIME headers; anything

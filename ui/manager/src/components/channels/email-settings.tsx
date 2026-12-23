@@ -23,6 +23,7 @@ import {
   aiDisclosureEnabled,
   emailConfigProblems,
   emailControlProblems,
+  emailRelayHost,
   emailMode,
   emailTransport,
   isOpenTrigger,
@@ -137,7 +138,7 @@ export function EmailPlatformFields({
   const smimeConnection = emailControl?.smime?.connection ?? "";
   const setSmime = (patch: { sign?: true | false | "required"; connection?: string }) =>
     onEmailControlChange?.(withSmime(emailControl, { sign, connection: smimeConnection, ...patch }));
-  const controlProblems = new Set(emailControlProblems(emailControl, pc.smtpHost ?? ""));
+  const controlProblems = new Set(emailControlProblems(emailControl, emailRelayHost(pc)));
   const controlProblemFor = (...codes: EmailControlProblem[]) => {
     const code = codes.find((c) => controlProblems.has(c));
     return code ? (
@@ -178,10 +179,12 @@ export function EmailPlatformFields({
   // field must not keep a value the user can no longer see.
   const setMode = (next: string) => onChange(withEmailFixedKeys({ ...pc, mode: next }));
   // The other transport's keys go at once, and Graph always moves processed mail.
+  // S/MIME goes with the relay it signs for: Graph hides it and the backend refuses it.
   const setTransport = (next: string) => {
     const switched: Record<string, string> = { ...pc, transport: next };
     if (next === "graph" && !(pc.processedAction ?? "").startsWith("move:")) switched.processedAction = EMAIL_GRAPH_DEFAULT_MOVE;
     onChange(withEmailFixedKeys(switched));
+    if (next === "graph" && emailControl?.smime) onEmailControlChange?.(withSmime(emailControl, {}));
   };
   const setDisclosure = (on: boolean) => {
     const next = { ...pc };

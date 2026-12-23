@@ -364,8 +364,10 @@ public class EmailChannelSupport {
      * Whether {@code before} (the stored version, or null) already logged in with
      * the connection {@code settings} names, to the same IMAP and SMTP origins. A
      * Graph integration has no such origins: there the connection's app reads
-     * whatever mailbox the settings name, so the mailbox must be the same one, and
-     * a canary mailbox (which the save reads with the connection) must not be new.
+     * whatever mailbox the settings name, so the mailbox and the address it sends
+     * as must be the same, a canary mailbox (which the save reads with the
+     * connection) must not be new, and replies must not be switched on: that starts
+     * sending as the mailbox, which over IMAP would name a new SMTP origin.
      */
     static boolean mailLoginKept(EmailChannelSettings settings, EmailChannelSettings before) {
         if (before == null || settings.connection() == null || !settings.connection().equals(before.connection())
@@ -374,6 +376,7 @@ public class EmailChannelSupport {
         }
         if (settings.usesGraph()) {
             return sameMailbox(settings.graphMailbox(), before.graphMailbox())
+                    && sameMailbox(settings.address(), before.address()) && (before.replies() || !settings.replies())
                     && (settings.canaryMailbox() == null || sameMailbox(settings.canaryMailbox(), before.canaryMailbox()));
         }
         return Objects.equals(settings.imapOrigin(), before.imapOrigin()) && Objects.equals(settings.smtpOrigin(), before.smtpOrigin());

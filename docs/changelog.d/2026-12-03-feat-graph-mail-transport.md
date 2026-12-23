@@ -43,7 +43,7 @@ Graph, the new problems and warning codes, in all 11 locales. **Operator:** the 
 (it said `"imap" (fixed)`), revision bumped. **Docs:** [`email-providers.md` → Microsoft 365 over Graph](../email-providers.md#microsoft-365-over-graph)
 (RBAC for Applications setup, the canary, behaviour, the unverified list), the key table in
 [`email-integration.md`](../email-integration.md#every-key), [`configuration-reference.md`](../configuration-reference.md) and
-[`metrics.md`](../metrics.md). `docs/microsoft-365.md` is not on `main` (it comes with Teams T1), so it is not created here.
+[`metrics.md`](../metrics.md). [`microsoft-365.md`](../microsoft-365.md) lists the mailbox over Graph as available.
 
 ### Local review
 
@@ -116,14 +116,20 @@ send-out service (#1710), connection USE checks for email integrations, and per-
   Graph integration would have failed for want of an `smtpHost`. It now goes through `MailTransports`. Graph delivers to
   the addresses the headers name, so the mail and the requester's `Cc` copy are **one** submission there (both go out or
   neither does); over SMTP they stay two envelopes, and a failed copy does not undo the send.
+- **Held-mail preview over Graph.** `EmailHeldMailReview` held the IMAP transport directly too, so every preview of a Graph
+  integration answered 503; it now goes through `MailTransports`.
 - **USE on the connection covers the mailbox.** An edit that keeps a stored connection needs no USE on it. "Keeps" was
   decided by the IMAP and SMTP origins, which are the same for any two Graph integrations, so an editor without USE could
-  have pointed the connection's app at another mailbox. For Graph it now means the same mailbox, and no new
-  `canaryMailbox`; a refused connection is reported before anything is read with it.
+  have pointed the connection's app at another mailbox. For Graph it now means the same mailbox and `address`, no new
+  `canaryMailbox`, and replies not switched on (that starts sending as the mailbox); a refused connection is reported before anything is read with it.
+- **Manager**: switching to Graph drops the S/MIME settings, which the Graph form hides and the backend refuses. Left over,
+  they blocked the save with "set an SMTP host", a field that form does not have. The SMTP self-test panel is hidden for
+  a Graph integration.
 - **Held group replies** are bound to the transport they were composed for; for Graph that now includes the mailbox, not
   only the address.
 - **Operator**: `main` used up the prompt's size budget, so the Graph paragraph is now a pointer to `email-providers`,
-  which already explains the symptoms. The change is a revision note and a prompt-lineage fragment instead of a number.
+  which already explains the symptoms; two repeats of `main`'s "email-integration" pointer were
+  shortened and one dropped to fit (about 7 characters of the budget are left). The change is a revision note and a prompt-lineage fragment instead of a number.
 
 ### Held mail over Graph (2026-12-18)
 
@@ -164,7 +170,8 @@ recordings of a real tenant:
 3. **The expired-token signal.** No status or code is documented; 410, the resync codes and a `400` on a stored link
    (never on the initial request) restart the chain, so a link Graph stopped accepting cannot fail every poll forever.
 4. **`findByMessageId`** on a moved message (`internetMessageId` filter).
-5. **Message-ID / In-Reply-To / References preservation and recipient semantics** of MIME `sendMail`.
+5. **Message-ID / In-Reply-To / References preservation and recipient semantics** of MIME `sendMail`. A send-out
+   recipient's answer is matched by the Message-ID EDDI sent, so it too depends on this.
 6. Whether the `$select` on a delta request is honoured together with `changeType` and `$filter`.
 7. **Whether `$value` is stable across a move** to the Held folder: a release compares its hash with the one taken when
    the mail was held.

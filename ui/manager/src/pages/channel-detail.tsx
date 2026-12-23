@@ -45,6 +45,8 @@ import {
   EMAIL_TARGET_RULE_FIELDS,
   emailConfigProblems,
   emailControlProblems,
+  emailRelayHost,
+  emailTransport,
   emailMode,
   emailTargetProblems,
   withEmailFixedKeys,
@@ -609,7 +611,7 @@ export function ChannelDetailPage() {
         toast.error(t("emailChannel.replyReview.internalDomainInvalid", "Enter a domain such as contoso.com, or *.contoso.com for its subdomains."));
         return;
       }
-      const controlProblems = emailControlProblems(draft.emailControl, draft.platformConfig?.smtpHost ?? "");
+      const controlProblems = emailControlProblems(draft.emailControl, emailRelayHost(draft.platformConfig));
       if (controlProblems.length > 0) {
         toast.error(emailControlProblemMessage(controlProblems[0]!, t));
         return;
@@ -1132,8 +1134,8 @@ export function ChannelDetailPage() {
         </section>
       )}
 
-      {/* Email: the sending-health self-test of the saved integration. */}
-      {isEmail && id && (
+      {/* Email: the sending-health self-test of the saved integration. It tests an SMTP relay, which Graph has not. */}
+      {isEmail && id && emailTransport(draft.platformConfig) !== "graph" && (
         <section className="rounded-xl border border-border/50 p-5 space-y-3" data-testid="email-self-test-section">
           <h2 className="text-sm font-semibold flex items-center gap-2"><ShieldCheck className="h-4 w-4 text-primary" />{t("emailChannel.selfTest.title", "Sending-health self-test")}</h2>
           <EmailSelfTestPanel

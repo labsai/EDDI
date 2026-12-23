@@ -225,7 +225,10 @@ Saving checks, besides the keys below: the host passes the [mail socket policy](
 exists, you may use it (USE access, as for any connection an integration names), it may log in by `BASIC` or OAuth,
 is not `PER_USER`, and its allowlist names the IMAP origin; and no other email integration of the deployment polls the
 same mailbox (otherwise every mail would run twice). The same mailbox means the same address, or, for a `BASIC`
-connection, which logs in as its own user name whatever `address` says, the same connection, host and folder. Saving creates the
+connection, which logs in as its own user name whatever `address` says, the same connection, host and folder. With `transport: graph` there is
+no host: the connection must be a client-credentials one whose allowlist names the Graph origin, the configured folder
+is read once, and `mailbox` counts as the same mailbox too ([details](email-providers.md#microsoft-365-over-graph)).
+Saving creates the
 poll schedule `email-poll:<integrationId>`; deleting the integration removes it.
 
 The **first poll** sets the cursor to the end of the folder: mail already in the mailbox when the integration is
@@ -261,7 +264,7 @@ conversation integration, which always keeps a thread in one conversation.
 | `port` | `993` | `993` (TLS) or `143` (STARTTLS, required — never a plaintext login) |
 | `address` | — (required) | The mailbox address. Unique per deployment. Mail **from** it (or one of its `aliases`) is always refused |
 | `folder` | `INBOX` | The one folder that is polled. Poll the folder that comes *after* the server's spam filtering |
-| `processedAction` | `flag` | `flag`: set the IMAP keyword `$EddiProcessed`. `move:<folder>`: set it and move the mail there (created if missing; needs the server's `MOVE`, else it is only flagged). Never `\Seen`, never deleted, never expunged. A server whose `PERMANENTFLAGS` allow neither `\*` nor the keyword (Exchange Online, some hosters) gets no keyword: polling goes on, relying on the cursor and the ledger, with one WARN per integration and `eddi_email_poll_marked_total{result="nothing"}` — **use `move:<folder>` there**. `label:<name>` is reserved for transports with labels (the Gmail API) and is refused for `imap`, which has none |
+| `processedAction` | `flag` | `transport: graph` requires `move:<folder>`. `flag`: set the IMAP keyword `$EddiProcessed`. `move:<folder>`: set it and move the mail there (created if missing; needs the server's `MOVE`, else it is only flagged). Never `\Seen`, never deleted, never expunged. A server whose `PERMANENTFLAGS` allow neither `\*` nor the keyword (Exchange Online, some hosters) gets no keyword: polling goes on, relying on the cursor and the ledger, with one WARN per integration and `eddi_email_poll_marked_total{result="nothing"}` — **use `move:<folder>` there**. `label:<name>` is reserved for transports with labels (the Gmail API) and is refused for `imap`, which has none |
 | `pollSeconds` | `60` | Poll interval, 60 – 86400 |
 | `requireAuthentication` | `true` | Only mail whose sender passes DKIM with DMARC alignment runs a turn. `false` also runs unauthenticated mail — under a one-off anonymous identity with **no memory** ([Identity](#identity)). Always `true` in conversation mode: `false` is refused |
 | `senderAllowlist` | *(empty — anyone)* | Comma-separated `user@domain`, `*@domain` (that domain only) or `*@*.domain` (its subdomains), at most 200 entries. Matched against the `From`, which without `requireAuthentication` anyone can forge |

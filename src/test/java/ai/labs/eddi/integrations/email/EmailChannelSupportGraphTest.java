@@ -206,10 +206,21 @@ class EmailChannelSupportGraphTest {
         callerMayNotUseTheConnection();
         ChannelIntegrationConfiguration stored = integration(Map.of("mailbox", "shared@example.com"));
         refusedForUse(integration(Map.of("mailbox", "ceo@example.com")), stored);
+        // The address is what it sends as.
+        refusedForUse(integration(Map.of("mailbox", "shared@example.com", "address", "ceo@example.com")), stored);
         // Without a mailbox the address is the one read.
         refusedForUse(integration(Map.of()), stored);
         refusedForUse(integration(Map.of("mailbox", "shared@example.com", "canaryMailbox", "ceo@example.com")), stored);
         verify(graph, never()).checkReadable(any());
+    }
+
+    @Test
+    void switchingRepliesOnIsANewUseAndSwitchingThemOffIsNot() {
+        callerMayNotUseTheConnection();
+        ChannelIntegrationConfiguration trigger = integration(Map.of("mode", "trigger"));
+        refusedForUse(integration(Map.of()), trigger);
+        assertDoesNotThrow(() -> support.validateAgainstDeployment(trigger, "int-1", integration(Map.of())));
+        assertDoesNotThrow(() -> support.validateAgainstDeployment(trigger, "int-1", trigger));
     }
 
     @Test

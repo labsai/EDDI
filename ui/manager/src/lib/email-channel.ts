@@ -475,6 +475,11 @@ export type EmailControlProblem = "smimeConnectionRequired" | "smimeConnectionIn
 
 const CONNECTION_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
+/** What {@link emailControlProblems} takes as the SMTP host: undefined over Graph, whose form has no such field to fill. */
+export function emailRelayHost(pc: Record<string, string> | null | undefined): string | undefined {
+  return pc && emailTransport(pc) === "graph" ? undefined : (pc?.smtpHost ?? "");
+}
+
 /** The bare name of a name or `${connection:name}`, as the backend reads the field. */
 function bareConnectionName(value: string): string {
   const name = value.trim();
@@ -483,7 +488,7 @@ function bareConnectionName(value: string): string {
 }
 
 /**
- * @param smtpHost the integration's SMTP host, when the caller knows it: a signing
+ * @param smtpHost the integration's SMTP host ({@link emailRelayHost}), when the caller knows it: a signing
  *   connection needs one (signing applies to mail sent through the relay), in
  *   trigger mode as well, where the host is otherwise optional.
  */

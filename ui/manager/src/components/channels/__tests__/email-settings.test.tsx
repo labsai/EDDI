@@ -374,6 +374,17 @@ describe("EmailPlatformFields — Microsoft Graph", () => {
     expect(screen.getByTestId("email-from-name")).toBeInTheDocument();
   });
 
+  it("switching to Graph drops S/MIME, which the form then hides, and keeps the other email controls", async () => {
+    const user = userEvent.setup();
+    const onEmailControlChange = vi.fn();
+    renderWithProviders(
+      <EmailPlatformFields advancedOpen platformConfig={{ ...BASE, mode: "conversation" }} onChange={vi.fn()}
+        emailControl={{ smime: { sign: "required", connection: "cert" }, replyReview: "always" }} onEmailControlChange={onEmailControlChange} />,
+    );
+    await user.selectOptions(screen.getByTestId("email-transport"), "graph");
+    expect(onEmailControlChange).toHaveBeenCalledExactlyOnceWith({ replyReview: "always" });
+  });
+
   it("the same form over IMAP shows the relay and S/MIME", () => {
     renderWithProviders(
       <EmailPlatformFields advancedOpen platformConfig={{ ...BASE, mode: "trigger" }} onChange={vi.fn()} onEmailControlChange={vi.fn()} />,
