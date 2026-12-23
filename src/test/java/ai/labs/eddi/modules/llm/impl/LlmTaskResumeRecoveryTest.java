@@ -45,6 +45,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 
@@ -52,6 +54,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Stream;
 import java.util.function.Consumer;
 
 import static ai.labs.eddi.engine.memory.MemoryKeys.ACTIONS;
@@ -273,15 +276,22 @@ class LlmTaskResumeRecoveryTest {
         assertTrue(recoveryLines.isEmpty(), recoveryLines.toString());
     }
 
-    @Test
-    @DisplayName("a model grant refused on resume keeps the calls completed before the pause, uncommitted, and runs no tool (#1179)")
-    void refusedModelOnResumeKeepsThePrePauseTrace() throws Exception {
+    static Stream<Exception> refusedModels() {
+        return Stream.of(new SecretResolver.SecretNotGrantedException("grant narrowed"),
+                new RestrictedProviderPointing.SteerableException("steered by a variable an editor can change"),
+                new ChatModelRegistry.UnsupportedLlmTaskException("no such provider"));
+    }
+
+    @ParameterizedTest
+    @MethodSource("refusedModels")
+    @DisplayName("a model refused on resume keeps the calls completed before the pause, uncommitted, and runs no tool (#1179)")
+    void refusedModelOnResumeKeepsThePrePauseTrace(Exception refusal) throws Exception {
         Map<String, Object> write = new HashMap<>();
         write.put("tool", "createTicket");
         write.put("result", "ticket-7");
         List<Map<String, Object>> traceSoFar = List.of(write);
         memory.getHitlPendingToolCalls().setTraceSoFar(new ArrayList<>(traceSoFar));
-        when(chatModelRegistry.getOrCreate(anyString(), any(), any())).thenThrow(new SecretResolver.SecretNotGrantedException("grant narrowed"));
+        when(chatModelRegistry.getOrCreate(anyString(), any(), any())).thenThrow(refusal);
         IData traceData = mock(IData.class);
         when(dataFactory.createData(MemoryKeys.LANGCHAIN_TRACE_PREFIX + "openai:taskA", traceSoFar)).thenReturn(traceData);
 

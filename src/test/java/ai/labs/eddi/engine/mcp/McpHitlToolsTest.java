@@ -603,5 +603,7 @@ class McpHitlToolsTest {
         String out = tools.getApprovalStatus("c1", "full");
 
         assertFalse(out.contains("crm-key"), "a chat-only caller must not read the reference: " + out);
+        assertFalse(out.contains("errorCode"), "the status itself must be served: " + out);
+        assertTrue(out.contains("AWAITING_HUMAN"), out);
     }
 }

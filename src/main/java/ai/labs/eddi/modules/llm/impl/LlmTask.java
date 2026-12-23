@@ -2767,6 +2767,8 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
                                 resolvedType, processedParams, task, memory, liveAnswer);
             } catch (SecretResolver.SecretNotGrantedException refused) {
                 throw UnrecordedToolTrace.attach(refused, batch.getTraceSoFar());
+            } catch (ChatModelRegistry.UnsupportedLlmTaskException refused) {
+                throw UnrecordedToolTrace.attach(refused, batch.getTraceSoFar());
             }
             result = agentOrchestrator.resumeToolLoop(resumeBridge != null ? resumeBridge : chatModel, task, memory, batch, resumeDecision,
                     toolHitlEnabled, jsonPolicy);

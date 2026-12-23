@@ -66,6 +66,9 @@ non-administrator can therefore no longer change those on a restricted provider 
   expands short-form references in `default`; only the grant check passes another tenant, and it builds nothing. So a
   space's variable cannot shadow it. If enforcement is unknown, the reference is refused.
 - `platform.*` is administrator-only except in a space's tenant, where the space endpoint does not reserve the prefix.
+- A resumed turn whose model is refused keeps the trace of the tools that ran before the pause, whatever the refusal
+  is, so that the next turn does not repeat a write. A refused `companionText` model stops the whole source run, which
+  the upgrade note now says.
 - Not covered, and documented: other template expressions such as `{context.region}` or `{snippets.x}`, and
   restricted embedding providers.
 
