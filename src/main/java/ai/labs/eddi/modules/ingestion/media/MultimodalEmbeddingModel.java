@@ -62,7 +62,7 @@ public interface MultimodalEmbeddingModel {
      *            {@code supportedContentTypes()} decides what is native
      */
     static MultimodalEmbeddingModel over(EmbeddingModel model) {
-        return over(model, (modality, segments) -> {
+        return over(model, segments -> {
         });
     }
 
@@ -78,7 +78,7 @@ public interface MultimodalEmbeddingModel {
     /** Told of every request the provider answered. */
     @FunctionalInterface
     interface Answered {
-        void answered(MediaModality modality, int segments);
+        void answered(int segments);
     }
 
     /** See {@link MultimodalEmbeddingModel#over}. */
@@ -127,7 +127,7 @@ public interface MultimodalEmbeddingModel {
                         .inputType(EmbeddingInputType.DOCUMENT)
                         .build();
                 EmbeddingResponse response = model.embed(request);
-                answered.answered(segment.modality(), 1);
+                answered.answered(1);
                 if (response == null || response.embeddings() == null || response.embeddings().size() != 1) {
                     throw new IllegalStateException("The embedding model returned "
                             + (response == null || response.embeddings() == null ? 0 : response.embeddings().size())

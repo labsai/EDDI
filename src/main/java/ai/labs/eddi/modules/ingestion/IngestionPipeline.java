@@ -6495,7 +6495,7 @@ public class IngestionPipeline {
          */
         private MultimodalEmbeddingModel mediaModel() {
             if (mediaModel == null) {
-                mediaModel = MultimodalEmbeddingModel.over(model(), (modality, answered) -> mediaCallsAnswered += answered);
+                mediaModel = MultimodalEmbeddingModel.over(model(), answered -> mediaCallsAnswered += answered);
             }
             return mediaModel;
         }

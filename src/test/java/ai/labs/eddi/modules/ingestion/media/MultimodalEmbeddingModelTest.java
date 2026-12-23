@@ -110,7 +110,7 @@ class MultimodalEmbeddingModelTest {
                     return Set.of(ContentType.IMAGE);
                 }
             };
-            var model = MultimodalEmbeddingModel.over(secondGoesWrong, (modality, segments) -> answered.add(segments));
+            var model = MultimodalEmbeddingModel.over(secondGoesWrong, answered::add);
 
             assertThrows(IllegalStateException.class, () -> model.embedMedia(two));
 
