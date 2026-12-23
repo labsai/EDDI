@@ -172,7 +172,7 @@ public class EmailHeldMailReview {
             }
             attachments.add(attachment.filename() == null ? "(unnamed)" : attachment.filename());
         }
-        return new EmailHeldMailView.Preview(item(row), mail.fromName(), mail.subject(), text, cut, attachments);
+        return new EmailHeldMailView.Preview(item(row), mail.fromName(), mail.subject(), text, cut || mail.textTruncated(), attachments);
     }
 
     /**

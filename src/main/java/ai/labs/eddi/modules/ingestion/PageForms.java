@@ -72,8 +72,11 @@ final class PageForms {
                 form.outer.holdsPage = true;
             } else {
                 pageText -= form.text;
-                form.outer.text -= form.text;
-                form.outer.fields -= form.fields;
+                // Every enclosing form counted them, not only the next one.
+                for (Form outer = form.outer; outer != null; outer = outer.outer) {
+                    outer.text -= form.text;
+                    outer.fields -= form.fields;
+                }
             }
         }
         List<Element> removable = new ArrayList<>();
@@ -122,6 +125,8 @@ final class PageForms {
         private long text;
         /** Open elements whose text is not the page's: noise, controls, labels. */
         private int skipped;
+        /** Open elements that are noise: a control in one is not a field. */
+        private int noiseDepth;
 
         private Scan(Collection<Element> noise) {
             this.noise.addAll(noise);
@@ -146,12 +151,15 @@ final class PageForms {
             if (!(node instanceof Element element)) {
                 return;
             }
+            if (noise.contains(element)) {
+                noiseDepth++;
+            }
             if (!open.isEmpty()) {
                 Form form = open.peek();
                 form.holdsPage |= isLandmark(element);
                 if (CONTROLS.contains(element.normalName())) {
                     form.controls.add(element);
-                    if (!element.nameIs("datalist")
+                    if (noiseDepth == 0 && !element.nameIs("datalist")
                             && !(element.nameIs("input") && NOT_A_FIELD.contains(element.attr("type").toLowerCase(Locale.ROOT)))) {
                         form.fields++;
                     }
@@ -159,6 +167,7 @@ final class PageForms {
             }
             if (element.nameIs("form")) {
                 Form form = new Form(element, open.peek());
+                form.holdsPage = isLandmark(element);
                 forms.add(form);
                 open.push(form);
             }
@@ -171,6 +180,9 @@ final class PageForms {
         public void tail(Node node, int depth) {
             if (!(node instanceof Element element)) {
                 return;
+            }
+            if (noise.contains(element)) {
+                noiseDepth--;
             }
             if (isSkipped(element)) {
                 skipped--;

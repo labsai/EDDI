@@ -189,7 +189,7 @@ public final class EmailReplyRecipients {
         if (!settings.repliesToThread() || mail == null) {
             return false;
         }
-        if (mail.get("anomalies") instanceof List<?> anomalies && anomalies.contains(ADDRESS_LIST_TRUNCATED)) {
+        if (isTruncated(mail)) {
             return true;
         }
         for (String key : List.of("to", "cc")) {
@@ -204,6 +204,11 @@ public final class EmailReplyRecipients {
             }
         }
         return false;
+    }
+
+    /** Whether an address list of the mail was not read to its end. */
+    private static boolean isTruncated(Map<String, Object> mail) {
+        return mail.get("anomalies") instanceof List<?> anomalies && anomalies.contains(ADDRESS_LIST_TRUNCATED);
     }
 
     /**
@@ -249,9 +254,12 @@ public final class EmailReplyRecipients {
 
     /**
      * The one valid {@code Reply-To} address of the step's mail, if exactly one.
+     * None for a mail whose address lists were not read to their end: what was not
+     * read could name a second one.
      */
     static Optional<String> singleReplyTo(Map<String, Object> stepMail) {
-        if (!(stepMail.get("replyTo") instanceof List<?> replyTo) || replyTo.size() != 1 || !(replyTo.get(0) instanceof String only)) {
+        if (isTruncated(stepMail) || !(stepMail.get("replyTo") instanceof List<?> replyTo) || replyTo.size() != 1
+                || !(replyTo.get(0) instanceof String only)) {
             return Optional.empty();
         }
         return AddressNormalizer.tryNormalize(only);

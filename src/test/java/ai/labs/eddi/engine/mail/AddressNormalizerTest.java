@@ -86,8 +86,10 @@ class AddressNormalizerTest {
         String word = "ΟΔΟΣ";
 
         assertEquals("οδος@example.com", AddressNormalizer.normalize(word + "@Example.com"));
-        assertEquals(word.toLowerCase(Locale.ROOT) + "." + DOTTED_CAPITAL_I + KELVIN_SIGN + "b",
-                AddressNormalizer.lowerCase(word + "." + DOTTED_CAPITAL_I + KELVIN_SIGN + "B").replace('σ', 'ς'));
+        // A full stop with a letter behind it does not end the word: not the final
+        // sigma here.
+        assertEquals("οδοσ." + DOTTED_CAPITAL_I + KELVIN_SIGN + "b",
+                AddressNormalizer.lowerCase(word + "." + DOTTED_CAPITAL_I + KELVIN_SIGN + "B"));
     }
 
     @Test

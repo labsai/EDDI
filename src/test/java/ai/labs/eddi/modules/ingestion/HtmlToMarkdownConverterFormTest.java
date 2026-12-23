@@ -6,6 +6,7 @@ package ai.labs.eddi.modules.ingestion;
 
 import ai.labs.eddi.modules.ingestion.extract.ExtractionLimits;
 import ai.labs.eddi.modules.ingestion.extract.HtmlDocumentExtractor;
+import org.jsoup.Jsoup;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -129,6 +130,32 @@ class HtmlToMarkdownConverterFormTest {
 
         assertTrue(result.startsWith("Before\n"), result);
         assertTrue(result.endsWith("\nAfter"), result);
+    }
+
+    @Test
+    @DisplayName("a form that goes takes its fields out of every form around it, not only the next one")
+    void threeNestedForms() {
+        // Each </form> inside a <div> leaves that <div> open, so the next form stands
+        // in it.
+        String page = "<body><form><div></form><p>Keep this.</p><form><div></form><form><input name=a><input name=b></form></div></div></body>";
+        assertEquals(1, Jsoup.parse(page).select("form form form").size(), "three forms, one in the other");
+
+        assertEquals("Keep this.", converter.convert(page, null));
+    }
+
+    @Test
+    @DisplayName("a field in what is removed as noise does not count")
+    void fieldsInNoise() {
+        String text = "x".repeat(200);
+        String page = "<form><p>" + text + "</p><aside><input name=a><input name=b></aside></form>";
+
+        assertEquals(text, converter.convert(page, null));
+    }
+
+    @Test
+    @DisplayName("a form that is itself the page's main content holds the page")
+    void formAsLandmark() {
+        assertEquals("Closed today.", converter.convert("<form role=main><p>Closed today.</p><input name=q></form>", null));
     }
 
     private String extracted(String html) {

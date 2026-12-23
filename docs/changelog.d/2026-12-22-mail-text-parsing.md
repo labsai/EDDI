@@ -122,6 +122,20 @@ properties only, so they had no effect. The parser handles the cases itself now:
 - **A malformed type never makes a multipart, and never makes a whole message an enclosed one.** For an unsigned
   `Content-Type` the signature check takes a type the library cannot read for text, and the parser must read the same.
 
+### Review follow-up
+
+- A `Reply-To` is not honoured for a mail flagged `address_list_truncated`, whichever of its lists was cut: the reply goes
+  to the authenticated `From`. With more `Reply-To` entries than are read, one valid mailbox could look like the only one.
+- `textTruncated` is also set when a damaged or cut plain text left nothing, and the preview of a held mail reports the
+  parser's cut, not only its own.
+- A form inside forms takes its text and fields out of every enclosing form when it goes, a field inside noise does not
+  count, and a form with a `main` or `navigation` role holds the page itself.
+- The reader for long address lists follows `mail.mime.address.ignorebogusgroupname`, as the mail library does.
+- **Known limit, not changed.** `AddressNormalizer.lowerCase` no longer folds U+212A (Kelvin sign) and U+0130. 6.7
+  folded both, so a suppression or ledger entry written by 6.7 for an address holding one of them is keyed by the old
+  spelling and is not found under the new one. Every other address hashes as before. Looking up the old key too would
+  reach the entry of the ASCII look-alike for the Kelvin sign, so no fallback was added.
+
 **Files:** [`AddressListReader.java`](../../src/main/java/ai/labs/eddi/engine/mail/AddressListReader.java),
 [`DeliveryStatusFields.java`](../../src/main/java/ai/labs/eddi/engine/mail/DeliveryStatusFields.java),
 [`MailLimits.java`](../../src/main/java/ai/labs/eddi/engine/mail/MailLimits.java),

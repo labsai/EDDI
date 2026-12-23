@@ -1178,11 +1178,12 @@ public class MimeMessageParser {
             }
             // The converter's own cap would append a notice; the cut is made below,
             // once, the same way for both sources.
-            cut = collected.htmlTruncated;
+            // A damaged or cut plain text that left nothing still cut the mail.
+            cut = collected.htmlTruncated || collected.plainTruncated;
             text = normalizeText(htmlConverter.convertMail(doc, Integer.MAX_VALUE));
             source = InboundMail.BodySource.HTML;
         } else {
-            return new Body("", InboundMail.BodySource.NONE, false, false);
+            return new Body("", InboundMail.BodySource.NONE, false, collected.plainTruncated);
         }
         boolean tooLong = text.length() > limits.maxOutputCharacters();
         return new Body(tooLong ? truncate(text, limits.maxOutputCharacters()) : text, source, quotedRemoved, tooLong || cut);

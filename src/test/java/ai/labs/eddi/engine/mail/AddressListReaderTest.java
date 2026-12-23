@@ -91,6 +91,29 @@ class AddressListReaderTest {
         return list.toString();
     }
 
+    @Test
+    @DisplayName("with the library's bogus-group-name setting off, a header name before a colon is kept as a group")
+    void bogusGroupNameSetting() throws AddressException {
+        String property = "mail.mime.address.ignorebogusgroupname";
+        // The library reads the property once, when its class is loaded: before it is
+        // set here, so that no other test is affected.
+        InternetAddress.parseHeader("a@example.com", false);
+        String before = System.getProperty(property);
+        System.setProperty(property, "false");
+        try {
+            List<InternetAddress> entries = AddressListReader.read("To: alice@example.com");
+
+            assertEquals(1, entries.size());
+            assertTrue(entries.get(0).getAddress().startsWith("To:"), entries.get(0).getAddress());
+        } finally {
+            if (before == null) {
+                System.clearProperty(property);
+            } else {
+                System.setProperty(property, before);
+            }
+        }
+    }
+
     private static void assertSameEntries(String value) throws AddressException {
         assertEquals(entries(List.of(InternetAddress.parseHeader(value, false))), entries(AddressListReader.read(value)),
                 () -> "differs for: " + value);

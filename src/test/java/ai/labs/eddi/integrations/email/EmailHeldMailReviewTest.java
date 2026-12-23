@@ -136,9 +136,10 @@ class EmailHeldMailReviewTest {
 
             review.maxHtmlCharacters = html ? 100 : MailLimits.DEFAULT_MAX_HTML_CHARACTERS;
             review.maxPlainCharacters = html ? MailLimits.DEFAULT_MAX_PLAIN_CHARACTERS : 100;
-            String text = review.preview(EmailInboundProcessorTest.INTEGRATION, configuration, row).text();
+            var preview = review.preview(EmailInboundProcessorTest.INTEGRATION, configuration, row);
 
-            assertTrue(text.startsWith("first x") && text.length() <= 100, text);
+            assertTrue(preview.text().startsWith("first x") && preview.text().length() <= 100, preview.text());
+            assertTrue(preview.textTruncated(), "cut at the configured limit, html=" + html);
         }
     }
 

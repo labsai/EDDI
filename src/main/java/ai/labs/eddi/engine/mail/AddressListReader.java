@@ -70,6 +70,9 @@ final class AddressListReader {
     private boolean angleSeen;
     private boolean structured;
 
+    /** The mail library's setting of the same name, on by default. */
+    private final boolean dropsBogusGroupNames = !"false".equalsIgnoreCase(System.getProperty("mail.mime.address.ignorebogusgroupname"));
+
     private AddressListReader(String value) {
         this.value = value;
         // Two more than the text has: an escape can be its last character.
@@ -248,7 +251,7 @@ final class AddressListReader {
     }
 
     private boolean isNoGroupName(int from, int to) {
-        if (to - from > LONGEST_NO_GROUP_NAME) {
+        if (!dropsBogusGroupNames || to - from > LONGEST_NO_GROUP_NAME) {
             return false;
         }
         String name = value.substring(from, to);

@@ -275,6 +275,23 @@ class MimeMessageParserLenientTest {
         }
 
         @Test
+        @DisplayName("damaged before its first byte, a base64 text is empty and still counts as cut")
+        void damagedAtTheStart() throws Exception {
+            InboundMail mail = parse("""
+                    From: a@example.com
+                    Message-ID: <1@example.com>
+                    Content-Type: text/plain
+                    Content-Transfer-Encoding: base64
+
+                    Q
+                    """);
+
+            assertEquals("", mail.text());
+            assertTrue(mail.anomalies().contains(MailAnomaly.TEXT_TRUNCATED), mail.anomalies().toString());
+            assertTrue(mail.textTruncated());
+        }
+
+        @Test
         @DisplayName("a text that is not base64 at all gives next to nothing, and the mail says so")
         void notBase64() throws Exception {
             InboundMail mail = parse("""
