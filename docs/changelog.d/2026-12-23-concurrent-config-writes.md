@@ -57,8 +57,10 @@ A superseded signing key was deleted after one look at what is deployed, so an o
 between the look and the delete lost its key.
 [`RetiredSigningKeys`](../../src/main/java/ai/labs/eddi/configs/agents/RetiredSigningKeys.java) now
 looks again after the delete and puts back every key a deployment has started to use, or all of them
-when the second look fails. Still open, and listed in [Agent signing](../agent-signing.md): an older
-version that another node is loading during both looks, or that is deployed after the key is gone.
+when the second look fails. A key revoked, or whose agent was deleted, in the meantime is not put back;
+that is checked before and after. Still open, and listed in [Agent signing](../agent-signing.md): an older
+version that another node is loading during both looks, or that is deployed after the key is gone, and a
+crash or a vault refusal while the key exists only in memory.
 
 ## feat(alerts): alert rules carry a version, and a stale save is refused (2026-12-23)
 

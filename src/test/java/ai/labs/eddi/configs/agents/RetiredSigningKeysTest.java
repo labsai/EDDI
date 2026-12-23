@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.configs.agents;
 
+import ai.labs.eddi.configs.agents.IAgentStore.CurrentAgent;
 import ai.labs.eddi.configs.agents.crypto.SignatureAlgorithm;
 import ai.labs.eddi.configs.agents.crypto.AgentPublicKey;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
@@ -40,10 +41,13 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -103,6 +107,7 @@ class RetiredSigningKeysTest {
 
     private void newest(AgentConfiguration config) throws Exception {
         when(agentStore.read(AGENT_ID, 5)).thenReturn(config);
+        when(agentStore.readCurrentOnPrimary(AGENT_ID)).thenReturn(new CurrentAgent(5, config));
     }
 
     private void deployed(int agentVersion, AgentConfiguration config) throws Exception {
@@ -382,6 +387,107 @@ class RetiredSigningKeysTest {
         assertEquals(Set.of(), retired.discardUnused(AGENT_ID));
 
         verify(signing).restoreKey(withdrawn);
+    }
+
+    /**
+     * Key 1 is withdrawn, and version 3, which signs with it, is deployed by the
+     * second look: the key would be put back.
+     */
+    private AgentSigningService.WithdrawnKey deployedDuringTheDelete() throws Exception {
+        newest(agent(true, key(1).supersede(10L), key(2)));
+        var withdrawn = new AgentSigningService.WithdrawnKey(new SecretReference(TENANT, "k"), AGENT_ID, 1, "private");
+        when(signing.withdrawKey(TENANT, AGENT_ID, 1)).thenReturn(Optional.of(withdrawn));
+        deployed(3, agent(true, key(1)));
+        var records = deploymentStore.readDeploymentInfosFromPrimary(DeploymentInfo.DeploymentStatus.deployed);
+        doReturn(List.of()).doReturn(records).when(deploymentStore).readDeploymentInfosFromPrimary(DeploymentInfo.DeploymentStatus.deployed);
+        return withdrawn;
+    }
+
+    private static CurrentAgent keyOneRevoked() {
+        return new CurrentAgent(6, agent(true, key(1).supersede(10L).revoke(), key(2)));
+    }
+
+    @Test
+    @DisplayName("a key revoked between the delete and the second look is not put back")
+    void aKeyRevokedMeanwhileStaysDeleted() throws Exception {
+        deployedDuringTheDelete();
+        when(agentStore.readCurrentOnPrimary(AGENT_ID)).thenReturn(keyOneRevoked());
+
+        assertEquals(Set.of(1), retired.discardUnused(AGENT_ID));
+
+        verify(signing, never()).restoreKey(any());
+    }
+
+    @Test
+    @DisplayName("the legacy key revoked meanwhile is not put back: revoking removes it and leaves its supersession date")
+    void theLegacyKeyRevokedMeanwhileStaysDeleted() throws Exception {
+        var newest = agent(true, key(1));
+        newest.getIdentity().setPublicKey("legacy");
+        newest.getIdentity().setPublicKeySupersededAtMs(10L);
+        newest(newest);
+        var withdrawn = new AgentSigningService.WithdrawnKey(new SecretReference(TENANT, "k"), AGENT_ID, 0, "private");
+        when(signing.withdrawKey(TENANT, AGENT_ID, 0)).thenReturn(Optional.of(withdrawn));
+        var legacyOnly = agent(true);
+        legacyOnly.getIdentity().setPublicKey("legacy");
+        deployed(2, legacyOnly);
+        var records = deploymentStore.readDeploymentInfosFromPrimary(DeploymentInfo.DeploymentStatus.deployed);
+        doReturn(List.of()).doReturn(records).when(deploymentStore).readDeploymentInfosFromPrimary(DeploymentInfo.DeploymentStatus.deployed);
+        var revoked = agent(true, key(1));
+        revoked.getIdentity().setPublicKeySupersededAtMs(10L);
+        when(agentStore.readCurrentOnPrimary(AGENT_ID)).thenReturn(new CurrentAgent(6, revoked));
+
+        assertEquals(Set.of(0), retired.discardUnused(AGENT_ID));
+
+        verify(signing, never()).restoreKey(any());
+    }
+
+    /** A deployment record outlives the agent for a moment: its version is gone. */
+    @Test
+    @DisplayName("no key is put back for an agent deleted permanently between the delete and the second look")
+    void aDeletedAgentsKeysStayDeleted() throws Exception {
+        deployedDuringTheDelete();
+        doThrow(new IResourceStore.ResourceNotFoundException("gone")).when(agentStore).read(AGENT_ID, 3);
+        doThrow(new IResourceStore.ResourceNotFoundException("gone")).when(agentStore).readIncludingDeleted(AGENT_ID, 3);
+        when(agentStore.readCurrentOnPrimary(AGENT_ID)).thenReturn(null);
+
+        assertEquals(Set.of(1), retired.discardUnused(AGENT_ID));
+
+        verify(signing, never()).restoreKey(any());
+    }
+
+    @Test
+    @DisplayName("a key revoked, or whose agent is deleted, while it is put back is deleted again")
+    void aKeyRevokedDuringTheRestoreIsDeletedAgain() throws Exception {
+        for (CurrentAgent after : new CurrentAgent[]{keyOneRevoked(), null}) {
+            clearInvocations(signing);
+            var withdrawn = deployedDuringTheDelete();
+            var before = agentStore.readCurrentOnPrimary(AGENT_ID);
+            when(agentStore.readCurrentOnPrimary(AGENT_ID)).thenReturn(before, after);
+
+            assertEquals(Set.of(1), retired.discardUnused(AGENT_ID));
+
+            var order = inOrder(signing);
+            order.verify(signing).restoreKey(withdrawn);
+            order.verify(signing).discardKey(TENANT, AGENT_ID, 1);
+        }
+    }
+
+    @Test
+    @DisplayName("when the newest version cannot be read the key is put back, and deleted again if a second read says it was revoked")
+    void anUnreadableNewestVersionPutsTheKeyBack() throws Exception {
+        var withdrawn = deployedDuringTheDelete();
+        when(agentStore.readCurrentOnPrimary(AGENT_ID)).thenThrow(new IResourceStore.ResourceStoreException("store down"));
+        assertEquals(Set.of(), retired.discardUnused(AGENT_ID));
+        verify(signing).restoreKey(withdrawn);
+        verify(signing, never()).discardKey(anyString(), anyString(), anyInt());
+
+        reset(agentStore);
+        when(agentStore.getCurrentResourceId(AGENT_ID)).thenReturn(resourceId(5));
+        deployedDuringTheDelete();
+        when(agentStore.readCurrentOnPrimary(AGENT_ID)).thenThrow(new IResourceStore.ResourceStoreException("store down"))
+                .thenReturn(keyOneRevoked());
+        assertEquals(Set.of(1), retired.discardUnused(AGENT_ID));
+        verify(signing).discardKey(TENANT, AGENT_ID, 1);
     }
 
     @Test

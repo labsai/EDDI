@@ -6,6 +6,7 @@ package ai.labs.eddi.configs.agents;
 
 import ai.labs.eddi.configs.agents.AgentSigningService.AgentSigningException;
 import ai.labs.eddi.configs.agents.AgentSigningService.WithdrawnKey;
+import ai.labs.eddi.configs.agents.IAgentStore.CurrentAgent;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration.AgentIdentity;
 import ai.labs.eddi.configs.deployment.IDeploymentStore;
@@ -69,7 +70,18 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * between the look at the deployments and the delete would start with its key
  * gone. So the deployments are looked at again after the delete, and a key a
  * version among them signs with is stored again. In between, for the time of
- * those reads, that version's entries can go unsigned.
+ * those reads, that version's entries can go unsigned, and the key exists only
+ * in this process: if it dies there, or the vault refuses the key, the key is
+ * lost.
+ * </p>
+ *
+ * <p>
+ * <strong>Against a concurrent revocation or delete.</strong> Both write the
+ * agent first and delete the private half after. So a key is put back only
+ * while the newest version of the agent still says it is superseded and not
+ * revoked, and that is asked again once it is back: a revocation or a delete
+ * written before that second question is seen by it, and one written later
+ * deletes the key itself.
  * </p>
  *
  * <p>
@@ -184,6 +196,9 @@ public class RetiredSigningKeys {
      * loads anything, so the two looks leave none on this node unseen that began
      * before the delete. When the second look cannot be taken, everything is put
      * back.
+     * <p>
+     * Except a key that must be gone: one revoked meanwhile, or any key of an agent
+     * deleted meanwhile. Nothing would remove those later.
      *
      * @return the key versions put back, or that should have been
      */
@@ -193,11 +208,29 @@ public class RetiredSigningKeys {
             signing = keysDeployedVersionsSignWith(agentId);
         } catch (Exception e) {
             LOGGER.warnf("Could not confirm that no version of agent '%s' deployed meanwhile signs with a superseded key (%s): the keys"
-                    + " just deleted are stored again", sanitize(agentId), sanitize(e.getMessage()));
+                    + " just deleted are stored again, unless revoked", sanitize(agentId), sanitize(e.getMessage()));
         }
-        Set<Integer> restored = new HashSet<>();
+        List<WithdrawnKey> needed = new ArrayList<>();
         for (WithdrawnKey key : withdrawn) {
-            if (signing != null && !signing.contains(key.keyVersion())) {
+            if (signing == null || signing.contains(key.keyVersion())) {
+                needed.add(key);
+            }
+        }
+        if (needed.isEmpty()) {
+            return Set.of();
+        }
+        Set<Integer> mayExist = keysThatMayExist(agentId);
+        Set<Integer> restored = new HashSet<>();
+        for (WithdrawnKey key : needed) {
+            // null, the newest version cannot be read: put back. A key lost although a
+            // deployed version signs with it cannot be recovered, and that version signs
+            // nothing until it is replaced. A key put back although it was revoked is
+            // refused by every verifier, and revoking it again deletes it. It also takes
+            // two rare events at once, the failed read and the revocation, while dropping
+            // the key would take only the first. The question is asked again below.
+            if (mayExist != null && !mayExist.contains(key.keyVersion())) {
+                LOGGER.infof("Superseded signing key v%d of agent '%s' stays deleted: it was revoked, or the agent deleted, meanwhile",
+                        key.keyVersion(), sanitize(agentId));
                 continue;
             }
             restored.add(key.keyVersion());
@@ -210,7 +243,64 @@ public class RetiredSigningKeys {
                         + " that declares the newer key: %s", key.keyVersion(), sanitize(agentId), sanitize(e.getMessage()));
             }
         }
+        if (!restored.isEmpty()) {
+            discardIfGoneMeanwhile(agentId, restored);
+        }
         return restored;
+    }
+
+    /**
+     * The second question of the class comment: takes back out of the vault, and
+     * out of {@code restored}, each key that was revoked, or whose agent was
+     * deleted, before it was put back.
+     */
+    private void discardIfGoneMeanwhile(String agentId, Set<Integer> restored) {
+        Set<Integer> mayExist = keysThatMayExist(agentId);
+        if (mayExist == null) {
+            LOGGER.errorf("Signing keys %s of agent '%s' were stored again without confirming that none was revoked and that the agent"
+                    + " still exists. If one was revoked meanwhile, revoke it again to delete it", restored, sanitize(agentId));
+            return;
+        }
+        for (int keyVersion : Set.copyOf(restored)) {
+            if (!mayExist.contains(keyVersion)) {
+                agentSigningService.discardKey(defaultTenantId, agentId, keyVersion);
+                restored.remove(keyVersion);
+                LOGGER.infof("Superseded signing key v%d of agent '%s' was deleted again: it was revoked, or the agent deleted, while it"
+                        + " was being stored", keyVersion, sanitize(agentId));
+            }
+        }
+    }
+
+    /**
+     * The superseded keys the newest version of {@code agentId} still allows a
+     * private half for, read from the primary: a lagging secondary would miss the
+     * revocation this asks about.
+     *
+     * @return empty when the agent is gone; {@code null} when it cannot be read
+     */
+    private Set<Integer> keysThatMayExist(String agentId) {
+        try {
+            CurrentAgent newest = agentStore.readCurrentOnPrimary(agentId);
+            if (newest == null) {
+                return Set.of();
+            }
+            Set<Integer> keys = supersededKeys(newest.configuration());
+            AgentIdentity identity = newest.configuration().getIdentity();
+            // Revoking the legacy key removes it and leaves its supersession date.
+            if (identity != null && (identity.revoked(0) || !declaresLegacyKey(identity))) {
+                keys.remove(0);
+            }
+            return keys;
+        } catch (Exception e) {
+            LOGGER.warnf("Could not read the newest version of agent '%s' to tell whether a signing key was revoked meanwhile: %s",
+                    sanitize(agentId), sanitize(e.getMessage()));
+            return null;
+        }
+    }
+
+    private static boolean declaresLegacyKey(AgentIdentity identity) {
+        return identity.getPublicKey() != null && !identity.getPublicKey().isBlank()
+                || identity.getKeys() != null && identity.getKeys().stream().anyMatch(key -> key.version() == 0);
     }
 
     /**
