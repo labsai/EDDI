@@ -425,6 +425,9 @@ class ResourceStorageOrgIsolationTest extends MongoTestBase {
                 assertRefusedAsCollision(() -> storage.storeHistoryAndUpdate(
                         history(storage, id, 1, "beta's"), storage.newResource(id, 2, new Config("beta's next")), 1));
                 assertEquals(before, rawRows(backend, id), "the update was not applied without its archive");
+                var read = storage.read(id, 1);
+                assertRefusedAsCollision(() -> storage.storeHistoryAndUpdateIfUnchanged(storage.newResource(id, 2, new Config("beta's next")), read));
+                assertEquals(before, rawRows(backend, id), "nor the conditional update");
                 assertRefusedAsCollision(() -> storage.storeHistoryAndRemove(tombstone(storage, id, 1), id, 1));
                 assertEquals(before, rawRows(backend, id), "the live resource was not deleted without its tombstone");
                 return null;
