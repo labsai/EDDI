@@ -382,12 +382,12 @@ describe("LlmDocumentsSection — server refusals", () => {
   it("shows a refusal of a key it does not render at the top of the section", () => {
     renderWithProviders(
       <Harness
-        initial={{ ...base, documents: { library: { enabled: true } } }}
-        saveError="Not saved: langchain.task[0].documents.library.enabled is not available in this version (HTTP 400)"
+        initial={{ ...base, documents: { index: { rag: "kb" } } }}
+        saveError="Not saved: langchain.task[0].documents.index.rag is not available in this version (HTTP 400)"
       />,
     );
-    expect(screen.getByTestId("documents-error-library.enabled")).toHaveTextContent(
-      "langchain.task[0].documents.library.enabled is not available in this version",
+    expect(screen.getByTestId("documents-error-index.rag")).toHaveTextContent(
+      "langchain.task[0].documents.index.rag is not available in this version",
     );
   });
 
@@ -484,5 +484,87 @@ describe("LlmEditor — documents and byte-identical saves", () => {
       tasks: saved.tasks?.map((t) => ({ ...t, parameters: stored.tasks?.[0]?.parameters })),
     };
     expect(JSON.stringify(reverted, null, 2)).toBe(before);
+  });
+});
+
+describe("LlmDocumentsSection — document library", () => {
+  async function openLibrary(user: ReturnType<typeof userEvent.setup>) {
+    await open(user);
+    await user.click(screen.getByTestId("documents-library-toggle"));
+  }
+
+  it("writes only the library keys that were set, each at its own path", async () => {
+    const user = userEvent.setup();
+    const spy = vi.fn();
+    renderWithProviders(<Harness initial={base} onChangeSpy={spy} />);
+    await openLibrary(user);
+    expect(spy).not.toHaveBeenCalled();
+    expect(screen.getByTestId("documents-library-enabled")).toHaveValue("");
+    expect(screen.getByTestId("documents-field-library.maxCardsRecalled")).toHaveAttribute("placeholder", "5");
+    expect(screen.getByTestId("documents-field-library.retentionDays")).toHaveAttribute("placeholder", "365");
+
+    await user.selectOptions(screen.getByTestId("documents-library-enabled"), "true");
+    expect(spy).toHaveBeenLastCalledWith({ ...base, documents: { library: { enabled: true } } });
+    await user.selectOptions(screen.getByTestId("documents-library-promote"), "NEVER");
+    await user.selectOptions(screen.getByTestId("documents-library-memory-card"), "false");
+    fireEvent.change(screen.getByTestId("documents-field-library.maxCardsRecalled"), { target: { value: "0" } });
+    fireEvent.change(screen.getByTestId("documents-field-library.retentionDays"), { target: { value: "30" } });
+    expect(spy).toHaveBeenLastCalledWith({
+      ...base,
+      documents: { library: { enabled: true, promote: "NEVER", memoryCard: false, maxCardsRecalled: 0, retentionDays: 30 } },
+    });
+  });
+
+  it("writes the checked scopes, and drops the key once none is checked", async () => {
+    const user = userEvent.setup();
+    const spy = vi.fn();
+    renderWithProviders(<Harness initial={base} onChangeSpy={spy} />);
+    await openLibrary(user);
+    await user.click(screen.getByTestId("documents-library-scope-global"));
+    await user.click(screen.getByTestId("documents-library-scope-self"));
+    expect(spy).toHaveBeenLastCalledWith({ ...base, documents: { library: { scopes: ["self", "global"] } } });
+    await user.click(screen.getByTestId("documents-library-scope-global"));
+    await user.click(screen.getByTestId("documents-library-scope-self"));
+    expect(spy).toHaveBeenLastCalledWith(base);
+  });
+
+  it("adds and removes teams, and warns when the team scope has none", async () => {
+    const user = userEvent.setup();
+    const spy = vi.fn();
+    renderWithProviders(<Harness initial={{ ...base, documents: { library: { scopes: ["team"] } } }} onChangeSpy={spy} />);
+    expect(screen.getByTestId("documents-library-no-team")).toBeInTheDocument();
+    await user.type(screen.getByTestId("documents-library-team-input"), "team:acme/eng{Enter}");
+    expect(spy).toHaveBeenLastCalledWith({
+      ...base,
+      documents: { library: { scopes: ["team"], teams: ["team:acme/eng"] } },
+    });
+    expect(screen.queryByTestId("documents-library-no-team")).not.toBeInTheDocument();
+    await user.click(screen.getByTestId("documents-library-team-remove-team:acme/eng"));
+    expect(spy).toHaveBeenLastCalledWith({ ...base, documents: { library: { scopes: ["team"] } } });
+  });
+
+  it("opens a stored block, and keeps a value and a key it does not know", async () => {
+    const user = userEvent.setup();
+    const spy = vi.fn();
+    const library = { promote: "LATER", scopes: ["self", "company"], somethingNew: 1 } as Record<string, unknown>;
+    renderWithProviders(<Harness initial={{ ...base, documents: { library } } as LlmTask} onChangeSpy={spy} />);
+    expect(screen.getByTestId("documents-library-promote")).toHaveValue("LATER");
+    expect(screen.getByTestId("documents-library-scope-company")).toBeChecked();
+    await user.click(screen.getByTestId("documents-library-scope-self"));
+    expect(spy).toHaveBeenLastCalledWith({
+      ...base,
+      documents: { library: { promote: "LATER", scopes: ["company"], somethingNew: 1 } },
+    });
+  });
+
+  it("shows the server's refusal beside the library field it names", () => {
+    renderWithProviders(
+      <Harness
+        initial={{ ...base, documents: { structure: "ON_DEMAND" } }}
+        saveError="Not saved: langchain.task[0].documents.library.retentionDays is 900, above the operator bound of 730 (HTTP 400)"
+      />,
+    );
+    const group = screen.getByTestId("documents-library");
+    expect(within(group).getByTestId("documents-error-library.retentionDays")).toHaveTextContent("above the operator bound of 730");
   });
 });
