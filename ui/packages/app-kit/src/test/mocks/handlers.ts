@@ -5934,6 +5934,23 @@ export const backupSyncHandlers = [
     );
   }),
 
+  // RestAttachmentUpload.StructureResponse of an ordinary PDF: never read in the background.
+  http.get("*/conversations/:conversationId/attachments/:storageRef/structure", () => {
+    return HttpResponse.json({
+      fileName: "document.pdf",
+      mimeType: "application/pdf",
+      sizeBytes: 102400,
+      pageCount: null,
+      state: "not_started",
+      message: "not started yet.",
+      pagesDone: 0,
+      pagesTotal: null,
+      failedWindows: [],
+      outline: [],
+      units: [],
+    });
+  }),
+
   http.delete("*/conversations/:conversationId/attachments/:storageRef", ({ params }) => {
     return HttpResponse.json({ storageRef: params.storageRef, deleted: true });
   }),

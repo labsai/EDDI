@@ -7,6 +7,7 @@ import { useReportInvalid } from "@eddi/app-kit/components/editors/editor-validi
 import { cn } from "@eddi/app-kit/lib/utils";
 import { isLiveDocumentsKey } from "@/lib/documents/live-keys";
 import {
+  DOCUMENTS_DECIMAL_PATHS,
   documentsBuiltInDefault,
   documentsFieldErrors,
   documentsValue,
@@ -14,6 +15,7 @@ import {
   type DocumentsNumberPath,
 } from "@/lib/documents/documents-config";
 import { useEditorSaveError } from "./editor-save-error";
+import { LARGE_NUMBERS, LLM_LARGE_PATHS, LlmLargeDocumentsFields, SUMMARY_NUMBERS } from "./llm-large-documents-fields";
 import { LLM_LIBRARY_PATHS, LlmLibraryFields } from "./llm-library-fields";
 import type { TaskSectionProps } from "./llm/task-section-props";
 
@@ -56,7 +58,7 @@ const numberCls =
   "h-7 w-24 rounded border border-input bg-background px-2 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring aria-[invalid=true]:border-destructive";
 
 /** One enum-like key: its values, their labels and the default option's text. */
-interface EnumField {
+export interface EnumField {
   path: string;
   values: readonly string[];
   labels: Record<string, string>;
@@ -107,12 +109,14 @@ export function LlmDocumentsSection({ task, onChange, readOnly, taskIndex }: Llm
     ...(showTablesImage ? ["tables.image"] : []),
   ];
   const libraryPaths = LLM_LIBRARY_PATHS.filter((p) => isLiveDocumentsKey(p));
+  const largePaths = LLM_LARGE_PATHS.filter((p) => isLiveDocumentsKey(p));
   const advancedPaths: string[] = [
     ...(showStrategy ? ["split.strategy"] : []),
     ...splitNumbers,
     ...imageSelects,
     ...imageNumbers,
     ...sharingNumbers,
+    ...largePaths,
   ];
   const renderedPaths = new Set<string>([
     ...(showStructure ? ["structure"] : []),
@@ -130,7 +134,14 @@ export function LlmDocumentsSection({ task, onChange, readOnly, taskIndex }: Llm
   );
   const showAdvanced = advancedOpen || advancedPaths.some((p) => errorFor(p) !== undefined);
 
-  const negative = [...splitNumbers, ...imageNumbers, ...sharingNumbers, ...LIBRARY_NUMBERS].some((p) => {
+  const negative = [
+    ...splitNumbers,
+    ...imageNumbers,
+    ...sharingNumbers,
+    ...LIBRARY_NUMBERS,
+    ...LARGE_NUMBERS,
+    ...SUMMARY_NUMBERS,
+  ].some((p) => {
     const v = documentsValue(documents, p);
     return typeof v === "number" && v < 0;
   });
@@ -157,6 +168,13 @@ export function LlmDocumentsSection({ task, onChange, readOnly, taskIndex }: Llm
     "sharing.maxDepth": t("llmEditor.documents.maxDepth", "Max hops a file may travel"),
     "library.maxCardsRecalled": t("llmEditor.documents.libraryMaxCards", "Max documents it is reminded of"),
     "library.retentionDays": t("llmEditor.documents.libraryRetention", "Keep a document for (days)"),
+    "large.thresholdPages": t("llmEditor.documents.largeThresholdPages", "Large above (pages)"),
+    "large.thresholdBytes": t("llmEditor.documents.largeThresholdBytes", "Large above (bytes)"),
+    "large.summary.leafOutputTokens": t("llmEditor.documents.summaryLeafTokens", "Max tokens per unit summary"),
+    "large.summary.reduceFanIn": t("llmEditor.documents.summaryFanIn", "Max summaries combined at once"),
+    "large.summary.maxLevels": t("llmEditor.documents.summaryMaxLevels", "Max levels of combining"),
+    "large.summary.maxParallelUnits": t("llmEditor.documents.summaryParallel", "Max model calls at the same time"),
+    "large.summary.maxCostPerDocument": t("llmEditor.documents.summaryMaxCost", "Cost limit per document (USD)"),
   };
 
   const fieldError = (path: string) => {
@@ -182,6 +200,7 @@ export function LlmDocumentsSection({ task, onChange, readOnly, taskIndex }: Llm
     const id = `${uid}-${path}`;
     const value = documentsValue(documents, path);
     const builtIn = documentsBuiltInDefault(path);
+    const integer = !DOCUMENTS_DECIMAL_PATHS.has(path);
     return (
       <div key={path} className="space-y-0.5">
         <div className="flex flex-wrap items-center gap-2">
@@ -190,7 +209,8 @@ export function LlmDocumentsSection({ task, onChange, readOnly, taskIndex }: Llm
           </label>
           <NumberInput
             id={id}
-            integer
+            integer={integer}
+            step={integer ? 1 : "any"}
             min={0}
             value={typeof value === "number" ? value : undefined}
             onChange={(v) => set(path, v)}
@@ -488,6 +508,17 @@ export function LlmDocumentsSection({ task, onChange, readOnly, taskIndex }: Llm
                       ),
                     )}
                   </div>
+                )}
+                {largePaths.length > 0 && (
+                  <LlmLargeDocumentsFields
+                    documents={documents}
+                    set={set}
+                    readOnly={readOnly}
+                    errorFor={errorFor}
+                    fieldError={fieldError}
+                    numberField={numberField}
+                    rowSelect={rowSelect}
+                  />
                 )}
               </div>
             )}

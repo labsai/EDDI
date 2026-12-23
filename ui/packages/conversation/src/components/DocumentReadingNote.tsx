@@ -43,6 +43,11 @@ export interface DocumentReadingNoteProps {
    * "not read yet" too. A file still in the composer starts nothing by waiting.
    */
   sent?: boolean;
+  /**
+   * What the server answered just now, for a surface that asked instead of taking
+   * the upload's state: it wins over what another chip saw last.
+   */
+  current?: DocumentStatus;
   /** Asks the server; the signed-in apps pass their own client's. */
   read?: (conversationId: string, storageRef: string) => Promise<DocumentStatus>;
   className?: string;
@@ -52,6 +57,7 @@ export interface DocumentReadingNoteProps {
 export function DocumentReadingNote({
   document: doc,
   sent = false,
+  current,
   read = getDocumentStatus,
   className,
   spinClassName = "chat-icon-spin",
@@ -59,7 +65,7 @@ export function DocumentReadingNote({
   const t = useConversationText();
   const { conversationId, storageRef } = doc;
   const [status, setStatus] = useState<DocumentStatus>(
-    () => lastSeen.get(storageRef) ?? { state: doc.state, message: doc.message },
+    () => current ?? lastSeen.get(storageRef) ?? { state: doc.state, message: doc.message },
   );
   const stateRef = useRef(status.state);
   const readRef = useRef(read);
