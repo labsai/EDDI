@@ -67,6 +67,9 @@ A call governed by the rule is recorded under its `approvalCategory`; any other 
 | `phaseCategories` | derived | Phase name → category for the PHASE and TASK pauses of that phase. Derived: `group:<groupId>:phase:<name>` / `group:<groupId>:task:<name>`. |
 | `reasonCodes` | built-in set | As for agents. |
 
+In the Manager and the Workforce app, the first three are under *Editing and reporting* in the group's approval settings;
+`reasonCodes` is set in the JSON.
+
 ### Built-in reason codes
 
 `FALSE_CLAIM` (states something untrue), `FACTUAL_ERROR`, `TONE`, `OFF_POLICY`, `FORMAT`, `SCOPE`, `OTHER`.
