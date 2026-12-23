@@ -24,7 +24,9 @@ public final class RequestDelivery {
      * the connection was lost, or the wait ended, after the request may have left.
      * Sending it again could then post it twice. {@code false} only for a
      * connection that was never made (refused, unresolved host, no route, connect
-     * timeout), anywhere in the chain of causes.
+     * timeout), anywhere in the chain of causes. A failed TLS handshake is not on
+     * that list: the JDK client reports one also when a renegotiation fails after
+     * the server read the request.
      */
     public static boolean mayHaveBeenAccepted(Throwable failure) {
         for (Throwable t = failure; t != null; t = t.getCause() == t ? null : t.getCause()) {

@@ -50,6 +50,7 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -238,6 +239,48 @@ class ChannelTargetRouterFailedReadTest {
             listingFailure = null;
             afterSeconds(60);
             assertTrue(serves("C_OPS"));
+        }
+
+        @Test
+        @DisplayName("the limit holds between two refreshes too: nothing retained is served past it while the next retry is not yet due")
+        void limitHoldsBetweenRefreshes() throws Exception {
+            integration(ID_A, "ops", "C_OPS", "sign-ops");
+            legacyAgent(AGENT_ID, "C_OLD", "sign-legacy");
+            assertTrue(serves("C_OPS"));
+            assertTrue(serves("C_OLD"));
+            var held = router.getIntegrationByName("slack", "ops").orElseThrow();
+
+            listingFailure = new ResourceStoreException("down");
+            when(agentAdmin.readAllDeploymentStatuses(any())).thenThrow(new RuntimeException("down"));
+            afterSeconds(899);
+            assertTrue(serves("C_OPS"), "still inside the limit");
+            assertTrue(serves("C_OLD"));
+            listings.set(0);
+            afterSeconds(2);
+
+            assertFalse(serves("C_OPS"), "read more than 15 minutes ago");
+            assertFalse(serves("C_OLD"), "read more than 15 minutes ago");
+            assertEquals(Set.of(), router.getSigningSecrets("slack"));
+            assertTrue(router.getIntegrationByName("slack", "ops").isEmpty());
+            assertTrue(router.resourceIdOf(held).isEmpty());
+            assertEquals(0, listings.get(), "no refresh ran: the limit was applied to what is served");
+        }
+
+        @Test
+        @DisplayName("what was read just now stays when a retained entry next to it passes the limit")
+        void onlyTheRetainedEntryExpires() throws Exception {
+            integration(ID_A, "ops", "C_OPS", "sign-shared");
+            integration(ID_B, "dev", "C_DEV", "sign-shared");
+            assertTrue(serves("C_OPS"));
+
+            doThrow(new ResourceStoreException("down")).when(channelStore).read(ID_A, 1);
+            afterSeconds(899);
+            assertTrue(serves("C_OPS"));
+            afterSeconds(2);
+
+            assertFalse(serves("C_OPS"));
+            assertTrue(serves("C_DEV"));
+            assertEquals(Set.of("sign-shared"), router.getSigningSecrets("slack"), "the integration read just now still holds it");
         }
 
         @Test

@@ -191,6 +191,16 @@ public class ChannelTargetRouter {
     private volatile Map<String, LoadedIntegration> loadedIntegrations = Collections.emptyMap();
     private volatile Map<String, LoadedLegacyAgent> loadedLegacyAgents = Collections.emptyMap();
     /**
+     * Until when the retained entries of the published maps may be served. Swapped
+     * with them, see {@link #dropExpiredEntries}.
+     */
+    private volatile Retention retention = Retention.NONE;
+    /**
+     * Guards the swap of the published maps: by the refresh, and by a request that
+     * removes a retained entry past its limit.
+     */
+    private final Object publishLock = new Object();
+    /**
      * The integrations saved or deleted on this node since a refresh last started,
      * each with a marker of the latest change. What was read of them before is
      * known to be out of date, so the next refresh does not fall back to it.
@@ -239,6 +249,65 @@ public class ChannelTargetRouter {
             var all = new LinkedHashMap<>(kept);
             all.putAll(read);
             return all;
+        }
+    }
+
+    /**
+     * One signing secret in the pool of its channel type, contributed by one entry
+     * that may be served until {@code expiresAt}.
+     */
+    private record PooledSecret(String channelType, String value, long expiresAt) {
+        @Override
+        public String toString() {
+            return "PooledSecret[" + channelType + "]";
+        }
+    }
+
+    /**
+     * What limits the published maps to the age of what they were built from.
+     *
+     * @param integrations
+     *            the retained copies in {@link #integrationMap} (by identity) → the
+     *            last moment each may be served
+     * @param legacy
+     *            the retained channel ids in {@link #legacyMap} → the same
+     * @param secrets
+     *            what {@link #signingSecretsByType} is pooled from; an entry read
+     *            by the refresh never expires
+     * @param firstExpiry
+     *            the earliest of them, {@link Long#MAX_VALUE} when nothing is
+     *            retained
+     */
+    private record Retention(Map<ChannelIntegrationConfiguration, Long> integrations, Map<String, Long> legacy, List<PooledSecret> secrets,
+            long firstExpiry) {
+        static final Retention NONE = new Retention(Map.of(), Map.of(), List.of(), Long.MAX_VALUE);
+
+        static Retention of(Map<ChannelIntegrationConfiguration, Long> integrations, Map<String, Long> legacy, List<PooledSecret> secrets) {
+            long first = Long.MAX_VALUE;
+            for (long expiresAt : integrations.values()) {
+                first = Math.min(first, expiresAt);
+            }
+            for (long expiresAt : legacy.values()) {
+                first = Math.min(first, expiresAt);
+            }
+            return new Retention(integrations, legacy, secrets, first);
+        }
+
+        boolean expired(ChannelIntegrationConfiguration config, long now) {
+            return integrations.getOrDefault(config, Long.MAX_VALUE) < now;
+        }
+
+        boolean expiredLegacy(String channelId, long now) {
+            return legacy.getOrDefault(channelId, Long.MAX_VALUE) < now;
+        }
+
+        /** This without what is expired at {@code now}. */
+        Retention at(long now) {
+            var stillIntegrations = new IdentityHashMap<>(integrations);
+            stillIntegrations.values().removeIf(expiresAt -> expiresAt < now);
+            var stillLegacy = new HashMap<>(legacy);
+            stillLegacy.values().removeIf(expiresAt -> expiresAt < now);
+            return of(stillIntegrations, stillLegacy, secrets.stream().filter(secret -> secret.expiresAt() >= now).toList());
         }
     }
 
@@ -1704,6 +1773,9 @@ public class ChannelTargetRouter {
     }
 
     private void refreshIfNeeded() {
+        // Before anything is answered from the maps, also while another thread
+        // refreshes and they are the previous ones.
+        dropExpiredEntries();
         long now = clock.getAsLong();
         if (now - lastRefreshTime < REFRESH_INTERVAL_MS) {
             return;
@@ -1731,6 +1803,42 @@ public class ChannelTargetRouter {
             refreshInProgress.set(null);
             finished.countDown();
         }
+        // What this refresh retained may have passed the limit while it read.
+        dropExpiredEntries();
+    }
+
+    /**
+     * Removes what was retained from an earlier read and is now older than
+     * {@link #KEEP_UNREAD_MS}: a refresh checks that only when it runs, and the
+     * next one may be a minute away or still reading. It only removes, so no key
+     * passes to another entry and no legacy connector takes over a channel.
+     */
+    private void dropExpiredEntries() {
+        long now = clock.getAsLong();
+        if (now <= retention.firstExpiry()) {
+            return;
+        }
+        synchronized (publishLock) {
+            Retention current = retention;
+            if (now <= current.firstExpiry()) {
+                return;
+            }
+            var integrations = new HashMap<>(integrationMap);
+            integrations.values().removeIf(config -> current.expired(config, now));
+            var ids = new IdentityHashMap<>(resourceIds);
+            ids.keySet().removeIf(config -> current.expired(config, now));
+            var legacy = new HashMap<>(legacyMap);
+            legacy.keySet().removeIf(channelId -> current.expiredLegacy(channelId, now));
+            Retention remaining = current.at(now);
+
+            integrationMap = Map.copyOf(integrations);
+            resourceIds = Collections.unmodifiableMap(ids);
+            legacyMap = Map.copyOf(legacy);
+            signingSecretsByType = secretsByType(remaining.secrets());
+            retention = remaining;
+        }
+        LOGGER.warnf("Channel configuration that could not be read for more than %d minutes is no longer served",
+                TimeUnit.MILLISECONDS.toMinutes(KEEP_UNREAD_MS));
     }
 
     /**
@@ -1784,11 +1892,12 @@ public class ChannelTargetRouter {
      * Reads the integrations and the legacy connectors and swaps the maps.
      * <p>
      * The two halves are independent, and so is every document: what cannot be read
-     * keeps its previous entry ({@link #KEEP_UNREAD_MS} at most), what was read is
-     * applied. A failure in one place therefore neither empties the maps nor keeps
-     * an integration alive that another, successful read shows as deleted or
-     * replaced: an entry is kept only while the listing, if it could be read, names
-     * the version the entry was read from.
+     * keeps its previous entry ({@link #KEEP_UNREAD_MS} at most, see
+     * {@link #dropExpiredEntries}), what was read is applied. A failure in one
+     * place therefore neither empties the maps nor keeps an integration alive that
+     * another, successful read shows as deleted or replaced: an entry is kept only
+     * while the listing, if it could be read, names the version the entry was read
+     * from.
      *
      * @return whether everything was read
      */
@@ -1798,15 +1907,17 @@ public class ChannelTargetRouter {
         long secrets = secretGeneration.get();
         var newIntegrationMap = new HashMap<String, ChannelIntegrationConfiguration>();
         var newResourceIds = new IdentityHashMap<ChannelIntegrationConfiguration, String>();
-        var newSigningSecretsByType = new HashMap<String, Set<String>>();
+        var pooledSecrets = new ArrayList<PooledSecret>();
+        var integrationExpiry = new IdentityHashMap<ChannelIntegrationConfiguration, Long>();
+        var legacyExpiry = new HashMap<String, Long>();
 
         // 1. New-style ChannelIntegrationConfigurations
         Loaded<LoadedIntegration> integrations = loadIntegrations(now, secrets);
         for (LoadedIntegration integration : integrations.read().values()) {
             integration.routingKeys().forEach(key -> newIntegrationMap.put(key, integration.resolved()));
             newResourceIds.put(integration.resolved(), integration.id());
-            poolSigningSecret(newSigningSecretsByType, integration.resolved().getChannelType(),
-                    integration.resolved().getPlatformConfig().get(KEY_SIGNING_SECRET));
+            poolSigningSecret(pooledSecrets, integration.resolved().getChannelType(),
+                    integration.resolved().getPlatformConfig().get(KEY_SIGNING_SECRET), Long.MAX_VALUE);
         }
         for (LoadedIntegration integration : integrations.kept().values()) {
             // A key that an integration read just now claims is that one's.
@@ -1815,9 +1926,11 @@ public class ChannelTargetRouter {
                 indexed |= newIntegrationMap.putIfAbsent(key, integration.resolved()) == null;
             }
             if (indexed) {
+                long expiresAt = integration.readAt() + KEEP_UNREAD_MS;
+                integrationExpiry.put(integration.resolved(), expiresAt);
                 newResourceIds.put(integration.resolved(), integration.id());
-                poolSigningSecret(newSigningSecretsByType, integration.resolved().getChannelType(),
-                        integration.resolved().getPlatformConfig().get(KEY_SIGNING_SECRET));
+                poolSigningSecret(pooledSecrets, integration.resolved().getChannelType(),
+                        integration.resolved().getPlatformConfig().get(KEY_SIGNING_SECRET), expiresAt);
             }
         }
 
@@ -1828,26 +1941,29 @@ public class ChannelTargetRouter {
         var newLegacyMap = new HashMap<String, LegacyTarget>();
         legacyAgents.read().values().forEach(agent -> agent.targets().forEach((channelId, target) -> {
             newLegacyMap.put(channelId, target);
-            poolSigningSecret(newSigningSecretsByType, CHANNEL_TYPE_SLACK, target.signingSecret());
+            poolSigningSecret(pooledSecrets, CHANNEL_TYPE_SLACK, target.signingSecret(), Long.MAX_VALUE);
         }));
         legacyAgents.kept().values().forEach(agent -> agent.targets().forEach((channelId, target) -> {
             if (!newIntegrationMap.containsKey(CHANNEL_TYPE_SLACK + ":" + channelId) && newLegacyMap.putIfAbsent(channelId, target) == null) {
-                poolSigningSecret(newSigningSecretsByType, CHANNEL_TYPE_SLACK, target.signingSecret());
+                long expiresAt = agent.readAt() + KEEP_UNREAD_MS;
+                legacyExpiry.put(channelId, expiresAt);
+                poolSigningSecret(pooledSecrets, CHANNEL_TYPE_SLACK, target.signingSecret(), expiresAt);
             }
         }));
 
         // Swap cached references — each volatile write is individually atomic,
-        // but the three writes are NOT mutually atomic. A concurrent reader may
+        // but together they are NOT mutually atomic. A concurrent reader may
         // briefly observe a mixed snapshot (e.g., new integrationMap with old
         // signingSecretsByType). This is acceptable: the data converges within
         // nanoseconds, and stale reads only affect a single request at worst.
-        resourceIds = Collections.unmodifiableMap(newResourceIds);
-        integrationMap = Map.copyOf(newIntegrationMap);
-        legacyMap = Map.copyOf(newLegacyMap);
-        // Freeze each per-type set, then freeze the outer map
-        var frozenSecrets = new HashMap<String, Set<String>>();
-        newSigningSecretsByType.forEach((type, values) -> frozenSecrets.put(type, Set.copyOf(values)));
-        signingSecretsByType = Map.copyOf(frozenSecrets);
+        Map<String, Set<String>> frozenSecrets = secretsByType(pooledSecrets);
+        synchronized (publishLock) {
+            resourceIds = Collections.unmodifiableMap(newResourceIds);
+            integrationMap = Map.copyOf(newIntegrationMap);
+            legacyMap = Map.copyOf(newLegacyMap);
+            signingSecretsByType = frozenSecrets;
+            retention = Retention.of(integrationExpiry, legacyExpiry, List.copyOf(pooledSecrets));
+        }
         integrationsRead |= integrations.complete() || !integrations.all().isEmpty();
         loadedIntegrations = integrations.all();
         loadedLegacyAgents = legacyAgents.all();
@@ -1874,10 +1990,19 @@ public class ChannelTargetRouter {
         changed.forEach(changedIntegrations::remove);
     }
 
-    private static void poolSigningSecret(Map<String, Set<String>> secretsByType, String channelType, String signingSecret) {
+    private static void poolSigningSecret(List<PooledSecret> pool, String channelType, String signingSecret, long expiresAt) {
         if (signingSecret != null && !signingSecret.isBlank()) {
-            secretsByType.computeIfAbsent(channelType.toLowerCase(Locale.ROOT), k -> new HashSet<>()).add(signingSecret);
+            pool.add(new PooledSecret(channelType.toLowerCase(Locale.ROOT), signingSecret, expiresAt));
         }
+    }
+
+    /** The pool as frozen per-type sets. */
+    private static Map<String, Set<String>> secretsByType(List<PooledSecret> pool) {
+        var byType = new HashMap<String, Set<String>>();
+        pool.forEach(secret -> byType.computeIfAbsent(secret.channelType(), k -> new HashSet<>()).add(secret.value()));
+        var frozen = new HashMap<String, Set<String>>();
+        byType.forEach((type, values) -> frozen.put(type, Set.copyOf(values)));
+        return Map.copyOf(frozen);
     }
 
     /**

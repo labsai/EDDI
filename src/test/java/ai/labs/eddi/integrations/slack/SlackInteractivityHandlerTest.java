@@ -562,6 +562,26 @@ class SlackInteractivityHandlerTest {
         dropped(engine.get());
 
         verify(slackApi, timeout(2000)).postMessage(anyString(), eq("C_APPROVAL"), eq(CARD_TS), contains("Not applied"));
+        // The card already lost its buttons: no record is left to suppress a new one.
+        assertEquals(List.of(), approvalRecords.findBySubject(INT_NAME, "conv-1"));
+    }
+
+    @Test
+    void droppedResumeWhoseCardKeepsItsButtons_keepsItsRecordSoTheyStillWork() throws Exception {
+        bindIntegration(integrationWith(INT_NAME, "U_APPROVER", "s"));
+        // Neither "Approved by" nor the correction reaches the card.
+        when(slackApi.updateMessage(any(), any(), any(), any(), any())).thenReturn(false);
+        var engine = acceptedResume();
+        handler.handlePayload(approvePayload("U_APPROVER", value("conv-1")));
+
+        dropped(engine.get());
+
+        verify(slackApi, timeout(2000)).postMessage(anyString(), eq("C_APPROVAL"), eq(CARD_TS), contains("Use the buttons again"));
+        assertEquals(1, approvalRecords.findBySubject(INT_NAME, "conv-1").size());
+
+        // And the same card does decide the request.
+        handler.handlePayload(approvePayload("U_APPROVER", value("conv-1")));
+        verify(conversationService, times(2)).resumeConversation(eq("conv-1"), any(), any());
     }
 
     @Test

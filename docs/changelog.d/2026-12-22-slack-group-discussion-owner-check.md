@@ -66,6 +66,18 @@ group discussion with an empty message and locked the thread to it. It is now
 answered with the list of targets, before anything is locked. Discord also answers
 it with its help text.
 
+**Review follow-up.** The 15-minute limit for what is kept from an earlier read is
+now also applied to what is served: a request removes an entry past it, also
+between two refreshes and while one is still reading. It only removes, so no
+channel passes to another integration. A Slack approval card whose accepted
+decision was dropped keeps its record when neither update reached the card, so its
+buttons still decide and the sweep can retire it. `RequestDelivery` keeps counting a
+failed TLS handshake as possibly sent: the JDK client reports one, with the same
+message as at connect time, also when a TLS 1.2 renegotiation fails after the
+server read the whole request. The upgrade guide limits the legacy-connector rule
+to new or changed references, and the Slack and Teams pages say what a read outage
+and a failed Teams send mean.
+
 **Files:**
 [`SlackEventHandler.java`](../../src/main/java/ai/labs/eddi/integrations/slack/SlackEventHandler.java),
 [`SlackThreadParticipationTest.java`](../../src/test/java/ai/labs/eddi/integrations/slack/SlackThreadParticipationTest.java),

@@ -615,6 +615,8 @@ public class SlackInteractivityHandler {
         private final SlackApprovalRecord card;
         /** Guarded by this: a correction must not be overwritten by the decision. */
         private boolean dropped;
+        /** Guarded by this: the card shows the decision, so it has no buttons. */
+        private boolean decisionShown;
 
         AcceptedDecision(String conversationId, HitlDecision decision, String slackUserId, String auth, String channelId, String messageTs,
                 SlackApprovalRecord card) {
@@ -629,7 +631,7 @@ public class SlackInteractivityHandler {
 
         synchronized void showOnCard() {
             if (!dropped) {
-                finalizeMessage(auth, channelId, messageTs, decision.getVerdict(), slackUserId, resolutionDetail(decision), card);
+                decisionShown = finalizeMessage(auth, channelId, messageTs, decision.getVerdict(), slackUserId, resolutionDetail(decision), card);
             }
         }
 
@@ -654,15 +656,19 @@ public class SlackInteractivityHandler {
             boolean over = pauseIsOver(conversationId, decision.getPauseId());
             LOGGER.warnf("The resume of %s decided in Slack was dropped before it ran; the request %s", sanitize(conversationId),
                     over ? "is over" : "still waits");
-            if (!over && card != null) {
-                // The card has lost its buttons: without its record, the next message in
-                // the paused thread posts a new one.
+            String text = over ? ALREADY_RESOLVED_TEXT : DROPPED_TEXT.formatted(slackUserId);
+            boolean replaced = replaceCard(auth, channelId, messageTs, text);
+            boolean buttonsGone = replaced || decisionShown;
+            if (!over && buttonsGone && card != null) {
+                // Without its record, the next message in the paused thread posts a new
+                // card. A card that keeps its buttons keeps its record: it is what lets
+                // them decide, and what lets the sweep retire them later.
                 forgetCardOnly(card);
             }
-            String text = over ? ALREADY_RESOLVED_TEXT : DROPPED_TEXT.formatted(slackUserId);
-            if (!replaceCard(auth, channelId, messageTs, text)) {
+            if (!replaced) {
                 // The card may still say "Approved by": say it next to the card instead.
-                postInCardThread(auth, channelId, messageTs, text);
+                boolean stillUsable = !over && !buttonsGone && card != null;
+                postInCardThread(auth, channelId, messageTs, stillUsable ? NOT_APPLIED_TEXT.formatted(slackUserId) : text);
             }
         }
     }
@@ -830,24 +836,30 @@ public class SlackInteractivityHandler {
      * pause-card sweep ({@code SlackPauseNotifier}) overwrite that with its neutral
      * "no longer waiting" text. A card whose update failed keeps its record, so the
      * sweep still replaces its buttons.
+     *
+     * @return whether the card now shows the decision instead of its buttons
      */
-    private void finalizeMessage(String auth, String channelId, String messageTs,
-                                 HitlVerdict verdict, String slackUserId, String detail, SlackApprovalRecord card) {
+    private boolean finalizeMessage(String auth, String channelId, String messageTs,
+                                    HitlVerdict verdict, String slackUserId, String detail, SlackApprovalRecord card) {
         if (auth == null || messageTs == null) {
-            return; // cannot update without a token/message ts
+            return false; // cannot update without a token/message ts
         }
         String suffix = detail != null ? detail : "";
         String text = verdict == HitlVerdict.APPROVED
                 ? "✅ Approved" + suffix + " by <@" + slackUserId + ">"
                 : "⛔ Rejected" + suffix + " by <@" + slackUserId + ">";
         try {
-            if (slackApi.updateMessage(auth, channelId, messageTs, text, SlackHitlSupport.buildResolvedBlocks(text)) && card != null) {
-                settleOlderGroupCards(auth, card);
-                forgetCard(card);
+            if (slackApi.updateMessage(auth, channelId, messageTs, text, SlackHitlSupport.buildResolvedBlocks(text))) {
+                if (card != null) {
+                    settleOlderGroupCards(auth, card);
+                    forgetCard(card);
+                }
+                return true;
             }
         } catch (SlackDeliveryException e) {
             LOGGER.warnf("Failed to update HITL approval message %s: %s", sanitize(messageTs), e.getMessage());
         }
+        return false;
     }
 
     /**

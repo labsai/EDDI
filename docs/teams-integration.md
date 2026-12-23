@@ -166,7 +166,9 @@ A paused conversation (HITL) answers with a notice; approval cards in Teams are 
 decides in the Manager, over REST or MCP. The outcome is then posted in the same chat or channel thread, followed by the
 agent's answer when it was approved. It is sent only while the bot is still in the conversation, an integration still
 serves the app and accepts the tenants of the user and of the conversation, and its connection is the app's own;
-otherwise the reason is logged and the answer stays in the conversation's history. When the agent is no longer a target
+otherwise the reason is logged and the answer stays in the conversation's history. The delivery is best effort: a send
+that still fails after its retries, or whose outcome is unknown, is logged and not repeated later, so the chat can show
+nothing, or only the first part of a long answer. When the agent is no longer a target
 of the integration, the outcome is posted without the answer. When the resumed turn stops for another approval, nothing
 is posted: the user sees the waiting notice again with their next message.
 

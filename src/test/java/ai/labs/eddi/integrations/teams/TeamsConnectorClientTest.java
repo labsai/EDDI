@@ -17,6 +17,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
+import javax.net.ssl.SSLHandshakeException;
 import java.io.IOException;
 import java.net.ConnectException;
 import java.net.SocketException;
@@ -120,8 +121,12 @@ class TeamsConnectorClientTest {
     @Test
     @DisplayName("a connection lost after the request may have left is not retried: Teams may have posted the message")
     void lostConnectionIsNotRetried() throws Exception {
+        // The JDK client raises SSLHandshakeException also after the server has read
+        // the
+        // whole request (a TLS 1.2 renegotiation that fails), so it proves nothing.
         for (IOException lost : List.of(new IOException("Connection reset"), new HttpTimeoutException("request timed out"),
-                new IOException("send failed", new SocketException("Broken pipe")))) {
+                new IOException("send failed", new SocketException("Broken pipe")),
+                new SSLHandshakeException("Remote host terminated the handshake"))) {
             reset(http);
             when(http.send(any(OutboundRequest.class), any(BodyMode.class))).thenThrow(lost);
             var failure = assertThrows(TeamsDeliveryException.class, () -> client.sendText(integration, SERVICE_URL, "a:1", null, "hi"));

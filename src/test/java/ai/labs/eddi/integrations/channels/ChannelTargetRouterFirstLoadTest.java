@@ -58,6 +58,7 @@ class ChannelTargetRouterFirstLoadTest {
     /** Holds the store's answer back until counted down. */
     private volatile CountDownLatch answer = new CountDownLatch(1);
     private volatile boolean storeDown;
+    private Thread lastRequest;
     private ChannelTargetRouter router;
 
     @BeforeEach
@@ -100,7 +101,7 @@ class ChannelTargetRouterFirstLoadTest {
     /** What one webhook asks first: the signing secrets of its type. */
     private CompletableFuture<Set<String>> request() {
         var result = new CompletableFuture<Set<String>>();
-        Thread.startVirtualThread(() -> {
+        lastRequest = Thread.startVirtualThread(() -> {
             try {
                 result.complete(router.getSigningSecrets("slack"));
             } catch (Throwable t) {
@@ -108,6 +109,19 @@ class ChannelTargetRouterFirstLoadTest {
             }
         });
         return result;
+    }
+
+    /**
+     * Returns once the request started last is in the router's time-limited wait,
+     * the only one it has: the mocked read, which another thread is held in, waits
+     * without a limit.
+     */
+    private void awaitRequestWaiting() {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+        while (lastRequest.getState() != Thread.State.TIMED_WAITING) {
+            assertTrue(lastRequest.isAlive() && System.nanoTime() < deadline, "the request never waited for the load");
+            Thread.onSpinWait();
+        }
     }
 
     /** Starts the request that runs the refresh and waits until it reads. */
@@ -128,7 +142,7 @@ class ChannelTargetRouterFirstLoadTest {
         router.firstLoadWaitMs = 30_000;
         var first = refreshingRequest();
         var second = request();
-        Thread.sleep(200); // long enough for a request that does not wait to have been answered
+        awaitRequestWaiting();
         assertFalse(second.isDone(), "there is nothing to answer from yet");
 
         answer.countDown();
@@ -162,7 +176,7 @@ class ChannelTargetRouterFirstLoadTest {
         now.addAndGet(ChannelTargetRouter.RETRY_INCOMPLETE_MS);
         refreshingRequest();
         var third = request();
-        Thread.sleep(200);
+        awaitRequestWaiting();
         assertFalse(third.isDone());
         answer.countDown();
         assertEquals(Set.of("sign-ops"), third.get(20, TimeUnit.SECONDS));
@@ -180,6 +194,23 @@ class ChannelTargetRouterFirstLoadTest {
         var refreshing = refreshingRequest();
 
         assertEquals(Set.of("sign-ops"), request().get(10, TimeUnit.SECONDS));
+        assertFalse(refreshing.isDone(), "the refresh is still reading");
+    }
+
+    @Test
+    @DisplayName("a request during a refresh is not answered from an entry retained longer than the limit")
+    void retainedEntryExpiresDuringARefresh() throws Exception {
+        answer.countDown();
+        assertEquals(Set.of("sign-ops"), router.getSigningSecrets("slack"));
+        storeDown = true;
+        now.addAndGet(61_000);
+        assertEquals(Set.of("sign-ops"), router.getSigningSecrets("slack"), "retained: the read failed");
+
+        holdNextRead();
+        now.addAndGet(ChannelTargetRouter.KEEP_UNREAD_MS);
+        var refreshing = refreshingRequest();
+
+        assertEquals(Set.of(), request().get(10, TimeUnit.SECONDS));
         assertFalse(refreshing.isDone(), "the refresh is still reading");
     }
 }
