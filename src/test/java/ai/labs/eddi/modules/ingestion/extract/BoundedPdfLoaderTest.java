@@ -21,6 +21,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -308,6 +309,55 @@ public class BoundedPdfLoaderTest {
             storedInAll += stored;
         }
         assertTrue(storedInAll > 1_000, "the soup must give PDFBox's scan markers to find; it found " + storedInAll);
+    }
+
+    @Test
+    @DisplayName("PDFBox lists no more xref offsets than were counted, but for one partial match at the end of the file")
+    void markerCountBoundsPdfBoxTableOffsets() throws Exception {
+        int listedInAll = 0;
+        for (int b = 0; b < 256; b++) {
+            byte[] bytes = ("%PDF-1.4\nabc" + (char) b + "xref\nstartxref\n9\nxref\n%%EOF\n")
+                    .getBytes(StandardCharsets.ISO_8859_1);
+            long counted = BoundedPdfLoader.countRepairMarkers(new RandomAccessReadBuffer(bytes));
+            int listed = tableOffsetsPdfBoxScanFinds(bytes);
+            assertTrue(counted >= listed, "byte " + b + ": counted " + counted + " < listed " + listed);
+            listedInAll += listed;
+        }
+        assertEquals(256 + 6, listedInAll, "one xref in every file, and a second after each of six whitespace bytes");
+
+        assertEquals(0, count("%PDF-1.4\nabc\nxre"));
+        assertEquals(1, tableOffsetsPdfBoxScanFinds("%PDF-1.4\nabc\nxre".getBytes(StandardCharsets.ISO_8859_1)));
+    }
+
+    @Test
+    @DisplayName("a strict parse never runs the repair scan, so its markers are not counted")
+    void strictParseIsNotCounted() throws IOException {
+        try (PDDocument document = BoundedPdfLoader.load(new RandomAccessReadBuffer(markerSoupPdf(50)),
+                IOUtils.createMemoryOnlyStreamCache(), 20, false)) {
+            assertEquals(1, document.getNumberOfPages());
+        }
+    }
+
+    @Test
+    @DisplayName("a source that ends before its length is an error, not a lower count")
+    void shortReadIsAnError() {
+        var source = new RandomAccessReadBuffer("1 0 obj".getBytes(StandardCharsets.US_ASCII)) {
+            @Override
+            public int read(byte[] b, int offset, int length) {
+                return -1;
+            }
+        };
+        var failure = assertThrows(IOException.class, () -> BoundedPdfLoader.countRepairMarkers(source));
+        assertTrue(failure.getMessage().contains("Read 0 of 7 bytes"), failure.getMessage());
+    }
+
+    private static int tableOffsetsPdfBoxScanFinds(byte[] bytes) throws Exception {
+        // private in PDFBox, and nothing it exposes returns the list
+        Method search = BruteForceParser.class.getDeclaredMethod("bfSearchForXRefTables");
+        search.setAccessible(true);
+        try (var document = new COSDocument()) {
+            return ((List<?>) search.invoke(new BruteForceParser(new RandomAccessReadBuffer(bytes), document))).size();
+        }
     }
 
     private static long count(String text) throws IOException {

@@ -75,8 +75,11 @@ import java.util.Set;
  * resolver. It runs not only for a broken table: an intact file triggers it the
  * first time a page names an object the table lacks, after the resolver is
  * gone. Before a lenient parse, {@link #countRepairMarkers} therefore counts,
- * in one pass over the bytes, every position at which that scan can store an
- * entry, and a file with more than the cap is refused.
+ * in one pass over the bytes, the markers that scan can store an entry for, and
+ * a file with more than the cap is refused. The repair also adds the objects
+ * that object streams list to its map; those have no marker, and the {@code /N}
+ * total above bounds them. The two are not added together, so that map holds at
+ * most about twice the cap.
  *
  * <p>
  * Every PDF EDDI reads from untrusted bytes is opened here, never with
@@ -196,24 +199,29 @@ public final class BoundedPdfLoader {
     }
 
     /**
-     * An exact upper bound on the entries any one collection of PDFBox's
-     * brute-force repair ({@code org.apache.pdfbox.pdfparser.BruteForceParser}) can
-     * hold for {@code source}, counted in one pass; {@code source} is left at
-     * offset 0.
+     * The markers in {@code source} for which PDFBox's brute-force repair
+     * ({@code org.apache.pdfbox.pdfparser.BruteForceParser}) can store an entry,
+     * counted in one pass; {@code source} is left at offset 0.
      *
      * <p>
      * The repair's object map gets at most one entry for each {@code obj} directly
      * after a whitespace byte, which the {@code obj} in {@code endobj} never is.
      * Its two lists of cross-reference offsets get at most one for each
      * {@code xref} after whitespace, which the one in {@code startxref} never is,
-     * and one for each {@code /XRef}. It stores nothing it did not find at such a
-     * position, so the larger of the two counts is never less than any of them
-     * holds. In an undamaged file each object body that starts with a marker is
-     * also listed in a table, so, but for a stray {@code obj} in uncompressed
-     * content, the count does not exceed what the resolver itself counts, and the
-     * same cap refuses no file the resolver would have let through. Every
-     * brute-force call in PDFBox's {@code COSParser} is behind its lenient flag, so
-     * only a lenient parse is counted.
+     * and one for each {@code /XRef}; a file that ends partway through one of those
+     * keywords can add one entry more per list, because PDFBox's search takes a
+     * partial match at the end of the file for a hit. The result is the larger of
+     * the two counts. Objects listed in object streams are not in it: see the class
+     * comment.
+     *
+     * <p>
+     * Most files have no more markers than table entries, so the count refuses
+     * nothing the resolver would have let through. A file can have more: old object
+     * bodies no table lists any longer, an embedded PDF stored uncompressed, or a
+     * stray {@code obj} in uncompressed content. Such a file is refused past the
+     * cap even if its table is small. Every brute-force call in PDFBox's
+     * {@code COSParser} is behind its lenient flag, so only a lenient parse is
+     * counted.
      */
     static long countRepairMarkers(RandomAccessRead source) throws IOException {
         byte[] buffer = new byte[64 * 1024];
