@@ -986,6 +986,48 @@
     "oldVersionReadOnly": "Une version plus ancienne ne peut pas être modifiée : passez à la plus récente pour modifier.",
     "newerVersionWhileEditing": "Une version plus récente a été enregistrée entre-temps, ces modifications ne peuvent donc pas être enregistrées par-dessus : abandonnez-les pour passer à la plus récente."
   },
+  "changeHistory": {
+    "title": "Historique des modifications",
+    "subtitle": "Qui a modifié cet élément, quand et pourquoi",
+    "forbidden": "Vous n'avez pas accès à l'historique des modifications.",
+    "unavailable": "Ce serveur EDDI ne propose pas d'historique des modifications.",
+    "loadError": "L'historique des modifications n'a pas pu être chargé.",
+    "empty": "Aucune modification enregistrée. EDDI enregistre les modifications depuis la version 6.8 ; les versions écrites auparavant n'ont pas d'entrée.",
+    "redacted": "Les raisons et les détails sont visibles par les personnes autorisées à modifier cet élément.",
+    "showOlder": "Afficher les modifications plus anciennes",
+    "startsLate": "Les versions antérieures à v{{version}} n'ont pas d'entrée : elles ont été écrites avant qu'EDDI n'enregistre les modifications.",
+    "openVersion": "Ouvrir la version {{version}}",
+    "shown": "Affichée actuellement",
+    "noReason": "Aucune raison indiquée",
+    "client": "Effectué avec : {{client}}",
+    "restoredFrom": "Restaure v{{version}}",
+    "compatible": "Les conversations en cours suivent cette version",
+    "actor": {
+      "system": "EDDI lui-même",
+      "anonymous": "Anonyme (connexion désactivée)",
+      "unknown": "Personne inconnue"
+    },
+    "kind": {
+      "CREATE": "Créé",
+      "UPDATE": "Modifié",
+      "DELETE": "Supprimé",
+      "DELETE_PERMANENT": "Supprimé définitivement",
+      "RENAME": "Renommé",
+      "SHARING": "Partage modifié",
+      "IMPORT": "Importé",
+      "SYNC": "Synchronisé",
+      "ROLLBACK": "Annulé"
+    },
+    "origin": {
+      "API": "API",
+      "MCP": "Outil MCP",
+      "CASCADE": "Cascade de l'agent",
+      "IMPORT": "Importation",
+      "SYNC": "Synchronisation",
+      "AGENT": "Agent",
+      "SYSTEM": "Système"
+    }
+  },
   "editor": {
     "compare": "Comparer",
     "compareVersions": "Comparer les versions",

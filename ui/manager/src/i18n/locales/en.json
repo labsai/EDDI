@@ -1016,6 +1016,48 @@
     "oldVersionReadOnly": "An older version cannot be changed: switch to the latest to edit.",
     "newerVersionWhileEditing": "A newer version was saved meanwhile, so these edits cannot be saved over it: discard them to switch to the latest."
   },
+  "changeHistory": {
+    "title": "Change history",
+    "subtitle": "Who changed this, when and why",
+    "forbidden": "You do not have access to the change history.",
+    "unavailable": "This EDDI server does not offer a change history.",
+    "loadError": "The change history could not be loaded.",
+    "empty": "No changes recorded. EDDI records changes since version 6.8; versions written before that have no entry.",
+    "redacted": "Reasons and details are shown to people who can edit this.",
+    "showOlder": "Show older changes",
+    "startsLate": "Versions before v{{version}} have no entry: they were written before EDDI recorded changes.",
+    "openVersion": "Open version {{version}}",
+    "shown": "Shown now",
+    "noReason": "No reason given",
+    "client": "Made with: {{client}}",
+    "restoredFrom": "Restores v{{version}}",
+    "compatible": "Running conversations follow this version",
+    "actor": {
+      "system": "EDDI itself",
+      "anonymous": "Anonymous (sign-in was off)",
+      "unknown": "Unknown person"
+    },
+    "kind": {
+      "CREATE": "Created",
+      "UPDATE": "Changed",
+      "DELETE": "Deleted",
+      "DELETE_PERMANENT": "Permanently deleted",
+      "RENAME": "Renamed",
+      "SHARING": "Sharing changed",
+      "IMPORT": "Imported",
+      "SYNC": "Synced",
+      "ROLLBACK": "Undone"
+    },
+    "origin": {
+      "API": "API",
+      "MCP": "MCP tool",
+      "CASCADE": "Agent cascade",
+      "IMPORT": "Import",
+      "SYNC": "Sync",
+      "AGENT": "Agent",
+      "SYSTEM": "System"
+    }
+  },
   "editor": {
     "compare": "Compare",
     "compareVersions": "Compare Versions",

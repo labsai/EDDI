@@ -54,6 +54,7 @@ import { useLatestVersions } from "@/hooks/use-latest-versions";
 import { allowNextNavigation, useUnsavedChangesGuard } from "@eddi/app-kit/hooks/use-unsaved-changes-guard";
 import { useSaveAndDeploy } from "@/hooks/use-save-and-deploy";
 import { getAgent, updateAgent, type Agent } from "@eddi/app-kit/lib/api/agents";
+import { ChangeHistoryPanel } from "@/components/changes/change-history-panel";
 import { CompatibleVersionCheckbox } from "@eddi/app-kit/components/agents/compatible-version-checkbox";
 import {
   ParserEditor,
@@ -919,6 +920,16 @@ export function WorkflowDetailPage() {
           onSaveAndEdit={readOnly ? undefined : handleSaveAndEdit}
         />
       </section>
+
+      <ChangeHistoryPanel
+        key={`history-${id}`}
+        collection={{ store: "workflowstore", plural: "workflows" }}
+        resourceId={id!}
+        currentVersion={resolvedVersion}
+        latestVersion={latestVersion ?? resolvedVersion}
+        onOpenVersion={handleVersionChange}
+        openDisabled={isDirty || updateMutation.isPending || isSaveAndDeploying}
+      />
 
       {/* Add extension dialog */}
       <AddExtensionDialog

@@ -974,6 +974,48 @@
     "oldVersionReadOnly": "Eine ältere Version kann nicht geändert werden: Wechseln Sie zur neuesten, um zu bearbeiten.",
     "newerVersionWhileEditing": "Inzwischen wurde eine neuere Version gespeichert, daher können diese Änderungen nicht darüber gespeichert werden: Verwerfen Sie sie, um zur neuesten zu wechseln."
   },
+  "changeHistory": {
+    "title": "Änderungsverlauf",
+    "subtitle": "Wer was wann und warum geändert hat",
+    "forbidden": "Sie haben keinen Zugriff auf den Änderungsverlauf.",
+    "unavailable": "Dieser EDDI-Server bietet keinen Änderungsverlauf an.",
+    "loadError": "Der Änderungsverlauf konnte nicht geladen werden.",
+    "empty": "Keine Änderungen aufgezeichnet. EDDI zeichnet Änderungen seit Version 6.8 auf; früher geschriebene Versionen haben keinen Eintrag.",
+    "redacted": "Gründe und Details sehen nur Personen, die dies bearbeiten dürfen.",
+    "showOlder": "Ältere Änderungen anzeigen",
+    "startsLate": "Versionen vor v{{version}} haben keinen Eintrag: Sie wurden geschrieben, bevor EDDI Änderungen aufzeichnete.",
+    "openVersion": "Version {{version}} öffnen",
+    "shown": "Aktuell angezeigt",
+    "noReason": "Kein Grund angegeben",
+    "client": "Erstellt mit: {{client}}",
+    "restoredFrom": "Stellt v{{version}} wieder her",
+    "compatible": "Laufende Unterhaltungen folgen dieser Version",
+    "actor": {
+      "system": "EDDI selbst",
+      "anonymous": "Anonym (Anmeldung war ausgeschaltet)",
+      "unknown": "Unbekannte Person"
+    },
+    "kind": {
+      "CREATE": "Erstellt",
+      "UPDATE": "Geändert",
+      "DELETE": "Gelöscht",
+      "DELETE_PERMANENT": "Endgültig gelöscht",
+      "RENAME": "Umbenannt",
+      "SHARING": "Freigabe geändert",
+      "IMPORT": "Importiert",
+      "SYNC": "Synchronisiert",
+      "ROLLBACK": "Rückgängig gemacht"
+    },
+    "origin": {
+      "API": "API",
+      "MCP": "MCP-Werkzeug",
+      "CASCADE": "Agent-Kaskade",
+      "IMPORT": "Import",
+      "SYNC": "Synchronisierung",
+      "AGENT": "Agent",
+      "SYSTEM": "System"
+    }
+  },
   "editor": {
     "compare": "Vergleichen",
     "compareVersions": "Versionen vergleichen",

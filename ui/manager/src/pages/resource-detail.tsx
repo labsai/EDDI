@@ -31,6 +31,7 @@ import { getResourceTypeIcon } from "@eddi/app-kit/lib/resource-type-icons";
 import { DOCUMENT_VALIDATORS } from "@/components/editors/document-validators";
 import { reportPartialSaveWarnings } from "@/lib/partial-save-warnings";
 import { ConfigEditorLayout } from "@/components/editors/config-editor-layout";
+import { ChangeHistoryPanel } from "@/components/changes/change-history-panel";
 import { EDITOR_MAP } from "@/components/editors/editor-registry";
 import { UpdateUsageDialog } from "@/components/editors/update-usage-dialog";
 import { CompatibleVersionCheckbox } from "@eddi/app-kit/components/agents/compatible-version-checkbox";
@@ -827,6 +828,15 @@ export function ResourceDetailPage() {
             onDraftChange={handleDraftChange}
           />
           </OwningAgentContext.Provider>
+          <ChangeHistoryPanel
+            key={id}
+            collection={rt}
+            resourceId={id ?? ""}
+            currentVersion={currentVersion ?? 1}
+            latestVersion={latestVersion}
+            onOpenVersion={setCurrentVersion}
+            openDisabled={draftDirty || cascadeSave.isPending || isSaveAndDeploying}
+          />
           {/* Version diff dialog */}
           {showDiff && (
             <VersionDiffDialog

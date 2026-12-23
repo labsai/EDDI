@@ -974,6 +974,48 @@
     "oldVersionReadOnly": "古いバージョンは変更できません。編集するには最新バージョンに切り替えてください。",
     "newerVersionWhileEditing": "その間に新しいバージョンが保存されたため、この編集を上書き保存することはできません。編集を破棄して最新版に切り替えてください。"
   },
+  "changeHistory": {
+    "title": "変更履歴",
+    "subtitle": "誰が、いつ、なぜ変更したか",
+    "forbidden": "変更履歴へのアクセス権がありません。",
+    "unavailable": "この EDDI サーバーは変更履歴を提供していません。",
+    "loadError": "変更履歴を読み込めませんでした。",
+    "empty": "記録された変更はありません。EDDI はバージョン 6.8 から変更を記録しており、それ以前に書き込まれたバージョンには記録がありません。",
+    "redacted": "理由と詳細は、この項目を編集できる人にのみ表示されます。",
+    "showOlder": "以前の変更を表示",
+    "startsLate": "v{{version}} より前のバージョンには記録がありません。EDDI が変更を記録する前に書き込まれたものです。",
+    "openVersion": "バージョン {{version}} を開く",
+    "shown": "現在表示中",
+    "noReason": "理由の記載なし",
+    "client": "使用ツール: {{client}}",
+    "restoredFrom": "v{{version}} を復元",
+    "compatible": "進行中の会話はこのバージョンに移行します",
+    "actor": {
+      "system": "EDDI 自体",
+      "anonymous": "匿名（サインインが無効でした）",
+      "unknown": "不明な人物"
+    },
+    "kind": {
+      "CREATE": "作成",
+      "UPDATE": "変更",
+      "DELETE": "削除",
+      "DELETE_PERMANENT": "完全に削除",
+      "RENAME": "名前変更",
+      "SHARING": "共有の変更",
+      "IMPORT": "インポート",
+      "SYNC": "同期",
+      "ROLLBACK": "取り消し"
+    },
+    "origin": {
+      "API": "API",
+      "MCP": "MCP ツール",
+      "CASCADE": "エージェントのカスケード",
+      "IMPORT": "インポート",
+      "SYNC": "同期",
+      "AGENT": "エージェント",
+      "SYSTEM": "システム"
+    }
+  },
   "editor": {
     "compare": "比較",
     "compareVersions": "バージョンを比較",

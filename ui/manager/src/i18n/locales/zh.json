@@ -974,6 +974,48 @@
     "oldVersionReadOnly": "旧版本无法更改：请切换到最新版本后再编辑。",
     "newerVersionWhileEditing": "在此期间已保存了更新的版本，因此这些修改无法覆盖保存：请放弃修改以切换到最新版本。"
   },
+  "changeHistory": {
+    "title": "更改历史",
+    "subtitle": "谁在何时、为何进行了更改",
+    "forbidden": "您无权访问更改历史。",
+    "unavailable": "此 EDDI 服务器不提供更改历史。",
+    "loadError": "无法加载更改历史。",
+    "empty": "没有更改记录。EDDI 从 6.8 版开始记录更改；此前写入的版本没有条目。",
+    "redacted": "原因和详细信息仅向可编辑此项的人员显示。",
+    "showOlder": "显示更早的更改",
+    "startsLate": "v{{version}} 之前的版本没有条目：它们写入时 EDDI 尚未记录更改。",
+    "openVersion": "打开版本 {{version}}",
+    "shown": "当前显示",
+    "noReason": "未提供原因",
+    "client": "使用工具：{{client}}",
+    "restoredFrom": "恢复 v{{version}}",
+    "compatible": "进行中的对话会跟随此版本",
+    "actor": {
+      "system": "EDDI 自身",
+      "anonymous": "匿名（当时未启用登录）",
+      "unknown": "未知人员"
+    },
+    "kind": {
+      "CREATE": "已创建",
+      "UPDATE": "已更改",
+      "DELETE": "已删除",
+      "DELETE_PERMANENT": "已永久删除",
+      "RENAME": "已重命名",
+      "SHARING": "共享已更改",
+      "IMPORT": "已导入",
+      "SYNC": "已同步",
+      "ROLLBACK": "已撤销"
+    },
+    "origin": {
+      "API": "API",
+      "MCP": "MCP 工具",
+      "CASCADE": "智能体级联",
+      "IMPORT": "导入",
+      "SYNC": "同步",
+      "AGENT": "智能体",
+      "SYSTEM": "系统"
+    }
+  },
   "editor": {
     "compare": "比较",
     "compareVersions": "比较版本",

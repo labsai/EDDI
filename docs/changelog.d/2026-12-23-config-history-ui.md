@@ -15,4 +15,6 @@ EDDI records every configuration change, but the rows could only be read in the 
 - One default method instead of sixteen copies. A default method cannot inject, so it looks up `ConfigChangeHistory`, which is marked `@Unremovable`.
 - A person the directory does not know is left unnamed for an editor. The raw principal is never the fallback.
 
+- **Manager: Change history** on the agent, workflow, configuration, group, channel and connection pages: version, what happened, author, origin, time and reason. It is closed until opened and asks for nothing before that. Versions open from it on the agent, workflow and configuration pages, and not while edits are unsaved. An empty history says that EDDI records changes since 6.8, and a history that starts late says from which version. Reasons are rendered as text only.
+
 **Files:** [`ConfigChangeHistory.java`](../../src/main/java/ai/labs/eddi/configs/changes/ConfigChangeHistory.java), [`IRestVersionInfo.java`](../../src/main/java/ai/labs/eddi/configs/IRestVersionInfo.java), [`config-change-history.md`](../config-change-history.md)

@@ -986,6 +986,48 @@
     "oldVersionReadOnly": "Uma versão anterior não pode ser alterada: mude para a mais recente para editar.",
     "newerVersionWhileEditing": "Entretanto foi guardada uma versão mais recente, por isso estas alterações não podem ser guardadas por cima dela: descarte-as para mudar para a mais recente."
   },
+  "changeHistory": {
+    "title": "Histórico de alterações",
+    "subtitle": "Quem alterou isto, quando e porquê",
+    "forbidden": "Você não tem acesso ao histórico de alterações.",
+    "unavailable": "Este servidor EDDI não oferece um histórico de alterações.",
+    "loadError": "Não foi possível carregar o histórico de alterações.",
+    "empty": "Nenhuma alteração registrada. O EDDI registra alterações desde a versão 6.8; versões gravadas antes disso não têm entrada.",
+    "redacted": "Os motivos e detalhes são mostrados a quem pode editar este item.",
+    "showOlder": "Mostrar alterações mais antigas",
+    "startsLate": "As versões anteriores à v{{version}} não têm entrada: foram gravadas antes de o EDDI registrar alterações.",
+    "openVersion": "Abrir a versão {{version}}",
+    "shown": "Exibida agora",
+    "noReason": "Nenhum motivo informado",
+    "client": "Feito com: {{client}}",
+    "restoredFrom": "Restaura a v{{version}}",
+    "compatible": "As conversas em andamento seguem esta versão",
+    "actor": {
+      "system": "O próprio EDDI",
+      "anonymous": "Anônimo (o login estava desativado)",
+      "unknown": "Pessoa desconhecida"
+    },
+    "kind": {
+      "CREATE": "Criado",
+      "UPDATE": "Alterado",
+      "DELETE": "Excluído",
+      "DELETE_PERMANENT": "Excluído permanentemente",
+      "RENAME": "Renomeado",
+      "SHARING": "Compartilhamento alterado",
+      "IMPORT": "Importado",
+      "SYNC": "Sincronizado",
+      "ROLLBACK": "Desfeito"
+    },
+    "origin": {
+      "API": "API",
+      "MCP": "Ferramenta MCP",
+      "CASCADE": "Cascata do agente",
+      "IMPORT": "Importação",
+      "SYNC": "Sincronização",
+      "AGENT": "Agente",
+      "SYSTEM": "Sistema"
+    }
+  },
   "editor": {
     "compare": "Comparar",
     "compareVersions": "Comparar versões",

@@ -974,6 +974,48 @@
     "oldVersionReadOnly": "이전 버전은 변경할 수 없습니다. 편집하려면 최신 버전으로 전환하세요.",
     "newerVersionWhileEditing": "그 사이에 더 새로운 버전이 저장되어 이 편집 내용을 덮어 저장할 수 없습니다. 편집 내용을 버리고 최신 버전으로 전환하세요."
   },
+  "changeHistory": {
+    "title": "변경 기록",
+    "subtitle": "누가, 언제, 왜 변경했는지",
+    "forbidden": "변경 기록에 접근할 권한이 없습니다.",
+    "unavailable": "이 EDDI 서버는 변경 기록을 제공하지 않습니다.",
+    "loadError": "변경 기록을 불러올 수 없습니다.",
+    "empty": "기록된 변경 사항이 없습니다. EDDI는 버전 6.8부터 변경 사항을 기록하며, 그 이전에 작성된 버전에는 항목이 없습니다.",
+    "redacted": "사유와 세부 정보는 이 항목을 편집할 수 있는 사람에게만 표시됩니다.",
+    "showOlder": "이전 변경 사항 표시",
+    "startsLate": "v{{version}} 이전 버전에는 항목이 없습니다. EDDI가 변경 사항을 기록하기 전에 작성되었습니다.",
+    "openVersion": "버전 {{version}} 열기",
+    "shown": "현재 표시 중",
+    "noReason": "사유가 입력되지 않음",
+    "client": "사용 도구: {{client}}",
+    "restoredFrom": "v{{version}} 복원",
+    "compatible": "진행 중인 대화가 이 버전을 따릅니다",
+    "actor": {
+      "system": "EDDI 자체",
+      "anonymous": "익명(로그인이 꺼져 있었음)",
+      "unknown": "알 수 없는 사람"
+    },
+    "kind": {
+      "CREATE": "생성됨",
+      "UPDATE": "변경됨",
+      "DELETE": "삭제됨",
+      "DELETE_PERMANENT": "영구 삭제됨",
+      "RENAME": "이름 변경됨",
+      "SHARING": "공유 변경됨",
+      "IMPORT": "가져옴",
+      "SYNC": "동기화됨",
+      "ROLLBACK": "취소됨"
+    },
+    "origin": {
+      "API": "API",
+      "MCP": "MCP 도구",
+      "CASCADE": "에이전트 캐스케이드",
+      "IMPORT": "가져오기",
+      "SYNC": "동기화",
+      "AGENT": "에이전트",
+      "SYSTEM": "시스템"
+    }
+  },
   "editor": {
     "compare": "비교",
     "compareVersions": "버전 비교",

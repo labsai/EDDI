@@ -9,6 +9,7 @@ import { isImeComposing } from "@eddi/app-kit/lib/ime";
 import { RequestAccessPanel } from "@/components/workspaces/request-access-panel";
 import { isForbidden } from "@/lib/access";
 import { AgentTestsSection } from "@/components/agent-tests/agent-tests-section";
+import { ChangeHistoryPanel } from "@/components/changes/change-history-panel";
 import { AgentHealthPanel } from "@/components/health/agent-health-panel";
 import { useState, useEffect, useCallback, useLayoutEffect, useMemo, useId, useRef } from "react";
 import { useTranslation } from "react-i18next";
@@ -1416,6 +1417,16 @@ export function AgentDetailPage() {
       {/* Raw config (collapsible) */}
       <RawConfigSection agent={doc} />
       </fieldset>
+
+      <ChangeHistoryPanel
+        key={`history-${id}`}
+        collection={{ store: "agentstore", plural: "agents" }}
+        resourceId={id!}
+        currentVersion={resolvedVersion}
+        latestVersion={latestVersion}
+        onOpenVersion={handleVersionChange}
+        openDisabled={isDirty || isSaving}
+      />
 
       <AgentHealthPanel key={`health-${id}`} agentId={id!} latestVersion={latestVersion} canEdit={access.canEdit} />
 
