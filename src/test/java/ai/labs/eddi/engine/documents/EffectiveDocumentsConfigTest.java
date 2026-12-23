@@ -168,7 +168,7 @@ class EffectiveDocumentsConfigTest {
         @DisplayName("every design key set to a non-default value is ignored while not live")
         void everythingIgnored() throws Exception {
             var e = EffectiveDocumentsConfig.resolve(parse("""
-                    {"large":{"summary":{"maxCostPerDocument":99.0,"llm":"y"}},"bridge":{}}
+                    {"embeddedFiles":{"mimeTypes":["application/xml"]},"bridge":{}}
                     """), DocumentSettings.none());
             assertDesignDefaults(e);
             // structure=AUTO_EXPAND and unitForm are live since WP-2b.3, library.memoryCard
@@ -176,7 +176,7 @@ class EffectiveDocumentsConfigTest {
             // library.scopes=team since WP-5b.2, library.retentionDays since WP-5a.4; an
             // empty bridge block sets nothing
             // since WP-8.2. index.rag is live since WP-6.2 (indexRagLive).
-            assertEquals(2, e.clampWarnings().size(), e.clampWarnings().toString());
+            assertEquals(1, e.clampWarnings().size(), e.clampWarnings().toString());
         }
 
         @Test
@@ -187,10 +187,10 @@ class EffectiveDocumentsConfigTest {
             assertEquals(List.of(), e.clampWarnings());
 
             var mixed = EffectiveDocumentsConfig.resolve(parse("""
-                    {"index":{"rag":"x"},"large":{"summary":{"maxCostPerDocument":99.0,"llm":"y"}}}
+                    {"index":{"rag":"x"},"embeddedFiles":{"mimeTypes":["application/xml"]}}
                     """), DocumentSettings.none());
             assertEquals("x", mixed.index().rag());
-            assertEquals(2, mixed.clampWarnings().size(), mixed.clampWarnings().toString());
+            assertEquals(1, mixed.clampWarnings().size(), mixed.clampWarnings().toString());
         }
 
         @Test
@@ -321,6 +321,21 @@ class EffectiveDocumentsConfigTest {
         }
 
         @Test
+        @DisplayName("WP-4b.2: the summary's operator bounds are its defaults, raised or lowered, without a clamp warning")
+        void summaryBoundsAreDefaults() {
+            var settings = DocumentSettings.of(Map.of(), DocumentBounds.of(Map.of("large.summary.maxCostPerDocument", 2.5,
+                    "large.summary.reduceFanIn", 20, "large.summary.leafOutputTokens", 150, "large.summary.maxLevels", 3,
+                    "large.summary.maxParallelUnits", 8)));
+            var e = EffectiveDocumentsConfig.resolve(null, settings);
+            assertEquals(2.5, e.large().summary().maxCostPerDocument());
+            assertEquals(20, e.large().summary().reduceFanIn());
+            assertEquals(150, e.large().summary().leafOutputTokens());
+            assertEquals(3, e.large().summary().maxLevels());
+            assertEquals(8, e.large().summary().maxParallelUnits());
+            assertTrue(e.clampWarnings().isEmpty(), e.clampWarnings().toString());
+        }
+
+        @Test
         @DisplayName("a dollar value is clamped as a dollar value")
         void dollarClamp() throws Exception {
             var e = EffectiveDocumentsConfig.resolve(parse("{\"large\":{\"summary\":{\"maxCostPerDocument\":12.5}}}"),
@@ -444,6 +459,17 @@ class EffectiveDocumentsConfigTest {
             var e = EffectiveDocumentsConfig.resolve(null, settings, Set.of("split.maxUnitTokens"));
             assertEquals(0, e.split().maxUnitTokens());
             assertEquals(1, e.clampWarnings().size(), e.clampWarnings().toString());
+        }
+
+        @Test
+        @DisplayName("a bound above the range of double does not break resolution")
+        void boundAboveDoubleRange() throws Exception {
+            var settings = DocumentSettings.of(Map.of(),
+                    DocumentBounds.of(Map.of("large.summary.maxCostPerDocument", new BigDecimal("1E309"))));
+            var e = EffectiveDocumentsConfig.resolve(parse("{\"large\":{\"summary\":{\"maxCostPerDocument\":12.5}}}"), settings,
+                    Set.of("large.summary.maxCostPerDocument"));
+
+            assertEquals(12.5, e.large().summary().maxCostPerDocument());
         }
 
         @Test

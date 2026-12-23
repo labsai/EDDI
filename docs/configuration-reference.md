@@ -747,13 +747,26 @@ How a part of a PDF reaches a model as text and figures, and `AUTO_EXPAND` ([doc
 | --- | --- | --- |
 | `eddi.documents.index.default-rag` | unset | The deployment's default **document index**: a RAG configuration flagged `"documentIndex": true`, given by id or as `eddi://ai.labs.rag/ragstore/rags/<id>` (`?version=<n>` optional; without it, the current version). Validated when EDDI starts: a missing configuration, an ordinary knowledge base or one that cannot be a document index ([rag.md](rag.md#document-index)) fails startup with the reason. Used by every LLM task with document tools that names no `documents.index.rag`: its documents are indexed there and `searchDocument` becomes semantic ([rag.md](rag.md#indexing-and-semantic-search)). Unset, such tasks search lexically |
 
-**Daily document spend.** Cumulative ceilings on model spend for document work outside a conversation turn (the background summary of a large document, the modality bridge), per UTC day. Admission checks the tenant's monthly budget, then the user's ceiling, then the team's; the refusal names the ceiling, the spend so far and the estimate. See [langchain.md → Daily document spend ceilings](langchain.md#daily-document-spend-ceilings). The modality bridge charges them; the summary job lands with large-document summaries.
+**Daily document spend.** Cumulative ceilings on model spend for document work outside a conversation turn (the background summary of a large document, the modality bridge), per UTC day. Admission checks the tenant's monthly budget, then the user's ceiling, then the team's; the refusal names the ceiling, the spend so far and the estimate. See [langchain.md → Daily document spend ceilings](langchain.md#daily-document-spend-ceilings). The modality bridge and the background summary (`summarizeDocument`) charge them; the same buckets count the summary jobs started per document and day.
 
 | Property | Default | Description |
 |---|---|---|
 | `eddi.documents.spend.max-per-user-per-day-usd` | (unset) | Dollars one user's document work may spend per UTC day. Unset or negative: no cumulative ceiling; `0` refuses all such work |
 | `eddi.documents.spend.max-per-team-per-day-usd` | (unset) | Dollars one team library's document work may spend per UTC day, on top of the user's ceiling. Unset or negative: no ceiling |
 | `eddi.documents.spend.retention-days` | `35` | UTC days of spend buckets kept, today included; older buckets are deleted by the store when it writes (MongoDB also has a TTL index). At least `1`. A user's buckets are erased with the user |
+
+**Background summary** (`summarizeDocument`, for an LLM task with `documents.large.summary.llm` set — [document-handover.md](document-handover.md#summarizedocumentfile-instruction-units)). The first five bound the designer's `large.summary.*` values and are also what a task that sets none gets: a designer may only lower them.
+
+| Property | Default | Description |
+|---|---|---|
+| `eddi.documents.summary.max-cost-per-document.max` | `5.00` | Dollars one summary of one document may cost, estimated before it starts (`large.summary.maxCostPerDocument`). Above it the summary is not started and no model call is made |
+| `eddi.documents.summary.leaf-output-tokens` | `300` | The most tokens one summary call is asked to write (`large.summary.leafOutputTokens`) |
+| `eddi.documents.summary.reduce-fan-in` | `12` | The most summaries one combining call takes (`large.summary.reduceFanIn`) |
+| `eddi.documents.summary.max-levels` | `4` | The most levels of combining (`large.summary.maxLevels`) |
+| `eddi.documents.summary.max-parallel-units` | `4` | Summary calls one job makes at once (`large.summary.maxParallelUnits`) |
+| `eddi.documents.summary.max-calls-per-turn` | `1` | Most `summarizeDocument` calls one LLM task may make per turn. Not a positive number means the default |
+| `eddi.documents.summary.max-calls-per-document-per-day` | `3` | Most summary jobs started for one document per UTC day, counted in the daily spend buckets; a job already running is not counted again. Not a positive number means the default |
+| `eddi.documents.estimate.tokens-per-page` | `500` | What one page counts for, in tokens, in the rough summary estimate made before a document has been read. Not a positive number means the default |
 
 Bounds on reading the images a PDF embeds ([security.md](security.md#pdf-image-bounds)), and on how many are taken from one document ([langchain.md](langchain.md#images-in-a-documents-parts)). Images are extracted when an agent with `documents.images.mode` set reads a part as text and figures, or calls `extractDocumentImages`.
 

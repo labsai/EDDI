@@ -1629,6 +1629,7 @@ The full shape, with every key at its default — except `images.mode`, which is
 | `audio.extract`, `audio.maxFiles`, `audio.maxPerUnit`, `audio.maxDurationSeconds` | 6.8.0 |
 | `bridge` (`images`, `audio`, `maxCostPerTurn`) | 6.8.0 |
 | `index.rag` | 6.8.0 |
+| `large.summary.llm`, `large.summary.leafOutputTokens`, `large.summary.reduceFanIn`, `large.summary.maxLevels`, `large.summary.maxParallelUnits`, `large.summary.maxCostPerDocument`, `large.summary.images` (`CAPTIONS`) | 6.8.0 |
 | `sharing.handoff` — files with `handoff_to_team`, through the receiving team's library ([Cross-Team Handoff](team-handoff.md#files-with-a-handoff)) | 6.8.0 |
 
 ### Document tools (`structure: ON_DEMAND`)
@@ -1650,6 +1651,8 @@ A part of a PDF goes to a model that reads PDFs as a PDF of its pages, and other
 ### Large documents (`large.*`)
 
 A whole stored PDF that is too large to send reaches the model as a **card** — its name, size, pages, the state of its background reading, its outline and the document tools — and is never loaded: for every agent when the file is above `eddi.attachments.max-size-bytes` (an agent without the document tools gets a fixed note that names no tool), and for an agent with `structure` not `OFF` when it is over `large.thresholdPages` or `large.thresholdBytes` (80 pages, 10 MB; a designer may only lower them). `large.processOnUpload: true` starts the background reading on the first turn; otherwise the document tools start it on first use. `large.onReady: NOTE` (default) tells the next turn in one line when it is done; `NONE` does not; `CONTINUE` is refused at save. An agent that configured nothing sends an ordinary PDF as before. See [Document Handover → Large documents](document-handover.md#large-documents-cards-and-status).
+
+With `large.summary.llm` naming an LLM configuration, the agent also gets `summarizeDocument(file, instruction?, units?)`: a map-reduce summary made by a background job with that configuration's model, cached on the document, never started when its estimate is above `large.summary.maxCostPerDocument` ($5.00 at most, `eddi.documents.summary.max-cost-per-document.max`), and charged to the document's owner under the [daily document spend ceilings](#daily-document-spend-ceilings). `leafOutputTokens` (300), `reduceFanIn` (12), `maxLevels` (4) and `maxParallelUnits` (4) shape the calls; each is bounded by an operator property: `eddi.documents.summary.leaf-output-tokens`, `.reduce-fan-in`, `.max-levels` and `.max-parallel-units`. See [Document Handover → summarizeDocument](document-handover.md#summarizedocumentfile-instruction-units).
 
 ### The personal library (`library.enabled`)
 

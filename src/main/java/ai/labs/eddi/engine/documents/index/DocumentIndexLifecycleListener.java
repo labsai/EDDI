@@ -9,6 +9,7 @@ import ai.labs.eddi.engine.attachments.AttachmentRootDeleted;
 import ai.labs.eddi.engine.documents.index.DocumentIndexDirectory.Index;
 import ai.labs.eddi.engine.documents.index.DocumentIndexEligibility.Reference;
 import ai.labs.eddi.engine.documents.job.DocumentJob;
+import ai.labs.eddi.engine.documents.job.DocumentJob.Stage;
 import ai.labs.eddi.engine.documents.job.IDocumentJobStore;
 import ai.labs.eddi.engine.org.OrgPropagation;
 import ai.labs.eddi.modules.rag.RagIngestionService;
@@ -152,7 +153,7 @@ public class DocumentIndexLifecycleListener {
     /** The root's index jobs, newest first; empty when they cannot be read. */
     private List<DocumentJob> indexJobs(String rootRef) {
         try {
-            return jobs.findByRoot(rootRef, MAX_JOBS).stream().filter(DocumentIndexJobs::isIndexJob).toList();
+            return jobs.findByRootWithout(rootRef, Set.of(Stage.SUMMARY), MAX_JOBS).stream().filter(DocumentIndexJobs::isIndexJob).toList();
         } catch (RuntimeException e) {
             LOGGER.debugf("The index jobs of root %s could not be read: %s", sanitize(rootRef), sanitize(e.getMessage()));
             return List.of();

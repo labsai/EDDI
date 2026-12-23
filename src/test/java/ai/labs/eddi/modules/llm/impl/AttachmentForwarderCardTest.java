@@ -100,7 +100,7 @@ class AttachmentForwarderCardTest {
         when(store.ownerOf(REF, CONV)).thenReturn(new OwnerRef(OwnerScope.CONVERSATION, CONV, USER));
         when(store.findDerived(anyString(), any(), anyString(), anyString())).thenReturn(Optional.empty());
         when(store.listDerived(anyString(), any(), anyString())).thenReturn(List.of());
-        when(jobs.statusOfRoot(REF)).thenReturn(List.of());
+        when(jobs.statusOfRootWithout(eq(REF), any())).thenReturn(List.of());
     }
 
     private AttachmentForwarder forwarder() {
@@ -270,7 +270,7 @@ class AttachmentForwarderCardTest {
             assertEquals(2, contents.size(), contents.toString());
             assertInstanceOf(PdfFileContent.class, contents.get(1));
             verify(store, never()).pageCount(any(), any());
-            verify(jobs, never()).statusOfRoot(any());
+            verify(jobs, never()).statusOfRootWithout(any(), any());
         }
 
         @Test
@@ -299,7 +299,7 @@ class AttachmentForwarderCardTest {
         @Test
         void theNextTurnCarriesOneLineOnceTheJobIsReady() {
             earlierTurnWasRunning();
-            when(jobs.statusOfRoot(REF)).thenReturn(List.of(job(State.READY, 200)));
+            when(jobs.statusOfRootWithout(eq(REF), any())).thenReturn(List.of(job(State.READY, 200)));
             List<ChatMessage> messages = question();
 
             forward(messages, documents("ON_DEMAND", null, null), true);
@@ -314,13 +314,13 @@ class AttachmentForwarderCardTest {
             List<ChatMessage> next = question();
             forward(next, documents("ON_DEMAND", null, null), true);
             assertEquals(1, contents(next).size(), contents(next).toString());
-            verify(jobs, times(1)).statusOfRoot(REF);
+            verify(jobs, times(1)).statusOfRootWithout(eq(REF), any());
         }
 
         @Test
         void onReadyNoneRecordsTheStateButSaysNothing() {
             earlierTurnWasRunning();
-            when(jobs.statusOfRoot(REF)).thenReturn(List.of(job(State.READY, 200)));
+            when(jobs.statusOfRootWithout(eq(REF), any())).thenReturn(List.of(job(State.READY, 200)));
             List<ChatMessage> messages = question();
 
             forward(messages, documents("ON_DEMAND", null, "NONE"), true);
@@ -333,7 +333,7 @@ class AttachmentForwarderCardTest {
         void aConversationWithoutPendingRowsNeverAsksTheJobStore() {
             forward(question(), documents("ON_DEMAND", null, null), true);
 
-            verify(jobs, never()).statusOfRoot(any());
+            verify(jobs, never()).statusOfRootWithout(any(), any());
         }
     }
 

@@ -45,9 +45,9 @@ import java.time.Instant;
  * @param pageCount
  *            its page count when known
  * @param processingState
- *            the state of its newest background job ({@code queued},
- *            {@code running}, {@code ready}, {@code partial}, {@code failed},
- *            {@code cancelled}), or {@code none}
+ *            the state of the newest background job that reads it
+ *            ({@code queued}, {@code running}, {@code ready}, {@code partial},
+ *            {@code failed}, {@code cancelled}), or {@code none}
  * @param savedAt
  *            when it entered the library
  * @param lastAccessedAt

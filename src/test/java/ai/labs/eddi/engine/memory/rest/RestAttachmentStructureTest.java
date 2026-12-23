@@ -101,7 +101,7 @@ class RestAttachmentStructureTest {
         when(store.findDerived(anyString(), any(), anyString(), anyString())).thenReturn(Optional.empty());
         when(store.listDerived(anyString(), any(), anyString())).thenReturn(List.of());
         Instant now = Instant.parse("2026-12-07T10:00:00Z");
-        when(jobs.statusOfRoot(ROOT)).thenReturn(List.of(new DocumentJob(JOB_ID, OwnerScope.CONVERSATION, OWNER_CONV, ROOT,
+        when(jobs.statusOfRootWithout(eq(ROOT), any())).thenReturn(List.of(new DocumentJob(JOB_ID, OwnerScope.CONVERSATION, OWNER_CONV, ROOT,
                 DocumentProcessing.STAGES, "h", State.RUNNING, new ActingAs("owner", List.of("team:x"), "tenant-1"), "owner", "node-7", now, 1,
                 1, new Progress(6, List.of("w51-100"), 300, 1200, 0.0), null, now, now)));
         doThrow(new ForbiddenException("Access denied")).when(guard).requireExistingConversationOwner(OTHER_USERS_CONV);
@@ -149,7 +149,7 @@ class RestAttachmentStructureTest {
 
         assertEquals(404, response.getStatus());
         assertEquals(Map.of("error", "Attachment not found", "code", "ATTACHMENT_NOT_FOUND"), response.getEntity());
-        verify(jobs, never()).statusOfRoot(any());
+        verify(jobs, never()).statusOfRootWithout(any(), any());
     }
 
     @Test
@@ -160,7 +160,7 @@ class RestAttachmentStructureTest {
 
         assertEquals(404, response.getStatus());
         assertEquals(Map.of("error", "Attachment not found", "code", "ATTACHMENT_NOT_FOUND"), response.getEntity());
-        verify(jobs, never()).statusOfRoot(any());
+        verify(jobs, never()).statusOfRootWithout(any(), any());
     }
 
     @Test
@@ -171,7 +171,7 @@ class RestAttachmentStructureTest {
         doReturn(new Attachment(ROOT, "big.pdf", "application/pdf", 300L << 20, OWNER_CONV)).when(store).getMetadata(any(), eq(STRANGER_CONV));
 
         assertEquals(404, call(STRANGER_CONV).getStatus());
-        verify(jobs, never()).statusOfRoot(any());
+        verify(jobs, never()).statusOfRootWithout(any(), any());
     }
 
     @Test
@@ -181,14 +181,14 @@ class RestAttachmentStructureTest {
         when(store.pageCount(ROOT, STRANGER_CONV)).thenReturn(1200);
 
         assertEquals(404, call(STRANGER_CONV).getStatus());
-        verify(jobs, never()).statusOfRoot(any());
+        verify(jobs, never()).statusOfRootWithout(any(), any());
     }
 
     @Test
     void anotherUserIsStoppedByTheGuardBeforeAnything() throws Exception {
         assertThrows(ForbiddenException.class, () -> endpoint.getStructure(OTHER_USERS_CONV, ROOT, mock(AsyncResponse.class)));
         verify(store, never()).rootOf(any(), any());
-        verify(jobs, never()).statusOfRoot(any());
+        verify(jobs, never()).statusOfRootWithout(any(), any());
     }
 
     @Test

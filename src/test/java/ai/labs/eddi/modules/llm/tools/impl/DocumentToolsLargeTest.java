@@ -75,7 +75,7 @@ class DocumentToolsLargeTest {
         store = spy(new InMemoryAttachmentStore().put(BOOK, "book.pdf", "application/pdf", PdfFixtures.outlined(4, 3), CONV));
         structure = new DocumentStructureService(store, new PdfStructureExtractor(), DocumentSettings.none());
         jobs = mock(DocumentJobService.class);
-        when(jobs.statusOfRoot(BOOK)).thenReturn(List.of());
+        when(jobs.statusOfRootWithout(eq(BOOK), any())).thenReturn(List.of());
         when(jobs.request(any())).thenReturn(new DocumentJobService.RequestResult(job(State.QUEUED), null, null));
         memory = new ConversationMemory(CONV, "agent-a", 1, "user-1");
         memory.getCurrentStep().storeData(new Data<>(MemoryKeys.ATTACHMENTS.key(),
@@ -115,7 +115,7 @@ class DocumentToolsLargeTest {
     void describeFromStoredStructure() throws Exception {
         structure.manifest(BOOK, CONV, SplitConfig.defaults());
         clearInvocations(store);
-        when(jobs.statusOfRoot(BOOK)).thenReturn(List.of(job(State.READY)));
+        when(jobs.statusOfRootWithout(eq(BOOK), any())).thenReturn(List.of(job(State.READY)));
 
         String answer = tools(TINY_GUARD).describeDocument("book.pdf");
 
@@ -230,6 +230,6 @@ class DocumentToolsLargeTest {
         assertTrue(answer.startsWith("Structure of 'book.pdf'"), answer);
         assertFalse(answer.contains("Processing:"), answer);
         verify(jobs, never()).request(any());
-        verify(jobs, never()).statusOfRoot(any());
+        verify(jobs, never()).statusOfRootWithout(any(), any());
     }
 }
