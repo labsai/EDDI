@@ -17,6 +17,7 @@ write and enable the schedule again; the job then carried on although the cancel
 - **A continuation turn that starts during the cancel** is stopped as well: the turn asks for the withdrawal once it is
   registered, and the cancel looks for a registered turn again once the withdrawal is written. Only a turn whose own
   continuation was withdrawn is stopped, and only on the node that takes the cancel.
+- **Not shown to readers.** The raw conversation log and the full approval status leave `continuationWithdrawal` out.
 - **Every write keeps it.** The full replace, the replace guarded by the state and the append keep the stored
   withdrawal and leave out a pending decision it covers. The write itself succeeds: a cancel moves neither the revision
   nor the fence, so it never fails a turn in flight.

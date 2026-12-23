@@ -1019,6 +1019,8 @@ public class ConversationMemoryUtilities {
         // Approver-facing card context (draft, sources, tool arguments): served by
         // approval-status to the roles that may decide, never by the raw read.
         snapshot.setHitlApprovalContext(null);
+        // Engine bookkeeping of cancels, of no use to a reader.
+        snapshot.setContinuationWithdrawal(null);
         redactRevisionCandidateTranscripts(snapshot.getConversationSteps());
         redactRevisionCandidateTranscripts(snapshot.getRedoCache());
         return snapshot;
@@ -1204,6 +1206,8 @@ public class ConversationMemoryUtilities {
         if (snapshot != null) {
             // Served to the approver, but through the current filter like the arguments.
             snapshot.setHitlApprovalContext(ApprovalContextViews.reRedacted(snapshot.getHitlApprovalContext()));
+            // Engine bookkeeping of cancels, of no use to a reader.
+            snapshot.setContinuationWithdrawal(null);
         }
         if (snapshot == null || snapshot.getHitlPendingToolCalls() == null) {
             return snapshot;
