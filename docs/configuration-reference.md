@@ -373,6 +373,15 @@ see [security.md](security.md#agent-health-owner-reports).
 | `eddi.rag.evaluation.max-queries` | `100` | Most golden queries one `POST /ragstore/rags/{id}/evaluate` request may run; more is refused with a 400 naming this setting. Each query costs one embedding call and the request is synchronous, so this bounds both the provider bill and how long one request holds a worker — see [rag.md](rag.md#evaluating-retrieval) |
 | `eddi.rag.mongodb-atlas.allowed-auth-mechanisms` | *(empty)* | Comma-separated MongoDB credential mechanisms a `mongodb-atlas` knowledge base may use besides `SCRAM-SHA-1`, `SCRAM-SHA-256` and `PLAIN` (e.g. `MONGODB-AWS,MONGODB-X509`); listing one also allows `authMechanismProperties` with it. Empty refuses the others, because they make the driver present the EDDI host's own cloud, Kerberos or certificate identity to the server the knowledge base names; list one only where every knowledge-base editor is trusted — see [security.md](security.md#ssrf-protection--urlvalidationutils) |
 
+**Ingestion budgets are set per source, not per deployment.** A source's `settings.maxCostPerRunUsd`
+and `settings.maxCostPerDayUsd` cap the dollars its embedding may cost per run (its continuations included) and per UTC calendar day (reset at midnight UTC, not a rolling 24 hours), and a
+Google Drive source's `googleDrive.maxQuotaUnitsPerDay` caps the Drive quota units it spends per UTC
+day. All three are unset — no ceiling — by default. The daily ones are kept in the
+`rag_ingestion_budgets` table or collection, shared by every node, so they hold across the cluster,
+whereas `eddi.rag.throttle.googleDrive.units-per-minute` above is per node. A budget stop is never a
+failure — see [rag.md](rag.md#budgets). Large sources are refused on stores that cannot hold or index
+them — see [rag.md](rag.md#sizing-for-large-sources).
+
 ---
 
 ## Agent testing
@@ -726,7 +735,7 @@ How a part of a PDF reaches a model as text and figures, and `AUTO_EXPAND` ([doc
 
 | Property | Default | Description |
 | --- | --- | --- |
-| `eddi.documents.index.default-rag` | unset | The deployment's default **document index**: a RAG configuration flagged `"documentIndex": true`, given by id or as `eddi://ai.labs.rag/ragstore/rags/<id>` (`?version=<n>` optional; without it, the current version). Validated when EDDI starts: a missing configuration, an ordinary knowledge base or one that cannot be a document index ([rag.md](rag.md#document-index)) fails startup with the reason. Nothing is written to a document index in this version |
+| `eddi.documents.index.default-rag` | unset | The deployment's default **document index**: a RAG configuration flagged `"documentIndex": true`, given by id or as `eddi://ai.labs.rag/ragstore/rags/<id>` (`?version=<n>` optional; without it, the current version). Validated when EDDI starts: a missing configuration, an ordinary knowledge base or one that cannot be a document index ([rag.md](rag.md#document-index)) fails startup with the reason. Used by every LLM task with document tools that names no `documents.index.rag`: its documents are indexed there and `searchDocument` becomes semantic ([rag.md](rag.md#indexing-and-semantic-search)). Unset, such tasks search lexically |
 
 **Daily document spend.** Cumulative ceilings on model spend for document work outside a conversation turn (the background summary of a large document, the modality bridge), per UTC day. Admission checks the tenant's monthly budget, then the user's ceiling, then the team's; the refusal names the ceiling, the spend so far and the estimate. See [langchain.md → Daily document spend ceilings](langchain.md#daily-document-spend-ceilings). The modality bridge charges them; the summary job lands with large-document summaries.
 

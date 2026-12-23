@@ -4,6 +4,9 @@
  */
 package ai.labs.eddi.modules.ingestion.drive;
 
+import ai.labs.eddi.modules.ingestion.IngestionBudgets;
+import java.time.Instant;
+import java.util.function.Supplier;
 import ai.labs.eddi.connections.ResolvedCredential;
 import ai.labs.eddi.modules.ingestion.connector.SourceException;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -571,5 +574,18 @@ public final class FakeDrive implements DriveTransport {
             query.put(key, value);
         }
         return query;
+    }
+
+    /**
+     * Gives {@code connector} the daily unit ledger a deployment would, so a test
+     * outside this package meets a source's {@code maxQuotaUnitsPerDay}, on the
+     * test's own clock.
+     */
+    public static void keepDailyUnits(GoogleDriveSourceConnector connector, IngestionBudgets budgets,
+                                      Supplier<Instant> clock) {
+        connector.clock = clock;
+        DriveQuota quota = DriveQuota.unlimited();
+        quota.budgets = budgets;
+        connector.quota = quota;
     }
 }

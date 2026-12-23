@@ -13,6 +13,7 @@ import ai.labs.eddi.engine.attachments.IAttachmentStore.OwnerRef;
 import ai.labs.eddi.configs.properties.IUserMemoryStore;
 import ai.labs.eddi.configs.properties.model.UserMemoryEntry;
 import ai.labs.eddi.engine.documents.DocumentSettings;
+import ai.labs.eddi.engine.documents.index.DocumentIndexChunks;
 import ai.labs.eddi.engine.documents.library.DocumentCardLifecycleListener;
 import ai.labs.eddi.engine.documents.library.DocumentCardWriter;
 import ai.labs.eddi.engine.documents.library.DocumentLibraryReaper;
@@ -1131,6 +1132,82 @@ public interface LibraryStoreContract {
         var kept = new HashSet<>(refs(store().listByOwner(LIB_TEAM_KEY, null, true, 0, 10)));
         assertEquals(Set.of(teamOwn, teamDefault), kept);
         assertTrue(store().listByOwner(LIB_KEY, null, true, 0, 10).isEmpty());
+    }
+
+    // -------------------------------------------------------- document index
+
+    @Test
+    default void theIndexChunksGoWithEveryWayALibraryDocumentIsDeleted() throws Exception {
+        setLibraryLimits(new LibraryStoreSupport.Limits(50, 0, 30, 1000));
+        Instant now = Instant.now();
+        String expired = upload(ORIGIN, "expired").storageRef();
+        String purged = upload(ORIGIN, "purged").storageRef();
+        String inGrace = upload(ORIGIN, "in grace").storageRef();
+        String erased = upload(ORIGIN, "erased").storageRef();
+        String erasedRemoved = upload(ORIGIN, "erased, removed").storageRef();
+        promote(expired, "expired");
+        promote(purged, "purged");
+        promote(inGrace, "in-grace");
+        OwnerRef library = libraryOf(ERASED_USER);
+        store().promote(erased, ORIGIN, library, meta("erased"));
+        store().promote(erasedRemoved, ORIGIN, library, meta("erased-removed"));
+        DocumentIndexChunks index = new DocumentIndexChunks();
+        for (String root : List.of(expired, purged, inGrace)) {
+            index.add(root, LIB_KEY);
+        }
+        // One under the owner it had before it was saved, as a missed event leaves it.
+        index.add(erased, ORIGIN);
+        index.add(erasedRemoved, library.ownerKey());
+        setLastAccessed(expired, now.minus(Duration.ofDays(31)));
+        store().softRemove(LIB_KEY, purged, now.minus(Duration.ofDays(31)));
+        store().softRemove(LIB_KEY, inGrace, now.minus(Duration.ofDays(29)));
+        store().softRemove(library.ownerKey(), erasedRemoved, now);
+
+        new DocumentLibraryReaper(store(), DocumentSettings.none(), null, Clock.fixed(now, ZoneOffset.UTC)).reap();
+        index.deliverDeletions(rootDeletions());
+        assertEquals(Set.of(inGrace, erased, erasedRemoved), index.documents(), "retention and the purge took theirs");
+
+        new LibraryDocumentsGdprParticipant(store()).erase(ERASED_USER);
+        index.deliverDeletions(rootDeletions());
+        assertEquals(Set.of(inGrace), index.documents(), "the erasure took the user's; a document in its grace period keeps its chunks");
+    }
+
+    @Test
+    default void theIndexChunksOfAPreviousOwnerGoWhenADocumentMovesIntoATeam() throws Exception {
+        String saved = upload(ORIGIN, "saved, then moved").storageRef();
+        String added = upload(ORIGIN, "added to the team").storageRef();
+        DocumentIndexChunks index = new DocumentIndexChunks();
+        index.add(added, ORIGIN);
+        promote(saved, "saved");
+        index.add(saved, LIB_KEY);
+        assertEquals(1, index.search(saved, LIB_KEY));
+        assertEquals(1, index.search(added, ORIGIN));
+
+        store().moveOwner(saved, LIB_KEY, new OwnerRef(OwnerScope.TEAM, LIB_TEAM_KEY, null));
+        store().promote(added, ORIGIN, new OwnerRef(OwnerScope.TEAM, LIB_TEAM_KEY, LIB_USER),
+                new LibraryMeta("Added", "added", null, null, "admin-1", LIB_USER));
+        index.deliverOwnerChanges(ownerChanges());
+
+        assertEquals(0, index.search(saved, LIB_KEY), "the previous owner's search finds nothing");
+        assertEquals(0, index.search(added, ORIGIN));
+        assertTrue(index.documents().isEmpty(), "and nothing is left under any owner");
+        for (String root : List.of(saved, added)) {
+            assertEquals(LIB_TEAM_KEY, store().ownerOf(root, ORIGIN).ownerKey(), "what a search is keyed by from now on");
+        }
+    }
+
+    @Test
+    default void aRemovedDocumentHasNoOwnerASearchCouldUseUntilItIsRestored() throws Exception {
+        String root = upload(ORIGIN, "removed").storageRef();
+        promote(root, "removed");
+        store().softRemove(LIB_KEY, root, Instant.now());
+
+        // Semantic search asks for the owner first and stops without it.
+        assertThrows(AttachmentNotFoundException.class, () -> store().ownerOf(root, ORIGIN));
+        assertTrue(rootDeletions().isEmpty(), "a removal deletes no chunks");
+
+        store().restore(LIB_KEY, root);
+        assertEquals(LIB_KEY, store().ownerOf(root, ORIGIN).ownerKey());
     }
 
     @Test

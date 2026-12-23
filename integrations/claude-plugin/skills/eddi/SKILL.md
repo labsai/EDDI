@@ -1,6 +1,6 @@
 ---
 name: eddi
-description: Use an EDDI server's agents from here through its MCP tools — find the right agent, hand it a question or task, keep the conversation going, ask a group of agents, and act on approvals that wait for a person. Use whenever the user mentions EDDI, an EDDI agent, a company agent or assistant reachable through EDDI, a group discussion, or an approval that is waiting on them. For building, changing, testing or debugging agents, use the eddi-admin skill instead.
+description: Use an EDDI server's agents from here through its MCP tools — find the right agent, hand it a question or task, keep the conversation going, ask a group of agents, act on approvals that wait for a person, and keep documents in the user's or their team's document library. Use whenever the user mentions EDDI, an EDDI agent, a company agent or assistant reachable through EDDI, a group discussion, or an approval that is waiting on them. For building, changing, testing or debugging agents, use the eddi-admin skill instead.
 ---
 
 # Using EDDI
@@ -47,8 +47,8 @@ What your account can do depends on its EDDI role:
 
 | Role | Can use |
 | --- | --- |
-| `eddi-user` | Find and talk to agents, group discussions, own conversations and memories, docs; decide pauses in its own conversations |
-| `eddi-viewer` | The same reading and talking, but no approval decisions; plus the audit trail of its own conversations |
+| `eddi-user` | Find and talk to agents, group discussions, own conversations and memories, own document library (and its teams' libraries), docs; decide pauses in its own conversations |
+| `eddi-viewer` | The same reading and talking, but no approval decisions and no document library; plus the audit trail of its own conversations |
 | `eddi-approver` | Decide approvals in anyone's conversations (`list_pending_approvals`, `resume_conversation`, …) and read docs |
 | `eddi-editor`, `eddi-admin` | All of the above except the audit trail (`read_audit_trail` needs `eddi-viewer`, or `eddi-admin`), plus authoring — see the `eddi-admin` skill |
 
@@ -194,6 +194,34 @@ Agents can remember facts about a user across conversations. `list_user_memories
 `search_user_memories`, `get_memory_by_key` and `count_user_memories` read them;
 `get_visible_memories` shows what one agent would see. Changing or deleting memories is
 an administrator's tool.
+
+## Your document library
+
+A file the user uploaded to one of their conversations can be kept in their **document
+library**, so it outlives the conversation and other conversations can open it. Teams the
+user belongs to can have a library of their own.
+
+- `list_library_documents` lists the user's library; `search_library_document` finds
+  documents by words in their title, name or file name. That search is lexical and does
+  **not** look inside the documents — say so if the user expected it to.
+- `read_library_document` shows one document's details by its `ref` (from a listing).
+  The file's bytes are not available here, only over REST
+  (`GET /documentlibrary/documents/{ref}/content`).
+- `add_library_document` keeps a file: the user's own `conversationId` and the file's
+  `storageRef` from that conversation's attachments. Only on the user's request, and
+  say which file you saved.
+- `delete_library_document` removes a document softly: it can be restored over
+  REST for a while (30 days by default), then it is purged. Confirm with the user first.
+
+Pass `team` (`team:<path>`) to act on a team's library instead. **Adding a file to a
+team library shares it with everyone in that team**, and your call counts as the user's
+own confirmation: add to a team only what the user explicitly asked you to share with
+that team, naming the file and the team back to them. Only a verified member of the team
+can add.
+
+`NOT_FOUND` means the document is not in a library this account can reach — another
+user's, a team the user is not in, or no such document; the server does not tell them
+apart, so do not guess which. `read_docs("document-handover")` has the details.
 
 ## Documentation
 

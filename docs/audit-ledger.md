@@ -241,7 +241,7 @@ List them with [`GET /auditstore/admin-actions`](#list-administrative-actions). 
 
 ### Team library records
 
-Every operation on a [team document library](workspaces.md#team-document-libraries) writes one record, whichever surface it came through — the library tools, REST or, later, MCP. Like administrative actions, the records have no conversation and take no chain position, are HMAC-signed, and never fail the operation they describe.
+Every operation on a [team document library](workspaces.md#team-document-libraries) writes one record, whichever surface it came through — the library tools, REST or [MCP](mcp-server.md#document-library-tools-5). Like administrative actions, the records have no conversation and take no chain position, are HMAC-signed, and never fail the operation they describe.
 
 **They are best effort.** A record is handed to the ledger after the operation has committed. If the ledger does not take it (its queue is full, or the hand-off fails), the operation stands and no record of it exists; nothing re-creates it later. Every such case is logged at WARN and counted in `eddi_document_library_audit_lost_total`: alert on that counter if the trail has to be complete. A disabled ledger records nothing and counts nothing.
 
@@ -253,7 +253,7 @@ Every operation on a [team document library](workspaces.md#team-document-librari
 | `output` | `surface` (`tool`, `rest`, `mcp`, `system`), `team` (`team:<path>`), `documentId` (the first 16 bytes of the SHA-256 of the document's reference, hex — never the reference itself); an add also `actingAs` (when a mandatory approval confirmed it: `USER` — the tool refuses an administrator's approval on the user's behalf, so `ADMIN_ON_BEHALF` and `onBehalfOf`, the user's keyed pseudonym, are defined but not written in this release); a search `matched`, the number of documents found; a move `toTeam`; a deletion by the system `reason` (`contributor_erased`, `orphaned`) |
 | `actions` | the `action` |
 
-A record never holds a search query, a title, a file name or any text of the document. An administrator who holds a document's reference finds its records by computing its `documentId`. In this release the tools and REST write `ADDED`, `OPENED`, `SEARCHED`, `DOWNLOADED`, `REMOVED`, `RESTORED`, `MOVED` and `SETTINGS_CHANGED`; `SHARED_ONWARD` is defined for the sharing paths, which do not write it yet. The system writes, with `userId` `system:document-library`: `EXPIRED` for a document past the team's retention, `DELETED` for one whose contributor was erased under `delete` or whose team no longer exists, `CONTRIBUTOR_PSEUDONYMIZED` for one kept by an erasure, and `ORPHANED` and `RETURNED` for a library whose team is gone or back. They name no person.
+A record never holds a search query, a title, a file name or any text of the document. An administrator who holds a document's reference finds its records by computing its `documentId`. In this release the tools, REST and MCP write `ADDED`, `OPENED`, `SEARCHED`, `DOWNLOADED`, `REMOVED`, `RESTORED`, `MOVED` and `SETTINGS_CHANGED`; `SHARED_ONWARD` is defined for the sharing paths, which do not write it yet. The system writes, with `userId` `system:document-library`: `EXPIRED` for a document past the team's retention, `DELETED` for one whose contributor was erased under `delete` or whose team no longer exists, `CONTRIBUTOR_PSEUDONYMIZED` for one kept by an erasure, and `ORPHANED` and `RETURNED` for a library whose team is gone or back. They name no person.
 
 ### Keyed GDPR pseudonyms
 
