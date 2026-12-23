@@ -38,7 +38,9 @@ See [Long jobs](../long-jobs.md#crash-recovery).
 **Repo:** EDDI (`fix/continuation-epoch-and-groups`)
 
 Closes #1578. The built-in VERIFY prompt now shows each task's id and asks for it back, and a verdict entry with the id
-of a task under review settles that task, so two tasks with the same label can be judged apart. An entry without a known
+of a task under review settles that task, so two tasks with the same label can be judged apart. An entry whose id and
+label name different tasks approves neither, and fails both when it rejects; when several entries name a task and one
+of them does so by id, a rejection wins in either order. An entry without a known
 id is matched by its label exactly as before, fail-closed for a shared one. Custom prompts keep working unchanged and
 may use `{task.id}`. See [Group conversations](../group-conversations.md).
 

@@ -1222,7 +1222,10 @@ readable verdict does not name is failed too (the default leaves it `COMPLETED`,
 transcript entry renders the verdict as applied, with a line for every task the policy failed.
 
 **A verdict is matched by task id.** The built-in VERIFY prompt shows each task's `TASK ID` and asks for it back as
-`"id"`; an entry with the id of a task under review settles that task, whatever its `subject` says. A custom VERIFY
+`"id"`; an entry with the id of a task under review settles that task. Should its `subject`
+be the label of a different task, the entry contradicts itself: a pass then approves none of the tasks it points at, and
+a `"passed": false` fails all of them. When several entries name one task and at least one does so by id, a rejection
+wins over a pass, in whatever order they stand. A custom VERIFY
 `inputTemplate` can show it as `{task.id}` (inside `{#for task in completedTasks}`). An entry without an id, or with
 one that names no task under review, is matched by its `subject`, so custom prompts and models that return only the
 label keep working.

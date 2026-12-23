@@ -34,6 +34,8 @@ import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.modules.templating.ITemplatingEngine;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
 import java.time.Instant;
@@ -515,6 +517,93 @@ class TaskForceEngineTest {
         String shown = engine.formatVerificationForDisplay(reply, false, List.of(first, second));
         assertTrue(shown.contains("✅ **Review logs**: Passed"), "the pass was applied, so it is shown as one: " + shown);
         assertTrue(shown.contains("❌ **Review logs**: Failed"), shown);
+    }
+
+    private void applyVerdicts(TaskForceEngine engine, GroupConversation gc, List<TaskItem> tasks, List<Map<String, Object>> verdicts)
+            throws Exception {
+        when(jsonSerialization.deserialize(anyString(), eq(List.class))).thenReturn(verdicts);
+        engine.parseAndApplyVerification(gc, tasks, "[{}]", null, AgentGroupConfiguration.UnparseableVerdictPolicy.PASS);
+    }
+
+    private static SharedTaskList.TaskStatus statusOf(GroupConversation gc, TaskItem task) {
+        return gc.getTaskList().findById(task.id()).status();
+    }
+
+    @Test
+    void verdictWhoseIdAndSubjectDisagree_approvesNeither() throws Exception {
+        var gc = taskGc();
+        var a = completedTask(gc, "A");
+        var b = completedTask(gc, "B");
+        var engine = engine();
+
+        applyVerdicts(engine, gc, List.of(a, b), List.of(Map.of("id", b.id(), "subject", "A", "passed", true)));
+
+        assertEquals(SharedTaskList.TaskStatus.COMPLETED, statusOf(gc, a), "a contradictory pass approves nothing, nor does the PASS default");
+        assertEquals(SharedTaskList.TaskStatus.COMPLETED, statusOf(gc, b));
+        String shown = engine.formatVerificationForDisplay("[{}]", false, List.of(a, b));
+        assertTrue(shown.contains("**B** / **A**: Not applied"), shown);
+        assertFalse(shown.contains("Passed"), shown);
+    }
+
+    @Test
+    void rejectionWhoseIdAndSubjectDisagree_failsBoth() throws Exception {
+        var gc = taskGc();
+        var a = completedTask(gc, "A");
+        var b = completedTask(gc, "B");
+        var other = completedTask(gc, "C");
+        var engine = engine();
+
+        applyVerdicts(engine, gc, List.of(a, b, other),
+                List.of(Map.of("id", b.id(), "subject", "A", "passed", false, "feedback", "thin"), Map.of("id", other.id(), "passed", true)));
+
+        assertEquals(SharedTaskList.TaskStatus.FAILED, statusOf(gc, a));
+        assertEquals(SharedTaskList.TaskStatus.FAILED, statusOf(gc, b));
+        assertEquals(TaskForceEngine.NOTE_CONFLICTING_REJECTION + ": thin", gc.getTaskList().findById(a.id()).verificationNote());
+        assertEquals(SharedTaskList.TaskStatus.VERIFIED, statusOf(gc, other), "the rest of the reply still applies");
+        assertTrue(engine.formatVerificationForDisplay("[{}]", false, List.of(a, b, other)).contains("❌ **B** / **A**: Failed"));
+    }
+
+    @Test
+    void misdirectedPassDoesNotSwallowTheRejection() throws Exception {
+        var gc = taskGc();
+        var a = completedTask(gc, "A");
+        var b = completedTask(gc, "B");
+
+        applyVerdicts(engine(), gc, List.of(a, b), List.of(Map.of("id", b.id(), "subject", "A", "passed", true),
+                Map.of("id", b.id(), "subject", "B", "passed", false)));
+
+        assertEquals(SharedTaskList.TaskStatus.COMPLETED, statusOf(gc, a));
+        assertEquals(SharedTaskList.TaskStatus.FAILED, statusOf(gc, b));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void duplicateIdWithOppositeVerdicts_theRejectionWins(boolean passFirst) throws Exception {
+        var gc = taskGc();
+        var task = completedTask(gc, "B");
+        var engine = engine();
+        Map<String, Object> pass = Map.of("id", task.id(), "subject", "B", "passed", true);
+        // The second entry by its label alone still counts.
+        Map<String, Object> rejection = Map.of("subject", "B", "passed", false, "feedback", "thin");
+
+        applyVerdicts(engine, gc, List.of(task), passFirst ? List.of(pass, rejection) : List.of(rejection, pass));
+
+        assertEquals(SharedTaskList.TaskStatus.FAILED, statusOf(gc, task));
+        assertEquals("thin", gc.getTaskList().findById(task.id()).verificationNote());
+        String shown = engine.formatVerificationForDisplay("[{}]", false, List.of(task));
+        assertTrue(shown.contains("**B**: Not applied") && shown.contains("❌ **B**: Failed"), shown);
+        assertFalse(shown.contains("Passed"), shown);
+    }
+
+    @Test
+    void duplicateLabelsWithoutAnId_theFirstCountsAsBefore() throws Exception {
+        var gc = taskGc();
+        var task = completedTask(gc, "B");
+
+        applyVerdicts(engine(), gc, List.of(task),
+                List.of(Map.of("subject", "B", "passed", true), Map.of("subject", "B", "passed", false)));
+
+        assertEquals(SharedTaskList.TaskStatus.VERIFIED, statusOf(gc, task));
     }
 
     @Test
