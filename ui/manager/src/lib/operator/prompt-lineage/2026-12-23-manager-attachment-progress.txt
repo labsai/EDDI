@@ -1,5 +1,5 @@
 # Lines of the default operator instructions that revision note 2026-12-23-manager-attachment-progress added. Generated; see history.txt.
-0be3a778
+063dcffd
 0c362126
 0d62ad65
 11601148
@@ -12,9 +12,9 @@
 27636eec
 2a77d8af
 2a8939b3
-3bd5932f
 454ef3bc
 4939192d
+4d4ed92d
 4d71860a
 4dfb7d87
 57304b40
@@ -24,6 +24,7 @@
 6205ae46
 6282c3d6
 647e97ab
+6856fa02
 6a0148d3
 6b77c8ce
 718a1b3d
@@ -47,6 +48,7 @@ b08ab798
 b1ccf400
 b5a80749
 bc1eca4e
+bdc5aecd
 bf3e78b2
 c96c0648
 ca716a0d
@@ -55,12 +57,13 @@ d47c82b3
 d5003cd9
 da56e516
 dc471094
+de9c0e73
 dedba3d6
+e001bd8c
 e0a008c6
 e37b6ace
 e48da43e
 ec7463a8
-ed88434f
 f0e81a8d
 f18baea8
 f1a3b337

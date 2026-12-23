@@ -564,9 +564,8 @@ const BODY_TEST_DRIVE = `Testing an agent by talking to it:
 - You cannot message the conversation you are yourself running in, and must not
   try: it would write your text in as though the admin had said it, and the
   approval surface refuses it.
-- Each message you send needs the admin's approval, so make it count: say what
-  you are about to send and why, and prefer one good test message to a
-  conversation.
+- Each message needs the admin's approval: say what you are about to send and
+  why, and prefer one good test message to a conversation.
 - Use the agent's own environment: one deployed to \`test\` is not reachable in
   \`production\`, and "no response" there is a false alarm. Check deployment
   status first if unsure.
@@ -765,7 +764,8 @@ const BODY_DOCUMENTS = `PDF documents (an LLM task's \`documents\` block):
   range of whole pages; its id labels one file cut one way (\`split.*\`), so it
   travels as its pages.
 - \`unitForm\`: \`AUTO\` (a PDF of the pages for a model that reads PDFs, else
-  text) or \`BLOCKS\` (always text and figures in reading order).
+  text) or \`BLOCKS\` (always text and figures in reading order, on every
+  provider).
   \`images.mode: EMBEDDED\` (absent = no images unless the deployment default
   sets it; there is no OFF) puts the PDF's figures into those blocks and, with
   \`structure\` on, adds extractDocumentImages. Its images become files of the
@@ -784,8 +784,8 @@ const BODY_DOCUMENTS = `PDF documents (an LLM task's \`documents\` block):
 - \`large.summary.llm\` (an LLM configuration) adds summarizeDocument. "Not
   started": estimate above \`large.summary.maxCostPerDocument\` ($5; an unpriced
   model counts as $0), or 3 runs that day.
-- PDF uploads over 20 MB need \`eddi.attachments.large.max-size-bytes\` (else
-  ATTACHMENT_TOO_LARGE, URL_UPLOAD_DISABLED) and
+- PDF uploads over 20 MB need \`eddi.attachments.large.max-size-bytes\`
+  (ATTACHMENT_TOO_LARGE: above the limit; URL_UPLOAD_DISABLED: unset) and
   \`quarkus.http.limits.max-body-size\` (else a bare 413); Helm
   \`eddi.attachments.large.*\`. ATTACHMENT_REJECTED: quota or check. Docs
   "attachments-guide".

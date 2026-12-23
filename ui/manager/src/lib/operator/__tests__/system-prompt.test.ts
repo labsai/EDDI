@@ -1447,7 +1447,7 @@ describe("PDF documents", () => {
     const flat = defaultOperatorPromptBody("read_only").replace(/\s+/g, " ");
     expect(flat).toContain("`AUTO_EXPAND` adds");
     expect(flat).toContain("`unitForm`: `AUTO`");
-    expect(flat).toContain("`BLOCKS` (always text and figures in reading order");
+    expect(flat).toContain("`BLOCKS` (always text and figures in reading order, on every provider)");
     expect(flat).toContain("`images.mode: EMBEDDED` (absent = no images unless the deployment default sets it; there is no OFF)");
     expect(flat).toContain("with `structure` on, adds extractDocumentImages");
     expect(flat).toContain("becomes a bracketed placeholder with its page and caption");
@@ -1467,7 +1467,9 @@ describe("PDF documents", () => {
       expect(flat, scope).toContain("an unpriced model counts as $0");
       expect(flat, scope).toContain("need `eddi.attachments.large.max-size-bytes`");
       expect(flat, scope).toContain("`quarkus.http.limits.max-body-size` (else a bare 413)");
-      for (const code of ["ATTACHMENT_TOO_LARGE", "ATTACHMENT_REJECTED", "URL_UPLOAD_DISABLED"]) expect(flat, scope).toContain(code);
+      // Each refusal with its cause in RestAttachmentUpload.
+      expect(flat, scope).toContain("(ATTACHMENT_TOO_LARGE: above the limit; URL_UPLOAD_DISABLED: unset)");
+      expect(flat, scope).toContain("ATTACHMENT_REJECTED: quota or check");
     }
   });
 
