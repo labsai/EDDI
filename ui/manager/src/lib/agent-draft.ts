@@ -43,8 +43,16 @@ export interface HitlConflict {
   theirs: unknown;
 }
 
-/** Absent and `null` read the same: the backend drops nulls when it stores. */
-const stored = (value: unknown) => canonicalJson(value ?? null);
+/** Absent and `null` read the same, at any depth: the backend drops nulls when it stores. */
+const stored = (value: unknown) =>
+  canonicalJson(
+    JSON.parse(
+      JSON.stringify([value ?? null], function (this: unknown, _key, v: unknown) {
+        // Members only: an array keeps its positions.
+        return v === null && !Array.isArray(this) ? undefined : v;
+      }),
+    ),
+  );
 
 /**
  * The draft's own edits, re-applied on the newer version of the document.

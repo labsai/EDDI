@@ -815,7 +815,7 @@
     "recallOrderUnknownHint": "Die gespeicherte Abrufreihenfolge kennt {{productName}} nicht, daher werden die neuesten Einträge abgerufen. Wählen Sie eine der beiden Reihenfolgen.",
     "hitlTimeoutFixBeforeSave": "Geben Sie das Genehmigungs-Timeout als ISO-8601-Dauer ein (zum Beispiel PT15M) oder wählen Sie eine Richtlinie ohne Timeout, bevor Sie speichern.",
     "toolApprovalsFixBeforeSave": "Korrigieren Sie vor dem Speichern das rot markierte Feld der Werkzeugfreigaben (zum Beispiel das Zeitlimit als ISO-8601-Dauer wie PT15M).",
-    "hitlDefaultsNotStored": "Solange alle diese Einstellungen den Servervorgaben entsprechen (unbegrenzt warten, bei Ablehnung überspringen), wird dafür nichts zusätzlich gespeichert, und nach dem Neuladen steht dieser Schalter wieder auf Aus.",
+    "hitlDefaultsNotStored": "Solange alle diese Einstellungen den Servervorgaben entsprechen (unbegrenzt warten, bei Ablehnung überspringen), wird dafür nichts zusätzlich gespeichert, und nach dem Speichern steht dieser Schalter wieder auf Aus.",
     "mergeConflict": {
       "title": "Wählen Sie, welche Werte bleiben",
       "hint": "Während Ihrer Bearbeitung hat jemand anderes dieselben Human-in-the-Loop-Einstellungen geändert. Das Formular zeigt Ihre Werte; entscheiden Sie vor dem Speichern bei jeder.",

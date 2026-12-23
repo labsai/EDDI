@@ -845,7 +845,7 @@
     "recallOrderUnknownHint": "The stored recall order is not one {{productName}} knows, so it recalls the most recent entries. Pick one of the two orders.",
     "hitlTimeoutFixBeforeSave": "Enter the approval timeout as an ISO-8601 duration (for example PT15M), or choose a policy without a timeout, before saving.",
     "toolApprovalsFixBeforeSave": "Fix the tool approval field marked in red (for example the timeout, as an ISO-8601 duration such as PT15M) before saving.",
-    "hitlDefaultsNotStored": "While these settings all hold the server defaults (wait indefinitely, skip on rejection), nothing extra is stored for them, and this switch reads off again after a reload.",
+    "hitlDefaultsNotStored": "While these settings all hold the server defaults (wait indefinitely, skip on rejection), nothing extra is stored for them, and this switch reads off again once saved.",
     "mergeConflict": {
       "title": "Choose which values to keep",
       "hint": "Someone else changed the same Human-in-the-Loop settings while you were editing. The form shows your values; choose for each before saving.",

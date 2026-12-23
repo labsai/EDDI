@@ -816,7 +816,7 @@
     "recallOrderUnknownHint": "O {{productName}} não conhece a ordem de recuperação guardada, por isso recupera as entradas mais recentes. Escolha uma das duas ordens.",
     "hitlTimeoutFixBeforeSave": "Antes de guardar, introduza o tempo limite de aprovação como duração ISO-8601 (por exemplo PT15M) ou escolha uma política sem tempo limite.",
     "toolApprovalsFixBeforeSave": "Corrija o campo de aprovação de ferramentas assinalado a vermelho (por exemplo, o tempo limite, como duração ISO-8601 tal como PT15M) antes de guardar.",
-    "hitlDefaultsNotStored": "Enquanto todas estas configurações tiverem os valores padrão do servidor (aguardar indefinidamente, ignorar em caso de rejeição), nada a mais é armazenado para elas, e esta opção volta a aparecer desligada após recarregar.",
+    "hitlDefaultsNotStored": "Enquanto todas estas configurações tiverem os valores padrão do servidor (aguardar indefinidamente, ignorar em caso de rejeição), nada a mais é armazenado para elas, e esta opção volta a aparecer desligada depois de salvar.",
     "mergeConflict": {
       "title": "Escolha quais valores manter",
       "hint": "Outra pessoa alterou as mesmas configurações de Human-in-the-Loop enquanto você editava. O formulário mostra os seus valores; escolha em cada uma antes de salvar.",

@@ -816,7 +816,7 @@
     "recallOrderUnknownHint": "L'ordre de rappel enregistré n'est pas connu de {{productName}}, qui rappelle donc les entrées les plus récentes. Choisissez l'un des deux ordres.",
     "hitlTimeoutFixBeforeSave": "Saisissez le délai d'approbation sous forme de durée ISO-8601 (par exemple PT15M), ou choisissez une politique sans délai, avant d'enregistrer.",
     "toolApprovalsFixBeforeSave": "Corrigez le champ d'approbation des outils marqué en rouge (par exemple le délai, sous forme de durée ISO-8601 comme PT15M) avant d'enregistrer.",
-    "hitlDefaultsNotStored": "Tant que ces réglages correspondent tous aux valeurs par défaut du serveur (attente illimitée, ignorer en cas de refus), rien de plus n'est enregistré pour eux, et cet interrupteur apparaît de nouveau désactivé après un rechargement.",
+    "hitlDefaultsNotStored": "Tant que ces réglages correspondent tous aux valeurs par défaut du serveur (attente illimitée, ignorer en cas de refus), rien de plus n'est enregistré pour eux, et cet interrupteur apparaît de nouveau désactivé après l'enregistrement.",
     "mergeConflict": {
       "title": "Choisissez les valeurs à conserver",
       "hint": "Quelqu'un d'autre a modifié les mêmes réglages Human-in-the-Loop pendant votre édition. Le formulaire affiche vos valeurs ; choisissez pour chacun avant d'enregistrer.",

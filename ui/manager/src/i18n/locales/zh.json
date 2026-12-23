@@ -815,7 +815,7 @@
     "recallOrderUnknownHint": "{{productName}} 不认识已保存的召回顺序，因此会召回最新的条目。请从两种顺序中选择一种。",
     "hitlTimeoutFixBeforeSave": "保存前，请以 ISO-8601 时长格式输入审批超时（例如 PT15M），或选择不带超时的策略。",
     "toolApprovalsFixBeforeSave": "保存前请修正标红的工具审批字段（例如超时，需为 ISO-8601 时长，如 PT15M）。",
-    "hitlDefaultsNotStored": "当这些设置全部为服务器默认值（无限期等待、被拒绝时跳过）时，不会为它们额外存储任何内容，重新加载后此开关会再次显示为关闭。",
+    "hitlDefaultsNotStored": "当这些设置全部为服务器默认值（无限期等待、被拒绝时跳过）时，不会为它们额外存储任何内容，保存后此开关会再次显示为关闭。",
     "mergeConflict": {
       "title": "选择要保留的值",
       "hint": "在您编辑期间，其他人修改了相同的 Human-in-the-Loop 设置。表单显示的是您的值；保存前请逐项选择。",

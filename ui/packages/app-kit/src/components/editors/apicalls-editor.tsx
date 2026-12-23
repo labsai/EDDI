@@ -49,8 +49,8 @@ import {
   ForEachEditor,
   OptionalQueryParams,
   ToolArgumentFields,
-  useArgumentSchemaDraft,
 } from "./apicalls-advanced";
+import { useArgumentSchemaDraft } from "./use-argument-schema-draft";
 import type {
   HttpCodeValidator,
   PropertyInstruction,

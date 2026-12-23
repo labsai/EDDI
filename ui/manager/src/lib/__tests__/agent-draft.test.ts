@@ -64,6 +64,13 @@ describe("rebaseAgentDraft", () => {
     expect(result.draft.hitlConfig).toEqual({ review: { a: 2 }, toolApprovals: { requireApproval: ["*"] } });
   });
 
+  it("does not count a nested null as a change", () => {
+    const base = agent({ review: { a: 1 } });
+    const result = rebaseAgentDraft(agent({ review: { a: 2 } }), base, agent({ review: { a: 1, approvalCategory: null } }));
+    expect(result.conflicts).toEqual([]);
+    expect(result.draft.hitlConfig).toEqual({ review: { a: 2 } });
+  });
+
   it("reports a field both changed differently, not one both changed alike", () => {
     const base = agent({ onRejection: "SKIP", pauseReason: "a" });
     const mine = agent({ onRejection: "REVISE", pauseReason: "mine" });

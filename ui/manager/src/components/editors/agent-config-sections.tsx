@@ -1781,7 +1781,7 @@ export const HitlConfigSection = memo(function HitlConfigSection({
           <p className="text-[10px] text-warn-700 dark:text-warn-400" data-testid="hitl-defaults-not-stored">
             {t(
               "agentDetail.hitlDefaultsNotStored",
-              "While these settings all hold the server defaults (wait indefinitely, skip on rejection), nothing extra is stored for them, and this switch reads off again after a reload.",
+              "While these settings all hold the server defaults (wait indefinitely, skip on rejection), nothing extra is stored for them, and this switch reads off again once saved.",
             )}
           </p>
         )}

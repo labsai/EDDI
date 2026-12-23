@@ -816,7 +816,7 @@
     "recallOrderUnknownHint": "{{productName}} no conoce el orden de recuperación guardado, así que recupera las entradas más recientes. Elija uno de los dos órdenes.",
     "hitlTimeoutFixBeforeSave": "Introduzca el tiempo de espera de aprobación como duración ISO-8601 (por ejemplo PT15M), o elija una política sin tiempo de espera, antes de guardar.",
     "toolApprovalsFixBeforeSave": "Corrija el campo de aprobación de herramientas marcado en rojo (por ejemplo, el tiempo límite, como duración ISO-8601 tal como PT15M) antes de guardar.",
-    "hitlDefaultsNotStored": "Mientras todos estos ajustes tengan los valores predeterminados del servidor (esperar indefinidamente, omitir si se rechaza), no se guarda nada adicional para ellos y este interruptor vuelve a aparecer desactivado tras recargar.",
+    "hitlDefaultsNotStored": "Mientras todos estos ajustes tengan los valores predeterminados del servidor (esperar indefinidamente, omitir si se rechaza), no se guarda nada adicional para ellos y este interruptor vuelve a aparecer desactivado una vez guardado.",
     "mergeConflict": {
       "title": "Elija qué valores conservar",
       "hint": "Otra persona cambió los mismos ajustes de Human-in-the-Loop mientras usted editaba. El formulario muestra sus valores; elija en cada uno antes de guardar.",
