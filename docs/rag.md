@@ -2187,7 +2187,8 @@ files in somebody else's drive are not read.
 
 - **The server records the owner**: the signed-in caller who creates it. A request that names one is refused.
   Owner and audience never change. Creating one therefore needs sign-in to be enabled.
-- **Only the owner** changes it, runs or previews its sources, searches it, lists its documents, or adds it to
+- **Only the owner** changes it, runs or previews its sources, searches it, lists its documents or reads an
+  ingestion's status, or adds it to
   a workflow. Administrators cannot either. Somebody with VIEW access sees neither its owner nor its sources.
 - **Retrieval answers only the owner**, sending the turn themselves, in a conversation of their own. An
   administrator writing in the owner's conversation gets nothing, nor does a scheduled turn, a group

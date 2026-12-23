@@ -372,7 +372,9 @@ public class RestRagIngestion implements IRestRagIngestion {
             return Response.status(Response.Status.NOT_FOUND)
                     .entity(Map.of("error", "RAG configuration not found: " + ragConfigId)).build();
         }
-        ResolvedSource knowledgeBase = resolveKnowledgeBase(ragConfigId, current.getVersion());
+        // Only the owner rule: a status resolves no secret or connection, so it needs
+        // no right to use the ones the configuration names.
+        ResolvedSource knowledgeBase = resolveKnowledgeBase(ragConfigId, current.getVersion(), false);
         if (knowledgeBase.error() != null) {
             return knowledgeBase.error();
         }
@@ -1527,6 +1529,10 @@ public class RestRagIngestion implements IRestRagIngestion {
 
     /** As {@link #resolveSource}, for a request about the whole knowledge base. */
     private ResolvedSource resolveKnowledgeBase(String ragConfigId, Integer version) {
+        return resolveKnowledgeBase(ragConfigId, version, true);
+    }
+
+    private ResolvedSource resolveKnowledgeBase(String ragConfigId, Integer version, boolean usesReferences) {
         if (version == null) {
             // An omitted ?version binds as null, which RestVersionInfo.read rejects
             // with an IllegalArgumentException — caught below and answered as a 404,
@@ -1555,7 +1561,9 @@ public class RestRagIngestion implements IRestRagIngestion {
                     .entity(Map.of("error", "RAG configuration not found: " + ragConfigId + " v" + version)).build());
         }
         ownerGuard.requireOwner(ragConfig);
-        requireMayUseReferences(ragConfig);
+        if (usesReferences) {
+            requireMayUseReferences(ragConfig);
+        }
         return new ResolvedSource(ragConfig, null, null);
     }
 

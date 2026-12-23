@@ -225,6 +225,23 @@ class PersonalOneDrivePipelineTest {
     }
 
     @Test
+    @DisplayName("a continuation run whose account check fails drains nothing and keeps the queue")
+    void failedAccountCheckDrainsNothing() {
+        run(Mode.INGEST);
+        String sourceKey = IngestionPipeline.stateKey(KB, mine.getSources().getFirst());
+        String runId = stateStore.startRun(sourceKey).orElseThrow();
+        stateStore.enqueueWork(sourceKey, runId, new IngestionWorkQueue.WorkRequest("queued", "v", "{}"), Instant.now());
+        stateStore.releaseClaims(sourceKey, runId);
+        stateStore.finishRun(new IngestionRun(runId, sourceKey, IngestionRun.Status.COMPLETED,
+                Instant.now(), Instant.now(), 0, 0, 0, 0, 0, 0, 0.0, null, 0, null, IngestionRun.Trigger.MANUAL, 0, null));
+        refusal = new GraphException(GraphException.Kind.FORBIDDEN, 403, "accessDenied", null, "denied", null);
+
+        pipeline.run(KB, mine, mine.getSources().getFirst(), Mode.INGEST, null, IngestionRun.Trigger.CONTINUATION);
+
+        assertEquals(1, stateStore.workCounts(sourceKey, Instant.now()).outstanding());
+    }
+
+    @Test
     @DisplayName("a run that lost the source while it acquired the store removes nothing")
     void takeoverDuringStoreAcquisition() {
         run(Mode.INGEST);

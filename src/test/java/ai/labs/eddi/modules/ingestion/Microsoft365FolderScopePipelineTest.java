@@ -504,7 +504,9 @@ class Microsoft365FolderScopePipelineTest {
         var broken = mock(IIngestionStateStore.class);
         when(broken.resolvedScope(anyString())).thenThrow(new IllegalStateException("database down"));
 
-        assertFalse(new FolderScopeRetrievalFilter(broken).forKnowledgeBase(KB, knowledgeBase).admits(chunk));
+        var scopes = new FolderScopeRetrievalFilter(broken).forKnowledgeBase(KB, knowledgeBase);
+        assertFalse(scopes.admits(chunk));
+        assertFalse(scopes.admits(chunk.copy().remove(SourceMetadataKeys.FOLDER_IDS)), "a chunk without a chain too");
 
         files().setFolders(List.of(DriveFolder.ofId("POL")));
         assertTrue(new FolderScopeRetrievalFilter(broken).forKnowledgeBase(KB, knowledgeBase).admits(chunk),

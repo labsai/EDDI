@@ -39,7 +39,7 @@ somebody else leaves the sources out. What was not changed is listed under known
 - A source run that was writing while its personal knowledge base moved to another store could leave chunks in the
   old one, where no deletion or erasure looks. The move now stops the run first, and the run removes what it wrote.
 - A move that failed half-way left an emptied store whose documents counted as unchanged, so they were never read
-  again. They are forgotten before the removal now, and a failed save also stops a running source.
+  again. They are forgotten before the removal now.
 - Merging or upgrading from an export made by somebody other than the owner arrived without sources, which counted
   as "all removed" and deleted what they had ingested. The stored sources are kept.
 - An import, sync or upgrade that named another vector store moved the knowledge base, and removed its documents. It
