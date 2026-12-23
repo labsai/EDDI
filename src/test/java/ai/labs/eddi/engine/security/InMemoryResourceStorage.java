@@ -105,6 +105,34 @@ final class InMemoryResourceStorage<T> implements IResourceStorage<T> {
     }
 
     @Override
+    public boolean replaceIfUnchanged(IResource<T> replacement, IResource<T> expected) {
+        if (current.get(expected.getId()) != expected) {
+            return false;
+        }
+        store(replacement);
+        return true;
+    }
+
+    @Override
+    public boolean replaceHistoryIfUnchanged(IHistoryResource<T> replacement, IHistoryResource<T> expected) {
+        if (readHistory(expected.getId(), expected.getVersion()) != expected) {
+            return false;
+        }
+        store(replacement);
+        return true;
+    }
+
+    @Override
+    public boolean storeHistoryAndUpdateIfUnchanged(IResource<T> newResource, IResource<T> expected) {
+        if (current.get(expected.getId()) != expected) {
+            return false;
+        }
+        store(newHistoryResourceFor(expected, false));
+        store(newResource);
+        return true;
+    }
+
+    @Override
     public Integer getCurrentVersion(String id) {
         Resource<T> resource = current.get(id);
         return resource == null ? -1 : resource.version();

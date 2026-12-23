@@ -131,7 +131,13 @@ public class PostgresResourceStorage<T> implements IResourceStorage<T>, ISubstri
     private static final String UPSERT_TOMBSTONE_SQL = """
             INSERT INTO resources_history (id, collection_name, version, data, deleted)
             VALUES (?::uuid, ?, ?, ?::jsonb, TRUE)
-            ON CONFLICT (id, collection_name, version) DO UPDATE SET deleted = TRUE
+            ON CONFLICT (id, collection_name, version) DO UPDATE SET data = EXCLUDED.data, deleted = TRUE
+            """;
+
+    private static final String UPSERT_ARCHIVE_SQL = """
+            INSERT INTO resources_history (id, collection_name, version, data, deleted)
+            VALUES (?::uuid, ?, ?, ?::jsonb, FALSE)
+            ON CONFLICT (id, collection_name, version) DO UPDATE SET data = EXCLUDED.data, deleted = FALSE
             """;
 
     private final DataSource dataSource;
@@ -722,6 +728,36 @@ public class PostgresResourceStorage<T> implements IResourceStorage<T>, ISubstri
         }
     }
 
+    /** The update first: it takes the row lock and decides, then the archive. */
+    @Override
+    public boolean storeHistoryAndUpdateIfUnchanged(IResource<T> newResource, IResource<T> expected) {
+        Resource row = checkInternalResource(newResource);
+        Resource read = checkInternalResource(expected);
+        try (Connection conn = dataSource.getConnection()) {
+            conn.setAutoCommit(false);
+            try {
+                if (replaceIfUnchanged(conn, row, read) == 0) {
+                    conn.rollback();
+                    return false;
+                }
+                try (PreparedStatement ps = conn.prepareStatement(UPSERT_ARCHIVE_SQL)) {
+                    ps.setString(1, read.getId());
+                    ps.setString(2, collectionName);
+                    ps.setInt(3, read.getVersion());
+                    ps.setString(4, read.getJson());
+                    ps.executeUpdate();
+                }
+                conn.commit();
+                return true;
+            } catch (SQLException e) {
+                conn.rollback();
+                throw e;
+            }
+        } catch (SQLException e) {
+            throw new RuntimeException("Failed to archive and update unchanged resource", e);
+        }
+    }
+
     /**
      * Drop the current row and archive the deleted-flagged version inside ONE
      * transaction — the non-transactional sequence could leave a resource that is
@@ -747,15 +783,21 @@ public class PostgresResourceStorage<T> implements IResourceStorage<T>, ISubstri
         try (Connection conn = dataSource.getConnection()) {
             conn.setAutoCommit(false);
             try {
-                int removed;
+                // What the delete removed, not what the caller read: the row may have been
+                // rewritten in place since, by a GDPR erasure for one.
+                String removed = null;
                 try (PreparedStatement ps = conn.prepareStatement(
-                        "DELETE FROM resources WHERE id = ?::uuid AND collection_name = ? AND version = ?")) {
+                        "DELETE FROM resources WHERE id = ?::uuid AND collection_name = ? AND version = ? RETURNING data")) {
                     ps.setString(1, id);
                     ps.setString(2, collectionName);
                     ps.setInt(3, expectedCurrentVersion);
-                    removed = ps.executeUpdate();
+                    try (ResultSet rs = ps.executeQuery()) {
+                        if (rs.next()) {
+                            removed = rs.getString(1);
+                        }
+                    }
                 }
-                if (removed == 0) {
+                if (removed == null) {
                     if (currentRowExists(conn, id)) {
                         conn.rollback();
                         throw new IResourceStore.ResourceModifiedException(
@@ -770,7 +812,7 @@ public class PostgresResourceStorage<T> implements IResourceStorage<T>, ISubstri
                     ps.setString(1, pgHistory.getId());
                     ps.setString(2, collectionName);
                     ps.setInt(3, pgHistory.getVersion());
-                    ps.setString(4, pgHistory.getJson());
+                    ps.setString(4, removed);
                     ps.executeUpdate();
                 }
                 conn.commit();
@@ -811,21 +853,25 @@ public class PostgresResourceStorage<T> implements IResourceStorage<T>, ISubstri
 
     @Override
     public boolean replaceIfUnchanged(IResource<T> replacement, IResource<T> expected) {
-        Resource row = checkInternalResource(replacement);
-        Resource read = checkInternalResource(expected);
+        try (Connection conn = dataSource.getConnection()) {
+            return replaceIfUnchanged(conn, checkInternalResource(replacement), checkInternalResource(expected)) > 0;
+        } catch (SQLException e) {
+            throw new RuntimeException("Failed to replace unchanged resource", e);
+        }
+    }
+
+    private int replaceIfUnchanged(Connection conn, Resource row, Resource read) throws SQLException {
         // jsonb equality: the whole document, evaluated inside the one UPDATE.
         String sql = "UPDATE resources SET version = ?, data = ?::jsonb "
                 + "WHERE id = ?::uuid AND collection_name = ? AND version = ? AND data = ?::jsonb";
-        try (Connection conn = dataSource.getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setInt(1, row.getVersion());
             ps.setString(2, row.getJson());
             ps.setString(3, row.getId());
             ps.setString(4, collectionName);
             ps.setInt(5, read.getVersion());
             ps.setString(6, read.getJson());
-            return ps.executeUpdate() > 0;
-        } catch (SQLException e) {
-            throw new RuntimeException("Failed to replace unchanged resource", e);
+            return ps.executeUpdate();
         }
     }
 

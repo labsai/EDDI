@@ -677,6 +677,34 @@ public class MongoResourceStorage<T> implements IResourceStorage<T> {
     }
 
     /**
+     * History first, as {@link #storeHistoryAndUpdate}. The archive is
+     * insert-if-absent, so an attempt that archived the row and then missed leaves
+     * a copy that predates the in-place change it missed; the attempt that wins
+     * replaces such a copy with the row it superseded. Only while that copy is
+     * still the one it found: an erasure may have rewritten it since.
+     */
+    @Override
+    public boolean storeHistoryAndUpdateIfUnchanged(IResource<T> newResource, IResource<T> expected) {
+        Document successor = checkInternalResource(newResource).getMongoDocument();
+        Document read = checkInternalResource(expected).getMongoDocument();
+        HistoryResource archive = checkInternalHistoryResource(newHistoryResourceFor(expected, false));
+        Document archived = archive.getMongoDocument();
+        Bson historyRow = Filters.eq(ID_FIELD, archived.get(ID_FIELD));
+
+        durableInsertHistory(archive);
+        Document found = historyCollection.withReadPreference(ReadPreference.primary()).find(historyRow).first();
+
+        if (currentCollection.withWriteConcern(WriteConcern.MAJORITY).replaceOne(unchangedSince(read), successor).getMatchedCount() == 0) {
+            return false;
+        }
+        if (found != null && !found.equals(archived)) {
+            historyCollection.withWriteConcern(WriteConcern.MAJORITY).replaceOne(unchangedSince(found), archived);
+        }
+        clearStaleTombstone(archived.get(ID_FIELD));
+        return true;
+    }
+
+    /**
      * Takes a {@code deleted} flag off a history row whose version was, a moment
      * ago, the live one.
      * <p>
@@ -732,11 +760,12 @@ public class MongoResourceStorage<T> implements IResourceStorage<T> {
         durableHistory.replaceOne(historyRow, historyResource.getMongoDocument(), new ReplaceOptions().upsert(true));
 
         try {
-            var result = currentCollection.withWriteConcern(WriteConcern.MAJORITY).deleteOne(
+            Document removed = currentCollection.withWriteConcern(WriteConcern.MAJORITY).findOneAndDelete(
                     Filters.and(
                             Filters.eq(ID_FIELD, new ObjectId(id)),
                             Filters.eq(VERSION_FIELD, expectedCurrentVersion)));
-            if (result.getDeletedCount() > 0) {
+            if (removed != null) {
+                archiveWhatWasRemoved(durableHistory, removed, historyResource.getMongoDocument());
                 return;
             }
             if (currentCollection.countDocuments(Filters.eq(ID_FIELD, new ObjectId(id))) == 0) {
@@ -754,6 +783,19 @@ public class MongoResourceStorage<T> implements IResourceStorage<T> {
         untombstoneMovedOnVersion(durableHistory, historyRow, id, expectedCurrentVersion);
         throw new IResourceStore.ResourceModifiedException(
                 String.format("Resource was modified concurrently (id=%s, expected version=%d)", id, expectedCurrentVersion));
+    }
+
+    /**
+     * Makes the tombstone hold the row the delete removed rather than the one its
+     * caller read, when that was rewritten in place in between (by a GDPR erasure,
+     * for one). Only while the tombstone is still ours: an erasure may have
+     * rewritten it already.
+     */
+    private void archiveWhatWasRemoved(MongoCollection<Document> durableHistory, Document removed, Document tombstone) {
+        Document archived = checkInternalHistoryResource(newHistoryResourceFor(new Resource(removed), true)).getMongoDocument();
+        if (!archived.equals(tombstone)) {
+            durableHistory.replaceOne(unchangedSince(tombstone), archived);
+        }
     }
 
     /**

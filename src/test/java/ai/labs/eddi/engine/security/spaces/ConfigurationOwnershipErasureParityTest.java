@@ -4,11 +4,17 @@
  */
 package ai.labs.eddi.engine.security.spaces;
 
+import ai.labs.eddi.configs.descriptors.model.AccessLevel;
+import ai.labs.eddi.configs.changes.ChangeKind;
+import ai.labs.eddi.configs.changes.ConfigChangeRecorder;
+import ai.labs.eddi.configs.descriptors.ConfigResourceTypes;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.configs.descriptors.model.ResourceGrant;
+import ai.labs.eddi.configs.descriptors.mongo.DocumentDescriptorStore;
 import ai.labs.eddi.datastore.DescriptorStore;
 import ai.labs.eddi.datastore.IResourceStorage;
 import ai.labs.eddi.datastore.IResourceStorageFactory;
+import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.mongo.MongoResourceStorageFactory;
 import ai.labs.eddi.datastore.mongo.MongoTestBase;
 import ai.labs.eddi.datastore.postgres.PostgresResourceStorageFactory;
@@ -16,6 +22,7 @@ import ai.labs.eddi.datastore.postgres.PostgresTestBase;
 import ai.labs.eddi.datastore.serialization.DocumentBuilder;
 import ai.labs.eddi.datastore.serialization.JsonSerialization;
 import ai.labs.eddi.datastore.serialization.PersistenceMapperProducer;
+import ai.labs.eddi.engine.security.spaces.directory.UserDirectory;
 import org.bson.Document;
 import org.bson.types.ObjectId;
 import org.junit.jupiter.api.DisplayName;
@@ -33,6 +40,7 @@ import java.util.Date;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -42,7 +50,11 @@ import java.util.stream.Stream;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /**
  * GDPR erasure pseudonymises the erased person on configuration descriptors —
@@ -218,41 +230,147 @@ class ConfigurationOwnershipErasureParityTest extends MongoTestBase {
     }
 
     /**
-     * The documented limit (docs/gdpr-compliance.md, #1736): a versioned save and a
-     * delete that read a row before the pass and write after it are accepted,
-     * because they check the version only and the pass keeps it. Running the
-     * erasure again removes what they brought back.
+     * A rename, a versioned save and a delete that each read the row, and let the
+     * erasure run to completion before they write (#1736). None may put the name
+     * back, on the row it writes or on the history it leaves.
      */
     @ParameterizedTest(name = "{0}")
     @MethodSource("backends")
-    void aWriteReadBeforeThePassBringsTheNameBackUntilTheNextRun(Backend backend) throws Exception {
+    void aWriteReadBeforeThePassDoesNotBringTheNameBack(Backend backend) throws Exception {
         String collection = "ownership" + SEQ.incrementAndGet();
         var builder = new DocumentBuilder(SERIALIZATION);
         var store = new DescriptorStore<>(backend.factory(), builder, DocumentDescriptor.class, collection);
         IResourceStorage<DocumentDescriptor> raw = backend.factory().create(collection, builder, DocumentDescriptor.class);
         UnaryOperator<DocumentDescriptor> erase = d -> ConfigurationOwnershipGdprParticipant.pseudonymize(d, PRINCIPAL, PSEUDONYM);
-        String edited = backend.newId().get();
-        store.createDescriptor(edited, 1, descriptor(edited, 1, PRINCIPAL, Subjects.teamSpace("ops"), List.of()));
-        String removed = backend.newId().get();
-        store.createDescriptor(removed, 1, descriptor(removed, 1, PRINCIPAL, Subjects.teamSpace("ops"), List.of()));
-
-        var readForSave = raw.read(edited, 1);
-        var archive = raw.newHistoryResourceFor(readForSave, false);
-        var successor = raw.newResource(edited, 2, readForSave.getData());
+        Runnable pass = () -> {
+            try {
+                store.rewriteMatching(matches(PRINCIPAL), erase);
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+        };
+        // Looked at after every step: the next step's pass would clean up behind it.
+        List<String> leaks = new ArrayList<>();
+        String saved = namingThePerson(store, backend);
+        store.updateDescriptor(saved, 1, afterFirstRead(pass, d -> named(d, "saved")));
+        noteLeak(leaks, "save", backend, collection);
+        String renamed = namingThePerson(store, backend);
+        store.modifyDescriptor(renamed, 1, afterFirstRead(pass, d -> named(d, "renamed")));
+        noteLeak(leaks, "rename", backend, collection);
+        String old = namingThePerson(store, backend);
+        store.updateDescriptor(old, 1, d -> d);
+        store.rewriteDescriptor(old, 1, afterFirstRead(pass, d -> named(d, "history")));
+        noteLeak(leaks, "history", backend, collection);
+        String removed = namingThePerson(store, backend);
         var tombstone = raw.newHistoryResourceFor(raw.read(removed, 1), true);
-        assertEquals(2, store.rewriteMatching(matches(PRINCIPAL), erase));
-
-        raw.storeHistoryAndUpdate(archive, successor, 1);
+        pass.run();
         raw.storeHistoryAndRemove(tombstone, removed, 1);
+        noteLeak(leaks, "delete", backend, collection);
 
-        assertEquals(PRINCIPAL, store.readDescriptor(edited, 2).getOwnerId(), "the new version carries the name");
-        assertEquals(PRINCIPAL, raw.readHistory(edited, 1).getData().getOwnerId(), "so does the archive");
-        assertEquals(PRINCIPAL, raw.readHistory(removed, 1).getData().getOwnerId(), "and the tombstone");
+        assertEquals(List.of(), leaks, backend + ": these writes brought the name back");
+        assertEquals("saved", store.readDescriptor(saved, 2).getName());
+        assertEquals("renamed", store.readDescriptor(renamed, 1).getName());
+        assertEquals("history", store.readDescriptorWithHistory(old, 1).getName());
+        assertTrue(raw.readHistory(removed, 1).isDeleted());
+        assertNull(raw.read(removed, 1));
+    }
 
-        assertEquals(3, store.rewriteMatching(matches(PRINCIPAL), erase));
-        for (String row : backend.rawRows().apply(collection)) {
-            assertFalse(row.contains(PRINCIPAL), backend + ": a row still names the person: " + row);
+    private static void noteLeak(List<String> leaks, String step, Backend backend, String collection) throws Exception {
+        if (backend.rawRows().apply(collection).stream().anyMatch(row -> row.contains(PRINCIPAL))) {
+            leaks.add(step);
         }
+    }
+
+    private static String namingThePerson(DescriptorStore<DocumentDescriptor> store, Backend backend) throws Exception {
+        String id = backend.newId().get();
+        store.createDescriptor(id, 1, descriptor(id, 1, PRINCIPAL, Subjects.teamSpace("ops"), List.of()));
+        return id;
+    }
+
+    private static DocumentDescriptor named(DocumentDescriptor descriptor, String name) {
+        descriptor.setName(name);
+        return descriptor;
+    }
+
+    /**
+     * {@code change}, with {@code interruption} run between the row being read for
+     * the first attempt and that attempt's write.
+     */
+    private static UnaryOperator<DocumentDescriptor> afterFirstRead(Runnable interruption, UnaryOperator<DocumentDescriptor> change) {
+        AtomicBoolean interrupted = new AtomicBoolean();
+        return stored -> {
+            if (interrupted.compareAndSet(false, true)) {
+                interruption.run();
+            }
+            return change.apply(stored);
+        };
+    }
+
+    /**
+     * A revoke through the sharing service landing between another writer's read
+     * and its write stays revoked, whichever writer it is: a second sharing change
+     * on the same resource, a save that carries the descriptor read before the
+     * revoke forward, an in-place write of that copy, and one addressed at the
+     * version the save superseded.
+     */
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("backends")
+    void aRevokeSurvivesEveryConcurrentWriter(Backend backend) throws Exception {
+        var store = new DocumentDescriptorStore(backend.factory(), new DocumentBuilder(SERIALIZATION), mock(ConfigChangeRecorder.class));
+        ResourceAccessGuard guard = mock(ResourceAccessGuard.class);
+        when(guard.mayManageSharing(any())).thenReturn(true);
+        when(guard.stampModification(any())).thenAnswer(i -> DescriptorAccess.rebuildIndex(i.getArgument(0)));
+        var sharing = new ResourceSharingService(store, guard, mock(ConfigGraphResolver.class), mock(UserDirectory.class), null, null,
+                ConfigResourceTypes.of("llm", "ai.labs.llm"));
+        String bob = Subjects.user("bob");
+        String carol = Subjects.user("carol");
+
+        String id = backend.newId().get();
+        store.createDescriptor(id, 1, descriptor(id, 1, "alice", Subjects.teamSpace("ops"),
+                List.of(new ResourceGrant(bob, "VIEW", "alice", new Date()))), ChangeKind.NONE);
+
+        // Two sharing changes: Bob is revoked while Carol is being added.
+        AtomicBoolean revoking = new AtomicBoolean();
+        when(guard.stampModification(any())).thenAnswer(i -> {
+            if (revoking.compareAndSet(false, true)) {
+                assertEquals(List.of(id), sharing.revoke(id, bob, false).updatedIds());
+            }
+            return DescriptorAccess.rebuildIndex(i.getArgument(0));
+        });
+        assertEquals(List.of(id), sharing.share(id, carol, AccessLevel.VIEW, false).updatedIds());
+        assertEquals(List.of(carol), subjects(store.readDescriptor(id, 1)));
+
+        // In place, from a copy read before the revoke.
+        DocumentDescriptor stale = store.readDescriptor(id, 1);
+        sharing.revoke(id, carol, false);
+        store.setDescriptor(id, 1, named(stale, "synced"), ChangeKind.SYNC);
+        assertEquals(List.of(), subjects(store.readDescriptor(id, 1)));
+        assertEquals("synced", store.readDescriptor(id, 1).getName());
+
+        // A save, from a copy read before the revoke.
+        sharing.share(id, bob, AccessLevel.VIEW, false);
+        stale = store.readDescriptor(id, 1);
+        sharing.revoke(id, bob, false);
+        store.updateDescriptor(id, 1, named(stale, "saved"), ChangeKind.UPDATE);
+        DocumentDescriptor current = store.readDescriptor(id, 2);
+        assertEquals(List.of(), subjects(current));
+        assertEquals("saved", current.getName());
+        assertEquals(DescriptorAccess.buildIndex(current), current.getAccessIndex());
+        assertEquals(List.of(), subjects(store.readDescriptorWithHistory(id, 1)));
+
+        // In place on the version the save superseded.
+        stale.setGrants(List.of(new ResourceGrant(bob, "VIEW", "alice", new Date())));
+        store.setDescriptor(id, 1, stale, ChangeKind.SYNC);
+        assertEquals(List.of(), subjects(store.readDescriptorWithHistory(id, 1)));
+
+        // The current version only: nothing is written into history.
+        assertThrows(IResourceStore.ResourceModifiedException.class,
+                () -> store.modifyDescriptor(id, 1, d -> named(d, "late"), ChangeKind.RENAME));
+        assertEquals("saved", store.readDescriptorWithHistory(id, 1).getName());
+    }
+
+    private static List<String> subjects(DocumentDescriptor descriptor) {
+        return descriptor.getGrants().stream().map(ResourceGrant::getSubject).toList();
     }
 
     private static Map<String, List<String>> matches(String principal) {

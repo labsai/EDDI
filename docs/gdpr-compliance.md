@@ -434,12 +434,13 @@ each of their conversations, and every node drains its asynchronous writers — 
     holds what the pass read. The pass looks the rows up again until a round rewrites nothing, so a
     row written while it runs is rewritten when a later look-up sees it; after five rounds that still
     found work the step fails (`configurationOwnership` in `failedSteps`) and the erasure is to be
-    re-run. The pass does not lock out other writers: **a descriptor written after its last look-up
-    keeps what that write carried, even when the erasure reports success.** That includes an edit,
-    rename, share or delete that started from a copy read before the rewrite and finished after that
-    look-up, which can put the name back on a current or a historic version, and a configuration
-    created for, or shared with, the erased user at that moment. Erase while the user can no longer
-    sign in and nobody is changing their configurations, or run the erasure again afterwards: a
+    re-run. Every other write of a descriptor (an edit, a rename, a share, a revoke, a delete) is
+    likewise stored only on top of the row it read, and is worked out again when that row has
+    changed, so one that started from a copy read before the rewrite cannot put the name back, on a
+    current or a historic version. What the pass cannot rule out is a **new** reference: a
+    configuration created for, or newly shared with, the erased user after its last look-up keeps the
+    name even when the erasure reports success. Erase while the user can no longer sign in, or run
+    the erasure again afterwards: a
     repeat rewrites what it finds. The count is `additionalDeleted.configurationOwnership`.
 20. **Agent Health session outcomes** (`agentHealthOutcomes`) — **permanently deleted** by the
     `agentHealthOutcomes` participant: every session row whose user is the erased user. A row holds

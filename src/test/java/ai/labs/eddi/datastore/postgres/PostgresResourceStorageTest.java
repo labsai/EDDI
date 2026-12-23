@@ -577,14 +577,15 @@ class PostgresResourceStorageTest {
         var history = storage.newHistoryResourceFor(resource, true);
         PreparedStatement deleteStatement = mock(PreparedStatement.class);
         PreparedStatement tombstoneStatement = mock(PreparedStatement.class);
-        when(deleteStatement.executeUpdate()).thenReturn(1);
+        when(deleteStatement.executeQuery()).thenReturn(resultSet);
+        when(resultSet.next()).thenReturn(true);
+        when(resultSet.getString(1)).thenReturn("{\"name\":\"rewritten since it was read\"}");
         when(tombstoneStatement.executeUpdate()).thenReturn(1);
-        when(preparedStatement.executeUpdate()).thenReturn(1);
         // the delete is version-checked; the tombstone is the upsert that sets deleted
         when(connection.prepareStatement(
                 argThat((String sql) -> sql != null && sql.startsWith("DELETE FROM resources ") && sql.contains("AND version = ?"))))
                 .thenReturn(deleteStatement);
-        when(connection.prepareStatement(argThat((String sql) -> sql != null && sql.contains("DO UPDATE SET deleted = TRUE"))))
+        when(connection.prepareStatement(argThat((String sql) -> sql != null && sql.contains("deleted = TRUE"))))
                 .thenReturn(tombstoneStatement);
 
         storage.storeHistoryAndRemove(history, "11111111-1111-1111-1111-111111111111", 1);
@@ -597,8 +598,10 @@ class PostgresResourceStorageTest {
         // anything to tombstone (see storeHistoryAndRemove_writesNoTombstone...).
         // Each statement is its own mock, so each one's close is verified.
         InOrder statements = inOrder(deleteStatement, tombstoneStatement);
-        statements.verify(deleteStatement).executeUpdate();
-        // The tombstone must set the flag even over a row an update already archived.
+        statements.verify(deleteStatement).executeQuery();
+        // The tombstone must set the flag even over a row an update already archived,
+        // and hold what the delete removed rather than what its caller had read.
+        statements.verify(tombstoneStatement).setString(4, "{\"name\":\"rewritten since it was read\"}");
         statements.verify(tombstoneStatement).executeUpdate();
         verify(deleteStatement).close();
         verify(tombstoneStatement).close();
@@ -612,8 +615,7 @@ class PostgresResourceStorageTest {
         var history = storage.newHistoryResourceFor(resource, true);
         // the version-checked delete matches nothing and the live row is still there
         // (at v2)
-        when(preparedStatement.executeUpdate()).thenReturn(0);
-        when(resultSet.next()).thenReturn(true);
+        when(resultSet.next()).thenReturn(false, true);
 
         assertThrows(IResourceStore.ResourceModifiedException.class,
                 () -> storage.storeHistoryAndRemove(history, "11111111-1111-1111-1111-111111111111", 1));
@@ -621,7 +623,7 @@ class PostgresResourceStorageTest {
         // v1 stays ordinary history of a live resource: no tombstone is ever written.
         verify(connection).rollback();
         verify(connection, never()).commit();
-        verify(connection, never()).prepareStatement(argThat((String sql) -> sql.contains("DO UPDATE SET deleted = TRUE")));
+        verify(connection, never()).prepareStatement(argThat((String sql) -> sql.contains("deleted = TRUE")));
     }
 
     @Test
@@ -653,7 +655,7 @@ class PostgresResourceStorageTest {
         storage.storeHistoryAndRemove(history, "11111111-1111-1111-1111-111111111111", 1);
 
         // A tombstone here would put the erased resource's data back into the history.
-        verify(connection, never()).prepareStatement(argThat((String sql) -> sql.contains("DO UPDATE SET deleted = TRUE")));
+        verify(connection, never()).prepareStatement(argThat((String sql) -> sql.contains("deleted = TRUE")));
     }
 
     @Test
@@ -674,7 +676,9 @@ class PostgresResourceStorageTest {
         when(jsonSerialization.serialize(config)).thenReturn("{\"name\":\"value1\"}");
         var resource = storage.newResource("11111111-1111-1111-1111-111111111111", 1, config);
         var history = storage.newHistoryResourceFor(resource, true);
-        when(preparedStatement.executeUpdate()).thenReturn(1).thenThrow(new SQLException("connection lost"));
+        when(resultSet.next()).thenReturn(true);
+        when(resultSet.getString(1)).thenReturn("{\"name\":\"value1\"}");
+        when(preparedStatement.executeUpdate()).thenThrow(new SQLException("connection lost"));
 
         assertThrows(RuntimeException.class, () -> storage.storeHistoryAndRemove(history, "11111111-1111-1111-1111-111111111111", 1));
 
