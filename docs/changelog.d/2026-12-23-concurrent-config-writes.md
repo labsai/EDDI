@@ -30,3 +30,21 @@ waits up to 8 seconds, below the 10 seconds a replica has to answer the cluster 
 entries still in memory are rewritten, the user is marked as erased, and the step is reported:
 `logBuffer` in `failedSteps`, or `clusterStop` for another replica. Re-run the erasure once the
 database answers.
+
+## fix(agents): a refused agent delete ends no conversations (2026-12-23)
+
+**Repo:** EDDI (`fix/concurrent-config-writes`), issue 1571
+
+`DELETE /agentstore/agents/{id}?endAllActiveConversations=true` ended the conversations and then
+deleted. An update committing in between made the delete answer `409` with the conversations already
+gone. [`RestAgentStore`](../../src/main/java/ai/labs/eddi/configs/agents/rest/RestAgentStore.java) now
+deletes first, which the store refuses for a stale version, and ends the conversations afterwards,
+including those of a version deployed while the delete ran.
+
+**Behaviour change:** conversations that cannot be ended no longer stop the delete. It completes and
+the response carries `X-Conversations-Left-Open: true`. See
+[Deployment management](../deployment-management-of-agents.md).
+
+```decision-log
+| 2026-12-23 | An agent delete with `endAllActiveConversations=true` deletes first and ends the conversations after | Ending first could not be undone when the delete was then refused for a version saved meanwhile (issue 1571) | A cluster-wide lock on the agent for the length of the delete |
+```
