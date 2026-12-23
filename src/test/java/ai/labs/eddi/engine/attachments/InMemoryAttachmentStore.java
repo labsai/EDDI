@@ -9,6 +9,7 @@ import java.io.InputStream;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -479,6 +480,32 @@ public class InMemoryAttachmentStore implements IAttachmentStore {
                         && !e.lastAccessedAt().plus(Duration.ofDays(e.retentionDays())).isAfter(now))
                 .sorted(Comparator.comparing(LibraryEntry::lastAccessedAt).thenComparing(LibraryEntry::storageRef))
                 .skip(offset).limit(limit).toList();
+    }
+
+    @Override
+    public List<LibraryEntry> expiredOfTeam(String ownerKey, int teamRetentionDays, Instant now, int offset, int limit) {
+        throw new UnsupportedOperationException();
+    }
+
+    @Override
+    public List<LibraryEntry> teamDocumentsContributedBy(String contributor, int offset, int limit) {
+        throw new UnsupportedOperationException();
+    }
+
+    @Override
+    public long pseudonymizeTeamReferences(String userId, String pseudonym, boolean contributions) {
+        throw new UnsupportedOperationException();
+    }
+
+    @Override
+    public synchronized long revokeTeamGrants(String conversationId, Collection<String> keptOwnerKeys) {
+        return library.values().stream().filter(e -> e.scope() == OwnerScope.TEAM && !keptOwnerKeys.contains(e.ownerKey()))
+                .filter(e -> grants.getOrDefault(e.storageRef(), Set.of()).remove(conversationId)).count();
+    }
+
+    @Override
+    public long revokeGrantsOfTeam(String ownerKey) {
+        throw new UnsupportedOperationException();
     }
 
     @Override

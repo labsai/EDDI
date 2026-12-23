@@ -59,6 +59,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Event;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
+import org.bson.BsonNull;
 import org.bson.Document;
 import org.bson.conversions.Bson;
 import org.bson.types.ObjectId;
@@ -3064,11 +3065,109 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
                 new Document("$lte", List.of(expiresAt, Date.from(now))))));
         // A soft-removed document is the purge's (removedBefore): its grace period
         // keeps it restorable whatever its retention. A team's document is not expired
-        // here: its retention is the team's, which the store does not know.
+        // here: its retention is the team's (expiredOfTeam).
         Bson userOwned = Filters.eq("metadata." + META_OWNER_SCOPE, OwnerScope.USER.name());
         return entries(Filters.and(userOwned, ROOTS_ONLY, Filters.exists("metadata." + META_SAVED_AT),
                 Filters.eq("metadata." + META_REMOVED_AT, null), due),
                 Sorts.orderBy(Sorts.ascending("metadata." + META_LAST_ACCESSED_AT), Sorts.ascending("metadata." + META_STORAGE_REF)), offset, limit);
+    }
+
+    private static final Bson TEAM_OWNED = Filters.eq("metadata." + META_OWNER_SCOPE, OwnerScope.TEAM.name());
+
+    @Override
+    public List<LibraryEntry> expiredOfTeam(String ownerKey, int teamRetentionDays, Instant now, int offset, int limit) {
+        if (now == null) {
+            throw new IllegalArgumentException("Expiry is decided at a given time");
+        }
+        if (ownerKey == null) {
+            return List.of();
+        }
+        // The shorter of the two bounds that are set; null when neither is. $min
+        // ignores null.
+        Document own = new Document("$cond", List.of(new Document("$gt", List.of("$metadata." + META_RETENTION_DAYS, 0)),
+                "$metadata." + META_RETENTION_DAYS, new BsonNull()));
+        Document retention = new Document("$min", Arrays.asList(own, teamRetentionDays > 0 ? teamRetentionDays : new BsonNull()));
+        Document expiresAt = new Document("$add",
+                List.of("$metadata." + META_LAST_ACCESSED_AT, new Document("$multiply", List.of(retention, 86_400_000L))));
+        Bson due = Filters.expr(new Document("$and", List.of(new Document("$gt", List.of(retention, 0)),
+                new Document("$lte", List.of(expiresAt, Date.from(now))))));
+        return entries(Filters.and(libraryRoots(ownerKey), TEAM_OWNED, Filters.eq("metadata." + META_REMOVED_AT, null), due),
+                Sorts.orderBy(Sorts.ascending("metadata." + META_LAST_ACCESSED_AT), Sorts.ascending("metadata." + META_STORAGE_REF)), offset, limit);
+    }
+
+    @Override
+    public List<LibraryEntry> teamDocumentsContributedBy(String contributor, int offset, int limit) {
+        if (contributor == null) {
+            return List.of();
+        }
+        return entries(Filters.and(TEAM_OWNED, ROOTS_ONLY, Filters.eq("metadata." + META_CONTRIBUTED_BY, contributor)),
+                Sorts.ascending("_id"), offset, limit);
+    }
+
+    @Override
+    public long pseudonymizeTeamReferences(String userId, String pseudonym, boolean contributions) {
+        LibraryStoreSupport.requirePseudonym(userId, pseudonym);
+        replaceTeamReference(META_APPROVED_BY, userId, pseudonym);
+        replaceTeamReference(META_ON_BEHALF_OF, userId, pseudonym);
+        filesCollection.updateMany(Filters.and(TEAM_OWNED, Filters.eq("metadata." + META_USER_ID, userId)),
+                Updates.unset("metadata." + META_USER_ID));
+        // Last: it is what a retry finds the documents by.
+        return contributions
+                ? filesCollection.updateMany(Filters.and(TEAM_OWNED, Filters.eq("metadata." + META_CONTRIBUTED_BY, userId)),
+                        Updates.combine(Updates.set("metadata." + META_CONTRIBUTED_BY, pseudonym),
+                                Updates.unset("metadata." + META_UNFINISHED_ADD_FROM)))
+                        .getModifiedCount()
+                : 0;
+    }
+
+    private void replaceTeamReference(String field, String userId, String pseudonym) {
+        filesCollection.updateMany(Filters.and(TEAM_OWNED, Filters.eq("metadata." + field, userId)), Updates.set("metadata." + field, pseudonym));
+    }
+
+    @Override
+    public long revokeTeamGrants(String conversationId, Collection<String> keptOwnerKeys) {
+        if (conversationId == null) {
+            return 0;
+        }
+        Set<String> held = new LinkedHashSet<>();
+        for (Document grant : grantsCollection.find(Filters.eq(GRANT_CONVERSATION_ID, conversationId))
+                .projection(Projections.include(GRANT_STORAGE_REF))) {
+            if (grant.getString(GRANT_STORAGE_REF) != null) {
+                held.add(grant.getString(GRANT_STORAGE_REF));
+            }
+        }
+        List<ObjectId> heldIds = held.stream().filter(ObjectId::isValid).map(ObjectId::new).toList();
+        Bson teamRoots = Filters.and(TEAM_OWNED, ROOTS_ONLY,
+                Filters.nin("metadata." + META_OWNER_KEY, keptOwnerKeys == null ? List.of() : keptOwnerKeys),
+                Filters.or(Filters.eq("metadata." + META_GRANTS, conversationId), Filters.in("metadata." + META_STORAGE_REF, held),
+                        Filters.in("_id", heldIds)));
+        long withdrawn = 0;
+        for (GridFSFile root : primaryReadBucket.find(teamRoots)) {
+            filesCollection.updateOne(Filters.eq("_id", root.getObjectId()), Updates.pull("metadata." + META_GRANTS, conversationId));
+            removeGrant(canonicalRef(root), conversationId);
+            withdrawn++;
+        }
+        return withdrawn;
+    }
+
+    @Override
+    public long revokeGrantsOfTeam(String ownerKey) {
+        if (ownerKey == null) {
+            return 0;
+        }
+        long withdrawn = 0;
+        for (GridFSFile root : primaryReadBucket.find(Filters.and(libraryRoots(ownerKey), TEAM_OWNED))) {
+            // An empty array, as a file is born with.
+            long legacy = filesCollection
+                    .updateOne(Filters.and(Filters.eq("_id", root.getObjectId()), Filters.exists("metadata." + META_GRANTS + ".0")),
+                            Updates.set("metadata." + META_GRANTS, List.of()))
+                    .getModifiedCount();
+            long rows = grantsCollection.deleteMany(Filters.eq(GRANT_STORAGE_REF, canonicalRef(root))).getDeletedCount();
+            if (legacy + rows > 0) {
+                withdrawn++;
+            }
+        }
+        return withdrawn;
     }
 
     @Override

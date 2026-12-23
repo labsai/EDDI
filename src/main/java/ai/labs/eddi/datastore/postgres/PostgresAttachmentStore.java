@@ -2886,10 +2886,102 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
         int fallback = Math.max(0, libraryRetentionDays);
         // A soft-removed document is the purge's (removedBefore): its grace period
         // keeps it restorable whatever its retention. A team's document is not expired
-        // here: its retention is the team's, which the store does not know.
+        // here: its retention is the team's (expiredOfTeam).
         return entriesWhere(" AND owner_scope = 'USER' AND removed_at IS NULL AND COALESCE(retention_days, ?) > 0 "
                 + "AND COALESCE(last_accessed_at, saved_at) + COALESCE(retention_days, ?) * INTERVAL '1 day' <= ?",
                 "COALESCE(last_accessed_at, saved_at), storage_ref", limit, offset, fallback, fallback, now);
+    }
+
+    @Override
+    public List<LibraryEntry> expiredOfTeam(String ownerKey, int teamRetentionDays, Instant now, int offset, int limit) {
+        if (now == null) {
+            throw new IllegalArgumentException("Expiry is decided at a given time");
+        }
+        if (ownerKey == null) {
+            return List.of();
+        }
+        // The shorter of the two bounds that are set; LEAST ignores NULL and is NULL
+        // when neither is, which no comparison matches.
+        String retention = "LEAST(NULLIF(GREATEST(retention_days, 0), 0), NULLIF(?::int, 0))";
+        int team = Math.max(0, teamRetentionDays);
+        return entriesWhere(" AND owner_scope = 'TEAM' AND owner_key = ? AND removed_at IS NULL "
+                + "AND COALESCE(last_accessed_at, saved_at) + " + retention + " * INTERVAL '1 day' <= ?",
+                "COALESCE(last_accessed_at, saved_at), storage_ref", limit, offset, ownerKey, team, now);
+    }
+
+    @Override
+    public List<LibraryEntry> teamDocumentsContributedBy(String contributor, int offset, int limit) {
+        if (contributor == null) {
+            return List.of();
+        }
+        return entriesWhere(" AND owner_scope = 'TEAM' AND contributed_by = ?", "storage_ref", limit, offset, contributor);
+    }
+
+    @Override
+    public long pseudonymizeTeamReferences(String userId, String pseudonym, boolean contributions) {
+        LibraryStoreSupport.requirePseudonym(userId, pseudonym);
+        ensureSchema();
+        executeUpdate("UPDATE attachments SET approved_by = ? WHERE owner_scope = 'TEAM' AND approved_by = ?", pseudonym, userId);
+        executeUpdate("UPDATE attachments SET on_behalf_of = ? WHERE owner_scope = 'TEAM' AND on_behalf_of = ?", pseudonym, userId);
+        executeUpdate("UPDATE attachments SET user_id = NULL WHERE owner_scope = 'TEAM' AND user_id = ?", userId);
+        // Last: it is what a retry finds the documents by.
+        return contributions
+                ? executeUpdate("UPDATE attachments SET contributed_by = ? WHERE owner_scope = 'TEAM' AND contributed_by = ?", pseudonym, userId)
+                : 0;
+    }
+
+    @Override
+    public long revokeTeamGrants(String conversationId, Collection<String> keptOwnerKeys) {
+        if (conversationId == null) {
+            return 0;
+        }
+        // One statement, both shapes; the UPDATE locks the roots, as a grant does.
+        return revoke("""
+                WITH roots AS (
+                    UPDATE attachments SET grants = array_remove(grants, ?)
+                    WHERE owner_scope = 'TEAM' AND root_ref IS NULL AND NOT (owner_key = ANY(?))
+                      AND (grants @> ARRAY[?]::text[] OR storage_ref IN (SELECT storage_ref FROM attachment_grants WHERE conversation_id = ?))
+                    RETURNING storage_ref),
+                gone AS (DELETE FROM attachment_grants WHERE conversation_id = ? AND storage_ref IN (SELECT storage_ref FROM roots))
+                SELECT count(*) FROM roots""", conversationId, keptOwnerKeys == null ? List.<String>of() : keptOwnerKeys, conversationId,
+                conversationId,
+                conversationId);
+    }
+
+    @Override
+    public long revokeGrantsOfTeam(String ownerKey) {
+        if (ownerKey == null) {
+            return 0;
+        }
+        return revoke("""
+                WITH roots AS (
+                    UPDATE attachments SET grants = '{}'
+                    WHERE owner_scope = 'TEAM' AND root_ref IS NULL AND owner_key = ?
+                      AND (cardinality(grants) > 0 OR storage_ref IN (SELECT storage_ref FROM attachment_grants))
+                    RETURNING storage_ref),
+                gone AS (DELETE FROM attachment_grants WHERE storage_ref IN (SELECT storage_ref FROM roots))
+                SELECT count(*) FROM roots""", ownerKey);
+    }
+
+    /**
+     * Runs a grant withdrawal that answers with the number of documents affected.
+     */
+    private long revoke(String sql, Object... params) {
+        ensureSchema();
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+            for (int i = 0; i < params.length; i++) {
+                if (params[i] instanceof Collection<?> keys) {
+                    ps.setArray(i + 1, conn.createArrayOf("text", keys.toArray()));
+                } else {
+                    ps.setString(i + 1, (String) params[i]);
+                }
+            }
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? rs.getLong(1) : 0;
+            }
+        } catch (SQLException e) {
+            throw new RuntimeException("Failed to withdraw grants on team documents", e);
+        }
     }
 
     @Override
