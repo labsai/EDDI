@@ -14,13 +14,26 @@ import ai.labs.eddi.configs.properties.IUserMemoryStore;
 import ai.labs.eddi.configs.properties.model.UserMemoryEntry;
 import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.documents.index.DocumentIndexChunks;
+import ai.labs.eddi.engine.documents.job.DocumentJob;
+import ai.labs.eddi.engine.documents.job.InMemoryDocumentJobStore;
+import ai.labs.eddi.engine.documents.summary.SummaryRequest;
 import ai.labs.eddi.engine.documents.library.DocumentCardLifecycleListener;
 import ai.labs.eddi.engine.documents.library.DocumentCardWriter;
 import ai.labs.eddi.engine.documents.library.DocumentLibraryReaper;
 import ai.labs.eddi.engine.documents.library.LibraryIdentity;
+import ai.labs.eddi.engine.documents.library.TeamLibraryReaper;
+import ai.labs.eddi.engine.documents.library.audit.DocumentLibraryAudit;
+import ai.labs.eddi.engine.documents.library.gdpr.TeamContributionsGdprParticipant;
+import ai.labs.eddi.engine.documents.library.team.InMemoryTeamLibrarySettingsStore;
+import ai.labs.eddi.engine.documents.library.team.TeamLibraryLimits;
+import ai.labs.eddi.engine.documents.library.team.TeamLibrarySettingsService;
+import ai.labs.eddi.engine.documents.library.team.TeamLifecycleSettings.ContributorErasure;
+import ai.labs.eddi.engine.documents.library.team.TeamSpace;
+import ai.labs.eddi.engine.documents.library.team.TeamSpaceLookup;
 import ai.labs.eddi.engine.documents.library.gdpr.LibraryDocumentsGdprParticipant;
 import ai.labs.eddi.engine.documents.library.gdpr.LibraryPendingDeletesGdprParticipant;
 import ai.labs.eddi.engine.gdpr.UserDataExport;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
@@ -35,6 +48,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -1208,6 +1222,64 @@ public interface LibraryStoreContract {
 
         store().restore(LIB_KEY, root);
         assertEquals(LIB_KEY, store().ownerOf(root, ORIGIN).ownerKey());
+    }
+
+    /**
+     * A document's summaries are derived files of it and its summary jobs are keyed
+     * by its root, so each way a team library deletes a document on its own has to
+     * take both: a contributor's erasure under {@code delete}, team retention and
+     * an orphaned team.
+     */
+    @Test
+    default void theSummariesAndSummaryJobsOfATeamDocumentGoWithEveryWayItsLibraryDeletesIt() throws Exception {
+        TeamSpace contributed = TeamSpace.parse("engineering").orElseThrow();
+        TeamSpace retained = TeamSpace.parse("sales").orElseThrow();
+        TeamSpace orphaned = TeamSpace.parse("support").orElseThrow();
+        Instant now = Instant.now();
+        InMemoryDocumentJobStore jobs = new InMemoryDocumentJobStore();
+        Map<TeamSpace, String> roots = new LinkedHashMap<>();
+        for (TeamSpace team : List.of(contributed, retained, orphaned)) {
+            String contributor = team == contributed ? ERASED_USER : LIB_USER;
+            String root = store().store(text(team.path()), "text/plain", "report.txt", ORIGIN, "default", contributor).storageRef();
+            new SummaryRequest(SummaryRequest.VERSION, "llm", "agent-1", "AUTO", 1, 100, 1, 10, 100, 2, 2, 1, 1.0, "focus", List.of())
+                    .store(store(), root, ORIGIN);
+            store().storeDerived(text("a summary of " + team.path()), "text/plain", "summary.txt",
+                    Derivation.of(root, Derivation.Kind.SUMMARY, "u1"), ORIGIN);
+            store().promote(root, ORIGIN, new OwnerRef(OwnerScope.TEAM, team.ownerKey(), contributor), meta("report"));
+            jobs.create(DocumentJob.queued(OwnerScope.TEAM, team.ownerKey(), root, List.of(DocumentJob.Stage.SUMMARY), "cfg",
+                    DocumentJob.ActingAs.NOBODY, null, now));
+            assertEquals(2, lineageRows(root), "the summary request and the summary");
+            roots.put(team, root);
+        }
+        var register = new InMemoryTeamLibrarySettingsStore();
+        roots.keySet().forEach(team -> register.note(team.ownerKey(), team.spaceId()));
+        var settings = new TeamLibrarySettingsService(() -> register, () -> true, () -> new TeamLibraryLimits(500, 0, 365, false, 1));
+        DocumentLibraryAudit audit = mock(DocumentLibraryAudit.class);
+
+        new TeamContributionsGdprParticipant(this::store, settings, audit, id -> "gdpr-erased:k1:abc",
+                () -> Optional.of(ContributorErasure.DELETE)).erase(ERASED_USER);
+        jobs.deliverDeletions(rootDeletions());
+        assertTrue(store().getLibraryEntry(contributed.ownerKey(), roots.get(contributed)).isEmpty(), "contributor erasure");
+        assertEquals(0, lineageRows(roots.get(contributed)), "contributor erasure");
+        assertTrue(jobs.findByRoot(roots.get(contributed), 10).isEmpty(), "contributor erasure");
+        assertEquals(2, lineageRows(roots.get(retained)));
+        assertEquals(1, jobs.findByRoot(roots.get(retained), 10).size());
+
+        TeamSpaceLookup spaces = mock(TeamSpaceLookup.class);
+        when(spaces.lookup(anyString())).thenReturn(TeamSpaceLookup.State.EXISTS);
+        when(spaces.lookup(orphaned.spaceId())).thenReturn(TeamSpaceLookup.State.GONE);
+        setLastAccessed(roots.get(retained), now.minus(Duration.ofDays(366)));
+        var reaper = new DocumentLibraryReaper(store(), DocumentSettings.none(), new SimpleMeterRegistry(), Clock.fixed(now, ZoneOffset.UTC))
+                .withTeams(new TeamLibraryReaper(settings, spaces, audit, new SimpleMeterRegistry(), () -> 0));
+        // The first pass marks the gone team, the next one deletes its documents.
+        reaper.reap();
+        reaper.reap();
+        jobs.deliverDeletions(rootDeletions());
+        for (TeamSpace team : List.of(retained, orphaned)) {
+            assertTrue(store().getLibraryEntry(team.ownerKey(), roots.get(team)).isEmpty(), "reaper: " + team.path());
+            assertEquals(0, lineageRows(roots.get(team)), "reaper: " + team.path());
+            assertTrue(jobs.findByRoot(roots.get(team), 10).isEmpty(), "reaper: " + team.path());
+        }
     }
 
     @Test

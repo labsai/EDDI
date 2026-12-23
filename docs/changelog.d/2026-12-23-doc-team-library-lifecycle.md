@@ -24,6 +24,9 @@
   directory was in no team. No team could then ever be told to be gone, and an administrator's empty team search found
   nothing.
 
+A document's summaries and summary jobs go with it on each of these deletions; the two attachment store ITs now
+assert it (`LibraryStoreContract`).
+
 **Not in this change:** erasure of the workspace handoff records (WP-7.4), and what the Platform Operator says about
 team libraries (WP-5b.5).
 
