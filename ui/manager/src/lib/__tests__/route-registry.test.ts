@@ -65,6 +65,7 @@ describe("route registry", () => {
       "/manage/capabilities",
       "/manage/triggers",
       "/manage/workspaces",
+      "/manage/team-libraries",
       "/manage/linked-accounts",
     ]) {
       expect(paths).toContain(path);
