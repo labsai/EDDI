@@ -1396,6 +1396,15 @@ a:hover { opacity: 0.85; }
   background: var(--chat-text-accent);
 }
 
+/* With the link button on a phone, the message field takes a line of its own
+   above the buttons instead of being squeezed between them. */
+@media (max-width: 480px) {
+  .chat-input--link { flex-wrap: wrap; }
+  .chat-input--link > .chat-input__textarea,
+  .chat-input--link > .chat-input__secret-wrapper { order: -1; flex-basis: 100%; }
+  .chat-input--link > .chat-input__send { margin-inline-start: auto; }
+}
+
 /* The field that adds a file by link, above the composer. */
 .chat-link {
   display: flex;
@@ -1407,7 +1416,7 @@ a:hover { opacity: 0.85; }
 }
 .chat-link__row { display: flex; flex-wrap: wrap; gap: 6px; }
 .chat-link__input {
-  flex: 1 1 10rem;
+  flex: 1 1 7rem;
   min-width: 0;
   padding: 6px 10px;
   border: 1px solid var(--chat-input-border);

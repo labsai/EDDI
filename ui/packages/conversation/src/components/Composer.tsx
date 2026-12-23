@@ -673,7 +673,7 @@ export function Composer({
           <AttachLinkRow onAdd={handleAddLink} onClose={closeLink} />
         </Suspense>
       )}
-    <div className="chat-input">
+    <div className={attachments && limits.urlUploads ? "chat-input chat-input--link" : "chat-input"}>
       {attachments && (
       <>
       {/* Hidden file input for attachments */}

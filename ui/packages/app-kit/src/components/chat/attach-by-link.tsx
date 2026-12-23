@@ -131,7 +131,7 @@ export function AttachByLink({
               aria-invalid={invalid}
               aria-describedby={`${id}-note`}
               data-testid="attach-link-input"
-              className="h-9 min-w-0 flex-1 basis-40 rounded-md border border-input bg-background px-3 text-sm focus:outline-none focus:ring-2 focus:ring-ring"
+              className="h-9 min-w-0 flex-1 basis-28 rounded-md border border-input bg-background px-3 text-sm focus:outline-none focus:ring-2 focus:ring-ring"
             />
             <Button type="button" size="sm" onClick={add} disabled={!url.trim()} data-testid="attach-link-add">
               {say("conversation.attach.linkAdd")}
