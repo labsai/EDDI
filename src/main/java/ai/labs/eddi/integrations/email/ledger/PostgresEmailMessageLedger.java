@@ -7,6 +7,7 @@ package ai.labs.eddi.integrations.email.ledger;
 import ai.labs.eddi.datastore.postgres.PostgresSanitizingDataSource;
 import ai.labs.eddi.datastore.postgres.PostgresSchema;
 import io.quarkus.arc.DefaultBean;
+import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
@@ -30,6 +31,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
@@ -179,6 +181,8 @@ public class PostgresEmailMessageLedger implements IEmailMessageLedger {
     private final Instance<DataSource> dataSourceInstance;
     private volatile boolean schemaInitialized;
     private final AtomicBoolean lateIndexBuildStarted = new AtomicBoolean();
+    /** Opened on shutdown: a late index build waiting for its next retry ends. */
+    private final CountDownLatch stopping = new CountDownLatch(1);
 
     /**
      * Where the late index build runs: a virtual thread in production. A test swaps
@@ -189,6 +193,11 @@ public class PostgresEmailMessageLedger implements IEmailMessageLedger {
     @Inject
     public PostgresEmailMessageLedger(Instance<DataSource> dataSourceInstance) {
         this.dataSourceInstance = PostgresSanitizingDataSource.wrap(dataSourceInstance);
+    }
+
+    @PreDestroy
+    void stopLateIndexBuild() {
+        stopping.countDown();
     }
 
     private Connection connection() throws SQLException {
@@ -236,7 +245,7 @@ public class PostgresEmailMessageLedger implements IEmailMessageLedger {
         if (lateIndexBuildStarted.compareAndSet(false, true)) {
             DataSource dataSource = dataSourceInstance.get();
             indexBuildLauncher.accept(() -> PostgresLateIndexes.buildWithRetries(dataSource::getConnection, INDEX_LOCK_CLASS, LATE_INDEXES,
-                    "email ledger", "Thread reply caps and the mail log scan an integration's rows until then"));
+                    "email ledger", "Thread reply caps and the mail log scan an integration's rows until then", stopping));
         }
     }
 

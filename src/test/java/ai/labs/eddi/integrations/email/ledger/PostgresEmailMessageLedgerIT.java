@@ -13,12 +13,14 @@ import org.junit.jupiter.api.Test;
 import javax.sql.DataSource;
 import java.sql.Connection;
 import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.HashSet;
 import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -72,6 +74,29 @@ class PostgresEmailMessageLedgerIT extends PostgresTestBase
         }
         // A second build is a no-op, not an error.
         PostgresLateIndexes.build(dataSource::getConnection, 1, PostgresEmailMessageLedger.LATE_INDEXES);
+    }
+
+    @Test
+    @DisplayName("a build that keeps failing past the first retries is still retried, and completes once the database allows it")
+    void buildSucceedsAfterManyFailures() throws Exception {
+        try (Connection connection = dataSource.getConnection(); Statement statement = connection.createStatement()) {
+            statement.execute("DROP INDEX CONCURRENTLY IF EXISTS idx_email_ledger_integration_created");
+        }
+        int failures = PostgresLateIndexes.RETRY_DELAYS_MILLIS.length + 4;
+        var attempts = new AtomicInteger();
+
+        PostgresLateIndexes.buildWithRetries(() -> {
+            if (attempts.incrementAndGet() <= failures) {
+                throw new SQLException("too many connections", "53300");
+            }
+            return dataSource.getConnection();
+        }, 1, PostgresEmailMessageLedger.LATE_INDEXES, "email ledger", "scans", millis -> false);
+
+        assertEquals(failures + 1, attempts.get());
+        try (Connection connection = dataSource.getConnection()) {
+            assertEquals(Boolean.TRUE,
+                    PostgresLateIndexes.isValid(connection, PostgresEmailMessageLedger.TABLE, "idx_email_ledger_integration_created"));
+        }
     }
 
     @Override

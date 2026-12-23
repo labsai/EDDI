@@ -52,3 +52,12 @@ Closes #1577.
 - `eddi.cluster.signing.max-remembered-nonces`, when not set, follows `eddi.cluster.events.max-age`: 500,000 up to an
   hour as before, in proportion for a longer retention, at most 2,000,000 (some 400 MB of heap if it ever fills). A
   value that is set is used as it is.
+
+## fix(email): the PostgreSQL mail-log index build keeps retrying (2026-12-23)
+
+**Repo:** EDDI (`fix/continuation-epoch-and-groups`)
+
+Closes #1579. After its first three retries a failed background build waits 30 minutes, then twice as long each time up
+to six hours, until it succeeds or the node stops; it used to give up until the next restart. One WARN, then one INFO
+line per attempt. The Agent Health event index is built by the same code and gains the same retries.
+See [Email integration](../email-integration.md).
