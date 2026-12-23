@@ -39,3 +39,16 @@ Closes #1578. The built-in VERIFY prompt now shows each task's id and asks for i
 of a task under review settles that task, so two tasks with the same label can be judged apart. An entry without a known
 id is matched by its label exactly as before, fail-closed for a shared one. Custom prompts keep working unchanged and
 may use `{task.id}`. See [Group conversations](../group-conversations.md).
+
+## fix(cluster): a full nonce cache no longer loses an erasure mark (2026-12-23)
+
+**Repo:** EDDI (`fix/continuation-epoch-and-groups`)
+
+Closes #1577.
+
+- An event refused only because the nonce replay cache is full triggered a cache resync, which does not repair what is
+  in no cache. Handlers registered with the new `IClusterEventBus.subscribeIdempotent` now receive such an event itself;
+  the audit ledger's mark for an erased user is the only one. An expired or badly signed event still reaches no handler.
+- `eddi.cluster.signing.max-remembered-nonces`, when not set, follows `eddi.cluster.events.max-age`: 500,000 up to an
+  hour as before, in proportion for a longer retention, at most 2,000,000 (some 400 MB of heap if it ever fills). A
+  value that is set is used as it is.

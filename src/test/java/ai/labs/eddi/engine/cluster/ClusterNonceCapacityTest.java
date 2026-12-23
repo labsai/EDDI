@@ -213,6 +213,19 @@ class ClusterNonceCapacityTest {
     }
 
     @Test
+    @DisplayName("unset, the capacity follows the event retention: never below 500,000, bounded above; a configured one is taken as it is")
+    void capacityFollowsTheEventRetention() {
+        ClusterSigningConfig config = ClusterSigningConfig.of(KEY, List.of(), true, WINDOW);
+        assertEquals(500_000L, config.maxRememberedNonces(), "the default hour keeps the limit it had");
+        assertEquals(500_000L, config.withEventsMaxAge(Duration.ofMinutes(5)).maxRememberedNonces(), "a short retention does not lower it");
+        assertEquals(1_500_000L, config.withEventsMaxAge(Duration.ofHours(3)).maxRememberedNonces());
+        assertEquals(ClusterSigningConfig.MAX_DERIVED_NONCES, config.withEventsMaxAge(Duration.ofDays(3650)).maxRememberedNonces());
+        assertEquals(7L, config.withMaxRememberedNonces(7).maxRememberedNonces());
+        assertEquals(5_000_000L, config.withMaxRememberedNonces(5_000_000L).maxRememberedNonces());
+        assertEquals(1_500_000L, config.withEventsMaxAge(Duration.ofHours(3)).withMaxRememberedNonces(0).maxRememberedNonces());
+    }
+
+    @Test
     @DisplayName("the capacity defaults when it is not positive")
     void nonPositiveCapacityDefaults() {
         ClusterMessageSigner signer = signer(0);

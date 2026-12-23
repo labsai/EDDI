@@ -209,7 +209,8 @@ public class AuditClusterSupport implements IAuditClusterSupport {
     @Override
     public void onUserErased(Consumer<String> userIdHashHandler) {
         if (isClustered()) {
-            events.get().subscribe(ClusterEvent.GDPR_USER_ERASED, event -> {
+            // Idempotent: it marks the user as erased, and no resync would do that later.
+            events.get().subscribeIdempotent(ClusterEvent.GDPR_USER_ERASED, event -> {
                 String hash = userIdHashOf(event);
                 if (hash != null) {
                     userIdHashHandler.accept(hash);
