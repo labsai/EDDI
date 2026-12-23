@@ -27,6 +27,8 @@ while its caller got no answer. Behind a proxy that is a 502.
   from SIGTERM on.
 - `scripts/cluster-demo/demo.py` sets `eddi.vault.allow-plaintext-remote-hosts` for its nodes. The mock LLM is
   plain `http`, so the vault refused its made-up key and every scenario that needs a model call failed.
+- Scenario 13 of the demo expected a fenced turn to be replayable. Its caller is answered 409 and told to retry, so the
+  replay is refused since the dead letter is marked `answeredRetry`; the demo, its README and `docs/clustering.md` say so.
 - `GracefulShutdownIT` sends a real SIGTERM and requires answers through the grace. A unit test pins the
   two properties.
 
