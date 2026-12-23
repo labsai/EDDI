@@ -65,7 +65,7 @@ curl -X POST http://localhost:7070/mcpcallsstore/mcpcalls/discover-tools \
 | `timeoutMs` | number | `30000` | Per-operation timeout. |
 | `toolsWhitelist` | list | — | If non-empty, only these server-advertised tool names are exposed. |
 | `toolsBlacklist` | list | — | Server-advertised tool names to drop. |
-| `exposeResources` | boolean | `false` | Synthesizes `<name>_list_resources` / `<name>_read_resource`. |
+| `exposeResources` | boolean | `false` | Synthesizes `<name>_list_resources` / `<name>_read_resource`. In the Manager: *Tool Governance* → *Let agents read the server's resources*. |
 
 > **`toolsWhitelist` is not a security boundary.** It is context-window
 > management. It governs names the *server* advertises, and it deliberately does

@@ -104,6 +104,8 @@ export interface McpCallsConfig {
   timeoutMs?: number;
   toolsWhitelist?: string[];
   toolsBlacklist?: string[];
+  /** Give the agent two extra tools that list and read the server's MCP resources. Absent or false: none. */
+  exposeResources?: boolean;
   mcpCalls?: McpCall[];
 }
 
@@ -1212,7 +1214,8 @@ export function McpCallsEditor({
         icon={ShieldCheck}
         defaultOpen={
           (data.toolsWhitelist?.length ?? 0) > 0 ||
-          (data.toolsBlacklist?.length ?? 0) > 0
+          (data.toolsBlacklist?.length ?? 0) > 0 ||
+          data.exposeResources === true
         }
         forceOpen={hasDiscovered}
       >
@@ -1288,6 +1291,27 @@ export function McpCallsEditor({
           placeholder="tool_name"
           testId="tools-blacklist"
         />
+        <label className="flex items-start gap-2 text-xs">
+          <input
+            type="checkbox"
+            checked={data.exposeResources === true}
+            onChange={(e) => update({ exposeResources: e.target.checked })}
+            disabled={readOnly}
+            className="mt-0.5 h-4 w-4 shrink-0 rounded border-input accent-primary"
+            data-testid="mcp-expose-resources"
+          />
+          <span>
+            <span className="font-medium text-foreground/80">
+              {t("mcpcallsEditor.exposeResources", "Let agents read the server's resources")}
+            </span>
+            <span className="block text-[11px] text-muted-foreground">
+              {t(
+                "mcpcallsEditor.exposeResourcesHint",
+                "Adds two tools that list and read the documents the server publishes. Off by default. The whitelist and blacklist do not apply to them.",
+              )}
+            </span>
+          </span>
+        </label>
       </McpSection>
 
       {/* Pipeline Calls */}
