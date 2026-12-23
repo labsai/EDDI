@@ -15,6 +15,10 @@ email gate of its own, so the members' tool calls and rule-driven calls ran with
 - **Discussion (`GroupConversation.emailApprovalGate`).** Written with the discussion's first write, set once. The member
   start, every member turn, a follow-up and a nested group's discussion get it from there (`MemberTurnExecutor`,
   `GroupLifecycleOps`), so the existing tool overlay and rule-call refusal apply to them unchanged.
+- **Follow-up pauses (`GroupLifecycleOps`, `GroupConversationService.rejectGatedFollowUpPause`).** A follow-up did not
+  handle a member's approval pause: the pending text became the answer and the member stayed paused. In a gated
+  discussion the group now rejects the call as a phase turn does, and cancels a pause that yields no answer. Without a
+  gate a follow-up behaves as before.
 - **Schema version 11.** The field is read again when a paused discussion resumes. An older node that re-saved the
   document would drop the gate, so it must refuse the document instead.
 - Docs: `docs/email-integration.md`, `docs/scheduling.md`, `docs/group-conversations.md`.
@@ -35,15 +39,17 @@ email gate of its own, so the members' tool calls and rule-driven calls ran with
 
 `EmailApprovalGateTest` (`Discussions`), `RestGroupWorkspaceTest`, `TeamCadenceServiceTest` (gate handed on, unreadable
 fails closed, none without a gate), `GroupConversationServiceExtendedTest` (in the first write and on every member start),
-`GroupConversationServiceTest` (follow-up), `MemberTurnExecutorTest` (start, first and later turn, nested group),
+`GroupConversationServiceTest` (follow-up and its pauses), `MemberTurnExecutorTest` (start, first and later turn, nested group),
 `GroupConversationSchemaMigrationsTest`, `GroupEmailGatePersistenceTest` (the real MongoDB and PostgreSQL stores).
 Each link (create, fire, discussion, member start, member turn, follow-up, nested group, unreadable gate, schema version)
 was mutation-checked: removed on its own, a test fails.
 
 ### What's next
 
-- **A cadence no mail touched that pulls a backlog task a mail filed** runs a tainted discussion without a gate: the task
-  stores the taint, not a gate.
+- **A cadence no mail touched that pulls a tainted backlog task** runs a tainted discussion without a gate: a task stores
+  the taint, not a gate. That covers a task a mail filed, a task a gated cadence pulled and put back unfinished, and
+  work a gated discussion handed to another team. Gating those runs would take the tools from cadences people added, so
+  it is a product decision.
 - Cadences a mail-tainted turn added before this fix have the taint and no gate, and still fire ungated until a tainted
   edit gates them or they are added again. They cannot be told from a cadence that a mail-started turn merely fired or
   enabled, which #1707 deliberately leaves ungated.

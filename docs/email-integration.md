@@ -961,7 +961,8 @@ everything the one before it does.
   next to `origin`) and hands it to the start and to every turn of each member conversation, to follow-ups, to a leg
   resumed after a pause and to the discussions of nested groups. A gate that cannot be read fails closed.
   **In a group this means refused, not paused:** no person decides a member's tool call, so the group rejects it at once
-  and the member answers without the tool; rule-driven calls are refused as anywhere else. A cadence added by mail
+  and the member answers without the tool (one that asks for another gated tool instead is skipped, and a follow-up to
+  it fails); rule-driven calls are refused as anywhere else. A cadence added by mail
   therefore runs as a discussion without tools. To let it work with tools, delete it and have a person add it again. An
   action a phase runs on a result a person approved (`onApproved`) still runs.
 

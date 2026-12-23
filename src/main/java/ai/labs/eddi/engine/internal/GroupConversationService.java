@@ -38,6 +38,7 @@ import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.DiscussionPhase
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.DiscussionStyle;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.GroupMember;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.PhaseType;
+import ai.labs.eddi.configs.groups.model.GroupConversation.TurnOutcome;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.ProtocolConfig;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.TurnOrder;
 import ai.labs.eddi.configs.hitl.HitlGranularity;
@@ -3448,6 +3449,32 @@ public class GroupConversationService implements IGroupConversationService, User
                                                       DiscussionPhase phase, TranscriptEntryType entryType,
                                                       String targetAgentId) {
         return memberTurnExecutor.tryResolveMemberToolPause(member, gc, convId, timeoutSeconds, phaseIdx, phase, entryType, targetAgentId);
+    }
+
+    /**
+     * A follow-up turn of a discussion under the email approval gate paused for
+     * approval: handled as a phase turn's pause. The group rejects a gated tool
+     * call and the member answers without it; any other pause, or a rejection that
+     * yields no answer, is cancelled so the member stays usable.
+     *
+     * @return the member's signed answer, or {@code null} for none
+     */
+    public TranscriptEntry rejectGatedFollowUpPause(GroupConversation gc, String agentId, String displayName, String convId,
+                                                    SimpleConversationMemorySnapshot paused, int timeoutSeconds) {
+        var member = new GroupMember(agentId, displayName, null, null);
+        var phase = new DiscussionPhase("Follow-up", PhaseType.OPINION);
+        if ("TOOL_CALL".equals(paused.getHitlPauseType())) {
+            TranscriptEntry answer = memberTurnExecutor.tryResolveMemberToolPause(member, gc, convId, timeoutSeconds, -1, phase,
+                    TranscriptEntryType.FOLLOW_UP, null);
+            // The resumed run spent on this discussion after the turn's own spend was
+            // charged.
+            chargeTeamBudget(gc);
+            if (answer != null) {
+                return answer.outcome() == TurnOutcome.FAILED ? null : answer;
+            }
+        }
+        memberTurnExecutor.handleMemberPause(member, gc, convId, -1, phase, null, null);
+        return null;
     }
 
     private TranscriptEntry handleMemberPause(GroupMember member, GroupConversation gc, String convId,
