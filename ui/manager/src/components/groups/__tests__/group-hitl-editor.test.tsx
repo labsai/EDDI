@@ -177,6 +177,34 @@ describe("GroupHitlEditor", () => {
       expect(saved().hitlConfig).toEqual({ stoppedRunKeepsFinishedTasks: true });
     });
 
+    it("saves them together with the review settings, and either one's invalid value blocks the save", () => {
+      render(
+        makeConfig({
+          phases: [phase("Synthesis", true)],
+          hitlConfig: {
+            timeoutPolicy: "WAIT_INDEFINITELY",
+            granularity: "PHASE",
+            review: { phaseCategories: { Synthesis: "a.b" } },
+          },
+        }),
+      );
+      const save = screen.getByTestId("group-hitl-save");
+      const paused = screen.getByTestId("group-hitl-max-paused");
+      const category = screen.getByTestId("group-hitl-category-Synthesis");
+
+      fireEvent.change(paused, { target: { value: "11" } });
+      expect(save).toBeDisabled();
+      fireEvent.change(paused, { target: { value: "2" } });
+      fireEvent.change(category, { target: { value: "Not Valid" } });
+      expect(save).toBeDisabled();
+      fireEvent.change(category, { target: { value: "c.d" } });
+      fireEvent.click(save);
+      expect(saved().hitlConfig).toMatchObject({
+        maxPausedCadenceRuns: 2,
+        review: { phaseCategories: { Synthesis: "c.d" } },
+      });
+    });
+
     it("refuses a number the backend refuses", () => {
       render(makeConfig());
       fireEvent.change(screen.getByTestId("group-hitl-max-paused"), { target: { value: "11" } });
