@@ -1793,7 +1793,7 @@
       "libraryScopes": "에이전트가 저장한 문서를 볼 수 있는 사람",
       "libraryScopeSelf": "사용자(이 에이전트를 통해서만)",
       "libraryScopeGlobal": "사용자(자신의 모든 에이전트를 통해)",
-      "libraryScopeTeam": "팀과 관리자(사용자가 하나씩 확인)",
+      "libraryScopeTeam": "팀과 관리자(문서마다 사용자가 확인)",
       "libraryScopesHint": "아무것도 선택하지 않으면 배포 기본값(설정하지 않으면 이 에이전트만)이 적용됩니다.",
       "libraryTeams": "사용할 수 있는 팀 라이브러리",
       "libraryTeamsHint": "팀에 속한 사용자에게만 적용됩니다. 에이전트가 문서를 추가하게 하려면 위의 팀 옵션도 선택하세요.",

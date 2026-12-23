@@ -1811,7 +1811,7 @@
       "libraryScopes": "Quem vê o que o agente salva",
       "libraryScopeSelf": "O usuário, somente por este agente",
       "libraryScopeGlobal": "O usuário, por todos os seus agentes",
-      "libraryScopeTeam": "Uma equipe e os administradores (o usuário confirma cada um)",
+      "libraryScopeTeam": "Uma equipe e os administradores (o usuário confirma cada documento)",
       "libraryScopesHint": "Se nada estiver marcado, vale o padrão da implantação (somente este agente se não definido).",
       "libraryTeams": "Bibliotecas de equipe que ele pode usar",
       "libraryTeamsHint": "Somente para usuários que estão na equipe. Para o agente adicionar documentos, marque também a opção de equipe acima.",

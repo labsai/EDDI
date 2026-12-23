@@ -1793,7 +1793,7 @@
       "libraryScopes": "エージェントが保存した文書を見られる人",
       "libraryScopeSelf": "ユーザー（このエージェント経由のみ）",
       "libraryScopeGlobal": "ユーザー（自分のすべてのエージェント経由）",
-      "libraryScopeTeam": "チームと管理者（ユーザーが 1 件ずつ確認）",
+      "libraryScopeTeam": "チームと管理者（1件ごとにユーザーが確認）",
       "libraryScopesHint": "何も選ばない場合はデプロイのデフォルト（未設定ならこのエージェントのみ）が使われます。",
       "libraryTeams": "利用できるチームライブラリ",
       "libraryTeamsHint": "チームに属するユーザーだけが対象です。エージェントに追加させるには、上のチームの項目も選んでください。",

@@ -1811,7 +1811,7 @@
       "libraryScopes": "Quién ve lo que guarda el agente",
       "libraryScopeSelf": "El usuario, solo a través de este agente",
       "libraryScopeGlobal": "El usuario, a través de todos sus agentes",
-      "libraryScopeTeam": "Un equipo y los administradores (el usuario confirma cada uno)",
+      "libraryScopeTeam": "Un equipo y los administradores (el usuario confirma cada documento)",
       "libraryScopesHint": "Si no se marca nada, se aplica el valor predeterminado del despliegue (solo este agente si no se define).",
       "libraryTeams": "Bibliotecas de equipo que puede usar",
       "libraryTeamsHint": "Solo para usuarios que están en el equipo. Para que el agente añada documentos, marque también la opción de equipo de arriba.",
