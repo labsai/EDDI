@@ -7,6 +7,7 @@ import { server } from "@eddi/app-kit/test/mocks/server";
 import { api } from "@eddi/app-kit/lib/api-client";
 import { changeHeaders } from "@eddi/app-kit/lib/api/change-note";
 import { useChangeNote } from "@/hooks/use-change-note";
+import { uploadSourceFile } from "@/lib/api/ingestion-sources";
 import { ChangeNoteField } from "@eddi/app-kit/components/shared/change-note-field";
 import { ChangeNotePrompt } from "@eddi/app-kit/components/shared/change-note-prompt";
 import { AlertDialog } from "@eddi/app-kit/components/ui/alert-dialog";
@@ -241,6 +242,24 @@ describe("ChangeNotePrompt", () => {
     await userEvent.click(screen.getByTestId("change-note-confirm"));
     await action;
     expect(written).toHaveLength(1);
+  });
+
+  it("asks for a file upload too, which has a transport of its own", async () => {
+    const notes: (string | null)[] = [];
+    server.use(
+      http.post("*/ragstore/rags/:id/sources/:sourceId/files", ({ request }) => {
+        const note = request.headers.get("X-EDDI-Change-Note");
+        notes.push(note);
+        return note
+          ? HttpResponse.json({ stored: [{ id: "f1" }], rejected: [] })
+          : new HttpResponse(REFUSAL, { status: 400, headers: { "Content-Type": "text/plain" } });
+      }),
+    );
+    wrap(<ChangeNotePrompt client="manager" />);
+    const upload = uploadSourceFile("kb1", "src1", 1, new File(["x"], "a.txt"));
+    await userEvent.type(await screen.findByTestId("change-note-input"), "handbook{Enter}");
+    expect((await upload).stored).toHaveLength(1);
+    expect(notes).toEqual([null, "handbook"]);
   });
 
   it("leaves any other refusal alone", async () => {

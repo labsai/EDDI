@@ -293,9 +293,16 @@ function originLabel(t: TFunction, origin: ConfigChangeOrigin): string {
   return labels[origin] ?? origin;
 }
 
+/** EDDI's own apps by the name the user sees; any other client says its own. */
+function clientName(t: TFunction, client: string): string {
+  if (client === "manager") return t("nav.modeManager", "Manager");
+  if (client === "workforce") return t("nav.modeWorkforce", "Workforce");
+  return client;
+}
+
 function detailsOf(t: TFunction, change: ConfigChange): string[] {
   const details: string[] = [];
-  if (change.client) details.push(t("changeHistory.client", "Made with: {{client}}", { client: change.client }));
+  if (change.client) details.push(t("changeHistory.client", "Made with: {{client}}", { client: clientName(t, change.client) }));
   if (change.via) details.push(change.via);
   if (change.restoredFrom !== undefined) {
     details.push(t("changeHistory.restoredFrom", "Restores v{{version}}", { version: change.restoredFrom }));

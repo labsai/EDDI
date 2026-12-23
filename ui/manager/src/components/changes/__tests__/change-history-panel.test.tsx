@@ -101,6 +101,15 @@ describe("ChangeHistoryPanel", () => {
     expect(rows[1]).toHaveTextContent("Unknown person");
   });
 
+  it("names EDDI's own apps as the user knows them, and any other client as it calls itself", async () => {
+    answer([row({ client: "workforce" }), row({ kind: "CREATE", client: "ci-script" })]);
+    renderPanel();
+    await open();
+    const rows = await screen.findAllByTestId("change-history-row");
+    expect(rows[0]).toHaveTextContent("Made with: Workforce");
+    expect(rows[1]).toHaveTextContent("Made with: ci-script");
+  });
+
   it("explains an empty history", async () => {
     answer([]);
     renderPanel();
