@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { platformConfigForType, adoptStoredVersion, emptiesSenderAllowlist } from "@/lib/channel-platform-config";
+import type { ChannelTarget } from "@/lib/api/channels";
+import { platformConfigForType, adoptStoredVersion,
+  adoptionConflicts, carriedBaseKeys, emptiesSenderAllowlist } from "@/lib/channel-platform-config";
 
 describe("emptiesSenderAllowlist", () => {
   it("is true only when a non-empty stored allowlist would be saved empty", () => {
@@ -332,5 +334,151 @@ describe("adoptStoredVersion — a channel type switched away from email", () =>
     const merged = adoptStoredVersion(draft, base, stored) as unknown as Record<string, unknown>;
 
     expect(merged).not.toHaveProperty("emailControl");
+  });
+});
+
+describe("adoptStoredVersion — sender lists on a page seeded from another type", () => {
+  it("keeps the lists typed after a switch to email, which only a stored email integration applies on its own", () => {
+    const base = { name: "n", channelType: "webhook", platformConfig: {} as Record<string, string> };
+    const draft = { name: "n", channelType: "email", platformConfig: { senderAllowlist: "bob@partner.com" } as Record<string, string> };
+    expect(adoptStoredVersion(draft, base, base).platformConfig.senderAllowlist).toBe("bob@partner.com");
+  });
+});
+
+describe("adoptionConflicts", () => {
+  const target = (name: string, extra: Partial<ChannelTarget> = {}): ChannelTarget => ({
+    name, type: "AGENT", targetId: `agent-${name}`, triggers: [], observeMode: false, observeConfig: null, approvalPolicy: "actions", ...extra,
+  });
+  const keys = { draftKeys: ["k1", "k2"], baseKeys: ["k1", "k2"] };
+  const base = [target("a"), target("b")];
+
+  it("names a target the store dropped and the draft keeps, also when it was renamed in the draft", () => {
+    expect(adoptionConflicts([target("a"), { ...target("b"), name: "b2" }], base, [target("a")], keys, true)).toEqual({ removed: ["b2"], replaced: [] });
+  });
+
+  it("says nothing when both sides made the same rename, and still takes the stored policy", () => {
+    const renamed = [target("a"), { ...target("b"), name: "b2" }];
+    const stored = [target("a"), { ...target("b"), name: "b2", approvalPolicy: "everyTurn" as const }];
+    expect(adoptionConflicts(renamed, base, stored, keys, true)).toEqual({ removed: [], replaced: [] });
+    const config = { name: "n", channelType: "email", platformConfig: {} as Record<string, string> };
+    const merged = adoptStoredVersion({ ...config, targets: renamed }, { ...config, targets: base }, { ...config, targets: stored }, keys);
+    expect(merged.targets[1]!.approvalPolicy).toBe("everyTurn");
+  });
+
+  it("does not take another target's policy for a card renamed to that target's name", () => {
+    // a and b use one agent. The user removed b and renamed a to b; the store dropped a and kept b.
+    const strict = target("a", { targetId: "shared", approvalPolicy: "everyTurn", allowedSenders: ["bob@x.com"] });
+    const loose = target("b", { targetId: "shared", approvalPolicy: "none" });
+    const config = { name: "n", channelType: "email", platformConfig: {} as Record<string, string> };
+    const draft = [{ ...strict, name: "b" }];
+    const identity = { draftKeys: ["k1"], baseKeys: ["k1", "k2"] };
+    const merged = adoptStoredVersion({ ...config, targets: draft }, { ...config, targets: [strict, loose] }, { ...config, targets: [loose] }, identity);
+    expect(merged.targets).toEqual(draft);
+    expect(adoptionConflicts(draft, [strict, loose], [loose], identity, true)).toEqual({ removed: ["b"], replaced: [] });
+  });
+
+  it("does not take the policy of a target that got the card's old name meanwhile", () => {
+    // Both renamed b to c; the store then renamed a, on the same agent, to b.
+    const a = target("a", { targetId: "shared", approvalPolicy: "none" });
+    const b = target("b", { targetId: "shared", approvalPolicy: "everyTurn", allowedSenders: ["bob@x.com"] });
+    const config = { name: "n", channelType: "email", platformConfig: {} as Record<string, string> };
+    const draft = [a, { ...b, name: "c" }];
+    const stored = [{ ...a, name: "b" }, { ...b, name: "c" }];
+    const merged = adoptStoredVersion({ ...config, targets: draft }, { ...config, targets: [a, b] }, { ...config, targets: stored }, keys);
+    expect(merged.targets[1]).toMatchObject({ name: "c", approvalPolicy: "everyTurn", allowedSenders: ["bob@x.com"] });
+    expect(adoptionConflicts(draft, [a, b], stored, keys, true)).toEqual({ removed: ["a"], replaced: [] });
+  });
+
+  it("does not take another target's policy when both were renamed to the same new name", () => {
+    // The user renamed a to c. The store removed a and renamed b, on the same agent, to c.
+    const strict = target("a", { targetId: "shared", approvalPolicy: "everyTurn", allowedSenders: ["bob@x.com"] });
+    const loose = target("b", { targetId: "shared", approvalPolicy: "none" });
+    const config = { name: "n", channelType: "email", platformConfig: {} as Record<string, string> };
+    const draft = [{ ...strict, name: "c" }, loose];
+    const stored = [{ ...loose, name: "c" }];
+    const merged = adoptStoredVersion({ ...config, targets: draft }, { ...config, targets: [strict, loose] }, { ...config, targets: stored }, keys);
+    expect(merged.targets[0]).toEqual(draft[0]);
+    expect(adoptionConflicts(draft, [strict, loose], stored, keys, true)).toEqual({ removed: ["c", "b"], replaced: [] });
+  });
+
+  it("does not take the policy of a target added under the card's new name while the card's own is still stored", () => {
+    const strict = target("a", { targetId: "shared", approvalPolicy: "everyTurn" });
+    const added = target("c", { targetId: "shared", approvalPolicy: "none" });
+    const config = { name: "n", channelType: "email", platformConfig: {} as Record<string, string> };
+    const identity = { draftKeys: ["k1"], baseKeys: ["k1"] };
+    const draft = [{ ...strict, name: "c" }];
+    const merged = adoptStoredVersion({ ...config, targets: draft }, { ...config, targets: [strict] }, { ...config, targets: [strict, added] }, identity);
+    expect(merged.targets).toEqual(draft);
+    expect(adoptionConflicts(draft, [strict], [strict, added], identity, true)).toEqual({ removed: ["c"], replaced: [] });
+  });
+
+  it("takes the policy stored with the same agent change, and names one that replaced the user's", () => {
+    const moved = { ...target("b"), targetId: "agent-new" };
+    const stored = [target("a"), { ...moved, approvalPolicy: "everyTurn" as const }];
+    const config = { name: "n", channelType: "email", platformConfig: {} as Record<string, string> };
+    const merge = (draft: ChannelTarget[]) =>
+      adoptStoredVersion({ ...config, targets: draft }, { ...config, targets: base }, { ...config, targets: stored }, keys).targets[1]!.approvalPolicy;
+    expect(merge([target("a"), moved])).toBe("everyTurn");
+    expect(adoptionConflicts([target("a"), moved], base, stored, keys, true)).toEqual({ removed: [], replaced: [] });
+    const edited = [target("a"), { ...moved, approvalPolicy: "none" as const }];
+    expect(merge(edited)).toBe("everyTurn");
+    expect(adoptionConflicts(edited, base, stored, keys, true)).toEqual({ removed: [], replaced: [{ name: "b", fields: ["approvalPolicy"] }] });
+  });
+
+  it("keeps a card linked after both sides made the same rename, and gives no key to another target", () => {
+    const b2 = { ...target("b"), name: "b2" };
+    const draft = { targets: [target("a"), b2], keys: keys.draftKeys };
+    expect(carriedBaseKeys(base, keys.baseKeys, [target("a"), b2], () => "new", draft)).toEqual(["k1", "k2"]);
+    // The store gave the name b to another target meanwhile: the card is b2, as a save writes it.
+    expect(carriedBaseKeys(base, keys.baseKeys, [target("b"), b2], () => "new", draft)).toEqual(["new", "k2"]);
+    // A row that was there at the seed keeps its key, also when the draft gave its name to another card.
+    expect(carriedBaseKeys(base, keys.baseKeys, base, () => "new", { targets: [{ ...target("a"), name: "b", targetId: "agent-b" }], keys: ["k1"] })).toEqual(["k1", "k2"]);
+    // A card added in the draft was never seeded, so a stored target like it is a new one.
+    const added = { targets: [...base, target("c")], keys: ["k1", "k2", "k3"] };
+    expect(carriedBaseKeys(base, keys.baseKeys, [...base, target("c")], () => "new", added)).toEqual(["k1", "k2", "new"]);
+  });
+
+  it("names a target whose approval both sides changed differently, and only that one", () => {
+    const draft = [target("a", { approvalPolicy: "everyTurn" }), target("b", { approvalPolicy: "everyTurn" })];
+    const stored = [target("a", { approvalPolicy: "none" }), target("b")];
+    expect(adoptionConflicts(draft, base, stored, keys, true)).toEqual({ removed: [], replaced: [{ name: "a", fields: ["approvalPolicy"] }] });
+    // A draft switched away from email carries no approval: nothing gave way.
+    expect(adoptionConflicts(draft, base, stored, keys, false)).toEqual({ removed: [], replaced: [] });
+    expect(adoptionConflicts(draft, base, draft, keys, true)).toEqual({ removed: [], replaced: [] });
+  });
+
+  it("carries a card's key when a target removed before it shifted it, so its stored policy still wins", () => {
+    const [a, b] = [target("a"), target("b")];
+    const newKeys = carriedBaseKeys([a, b], ["k1", "k2"], [b], () => "new");
+    expect(newKeys).toEqual(["k2"]);
+    const draft = { name: "n", channelType: "email", platformConfig: {} as Record<string, string>, targets: [{ ...a, triggers: ["x"] }, b] };
+    const stored = { ...draft, targets: [{ ...b, approvalPolicy: "everyTurn" as const }] };
+    const merged = adoptStoredVersion(draft, { ...draft, targets: [b] }, stored, { draftKeys: ["k1", "k2"], baseKeys: newKeys });
+    expect(merged.targets.map((row) => row.approvalPolicy)).toEqual(["actions", "everyTurn"]);
+    expect(carriedBaseKeys([a, a], ["k1", "k2"], [a, a, b], () => "new")).toEqual(["k1", "k2", "new"]);
+  });
+
+  it("does not bring back a sender revoked from a target the user did not touch there", () => {
+    const row = target("a", { allowedSenders: ["eve@x.com", "bob@x.com"] });
+    const config = { name: "n", channelType: "email", platformConfig: {} as Record<string, string>, targets: [row] };
+    const stored = { ...config, targets: [{ ...row, allowedSenders: ["bob@x.com"] }] };
+    const identity = { draftKeys: ["k1"], baseKeys: ["k1"] };
+    const edited = { ...config, targets: [{ ...row, triggers: ["x"] }] };
+    expect(adoptStoredVersion(edited, config, stored, identity).targets[0]).toMatchObject({ triggers: ["x"], allowedSenders: ["bob@x.com"] });
+    const ownList = { ...config, targets: [{ ...row, allowedSenders: ["amy@x.com"] }] };
+    expect(adoptStoredVersion(ownList, config, stored, identity).targets[0]!.allowedSenders).toEqual(["amy@x.com"]);
+    // Also when the user gave the card another agent, and when the store lifted the restriction.
+    const otherAgent = { ...config, targets: [{ ...row, targetId: "agent9" }] };
+    expect(adoptStoredVersion(otherAgent, config, stored, identity).targets[0]).toMatchObject({ targetId: "agent9", allowedSenders: ["bob@x.com"] });
+    const lifted = { ...config, targets: [target("a")] };
+    expect(adoptStoredVersion(edited, config, lifted, identity).targets[0]).not.toHaveProperty("allowedSenders");
+    // An empty list and none are the same rule: clearing a typed entry again is no edit.
+    const openBase = { ...config, targets: [{ ...row, allowedSenders: [] }] };
+    const cleared = { ...config, targets: [target("a", { triggers: ["x"] })] };
+    expect(adoptStoredVersion(cleared, openBase, stored, identity).targets[0]!.allowedSenders).toEqual(["bob@x.com"]);
+  });
+
+  it("says nothing about a target added in the draft", () => {
+    expect(adoptionConflicts([...base, target("new")], base, base, { ...keys, draftKeys: ["k1", "k2", "k3"] }, true)).toEqual({ removed: [], replaced: [] });
   });
 });

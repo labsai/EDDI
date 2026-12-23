@@ -182,6 +182,8 @@ class Infra:
         env = {
             "EDDI_VAULT_MASTER_KEY": VAULT_KEY,
             "EDDI_SECURITY_ALLOW_UNAUTHENTICATED": "true",
+            # The mock LLM is plain http on host.docker.internal, and its key is made up.
+            "EDDI_VAULT_ALLOW_PLAINTEXT_REMOTE_HOSTS": "true",
             "EDDI_MCP_ALLOW_UNAUTHENTICATED": "true",
             "EDDI_SECRETSTORE_ALLOW_UNAUTHENTICATED": "true",
             "QUARKUS_OIDC_TENANT_ENABLED": "false",
@@ -333,9 +335,18 @@ def say(base, conv, text, timeout=120):
     return http(base, "POST", f"/agents/{conv}?returnCurrentStepOnly=true", {"input": text}, timeout=timeout)
 
 
-def stored_inputs(conv, base=LB):
-    s, _, b, _ = http(base, "GET", f"/agents/{conv}?returnCurrentStepOnly=false")
-    return [o.get("input") for o in jl(b).get("conversationOutputs", []) if o.get("input")]
+def stored_inputs(conv, base=LB, timeout=10):
+    """The inputs the conversation has stored. A read that keeps failing raises, which fails the
+    scenario: as an empty list it would pass every "was not stored" check."""
+    deadline = time.time() + timeout
+    while True:
+        s, _, b, _ = http(base, "GET", f"/agents/{conv}?returnCurrentStepOnly=false")
+        outputs = jl(b).get("conversationOutputs") if s == 200 else None
+        if isinstance(outputs, list):
+            return [o.get("input") for o in outputs if o.get("input")]
+        if time.time() >= deadline:
+            raise RuntimeError(f"could not read conversation {conv}: HTTP {s} {b[:200]}")
+        time.sleep(0.5)
 
 
 def stored_after(conv, expected, timeout=15):
@@ -743,8 +754,9 @@ def fenced_turn(infra, conv, text):
 
 
 def s13_deadletters(infra, ctx):
-    """A write refused by the fence is dead-lettered with its input; every node lists it; replay on n3
-    stores it; discard answers 204 then 404; purge empties the stream."""
+    """A write refused by the fence is dead-lettered with its input; every node lists it. Its caller was
+    answered 409 and told to send the turn again, so a replay on n3 is refused (409) and stores nothing:
+    replayed as well, the turn would run twice. Discard answers 204 then 404; purge empties the stream."""
     agent = ctx["llm"]
     conv = start_conv(NODES[0], agent)
     say(NODES[0], conv, "[s13] warmup")
@@ -759,7 +771,7 @@ def s13_deadletters(infra, ctx):
     replay = None
     if entry:
         replay = http(NODES[2], "POST", f"/administration/coordinator/dead-letters/{entry['id']}/replay")[0]
-        wait_until(lambda: "[s13] linger fenced one" in stored_inputs(conv), 40)
+        time.sleep(5)  # a replay that was accepted after all would have stored the turn by then
     stored_after = stored_inputs(conv)
     still = [e for e in (jl(http(NODES[0], "GET", "/administration/coordinator/dead-letters")[2]) or [])
              if e.get("conversationId") == conv]
@@ -773,9 +785,10 @@ def s13_deadletters(infra, ctx):
         discard2 = http(NODES[2], "DELETE", f"/administration/coordinator/dead-letters/{l2[0]['id']}")[0]
     purge = http(NODES[0], "DELETE", "/administration/coordinator/dead-letters")
     after_purge = [len(jl(http(n, "GET", "/administration/coordinator/dead-letters")[2]) or []) for n in NODES]
-    record("13", "a fenced write is dead-lettered with its input; listed on every node, replayed on n3, discarded 204 then 404",
+    record("13", "a fenced write is dead-lettered with its input; listed on every node, not replayable once answered with a retry, discarded 204 then 404",
            fenced >= 1 and all(len(m) >= 1 for m in mine) and "[s13] linger fenced one" not in stored
-           and replay == 204 and "[s13] linger fenced one" in stored_after and not still
+           and status == 409 and ((entry or {}).get("turn") or {}).get("answeredRetry") is True
+           and replay == 409 and "[s13] linger fenced one" not in stored_after and len(still) == 1
            and discard == 204 and discard2 == 404 and after_purge == [0, 0, 0],
            fence_raised=raised, fenced_turn_status=status, fence_rejected=fenced, listed_per_node=[len(m) for m in mine],
            entry_turn=(entry or {}).get("turn"), stored_before_replay=("[s13] linger fenced one" in stored),

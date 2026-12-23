@@ -144,6 +144,19 @@ class GroupConversationSchemaMigrationsTest {
         assertFalse(result.isA2aPeer(), "and has no mark");
     }
 
+    /**
+     * {@code emailApprovalGate} is resume-consumed (v11): a build of v10 re-saves a
+     * gated discussion without it, and the resumed leg's member turns run ungated.
+     * Such a pod must refuse the document.
+     */
+    @Test
+    void emailGateDocuments_claimAVersionAboveTen() throws Exception {
+        var result = GroupConversationSchemaMigrations.prepareForResume(gc(10));
+        assertTrue(result.getSchemaVersion() > 10, "a v10 pod must see a document carrying emailApprovalGate as newer than it understands");
+        assertEquals(GroupConversation.CURRENT_SCHEMA_VERSION, result.getSchemaVersion(), "a v10 document rides the identity hop");
+        assertNull(result.getEmailApprovalGate(), "and has no gate");
+    }
+
     @Test
     void prepareForResume_olderVersion_migratesForwardToCurrent() throws Exception {
         // A fixture "old" document — one artificial version below current. With no

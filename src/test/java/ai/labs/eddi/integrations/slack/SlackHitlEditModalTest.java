@@ -43,7 +43,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.ArgumentMatchers.notNull;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -337,7 +337,7 @@ class SlackHitlEditModalTest {
             handler.handlePayload(submit);
 
             var decision = ArgumentCaptor.forClass(HitlDecision.class);
-            verify(conversationService).resumeConversation(eq("conv-1"), decision.capture(), isNull());
+            verify(conversationService).resumeConversation(eq("conv-1"), decision.capture(), notNull());
             assertEquals("The release is Monday.", decision.getValue().getEditedAnswer());
             assertEquals("FACTUAL_ERROR", decision.getValue().getReasonCode());
             assertEquals("slack:U_APPROVER", decision.getValue().getDecidedBy());
@@ -370,7 +370,7 @@ class SlackHitlEditModalTest {
             handler.handlePayload(submit);
 
             var decision = ArgumentCaptor.forClass(HitlDecision.class);
-            verify(conversationService).resumeConversation(eq("conv-1"), decision.capture(), isNull());
+            verify(conversationService).resumeConversation(eq("conv-1"), decision.capture(), notNull());
             assertEquals("{\"token\":\"real-secret\",\"body\":\"hello\"}",
                     decision.getValue().getToolDecisions().get("call-1").getAmendedArguments());
         }
@@ -383,7 +383,7 @@ class SlackHitlEditModalTest {
             handler.handlePayload(submission("U_APPROVER", SlackHitlEditModal.CALLBACK_REJECT, PAUSE_ID, null, null, "TONE"));
 
             var decision = ArgumentCaptor.forClass(HitlDecision.class);
-            verify(conversationService).resumeConversation(eq("conv-1"), decision.capture(), isNull());
+            verify(conversationService).resumeConversation(eq("conv-1"), decision.capture(), notNull());
             assertEquals(HitlVerdict.REJECTED, decision.getValue().getVerdict());
             assertEquals("TONE", decision.getValue().getReasonCode());
             verify(slackApi).updateMessage(any(), any(), any(), eq("⛔ Rejected (TONE) by <@U_APPROVER>"), any());

@@ -106,12 +106,13 @@ for either shape renders.
 {{- end }}
 
 {{/*
-Termination grace: eddi.terminationGracePeriodSeconds, else 75 s in cluster
-mode (drain 65 s + readiness grace + margin) and 30 s otherwise.
+Termination grace: eddi.terminationGracePeriodSeconds, else 80 s in cluster
+mode (drain 65 s + preStop, readiness grace, open responses and a margin for the
+final audit flush) and 35 s otherwise.
 */}}
 {{- define "eddi.terminationGracePeriodSeconds" -}}
 {{- $configured := toString (default "" .Values.eddi.terminationGracePeriodSeconds) }}
-{{- if $configured }}{{ $configured }}{{ else if eq (include "eddi.messagingType" .) "nats" }}75{{ else }}30{{ end }}
+{{- if $configured }}{{ $configured }}{{ else if eq (include "eddi.messagingType" .) "nats" }}80{{ else }}35{{ end }}
 {{- end }}
 
 {{/*

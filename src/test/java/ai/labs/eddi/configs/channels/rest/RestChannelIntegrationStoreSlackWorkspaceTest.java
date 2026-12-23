@@ -14,27 +14,36 @@ import ai.labs.eddi.datastore.serialization.IDescriptorStore;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.integrations.channels.ChannelConnectionCredentials;
+import ai.labs.eddi.integrations.channels.ChannelTargetRouter;
 import ai.labs.eddi.integrations.channels.ChannelTypeRegistry;
 import jakarta.ws.rs.BadRequestException;
+import jakarta.ws.rs.ServiceUnavailableException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.net.URI;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.function.Predicate;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -51,6 +60,7 @@ class RestChannelIntegrationStoreSlackWorkspaceTest {
     private static final String MALLORY_ID = "ddeeff001122334455667788";
 
     private IChannelIntegrationStore channelStore;
+    private IDocumentDescriptorStore descriptorStore;
     private ResourceAccessGuard accessGuard;
     private DocumentDescriptor victimDescriptor;
     private RestChannelIntegrationStore sut;
@@ -58,7 +68,7 @@ class RestChannelIntegrationStoreSlackWorkspaceTest {
     @BeforeEach
     void setUp() throws Exception {
         channelStore = mock(IChannelIntegrationStore.class);
-        IDocumentDescriptorStore descriptorStore = mock(IDocumentDescriptorStore.class);
+        descriptorStore = mock(IDocumentDescriptorStore.class);
         victimDescriptor = new DocumentDescriptor();
         victimDescriptor.setResource(URI.create("eddi://ai.labs.channel/channelstore/channels/" + VICTIM_ID + "?version=1"));
         when(descriptorStore.readDescriptors(eq("ai.labs.channel"), eq(""), eq(0), eq(IDescriptorStore.NO_LIMIT), eq(false)))
@@ -145,6 +155,158 @@ class RestChannelIntegrationStoreSlackWorkspaceTest {
 
         assertTrue(refused.getMessage().contains("platformConfig.botToken"), refused.getMessage());
         verify(channelStore, never()).create(any());
+    }
+
+    /**
+     * The workspace and the token are ones no integration names, so only the
+     * signing-secret check can refuse these.
+     */
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"${vault:victim-signing}", "${eddivault:victim-signing}", "${vault:default/victim-signing}",
+            "${eddivault:default/victim-signing}", "${vault:empty-secret}${vault:victim-signing}"})
+    @DisplayName("any spelling of another integration's signing-secret reference, without edit access to it: 400, nothing stored")
+    void foreignSigningSecretReferenceRefused(String signingSecret) throws Exception {
+        when(accessGuard.canAccess(victimDescriptor, AccessLevel.EDIT)).thenReturn(false);
+
+        var refused = assertThrows(BadRequestException.class,
+                () -> sut.createChannel(signedWith(slack("mallory", "CMALLORY01", "TUNCLAIMED01", "${vault:mallory-bot}"), signingSecret)));
+
+        assertTrue(refused.getMessage().contains("platformConfig.signingSecret"), refused.getMessage());
+        verify(channelStore, never()).create(any());
+    }
+
+    @Test
+    @DisplayName("an update that names another integration's signing-secret reference without edit access to it: 400, nothing stored")
+    void updateToForeignSigningSecretRefused() throws Exception {
+        when(accessGuard.canAccess(victimDescriptor, AccessLevel.EDIT)).thenReturn(false);
+
+        var refused = assertThrows(BadRequestException.class, () -> sut.updateChannel(MALLORY_ID, 1, null,
+                signedWith(slack("mallory", "CMALLORY01", "TUNCLAIMED01", "${vault:mallory-bot}"), "${vault:victim-signing}")));
+
+        assertTrue(refused.getMessage().contains("platformConfig.signingSecret"), refused.getMessage());
+        verify(channelStore, never()).update(any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("one team's several integrations of one Slack app share its signing secret, token and workspace, and are saved")
+    void ownAppInAnotherChannelAllowed() throws Exception {
+        when(accessGuard.canAccess(victimDescriptor, AccessLevel.EDIT)).thenReturn(true);
+
+        assertDoesNotThrow(() -> sut.createChannel(
+                signedWith(slack("victim-sales", "CVICTIM02", "TVICTIM01", "${vault:slack-bot-token}"), "${vault:victim-signing}")));
+        verify(channelStore).create(any());
+    }
+
+    @Test
+    @DisplayName("a signing-secret key of the same name in another tenant is another secret, and is saved")
+    void sameSigningKeyNameOtherTenantAllowed() throws Exception {
+        when(accessGuard.canAccess(victimDescriptor, AccessLevel.EDIT)).thenReturn(false);
+
+        assertDoesNotThrow(() -> sut.createChannel(
+                signedWith(slack("other", "COTHER01", "TOTHER01", "${vault:other-bot}"), "${vault:other/victim-signing}")));
+        verify(channelStore).create(any());
+    }
+
+    /**
+     * The same rule for the {@code channels[]} connector of a deployed agent, which
+     * edit access to that agent answers.
+     */
+    @Nested
+    @DisplayName("references a deployed agent's legacy connector uses")
+    class LegacyConnectors {
+
+        private static final String AGENT_ID = "ffeeddccbbaa998877665544";
+
+        private ChannelTargetRouter router;
+        private RestChannelIntegrationStore store;
+
+        @BeforeEach
+        void setUp() {
+            Map<String, String> connector = Map.of("channelId", "CLEGACY01", "botToken", "${vault:legacy-bot}", "signingSecret",
+                    "${vault:legacy-signing}");
+            router = mock(ChannelTargetRouter.class);
+            when(router.agentsWithLegacySlackConnector(any())).thenAnswer(inv -> {
+                Predicate<Map<String, String>> settings = inv.getArgument(0);
+                return settings.test(connector) ? Set.of(AGENT_ID) : Set.of();
+            });
+            store = new RestChannelIntegrationStore(channelStore, descriptorStore, accessGuard, null, null, router, ChannelTypeRegistry.builtIns(),
+                    null);
+        }
+
+        private ChannelIntegrationConfiguration withReferences(String botToken, String signingSecret) {
+            return signedWith(slack("sales", "CSALES01", "TSALES01", botToken), signingSecret);
+        }
+
+        private void stored(ChannelIntegrationConfiguration config) throws Exception {
+            when(channelStore.read(MALLORY_ID, 1)).thenReturn(config);
+        }
+
+        @ParameterizedTest(name = "{0} {1}")
+        @CsvSource({"${vault:legacy-bot},${vault:sales-signing}", "${vault:sales-bot},${vault:legacy-signing}",
+                "${vault:sales-bot},${eddivault:default/legacy-signing}"})
+        @DisplayName("without edit access to the agent: 400 that says what to do, nothing stored")
+        void refusedWithoutEditAccessToTheAgent(String botToken, String signingSecret) throws Exception {
+            var refused = assertThrows(BadRequestException.class, () -> store.createChannel(withReferences(botToken, signingSecret)));
+
+            assertTrue(refused.getMessage().contains("Ask the agent's owner"), refused.getMessage());
+            assertFalse(refused.getMessage().contains(AGENT_ID), "the message does not name the agent");
+            verify(channelStore, never()).create(any());
+        }
+
+        @Test
+        @DisplayName("with edit access to the agent, and for references no connector uses: saved")
+        void allowed() throws Exception {
+            assertDoesNotThrow(() -> store.createChannel(withReferences("${vault:sales-bot}", "${vault:sales-signing}")));
+            when(accessGuard.hasAccess(AGENT_ID, AccessLevel.EDIT)).thenReturn(true);
+            assertDoesNotThrow(() -> store.createChannel(withReferences("${vault:legacy-bot}", "${vault:legacy-signing}")));
+            verify(channelStore, times(2)).create(any());
+        }
+
+        @Test
+        @DisplayName("an integration stored with the reference stays savable while it keeps it")
+        void unchangedReferenceIsSaved() throws Exception {
+            stored(withReferences("${vault:legacy-bot}", "${vault:legacy-signing}"));
+
+            var edited = withReferences("${vault:default/legacy-bot}", "${vault:legacy-signing}");
+            edited.getTargets().getFirst().setTriggers(List.of("sales"));
+            assertDoesNotThrow(() -> store.updateChannel(MALLORY_ID, 1, null, edited));
+
+            verify(channelStore).update(eq(MALLORY_ID), eq(1), any());
+        }
+
+        @Test
+        @DisplayName("an update that adds the reference, or turns another channel type into Slack with it: 400, nothing stored")
+        void addedReferenceIsRefused() throws Exception {
+            var edited = withReferences("${vault:sales-bot}", "${vault:legacy-signing}");
+            stored(withReferences("${vault:sales-bot}", "${vault:sales-signing}"));
+            assertThrows(BadRequestException.class, () -> store.updateChannel(MALLORY_ID, 1, null, edited));
+
+            var webhook = withReferences("${vault:sales-bot}", "${vault:legacy-signing}");
+            webhook.setChannelType("webhook");
+            stored(webhook);
+            assertThrows(BadRequestException.class, () -> store.updateChannel(MALLORY_ID, 1, null, edited));
+
+            verify(channelStore, never()).update(any(), any(), any());
+        }
+
+        @Test
+        @DisplayName("deployments that cannot be read refuse the save (503), but not an administrator's")
+        void unreadableDeployments() throws Exception {
+            doThrow(new IllegalStateException("deployments unreadable")).when(router).agentsWithLegacySlackConnector(any());
+            assertThrows(ServiceUnavailableException.class,
+                    () -> store.createChannel(withReferences("${vault:sales-bot}", "${vault:sales-signing}")));
+            verify(channelStore, never()).create(any());
+
+            when(accessGuard.seesEverything()).thenReturn(true);
+            assertDoesNotThrow(() -> store.createChannel(withReferences("${vault:legacy-bot}", "${vault:legacy-signing}")));
+        }
+    }
+
+    private static ChannelIntegrationConfiguration signedWith(ChannelIntegrationConfiguration cfg, String signingSecret) {
+        Map<String, String> pc = new HashMap<>(cfg.getPlatformConfig());
+        pc.put("signingSecret", signingSecret);
+        cfg.setPlatformConfig(pc);
+        return cfg;
     }
 
     @Test

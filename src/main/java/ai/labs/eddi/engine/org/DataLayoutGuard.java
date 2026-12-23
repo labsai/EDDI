@@ -98,7 +98,7 @@ public class DataLayoutGuard {
         if (datastoreType != null) {
             DatastoreTypeGuard.check(datastoreType, ConfigUtils.isProfileActive(DatastoreTypeGuard.POSTGRES_PROFILE));
         }
-        check();
+        OrgLayout.publish(check().state());
     }
 
     /**

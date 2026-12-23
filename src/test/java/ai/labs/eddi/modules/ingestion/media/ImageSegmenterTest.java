@@ -106,8 +106,12 @@ public class ImageSegmenterTest {
      * A grey 8-bit TIFF whose IFD declares {@code width × height}, with no pixels.
      */
     static byte[] tiffHeader(int width, int height) {
+        return tiffHeader(width, height, height);
+    }
+
+    static byte[] tiffHeader(int width, int height, int rowsPerStrip) {
         int[][] entries = {{256, 4, width}, {257, 4, height}, {258, 3, 8}, {259, 3, 1}, {262, 3, 1},
-                {273, 4, 0}, {277, 3, 1}, {278, 4, height}, {279, 4, 0}};
+                {273, 4, 0}, {277, 3, 1}, {278, 4, rowsPerStrip}, {279, 4, 0}};
         ByteBuffer tiff = ByteBuffer.allocate(8 + 2 + entries.length * 12 + 4).order(ByteOrder.LITTLE_ENDIAN);
         tiff.put((byte) 'I').put((byte) 'I').putShort((short) 42).putInt(8);
         tiff.putShort((short) entries.length);
@@ -211,6 +215,29 @@ public class ImageSegmenterTest {
         var error = assertThrows(UnreadableDocumentException.class,
                 () -> ImageSegmenter.segment(pngHeader(6000, 6000, 16, 6), "image/png"));
         assertTrue(error.getMessage().contains(" MB"), error.getMessage());
+    }
+
+    @Test
+    @DisplayName("the probe refuses by the same decoded size, so an upload is not accepted to fail in every run")
+    void probeChecksDecodedSize() {
+        assertThrows(UnreadableDocumentException.class,
+                () -> ImageSegmenter.probe(pngHeader(6000, 6000, 16, 6), "image/png"));
+    }
+
+    @Test
+    @DisplayName("a TIFF in one strip counts that strip at full size: its reader decodes it whole before subsampling")
+    void tiffStripIsCounted() {
+        // 12,000 × 10,000 grey is above the pixel cap; 9,900 × 9,900 is under it, and
+        // subsampled by three it is far under 128 MB without its 98 MB strip.
+        var error = assertThrows(UnreadableDocumentException.class,
+                () -> ImageSegmenter.probe(tiffHeader(9_900, 9_900), "image/tiff"));
+        assertTrue(error.getMessage().contains(" MB"), error.getMessage());
+    }
+
+    @Test
+    @DisplayName("a TIFF strip declaring more rows than the image has counts the image's rows")
+    void tiffStripIsClippedToTheImage() {
+        assertEquals(3_000, ImageSegmenter.probe(tiffHeader(3_000, 2_000, 65_535), "image/tiff").width());
     }
 
     @Test

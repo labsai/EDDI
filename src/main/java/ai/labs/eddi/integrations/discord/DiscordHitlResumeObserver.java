@@ -37,6 +37,8 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * only the Discord adapter creates conversations for {@code discord:} users.
  * The message goes out with the bot token of the integration bound to that
  * channel and declaring that application — never one named by the intent alone.
+ * The agent's answer is added only while that integration still has the agent
+ * as a target.
  *
  * @since 6.7.0
  */
@@ -177,7 +179,10 @@ public class DiscordHitlResumeObserver {
         if (event.verdict() == HitlVerdict.APPROVED && !failed) {
             String continuation = SlackHitlSupport.extractSlackResponseText(event.snapshot());
             // Compared with the placeholders themselves: an answer may start with "_" too.
-            if (continuation != null && !SlackHitlSupport.producedNoText(continuation)) {
+            if (!ChannelTargetRouter.targetsAgent(target.integration(), target.route().agentId())) {
+                LOGGER.infof("[DISCORD] The agent of conversation %s is no longer a target of integration '%s' — its answer is not posted",
+                        sanitize(event.conversationId()), sanitize(target.integration().getName()));
+            } else if (continuation != null && !SlackHitlSupport.producedNoText(continuation)) {
                 text.append("\n\n").append(continuation);
             }
         }

@@ -100,8 +100,11 @@ public final class DocumentsConfigValidator {
             // --- end WP-6.2 ---
             // --- WP-4b.2: the background summary; images KEY and ALL are not built yet ---
             "large.summary.llm", "large.summary.leafOutputTokens", "large.summary.reduceFanIn", "large.summary.maxLevels",
-            "large.summary.maxParallelUnits", "large.summary.maxCostPerDocument", "large.summary.images=CAPTIONS"
-    // --- end WP-4b.2 ---
+            "large.summary.maxParallelUnits", "large.summary.maxCostPerDocument", "large.summary.images=CAPTIONS",
+            // --- end WP-4b.2 ---
+            // --- WP-7.4: handoff_to_team(…, attachments) through the team library ---
+            "sharing.handoff"
+    // --- end WP-7.4 ---
     );
 
     /**

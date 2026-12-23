@@ -1458,4 +1458,31 @@ describe("PDF documents", () => {
     // Keys that ship now are no longer named as unavailable.
     expect(flat).not.toMatch(/not ship yet \([^)]*AUTO_EXPAND/);
   });
+
+  it("explains a group's documentSplit, its refusals and shareWithGroup with its HUMAN rule in both scopes", () => {
+    for (const scope of ["read_only", "read_write"] as const) {
+      const flat = defaultOperatorPromptBody(scope).replace(/\s+/g, " ");
+      expect(flat, scope).toContain("A group's `documentSplit` (off unless `enabled` is true)");
+      expect(flat, scope).toContain("extra chapters are merged to fit the team");
+      expect(flat, scope).toContain("at PLAN or EXECUTE");
+      expect(flat, scope).toContain('"Document split refused" says why: an estimate above `protocol.maxCostPerDiscussion`');
+      expect(flat, scope).toContain("a library PDF with a HUMAN member who is not its owner");
+      expect(flat, scope).toContain("`attachmentConfig.allowMemberSharing` plus the member agent's `sharing.delegation` give members shareWithGroup");
+      // Not the split's rule: sharing refuses ANY file a HUMAN member does not own.
+      expect(flat, scope).toContain("which refuses any file a HUMAN member does not own");
+      // The hop limit travels with a shared file and binds the receiver's whole conversation.
+      expect(flat, scope).toContain("if the sharer's `maxDepth` is 1, the others can then share nothing");
+      expect(flat, scope).toContain('Docs "group-conversations"');
+    }
+  });
+
+  it("names the two calls whose approval no agent setting removes, and no live key as unavailable", () => {
+    for (const scope of ["read_only", "read_write"] as const) {
+      const flat = defaultOperatorPromptBody(scope).replace(/\s+/g, " ");
+      expect(flat, scope).toContain("addToTeamLibrary and A2A calls carrying a file always need a person's approval");
+      expect(flat, scope).not.toContain("No tool carries a mandatory approval");
+      // audio.* is in DocumentsConfigValidator.LIVE_KEYS.
+      expect(flat, scope).not.toMatch(/not ship yet \([^)]*audio/);
+    }
+  });
 });

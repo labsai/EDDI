@@ -591,11 +591,71 @@ Two steps may need doing **before** a replica of this release serves traffic:
   ```
 
   first. Replicas of the previous release name their columns and are unaffected, so the column can be added while
-  they still serve traffic. A role that may run DDL adds it itself; MongoDB needs nothing.
+  they still serve traffic. A role that may run DDL adds it itself; MongoDB needs nothing. The same table and
+  `connection_name_claims` need more columns for such a role;
+  [the next section](#postgresql-16-tables-get-an-org_id-column-at-the-first-start) has all of them, this one included.
 - **Authorization-code grants without a refresh token have to be linked again.** Such a grant cannot be renewed
   under the current credential, so on its first use after the upgrade it is marked `REFRESH_FAILED`, even while its
   access token is still valid. The queries that list them, and the rest of the cutover, are in
   [Connections](connections.md#a-stored-token-belongs-to-the-credential-that-obtained-it).
+
+### PostgreSQL: 16 tables get an `org_id` column at the first start
+
+The groundwork for organizations adds `org_id TEXT NOT NULL DEFAULT 'default'` to 16 PostgreSQL tables. Each
+store adds it when it creates its schema, at start-up or on first use. The change rewrites nothing, existing rows
+read as the `default` org, and replicas of the previous release keep working beside it. MongoDB needs nothing.
+Two situations need a step **before the first replica of this release starts**:
+
+- **The database role EDDI runs as may not run DDL, or does not own the tables.** Only a table's owner can add a
+  column to it, and every insert of the new release names the column, so a store whose table lacks it refuses to
+  work. The error names the table, the missing columns and the statements to run. For a role without any DDL rights,
+  the connection grant and name-claim stores are the ones below that accept a table prepared by its owner. They need
+  every column added since 6.7.1, not only `org_id`:
+
+  ```sql
+  ALTER TABLE connection_grants ADD COLUMN IF NOT EXISTS credential_binding VARCHAR(128);
+  ALTER TABLE connection_grants ADD COLUMN IF NOT EXISTS org_id TEXT NOT NULL DEFAULT 'default';
+  ALTER TABLE connection_name_claims ADD COLUMN IF NOT EXISTS relied_on_connection_id VARCHAR(64);
+  ALTER TABLE connection_name_claims ADD COLUMN IF NOT EXISTS withdrawing_connection_id VARCHAR(64);
+  ALTER TABLE connection_name_claims ADD COLUMN IF NOT EXISTS reliants TEXT[];
+  ALTER TABLE connection_name_claims ADD COLUMN IF NOT EXISTS abandoned_connection_id VARCHAR(64);
+  ALTER TABLE connection_name_claims ADD COLUMN IF NOT EXISTS org_id TEXT NOT NULL DEFAULT 'default';
+  ```
+
+  A role that may create tables in the schema but does not own the existing ones needs the statements above, and
+  the column on the others as well. Leave out a table your database does not have yet; EDDI creates it complete.
+
+  ```sql
+  ALTER TABLE agent_triggers ADD COLUMN IF NOT EXISTS org_id TEXT NOT NULL DEFAULT 'default';
+  ALTER TABLE branding ADD COLUMN IF NOT EXISTS org_id TEXT NOT NULL DEFAULT 'default';
+  ALTER TABLE branding_assets ADD COLUMN IF NOT EXISTS org_id TEXT NOT NULL DEFAULT 'default';
+  ALTER TABLE connection_settings ADD COLUMN IF NOT EXISTS org_id TEXT NOT NULL DEFAULT 'default';
+  ALTER TABLE conversation_checkpoints ADD COLUMN IF NOT EXISTS org_id TEXT NOT NULL DEFAULT 'default';
+  ALTER TABLE conversation_memories ADD COLUMN IF NOT EXISTS org_id TEXT NOT NULL DEFAULT 'default';
+  ALTER TABLE conversation_ratings ADD COLUMN IF NOT EXISTS org_id TEXT NOT NULL DEFAULT 'default';
+  ALTER TABLE global_variables ADD COLUMN IF NOT EXISTS org_id TEXT NOT NULL DEFAULT 'default';
+  ALTER TABLE hitl_tool_execution_journal ADD COLUMN IF NOT EXISTS org_id TEXT NOT NULL DEFAULT 'default';
+  ALTER TABLE resources ADD COLUMN IF NOT EXISTS org_id TEXT NOT NULL DEFAULT 'default';
+  ALTER TABLE resources_history ADD COLUMN IF NOT EXISTS org_id TEXT NOT NULL DEFAULT 'default';
+  ALTER TABLE team_budget_months ADD COLUMN IF NOT EXISTS org_id TEXT NOT NULL DEFAULT 'default';
+  ALTER TABLE user_conversations ADD COLUMN IF NOT EXISTS org_id TEXT NOT NULL DEFAULT 'default';
+  ALTER TABLE workspace_settings ADD COLUMN IF NOT EXISTS org_id TEXT NOT NULL DEFAULT 'default';
+  ```
+
+  This block covers the column only. The indexes of `conversation_memories`, `conversation_checkpoints`,
+  `conversation_ratings`, `team_budget_months` and `user_conversations` only have to exist: a role that does not
+  own these tables starts with them. A missing one is logged with its `CREATE INDEX` statement and left out;
+  queries are slower until the owner creates it. The other DDL these stores run at start-up needs the same rights
+  as before.
+- **A long transaction holds the tables at that moment, `pg_dump` for example.** Adding the column takes a brief
+  exclusive lock. While EDDI waits for it, other queries on the table queue behind it. EDDI therefore waits at most
+  1 second at a time, pauses in between so that the queue drains, and gives up after 4 attempts (about 7 seconds
+  per table, whether one column is missing or several). Up to five replicas can start together while a table is locked; a further one may give up waiting for
+  the others first. The store then reports the failure and tries again on a later call; a store that creates its schema
+  during start-up fails the start. Do not run a long dump during the first start, or add the columns beforehand
+  with the statements above: when a table has all its columns, EDDI does not alter it. The `CREATE INDEX IF NOT EXISTS`
+  statements still run at every start, as in earlier releases. A dump does not block them, but a transaction that has
+  written to the table does, and they wait for it for up to 60 seconds.
 
 ### The image runs G1 with G1's own heap sizing: set the heap-free ratios as a pair
 
@@ -633,6 +693,32 @@ path, where the missing agent is refused, and, after `eddi.schedule.max-retries`
   is not run as the checkpoint job and not adopted at startup. A schedule that holds the reserved name
   `audit-checkpoints` without being the server's row blocks creation: EDDI logs a warning and writes no
   checkpoints until you rename or delete it.
+
+### Slack integrations that share a token or a signing secret
+
+Saving a Slack integration whose `botToken` or `signingSecret` reference (or `teamId`) another Slack integration already
+uses now needs edit access to that other integration; for a new or changed reference that the `channels` connector of a
+deployed agent uses, it needs edit access to that agent. Stored integrations keep running, and administrators are not affected: if a save
+is refused with `400`, have the other integration or the agent shared with you for editing, or let an administrator save it
+([Slack user identity](slack-integration.md#slack-user-identity)).
+
+### Slack: replies between people, and the declared workspace
+
+- **Unmentioned thread replies.** With `message.channels` subscribed, the bot answers a reply without
+  an @mention only in a thread it already takes part in. A thread between people stays between people;
+  mention the bot once to bring it in ([When the bot answers](slack-integration.md#when-the-bot-answers)).
+- **`platformConfig.teamId` is checked against the bot token.** EDDI asks Slack (`auth.test`) which
+  workspace the token belongs to. If the declared `teamId` is another one, the integration's events are
+  answered with 403 and a WARN names the workspace. Before upgrading, compare the `teamId` of each Slack
+  integration with its bot token, and let EDDI reach `slack.com`: while Slack cannot be reached, events
+  are answered 503 and Slack delivers them again.
+
+### Agent signing: upgrade every node before using an ML-DSA key
+
+Ed25519 stays the default, so nothing changes until you use the new options. A node on an older release
+refuses to save an agent that has an ML-DSA key, and drops a key's superseded mark and the agent's minimum
+algorithm when it rewrites the agent. Finish a rolling upgrade first, then generate the first ML-DSA key,
+supersede a key or set a minimum ([Agent Signing Keys](agent-signing.md#algorithms)).
 
 ### Slack channels still declared on an agent
 
@@ -716,6 +802,19 @@ does not work. Search old export ZIPs for `${vault:REDACTED}`, and after the upg
 from the running instance instead of relying on those files. The scrubber still redacts a few values that are
 not secrets (model names offered as quick replies, an OAuth `clientId` placeholder), so check a new export for
 `${vault:REDACTED}` as well. See [Import and export](import-export-an-agent.md).
+
+### OpenAI: some models now use the Responses API
+
+Some OpenAI models call tools only through the Responses API. For those, `openai` tasks on OpenAI's own endpoint now
+use it automatically, because `api` defaults to `auto`: `gpt-6.2-astra`, `gpt-6.2-sol`, `gpt-6.1-sol`,
+`gpt-6.1-terra`, `gpt-6-astra`, `gpt-6-sol`, `gpt-6-luna`, `o1-pro` and `o3-pro`. `gpt-6.3-astra` uses the Responses
+API too, but as a precaution: OpenAI does not say whether its function tools work on Chat Completions. Other models
+and OpenAI-compatible servers stay on Chat Completions.
+
+The Responses API has no field for `customParameters`, `customQueryParams`, `stopSequences`, `seed`, `metadata`,
+`user`, `logitBias`, `sendThinking` and the two penalty settings. EDDI leaves them out and logs a warning that names
+them. If an agent needs one of them, set `"api": "chat-completions"` on the task; tool calls may then fail on these
+models. See [Chat Completions or the Responses API](langchain.md#chat-completions-or-the-responses-api).
 
 ### The Chat UI widget shows HTML in replies as text unless the agent enables it
 

@@ -1,7 +1,7 @@
 {
   "revision": 0,
   "unpricedPolicy": "ALLOW",
-  "updatedAt": "2026-11-02",
+  "updatedAt": "2026-12-22",
   "updatedBy": "EDDI reference prices",
   "entries": [
     {
@@ -72,6 +72,17 @@
     },
     {
       "provider": "anthropic",
+      "model": "claude-opus-5-6*",
+      "inputPricePer1M": 4,
+      "outputPricePer1M": 20,
+      "cacheReadPricePer1M": 0.2,
+      "cacheWritePricePer1M": 5,
+      "asOf": "2026-12-22",
+      "source": "https://platform.claude.com/docs/en/about-claude/pricing",
+      "note": "cache writes at the 5-minute rate; set the 1-hour rate if you cache for an hour"
+    },
+    {
+      "provider": "anthropic",
       "model": "claude-opus-5-5*",
       "inputPricePer1M": 4,
       "outputPricePer1M": 20,
@@ -133,6 +144,17 @@
       "cacheReadPricePer1M": 0.5,
       "cacheWritePricePer1M": 6.25,
       "asOf": "2026-11-02",
+      "source": "https://platform.claude.com/docs/en/about-claude/pricing",
+      "note": "cache writes at the 5-minute rate; set the 1-hour rate if you cache for an hour"
+    },
+    {
+      "provider": "anthropic",
+      "model": "claude-sonnet-5-6*",
+      "inputPricePer1M": 2,
+      "outputPricePer1M": 10,
+      "cacheReadPricePer1M": 0.1,
+      "cacheWritePricePer1M": 2.5,
+      "asOf": "2026-12-22",
       "source": "https://platform.claude.com/docs/en/about-claude/pricing",
       "note": "cache writes at the 5-minute rate; set the 1-hour rate if you cache for an hour"
     },
@@ -211,6 +233,51 @@
     },
     {
       "provider": "openai",
+      "model": "gpt-6.3-astra",
+      "inputPricePer1M": 8,
+      "outputPricePer1M": 40,
+      "cacheReadPricePer1M": 0.4,
+      "longContext": {
+        "thresholdTokens": 272000,
+        "inputPricePer1M": 16,
+        "cacheReadPricePer1M": 0.8,
+        "outputPricePer1M": 60
+      },
+      "asOf": "2026-12-22",
+      "source": "https://developers.openai.com/api/docs/pricing"
+    },
+    {
+      "provider": "openai",
+      "model": "gpt-6.2-astra",
+      "inputPricePer1M": 8,
+      "outputPricePer1M": 40,
+      "cacheReadPricePer1M": 0.4,
+      "longContext": {
+        "thresholdTokens": 272000,
+        "inputPricePer1M": 16,
+        "cacheReadPricePer1M": 0.8,
+        "outputPricePer1M": 60
+      },
+      "asOf": "2026-12-22",
+      "source": "https://developers.openai.com/api/docs/pricing"
+    },
+    {
+      "provider": "openai",
+      "model": "gpt-6.2-sol",
+      "inputPricePer1M": 2,
+      "outputPricePer1M": 10,
+      "cacheReadPricePer1M": 0.1,
+      "longContext": {
+        "thresholdTokens": 272000,
+        "inputPricePer1M": 4,
+        "cacheReadPricePer1M": 0.2,
+        "outputPricePer1M": 15
+      },
+      "asOf": "2026-12-22",
+      "source": "https://developers.openai.com/api/docs/pricing"
+    },
+    {
+      "provider": "openai",
       "model": "gpt-6-astra",
       "inputPricePer1M": 10.0,
       "outputPricePer1M": 50.0,
@@ -282,6 +349,21 @@
         "outputPricePer1M": 15.0
       },
       "asOf": "2026-11-02",
+      "source": "https://developers.openai.com/api/docs/pricing"
+    },
+    {
+      "provider": "openai",
+      "model": "gpt-5.6-sol",
+      "inputPricePer1M": 5,
+      "outputPricePer1M": 30,
+      "cacheReadPricePer1M": 0.5,
+      "longContext": {
+        "thresholdTokens": 272000,
+        "inputPricePer1M": 10,
+        "cacheReadPricePer1M": 1,
+        "outputPricePer1M": 45
+      },
+      "asOf": "2026-12-22",
       "source": "https://developers.openai.com/api/docs/pricing"
     },
     {
@@ -553,6 +635,66 @@
       "cacheReadPricePer1M": 0.55,
       "asOf": "2026-11-02",
       "source": "https://developers.openai.com/api/docs/pricing"
+    },
+    {
+      "provider": "gemini",
+      "model": "gemini-helium",
+      "inputPricePer1M": 1.5,
+      "outputPricePer1M": 7.5,
+      "cacheReadPricePer1M": 0.075,
+      "asOf": "2026-12-22",
+      "source": "https://aistudio.google.com/docs/pricing",
+      "note": "text input price; from 2027-01-12 cache writes cost 1.25x the input price, which is not modelled"
+    },
+    {
+      "provider": "gemini",
+      "model": "gemini-4-carbon",
+      "inputPricePer1M": 4,
+      "outputPricePer1M": 20,
+      "cacheReadPricePer1M": 0.2,
+      "asOf": "2026-12-22",
+      "source": "https://aistudio.google.com/docs/pricing",
+      "note": "text input price; from 2027-01-12 cache writes cost 1.25x the input price, which is not modelled"
+    },
+    {
+      "provider": "gemini",
+      "model": "gemini-4-neon",
+      "inputPricePer1M": 3,
+      "outputPricePer1M": 15,
+      "cacheReadPricePer1M": 0.15,
+      "asOf": "2026-12-22",
+      "source": "https://aistudio.google.com/docs/pricing",
+      "note": "text input price; from 2027-01-12 cache writes cost 1.25x the input price, which is not modelled"
+    },
+    {
+      "provider": "gemini",
+      "model": "gemini-4-hydrogen",
+      "inputPricePer1M": 1.5,
+      "outputPricePer1M": 7.5,
+      "cacheReadPricePer1M": 0.075,
+      "asOf": "2026-12-22",
+      "source": "https://aistudio.google.com/docs/pricing",
+      "note": "text input price; from 2027-01-12 cache writes cost 1.25x the input price, which is not modelled"
+    },
+    {
+      "provider": "gemini",
+      "model": "gemini-3.8-flash",
+      "inputPricePer1M": 1.5,
+      "outputPricePer1M": 7.5,
+      "cacheReadPricePer1M": 0.15,
+      "asOf": "2026-12-22",
+      "source": "https://aistudio.google.com/docs/pricing",
+      "note": "rates from 2027-01-01, twice those in force through 2026-12-31 (0.75, 3.75, 0.075), so December 2026 is over-estimated; context-cache storage per hour is not modelled"
+    },
+    {
+      "provider": "gemini",
+      "model": "gemini-3.6-flash",
+      "inputPricePer1M": 1.5,
+      "outputPricePer1M": 7.5,
+      "cacheReadPricePer1M": 0.15,
+      "asOf": "2026-12-22",
+      "source": "https://aistudio.google.com/docs/pricing",
+      "note": "rates from 2027-01-01, twice those in force through 2026-12-31 (0.75, 3.75, 0.075), so December 2026 is over-estimated; context-cache storage per hour is not modelled"
     },
     {
       "provider": "gemini",
