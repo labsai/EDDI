@@ -1077,7 +1077,7 @@ public class RagSourceIngestionService {
      *         one would spend under ceilings that may since have been lowered, and
      *         its next fire tries again
      */
-    private String stoppedSince(String ragConfigId, Integer version, RagConfiguration scheduledKnowledgeBase,
+    private String stoppedSince(String ragConfigId, Integer version, RagConfiguration scheduledBase,
                                 IngestionSource scheduled) {
         String sourceId = scheduled.effectiveId();
         Optional<RagConfiguration> current;
@@ -1118,14 +1118,6 @@ public class RagSourceIngestionService {
             return "Source reads something else in " + newest + " (scheduled version " + version
                     + "); the schedule is stale";
         }
-        // Media the newest version no longer lets this source read must not reach a
-        // provider through a schedule that still carries the old permission.
-        boolean paidTier = pipeline.requiresPaidTierAck();
-        if (!now.mediaModalities(current.get().getMultimodal(), paidTier)
-                .containsAll(scheduled.mediaModalities(scheduledKnowledgeBase.getMultimodal(), paidTier))) {
-            return "Source no longer reads all of its media in " + newest + " (scheduled version " + version
-                    + "); the schedule is stale";
-        }
         Long scheduledCap = scheduled.maxFileBytesOrNull();
         if (scheduledCap != null && !scheduledCap.equals(now.maxFileBytesOrNull())) {
             // The size cap is not scope, but a scheduled run under the old cap skips files
@@ -1135,8 +1127,37 @@ public class RagSourceIngestionService {
             return "Source has a different maxFileBytes in " + newest + " (scheduled version " + version
                     + "); the schedule is stale";
         }
-        adoptBudgetCeilings(scheduledKnowledgeBase, scheduled, current.get(), now);
+        if (mediaDiffers(scheduledBase, scheduled, current.get(), now, pipeline.requiresPaidTierAck())) {
+            // Media leaves the deployment: a schedule from before media was switched off,
+            // or its models changed, must not send files to the providers it named then.
+            // One from before it was switched on would remove what the newest indexed.
+            return "Source reads media differently in " + newest + " (scheduled version " + version
+                    + "); the schedule is stale";
+        }
+        adoptBudgetCeilings(scheduledBase, scheduled, current.get(), now);
         return null;
+    }
+
+    /**
+     * Whether a scheduled configuration reads media differently from the newest
+     * one: other modalities (as a run works them out, so with the paid-tier
+     * acknowledgement where the deployment requires it), another size limit, or
+     * another companion model or vector mode.
+     */
+    private static boolean mediaDiffers(RagConfiguration scheduledBase, IngestionSource scheduled,
+                                        RagConfiguration currentBase, IngestionSource now, boolean paidTierRequired) {
+        Set<MediaModality> read = scheduled.mediaModalities(scheduledBase.getMultimodal(), paidTierRequired);
+        if (!read.equals(now.mediaModalities(currentBase.getMultimodal(), paidTierRequired))) {
+            return true;
+        }
+        if (read.isEmpty()) {
+            return false;
+        }
+        var then = scheduled.settings().mediaOrDefault();
+        var current = now.settings().mediaOrDefault();
+        return then.maxMediaBytesOrDefault() != current.maxMediaBytesOrDefault()
+                || !IngestionPipeline.mediaSignature(scheduledBase.getMultimodal())
+                        .equals(IngestionPipeline.mediaSignature(currentBase.getMultimodal()));
     }
 
     /**

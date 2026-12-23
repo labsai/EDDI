@@ -5,6 +5,7 @@
 package ai.labs.eddi.modules.ingestion.drive;
 
 import ai.labs.eddi.configs.rag.model.IngestionSource.GoogleDriveSource;
+import ai.labs.eddi.configs.rag.model.MediaModality;
 import ai.labs.eddi.modules.ingestion.connector.DiscoveryContext;
 import ai.labs.eddi.modules.ingestion.connector.DiscoveryContext.FolderMember;
 import ai.labs.eddi.modules.ingestion.connector.Partition;
@@ -193,13 +194,18 @@ final class DriveChangeFeed {
      * Reads the feed from {@code cursor} until its end, a stop, or a page it cannot
      * settle — committing the cursor after every page whose work is handed over.
      *
+     * @param filtersChanged
+     *            whether the source reads other files than when the cursor was
+     *            written. A full listing is then owed with every page committed: a
+     *            run that dies in between, followed by the old settings, would
+     *            otherwise leave what these pages skipped unread
      * @throws SourceException
      *             when the credential is refused, or a configured folder is gone:
      *             the run fails as a listing would
      */
-    Outcome drain(FeedCursor cursor) throws SourceException {
+    Outcome drain(FeedCursor cursor, boolean filtersChanged) throws SourceException {
         String token = cursor.token();
-        boolean relist = cursor.relistOwed();
+        boolean relist = cursor.relistOwed() || filtersChanged;
         int changes = 0;
         for (;;) {
             if (context.isCancelled()) {
@@ -428,7 +434,15 @@ final class DriveChangeFeed {
         if (!listing.readable(file, name)) {
             // Renamed into an excluded pattern, grown past the size limit, or a
             // format the source does not read (any more).
-            removeIfKnown(id, chain, items);
+            if (listing.mediaSwitchedOff(file) && !listing.excludedByNameOrSize(file, name) && context.isKnown(id)) {
+                if (recorded != null && !recorded.equals(chain)) {
+                    // It stays at the source: the folder it left must not remove it.
+                    remember(id, chain);
+                }
+                items.put(id, WorkItem.withdrawMedia(id, partition, MediaModality.IMAGE.id(), chain));
+            } else {
+                removeIfKnown(id, chain, items);
+            }
             return false;
         }
         if (recorded != null && !recorded.equals(chain)) {
