@@ -333,19 +333,26 @@ def require_llm(infra, agent):
     A turn whose LLM task failed still answers 200, so against nodes that cannot call the mock the
     ordering, NATS and restart scenarios would pass or fail without a single LLM call behind them."""
     for i, node in enumerate(NODES):
-        conv = start_conv(node, agent)
-        tag = f"[pre-{(conv or 'none')[-6:]}]"
+        conv = None
+        s, state, calls, b = None, None, 0, ""
         for attempt in range(3):  # Docker Desktop's path to the host stalls at times; a refusal fails all three
+            conv = conv or start_conv(node, agent)
+            if not conv:
+                time.sleep(2)
+                continue
+            tag = f"[pre-{conv[-6:]}]"
             s, _, b, _ = say(node, conv, f"{tag} hello {attempt}")
             state = wait_until(lambda: conv_state(conv, node) == "READY" and "READY", 5) or conv_state(conv, node)
             calls = len(mock_entries(tag))
             if s == 200 and state == "READY" and calls:
                 break
+        if not conv:
+            raise SystemExit(f"preflight: node {i + 1} did not start a conversation in three attempts")
         if s != 200 or state != "READY" or calls < 1:
             errors = [l for l in infra.logs(i).splitlines() if " ERROR " in l or "Exception: " in l]
             raise SystemExit(f"preflight: a turn on node {i + 1} answered {s}, left its conversation {state} and made {calls} "
                              f"mock LLM call(s); the LLM scenarios would prove nothing.\n"
-                             f"Response: {b[:500]}\nLast errors of the node:\n" + "\n".join(l[:600] for l in errors[-8:]))
+                             f"Last errors of the node:\n" + "\n".join(l[:600] for l in errors[-8:]) + f"\nResponse: {b[:500]}")
 
 
 def start_conv(base, agent, user="demo-user"):
@@ -895,7 +902,8 @@ def main():
         if not args.reuse:
             infra.up()
         ctx = {"llm": setup_llm_agent(NODES[0], f"p11-llm-{int(time.time())}", "sk-demo-0123456789")}
-        wait_ready_everywhere(ctx["llm"])
+        if not wait_ready_everywhere(ctx["llm"]):
+            raise SystemExit("preflight: the LLM agent was not READY on every node within 60 s")
         require_llm(infra, ctx["llm"])
         if args.baseline:
             s14_baseline(infra, ctx)
