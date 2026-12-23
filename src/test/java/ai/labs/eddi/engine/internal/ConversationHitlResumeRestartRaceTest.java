@@ -16,6 +16,7 @@ import ai.labs.eddi.engine.caching.ICache;
 import ai.labs.eddi.engine.caching.ICacheFactory;
 import ai.labs.eddi.engine.gdpr.GdprComplianceService;
 import ai.labs.eddi.engine.hitl.HitlCrashRecoveryObserver;
+import ai.labs.eddi.engine.api.IConversationService.CancelOutcome;
 import ai.labs.eddi.engine.api.IConversationService.ConversationResponseHandler;
 import ai.labs.eddi.engine.api.IConversationService.StreamingResponseHandler;
 import ai.labs.eddi.engine.cluster.lease.LeaseHandle;
@@ -628,6 +629,32 @@ class ConversationHitlResumeRestartRaceTest {
     }
 
     @Test
+    @DisplayName("a resume whose conversation ended before it ran is answered while the read of the conversation hangs")
+    void aHangingReadDoesNotDelayTheAnswer() throws Exception {
+        ConversationHitlService.unstoredReplyDelay = Duration.ofMillis(50);
+        statefulStore();
+        stubPipeline((memory, renderer) -> fail("must not run"));
+        var answered = new CountDownLatch(1);
+        var answeredWhileReading = new AtomicBoolean();
+        var handler = mock(ConversationResponseHandler.class);
+        doAnswer(inv -> {
+            answered.countDown();
+            return null;
+        }).when(handler).onSkipped(any());
+        conversationService.resumeConversation(CONVERSATION_ID, timeoutDecision(), handler);
+        stored.set(ConversationState.ENDED);
+        doAnswer(inv -> {
+            answeredWhileReading.set(answered.await(10, TimeUnit.SECONDS));
+            throw OUTAGE;
+        }).when(conversationMemoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+
+        submittedResume().call();
+
+        assertTrue(answeredWhileReading.get(), "the answer must not wait for the read");
+        assertEquals(ConversationState.ENDED, skipped(handler).getConversationState());
+    }
+
+    @Test
     @DisplayName("cluster: a resume that lost its lease in an outage is answered, and still dead-lettered")
     void aLostLeaseIsAnsweredInAnOutage() throws Exception {
         statefulStore();
@@ -744,6 +771,27 @@ class ConversationHitlResumeRestartRaceTest {
         assertEquals(ConversationState.EXECUTION_INTERRUPTED, stored.get());
         assertFalse(history.contains(ConversationState.AWAITING_HUMAN), history.toString());
         verify(scheduleStore, never()).createSchedule(any());
+    }
+
+    @Test
+    @DisplayName("cancelled while a deferred retry puts the pause back: the pause is taken back again")
+    void aCancelDuringTheDeferredRetryWins() throws Exception {
+        statefulStore();
+        var live = new AtomicReference<IConversationMemory>();
+        stubOutage((memory, renderer) -> live.set(memory));
+        conversationService.resumeConversation(CONVERSATION_ID, timeoutDecision(), mock(ConversationResponseHandler.class));
+        submittedResume().call();
+        storeDown.set(false);
+        afterCas.set(target -> {
+            if (target == ConversationState.AWAITING_HUMAN) {
+                assertEquals(CancelOutcome.CANCELLED,
+                        assertDoesNotThrow(() -> conversationService.cancelLocalTurn(CONVERSATION_ID, live.get(), "user")));
+            }
+        });
+
+        runDeferred();
+
+        assertEquals(ConversationState.EXECUTION_INTERRUPTED, stored.get());
     }
 
     @Test

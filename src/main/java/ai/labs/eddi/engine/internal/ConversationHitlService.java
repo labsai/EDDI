@@ -1542,8 +1542,6 @@ class ConversationHitlService {
                         LOGGER.warnf("Resume execution of conversation %s interrupted/discarded: %s",
                                 conversationId, t.getMessage());
                     } else {
-                        // An Error that broke through leaves whatever state the pipeline was in.
-                        memory.setConversationState(ConversationState.ERROR);
                         conversationService.logConversationError(loggingContext, conversationId, t);
                     }
                 }
