@@ -20,7 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class SecretScrubberSourceLocatorTest {
 
-    private static final String KEY_LIKE = "AbCdEfGh1234567890XyZ";
+    private static final String KEY_LIKE = "AbCdEfGh" + "1234567890" + "XyZ";
 
     private final ObjectMapper mapper = new ObjectMapper();
     private final SecretScrubber scrubber = new SecretScrubber(mapper);
