@@ -9,7 +9,7 @@ import ai.labs.eddi.engine.documents.library.audit.DocumentLibraryAudit.Surface;
 import ai.labs.eddi.engine.documents.library.rest.AddLibraryDocumentRequest;
 import ai.labs.eddi.engine.documents.library.rest.LibraryDocumentPage;
 import ai.labs.eddi.engine.documents.library.rest.RestDocumentLibrary;
-import ai.labs.eddi.engine.hitl.oversight.AgentOriginatedRequests;
+import ai.labs.eddi.engine.hitl.oversight.OversightErrors;
 import ai.labs.eddi.engine.org.OrgBound;
 import io.quarkiverse.mcp.server.Tool;
 import io.quarkiverse.mcp.server.ToolArg;
@@ -50,9 +50,10 @@ import static ai.labs.eddi.engine.mcp.McpToolUtils.toolFailure;
  * <b>Adding to a team</b> through {@code add_library_document} is the user
  * acting directly, so it needs no further approval (the call is the
  * confirmation the in-conversation {@code addToTeamLibrary} asks for). Only a
- * verified member adds, and never through an agent's own tool call: a request
- * carrying the agent-call marker is refused, since an agent's call cannot be
- * the user's confirmation.
+ * verified member adds. Neither a team add nor a team removal may come from an
+ * agent's own tool call: {@link RestDocumentLibrary} refuses a request carrying
+ * the agent-call marker, and the refusal keeps its code,
+ * {@link OversightErrors#AGENT_ORIGINATED}.
  * <p>
  * <b>Search is lexical</b> and over titles, names and file names — not the
  * documents' text — until the semantic document index; the result says so.
@@ -78,30 +79,20 @@ public class McpDocumentLibraryTools {
     static final Set<String> TOOLS = Set.of("list_library_documents", "read_library_document", "search_library_document",
             "add_library_document", "delete_library_document");
 
-    /** The error code of a team add that an agent's own tool call asked for. */
-    static final String AGENT_ORIGINATED = "AGENT_ORIGINATED";
-
-    /** The refusal text of a team add that an agent's own tool call asked for. */
-    static final String AGENT_TEAM_ADD_REFUSAL = "This request was made by an agent's tool call; adding a file to a team library needs "
-            + "the user's own confirmation. The user adds it in the Manager, or the agent adds it with addToTeamLibrary, which asks them.";
-
     /** What {@code search_library_document} searches, stated in its result. */
     static final String SEARCH_MODE = "lexical";
     static final String SEARCHED = "Titles, names and file names, ignoring case — not the documents' text. Searching inside documents "
             + "comes with the semantic document index.";
 
     private final RestDocumentLibrary library;
-    private final AgentOriginatedRequests agentOriginatedRequests;
     private final IJsonSerialization jsonSerialization;
     private final SecurityIdentity identity;
     private final boolean authEnabled;
 
     @Inject
-    public McpDocumentLibraryTools(RestDocumentLibrary library, AgentOriginatedRequests agentOriginatedRequests,
-            IJsonSerialization jsonSerialization, SecurityIdentity identity,
+    public McpDocumentLibraryTools(RestDocumentLibrary library, IJsonSerialization jsonSerialization, SecurityIdentity identity,
             @ConfigProperty(name = "authorization.enabled", defaultValue = "false") boolean authEnabled) {
         this.library = library;
-        this.agentOriginatedRequests = agentOriginatedRequests;
         this.jsonSerialization = jsonSerialization;
         this.identity = identity;
         this.authEnabled = authEnabled;
@@ -116,7 +107,7 @@ public class McpDocumentLibraryTools {
                                                 required = false) String team,
                                        @ToolArg(description = "self or global, personal library only; omit for both",
                                                 required = false) String scope,
-                                       @ToolArg(description = "Also list removed (hidden) documents. Default: false",
+                                       @ToolArg(description = "Also list removed (hidden) documents; of a team only those you contributed, or all for an administrator. Default: false",
                                                 required = false) Boolean includeRemoved,
                                        @ToolArg(description = "Documents to skip. Default: 0", required = false) Integer offset,
                                        @ToolArg(description = "Page size. Default: 50, at most the deployment's listing limit",
@@ -133,8 +124,9 @@ public class McpDocumentLibraryTools {
 
     @Tool(name = "read_library_document", description = "Read one library document's details: name, title, scope, team, type, size, "
             + "pages, processing state, when it was saved, last opened, removed and when it expires, and for a team document who "
-            + "contributed it. Removed documents are returned too, with removedAt set. A document that is not yours, or of a team you "
-            + "are not a member of, answers NOT_FOUND like an unknown one. The bytes are downloaded over REST, not here.")
+            + "contributed it. A removed document is returned too, with removedAt set; one of a team only to its contributor or an "
+            + "administrator. A document that is not yours, or of a team you are not a member of, answers NOT_FOUND like an unknown "
+            + "one. The bytes are downloaded over REST, not here.")
     public String readLibraryDocument(@ToolArg(description = "The document's ref, from list_library_documents (required)") String ref,
                                       @ToolArg(description = "The team space (team:<path>) whose library holds it; omit for your own",
                                                required = false) String team) {
@@ -189,8 +181,9 @@ public class McpDocumentLibraryTools {
 
     @Tool(name = "add_library_document", description = "Save a file of one of your own conversations to your document library, or with "
             + "team (team:<path>) to that team's library. Nothing is copied: the file moves into the library and the conversation "
-            + "keeps reading it. Only a file uploaded to that conversation, once; a file of a turn an input guardrail refused is "
-            + "refused (CONFLICT), as is a full library. A team add is your own confirmation, so add only what the person you act "
+            + "keeps reading it. Only a file uploaded to that conversation, once. CONFLICT: the file belongs to a turn an input "
+            + "guardrail refused, an A2A peer reached the conversation, or the library is full. UNAVAILABLE: a turn of the conversation "
+            + "is still running, so try again when it has finished. A team add is your own confirmation, so add only what the person you act "
             + "for wants the team to have; it needs verified membership of the team, and an agent's own tool call cannot make it. "
             + "The title is the one given or the file name, never the document's own.")
     @McpAudited(target = {0, 4})
@@ -205,11 +198,6 @@ public class McpDocumentLibraryTools {
         if (isBlank(conversationId) || isBlank(storageRef)) {
             return errorJson("conversationId and storageRef are required", "BAD_REQUEST", null);
         }
-        // A team add counts as the user's own confirmation; an agent's tool call that
-        // reached EDDI's MCP server with the user's token is not that.
-        if (!isBlank(team) && AgentOriginatedRequests.currentRequestIsMarked(agentOriginatedRequests)) {
-            return errorJson(AGENT_TEAM_ADD_REFUSAL, AGENT_ORIGINATED, null);
-        }
         try {
             return responseJson(jsonSerialization, library.addDocument(Surface.MCP,
                     new AddLibraryDocumentRequest(conversationId.strip(), storageRef.strip(), blankToNull(scope), title, blankToNull(team))));
@@ -222,8 +210,9 @@ public class McpDocumentLibraryTools {
 
     @Tool(name = "delete_library_document", description = "Remove a document from your library, or with team (team:<path>) from that "
             + "team's library. Soft: the document is hidden from listings and from the conversations that opened it, and can be "
-            + "restored (in the Manager or over REST) until it is purged; nothing is deleted. A team document only by its contributor "
-            + "or an administrator. Removing a removed document returns it unchanged.")
+            + "restored over REST until it is purged for good (30 days after the removal, unless the deployment changed it). A team "
+            + "document only by its contributor, still a member of the team, or an administrator, and never by an agent's own tool "
+            + "call. Removing a removed document returns it unchanged.")
     @McpAudited(target = {1})
     public String deleteLibraryDocument(@ToolArg(description = "The document's ref, from list_library_documents (required)") String ref,
                                         @ToolArg(description = "The team space (team:<path>) whose library holds it; omit for your own",
@@ -254,10 +243,16 @@ public class McpDocumentLibraryTools {
      * A refusal of the library, with the status and message REST answers: the one
      * {@code NOT_FOUND} for anything not the caller's, {@code CONFLICT} for a
      * withheld file or a full library, {@code UNAVAILABLE} for a store that could
-     * not be read. Its body is written for the caller and holds no internals.
+     * not be read. Its body is written for the caller and holds no internals. A
+     * team write refused because an agent's tool call made it keeps its own code:
+     * {@code FORBIDDEN} would read as a missing role.
      */
     private String refusal(WebApplicationException e) {
         try {
+            if (e.getResponse() != null && e.getResponse().getEntity() instanceof Map<?, ?> body
+                    && OversightErrors.AGENT_ORIGINATED.equals(body.get("code")) && body.get("error") instanceof String message) {
+                return errorJson(message, OversightErrors.AGENT_ORIGINATED, null);
+            }
             return responseJson(jsonSerialization, e.getResponse());
         } catch (Exception serialization) {
             return toolFailure(LOGGER, "document library", serialization);

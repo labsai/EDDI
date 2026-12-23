@@ -10,7 +10,7 @@ import ai.labs.eddi.engine.documents.library.LibraryIdentity;
 import ai.labs.eddi.engine.documents.library.audit.DocumentLibraryAudit.Surface;
 import ai.labs.eddi.engine.documents.library.rest.RestDocumentLibrary;
 import ai.labs.eddi.engine.documents.library.rest.TeamLibraryRestFixture;
-import ai.labs.eddi.engine.hitl.oversight.AgentOriginatedRequests;
+import ai.labs.eddi.engine.hitl.oversight.OversightErrors;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.quarkiverse.mcp.server.FilterContext;
@@ -63,26 +63,24 @@ import static org.mockito.Mockito.when;
  * = MCP. The tools run against the real {@link RestDocumentLibrary} of
  * {@link TeamLibraryRestFixture} (real team gate, real access check, an
  * in-memory store), so every row here is decided by the code REST runs; what is
- * MCP's own is the role gate, the agent-call refusal of a team add, the error
- * mapping and the surface the audit records name.
+ * MCP's own is the role gate, the error mapping and the surface the audit
+ * records name.
  */
 @DisplayName("McpDocumentLibraryTools")
 class McpDocumentLibraryToolsTest {
 
     private final ObjectMapper mapper = new ObjectMapper().findAndRegisterModules();
     private TeamLibraryRestFixture f;
-    private AgentOriginatedRequests agentCalls;
     private McpDocumentLibraryTools tools;
 
     @BeforeEach
     void setUp() throws Exception {
         f = new TeamLibraryRestFixture();
-        agentCalls = mock(AgentOriginatedRequests.class);
         tools = tools(f.rest, Set.of("eddi-user"));
     }
 
     private McpDocumentLibraryTools tools(RestDocumentLibrary rest, Set<String> roles) {
-        return new McpDocumentLibraryTools(rest, agentCalls, new JsonSerialization(mapper), identity(roles), true);
+        return new McpDocumentLibraryTools(rest, new JsonSerialization(mapper), identity(roles), true);
     }
 
     private static SecurityIdentity identity(Set<String> roles) {
@@ -216,6 +214,27 @@ class McpDocumentLibraryToolsTest {
         }
 
         @Test
+        @DisplayName("an agent's own tool call cannot remove a team document: AGENT_ORIGINATED, not a missing role, and nothing changes")
+        void agentCallCannotRemoveATeamDocument() throws Exception {
+            f.agentCall = true;
+            f.as("carol", "engineering");
+            assertEquals(OversightErrors.AGENT_ORIGINATED, errorCode(tools.deleteLibraryDocument(ENG_DOC, "team:engineering")));
+            assertFalse(f.store.getLibraryEntry(ENG.ownerKey(), ENG_DOC).orElseThrow().removed());
+            verify(f.ledger, never()).submit(any());
+        }
+
+        @Test
+        @DisplayName("a removed team document is its contributor's: another member gets NOT_FOUND and does not see it listed")
+        void removedTeamDocumentIsHiddenFromOtherMembers() throws Exception {
+            f.as("carol", "engineering");
+            tools.deleteLibraryDocument(ENG_DOC, "team:engineering");
+            assertEquals(ENG_DOC, json(tools.readLibraryDocument(ENG_DOC, "team:engineering")).path("ref").asText());
+            f.as("dave", "engineering");
+            assertEquals("NOT_FOUND", errorCode(tools.readLibraryDocument(ENG_DOC, "team:engineering")));
+            assertEquals(List.of(ENG_DOC_DAVE), refs(tools.listLibraryDocuments("team:engineering", null, true, null, null)));
+        }
+
+        @Test
         @DisplayName("a personal document is removed softly too")
         void personalRemoveIsSoft() throws Exception {
             f.as("alice");
@@ -290,25 +309,20 @@ class McpDocumentLibraryToolsTest {
         }
 
         @Test
-        @DisplayName("a team add made by an agent's own tool call is refused before the library is asked")
+        @DisplayName("a team add made by an agent's own tool call is REST's AGENT_ORIGINATED refusal, and nothing moves")
         void agentCallCannotConfirmATeamAdd() throws Exception {
-            when(agentCalls.currentRequestIsMarked()).thenReturn(true);
-            RestDocumentLibrary rest = mock(RestDocumentLibrary.class);
-            McpDocumentLibraryTools guarded = tools(rest, Set.of("eddi-user"));
-            assertEquals(McpDocumentLibraryTools.AGENT_ORIGINATED,
-                    errorCode(guarded.addLibraryDocument(CAROL_CONV, CAROL_FILE, null, null, "team:engineering")));
-            verifyNoInteractions(rest);
-
+            f.agentCall = true;
             f.as("carol", "engineering");
-            assertEquals(McpDocumentLibraryTools.AGENT_ORIGINATED,
+            assertEquals(OversightErrors.AGENT_ORIGINATED,
                     errorCode(tools.addLibraryDocument(CAROL_CONV, CAROL_FILE, null, null, "team:engineering")));
             assertTrue(f.store.getLibraryEntry(ENG.ownerKey(), CAROL_FILE).isEmpty(), "nothing moved");
+            verify(f.ledger, never()).submit(any());
         }
 
         @Test
         @DisplayName("an agent's call may still save to the caller's personal library, as the in-conversation tool may")
         void agentCallMaySavePersonally() throws Exception {
-            when(agentCalls.currentRequestIsMarked()).thenReturn(true);
+            f.agentCall = true;
             f.as("carol", "engineering");
             JsonNode view = json(tools.addLibraryDocument(CAROL_CONV, CAROL_FILE, null, null, null));
             assertEquals(CAROL_FILE, view.path("ref").asText(), view.toString());

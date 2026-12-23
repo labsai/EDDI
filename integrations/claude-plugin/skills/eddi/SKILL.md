@@ -205,13 +205,13 @@ user belongs to can have a library of their own.
   documents by words in their title, name or file name. That search is lexical and does
   **not** look inside the documents — say so if the user expected it to.
 - `read_library_document` shows one document's details by its `ref` (from a listing).
-  The file's bytes are not available here: point the user to the Manager or the REST
-  download.
+  The file's bytes are not available here, only over REST
+  (`GET /documentlibrary/documents/{ref}/content`).
 - `add_library_document` keeps a file: the user's own `conversationId` and the file's
   `storageRef` from that conversation's attachments. Only on the user's request, and
   say which file you saved.
-- `delete_library_document` removes a document softly — it can be restored in the
-  Manager. Confirm with the user first anyway.
+- `delete_library_document` removes a document softly: it can be restored over
+  REST for a while (30 days by default), then it is purged. Confirm with the user first.
 
 Pass `team` (`team:<path>`) to act on a team's library instead. **Adding a file to a
 team library shares it with everyone in that team**, and your call counts as the user's

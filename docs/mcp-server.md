@@ -28,7 +28,7 @@ EDDI uses **Streamable HTTP** transport, served by the Quarkus MCP Server extens
 
 Every tool publishes its arguments in `tools/list`, and the server enforces that schema **before** the tool runs: an argument listed under `required` that is omitted — or sent as `null` — is refused with `Missing required argument: <name>` and the call never reaches EDDI.
 
-- **Only what a tool cannot work without is required** — identifiers, the message, a configuration body, a verdict. Everything a description calls *optional*, *default: …* or *deprecated* may be left out; 157 of the 394 arguments are required, and `list_agents {}` is a complete call.
+- **Only what a tool cannot work without is required** — identifiers, the message, a configuration body, a verdict. Everything a description calls *optional*, *default: …* or *deprecated* may be left out; 199 of the 500 arguments are required, and `list_agents {}` is a complete call.
 - **Defaults are real.** Where a default is a literal it is published as the JSON-schema `default` (e.g. `environment` → `production`, `limit` → `20`) and applied when the argument is absent. A `version` that defaults to **latest** resolves the current version (`get_agent`, `read_workflow`, `read_resource`, `read_prompt_snippet`, `list_agent_resources`, `read_channel_integration`, `read_group`); `list_conversations` without `agentVersion` lists every version.
 - **Environment** is optional everywhere and means `production` when omitted; `talk_to_agent` and `read_conversation` ignore it (the conversation keeps its own).
 - **Failures are tool errors.** A refused or failed call returns `isError: true` with a JSON body `{"error": "...", "errorCode": "..."}` — "Access denied", "not found", validation failures, and a missing role (`errorCode: FORBIDDEN`) alike. A successful call never carries `isError`. Results that report an outcome rather than a refusal stay ordinary results with an `error` *field* among others: `deploy_agent` when the deployment ends in `ERROR` (`"action": "deploy_failed"`), and `fire_schedule_now` when the fire itself failed. An unknown value is refused, not substituted: `create_group` with an unknown `style` answers `BAD_REQUEST` and lists the valid styles. Server-side failures name what failed (`errorCode: INTERNAL`) and keep the exception text in the server log.
@@ -360,11 +360,11 @@ The caller's [document library](document-handover.md#the-personal-library) and t
 
 | Tool                      | Description |
 | ------------------------- | ----------- |
-| `list_library_documents`  | A page of the caller's library, most recently opened first (`{ items, offset, limit, total, truncated }`); `scope` `self` or `global`, `includeRemoved`, `offset`, `limit`. With `team` (`team:<path>`) that team's library, for a verified member or an administrator |
-| `read_library_document`   | One document's details by `ref` (and `team`), removed ones included. The bytes stay on REST (`GET /documentlibrary/documents/{ref}/content`) |
+| `list_library_documents`  | A page of the caller's library, most recently opened first (`{ items, offset, limit, total, truncated }`); `scope` `self` or `global`, `includeRemoved`, `offset`, `limit`. With `team` (`team:<path>`) that team's library, for a verified member or an administrator; its removed documents only for their contributor or an administrator |
+| `read_library_document`   | One document's details by `ref` (and `team`), removed ones included (a team's only for the contributor or an administrator). The bytes stay on REST (`GET /documentlibrary/documents/{ref}/content`) |
 | `search_library_document` | Documents whose title, name or file name contains the `query`, ignoring case. **Lexical, and not over the documents' text** — searching inside documents comes with the semantic document index; the result says so (`"search": "lexical"`). A team search is recorded in the team's audit trail without its words |
-| `add_library_document`    | Moves a file of one of the caller's **own** conversations (`conversationId`, `storageRef`) into their library (`scope`, `title`), or with `team` into that team's library. A file of a turn an input guardrail refused, or a full library, answers `CONFLICT`. A team add is the user acting directly, so no approval is asked, but it needs **verified membership** of the team — an administrator who is not a member gets `NOT_FOUND` — and a request made by an agent's own tool call (the agent-call marker) is refused with `AGENT_ORIGINATED`: an agent's call is not the user's confirmation |
-| `delete_library_document` | **Soft** removal by `ref` (and `team`): hidden and restorable until purged, nothing is deleted. A team document only by its contributor or an administrator. Restoring stays in the Manager and on REST |
+| `add_library_document`    | Moves a file of one of the caller's **own** conversations (`conversationId`, `storageRef`) into their library (`scope`, `title`), or with `team` into that team's library. A file of a turn an input guardrail refused, a conversation an A2A peer reached, or a full library answers `CONFLICT`; a conversation whose turn is still running answers `UNAVAILABLE`. A team add is the user acting directly, so no approval is asked, but it needs **verified membership** of the team — an administrator who is not a member gets `NOT_FOUND` — and a request made by an agent's own tool call (the agent-call marker) is refused with `AGENT_ORIGINATED`, as over REST: an agent's call is not the user's confirmation |
+| `delete_library_document` | **Soft** removal by `ref` (and `team`): hidden, and restorable until it is purged `eddi.documents.library.removal-grace-days` (30) after the removal. A team document only by its contributor (while a member of the team) or an administrator, and never by an agent's own tool call (`AGENT_ORIGINATED`). Restoring stays on REST |
 
 ### Errors, audit and result bounds
 
@@ -381,7 +381,7 @@ The caller's [document library](document-handover.md#the-personal-library) and t
 
 See [GDPR / CCPA Compliance](gdpr-compliance.md) for data erasure, export, and retention details.
 
-### Channel Integration Tools (13)
+### Channel Integration Tools (16)
 
 | Tool                            | Description                                                                                                     |
 | ------------------------------- | --------------------------------------------------------------------------------------------------------------- |

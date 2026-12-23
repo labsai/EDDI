@@ -5,7 +5,6 @@
 package ai.labs.eddi.engine.documents.library;
 
 import ai.labs.eddi.datastore.serialization.JsonSerialization;
-import ai.labs.eddi.engine.hitl.oversight.AgentOriginatedRequests;
 import ai.labs.eddi.engine.mcp.McpDocumentLibraryTools;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -519,7 +518,7 @@ class DocumentLibraryAuthorizationMatrixTest {
         SecurityIdentity identity = mock(SecurityIdentity.class);
         when(identity.isAnonymous()).thenReturn(false);
         when(identity.hasRole(anyString())).thenAnswer(i -> "eddi-user".equals(i.getArgument(0)));
-        return new McpDocumentLibraryTools(rest, mock(AgentOriginatedRequests.class), new JsonSerialization(MAPPER), identity, authorization);
+        return new McpDocumentLibraryTools(rest, new JsonSerialization(MAPPER), identity, authorization);
     }
 
     private static final ObjectMapper MAPPER = new ObjectMapper().findAndRegisterModules();

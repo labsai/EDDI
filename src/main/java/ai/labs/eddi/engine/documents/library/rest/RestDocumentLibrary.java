@@ -172,7 +172,7 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
     }
 
     /**
-     * {@link #listDocuments(String, String, String, Integer, Integer, String)} for
+     * {@link #listDocuments(String, String, Boolean, Integer, Integer, String)} for
      * the surface that asks: a search of a team library is audited under it. The
      * MCP library tools call this with {@link Surface#MCP}, so they run the same
      * checks as REST and are recorded as what they are.
