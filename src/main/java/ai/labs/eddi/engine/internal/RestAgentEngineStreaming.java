@@ -1176,13 +1176,14 @@ public class RestAgentEngineStreaming implements IRestAgentEngineStreaming {
             message = "Conversation has ended";
         } else if (state == ConversationState.AWAITING_HUMAN) {
             code = "awaiting_approval";
-            message = "Conversation is awaiting human approval - your decision was not applied; decide again";
+            message = "Conversation is awaiting human approval - your decision was not applied, or only in part "
+                    + "(a call that already ran is not run again); decide again";
         } else if (state == ConversationState.IN_PROGRESS) {
             code = "conversation_busy";
-            message = "Conversation is processing another turn - your decision was not applied; retry shortly";
+            message = "Conversation is processing another turn - your decision was not fully applied; retry shortly";
         } else {
             code = "resume_dropped";
-            message = "The conversation changed while your decision was queued - it was not applied; reload the conversation";
+            message = "The conversation changed while your decision was queued - it was not fully applied; reload the conversation";
         }
         return typedError(message, code);
     }

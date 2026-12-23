@@ -61,6 +61,7 @@ import ai.labs.eddi.modules.llm.tools.impl.*;
 import ai.labs.eddi.modules.output.model.types.TextOutputItem;
 import ai.labs.eddi.modules.templating.ITemplatingEngine;
 import ai.labs.eddi.utils.EndpointParameters;
+import ai.labs.eddi.engine.hitl.tools.IHitlToolJournalStore;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision;
 import ai.labs.eddi.engine.lifecycle.model.HitlRevisionCandidate;
 import ai.labs.eddi.engine.lifecycle.model.HitlRevisionRequest;
@@ -205,6 +206,13 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
     // null-guarded at the call site.
     @Inject
     AttachmentForwarder attachmentForwarder;
+
+    /**
+     * Asked when a resume ends before its tool loop, which otherwise owns every use
+     * of it (see {@link ToolLoopResumer#withoutLoop}).
+     */
+    @Inject
+    IHitlToolJournalStore hitlToolJournal;
 
     /**
      * Operator defaults and bounds for the {@code documents} block. Field-injected
@@ -2216,6 +2224,28 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
     }
 
     /**
+     * Says in the conversation what became of the decided calls of a resume the
+     * spending limit stopped before its tool loop. The fallback answer that follows
+     * is the agent designer's text and knows nothing of them.
+     */
+    private void reportCallsWithoutLoop(IConversationMemory memory, IWritableConversationStep currentStep, Task task,
+                                        ToolLoopResumer.CallsWithoutLoop calls, boolean outputSuppressed) {
+        String notice = calls.notice();
+        if (notice.isEmpty()) {
+            return;
+        }
+        LOGGER.warnf("hitl.tool.spend_refused: the spending limit stopped the resume of conversation '%s' (task '%s'). Approved and not "
+                + "executed: %s; executed by an earlier attempt: %s; with unknown outcome: %s", sanitize(memory.getConversationId()),
+                sanitize(task.getId()), sanitize(calls.approvedNotRun().toString()), sanitize(calls.alreadyRan().toString()),
+                sanitize(calls.outcomeUnknown().toString()));
+        String text = "The spending limit is reached. " + notice;
+        currentStep.storeData(dataFactory.createData(LANGCHAIN_OUTPUT_IDENTIFIER + ":calls", text));
+        if (!outputSuppressed) {
+            currentStep.addConversationOutputList(MEMORY_OUTPUT_IDENTIFIER, List.of(new TextOutputItem(text, 0)));
+        }
+    }
+
+    /**
      * Serves the task's fallback answer in place of a model call the spend gate
      * refused, and records why under {@code llm:spend_refused:<taskId>}. The
      * fallback flags the step {@code llm:fallback:<taskId>}, so the history builder
@@ -2645,19 +2675,25 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
                                IWritableConversationStep currentStep, Map<String, Object> templateDataObjects, TextObservingEventSink textObserver)
             throws ITemplatingEngine.TemplateEngineException, ChatModelRegistry.UnsupportedLlmTaskException, IOException, LifecycleException {
 
+        ToolLoopResumer.requireJournal(hitlToolJournal, memory.getConversationId(), batch);
+
         // === Task-identity binding (config-drift guard) ===
         // The batch records the task index AND id at pause time. If the workflow/llm
         // config was redeployed while awaiting approval, the task at that index may be
-        // gone or different. In that case we FAIL SAFE: the gated tools never ran, so
-        // we degrade gracefully — surface a clear message, clear the pause state, and
-        // let the rest of the pipeline continue. We never guess and execute.
+        // gone or different. In that case we FAIL SAFE: this resume runs none of the
+        // gated tools, so we degrade gracefully — surface a clear message, clear the
+        // pause state, and let the rest of the pipeline continue. We never guess and
+        // execute. An earlier attempt at the same pause may have run some of them, so
+        // the journal is asked before the message says that nothing was executed.
         int index = batch.getLlmTaskIndex();
         var tasks = llmConfig.tasks();
         Task task = (index >= 0 && index < tasks.size()) ? tasks.get(index) : null;
         if (task == null || !Objects.equals(task.getId(), batch.getLlmTaskId())) {
+            var calls = ToolLoopResumer.withoutLoop(hitlToolJournal, memory.getConversationId(), batch, resumeDecision,
+                    "the agent's configuration changed");
             clearToolPauseState(memory);
             String driftMessage = "The pending approval could not be applied because the agent's configuration changed. "
-                    + "No gated action was executed.";
+                    + (calls.anyRan() ? calls.notice() : "No gated action was executed.");
             var driftData = dataFactory.createData(LANGCHAIN_OUTPUT_IDENTIFIER + ":drift", driftMessage);
             currentStep.storeData(driftData);
             currentStep.addConversationOutputList(MEMORY_OUTPUT_IDENTIFIER, List.of(new TextOutputItem(driftMessage, 0)));
@@ -2666,8 +2702,9 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
             // HMAC context we do not have here). WARN-log with a distinctive marker so
             // operators can alert on drift; a first-class audit hook can be added later.
             LOGGER.warnf("hitl.tool.config_drift: pending tool approval discarded for conversation '%s' — recorded task id '%s' at index %d "
-                    + "no longer matches deployed config (found '%s'). No gated action executed.",
-                    sanitize(memory.getConversationId()), batch.getLlmTaskId(), index, task != null ? task.getId() : "<out-of-bounds>");
+                    + "no longer matches deployed config (found '%s'). Gated calls executed by an earlier attempt: %s, with unknown outcome: %s.",
+                    sanitize(memory.getConversationId()), batch.getLlmTaskId(), index, task != null ? task.getId() : "<out-of-bounds>",
+                    sanitize(calls.alreadyRan().toString()), sanitize(calls.outcomeUnknown().toString()));
             return;
         }
 
@@ -2741,7 +2778,9 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
         // Spend gate: the same preflight as the live path, asked before the approved
         // tools run and before the first resumed model request. A conversation (or a
         // scheduled fire's maxCostPerFire) that was spent while the turn waited for
-        // approval gets the fallback answer; the approved calls do not run.
+        // approval gets the fallback answer; the approved calls do not run. Each of
+        // them is accounted for, in the trace and in the conversation: one that an
+        // earlier attempt at this pause already ran is not undone by the limit.
         LlmSpendGate.Refusal spendRefusal = spendGate != null ? spendGate.check(memory) : null;
         // Hard tenant ceiling (opt-in): the rest of the loop holds its maximum cost
         // too.
@@ -2751,6 +2790,7 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
         }
 
         AgentOrchestrator.ExecutionResult result = null;
+        ToolLoopResumer.CallsWithoutLoop callsWithoutLoop = null;
         try {
             // Neither refusal reaches ToolLoopResumer, which is what restores the calls
             // completed before the pause (an ungated write among them) into the turn's
@@ -2758,7 +2798,11 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
             // stores them uncommitted, as for a resumed loop that fails (#1179). Only the
             // trace: the pre-pause spend was recorded when the pause passed through.
             if (spendRefusal != null) {
-                throw UnrecordedToolTrace.attach(new LlmSpendGate.SpendRefusedException(spendRefusal), batch.getTraceSoFar());
+                callsWithoutLoop = ToolLoopResumer.withoutLoop(hitlToolJournal, memory.getConversationId(), batch, resumeDecision,
+                        "the spending limit is reached");
+                List<Map<String, Object>> trace = new ArrayList<>(batch.getTraceSoFar() != null ? batch.getTraceSoFar() : List.of());
+                trace.addAll(callsWithoutLoop.trace());
+                throw UnrecordedToolTrace.attach(new LlmSpendGate.SpendRefusedException(spendRefusal), trace);
             }
             try {
                 chatModel = chatModelRegistry.getOrCreate(resolvedType, processedParams, secretAccessOf(memory));
@@ -2779,6 +2823,9 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
             // Not a failure of the model phase — it never started — so onError is not
             // involved: the fallback answer is served unconditionally (live-path parity).
             recordFailedPhase(currentStep, task, refused);
+            if (callsWithoutLoop != null) {
+                reportCallsWithoutLoop(memory, currentStep, task, callsWithoutLoop, outputSuppressed);
+            }
             fallbackServed = serveSpendRefusal(task, templateDataObjects, currentStep, refused.refusal(), convertObject, memory);
             result = null;
         } catch (ToolApprovalRequiredException rePause) {
@@ -2792,10 +2839,12 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
             withdrawPreviewOfFailedTurn(liveAnswer, memory, rePause, LiveAnswerStream.CAUSE_PAUSED);
             throw rePause;
         } catch (Exception failure) {
-            // onError: fallback (R7) on the resumed model phase. The approved tools
-            // already ran exactly once (the journal), so the failure is of the final
-            // answer; a pause, a cancel or a refused approval is control flow and
-            // propagates as before.
+            // onError: fallback (R7) on the resumed model phase: the approved calls have
+            // been dealt with, so the failure is of the final answer. One that comes
+            // before that — the journal could not claim or record an approved call — is a
+            // JournalFailedException. Like a pause, a cancel or a refused approval it is
+            // control flow and propagates: a fallback answer would hide that an approved
+            // tool never ran.
             countFailure(failure, resolveModelNameOf(processedParams, resolvedType));
             // As on the live path: a failure after text reached the client fails the turn,
             // unless a live answer can be retracted for the fallback.
