@@ -1622,6 +1622,8 @@ public interface IngestionStateStoreContract {
         store().recordSeen(SOURCE, "kept-1", runTwo);
         store().recordSeen(SOURCE, "kept-2", runTwo);
         assertEquals(3, store().tombstoneMissing(SOURCE, runTwo, 1).size());
+        // The orphan sweep's marker is a row, not a document.
+        store().recordIngested(SOURCE, IIngestionStateStore.SWEEP_MARKER, "marker", null, null, runTwo);
 
         assertEquals(2, store().countHeldDocuments(SOURCE, 2));
         assertEquals(2, store().countHeldDocuments(SOURCE, 10));

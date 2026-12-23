@@ -67,8 +67,7 @@ windows that were still missing, as part of the same mechanism rather than besid
 - A document priced above a whole ceiling is taken again once a ceiling covers it: its queued row
   keeps the price (no new column), and the next listing run forgets its version token and drops the
   change cursors.
-- A scheduled fire of a stale schedule runs under the newest version's run, day and unit ceilings and
-  their price.
+- A scheduled fire of a stale schedule runs under the newest version's run, day and unit ceilings.
 - `folders: [null]` with a unit ceiling is a 400, not a 500.
 - A retired page a crawl meets again after a dollar stop stays retired until it is embedded. Seeing it
   used to lift the tombstone, so a page holding nothing read as a known one.
@@ -84,6 +83,15 @@ windows that were still missing, as part of the same mechanism rather than besid
   and counts held documents in the store, so retired rows no longer hide an oversized knowledge base.
 - The lower bound for `maxQuotaUnitsPerDay` counts folders named by path.
 - A stale schedule takes the higher of the two versions' prices and the lower `maxFiles`.
+- The orphan sweep's marker row is not counted as a held document.
+- A listing run makes documents a daily stop moved to midnight due again, so a raised or removed
+  daily ceiling takes them at once.
+- After a run-ceiling stop, a continuation stays armed while a queued document waits for a retry, so a
+  deletion in its backoff is applied; it shares the chain's ceiling.
+- A schedule of an older version is skipped while the newest version cannot be read.
+- The PostgreSQL ledger works for a role without DDL rights on a provisioned table, and refuses a
+  zoneless `expires_at` it could not migrate.
+- An omitted embedding model is compared as the provider's default.
 - A run a ceiling stopped reports a budget's window end or no `resumeAfter`, not a throttle's time.
   The run history and the operator no longer say that all remaining work is queued.
 
@@ -100,9 +108,9 @@ does.
 - An image's paid calls (`mediaCostPerItemUsd` each) go through the never-fits check and the run and day
   reservation before the first call is made; only the calls that ran are settled. Drive's daily units cover
   image downloads, and #1717's current-permission check stays in front of any budget.
-- A scheduled fire of a stale schedule takes the newest `mediaCostPerItemUsd` with the ceilings.
-- Not changed: when a later call of an image fails, the image is not stored and its earlier calls are not
-  charged.
+- A scheduled fire of a stale schedule takes the higher of the two versions' `mediaCostPerItemUsd`.
+- When a later call of an image fails, the image is not stored; the media calls that were answered
+  before the failure are charged.
 - Removals need no budget: an image the source no longer reads, or an upload over `maxMediaBytes`, is
   removed while the source is listed instead of waiting in the queue behind a spent ceiling. A Drive file
   that changed to one over the limit still needs its download. `docs/rag.md` says so.

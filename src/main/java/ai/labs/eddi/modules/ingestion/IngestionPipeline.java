@@ -152,7 +152,7 @@ public class IngestionPipeline {
      * sweep has run. Not a URL and not a file id, so no document can collide with
      * it.
      */
-    static final String SWEEP_MARKER = "eddi:orphan-sweep";
+    static final String SWEEP_MARKER = IIngestionStateStore.SWEEP_MARKER;
 
     /**
      * The {@code reason} tag of {@code eddi.ingestion.cursor.resets}: why a run
@@ -2446,6 +2446,12 @@ public class IngestionPipeline {
         // feed never names an unchanged document.
         boolean repriced = mode == Mode.INGEST && stateStore.forgetPricedOut(sourceKey, collector.runId,
                 wholeBudgetMicros(source)) > 0;
+        // What a daily budget stop held until midnight is due again: the ceiling may
+        // have been raised or removed since. Still spent, the drain holds it again.
+        if (mode == Mode.INGEST) {
+            Instant now = clock.get();
+            stateStore.resumeDeferredWork(sourceKey, collector.runId, IngestionBudgets.dayEnd(now), now);
+        }
         if (collector.reembedAll) {
             return Map.of();
         }
@@ -2863,6 +2869,18 @@ public class IngestionPipeline {
                 return;
             }
             boolean runBudgetStop = collector.budgetExhausted && collector.budgetResumeAfter == null;
+            // Only the dollar ceiling: it is the chain's, while a continuation would get a
+            // segment budget of its own.
+            if (BUDGET_RUN.equals(collector.costCeiling) && counts.nextAttemptAt() != null && collector.storeRefused == null
+                    && collector.providerRefused == null) {
+                // A budget must not hold back a deletion, and one in its retry backoff has
+                // no other wake-up. The continuation is of the same run chain, so it
+                // embeds nothing the chain's ceiling does not still cover.
+                Instant retry = counts.nextAttemptAt();
+                Instant soonest = now.plus(CONTINUATION_DELAY);
+                continuations.arm(ragConfigId, source.effectiveId(), retry.isAfter(soonest) ? retry : soonest);
+                return;
+            }
             if (counts.outstanding() == 0 || runBudgetStop || collector.storeRefused != null
                     || collector.providerRefused != null) {
                 continuations.disarm(ragConfigId, source.effectiveId());
@@ -3652,6 +3670,8 @@ public class IngestionPipeline {
         private int nativeEmbeds;
         /** Companion-model calls made this run: paid, and not in the segment rate. */
         private int captionCalls;
+        /** Media calls that returned: paid even when the document then fails. */
+        private int mediaCallsAnswered;
         /** Segments stored with their caption owed. */
         private int captionsPending;
         /**
@@ -6072,7 +6092,18 @@ public class IngestionPipeline {
             // reverted was reported "unchanged" for ever with nothing in the store. A
             // crash in that window did the same with no exception. This order costs a
             // moment of duplication instead, which the runId filter then removes.
-            Embedded embedded = body.embed();
+            int answeredBefore = mediaCallsAnswered;
+            Embedded embedded;
+            try {
+                embedded = body.embed();
+            } catch (RuntimeException e) {
+                // The media calls that were answered before the failure are paid for.
+                int answered = mediaCallsAnswered - answeredBefore;
+                if (answered > 0) {
+                    charge(answered * source.settings().mediaCostPerItemUsdOrDefault(), 0);
+                }
+                throw e;
+            }
             List<TextSegment> textSegments = embedded.segments();
             var embeddings = embedded.embeddings();
             // Charged the moment the provider has answered: paid for whether or not the
@@ -6430,7 +6461,9 @@ public class IngestionPipeline {
                 @Override
                 public List<Embedding> embedMedia(List<MediaSegment> segments) {
                     nativeEmbeds += segments.size();
-                    return delegate.embedMedia(segments);
+                    List<Embedding> vectors = delegate.embedMedia(segments);
+                    mediaCallsAnswered += segments.size();
+                    return vectors;
                 }
             };
         }
@@ -6450,7 +6483,9 @@ public class IngestionPipeline {
                 }
                 captionCalls++;
                 try {
-                    return companionText.describe(segment, settings);
+                    String caption = companionText.describe(segment, settings);
+                    mediaCallsAnswered++;
+                    return caption;
                 } catch (ProviderThrottledException e) {
                     Instant now = clock.get();
                     Instant until = resumeAfter(e, now);

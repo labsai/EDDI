@@ -1939,7 +1939,8 @@ explanation.
   `mediaCostPerItemUsd`) it takes the higher one (a version with no price of its own takes the newest
   one only when both name the same embedding model), and of their Drive `maxFiles` the lower one. Nothing
   else of the newest version is applied, so it can stop a fire or change what one may spend, never
-  widen what it reads; if it cannot be read, the scheduled version runs as before.
+  widen what it reads. If the newest version cannot be read, a schedule of an older version is
+  skipped and its next fire tries again; a schedule of the current version runs.
 - **A citation rewrite by a superseded run.** The rewrite matches the fingerprint the run read, so it
   changes nothing only while the chunks carry a different one. If the newer run left the citation as it
   was, or a later rename brought back the title the older run had read, the chunks carry that
@@ -2312,7 +2313,9 @@ monthly cost budget are described with the settings above; three more are off un
   within the ceiling, so two runs on two nodes asking for the last of a budget cannot both get it. The reservation is the estimate, four characters a token: text that costs more per character (CJK) overshoots a ceiling by what the estimate missed, once per node, since a settlement adds what the provider reported even past the ceiling. The
   reservation is settled at the real cost once the provider answers, or handed back when no call was
   paid for. Drive units are reserved the same way and are not handed back, since Drive counts the
-  request either way. A raised ceiling is picked up by the next reservation: the next scheduled run or **Run now** uses it. The month's counter and
+  request either way. A raised ceiling is picked up by the next reservation: the next scheduled run or **Run now** uses it. The same
+  holds for documents a daily stop moved to midnight: every run that lists makes them due again, so a
+  raised or removed daily ceiling takes them at once. The month's counter and
   the tenant's budget are checked before each document and charged after it, but not reserved.
 - **A document that alone costs more than a whole run or day ceiling** is counted failed, with its
   price in the log, and is not fetched again while the ceilings stay as they are. Once a ceiling covers
@@ -2353,8 +2356,10 @@ monthly cost budget are described with the settings above; three more are off un
     listing run (a cron fire or **Run now**); a continuation lists nothing, and a spent Drive unit
     ceiling postpones the listing. A Drive listing gives no size to compare: a Drive file that changed to
     one over `maxMediaBytes` is removed when it is downloaded, so a spent ceiling holds that one.
-  - **Per-run budget:** no `resumeAfter`, and no continuation is armed — it would drain on the same
-    exhausted ceiling, since continuations count against the run that queued their work. The next
+  - **Per-run budget:** no `resumeAfter`, and no continuation is armed for what is queued — it would drain on the same
+    exhausted ceiling, since continuations count against the run that queued their work. One is armed
+    only while a queued document waits for a retry (a deletion in its backoff, which costs nothing);
+    it gets no new ceiling. The next
     scheduled run or **Run now** starts a new chain with a new ceiling and takes the rest. A cron is not
     held for it: each fire is meant to spend up to one run's ceiling, and its listing finds unchanged
     documents unchanged. For a hard cap over time, set `maxCostPerDayUsd`.

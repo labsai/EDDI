@@ -1063,7 +1063,7 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
     public long countHeldDocuments(String sourceId, int limit) {
         // The condition is DocumentState.holdsAnything, applied before the limit.
         return translating("count a source's documents", () -> documents.countDocuments(
-                Filters.and(Filters.eq(FIELD_SOURCE_ID, sourceId),
+                Filters.and(Filters.eq(FIELD_SOURCE_ID, sourceId), Filters.ne(FIELD_DOCUMENT_ID, SWEEP_MARKER),
                         Filters.or(Filters.ne(FIELD_TOMBSTONED, true),
                                 Filters.in(FIELD_WORK_STATE, WorkState.PENDING.name(), WorkState.CLAIMED.name(),
                                         WorkState.POISON.name()))),
@@ -1597,6 +1597,16 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
                         Filters.eq(FIELD_CLAIMED_BY, claimer)),
                 Updates.combine(Updates.set(FIELD_WORK_STATE, WorkState.PENDING.name()),
                         Updates.unset(FIELD_CLAIMED_BY), Updates.unset(FIELD_CLAIM_UNTIL)))
+                .getModifiedCount());
+    }
+
+    @Override
+    public int resumeDeferredWork(String sourceId, String runId, Instant deferredUntil, Instant now) {
+        return translating("resume deferred documents", () -> (int) documents.updateMany(
+                Filters.and(Filters.eq(FIELD_SOURCE_ID, sourceId), Filters.eq(FIELD_FENCING_RUN_ID, runId),
+                        Filters.eq(FIELD_WORK_STATE, WorkState.PENDING.name()),
+                        Filters.eq(FIELD_NOT_BEFORE, Date.from(deferredUntil))),
+                Updates.set(FIELD_NOT_BEFORE, Date.from(now)))
                 .getModifiedCount());
     }
 

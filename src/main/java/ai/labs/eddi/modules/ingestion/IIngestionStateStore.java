@@ -647,6 +647,9 @@ public interface IIngestionStateStore extends IngestionWorkQueue {
      */
     long countHeldDocuments(String sourceId, int limit);
 
+    /** The id of the row the orphan sweep waits on; it is not a document. */
+    String SWEEP_MARKER = "eddi:orphan-sweep";
+
     /**
      * Forgets a source entirely — documents, runs, its
      * {@linkplain #storeFingerprint store fingerprint} and its {@linkplain #cursors

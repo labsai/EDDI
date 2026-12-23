@@ -339,6 +339,15 @@ public interface IngestionWorkQueue {
     int deferDueWork(String sourceId, String runId, Instant notBefore);
 
     /**
+     * Makes the pending rows held until exactly {@code deferredUntil} due at
+     * {@code now}: what a daily budget stop deferred, once a listing run may find
+     * that the ceiling was raised or removed. A row waiting for another time (a
+     * throttle, a retry backoff) is left alone, and attempts are not touched.
+     * Fenced on {@code runId}. Returns the number of rows moved.
+     */
+    int resumeDeferredWork(String sourceId, String runId, Instant deferredUntil, Instant now);
+
+    /**
      * Withdraws the pending and poisoned work of every document this run's complete
      * listing did not see: they are not in the source, or not in its scope, any
      * more. Call it only for a listing that covered the whole source — a partial

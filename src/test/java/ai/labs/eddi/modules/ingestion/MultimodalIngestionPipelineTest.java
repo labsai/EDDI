@@ -95,6 +95,8 @@ class MultimodalIngestionPipelineTest {
         RuntimeException mediaFailure;
         final List<EmbeddingRequest> mediaRequests = new ArrayList<>();
         final List<String> texts = new ArrayList<>();
+        /** Refuses a batch that holds a companion text. */
+        boolean captionEmbeddingFails;
 
         FakeEmbeddingModel(boolean images) {
             this.images = images;
@@ -102,6 +104,9 @@ class MultimodalIngestionPipelineTest {
 
         @Override
         public Response<List<Embedding>> embedAll(List<TextSegment> segments) {
+            if (captionEmbeddingFails && segments.stream().anyMatch(s -> s.text().contains("Description generated"))) {
+                throw new IllegalStateException("embedding the captions failed");
+            }
             segments.forEach(segment -> texts.add(segment.text()));
             return Response.from(segments.stream().map(segment -> Embedding.from(new float[]{0.1f})).toList());
         }
@@ -813,7 +818,7 @@ class MultimodalIngestionPipelineTest {
             String sourceKey = IngestionPipeline.stateKey(KB_RESOURCE_ID, source);
             var claims = stateStore.claimWork(sourceKey, stateStore.startRun(sourceKey).orElseThrow(), 10,
                     Instant.now().plusSeconds(86_400), Instant.now().plusSeconds(90_000));
-            assertFalse(claims.isEmpty());
+            assertTrue(claims.stream().anyMatch(claim -> "img1".equals(claim.documentId())), String.valueOf(claims));
             assertTrue(claims.stream().allMatch(claim -> claim.attempts() == 0), String.valueOf(claims));
         }
 
@@ -875,6 +880,31 @@ class MultimodalIngestionPipelineTest {
             assertEquals(1, report.media().captionsPending(), String.valueOf(report));
             assertEquals(10_000, spent("day"));
             assertEquals(10_000, spent("run"));
+        }
+
+        @Test
+        @DisplayName("a companion model set up wrongly: the native call that completed stays charged")
+        void aFailedCaptionKeepsTheNativeCharge() {
+            source.settings().setMaxCostPerDayUsd(1.0);
+            companion.failure = new CompanionTextGenerator.CompanionTextException(
+                    CompanionTextGenerator.CompanionTextException.Kind.CONFIGURATION, "unknown model", null);
+
+            run();
+
+            assertEquals(1, model.mediaRequests.size());
+            assertEquals(10_000, spent("day"));
+        }
+
+        @Test
+        @DisplayName("companion texts that cannot be embedded: the native call and the caption stay charged")
+        void aFailedCompanionEmbeddingKeepsBothCharges() {
+            source.settings().setMaxCostPerDayUsd(1.0);
+            model.captionEmbeddingFails = true;
+
+            run();
+
+            assertEquals(1, companion.described.size());
+            assertEquals(20_000, spent("day"));
         }
 
         @Test

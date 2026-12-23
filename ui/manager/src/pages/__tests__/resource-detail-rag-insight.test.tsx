@@ -193,7 +193,7 @@ describe("RAG ingestion — while and after a run", () => {
 
     await user.click(screen.getByTestId("ingestion-source-0-run-run-b-toggle"));
     const stopReason = screen.getByTestId("ingestion-source-0-run-run-b-stop-reason");
-    expect(stopReason).toHaveTextContent("Paused at the source's daily budget");
+    expect(stopReason).toHaveTextContent("Paused at a budget that is spent until");
     expect(stopReason).toHaveTextContent(formatUpcomingTime(resumeAfter));
     expect(screen.getByTestId("ingestion-source-0-run-run-b-details")).toHaveTextContent("Waiting (budget)");
     expect(screen.queryByTestId("ingestion-source-0-run-run-b-error")).not.toBeInTheDocument();

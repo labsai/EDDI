@@ -687,6 +687,24 @@ public interface IngestionWorkQueueContract {
     }
 
     @Test
+    @DisplayName("what was deferred to exactly a window's end can be made due again, and nothing else")
+    default void deferredWorkCanBeResumed() {
+        String run = openRun(WORK_SOURCE);
+        Instant start = now();
+        Instant windowEnd = start.plus(Duration.ofHours(6));
+        Instant later = start.plus(Duration.ofHours(7));
+        store().enqueueWork(WORK_SOURCE, run, request("doc-held", "v1"), start);
+        store().deferDueWork(WORK_SOURCE, run, windowEnd);
+        store().enqueueWork(WORK_SOURCE, run, request("doc-later", "v1"), later);
+
+        assertEquals(0, store().resumeDeferredWork(WORK_SOURCE, "not-the-owner", windowEnd, start), "fenced");
+        assertEquals(1, store().resumeDeferredWork(WORK_SOURCE, run, windowEnd, start));
+
+        assertEquals(List.of("doc-held"),
+                claimAll(WORK_SOURCE, run, start).stream().map(WorkClaim::documentId).toList());
+    }
+
+    @Test
     @DisplayName("a run that no longer owns the source defers nothing")
     default void aSupersededRunDefersNothing() {
         String old = openRun(WORK_SOURCE);

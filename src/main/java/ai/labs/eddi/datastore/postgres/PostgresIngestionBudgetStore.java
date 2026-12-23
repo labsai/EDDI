@@ -19,6 +19,7 @@ import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 
 /**
  * PostgreSQL implementation of {@link IIngestionBudgetStore}: one row per
@@ -65,6 +66,10 @@ public class PostgresIngestionBudgetStore implements IIngestionBudgetStore {
             END $$
             """;
 
+    private static final String ZONELESS_EXPIRES_AT = "SELECT 1 FROM pg_attribute "
+            + "WHERE attrelid = to_regclass('rag_ingestion_budgets') AND attname = 'expires_at' "
+            + "AND atttypid = 'timestamp without time zone'::regtype";
+
     private static final String RESERVE = """
             INSERT INTO rag_ingestion_budgets (budget_key, spent, expires_at)
             VALUES (?, ?, ?)
@@ -109,13 +114,29 @@ public class PostgresIngestionBudgetStore implements IIngestionBudgetStore {
 
     private void createSchema() {
         try {
-            PostgresSchema.runOnce(dataSourceInstance.get(), TABLE, statement -> {
-                statement.execute(CREATE_TABLE);
-                statement.execute(MIGRATE_EXPIRES_AT);
-            });
+            PostgresSchema.runOnceOrUseExisting(dataSourceInstance.get(), TABLE, TABLE,
+                    List.of("budget_key", "spent", "expires_at"), statement -> {
+                        statement.execute(CREATE_TABLE);
+                        statement.execute(MIGRATE_EXPIRES_AT);
+                    });
+            // A role without DDL rights gets this far on an existing table, migrated or
+            // not: a zoneless column would shift every expiry by the session's zone.
+            if (expiresAtIsZoneless()) {
+                throw new IllegalStateException(TABLE + ".expires_at is a timestamp without a time zone and could not "
+                        + "be migrated; run: ALTER TABLE " + TABLE + " ALTER COLUMN expires_at TYPE TIMESTAMPTZ "
+                        + "USING expires_at AT TIME ZONE 'UTC'");
+            }
             schemaInitialized = true;
         } catch (SQLException e) {
             throw new IllegalStateException("Failed to create the " + TABLE + " table", e);
+        }
+    }
+
+    private boolean expiresAtIsZoneless() throws SQLException {
+        try (Connection connection = dataSourceInstance.get().getConnection();
+                PreparedStatement statement = connection.prepareStatement(ZONELESS_EXPIRES_AT);
+                ResultSet rows = statement.executeQuery()) {
+            return rows.next();
         }
     }
 

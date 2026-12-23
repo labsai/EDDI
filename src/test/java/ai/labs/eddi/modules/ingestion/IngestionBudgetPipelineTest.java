@@ -460,6 +460,69 @@ class IngestionBudgetPipelineTest {
     }
 
     @Test
+    @DisplayName("a daily ceiling raised or removed takes the held queue at the next listing, not at midnight")
+    void aRaisedDailyCeilingTakesTheHeldQueueAtTheNextListing() {
+        list("a", "b", "c", "d", "e");
+        run(source(null, 0.003));
+        embedded.clear();
+
+        run(source(null, 0.003));
+        assertTrue(embedded.isEmpty());
+        assertEquals(2, counts().waiting(), "a budget still spent holds them again");
+
+        run(source(null, 0.004));
+        assertEquals(List.of("d"), embedded, "raised by one document");
+
+        embedded.clear();
+        run(source(null, null));
+        assertEquals(List.of("e"), embedded, "removed");
+        assertEquals(0, counts().outstanding());
+    }
+
+    @Test
+    @DisplayName("a spent run ceiling keeps the wake-up for a queued deletion in backoff, with no new budget")
+    void aRunCeilingStopStillWakesForADeletionInBackoff() {
+        list("a");
+        IngestionSource source = source(0.0025, null);
+        run(source);
+        embedded.clear();
+        list("b", "c", "d");
+        listing.deleted = List.of("a");
+        // The deletion is claimed first, so only its removal fails.
+        embeddingStore.withFailingRemovals(1);
+        run(source);
+        assertEquals(List.of("b", "c"), embedded);
+        assertEquals(1, counts().waiting(), "the deletion that failed waits for its retry");
+        assertEquals(clock.plus(IngestionPipeline.WORK_RETRY_BACKOFF), armed.get(armed.size() - 1));
+
+        clock = clock.plus(IngestionPipeline.WORK_RETRY_BACKOFF).plusSeconds(1);
+        embedded.clear();
+        IngestionReport drained = pipeline().run(KB, knowledgeBase(), source, Mode.INGEST, null,
+                IngestionRun.Trigger.CONTINUATION);
+
+        assertEquals(1, drained.documentsTombstoned());
+        assertTrue(embedded.isEmpty(), "the chain's ceiling is still spent");
+        assertNull(armed.get(armed.size() - 1), "nothing waits any more: disarmed");
+    }
+
+    @Test
+    @DisplayName("a segment budget stop arms nothing: a continuation would get a segment budget of its own")
+    void aSegmentBudgetStopStaysDisarmedWithADeletionInBackoff() {
+        list("a");
+        IngestionSource source = source(null, null);
+        source.settings().setMaxSegmentsPerRun(1);
+        run(source);
+        list("b", "c");
+        listing.deleted = List.of("a");
+        embeddingStore.withFailingRemovals(1);
+
+        run(source);
+
+        assertEquals(1, counts().waiting());
+        assertNull(armed.get(armed.size() - 1));
+    }
+
+    @Test
     @DisplayName("a reservation whose call was refused by the provider is handed back")
     void aRefusedCallIsRefunded() {
         list("a", "b");

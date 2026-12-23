@@ -644,7 +644,7 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
     @Override
     public synchronized long countHeldDocuments(String sourceId, int limit) {
         return documents.values().stream()
-                .filter(state -> state.sourceId().equals(sourceId))
+                .filter(state -> state.sourceId().equals(sourceId) && !SWEEP_MARKER.equals(state.documentId()))
                 .map(this::withChain)
                 .filter(DocumentState::holdsAnything)
                 .limit(Math.max(1, limit))
@@ -1048,6 +1048,19 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
             }
         }
         return released;
+    }
+
+    @Override
+    public synchronized int resumeDeferredWork(String sourceId, String runId, Instant deferredUntil, Instant now) {
+        int resumed = 0;
+        for (Work row : work.values()) {
+            if (row.sourceId.equals(sourceId) && row.state == WorkState.PENDING && deferredUntil.equals(row.notBefore)
+                    && owns(key(sourceId, row.documentId), runId)) {
+                row.notBefore = now;
+                resumed++;
+            }
+        }
+        return resumed;
     }
 
     @Override

@@ -62,6 +62,7 @@ import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.never;
@@ -296,6 +297,14 @@ class RagSourceIngestionServiceTest {
     @Nested
     @DisplayName("schedules")
     class Schedules {
+
+        /** A fire names the current version unless a test saves a newer one. */
+        @BeforeEach
+        void theFiredVersionIsCurrent() throws Exception {
+            var currentVersion = mock(IResourceStore.IResourceId.class);
+            lenient().when(currentVersion.getVersion()).thenReturn(1);
+            lenient().when(ragStore.getCurrentResourceId(KB_ID)).thenReturn(currentVersion);
+        }
 
         @Test
         @DisplayName("creates one schedule per source that has a cron, under its deterministic name")
@@ -803,6 +812,14 @@ class RagSourceIngestionServiceTest {
     @DisplayName("scheduled fire")
     class ScheduledFire {
 
+        /** A fire names the current version unless a test saves a newer one. */
+        @BeforeEach
+        void theFiredVersionIsCurrent() throws Exception {
+            var currentVersion = mock(IResourceStore.IResourceId.class);
+            lenient().when(currentVersion.getVersion()).thenReturn(1);
+            lenient().when(ragStore.getCurrentResourceId(KB_ID)).thenReturn(currentVersion);
+        }
+
         @Test
         @DisplayName("held back while the last run's throttle lasts: no run claimed, nothing listed")
         void heldBackByTheThrottleGate() throws Exception {
@@ -908,11 +925,43 @@ class RagSourceIngestionServiceTest {
         void aStaleFireDoesNotPriceAnOlderModelAtAnothersPrice() throws Exception {
             when(ragStore.read(KB_ID, 1)).thenReturn(knowledgeBase(priced(null, 0.05)));
             var otherModel = knowledgeBase(priced(0.01, 0.05));
-            otherModel.setEmbeddingParameters(Map.of("model", "text-embedding-3-small"));
+            otherModel.setEmbeddingParameters(Map.of("model", "text-embedding-3-large"));
             otherModel.setEmbeddingProvider("openai");
             newestVersionIs(otherModel);
 
             assertNull(fire().settings().getCostPerMillionTokens(), "left unpriced, as the older version was");
+        }
+
+        @Test
+        @DisplayName("an omitted model is the provider's default: naming it later is not another model")
+        void aStaleFireTreatsAnOmittedModelAsTheDefault() throws Exception {
+            when(ragStore.read(KB_ID, 1)).thenReturn(knowledgeBase(priced(null, 0.05)));
+            var named = knowledgeBase(priced(0.01, 0.05));
+            named.setEmbeddingProvider("openai");
+            named.setEmbeddingParameters(Map.of("model", "text-embedding-3-small"));
+            newestVersionIs(named);
+
+            assertEquals(0.01, fire().settings().getCostPerMillionTokens());
+        }
+
+        @Test
+        @DisplayName("an old schedule is skipped while the newest version cannot be read, and runs once it can")
+        void aStaleFireWaitsForAReadableNewestVersion() throws Exception {
+            when(ragStore.read(KB_ID, 1)).thenReturn(knowledgeBase(source("0 2 * * *")));
+            newestVersionIs(knowledgeBase(source("0 2 * * *")));
+            when(ragStore.read(KB_ID, 2)).thenThrow(new IResourceStore.ResourceStoreException("database down"));
+
+            IngestionReport report = service.processScheduledFire(KB_ID, 1, SOURCE_ID);
+
+            assertEquals(IngestionReport.Outcome.SKIPPED, report.outcome(), String.valueOf(report));
+            assertTrue(report.message().contains("could not be read"), report.message());
+            verify(pipeline, never()).run(anyString(), any(), any(), any(), anyString(), any());
+
+            when(ragStore.getCurrentResourceId(KB_ID)).thenThrow(new IllegalStateException("database down"));
+            assertEquals(IngestionReport.Outcome.SKIPPED, service.processScheduledFire(KB_ID, 1, SOURCE_ID).outcome());
+
+            newestVersionIs(knowledgeBase(source("0 2 * * *")));
+            fire();
         }
 
         @Test
@@ -951,8 +1000,9 @@ class RagSourceIngestionServiceTest {
         private void newestVersionIs(RagConfiguration newest) throws Exception {
             var currentVersion = mock(IResourceStore.IResourceId.class);
             when(currentVersion.getVersion()).thenReturn(2);
-            when(ragStore.getCurrentResourceId(KB_ID)).thenReturn(currentVersion);
-            when(ragStore.read(KB_ID, 2)).thenReturn(newest);
+            // doReturn: a test may have made either lookup throw before.
+            doReturn(currentVersion).when(ragStore).getCurrentResourceId(KB_ID);
+            doReturn(newest).when(ragStore).read(KB_ID, 2);
         }
 
         @Test

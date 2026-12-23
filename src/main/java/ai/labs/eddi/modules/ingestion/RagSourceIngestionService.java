@@ -5,6 +5,7 @@
 package ai.labs.eddi.modules.ingestion;
 
 import ai.labs.eddi.configs.rag.IRagStore;
+import ai.labs.eddi.configs.rag.model.EmbeddingParameters;
 import ai.labs.eddi.configs.rag.model.IngestionSource;
 import ai.labs.eddi.configs.rag.model.KnowledgeBaseStorage;
 import ai.labs.eddi.configs.rag.model.MediaModality;
@@ -1071,9 +1072,10 @@ public class RagSourceIngestionService {
      * widen it, and an old schedule whose source is still enabled and scheduled
      * runs as before.
      *
-     * @return the reason to skip, or {@code null} to run; also {@code null} when
-     *         the newest version cannot be read, so a store hiccup does not drop a
-     *         run
+     * @return the reason to skip, or {@code null} to run. When the newest version
+     *         cannot be read, only a schedule of the current version runs: an older
+     *         one would spend under ceilings that may since have been lowered, and
+     *         its next fire tries again
      */
     private String stoppedSince(String ragConfigId, Integer version, RagConfiguration scheduledKnowledgeBase,
                                 IngestionSource scheduled) {
@@ -1082,10 +1084,14 @@ public class RagSourceIngestionService {
         try {
             current = currentKnowledgeBase(ragConfigId);
         } catch (RuntimeException e) {
+            boolean stale = !isCurrentVersion(ragConfigId, version);
             LOGGER.warnf(e, "Could not read the newest version of knowledge base %s before a scheduled run of source "
-                    + "'%s'; running the scheduled version", LogSanitizer.sanitize(ragConfigId),
-                    LogSanitizer.sanitize(sourceId));
-            return null;
+                    + "'%s'; %s", LogSanitizer.sanitize(ragConfigId), LogSanitizer.sanitize(sourceId),
+                    stale ? "the run is skipped" : "running the scheduled version, which is the current one");
+            return stale
+                    ? "The newest version of knowledge base " + ragConfigId + " could not be read; skipped, the next "
+                            + "scheduled fire tries again"
+                    : null;
         }
         if (current.isEmpty()) {
             return "Knowledge base " + ragConfigId + " no longer exists";
@@ -1134,6 +1140,18 @@ public class RagSourceIngestionService {
     }
 
     /**
+     * Whether {@code version} is known to be the current one; unknown counts as no.
+     */
+    private boolean isCurrentVersion(String ragConfigId, Integer version) {
+        try {
+            var current = ragStore.getCurrentResourceId(ragConfigId);
+            return current != null && Objects.equals(current.getVersion(), version == null ? 1 : version);
+        } catch (IResourceStore.ResourceNotFoundException | RuntimeException e) {
+            return false;
+        }
+    }
+
+    /**
      * Makes a fire of a stale schedule spend under the newest version's ceilings.
      * Skipping the fire instead would delay the deletions only its listing finds.
      * The prices are the higher of the two versions': the fire embeds with the
@@ -1178,8 +1196,21 @@ public class RagSourceIngestionService {
     }
 
     private static boolean sameEmbeddingModel(RagConfiguration one, RagConfiguration other) {
-        return Objects.equals(one.getEmbeddingProvider(), other.getEmbeddingProvider())
-                && Objects.equals(IngestionPipeline.embeddingModelName(one), IngestionPipeline.embeddingModelName(other));
+        return embeddingProviderOf(one).equalsIgnoreCase(embeddingProviderOf(other))
+                && Objects.equals(effectiveModelOf(one), effectiveModelOf(other));
+    }
+
+    private static String embeddingProviderOf(RagConfiguration knowledgeBase) {
+        String provider = knowledgeBase.getEmbeddingProvider();
+        return provider == null ? "openai" : provider.trim();
+    }
+
+    /** The named model, or the one the factory builds when none is named. */
+    private static String effectiveModelOf(RagConfiguration knowledgeBase) {
+        String model = IngestionPipeline.embeddingModelName(knowledgeBase);
+        return model == null || model.isBlank()
+                ? EmbeddingParameters.defaultModel(embeddingProviderOf(knowledgeBase))
+                : model;
     }
 
     /**

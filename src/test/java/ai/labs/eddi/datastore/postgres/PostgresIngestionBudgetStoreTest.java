@@ -13,13 +13,17 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import org.postgresql.ds.PGSimpleDataSource;
+
 import javax.sql.DataSource;
 import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.Statement;
 import java.time.Instant;
+import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** The shared {@link IngestionBudgetStoreContract} against PostgreSQL. */
@@ -98,6 +102,54 @@ class PostgresIngestionBudgetStoreTest extends PostgresTestBase implements Inges
             try (Connection connection = dataSource.getConnection(); Statement statement = connection.createStatement()) {
                 statement.execute("DROP SCHEMA elsewhere CASCADE");
             }
+        }
+    }
+
+    @Test
+    @DisplayName("a role that may not run DDL uses the provisioned table")
+    void aRoleWithoutDdlRightsUsesTheProvisionedTable() throws Exception {
+        withRoleWithoutDdl(restricted -> {
+            restricted.ensureSchema();
+            assertTrue(restricted.reserve("dml-only", 1, 10, Instant.now().plusSeconds(60)));
+        });
+    }
+
+    @Test
+    @DisplayName("a zoneless expires_at that a role without DDL cannot migrate is refused, not used")
+    void aZonelessColumnIsNotSilentlyAccepted() throws Exception {
+        try (Connection connection = dataSource.getConnection(); Statement statement = connection.createStatement()) {
+            statement.execute("ALTER TABLE rag_ingestion_budgets ALTER COLUMN expires_at TYPE TIMESTAMP");
+        }
+        try {
+            withRoleWithoutDdl(restricted -> {
+                var refused = assertThrows(IllegalStateException.class, restricted::ensureSchema);
+                assertTrue(refused.getMessage().contains("without a time zone"), refused.getMessage());
+            });
+        } finally {
+            try (Connection connection = dataSource.getConnection(); Statement statement = connection.createStatement()) {
+                statement.execute("ALTER TABLE rag_ingestion_budgets ALTER COLUMN expires_at TYPE TIMESTAMPTZ");
+            }
+        }
+    }
+
+    /** Runs {@code body} on a store whose role may read and write, and no more. */
+    private static void withRoleWithoutDdl(Consumer<PostgresIngestionBudgetStore> body) throws Exception {
+        try (Connection connection = dataSource.getConnection(); Statement statement = connection.createStatement()) {
+            statement.execute("CREATE ROLE dml_only LOGIN PASSWORD 'dml_only'");
+            statement.execute("GRANT SELECT, INSERT, UPDATE, DELETE ON rag_ingestion_budgets TO dml_only");
+        }
+        PostgresSchema.resetForTests();
+        try {
+            PGSimpleDataSource restricted = (PGSimpleDataSource) createDataSource();
+            restricted.setUser("dml_only");
+            restricted.setPassword("dml_only");
+            body.accept(new PostgresIngestionBudgetStore(instanceOf(restricted)));
+        } finally {
+            try (Connection connection = dataSource.getConnection(); Statement statement = connection.createStatement()) {
+                statement.execute("DROP OWNED BY dml_only");
+                statement.execute("DROP ROLE dml_only");
+            }
+            PostgresSchema.resetForTests();
         }
     }
 

@@ -1323,11 +1323,13 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
                 SELECT COUNT(*) FROM (SELECT 1 FROM rag_ingestion_documents
                                        WHERE source_id = ?
                                          AND (NOT COALESCE(tombstoned, FALSE) OR work_state IN ('PENDING', 'CLAIMED', 'POISON'))
+                                         AND document_id <> ?
                                        LIMIT ?) held
                 """;
         try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setString(1, sourceId);
-            statement.setInt(2, Math.max(1, limit));
+            statement.setString(2, SWEEP_MARKER);
+            statement.setInt(3, Math.max(1, limit));
             try (ResultSet resultSet = statement.executeQuery()) {
                 return resultSet.next() ? resultSet.getLong(1) : 0;
             }
@@ -1966,6 +1968,24 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
             return statement.executeUpdate();
         } catch (SQLException e) {
             throw new IngestionStateStoreException("Failed to release claimed documents", e);
+        }
+    }
+
+    @Override
+    public int resumeDeferredWork(String sourceId, String runId, Instant deferredUntil, Instant now) {
+        String sql = """
+                UPDATE rag_ingestion_documents
+                   SET not_before = ?
+                 WHERE source_id = ? AND work_state = 'PENDING' AND not_before = ? AND fencing_run_id = ?
+                """;
+        try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setTimestamp(1, Timestamp.from(now));
+            statement.setString(2, sourceId);
+            statement.setTimestamp(3, Timestamp.from(deferredUntil));
+            statement.setString(4, runId);
+            return statement.executeUpdate();
+        } catch (SQLException e) {
+            throw new IngestionStateStoreException("Failed to resume deferred documents", e);
         }
     }
 
