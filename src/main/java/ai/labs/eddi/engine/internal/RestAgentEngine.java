@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.internal;
 
+import ai.labs.eddi.engine.memory.RestrictedTaskErrors;
 import ai.labs.eddi.configs.hitl.HitlTimeoutPolicy;
 import ai.labs.eddi.configs.agents.AgentConfigurationCache;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
@@ -1325,6 +1326,12 @@ public class RestAgentEngine implements IRestAgentEngine {
                 // pause stored before a filter improvement stops leaking.
                 // See ConversationMemoryUtilities#sanitizePendingToolCallsForApprover.
                 var sanitized = ConversationMemoryUtilities.sanitizePendingToolCallsForApprover(snapshot);
+                // Why a configuration was refused (vault references, a steered provider)
+                // is for the configuration's audience only, as on the raw read. Before
+                // stripAuditData, which removes the record strip() judges entries by.
+                if (!ConfigurationDetailAudience.of(identity, resourceAccessGuard).sees(snapshot.getAgentId())) {
+                    RestrictedTaskErrors.strip(sanitized);
+                }
                 // The compiled system prompt is the agent's configuration: an owner or
                 // approver without VIEW on the agent gets the snapshot without it, as on
                 // the raw conversation read.

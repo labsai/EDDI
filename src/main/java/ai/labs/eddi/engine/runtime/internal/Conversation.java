@@ -637,7 +637,7 @@ public class Conversation implements IConversation {
      * would record the old run's claim on the replacement turn.
      */
     private static final List<String> RERUN_CLEARED_STEP_KEYS = List.of(MemoryKeys.HEALTH_SELF_REPORTED_OUTCOME,
-            MemoryKeys.RERUN_FAILED_TASKS.key(), MemoryKeys.RESTRICTED_TASK_ERRORS.key());
+            MemoryKeys.RERUN_FAILED_TASKS.key());
 
     /**
      * Where the turn being rerun failed, per workflow id: the absolute index and
@@ -746,6 +746,9 @@ public class Conversation implements IConversation {
         if (output != null) {
             output.remove(MemoryKeys.TASK_ERRORS);
         }
+        // The full texts belong to those entries, by position: gone together, and
+        // kept together by a rerun that keeps the entries.
+        step.removeData(MemoryKeys.RESTRICTED_TASK_ERRORS.key());
         IData<List<String>> actions = step.getLatestData(MemoryKeys.ACTIONS);
         if (actions != null && actions.getResult() != null && actions.getResult().stream().anyMatch(Conversation::isFailureAction)) {
             List<String> kept = actions.getResult().stream().filter(action -> !isFailureAction(action)).toList();

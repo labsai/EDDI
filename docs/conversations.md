@@ -56,6 +56,10 @@ is on every snapshot in the `ERROR` state, a plain read of the conversation as w
   server log.`), in `error.message`, `taskErrors`, the stream's `task_failed` event and the stored
   conversation alike. The full text is always in the server log. `/v1`, A2A, the channels and a data
   export always carry the generic sentence. A conversation start follows the same rule.
+  The full text is stored as `audit:` step data, which a node on an earlier release (during a rolling upgrade, or
+  after a rollback) leaves out of its detailed view, and out of its raw read for a caller without VIEW on the
+  agent. It does not know the rule above: where its VIEW is open to everyone (workspaces off), its raw
+  conversation read and full approval status still show the full text.
 - The same object is on the final `done` event of a streaming `say`. The `/v1` OpenAI-compatible API keeps
   its own error format, and the older refusals (`409`, `429`, `503`, ...) keep their existing bodies.
 - The endpoints produce JSON only, so there is no plain-text variant of the body.

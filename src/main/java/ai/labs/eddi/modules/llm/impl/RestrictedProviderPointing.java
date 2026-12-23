@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.llm.impl;
 
+import java.util.regex.Pattern;
 import ai.labs.eddi.engine.lifecycle.exceptions.AgentConfigurationRefusal;
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.configs.variables.model.GlobalVariable;
@@ -82,6 +83,69 @@ public final class RestrictedProviderPointing {
                         + "\" " + LlmProviderAuthorPolicy.STEERED + ". Write the value literally.");
             }
         }
+    }
+
+    /**
+     * As {@link #require}, for the parameters as the configuration writes them,
+     * before templating: {@code {vars.key}} renders to the variable's value, so
+     * afterwards nothing shows where it came from.
+     *
+     * @throws SteerableException
+     *             naming the parameter
+     */
+    static void requireNoTemplatedVariable(String type, Map<String, String> configured, boolean workspacesEnforced) throws SteerableException {
+        if (configured == null || !ProviderTypes.isRestricted(type)) {
+            return;
+        }
+        for (Map.Entry<String, String> parameter : configured.entrySet()) {
+            if (LlmProviderAuthorPolicy.isPointing(parameter.getKey())
+                    && editorWritableTemplate(parameter.getValue(), workspacesEnforced).isPresent()) {
+                LOGGER.warnf("Restricted LLM provider '%s' not built: its parameter '%s' is templated from a global variable an editor can "
+                        + "change. Write the value literally (docs/security.md).", sanitize(type), sanitize(parameter.getKey()));
+                throw new SteerableException("Provider \"" + type + "\" is restricted, and its parameter \"" + parameter.getKey()
+                        + "\" " + LlmProviderAuthorPolicy.STEERED + ". Write the value literally.");
+            }
+        }
+    }
+
+    /** A template expression; {@code ${...}} is a reference, not one. */
+    private static final Pattern EXPRESSION = Pattern.compile("(?<!\\$)\\{[^{}]*}");
+
+    /**
+     * The {@code vars} namespace read inside an expression, and the key if literal.
+     */
+    private static final Pattern VARS_READ = Pattern
+            .compile("(?<![\\w.'\"])vars(?![\\w:])(?:\\s*(?:\\[|\\.get\\()\\s*['\"]([^'\"]+)['\"])?");
+
+    /**
+     * The first template expression in {@code value} that reads a global variable
+     * somebody other than an administrator may write. The {@code vars} namespace
+     * holds the {@code default} tenant, so while workspaces are enforced it is the
+     * administrator's; otherwise only a reserved key spelled out is. Anything else,
+     * a read whose key is not literal included, counts as editor-writable.
+     */
+    static Optional<String> editorWritableTemplate(String value, boolean workspacesEnforced) {
+        if (value == null || workspacesEnforced) {
+            return Optional.empty();
+        }
+        Matcher expression = EXPRESSION.matcher(value);
+        while (expression.find()) {
+            Matcher read = VARS_READ.matcher(expression.group());
+            while (read.find()) {
+                if (read.group(1) == null || !RestGlobalVariableStore.isReservedKey(read.group(1))) {
+                    return Optional.of(expression.group());
+                }
+            }
+        }
+        return Optional.empty();
+    }
+
+    /**
+     * What in a configured value an editor can steer: a {@code ${vars:…}} reference
+     * or a template reading {@code vars}.
+     */
+    public static Optional<String> steeringReference(String value, boolean workspacesEnforced) {
+        return editorWritableReference(value, workspacesEnforced).or(() -> editorWritableTemplate(value, workspacesEnforced));
     }
 
     /**

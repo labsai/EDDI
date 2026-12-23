@@ -209,6 +209,8 @@ class RestConversationStoreTest {
                 boolean admin = run % 2 == 0;
                 bson.set(run > 1);
                 when(resourceAccessGuard.isAdmin()).thenReturn(admin);
+                // VIEW open to everyone, as with workspaces off: the audience rule still holds.
+                when(resourceAccessGuard.hasAccess("agent-1", AccessLevel.VIEW)).thenReturn(true);
 
                 String raw = mapper.writeValueAsString(restConversationStore.readRawConversationLog("conv-1"));
                 String simple = mapper.writeValueAsString(restConversationStore.readSimpleConversationLog("conv-1", true, false, List.of()));

@@ -442,8 +442,12 @@ public final class MemoryKeys {
      * was refused: {@code [{entry, text, message}]}. An entry whose text every
      * caller may read is only marked as judged: {@code [{entry, taskId}]}. Never
      * part of a response; see {@link RestrictedTaskErrors}.
+     * <p>
+     * Named {@code audit:*} on purpose: a node on an older release, which does not
+     * know this key, already withholds that prefix from its detailed view and, for
+     * a caller without VIEW on the agent, from its raw read.
      */
-    public static final MemoryKey<List<Map<String, Object>>> RESTRICTED_TASK_ERRORS = MemoryKey.of("taskErrors:restricted");
+    public static final MemoryKey<List<Map<String, Object>>> RESTRICTED_TASK_ERRORS = MemoryKey.of("audit:restricted_task_errors");
 
     /**
      * Output key saying why a turn's model answer is not a plain complete answer:

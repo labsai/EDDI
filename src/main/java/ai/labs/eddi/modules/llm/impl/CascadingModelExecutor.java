@@ -753,7 +753,12 @@ class CascadingModelExecutor {
                         ? remainingForStep
                         : Math.min(stepDeadline - clock.getAsLong(), remainingForStep);
                 ChatModel chatModel = lookupWithin(lookupBudgetMs == Long.MAX_VALUE ? null : lookupBudgetMs,
-                        () -> registry.getOrCreate(modelType, modelParams, LlmTask.secretAccessOf(memory)));
+                        () -> {
+                            // On the configured text: the rendered one no longer shows a variable.
+                            registry.requireNotSteeredByTemplate(modelType, mergeParams(task.getParameters(), step.getParameters(),
+                                    task.getType() != null ? globalVariableResolver.resolveValue(task.getType()) : null, modelType));
+                            return registry.getOrCreate(modelType, modelParams, LlmTask.secretAccessOf(memory));
+                        });
                 if (streamingModel == null) {
                     // What the lookups took is gone from the step: the call below gets the rest.
                     long afterLookups = maxTotalDurationMs == null
@@ -1444,6 +1449,7 @@ class CascadingModelExecutor {
         // heuristic and hide the attempt.
         Map<String, String> params = templateParams(judgeConfig.getParameters(), templateDataObjects, memory, "Cascade judge");
         try {
+            registry.requireNotSteeredByTemplate(judgeType.type(), judgeConfig.getParameters());
             // The type resolved once, above, for the refusal decision and the build alike.
             return registry.getOrCreate(judgeType.type(), params != null ? params : new HashMap<>(), LlmTask.secretAccessOf(memory));
         } catch (SecretResolver.SecretNotGrantedException e) {

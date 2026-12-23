@@ -361,4 +361,46 @@ class RestrictedTaskErrorsTest {
 
         assertFalse(MAPPER.writeValueAsString(raw).contains("crm-key"));
     }
+
+    private static ConversationMemorySnapshot pausedSnapshot(Exception failure) throws Exception {
+        var snapshot = stored(failedTurn(failure, null));
+        snapshot.setConversationState(ConversationState.AWAITING_HUMAN);
+        return snapshot;
+    }
+
+    private String approvalStatusFull(Exception failure) throws Exception {
+        var paused = pausedSnapshot(failure);
+        when(conversationService.getConversationMemorySnapshotForApprover("c")).thenReturn(paused);
+        return MAPPER.writeValueAsString(engine.getApprovalStatus("c", "full").getEntity());
+    }
+
+    @Test
+    @DisplayName("full approval status: a caller outside the configuration audience reads no reference, even with VIEW for all")
+    void approvalStatusFullByAudience() throws Exception {
+        caller(false, false, UseCheck.ALLOWED);
+        when(guard.hasAccess(AGENT, AccessLevel.VIEW)).thenReturn(true);
+        assertFalse(approvalStatusFull(refusal("notGranted")).contains(REFERENCE));
+
+        caller(true, false, UseCheck.DENIED);
+        assertTrue(approvalStatusFull(refusal("notGranted")).contains(REFERENCE));
+    }
+
+    @Test
+    @DisplayName("full approval status without VIEW keeps a reason that was judged to be for every caller")
+    void approvalStatusFullKeepsPublicReason() throws Exception {
+        String status = approvalStatusFull(new LifecycleException("header references ${caller:token}, but nobody is signed in"));
+
+        assertTrue(status.contains("but nobody is signed in"), status);
+    }
+
+    @Test
+    @DisplayName("an older release, which strips only audit:* from a raw read, withholds the full text too")
+    void olderReadersWithholdTheDetail() throws Exception {
+        var raw = stored(failedTurn(refusal("notGranted"), null));
+        assertTrue(MAPPER.writeValueAsString(raw).contains(REFERENCE));
+
+        ConversationMemoryUtilities.stripAuditData(raw);
+
+        assertFalse(MAPPER.writeValueAsString(raw).contains(REFERENCE));
+    }
 }

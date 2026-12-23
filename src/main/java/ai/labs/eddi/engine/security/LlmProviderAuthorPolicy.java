@@ -126,11 +126,15 @@ public class LlmProviderAuthorPolicy {
      * {@code publisher} is Vertex's legacy spelling of {@code location};
      * {@code servingType} switches OCI between on-demand models and a dedicated
      * endpoint; Azure OpenAI's {@code deploymentName} selects the deployment, and
-     * with it the model, behind the endpoint.
+     * with it the model, behind the endpoint. {@code organizationId} selects the
+     * account billed. Custom headers and query parameters carry credentials and can
+     * name a billing project; custom parameters are merged into the request body,
+     * where they can replace the model.
      */
     private static final List<String> POINTING_HINTS = List.of("model", "region", "profile", "compartment", "project", "location",
-            "endpoint", "url", "credential", "path", "directory", "authtoken", "apikey", "accesskey", "secretkey", "servingmode",
-            "servingtype", "publisher", "deployment");
+            "endpoint", "url", "credential", "path", "directory", "authtoken", "accesstoken", "apikey", "accesskey", "secretkey",
+            "servingmode", "servingtype", "publisher", "deployment", "organization", "customheaders", "customqueryparams",
+            "customparameters");
 
     private static final ObjectMapper TREE_MAPPER = new ObjectMapper();
 

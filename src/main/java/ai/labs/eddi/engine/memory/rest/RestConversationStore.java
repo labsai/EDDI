@@ -1045,17 +1045,18 @@ public class RestConversationStore implements IRestConversationStore {
             // here, which JAX-RS renders as 204 No Content — indistinguishable from a
             // conversation that exists and happens to be empty.
             var snapshot = redactRawPendingToolCallsForRead(requireSnapshot(conversationId));
+            // Which vault references the agent uses: on the terms of a refused start, so
+            // an owner who only chats reads the generic sentence even with workspaces off.
+            // Before stripAuditData, which removes the record strip() judges entries by.
+            if (!ConfigurationDetailAudience.of(identity, resourceAccessGuard).sees(snapshot.getAgentId())) {
+                RestrictedTaskErrors.strip(snapshot);
+            }
             // The compiled system prompt (audit:compiled_prompt) is the agent's
             // configuration, which a caller who may only USE the agent must not read —
             // the detailed view and MCP read_audit_trail withhold it on the same terms.
             // An admin, or anyone with workspaces off, has VIEW and sees it.
             if (!mayViewAgentOf(snapshot)) {
                 ConversationMemoryUtilities.stripAuditData(snapshot);
-            }
-            // Which vault references the agent uses: on the terms of a refused start, so
-            // an owner who only chats reads the generic sentence even with workspaces off.
-            if (!ConfigurationDetailAudience.of(identity, resourceAccessGuard).sees(snapshot.getAgentId())) {
-                RestrictedTaskErrors.strip(snapshot);
             }
             return snapshot;
         } catch (ResourceStoreException | ResourceNotFoundException e) {

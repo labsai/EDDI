@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.engine.mcp;
 
+import ai.labs.eddi.engine.memory.RestrictedTaskErrors;
+import ai.labs.eddi.engine.memory.MemoryKeys;
 import ai.labs.eddi.configs.descriptors.model.AccessLevel;
 import ai.labs.eddi.engine.memory.ConversationMemoryTail;
 import ai.labs.eddi.configs.groups.model.GroupConversation;
@@ -574,5 +576,32 @@ class McpHitlToolsTest {
         tools.submitGroupHumanInput("g1", "gc1", "m1", "hello", null);
 
         verify(json).serialize(gc);
+    }
+
+    /**
+     * As the REST surface: the full text of a restricted task error is for the
+     * configuration audience only.
+     */
+    @Test
+    void getApprovalStatus_detailFull_withholdsRestrictedTaskErrors() throws Exception {
+        var snapshot = new ConversationMemorySnapshot();
+        snapshot.setConversationState(ConversationState.AWAITING_HUMAN);
+        snapshot.setAgentId("agent-1");
+        var step = new ConversationMemorySnapshot.ConversationStepSnapshot();
+        var workflow = new ConversationMemorySnapshot.WorkflowRunSnapshot();
+        workflow.getLifecycleTasks().add(new ConversationMemorySnapshot.ResultSnapshot(MemoryKeys.RESTRICTED_TASK_ERRORS.key(),
+                List.of(RestrictedTaskErrors.stored(0, "no grant for ${vault:crm-key}", "no grant for ${vault:crm-key}")), null,
+                new Date(), null, false));
+        step.getWorkflows().add(workflow);
+        snapshot.getConversationSteps().add(step);
+        when(guard.requireConversationHitlAccess("c1")).thenReturn("someone-else");
+        when(conversationService.getConversationMemorySnapshotForApprover("c1")).thenReturn(snapshot);
+        when(resourceAccessGuard.hasAccess("agent-1", AccessLevel.VIEW)).thenReturn(true);
+        json = new JsonSerialization(new ObjectMapper());
+        tools = build(true, true);
+
+        String out = tools.getApprovalStatus("c1", "full");
+
+        assertFalse(out.contains("crm-key"), "a chat-only caller must not read the reference: " + out);
     }
 }

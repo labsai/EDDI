@@ -4,6 +4,28 @@
  */
 package ai.labs.eddi.modules.llm.impl;
 
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
+import java.util.List;
+import java.util.ArrayList;
+import dev.langchain4j.data.message.UserMessage;
+import dev.langchain4j.data.message.ChatMessage;
+import ai.labs.eddi.engine.security.CallerIdentityContext;
+import ai.labs.eddi.engine.lifecycle.exceptions.LifecycleException;
+import ai.labs.eddi.engine.memory.IConversationMemory;
+import ai.labs.eddi.modules.templating.ITemplatingEngine;
+import ai.labs.eddi.modules.llm.model.LlmConfiguration;
+import ai.labs.eddi.modules.llm.impl.builder.OracleGenAiLanguageModelBuilder;
+import ai.labs.eddi.modules.llm.impl.builder.JlamaLanguageModelBuilder;
+import ai.labs.eddi.modules.llm.impl.builder.VertexGeminiLanguageModelBuilder;
+import ai.labs.eddi.modules.llm.impl.builder.OllamaLanguageModelBuilder;
+import ai.labs.eddi.modules.llm.impl.builder.MistralAiLanguageModelBuilder;
+import ai.labs.eddi.modules.llm.impl.builder.HuggingFaceLanguageModelBuilder;
+import ai.labs.eddi.modules.llm.impl.builder.GeminiLanguageModelBuilder;
+import ai.labs.eddi.modules.llm.impl.builder.BedrockLanguageModelBuilder;
+import ai.labs.eddi.modules.llm.impl.builder.AzureOpenAiLanguageModelBuilder;
+import ai.labs.eddi.modules.llm.impl.builder.AnthropicLanguageModelBuilder;
+import ai.labs.eddi.modules.llm.impl.builder.OpenAILanguageModelBuilder;
+import ai.labs.eddi.engine.security.LlmProviderAuthorPolicy;
 import ai.labs.eddi.modules.ingestion.extract.document.ImageBlock;
 import ai.labs.eddi.modules.ingestion.extract.document.AudioBlock;
 import ai.labs.eddi.engine.documents.spend.DocumentSpendGate;
@@ -164,5 +186,71 @@ class RestrictedProviderPointingTest {
     @DisplayName("who can write a variable: the reserved keys and, when enforced, the default tenant are the administrator's")
     void editorWritable(String value, boolean enforced, boolean writable) {
         assertEquals(writable, RestrictedProviderPointing.editorWritableReference(value, enforced).isPresent());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"accessToken", "customHeaders", "customQueryParams", "customParameters", "organizationId"})
+    @DisplayName("credential and body parameters of the builders point too")
+    void credentialParameters(String parameter) {
+        assertTrue(LlmProviderAuthorPolicy.isPointing(parameter), parameter);
+    }
+
+    @Test
+    @DisplayName("every parameter a builder declares secret points its provider")
+    void everySecretParameterPoints() {
+        for (Class<? extends ILanguageModelBuilder> builder : List.of(OpenAILanguageModelBuilder.class,
+                AnthropicLanguageModelBuilder.class, AzureOpenAiLanguageModelBuilder.class, BedrockLanguageModelBuilder.class,
+                GeminiLanguageModelBuilder.class, HuggingFaceLanguageModelBuilder.class, MistralAiLanguageModelBuilder.class,
+                OllamaLanguageModelBuilder.class, VertexGeminiLanguageModelBuilder.class, JlamaLanguageModelBuilder.class,
+                OracleGenAiLanguageModelBuilder.class)) {
+            for (String parameter : mock(builder, CALLS_REAL_METHODS).secretParameters()) {
+                assertTrue(LlmProviderAuthorPolicy.isPointing(parameter), builder.getSimpleName() + " " + parameter);
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("a cascade step is refused when a template reads its model from a variable an editor can write")
+    void templatedCascadeStep() throws Exception {
+        var step = new LlmConfiguration.CascadeStep();
+        step.setType("bedrock");
+        step.setParameters(Map.of("modelId", "{vars.m}"));
+        var cascade = new LlmConfiguration.ModelCascadeConfig();
+        cascade.setEnabled(true);
+        cascade.setEvaluationStrategy("none");
+        cascade.setSteps(List.of(step));
+        var task = new LlmConfiguration.Task();
+        task.setId("t");
+        task.setType("bedrock");
+        var templating = mock(ITemplatingEngine.class);
+        when(templating.processTemplate(any(), any())).thenReturn("steered-model");
+        when(variables.resolveValue(any())).thenAnswer(call -> call.getArgument(0));
+        var executor = new CascadingModelExecutor(registry, variables, templating, new LegacyChatExecutor(),
+                new StreamingLegacyChatExecutor(), null, new CallerIdentityContext(null, null));
+        var messages = new ArrayList<ChatMessage>(List.of(UserMessage.from("hi")));
+
+        assertThrows(LifecycleException.class, () -> executor.execute(cascade, messages, "sys", Map.of(), task,
+                mock(IConversationMemory.class), mock(AgentOrchestrator.class), Map.of(), false, false, false));
+        assertEquals(0, builds.get());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "{vars.m} | false | true",
+            "a-{vars.m}-b | false | true",
+            "{vars['m']} | false | true",
+            "{vars.get('m')} | false | true",
+            "{vars.get(properties.k)} | false | true",
+            "{#if vars.m}x{/if} | false | true",
+            "{#let v=vars}{v.m}{/let} | false | true",
+            "{vars['platform.m']} | false | false",
+            "{vars.m} | true | false",
+            "${vars:m} | false | false",
+            "{context.vars} | false | false",
+            "{properties.model} | false | false",
+            "my-vars | false | false"})
+    @DisplayName("which templates read a variable an editor can write")
+    void editorWritableTemplate(String value, boolean enforced, boolean writable) {
+        assertEquals(writable, RestrictedProviderPointing.editorWritableTemplate(value, enforced).isPresent());
     }
 }

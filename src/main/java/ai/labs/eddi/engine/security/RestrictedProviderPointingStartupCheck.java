@@ -94,10 +94,16 @@ public class RestrictedProviderPointingStartupCheck {
     /** Logs the affected configurations and returns them. */
     List<String> check() {
         List<String> affected = new ArrayList<>();
-        int unreadable = scan("LLM configuration", IRestLlmStore.resourceURI, llmStore, affected)
-                + scan("agent", IRestAgentStore.resourceURI, agentStore, affected)
-                + scan("group", IRestAgentGroupStore.resourceURI, groupStore, affected)
-                + scan("knowledge base", IRestRagStore.resourceURI, ragStore, affected);
+        List<String> unlisted = new ArrayList<>();
+        int unreadable = scan("LLM configuration", IRestLlmStore.resourceURI, llmStore, affected, unlisted)
+                + scan("agent", IRestAgentStore.resourceURI, agentStore, affected, unlisted)
+                + scan("group", IRestAgentGroupStore.resourceURI, groupStore, affected, unlisted)
+                + scan("knowledge base", IRestRagStore.resourceURI, ragStore, affected, unlisted);
+        if (unreadable > 0 || !unlisted.isEmpty()) {
+            LOGGER.warnf("[LLM-PROVIDER] The restricted-provider check is incomplete: %d configuration(s) could not be read%s. A "
+                    + "configuration it did not check is still refused when its model is built.", unreadable,
+                    unlisted.isEmpty() ? "" : ", and not every " + String.join(", ", unlisted) + " was listed");
+        }
         if (!affected.isEmpty()) {
             List<String> named = affected.size() > MAX_NAMED ? affected.subList(0, MAX_NAMED) : affected;
             String more = affected.size() > MAX_NAMED ? " and " + (affected.size() - MAX_NAMED) + " more" : "";
@@ -107,15 +113,13 @@ public class RestrictedProviderPointingStartupCheck {
                     + "(docs/security.md#llm-provider-settings-only-an-administrator-may-author).", affected.size(),
                     String.join(" | ", named), more);
         }
-        if (unreadable > 0) {
-            LOGGER.infof("[LLM-PROVIDER] %d stored configuration(s) could not be read for the restricted-provider check.", unreadable);
-        }
         return affected;
     }
 
-    private <T> int scan(String kind, String resourceUri, IResourceStore<T> store, List<String> affected) {
+    private <T> int scan(String kind, String resourceUri, IResourceStore<T> store, List<String> affected, List<String> unlisted) {
         String type = RestUtilities.extractDescriptorType(resourceUri);
         int unreadable = 0;
+        boolean complete = false;
         for (int page = 0; page < MAX_PAGES; page++) {
             List<DocumentDescriptor> batch;
             try {
@@ -125,6 +129,7 @@ public class RestrictedProviderPointingStartupCheck {
                 break;
             }
             if (batch == null || batch.isEmpty()) {
+                complete = true;
                 break;
             }
             for (DocumentDescriptor descriptor : batch) {
@@ -148,8 +153,12 @@ public class RestrictedProviderPointingStartupCheck {
                 }
             }
             if (batch.size() < BATCH_SIZE) {
+                complete = true;
                 break;
             }
+        }
+        if (!complete) {
+            unlisted.add(kind);
         }
         return unreadable;
     }
@@ -159,7 +168,7 @@ public class RestrictedProviderPointingStartupCheck {
         boolean enforced = workspaceSettings.isEnforcing();
         Set<String> steered = new TreeSet<>();
         for (LlmProviderAuthorPolicy.ProviderPointing pointing : policy.restrictedChatPointing(document)) {
-            pointing.parameters().forEach((parameter, value) -> RestrictedProviderPointing.editorWritableReference(value, enforced)
+            pointing.parameters().forEach((parameter, value) -> RestrictedProviderPointing.steeringReference(value, enforced)
                     .ifPresent(reference -> steered.add(pointing.provider() + " " + parameter + "=" + reference)));
         }
         return steered;

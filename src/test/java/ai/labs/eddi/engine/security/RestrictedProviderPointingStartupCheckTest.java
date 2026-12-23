@@ -4,6 +4,12 @@
  */
 package ai.labs.eddi.engine.security;
 
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import java.util.logging.Logger;
+import java.util.logging.LogRecord;
+import java.util.logging.Level;
+import java.util.logging.Handler;
+import java.util.ArrayList;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.configs.rag.IRestRagStore;
 import ai.labs.eddi.configs.rag.IRagStore;
@@ -153,5 +159,61 @@ class RestrictedProviderPointingStartupCheckTest {
                 anyInt(), eq(false))).thenReturn(List.of(descriptor(IRestAgentStore.resourceURI, STEERED, "Dreamer")));
 
         assertEquals(List.of("agent Dreamer (" + STEERED + " v2): bedrock llmModel=${vars:m}"), check.check());
+    }
+
+    @Test
+    @DisplayName("a pointing parameter templated from a variable is named too")
+    void templatedVariable() throws Exception {
+        llm(STEERED, """
+                {"tasks":[{"id":"t","actions":["a"],"type":"bedrock","parameters":{"modelId":"{vars.m}","temperature":"{vars.heat}"}}]}""");
+        when(descriptorStore.readDescriptors(eq(RestUtilities.extractDescriptorType(IRestLlmStore.resourceURI)), anyString(), eq(0), anyInt(),
+                eq(false))).thenReturn(List.of(descriptor(IRestLlmStore.resourceURI, STEERED, "Claude")));
+
+        assertEquals(List.of("LLM configuration Claude (" + STEERED + " v3): bedrock modelId={vars.m}"), check.check());
+    }
+
+    @Test
+    @DisplayName("an incomplete scan says so in the warning, even when nothing was found")
+    void incompleteScan() throws Exception {
+        when(llmStore.getCurrentResourceId(BROKEN)).thenThrow(new IResourceStore.ResourceNotFoundException("gone"));
+        when(descriptorStore.readDescriptors(eq(RestUtilities.extractDescriptorType(IRestLlmStore.resourceURI)), anyString(), eq(0), anyInt(),
+                eq(false))).thenReturn(List.of(descriptor(IRestLlmStore.resourceURI, BROKEN, "Broken")));
+
+        var warnings = warnings();
+        assertTrue(warnings.stream().anyMatch(w -> w.contains("incomplete") && w.contains("1 configuration(s) could not be read")),
+                warnings.toString());
+    }
+
+    private List<String> warnings() {
+        var records = new ArrayList<String>();
+        var logger = Logger.getLogger(RestrictedProviderPointingStartupCheck.class.getName());
+        var handler = new Handler() {
+            @Override
+            public void publish(LogRecord record) {
+                if (record.getLevel().intValue() >= Level.WARNING.intValue()) {
+                    records.add(record.getParameters() == null
+                            ? record.getMessage()
+                            : String.format(record.getMessage(), record.getParameters()));
+                }
+            }
+
+            @Override
+            public void flush() {
+            }
+
+            @Override
+            public void close() {
+            }
+        };
+        var previousLevel = logger.getLevel();
+        logger.setLevel(Level.ALL);
+        logger.addHandler(handler);
+        try {
+            check.check();
+        } finally {
+            logger.removeHandler(handler);
+            logger.setLevel(previousLevel);
+        }
+        return records;
     }
 }

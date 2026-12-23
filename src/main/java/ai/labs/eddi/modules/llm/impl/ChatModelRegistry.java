@@ -296,6 +296,15 @@ public class ChatModelRegistry {
     }
 
     /**
+     * Refuses a restricted provider pointed by a template that reads a variable an
+     * editor can write. For the caller that templates parameters, on the text the
+     * configuration writes: {@link #getOrCreate} sees only what it rendered to.
+     */
+    void requireNotSteeredByTemplate(String type, Map<String, String> configured) throws RestrictedProviderPointing.SteerableException {
+        RestrictedProviderPointing.requireNoTemplatedVariable(type, configured, workspaceSettings != null && workspaceSettings.isEnforcing());
+    }
+
+    /**
      * {@code params} with their {@code ${vars:…}} expanded as a build expands them
      * ({@link #expandVariables}), vault references left as references: for a caller
      * that prices or keys on the model before it is built (the modality bridge).
