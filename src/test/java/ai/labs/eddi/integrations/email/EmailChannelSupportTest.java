@@ -428,6 +428,48 @@ class EmailChannelSupportTest {
         }
 
         @Test
+        @DisplayName("another mailbox address needs USE on the signing connection too, before its certificate is looked at")
+        void changedAddressNeedsUseOfTheSigningConnection() throws Exception {
+            certificate("invoices@contoso.com");
+            var connections = mock(IConnectionStore.class);
+            when(connections.idOfName(anyString(), eq("mailbox"))).thenReturn("m1");
+            when(connections.idOfName(anyString(), eq("cert"))).thenReturn("c1");
+            var access = mock(ResourceAccessGuard.class);
+            doThrow(new ForbiddenException()).when(access).requireUseAccess("c1", "connection");
+            caller(connections, access);
+
+            for (var sign : List.of(EmailControl.SignMode.TRUE, EmailControl.SignMode.REQUIRED)) {
+                var moved = withPlatformConfig(signed(sign), "address", "orders@contoso.com");
+                var error = assertThrows(BadRequestException.class, () -> support.validateAgainstDeployment(moved, "int-1", signed(sign)),
+                        sign.name());
+                assertTrue(error.getMessage().contains("emailControl.smime.connection: no usable connection 'cert'"), error.getMessage());
+                assertFalse(error.getMessage().contains("platformConfig.connection"), error.getMessage());
+            }
+            verify(resolver, never()).requireSmimeSigningTarget(anyString(), any());
+            verify(resolver, never()).resolveSmimeSigning(anyString(), any(), any());
+        }
+
+        @Test
+        @DisplayName("switching replies on through a relay the integration already named needs USE; switching them off does not")
+        void repliesSwitchedOnNeedUse() throws Exception {
+            var access = denyEveryConnection();
+            var trigger = EmailInboundProcessorTest.integration(Map.of("smtpHost", "smtp.contoso.com"));
+
+            var error = assertThrows(BadRequestException.class, () -> support.validateAgainstDeployment(conversation(), "int-1", trigger));
+            assertTrue(error.getMessage().contains("platformConfig.connection: no usable connection 'mailbox'"), error.getMessage());
+
+            // The signing connection signs those replies: it is checked as well.
+            var signedTrigger = withPlatformConfig(signed(EmailControl.SignMode.TRUE), "mode", "trigger");
+            var signing = assertThrows(BadRequestException.class,
+                    () -> support.validateAgainstDeployment(signed(EmailControl.SignMode.TRUE), "int-1", signedTrigger));
+            assertTrue(signing.getMessage().contains("emailControl.smime.connection: no usable connection 'cert'"), signing.getMessage());
+
+            clearInvocations(access);
+            assertDoesNotThrow(() -> support.validateAgainstDeployment(trigger, "int-1", conversation()));
+            verify(access, never()).requireUseAccess(anyString(), anyString());
+        }
+
+        @Test
         @DisplayName("when the USE check is unavailable, a changed connection is refused and a kept one is not")
         @SuppressWarnings("unchecked")
         void useCheckUnavailable() {

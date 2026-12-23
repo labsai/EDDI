@@ -230,8 +230,10 @@ poll schedule `email-poll:<integrationId>`; deleting the integration removes it.
 
 An update checks USE access on the mail `connection` again when it names another `connection`, another `address` (an
 OAuth login opens the mailbox `address` names, and replies are sent as it), or another IMAP or SMTP host or port (adding
-or removing `smtpHost` included). This holds for every auth type, `BASIC` included. Editing the sender lists, the roles
-or the targets needs no USE on it.
+or removing `smtpHost` included), or when it switches from `trigger` to `conversation` mode. This holds for every auth
+type, `BASIC` included. The [S/MIME signing](#smime-signing) connection is checked again when the update names another
+one, switches signing on, changes `address` or the SMTP relay, or switches to `conversation` mode. Editing the sender
+lists, the roles or the targets needs no USE on either.
 
 The **first poll** sets the cursor to the end of the folder: mail already in the mailbox when the integration is
 created is not processed. Send a test mail after the first poll (`pollSeconds`, 60 s by default).
