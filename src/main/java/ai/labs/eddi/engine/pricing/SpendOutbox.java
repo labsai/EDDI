@@ -108,6 +108,14 @@ public class SpendOutbox {
     }
 
     /**
+     * Without the erasure guard (tests, and the meters' own constructors for
+     * tests); a null {@code store} keeps everything in memory.
+     */
+    public SpendOutbox(TenantQuotaService tenantQuotaService, IDocumentSpendStore documentSpend, SpendSinks sinks, ISpendOutboxStore store) {
+        this(tenantQuotaService, documentSpend, sinks, store, null, Clock.systemUTC());
+    }
+
+    /**
      * Explicit clock and collaborators, without the erasure guard (tests); a null
      * {@code store} keeps everything in memory.
      */
