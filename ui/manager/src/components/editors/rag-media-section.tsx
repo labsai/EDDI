@@ -1,4 +1,4 @@
-import { useRef, type ReactNode } from "react";
+import { type ReactNode, type MutableRefObject } from "react";
 import { useTranslation } from "react-i18next";
 import { AlertCircle } from "lucide-react";
 import { EditorSection } from "@eddi/app-kit/components/editors/editor-section";
@@ -83,12 +83,15 @@ export function RagMediaSettings({
   onChange,
   readOnly,
   renderParameters,
+  parameterCache,
 }: {
   knowledgeBase: KnowledgeBaseMedia;
   /** The knowledge base's own threshold, which images use when they have none. */
   minScore: number;
   onChange: (multimodal: MultimodalSettings) => void;
   readOnly?: boolean;
+  /** Kept by the editor: this component is unmounted while its section is closed. */
+  parameterCache: MutableRefObject<Record<string, Record<string, string>>>;
   /** The editor's parameter form (secret picker and free keys included). */
   renderParameters: (
     provider: string,
@@ -101,8 +104,6 @@ export function RagMediaSettings({
   const multimodal = knowledgeBase.multimodal ?? {};
   const companion = multimodal.companionText;
   const provider = companion?.provider?.trim() ?? "";
-  // A provider tried and left keeps its parameters for the session.
-  const parameterCache = useRef<Record<string, Record<string, string>>>({});
   const problem = multimodalProblem(knowledgeBase);
 
   const patch = (change: Partial<MultimodalSettings>) => onChange({ ...multimodal, ...change });
@@ -114,6 +115,13 @@ export function RagMediaSettings({
     // A map can hold other modalities; only the image entry is this field's.
     if (mode && stored != null && typeof stored === "object") {
       patch({ vectors: { ...stored, image: mode } });
+    } else if (!mode && stored != null && typeof stored === "object") {
+      // "Default" is image and caption: say so where the map's own default would give less.
+      const rest: Record<string, unknown> = { ...stored };
+      delete rest.image;
+      const fallback = String(rest.default ?? "BOTH").trim().toUpperCase();
+      if (fallback !== "BOTH") rest.image = "BOTH";
+      patch({ vectors: Object.keys(rest).length > 0 ? (rest as typeof stored) : undefined });
     } else {
       patch({ vectors: mode });
     }

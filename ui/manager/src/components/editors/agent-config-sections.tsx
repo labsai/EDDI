@@ -56,7 +56,7 @@ import { ToolApprovalsEditor } from "./tool-approvals-editor";
 import { ApprovalContextEditor } from "@eddi/app-kit/components/editors/approval-context-editor";
 import { approvalContextHasErrors } from "@eddi/app-kit/lib/hitl-approval-context";
 import { DreamDetailFields, DreamScheduleNote, MemoryWriteAccessFields, OwnMemoryRules } from "./user-memory-fields";
-import { dreamTargetInvalid } from "@/lib/user-memory-config";
+import { dreamMinEntriesInvalid, dreamTargetInvalid } from "@/lib/user-memory-config";
 import { SecretKeyPicker } from "@eddi/app-kit/components/shared/secret-key-picker";
 import { AlertDialog } from "@eddi/app-kit/components/ui/alert-dialog";
 import { Button } from "@eddi/ui";
@@ -997,7 +997,7 @@ export const UserMemorySection = memo(function UserMemorySection({
   const recallOrderUnknown = cfg.recallOrder != null && !MEMORY_RECALL_ORDERS.includes(cfg.recallOrder);
   const dream = cfg.dream ?? {};
   const guardrails = cfg.guardrails ?? {};
-  const invalid = dreamTargetInvalid(dream);
+  const invalid = dreamTargetInvalid(dream) || dreamMinEntriesInvalid(dream);
   useEffect(() => {
     onValidityChange?.(invalid);
     return () => onValidityChange?.(false);
@@ -1190,6 +1190,7 @@ export const UserMemorySection = memo(function UserMemorySection({
               <label className="inline-flex items-center gap-2 text-xs font-medium text-foreground">
                 <input
                   type="checkbox"
+                  data-testid="dream-enabled"
                   checked={dream.enabled ?? false}
                   onChange={() => patchDream({ enabled: !(dream.enabled ?? false) })}
                   disabled={disabled}
@@ -1216,7 +1217,7 @@ export const UserMemorySection = memo(function UserMemorySection({
                     </div>
                     <div>
                       <label className="mb-0.5 block text-[10px] text-muted-foreground">{t("agentDetail.dreamLlmModel", "LLM Model")}</label>
-                      <DraftInput disabled={disabled} type="text" value={dream.llmModel ?? "claude-sonnet-4-6"} onCommit={(v) => patchDream({ llmModel: v })} placeholder="claude-sonnet-4-6" className="h-7 w-full rounded border border-input bg-background px-2 text-xs text-foreground font-mono focus:outline-none focus:ring-1 focus:ring-ring" />
+                      <DraftInput disabled={disabled} type="text" data-testid="dream-model" value={dream.llmModel ?? "claude-sonnet-4-6"} onCommit={(v) => patchDream({ llmModel: v })} placeholder="claude-sonnet-4-6" className="h-7 w-full rounded border border-input bg-background px-2 text-xs text-foreground font-mono focus:outline-none focus:ring-1 focus:ring-ring" />
                     </div>
                   </div>
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 *:min-w-0">
@@ -1236,7 +1237,7 @@ export const UserMemorySection = memo(function UserMemorySection({
                       {t("agentDetail.detectContradictions", "Detect contradictions")}
                     </label>
                     <label className="inline-flex items-center gap-1.5 text-xs text-foreground">
-                      <input disabled={disabled} type="checkbox" checked={dream.summarizeInteractions ?? false} onChange={(e) => patchDream({ summarizeInteractions: e.target.checked })} className="h-3.5 w-3.5 rounded border-input accent-primary" />
+                      <input disabled={disabled} type="checkbox" data-testid="dream-summarize" checked={dream.summarizeInteractions ?? false} onChange={(e) => patchDream({ summarizeInteractions: e.target.checked })} className="h-3.5 w-3.5 rounded border-input accent-primary" />
                       {t("agentDetail.summarizeInteractions", "Summarize interactions")}
                     </label>
                   </div>
@@ -1775,6 +1776,15 @@ export const HitlConfigSection = memo(function HitlConfigSection({
           />
           {t("agentDetail.hitlEnable", "Configure human-approval timeouts")}
         </label>
+        {/* Next to review or oversight, all-default pause settings are stored like none at all. */}
+        {enabled && !hasPauseSettings(agent.hitlConfig) && (
+          <p className="text-[10px] text-warn-700 dark:text-warn-400" data-testid="hitl-defaults-not-stored">
+            {t(
+              "agentDetail.hitlDefaultsNotStored",
+              "While these settings all hold the server defaults (wait indefinitely, skip on rejection), nothing extra is stored for them, and this switch reads off again after a reload.",
+            )}
+          </p>
+        )}
 
         {enabled && (
           <div className="space-y-3 ps-5">

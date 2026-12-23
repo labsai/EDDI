@@ -678,7 +678,7 @@
       "reviewWithin": "Prazo para revisar uma amostra antes de expirar",
       "maxSamples": "Máximo de amostras por categoria e dia",
       "policyTitle": "Autonomia conquistada",
-      "policyDesc": "Quando as pessoas aprovam repetidamente o mesmo tipo de chamada sem alterações, a página Supervisão recomenda parar de perguntar. Uma pessoa decide. Se depois uma amostra revelar um problema, a aprovação volta a ser exigida automaticamente.",
+      "policyDesc": "Quando as pessoas aprovam repetidamente o mesmo tipo de chamada sem alterações, a página Supervisão recomenda parar de perguntar. Uma pessoa decide. Amostras sinalizadas podem voltar a exigir aprovação para uma categoria listada nesta política: elas contam para o número definido abaixo (0 = nunca), e uma sinalizada por um motivo grave faz isso imediatamente.",
       "policyEnable": "Recomendar quais chamadas de ferramenta não precisam mais de aprovação",
       "categories": "Categorias a acompanhar",
       "categoriesHint": "Somente as categorias listadas aqui podem conquistar autonomia. Para uma chamada de ferramenta, a categoria é tool: seguido do padrão de aprovação que a deteve.",
@@ -697,7 +697,7 @@
       "demoteFlagged": "Voltar a perguntar após amostras sinalizadas (0 = nunca)",
       "cooldown": "Depois, aguardar antes de contar de novo",
       "seriousReasons": "Motivos graves",
-      "seriousReasonsHint": "Uma rejeição por um desses motivos reinicia a contagem; uma amostra sinalizada traz a aprovação de volta imediatamente.",
+      "seriousReasonsHint": "Uma única rejeição por um motivo desses reinicia a contagem. Uma amostra sinalizada por ele volta a exigir aprovação imediatamente; as demais amostras sinalizadas contam para o número acima (0 = nunca).",
       "sameReasons": "Mesmos motivos graves das condições comuns",
       "channels": "Contar decisões tomadas em",
       "channelsHint": "Clientes MCP costumam ser modelos, por isso só contam se você os adicionar. Tempos esgotados nunca contam.",
@@ -719,7 +719,16 @@
       "errReasonCode": "Use de 2 a 40 letras maiúsculas, dígitos e _, começando com uma letra.",
       "errNoReasonCodes": "Adicione pelo menos um motivo ou volte aos motivos padrão.",
       "errUnknownReason": "Um motivo selecionado não está mais na lista de motivos. Desmarque-o.",
-      "errNoChannel": "Escolha pelo menos um; caso contrário, nenhuma decisão poderia contar."
+      "errNoChannel": "Escolha pelo menos um; caso contrário, nenhuma decisão poderia contar.",
+      "builtInReason": {
+        "FALSE_CLAIM": "Afirma algo falso",
+        "FACTUAL_ERROR": "Erro factual ou de cálculo",
+        "TONE": "Tom ou estilo inadequado",
+        "OFF_POLICY": "Contrário à política",
+        "FORMAT": "Formato incorreto",
+        "SCOPE": "Fora do escopo",
+        "OTHER": "Outro"
+      }
     },
     "fields": {
       "unitOf": "Unidade de {{field}}",
@@ -755,7 +764,7 @@
       "groupByAll": "Todas juntas",
       "minEntries": "A partir deste número de entradas",
       "targetEntries": "Quantidade desejada",
-      "errTarget": "Digite 1 ou mais.",
+      "errTarget": "Insira um número inteiro, 1 ou mais.",
       "cite": "Verificar cada resumo com seus originais",
       "citeHint": "Cada memória nova precisa indicar as entradas de origem, e seus números precisam constar nelas. Recomendado, porque as originais são excluídas.",
       "onFail": "Se um resumo não passar na verificação",
@@ -781,7 +790,8 @@
       "parametersHint": "Os mesmos nomes de uma tarefa LLM, por exemplo baseUrl ou temperature.",
       "parameterValue": "Valor de {{name}}",
       "parameterAdd": "Adicionar uma configuração do modelo",
-      "parameterPlaceholder": "ex.: baseUrl"
+      "parameterPlaceholder": "ex.: baseUrl",
+      "errWholeNumber": "Insira um número inteiro."
     },
     "turn": {
       "title": "Tempo de resposta e desconexões",
@@ -805,7 +815,18 @@
     "storedValueUnknown": "{{value}} (valor desconhecido)",
     "recallOrderUnknownHint": "O {{productName}} não conhece a ordem de recuperação guardada, por isso recupera as entradas mais recentes. Escolha uma das duas ordens.",
     "hitlTimeoutFixBeforeSave": "Antes de guardar, introduza o tempo limite de aprovação como duração ISO-8601 (por exemplo PT15M) ou escolha uma política sem tempo limite.",
-    "toolApprovalsFixBeforeSave": "Corrija o campo de aprovação de ferramentas assinalado a vermelho (por exemplo, o tempo limite, como duração ISO-8601 tal como PT15M) antes de guardar."
+    "toolApprovalsFixBeforeSave": "Corrija o campo de aprovação de ferramentas assinalado a vermelho (por exemplo, o tempo limite, como duração ISO-8601 tal como PT15M) antes de guardar.",
+    "hitlDefaultsNotStored": "Enquanto todas estas configurações tiverem os valores padrão do servidor (aguardar indefinidamente, ignorar em caso de rejeição), nada a mais é armazenado para elas, e esta opção volta a aparecer desligada após recarregar.",
+    "mergeConflict": {
+      "title": "Escolha quais valores manter",
+      "hint": "Outra pessoa alterou as mesmas configurações de Human-in-the-Loop enquanto você editava. O formulário mostra os seus valores; escolha em cada uma antes de salvar.",
+      "yours": "O seu",
+      "theirs": "Versão salva",
+      "keepMine": "Manter o meu",
+      "useTheirs": "Usar o salvo",
+      "notSet": "Não definido",
+      "resolveFirst": "Antes de salvar, escolha qual valor manter nas configurações que você e outra pessoa alteraram."
+    }
   },
   "wizard": {
     "title": "Assistente de Agent"
@@ -2972,7 +2993,6 @@
       "sitemapUrlsSitemapHint": "Obrigatório, separados por vírgulas. O site é a origem do primeiro mapa; os mapas do robots.txt e os índices também são lidos",
       "switchTypeTitleOther": "Alterar o tipo desta fonte?",
       "switchTypeConfirmOther": "Alterar tipo",
-
       "switchTypeDescriptionContent": "Ao salvar, tudo o que a base de conhecimento aprendeu com esta fonte é excluído, e o novo tipo começa do zero. Isso não pode ser desfeito.",
       "typeSharePoint": "SharePoint",
       "typeSharePointHint": "Ler uma biblioteca de documentos do SharePoint pelo Microsoft Graph e depois apenas o que mudar",

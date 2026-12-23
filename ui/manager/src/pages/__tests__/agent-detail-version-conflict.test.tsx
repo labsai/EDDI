@@ -338,3 +338,107 @@ describe("Agent detail — a save that conflicts", () => {
     expect(deletes).toEqual([false]);
   });
 });
+
+/** Both editors work on `hitlConfig`; the other one's change must survive the retry. */
+describe("Agent detail — a conflicting save over hitlConfig", () => {
+  const review = { allowAnswerEdits: false };
+
+  async function refusedReviewSave(theirs: Agent["hitlConfig"]) {
+    docs[1] = { workflows: [], hitlConfig: { timeoutPolicy: "WAIT_INDEFINITELY", review } };
+    const user = userEvent.setup();
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("version-badge")).toHaveTextContent("v1"));
+    await user.click(screen.getByTestId("hitl-review-allow-edits"));
+
+    current = 2;
+    docs[2] = { workflows: [], hitlConfig: theirs };
+    await user.click(screen.getByTestId("save-btn"));
+    await waitFor(() => expect(toast.error).toHaveBeenCalled());
+    await waitFor(() => expect(screen.getByTestId("version-picker")).toHaveValue("2"));
+    return user;
+  }
+
+  it("keeps a tool-approval requirement somebody else restored", async () => {
+    const toolApprovals = { requireApproval: ["http.post:*"] };
+    const user = await refusedReviewSave({ timeoutPolicy: "WAIT_INDEFINITELY", toolApprovals, review });
+
+    expect(screen.queryByTestId("merge-conflicts")).not.toBeInTheDocument();
+    await user.click(screen.getByTestId("save-btn"));
+    await waitFor(() => expect(current).toBe(3));
+    expect(docs[3]!.hitlConfig).toEqual({
+      timeoutPolicy: "WAIT_INDEFINITELY",
+      toolApprovals,
+      review: { allowAnswerEdits: true },
+    });
+  });
+
+  it.each([
+    ["merge-keep-mine-review", { allowAnswerEdits: true }],
+    ["merge-use-saved-review", { allowAnswerEdits: false, approvalCategory: "a.b" }],
+  ])("asks which value to keep when both changed it, and saves nothing until then (%s)", async (choice, saved) => {
+    const user = await refusedReviewSave({ review: { allowAnswerEdits: false, approvalCategory: "a.b" } });
+
+    expect(screen.getByTestId("merge-conflict-review")).toBeInTheDocument();
+    await user.click(screen.getByTestId("save-btn"));
+    expect(puts).toEqual([1]);
+
+    await user.click(screen.getByTestId(choice));
+    expect(screen.queryByTestId("merge-conflicts")).not.toBeInTheDocument();
+    if (choice === "merge-keep-mine-review") {
+      await user.click(screen.getByTestId("save-btn"));
+      await waitFor(() => expect(current).toBe(3));
+      expect(docs[3]!.hitlConfig?.review).toEqual(saved);
+    } else {
+      // The saved value was all there was to change.
+      expect(screen.queryByTestId("dirty-indicator")).not.toBeInTheDocument();
+    }
+  });
+});
+
+describe("Agent detail — edits held outside the draft", () => {
+  it("a refused outcome action counts as unsaved, and Discard drops it", async () => {
+    docs[1] = { workflows: [], healthConfig: {} };
+    const user = userEvent.setup();
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("version-badge")).toHaveTextContent("v1"));
+    expect(screen.getByTestId("discard-btn")).toBeDisabled();
+
+    await user.type(screen.getByTestId("outcome-actions-input"), "CONVERSATION_START");
+    await user.tab();
+
+    expect(screen.getByTestId("discard-btn")).toBeEnabled();
+    await user.click(screen.getByTestId("discard-btn"));
+    await user.click(screen.getByTestId("unsaved-confirm"));
+    expect(screen.queryByTestId("dirty-indicator")).not.toBeInTheDocument();
+  });
+
+  it("Discard also forgets the memory rules the section had kept", async () => {
+    docs[1] = { workflows: [], enableMemoryTools: false };
+    const user = userEvent.setup();
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("version-badge")).toHaveTextContent("v1"));
+    const open = () => user.click(screen.getByRole("button", { name: /User Memory/ }));
+
+    await open();
+    await user.click(screen.getByTestId("memory-own-rules"));
+    await user.selectOptions(screen.getByTestId("memory-default-visibility"), "global");
+    await user.click(screen.getByTestId("discard-btn"));
+    await user.click(screen.getByTestId("unsaved-confirm"));
+
+    await open();
+    await user.click(screen.getByTestId("memory-own-rules"));
+    expect(screen.getByTestId("memory-default-visibility")).toHaveValue("self");
+  });
+
+  it("says that all-default pause settings next to review settings are not stored", async () => {
+    docs[1] = { workflows: [], hitlConfig: { timeoutPolicy: "WAIT_INDEFINITELY", onRejection: "SKIP", review: {} } };
+    const user = userEvent.setup();
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("version-badge")).toHaveTextContent("v1"));
+    await user.click(screen.getByTestId("hitl-config-toggle"));
+    expect(screen.queryByTestId("hitl-defaults-not-stored")).not.toBeInTheDocument();
+
+    await user.click(screen.getByTestId("hitl-config-enabled"));
+    expect(screen.getByTestId("hitl-defaults-not-stored")).toBeInTheDocument();
+  });
+});

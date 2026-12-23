@@ -678,7 +678,7 @@
       "reviewWithin": "Délai pour examiner un échantillon avant son expiration",
       "maxSamples": "Nombre maximal d'échantillons par catégorie et par jour",
       "policyTitle": "Autonomie acquise",
-      "policyDesc": "Lorsque des personnes approuvent sans modification le même type d'appel d'outil, la page Supervision recommande de ne plus demander. Une personne décide. Si un contrôle ponctuel révèle ensuite un problème, l'approbation est de nouveau exigée automatiquement.",
+      "policyDesc": "Lorsque des personnes approuvent sans modification le même type d'appel d'outil, la page Supervision recommande de ne plus demander. Une personne décide. Des échantillons signalés peuvent rétablir l'approbation pour une catégorie répertoriée dans cette politique : ils comptent pour le nombre défini ci-dessous (0 = jamais), et un échantillon signalé pour un motif grave le fait immédiatement.",
       "policyEnable": "Recommander les appels d'outils qui n'ont plus besoin d'approbation",
       "categories": "Catégories à suivre",
       "categoriesHint": "Seules les catégories listées ici peuvent acquérir de l'autonomie. Pour un appel d'outil, la catégorie est tool: suivi du motif d'approbation qui l'a arrêté.",
@@ -697,7 +697,7 @@
       "demoteFlagged": "Redemander après des échantillons signalés (0 = jamais)",
       "cooldown": "Puis attendre avant de recompter",
       "seriousReasons": "Motifs graves",
-      "seriousReasonsHint": "Un refus pour un tel motif remet le compte à zéro ; un échantillon signalé rétablit aussitôt l'approbation.",
+      "seriousReasonsHint": "Un seul refus pour un tel motif relance le décompte. Un échantillon signalé pour ce motif rétablit immédiatement l'approbation ; les autres échantillons signalés comptent pour le nombre ci-dessus (0 = jamais).",
       "sameReasons": "Mêmes motifs graves que les conditions communes",
       "channels": "Compter les décisions prises dans",
       "channelsHint": "Les clients MCP sont souvent des modèles : ils ne comptent que si vous les ajoutez. Les expirations ne comptent jamais.",
@@ -719,7 +719,16 @@
       "errReasonCode": "Utilisez de 2 à 40 majuscules, chiffres et _, en commençant par une lettre.",
       "errNoReasonCodes": "Ajoutez au moins un motif ou revenez aux motifs standard.",
       "errUnknownReason": "Un motif sélectionné ne figure plus dans la liste des motifs. Décochez-le.",
-      "errNoChannel": "Choisissez-en au moins un, sinon aucune décision ne pourrait compter."
+      "errNoChannel": "Choisissez-en au moins un, sinon aucune décision ne pourrait compter.",
+      "builtInReason": {
+        "FALSE_CLAIM": "Affirme quelque chose de faux",
+        "FACTUAL_ERROR": "Erreur factuelle ou de calcul",
+        "TONE": "Ton ou style inadapté",
+        "OFF_POLICY": "Contraire aux règles",
+        "FORMAT": "Format incorrect",
+        "SCOPE": "Hors périmètre",
+        "OTHER": "Autre"
+      }
     },
     "fields": {
       "unitOf": "Unité de {{field}}",
@@ -755,7 +764,7 @@
       "groupByAll": "Tous ensemble",
       "minEntries": "À partir de ce nombre d'entrées",
       "targetEntries": "Nombre visé",
-      "errTarget": "Saisissez 1 ou plus.",
+      "errTarget": "Saisissez un nombre entier supérieur ou égal à 1.",
       "cite": "Vérifier chaque résumé par rapport à ses originaux",
       "citeHint": "Chaque nouveau souvenir doit nommer les entrées dont il provient, et ses nombres doivent y figurer. Recommandé, car les originaux sont supprimés.",
       "onFail": "Si un résumé échoue au contrôle",
@@ -781,7 +790,8 @@
       "parametersHint": "Les mêmes noms que dans une tâche LLM, par exemple baseUrl ou temperature.",
       "parameterValue": "Valeur de {{name}}",
       "parameterAdd": "Ajouter un réglage du modèle",
-      "parameterPlaceholder": "p. ex. baseUrl"
+      "parameterPlaceholder": "p. ex. baseUrl",
+      "errWholeNumber": "Saisissez un nombre entier."
     },
     "turn": {
       "title": "Temps de réponse et déconnexions",
@@ -805,7 +815,18 @@
     "storedValueUnknown": "{{value}} (valeur inconnue)",
     "recallOrderUnknownHint": "L'ordre de rappel enregistré n'est pas connu de {{productName}}, qui rappelle donc les entrées les plus récentes. Choisissez l'un des deux ordres.",
     "hitlTimeoutFixBeforeSave": "Saisissez le délai d'approbation sous forme de durée ISO-8601 (par exemple PT15M), ou choisissez une politique sans délai, avant d'enregistrer.",
-    "toolApprovalsFixBeforeSave": "Corrigez le champ d'approbation des outils marqué en rouge (par exemple le délai, sous forme de durée ISO-8601 comme PT15M) avant d'enregistrer."
+    "toolApprovalsFixBeforeSave": "Corrigez le champ d'approbation des outils marqué en rouge (par exemple le délai, sous forme de durée ISO-8601 comme PT15M) avant d'enregistrer.",
+    "hitlDefaultsNotStored": "Tant que ces réglages correspondent tous aux valeurs par défaut du serveur (attente illimitée, ignorer en cas de refus), rien de plus n'est enregistré pour eux, et cet interrupteur apparaît de nouveau désactivé après un rechargement.",
+    "mergeConflict": {
+      "title": "Choisissez les valeurs à conserver",
+      "hint": "Quelqu'un d'autre a modifié les mêmes réglages Human-in-the-Loop pendant votre édition. Le formulaire affiche vos valeurs ; choisissez pour chacun avant d'enregistrer.",
+      "yours": "La vôtre",
+      "theirs": "Version enregistrée",
+      "keepMine": "Garder la mienne",
+      "useTheirs": "Prendre la version enregistrée",
+      "notSet": "Non défini",
+      "resolveFirst": "Avant d'enregistrer, choisissez la valeur à conserver pour les réglages que vous et une autre personne avez modifiés."
+    }
   },
   "wizard": {
     "title": "Assistant Agent"
@@ -2972,7 +2993,6 @@
       "sitemapUrlsSitemapHint": "Obligatoire, séparés par des virgules. Le site est l'origine du premier plan ; les plans de robots.txt et les index de plans sont aussi lus",
       "switchTypeTitleOther": "Changer le type de cette source ?",
       "switchTypeConfirmOther": "Changer le type",
-
       "switchTypeDescriptionContent": "À l'enregistrement, tout ce que la base de connaissances a appris de cette source est supprimé, et le nouveau type repart de zéro. Cette action est irréversible.",
       "typeSharePoint": "SharePoint",
       "typeSharePointHint": "Lire une bibliothèque de documents SharePoint via Microsoft Graph, puis seulement ce qui change",

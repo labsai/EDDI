@@ -677,7 +677,7 @@
       "reviewWithin": "Zeit zur Prüfung, bevor eine Stichprobe verfällt",
       "maxSamples": "Höchstzahl an Stichproben pro Kategorie und Tag",
       "policyTitle": "Verdiente Autonomie",
-      "policyDesc": "Geben Menschen dieselbe Art von Tool-Aufruf immer wieder unverändert frei, empfiehlt die Seite „Aufsicht“, nicht mehr zu fragen. Die Entscheidung trifft ein Mensch. Findet eine Stichprobe danach ein Problem, ist automatisch wieder eine Freigabe nötig.",
+      "policyDesc": "Geben Menschen dieselbe Art von Tool-Aufruf immer wieder unverändert frei, empfiehlt die Seite „Aufsicht“, nicht mehr zu fragen. Die Entscheidung trifft ein Mensch. Markierte Stichproben können die Freigabepflicht für eine in dieser Richtlinie aufgeführte Kategorie zurückbringen: Sie zählen auf die unten eingestellte Anzahl (0 = nie), und eine aus einem schwerwiegenden Grund markierte tut das sofort.",
       "policyEnable": "Empfehlen, welche Tool-Aufrufe keine Freigabe mehr brauchen",
       "categories": "Beobachtete Kategorien",
       "categoriesHint": "Nur die hier genannten Kategorien können Autonomie verdienen. Bei einem Tool-Aufruf ist die Kategorie tool: gefolgt vom Freigabemuster, das ihn angehalten hat.",
@@ -696,7 +696,7 @@
       "demoteFlagged": "Wieder fragen nach markierten Stichproben (0 = nie)",
       "cooldown": "Danach warten, bevor wieder gezählt wird",
       "seriousReasons": "Schwerwiegende Gründe",
-      "seriousReasonsHint": "Eine Ablehnung aus einem solchen Grund lässt die Zählung neu beginnen; eine so markierte Stichprobe bringt die Freigabepflicht sofort zurück.",
+      "seriousReasonsHint": "Eine Ablehnung aus einem solchen Grund lässt die Zählung neu beginnen. Eine deswegen markierte Stichprobe bringt die Freigabepflicht sofort zurück; andere markierte Stichproben zählen auf die Anzahl oben (0 = nie).",
       "sameReasons": "Dieselben schwerwiegenden Gründe wie in den gemeinsamen Bedingungen",
       "channels": "Entscheidungen zählen aus",
       "channelsHint": "MCP-Clients sind oft Modelle und zählen deshalb nur, wenn Sie sie hinzufügen. Zeitüberschreitungen zählen nie.",
@@ -718,7 +718,16 @@
       "errReasonCode": "Verwenden Sie 2 bis 40 Großbuchstaben, Ziffern und _, beginnend mit einem Buchstaben.",
       "errNoReasonCodes": "Fügen Sie mindestens einen Grund hinzu oder kehren Sie zu den Standardgründen zurück.",
       "errUnknownReason": "Ein ausgewählter Grund steht nicht mehr in der Liste der Gründe. Wählen Sie ihn ab.",
-      "errNoChannel": "Wählen Sie mindestens eine Quelle, sonst könnte keine Entscheidung je zählen."
+      "errNoChannel": "Wählen Sie mindestens eine Quelle, sonst könnte keine Entscheidung je zählen.",
+      "builtInReason": {
+        "FALSE_CLAIM": "Behauptet etwas Unwahres",
+        "FACTUAL_ERROR": "Sach- oder Rechenfehler",
+        "TONE": "Falscher Ton oder Stil",
+        "OFF_POLICY": "Verstößt gegen Richtlinien",
+        "FORMAT": "Falsches Format",
+        "SCOPE": "Außerhalb des Aufgabenbereichs",
+        "OTHER": "Sonstiges"
+      }
     },
     "fields": {
       "unitOf": "Einheit von {{field}}",
@@ -754,7 +763,7 @@
       "groupByAll": "Alle zusammen",
       "minEntries": "Ab so vielen Einträgen",
       "targetEntries": "Angestrebte Anzahl",
-      "errTarget": "Geben Sie 1 oder mehr ein.",
+      "errTarget": "Ganze Zahl ab 1 eingeben.",
       "cite": "Jede Zusammenfassung mit ihren Originalen abgleichen",
       "citeHint": "Jede neue Erinnerung muss die Einträge nennen, aus denen sie stammt, und ihre Zahlen müssen darin vorkommen. Empfohlen, weil die Originale gelöscht werden.",
       "onFail": "Wenn eine Zusammenfassung die Prüfung nicht besteht",
@@ -780,7 +789,8 @@
       "parametersHint": "Dieselben Namen wie in einer LLM-Aufgabe, zum Beispiel baseUrl oder temperature.",
       "parameterValue": "Wert von {{name}}",
       "parameterAdd": "Modelleinstellung hinzufügen",
-      "parameterPlaceholder": "z. B. baseUrl"
+      "parameterPlaceholder": "z. B. baseUrl",
+      "errWholeNumber": "Ganze Zahl eingeben."
     },
     "turn": {
       "title": "Antwortzeit und Verbindungsabbrüche",
@@ -804,7 +814,18 @@
     "storedValueUnknown": "{{value}} (kein bekannter Wert)",
     "recallOrderUnknownHint": "Die gespeicherte Abrufreihenfolge kennt {{productName}} nicht, daher werden die neuesten Einträge abgerufen. Wählen Sie eine der beiden Reihenfolgen.",
     "hitlTimeoutFixBeforeSave": "Geben Sie das Genehmigungs-Timeout als ISO-8601-Dauer ein (zum Beispiel PT15M) oder wählen Sie eine Richtlinie ohne Timeout, bevor Sie speichern.",
-    "toolApprovalsFixBeforeSave": "Korrigieren Sie vor dem Speichern das rot markierte Feld der Werkzeugfreigaben (zum Beispiel das Zeitlimit als ISO-8601-Dauer wie PT15M)."
+    "toolApprovalsFixBeforeSave": "Korrigieren Sie vor dem Speichern das rot markierte Feld der Werkzeugfreigaben (zum Beispiel das Zeitlimit als ISO-8601-Dauer wie PT15M).",
+    "hitlDefaultsNotStored": "Solange alle diese Einstellungen den Servervorgaben entsprechen (unbegrenzt warten, bei Ablehnung überspringen), wird dafür nichts zusätzlich gespeichert, und nach dem Neuladen steht dieser Schalter wieder auf Aus.",
+    "mergeConflict": {
+      "title": "Wählen Sie, welche Werte bleiben",
+      "hint": "Während Ihrer Bearbeitung hat jemand anderes dieselben Human-in-the-Loop-Einstellungen geändert. Das Formular zeigt Ihre Werte; entscheiden Sie vor dem Speichern bei jeder.",
+      "yours": "Ihr Wert",
+      "theirs": "Gespeicherte Version",
+      "keepMine": "Meinen behalten",
+      "useTheirs": "Gespeicherten übernehmen",
+      "notSet": "Nicht gesetzt",
+      "resolveFirst": "Wählen Sie vor dem Speichern für die von Ihnen und jemand anderem geänderten Einstellungen, welcher Wert bleibt."
+    }
   },
   "wizard": {
     "title": "Agent-Assistent"
@@ -2944,7 +2965,6 @@
       "sitemapUrlsSitemapHint": "Erforderlich, durch Kommas getrennt. Die Website ist der Ursprung der ersten Sitemap; Sitemaps aus robots.txt und Sitemap-Indizes werden ebenfalls gelesen",
       "switchTypeTitleOther": "Typ dieser Quelle ändern?",
       "switchTypeConfirmOther": "Typ ändern",
-
       "switchTypeDescriptionContent": "Beim Speichern wird alles gelöscht, was die Wissensbasis aus dieser Quelle gelernt hat, und der neue Typ beginnt von vorn. Das kann nicht rückgängig gemacht werden.",
       "typeSharePoint": "SharePoint",
       "typeSharePointHint": "Eine SharePoint-Dokumentbibliothek über Microsoft Graph lesen, danach nur noch Änderungen",

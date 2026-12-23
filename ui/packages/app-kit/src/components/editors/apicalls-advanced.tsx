@@ -553,18 +553,12 @@ function formatSchema(schema: HttpCall["argumentSchema"]): string {
   return schema ? JSON.stringify(schema, null, 2) : "";
 }
 
-/** `argumentSchema`, `unknownFields` and `escapeToolArguments`. */
-export function ToolArgumentFields({
-  call,
-  onChange,
-  problem,
-  readOnly,
-}: {
-  call: HttpCall;
-  onChange: (call: HttpCall) => void;
-  problem: HttpCallProblem | null;
-  readOnly?: boolean;
-}) {
+/**
+ * The text of a call's argument schema. Held by the call's editor, not by the
+ * collapsible section that shows it: closing the section must neither drop what
+ * was typed nor the report that it cannot be saved.
+ */
+export function useArgumentSchemaDraft(call: HttpCall, onChange: (call: HttpCall) => void) {
   const { t } = useTranslation();
   const stored = formatSchema(call.argumentSchema);
   const [draft, setDraft] = useState(stored);
@@ -575,10 +569,10 @@ export function ToolArgumentFields({
     setSeen(stored);
     setDraft(stored);
   }
-  const schemaError = parseSchema(draft).ok
+  const error = parseSchema(draft).ok
     ? null
     : t("apiCallsEditor.argumentSchemaInvalid", "This is not a JSON object. Fix it or empty the field before saving.");
-  useReportInvalid(schemaError, "argument-schema");
+  useReportInvalid(error, "argument-schema");
 
   const edit = (text: string) => {
     setDraft(text);
@@ -588,6 +582,24 @@ export function ToolArgumentFields({
     onChange({ ...call, argumentSchema: parsed.value });
   };
 
+  return { draft, error, edit };
+}
+
+/** `argumentSchema`, `unknownFields` and `escapeToolArguments`. */
+export function ToolArgumentFields({
+  call,
+  onChange,
+  schema,
+  problem,
+  readOnly,
+}: {
+  schema: ReturnType<typeof useArgumentSchemaDraft>;
+  call: HttpCall;
+  onChange: (call: HttpCall) => void;
+  problem: HttpCallProblem | null;
+  readOnly?: boolean;
+}) {
+  const { t } = useTranslation();
   const unknown = (call.unknownFields ?? "").trim().toLowerCase();
   const hasSchema = !!call.argumentSchema;
 
@@ -599,14 +611,14 @@ export function ToolArgumentFields({
           "apiCallsEditor.argumentSchemaHint",
           "Describes the arguments a model may pass. A call that does not fit is refused before anyone is asked to approve it. Empty checks nothing and treats every argument as text.",
         )}
-        error={schemaError}
+        error={schema.error}
       >
         {(c) => (
           <textarea
             {...c}
             rows={6}
-            value={draft}
-            onChange={(e) => edit(e.target.value)}
+            value={schema.draft}
+            onChange={(e) => schema.edit(e.target.value)}
             readOnly={readOnly}
             spellCheck={false}
             placeholder={'{"type": "object", "required": ["city"], "properties": {"city": {"type": "string"}}}'}

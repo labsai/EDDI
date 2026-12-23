@@ -98,9 +98,9 @@ describe("UserMemorySection — Dream", () => {
   it("shows the summary settings only when summaries are on, with the backend's default model", () => {
     renderWithProviders(<Harness initial={{ enableMemoryTools: true, userMemoryConfig: { dream: { enabled: true } } }} />);
     expect(screen.queryByTestId("dream-cite")).toBeNull();
-    expect(screen.getByDisplayValue("claude-sonnet-4-6")).toBeInTheDocument();
+    expect(screen.getByTestId("dream-model")).toHaveValue("claude-sonnet-4-6");
     expect(screen.getByTestId("dream-schedule-note")).toBeInTheDocument();
-    fireEvent.click(screen.getByText("Summarize interactions"));
+    fireEvent.click(screen.getByTestId("dream-summarize"));
     expect(screen.queryByTestId("dream-on-fail")).toBeNull();
     fireEvent.click(screen.getByTestId("dream-cite"));
     type("dream-on-fail", "retry_once");
@@ -112,10 +112,20 @@ describe("UserMemorySection — Dream", () => {
     renderWithProviders(<Harness initial={{ enableMemoryTools: true, userMemoryConfig: stored }} onValidity={onValidity} />);
     type("dream-target-entries", "0");
     expect(onValidity).toHaveBeenLastCalledWith(true);
-    fireEvent.click(screen.getByText("Summarize interactions"));
-    fireEvent.click(screen.getByText("Dream Consolidation"));
+    fireEvent.click(screen.getByTestId("dream-summarize"));
+    fireEvent.click(screen.getByTestId("dream-enabled"));
     expect(screen.getByTestId("dream-target-entries-error")).toBeInTheDocument();
     type("dream-target-entries", "");
+    expect(onValidity).toHaveBeenLastCalledWith(false);
+  });
+
+  it.each(["dream-target-entries", "dream-min-entries"])("refuses a fraction in %s, which the save would cut off", (field) => {
+    const onValidity = vi.fn();
+    renderWithProviders(<Harness initial={{ enableMemoryTools: true, userMemoryConfig: stored }} onValidity={onValidity} />);
+    type(field, "1.5");
+    expect(onValidity).toHaveBeenLastCalledWith(true);
+    expect(screen.getByTestId(`${field}-error`)).toBeInTheDocument();
+    type(field, "3");
     expect(onValidity).toHaveBeenLastCalledWith(false);
   });
 

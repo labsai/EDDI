@@ -8,6 +8,7 @@ vi.mock("@eddi/app-kit/hooks/use-groups", () => ({
 }));
 
 import { GroupHitlEditor } from "@eddi/app-kit/components/groups/group-hitl-editor";
+import { GroupHitlReviewFields } from "@eddi/app-kit/components/groups/group-hitl-review-fields";
 import { groupReviewHasErrors, savedGroupReview } from "@eddi/app-kit/lib/hitl-group-review";
 import type { AgentGroupConfiguration, DiscussionPhase } from "@eddi/app-kit/lib/api/groups";
 import type { GroupHitlReviewConfig } from "@eddi/app-kit/lib/api/hitl";
@@ -78,6 +79,14 @@ describe("GroupHitlEditor: editing and reporting", () => {
   it("shows a stored category of a phase that is no longer gated", () => {
     renderEditor({ phaseCategories: { Opinions: "old.name" } });
     expect(screen.getByTestId("group-hitl-category-Opinions")).toHaveValue("old.name");
+  });
+
+  it("shows no error for a phase named like an Object member that has no category", async () => {
+    renderWithProviders(<GroupHitlReviewFields value={{}} phases={["constructor", "toString"]} onChange={vi.fn()} />);
+    await userEvent.setup().click(screen.getByTestId("group-hitl-review-toggle"));
+    expect(screen.getByTestId("group-hitl-category-constructor")).toHaveValue("");
+    expect(screen.getByTestId("group-hitl-category-constructor")).not.toHaveAttribute("aria-invalid", "true");
+    expect(screen.getByTestId("group-hitl-category-toString")).not.toHaveAttribute("aria-invalid", "true");
   });
 
   it("mirrors the server's limits", () => {

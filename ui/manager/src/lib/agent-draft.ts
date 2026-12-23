@@ -36,6 +36,62 @@ export function applyChangedFields(base: Agent, rendered: Agent, next: Agent): A
   return result as Agent;
 }
 
+/** A `hitlConfig` field both this editor and somebody else changed, differently. */
+export interface HitlConflict {
+  field: string;
+  mine: unknown;
+  theirs: unknown;
+}
+
+/** Absent and `null` read the same: the backend drops nulls when it stores. */
+const stored = (value: unknown) => canonicalJson(value ?? null);
+
+/**
+ * The draft's own edits, re-applied on the newer version of the document.
+ *
+ * Top-level blocks are carried over as {@link applyChangedFields} does, except
+ * `hitlConfig`: two sections of the page edit it (and so do two people), so it
+ * is merged field by field. Carried whole, a change to the review settings took
+ * the old tool-approval policy with it over one saved meanwhile. A field both
+ * sides changed stays as drafted and is reported, for the editor to choose.
+ */
+export function rebaseAgentDraft(newer: Agent, base: Agent, draft: Agent): { draft: Agent; conflicts: HitlConflict[] } {
+  const next = applyChangedFields(newer, base, draft) as Record<string, unknown>;
+  const conflicts: HitlConflict[] = [];
+  if (stored(draft.hitlConfig) === stored(base.hitlConfig)) {
+    // Untouched: the newer version's, even if the draft holds another reference.
+    if (newer.hitlConfig === undefined) delete next.hitlConfig;
+    else next.hitlConfig = newer.hitlConfig;
+    return { draft: next as Agent, conflicts };
+  }
+  const was = (base.hitlConfig ?? {}) as Record<string, unknown>;
+  const mine = (draft.hitlConfig ?? {}) as Record<string, unknown>;
+  const theirs = (newer.hitlConfig ?? {}) as Record<string, unknown>;
+  const merged: Record<string, unknown> = {};
+  for (const field of new Set([...Object.keys(theirs), ...Object.keys(mine), ...Object.keys(was)])) {
+    const iChanged = stored(mine[field]) !== stored(was[field]);
+    if (iChanged && stored(theirs[field]) !== stored(was[field]) && stored(mine[field]) !== stored(theirs[field])) {
+      conflicts.push({ field, mine: mine[field], theirs: theirs[field] });
+    }
+    const value = iChanged ? mine[field] : theirs[field];
+    if (value !== undefined) merged[field] = value;
+  }
+  if (Object.keys(merged).length > 0) next.hitlConfig = merged;
+  else delete next.hitlConfig;
+  return { draft: next as Agent, conflicts };
+}
+
+/** `agent` with one `hitlConfig` field set, or removed for `undefined`. */
+export function withHitlField(agent: Agent, field: string, value: unknown): Agent {
+  const hitl = { ...(agent.hitlConfig ?? {}) } as Record<string, unknown>;
+  if (value === undefined) delete hitl[field];
+  else hitl[field] = value;
+  const next = { ...agent } as Record<string, unknown>;
+  if (Object.keys(hitl).length > 0) next.hitlConfig = hitl;
+  else delete next.hitlConfig;
+  return next as Agent;
+}
+
 /**
  * Whether a draft differs from the stored document. Compared as JSON with keys
  * sorted, so an `undefined` field counts as absent — the reading the PUT body

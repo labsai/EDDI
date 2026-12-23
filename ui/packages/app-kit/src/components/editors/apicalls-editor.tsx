@@ -49,6 +49,7 @@ import {
   ForEachEditor,
   OptionalQueryParams,
   ToolArgumentFields,
+  useArgumentSchemaDraft,
 } from "./apicalls-advanced";
 import type {
   HttpCodeValidator,
@@ -1334,6 +1335,8 @@ function HttpCallEditor({
   // `"request": null`. Dereferencing it threw during render and took the whole
   // page — and every unsaved edit on it — down through the root error boundary.
   const request: Partial<HttpRequest> = call.request ?? {};
+  const schema = useArgumentSchemaDraft(call, onChange);
+  const responseNameErrorId = useId();
 
   // Reported from here, not from the section that shows it: a collapsed call or
   // section is not rendered, and the server would refuse the save all the same.
@@ -1439,6 +1442,7 @@ function HttpCallEditor({
             onClick={onRemove}
             className="rounded p-1.5 text-muted-foreground hover:text-destructive transition-colors"
             aria-label={t("apiCallsEditor.removeCall", "Remove Call")}
+            data-testid="remove-call-btn"
           >
             <Trash2 className="h-4 w-4" />
           </button>
@@ -1638,10 +1642,10 @@ function HttpCallEditor({
           {/* What a model may pass to this call */}
           <EditorSection
             label={t("apiCallsEditor.toolArguments", "Checks on a model's arguments")}
-            defaultOpen={!!call.argumentSchema || call.escapeToolArguments === false || problem === "unknownFieldsValue"}
+            defaultOpen={!!call.argumentSchema || !!schema.error || call.escapeToolArguments === false || problem === "unknownFieldsValue"}
             toggleTestId="tool-arguments-toggle"
           >
-            <ToolArgumentFields call={call} onChange={onChange} problem={problem} readOnly={readOnly} />
+            <ToolArgumentFields call={call} onChange={onChange} schema={schema} problem={problem} readOnly={readOnly} />
           </EditorSection>
 
           {/* Options */}
@@ -1677,11 +1681,12 @@ function HttpCallEditor({
                   )}
                   aria-label={t("apiCallsEditor.responseObjectName", "Response Object Name")}
                   aria-invalid={problem === "responseNameMissing" || undefined}
+                  aria-describedby={problem === "responseNameMissing" ? responseNameErrorId : undefined}
                   className="h-7 w-full rounded border border-input bg-background px-2 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring aria-[invalid=true]:border-destructive"
                 />
               )}
               {problem === "responseNameMissing" && (
-                <p role="alert" className="text-[11px] text-destructive" data-testid="response-name-missing">
+                <p id={responseNameErrorId} role="alert" className="text-[11px] text-destructive" data-testid="response-name-missing">
                   {httpCallProblemText(t, problem)}
                 </p>
               )}
@@ -1992,6 +1997,16 @@ export function ApiCallsEditor({
     return calls;
   }, [discoveryResult, selected]);
 
+  // One identity per call, so that what a call's editor holds (a draft not yet
+  // valid) stays with that call when another one is removed.
+  const [callKeys, setCallKeys] = useState<number[]>([]);
+  const callCount = (data.httpCalls ?? []).length;
+  if (callKeys.length !== callCount) {
+    const next = callKeys.slice(0, callCount);
+    for (let key = Math.max(-1, ...callKeys) + 1; next.length < callCount; key++) next.push(key);
+    setCallKeys(next);
+  }
+
   const handleImportAppend = useCallback(() => {
     const calls = getSelectedCalls();
     if (calls.length === 0) return;
@@ -2021,6 +2036,8 @@ export function ApiCallsEditor({
       ...data,
       httpCalls: calls,
     };
+    // Other calls altogether: none of the editors on screen belongs to one of them.
+    setCallKeys((keys) => calls.map((_, i) => Math.max(-1, ...keys) + 1 + i));
     if (!data.targetServerUrl && discoveryResult?.baseUrl) {
       updated.targetServerUrl = discoveryResult.baseUrl;
     }
@@ -2333,7 +2350,7 @@ export function ApiCallsEditor({
 
         {(data.httpCalls ?? []).map((call, ci) => (
           <HttpCallEditor
-            key={ci}
+            key={callKeys[ci] ?? `new-${ci}`}
             call={call}
             actionSuggestions={[...new Set((data.httpCalls ?? []).flatMap((c) => c.actions ?? []))]}
             onChange={(updated) => {
@@ -2341,12 +2358,13 @@ export function ApiCallsEditor({
               calls[ci] = updated;
               onChange({ ...data, httpCalls: calls });
             }}
-            onRemove={() =>
+            onRemove={() => {
+              setCallKeys(callKeys.filter((_, j) => j !== ci));
               onChange({
                 ...data,
                 httpCalls: (data.httpCalls ?? []).filter((_, j) => j !== ci),
-              })
-            }
+              });
+            }}
             readOnly={readOnly}
           />
         ))}

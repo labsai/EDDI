@@ -84,9 +84,25 @@ export type HitlFieldProblems = Record<string, HitlFieldProblem>;
 
 const inRange = (n: number, min: number, max: number) => Number.isInteger(n) && n >= min && n <= max;
 
+/** The grammar of Java's `Duration.parse`: signed parts, fractions of a second, no `T` without a time. */
+const JAVA_DURATION =
+  /^[-+]?P(?!$)(?:([-+]?\d+)D)?(?:T(?=[-+]?\d)(?:([-+]?\d+)H)?(?:([-+]?\d+)M)?(?:([-+]?)(\d+)(?:[.,](\d{0,9}))?S)?)?$/i;
+
+/** Whether the server reads the text as `Duration.ZERO`, however it is spelled. */
+function isZeroDuration(value: string): boolean {
+  const parts = JAVA_DURATION.exec(value);
+  if (!parts) return false;
+  const [, days, hours, minutes, sign, seconds, fraction] = parts;
+  const direction = sign === "-" ? -1 : 1;
+  const total =
+    Number(days ?? 0) * 86400 + Number(hours ?? 0) * 3600 + Number(minutes ?? 0) * 60 + direction * Number(seconds ?? 0);
+  const nanos = direction * Number((fraction ?? "").padEnd(9, "0"));
+  return total * 1e9 + nanos === 0;
+}
+
 /** Milliseconds of an ISO-8601 duration, zero included (`P0D`), or null. */
 function durationMs(value: string): number | null {
-  return /^P(0+D|T0+[HMS])$/i.test(value.trim()) ? 0 : parseIsoDurationMs(value);
+  return isZeroDuration(value.trim()) ? 0 : parseIsoDurationMs(value);
 }
 
 function checkDuration(problems: HitlFieldProblems, path: string, value: string | null | undefined, min: [number, string], max: [number, string]) {

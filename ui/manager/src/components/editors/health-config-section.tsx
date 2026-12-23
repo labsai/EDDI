@@ -35,6 +35,7 @@ export const HealthConfigSection = memo(function HealthConfigSection({
   disabled = false,
   modified = false,
   onValidityChange,
+  onPendingChange,
 }: {
   agent: Agent;
   agentId: string;
@@ -43,6 +44,8 @@ export const HealthConfigSection = memo(function HealthConfigSection({
   modified?: boolean;
   /** Told whether the section holds a value the backend would refuse. */
   onValidityChange?: (invalid: boolean) => void;
+  /** Told whether text was typed but not added: an edit the document does not hold yet. */
+  onPendingChange?: (pending: boolean) => void;
 }) {
   const { t } = useTranslation();
   const id = useId();
@@ -94,6 +97,11 @@ export const HealthConfigSection = memo(function HealthConfigSection({
     onValidityChange?.(invalid);
     return () => onValidityChange?.(false);
   }, [invalid, onValidityChange]);
+  const pending = [pendingAction, pendingEvent, pendingRef].some((text) => text.trim() !== "");
+  useEffect(() => {
+    onPendingChange?.(pending);
+    return () => onPendingChange?.(false);
+  }, [pending, onPendingChange]);
 
   function patch(next: Partial<AgentHealthConfig>) {
     onChange({ ...agent, healthConfig: { ...config, ...next } });

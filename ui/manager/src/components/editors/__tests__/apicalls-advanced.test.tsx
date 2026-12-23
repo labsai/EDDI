@@ -245,3 +245,59 @@ describe("API calls: the group", () => {
     expect(screen.getByTestId("escape-tool-arguments")).toBeDisabled();
   });
 });
+
+describe("API calls: what a call's editor holds", () => {
+  const schema = { type: "object" };
+
+  it("keeps an unfinished argument schema, and its report, while the section is closed", async () => {
+    const { problems } = renderEditor(call({ argumentSchema: schema }));
+    type("argument-schema", "[1]");
+    await waitFor(() => expect(problems()).toHaveLength(1));
+
+    await userEvent.click(screen.getByTestId("tool-arguments-toggle"));
+    expect(screen.queryByTestId("argument-schema")).not.toBeInTheDocument();
+    expect(problems()).toHaveLength(1);
+
+    await userEvent.click(screen.getByTestId("tool-arguments-toggle"));
+    expect(screen.getByTestId("argument-schema")).toHaveValue("[1]");
+  });
+
+  it("removes the removed call's unfinished schema, not another call's", async () => {
+    const problems = new Map<string, string>();
+    const report = (id: string, reason: string | null) => {
+      if (reason) problems.set(id, reason);
+      else problems.delete(id);
+    };
+    function Host() {
+      const [data, setData] = useState<HttpCallsConfig>({
+        targetServerUrl: "https://api.example.com",
+        httpCalls: [call({ name: "a", argumentSchema: schema }), call({ name: "b", argumentSchema: schema })],
+      });
+      return (
+        <EditorValidityContext.Provider value={{ report }}>
+          <ApiCallsEditor data={data} onChange={setData} />
+        </EditorValidityContext.Provider>
+      );
+    }
+    renderWithProviders(<Host />);
+    const [first] = screen.getAllByTestId("argument-schema");
+    fireEvent.change(first!, { target: { value: "[1]" } });
+    await waitFor(() => expect(problems.size).toBe(1));
+
+    await userEvent.click(screen.getAllByTestId("remove-call-btn")[0]!);
+    expect(screen.getByTestId("argument-schema")).toHaveValue(JSON.stringify(schema, null, 2));
+    await waitFor(() => expect(problems.size).toBe(0));
+  });
+
+  it("ties the missing response name to its field", () => {
+    renderEditor(call({ responseObjectName: "" }));
+    const error = screen.getByTestId("response-name-missing");
+    const field = document.querySelector(`[aria-describedby="${error.id}"]`);
+    expect(error.id).toBeTruthy();
+    expect(field).toHaveAttribute("aria-invalid", "true");
+  });
+
+  it("keeps the optional mark when a parameter is renamed to a number", () => {
+    expect(followQueryParams(["page"], { limit: "2", page: "1" }, { limit: "2", "0": "1" })).toEqual(["0"]);
+  });
+});

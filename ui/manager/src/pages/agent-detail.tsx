@@ -79,6 +79,9 @@ import { allowNextNavigation, useUnsavedChangesGuard } from "@eddi/app-kit/hooks
 import {
   agentJson,
   applyChangedFields,
+  rebaseAgentDraft,
+  withHitlField,
+  type HitlConflict,
   changedAgentFields,
   isAgentDraftDirty,
   type AgentEdit,
@@ -151,6 +154,10 @@ export function AgentDetailPage() {
    * on top of it (see the effect below), so another client's change is kept.
    */
   const [rebaseFrom, setRebaseFrom] = useState<Agent | null>(null);
+  /** `hitlConfig` fields somebody else changed too: saving waits for a choice. */
+  const [conflicts, setConflicts] = useState<HitlConflict[]>([]);
+  /** Bumped when a saved value is taken, so the sections drop what they held. */
+  const [resolveCount, setResolveCount] = useState(0);
   const [showDeleteDialog, setShowDeleteDialog] = useState(false);
   /** What the server said still depends on the agent, when it refused the delete (409). */
   const [deleteConflict, setDeleteConflict] = useState<ConflictDetails | null>(null);
@@ -172,6 +179,7 @@ export function AgentDetailPage() {
     setVersion(undefined);
     setDraft(null);
     setRebaseFrom(null);
+    setConflicts([]);
     setShowReviewDialog(false);
     setShowDiscardDialog(false);
     // A refusal belongs to the agent it was given for: carried over, the dialog's
@@ -329,11 +337,15 @@ export function AgentDetailPage() {
   const [hitlTimeoutInvalid, setHitlTimeoutInvalid] = useState(false);
   /** Whether a tool approval rule holds a value that cannot be saved (see `ToolApprovalsEditor`). */
   const [hitlToolApprovalsInvalid, setHitlToolApprovalsInvalid] = useState(false);
+  /** Whether the Conversation outcomes section holds a value the backend would refuse (see `HealthConfigSection`). */
+  const [healthInvalid, setHealthInvalid] = useState(false);
+  /** Whether it holds text typed but not added, which is not in `draft` either. */
+  const [healthPending, setHealthPending] = useState(false);
   const editable = draft ?? agent;
   // An unsavable value typed into the HITL section (a Slack name with '|', bad email
   // recipients) is not in `draft`, but it is an unsaved edit all the same: it must
   // show as one, enable Discard and trip the leave-page guard.
-  const isDirty = isAgentDraftDirty(draft, agent) || hitlNotifyInvalid;
+  const isDirty = isAgentDraftDirty(draft, agent) || hitlNotifyInvalid || healthPending;
   const changedFields = useMemo(() => changedAgentFields(draft, agent), [draft, agent]);
   const isSaving = updateAgentMutation.isPending;
   /**
@@ -375,8 +387,6 @@ export function AgentDetailPage() {
   const [discardCount, setDiscardCount] = useState(0);
   /** Whether the Ratings section holds a value the backend would refuse (see `RatingConfigSection`). */
   const [ratingInvalid, setRatingInvalid] = useState(false);
-  /** Whether the Conversation outcomes section holds a value the backend would refuse (see `HealthConfigSection`). */
-  const [healthInvalid, setHealthInvalid] = useState(false);
   /** Whether the Review and oversight section holds a value the backend would refuse (see `HitlOversightSection`). */
   const [oversightInvalid, setOversightInvalid] = useState(false);
   /** Whether the User Memory section holds a value the backend would refuse (see `UserMemorySection`). */
@@ -448,8 +458,17 @@ export function AgentDetailPage() {
       toast.error(t("agentDetail.memory.invalid", "Fix the highlighted fields in User Memory before saving."));
       return false;
     }
-    // Only an unsavable HITL value was pending, and it was refused above.
+    // Only an unsavable or not yet added value was pending, and it was refused above.
     if (!draft) return true;
+    if (conflicts.length > 0) {
+      toast.error(
+        t(
+          "agentDetail.mergeConflict.resolveFirst",
+          "Choose which value to keep for the settings you and someone else both changed, before saving.",
+        ),
+      );
+      return false;
+    }
     const sent = draft;
     try {
       const result = await updateAgentMutation.mutateAsync({ id: id!, version: resolvedVersion, agent: sent });
@@ -501,18 +520,39 @@ export function AgentDetailPage() {
     healthInvalid,
     oversightInvalid,
     memoryInvalid,
+    conflicts,
   ]);
 
   useEffect(() => {
     if (!rebaseFrom || !agent || agent === rebaseFrom) return;
-    // Only the top-level blocks the user changed are carried over; everything
-    // else comes from the newer version.
-    setDraft((current) => (current ? applyChangedFields(agent, rebaseFrom, current) : current));
+    // Only what the user changed is carried over; everything else comes from the
+    // newer version.
+    if (draft) {
+      const rebased = rebaseAgentDraft(agent, rebaseFrom, draft);
+      setDraft(rebased.draft);
+      // A choice still open from an earlier refusal stays open, against the newest value.
+      setConflicts((open) => {
+        const newer = (agent.hitlConfig ?? {}) as Record<string, unknown>;
+        const earlier = open
+          .filter((c) => !rebased.conflicts.some((r) => r.field === c.field))
+          .map((c) => ({ ...c, mine: (draft.hitlConfig as Record<string, unknown> | undefined)?.[c.field], theirs: newer[c.field] }));
+        return [...earlier, ...rebased.conflicts];
+      });
+    }
     setRebaseFrom(null);
-  }, [agent, rebaseFrom]);
+  }, [agent, rebaseFrom, draft]);
+
+  function resolveConflict(conflict: HitlConflict, useSaved: boolean) {
+    if (useSaved) {
+      setDraft((current) => (current ? withHitlField(current, conflict.field, conflict.theirs) : current));
+      setResolveCount((n) => n + 1);
+    }
+    setConflicts((open) => open.filter((c) => c.field !== conflict.field));
+  }
 
   function confirmDiscard() {
     setDraft(null);
+    setConflicts([]);
     // Section-local state (a retained unsavable draft) is not in `draft`: remount.
     setDiscardCount((n) => n + 1);
     setShowDiscardDialog(false);
@@ -1317,6 +1357,8 @@ export function AgentDetailPage() {
         />
       )}
 
+      {conflicts.length > 0 && <MergeConflicts conflicts={conflicts} onResolve={resolveConflict} disabled={isSaving} />}
+
       {/* The editable sections. Disabled while the previous version's document
           is standing in for the one being loaded (see `configPending`); a
           viewer's are disabled section by section (see `sectionsDisabled`). */}
@@ -1377,7 +1419,7 @@ export function AgentDetailPage() {
       <CapabilitiesSection agent={doc} onChange={editAgent} disabled={sectionsDisabled} modified={touched("capabilities")} />
 
       {/* User Memory */}
-      <UserMemorySection agent={doc} onChange={editAgent} disabled={sectionsDisabled} modified={touched("enableMemoryTools", "userMemoryConfig")} onValidityChange={setMemoryInvalid} />
+      <UserMemorySection key={`memory-${id}-${discardCount}`} agent={doc} onChange={editAgent} disabled={sectionsDisabled} modified={touched("enableMemoryTools", "userMemoryConfig")} onValidityChange={setMemoryInvalid} />
 
       {/* Memory Policy */}
       <MemoryPolicySection agent={doc} onChange={editAgent} disabled={sectionsDisabled} modified={touched("memoryPolicy")} />
@@ -1412,6 +1454,7 @@ export function AgentDetailPage() {
         disabled={sectionsDisabled}
         modified={touched("healthConfig")}
         onValidityChange={setHealthInvalid}
+        onPendingChange={setHealthPending}
       />
 
       {/* Appearance, chat controls and conversation titles */}
@@ -1445,7 +1488,7 @@ export function AgentDetailPage() {
 
       {/* Human-in-the-Loop */}
       <HitlConfigSection
-        key={`hitl-${id}-${resolvedVersion}-${discardCount}`}
+        key={`hitl-${id}-${resolvedVersion}-${discardCount}-${resolveCount}`}
         agent={doc}
         onChange={editAgent}
         disabled={sectionsDisabled}
@@ -1457,7 +1500,7 @@ export function AgentDetailPage() {
 
       {/* What reviewers can change, spot checks and earned autonomy */}
       <HitlOversightSection
-        key={`oversight-${id}-${discardCount}`}
+        key={`oversight-${id}-${discardCount}-${resolveCount}`}
         agent={doc}
         onChange={editAgent}
         disabled={sectionsDisabled}
@@ -1706,6 +1749,62 @@ export function AgentDetailPage() {
 }
 
 /* ─── Sub-components ─── */
+
+/** Settings both this editor and somebody else changed: one choice each, before saving. */
+function MergeConflicts({
+  conflicts,
+  onResolve,
+  disabled,
+}: {
+  conflicts: HitlConflict[];
+  onResolve: (conflict: HitlConflict, useSaved: boolean) => void;
+  disabled: boolean;
+}) {
+  const { t } = useTranslation();
+  const show = (value: unknown) =>
+    value === undefined || value === null ? t("agentDetail.mergeConflict.notSet", "Not set") : JSON.stringify(value, null, 2);
+  const button =
+    "rounded-lg border border-input bg-background px-3 py-1.5 text-xs font-medium text-foreground hover:bg-secondary disabled:opacity-50";
+  return (
+    <div role="alert" className="space-y-3 rounded-xl border border-warn-500/40 bg-card p-4" data-testid="merge-conflicts">
+      <p className="text-sm font-semibold text-foreground">{t("agentDetail.mergeConflict.title", "Choose which values to keep")}</p>
+      <p className="text-xs text-muted-foreground">
+        {t(
+          "agentDetail.mergeConflict.hint",
+          "Someone else changed the same Human-in-the-Loop settings while you were editing. The form shows your values; choose for each before saving.",
+        )}
+      </p>
+      {conflicts.map((conflict) => (
+        <div key={conflict.field} className="space-y-2 border-t border-border pt-3" data-testid={`merge-conflict-${conflict.field}`}>
+          <code dir="ltr" className="text-xs font-semibold text-foreground">
+            hitlConfig.{conflict.field}
+          </code>
+          <div className="grid gap-2 sm:grid-cols-2">
+            {[
+              [t("agentDetail.mergeConflict.yours", "Yours"), conflict.mine],
+              [t("agentDetail.mergeConflict.theirs", "Saved version"), conflict.theirs],
+            ].map(([label, value], i) => (
+              <div key={i} className="min-w-0">
+                <p className="text-[10px] text-muted-foreground">{label as string}</p>
+                <pre dir="ltr" className="max-h-40 overflow-auto whitespace-pre-wrap break-all rounded-md bg-muted p-2 text-[11px]">
+                  {show(value)}
+                </pre>
+              </div>
+            ))}
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" className={button} disabled={disabled} onClick={() => onResolve(conflict, false)} data-testid={`merge-keep-mine-${conflict.field}`}>
+              {t("agentDetail.mergeConflict.keepMine", "Keep mine")}
+            </button>
+            <button type="button" className={button} disabled={disabled} onClick={() => onResolve(conflict, true)} data-testid={`merge-use-saved-${conflict.field}`}>
+              {t("agentDetail.mergeConflict.useTheirs", "Use the saved one")}
+            </button>
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
 
 /** The "Modified" marker the config sections show — see `EditorSection`. */
 function ModifiedPill() {

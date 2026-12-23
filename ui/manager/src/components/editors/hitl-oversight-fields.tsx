@@ -19,7 +19,6 @@ import {
   OVERSIGHT_CONFIG_LIMITS,
   OVERSIGHT_DEFAULTS,
   REVIEW_LIMITS,
-  effectiveReasonCodes,
   gatedToolCategories,
   type HitlFieldProblem,
   type HitlFieldProblems,
@@ -81,6 +80,19 @@ function problemText(t: TFunction, problem: HitlFieldProblem | undefined): strin
 }
 
 const hasProblem = (problems: HitlFieldProblems, prefix: string) => Object.keys(problems).some((path) => path.startsWith(prefix));
+
+/** `BUILT_IN_REASON_CODES` in the reader's language. */
+function builtInReasonLabels(t: TFunction): Record<string, string> {
+  return {
+    FALSE_CLAIM: t("agentDetail.oversight.builtInReason.FALSE_CLAIM", "States something untrue"),
+    FACTUAL_ERROR: t("agentDetail.oversight.builtInReason.FACTUAL_ERROR", "Factual or calculation error"),
+    TONE: t("agentDetail.oversight.builtInReason.TONE", "Wrong tone or style"),
+    OFF_POLICY: t("agentDetail.oversight.builtInReason.OFF_POLICY", "Against policy"),
+    FORMAT: t("agentDetail.oversight.builtInReason.FORMAT", "Wrong format"),
+    SCOPE: t("agentDetail.oversight.builtInReason.SCOPE", "Out of scope"),
+    OTHER: t("agentDetail.oversight.builtInReason.OTHER", "Other"),
+  };
+}
 
 /** `hitlConfig.review` — what an approver may change, and the reasons they pick from. */
 export function HitlReviewFields({
@@ -300,7 +312,7 @@ export function OversightFields({
         title={t("agentDetail.oversight.policyTitle", "Earned autonomy")}
         hint={t(
           "agentDetail.oversight.policyDesc",
-          "When people keep approving the same kind of tool call unchanged, the Oversight page recommends to stop asking. A person decides. If a spot check then finds a problem, approval is required again automatically.",
+          "When people keep approving the same kind of tool call unchanged, the Oversight page recommends to stop asking. A person decides. Flagged spot checks can require approval again for a category this policy lists: they count towards the number set below (0 = never), and one flagged for a serious reason does so at once.",
         )}
         testId="hitl-autonomy-fields"
       >
@@ -497,7 +509,9 @@ function AutonomyFields({
   const categories = value.categories ?? {};
   const names = Object.keys(categories);
   const suggestions = gatedToolCategories(hitl).filter((c) => !names.includes(c));
-  const reasonCodes = effectiveReasonCodes(hitl.review);
+  const own = hitl.review?.reasonCodes;
+  // The agent's own descriptions are shown as written; only the built-in ones are translated.
+  const reasonCodes = own && Object.keys(own).length > 0 ? own : builtInReasonLabels(t);
   const tooMany = problemText(t, problems["policy.categories"]);
   const add = (name: string) => {
     if (!names.includes(name)) onChange({ ...value, categories: { ...categories, [name]: {} } });
@@ -750,7 +764,7 @@ function PolicyFields({
           legend={t("agentDetail.oversight.seriousReasons", "Serious reasons")}
           hint={t(
             "agentDetail.oversight.seriousReasonsHint",
-            "One rejection for such a reason starts the count again; one flagged sample brings the approval back at once.",
+            "One rejection for such a reason starts the count again. One sample flagged for it requires approval again at once; other flagged samples count towards the number above (0 = never).",
           )}
           options={reasonOptions}
           selected={reasons ?? []}

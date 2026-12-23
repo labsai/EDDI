@@ -238,6 +238,24 @@ describe("HitlOversightSection", () => {
 
   it("asks for a pattern in a rule that has none, instead of calling it a wrong one", () => {
     renderWithProviders(<Harness initial={{ oversight: { sampledAudit: { rules: [{ match: "", rate: 0.1 }] } } }} />);
-    expect(screen.getByText("Enter a pattern, for example * for every tool call.")).toBeInTheDocument();
+    expect(screen.getByTestId("hitl-audit-match-error-0")).toBeInTheDocument();
+  });
+});
+
+describe("oversightProblems — cooldown", () => {
+  const problems = (cooldownAfterDemotion: string) =>
+    Object.keys(oversightProblems({ autonomyPolicy: { defaults: { cooldownAfterDemotion } } }));
+
+  // What `Duration.parse` reads as zero, which the server accepts.
+  it.each(["P0D", "PT0H0M", "P0DT0S", "-PT0S", "PT+0H-0M", "PT0.000000000S", "P1DT-24H", "pt0m"])("accepts %s", (text) => {
+    expect(problems(text)).toEqual([]);
+  });
+
+  it.each(["P", "PT", "P0DT", "PT0.0000000000S", "0"])("refuses %s", (text) => {
+    expect(problems(text)).toEqual(["policy.defaults.cooldownAfterDemotion"]);
+  });
+
+  it("still holds a minimum above zero against zero", () => {
+    expect(Object.keys(oversightProblems({ autonomyPolicy: { defaults: { window: "PT0H0M" } } }))).toEqual(["policy.defaults.window"]);
   });
 });

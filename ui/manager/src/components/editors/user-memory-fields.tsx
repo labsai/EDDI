@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { Link } from "react-router-dom";
 import type { DreamConfig, MemoryGuardrails } from "@eddi/app-kit/lib/api/agents";
 import { SecretKeyPicker } from "@eddi/app-kit/components/shared/secret-key-picker";
-import { dreamTargetInvalid } from "@/lib/user-memory-config";
+import { dreamMinEntriesInvalid, dreamTargetInvalid } from "@/lib/user-memory-config";
 import {
   AddBox,
   AdvancedSettings,
@@ -99,6 +99,7 @@ export function DreamDetailFields({
   const contradictions = dream.detectContradictions !== false;
   const summarize = dream.summarizeInteractions === true;
   const targetInvalid = dreamTargetInvalid(dream);
+  const minInvalid = dreamMinEntriesInvalid(dream);
   const unknown = (value: string) => t("agentDetail.storedValueUnknown", "{{value}} (not a known value)", { value });
 
   const select = (
@@ -149,7 +150,7 @@ export function DreamDetailFields({
         )}
 
       {/* A refused target stays on screen: it still blocks the save. */}
-      {(summarize || targetInvalid) && (
+      {(summarize || targetInvalid || minInvalid) && (
         <>
           <SettingsHint>
             {t("agentDetail.memory.summarizeHint", "Replaces several related memories with fewer new ones. The originals are deleted.")}
@@ -170,6 +171,7 @@ export function DreamDetailFields({
               label={t("agentDetail.memory.minEntries", "Start from this many entries")}
               value={dream.summarizeMinEntries}
               onChange={(summarizeMinEntries) => onChange({ summarizeMinEntries })}
+              error={minInvalid ? t("agentDetail.memory.errWholeNumber", "Enter a whole number.") : null}
               placeholder="5"
               min={1}
               disabled={disabled}
@@ -182,7 +184,7 @@ export function DreamDetailFields({
               placeholder="2"
               min={1}
               disabled={disabled}
-              error={targetInvalid ? t("agentDetail.memory.errTarget", "Enter 1 or more.") : null}
+              error={targetInvalid ? t("agentDetail.memory.errTarget", "Enter a whole number, 1 or more.") : null}
               testId="dream-target-entries"
             />
           </div>

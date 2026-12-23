@@ -116,6 +116,31 @@ describe("RagEditor images", () => {
   });
 });
 
+describe("RagEditor images across the section", () => {
+  it.each([
+    [{ default: "CAPTION", audio: "MEDIA", image: "MEDIA" }, { default: "CAPTION", audio: "MEDIA", image: "BOTH" }],
+    [{ default: "BOTH", audio: "MEDIA", image: "MEDIA" }, { default: "BOTH", audio: "MEDIA" }],
+    [{ image: "MEDIA" }, undefined],
+  ])("Default changes only the image setting of %j", async (vectors, expected) => {
+    const user = userEvent.setup();
+    const state = mount({ ...base, multimodal: { enabled: true, vectors, companionText: companion } } as RagConfig);
+    await user.click(screen.getByTestId("rag-media-section-toggle"));
+    await user.selectOptions(screen.getByTestId("rag-media-vectors"), "");
+    expect(sent(state).multimodal?.vectors).toEqual(expected);
+  });
+
+  it("keeps a provider's parameters after the section was closed and opened again", async () => {
+    const user = userEvent.setup();
+    const state = mount({ ...base, multimodal: { enabled: true, companionText: companion } });
+    await user.click(screen.getByTestId("rag-media-section-toggle"));
+    await user.selectOptions(screen.getByTestId("rag-media-caption-provider"), "ollama");
+    await user.click(screen.getByTestId("rag-media-section-toggle"));
+    await user.click(screen.getByTestId("rag-media-section-toggle"));
+    await user.selectOptions(screen.getByTestId("rag-media-caption-provider"), "gemini");
+    expect(sent(state).multimodal?.companionText).toEqual(companion);
+  });
+});
+
 describe("RagEditor source settings", () => {
   const upload = { name: "files", type: "upload", settings: { tombstoneAfterMissedRuns: 2 } };
   const withImages: RagConfig = { ...base, multimodal: { enabled: true, companionText: companion } };

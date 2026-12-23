@@ -90,9 +90,10 @@ export function followQueryParams(
   const newKeys = Object.keys(after);
   const next = optional.flatMap((name) => {
     if (newKeys.includes(name) || !oldKeys.includes(name)) return [name];
-    // A rename keeps the row's position and the number of rows.
-    const renamed = newKeys.length === oldKeys.length ? newKeys[oldKeys.indexOf(name)] : undefined;
-    return renamed !== undefined && !oldKeys.includes(renamed) ? [renamed] : [];
+    // A rename keeps the number of rows and adds one name. Found by name, not
+    // position: integer-like keys sort first.
+    const added = newKeys.filter((key) => !oldKeys.includes(key));
+    return newKeys.length === oldKeys.length && added.length === 1 ? added : [];
   });
   return next.length > 0 ? next : undefined;
 }

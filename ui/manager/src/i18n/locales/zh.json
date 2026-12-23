@@ -677,7 +677,7 @@
       "reviewWithin": "样本过期前的审核时间",
       "maxSamples": "每个类别每天的最多样本数",
       "policyTitle": "赢得的自主权",
-      "policyDesc": "当人员持续原样批准同一类工具调用时，监督页面会建议不再询问。由人员决定。如果之后抽查发现问题，将自动重新要求审批。",
+      "policyDesc": "当人们反复原样批准同一类工具调用时，监督页面会建议不再询问。由人来决定。被标记的抽查样本可以让本策略所列类别重新需要审批：它们计入下方设定的数量（0 = 从不），因严重原因被标记的样本则立即生效。",
       "policyEnable": "建议哪些工具调用不再需要审批",
       "categories": "要观察的类别",
       "categoriesHint": "只有此处列出的类别才能赢得自主权。工具调用的类别是 tool: 加上拦下它的审批模式。",
@@ -696,7 +696,7 @@
       "demoteFlagged": "标记多少样本后重新询问（0 = 从不）",
       "cooldown": "然后等待多久再重新统计",
       "seriousReasons": "严重原因",
-      "seriousReasonsHint": "因此类原因被拒绝一次，统计即重新开始；一个样本因此被标记，即立刻恢复审批。",
+      "seriousReasonsHint": "因此类原因被拒绝一次，统计即重新开始。因此类原因被标记的一个样本会立即恢复审批；其他被标记的样本计入上方设定的数量（0 = 从不）。",
       "sameReasons": "严重原因与共用条件相同",
       "channels": "统计来自以下位置的决定",
       "channelsHint": "MCP 客户端往往是模型，因此除非您添加，否则不计入。超时从不计入。",
@@ -718,7 +718,16 @@
       "errReasonCode": "请使用 2 到 40 个大写字母、数字和 _，并以字母开头。",
       "errNoReasonCodes": "请至少添加一个原因，或改回标准原因。",
       "errUnknownReason": "所选原因已不在原因列表中，请取消选择。",
-      "errNoChannel": "请至少选择一个，否则任何决定都不会计入。"
+      "errNoChannel": "请至少选择一个，否则任何决定都不会计入。",
+      "builtInReason": {
+        "FALSE_CLAIM": "陈述不实内容",
+        "FACTUAL_ERROR": "事实或计算错误",
+        "TONE": "语气或风格不当",
+        "OFF_POLICY": "违反政策",
+        "FORMAT": "格式错误",
+        "SCOPE": "超出范围",
+        "OTHER": "其他"
+      }
     },
     "fields": {
       "unitOf": "{{field}} 的单位",
@@ -754,7 +763,7 @@
       "groupByAll": "全部一起",
       "minEntries": "从多少条开始",
       "targetEntries": "目标条数",
-      "errTarget": "请输入 1 或更大的数字。",
+      "errTarget": "请输入不小于 1 的整数。",
       "cite": "将每条摘要与其原始内容核对",
       "citeHint": "每条新记忆必须指明其来源条目，且其中的数字必须出现在来源中。建议启用，因为原始记忆会被删除。",
       "onFail": "如果摘要未通过核对",
@@ -780,7 +789,8 @@
       "parametersHint": "名称与 LLM 任务中相同，例如 baseUrl 或 temperature。",
       "parameterValue": "{{name}} 的值",
       "parameterAdd": "添加模型设置",
-      "parameterPlaceholder": "例如 baseUrl"
+      "parameterPlaceholder": "例如 baseUrl",
+      "errWholeNumber": "请输入整数。"
     },
     "turn": {
       "title": "响应时间与断开连接",
@@ -804,7 +814,18 @@
     "storedValueUnknown": "{{value}}（未知的值）",
     "recallOrderUnknownHint": "{{productName}} 不认识已保存的召回顺序，因此会召回最新的条目。请从两种顺序中选择一种。",
     "hitlTimeoutFixBeforeSave": "保存前，请以 ISO-8601 时长格式输入审批超时（例如 PT15M），或选择不带超时的策略。",
-    "toolApprovalsFixBeforeSave": "保存前请修正标红的工具审批字段（例如超时，需为 ISO-8601 时长，如 PT15M）。"
+    "toolApprovalsFixBeforeSave": "保存前请修正标红的工具审批字段（例如超时，需为 ISO-8601 时长，如 PT15M）。",
+    "hitlDefaultsNotStored": "当这些设置全部为服务器默认值（无限期等待、被拒绝时跳过）时，不会为它们额外存储任何内容，重新加载后此开关会再次显示为关闭。",
+    "mergeConflict": {
+      "title": "选择要保留的值",
+      "hint": "在您编辑期间，其他人修改了相同的 Human-in-the-Loop 设置。表单显示的是您的值；保存前请逐项选择。",
+      "yours": "您的值",
+      "theirs": "已保存的版本",
+      "keepMine": "保留我的",
+      "useTheirs": "使用已保存的",
+      "notSet": "未设置",
+      "resolveFirst": "保存前，请为您和他人都修改过的设置选择要保留的值。"
+    }
   },
   "wizard": {
     "title": "Agent 向导"
@@ -2944,7 +2965,6 @@
       "sitemapUrlsSitemapHint": "必填，用逗号分隔。站点为第一个站点地图的源；robots.txt 中的站点地图和站点地图索引也会读取",
       "switchTypeTitleOther": "要更改此来源的类型吗？",
       "switchTypeConfirmOther": "更改类型",
-
       "switchTypeDescriptionContent": "保存后，知识库从此来源学到的所有内容都会被删除，新类型将从头开始。此操作无法撤销。",
       "typeSharePoint": "SharePoint",
       "typeSharePointHint": "通过 Microsoft Graph 读取 SharePoint 文档库，之后只读取变化的内容",

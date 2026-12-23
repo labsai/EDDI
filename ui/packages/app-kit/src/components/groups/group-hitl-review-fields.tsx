@@ -94,7 +94,8 @@ export function GroupHitlReviewFields({
             )}
           </p>
           {shown.map((phase, index) => {
-            const category = categories[phase] ?? "";
+            // Own entries only: a phase may be named like an Object member ("constructor").
+            const category = (Object.prototype.hasOwnProperty.call(categories, phase) ? categories[phase] : "") ?? "";
             const invalid = category !== "" && !isValidApprovalCategory(category);
             return (
               <div key={phase}>

@@ -1098,6 +1098,8 @@ export function RagEditor({
   const storeParamCache = useRef<Record<string, Record<string, string>>>({});
   // Cache per-provider embedding params so switching back preserves values
   const embeddingParamCache = useRef<Record<string, Record<string, string>>>({});
+  // And the caption model's: its section is unmounted while closed.
+  const captionParamCache = useRef<Record<string, Record<string, string>>>({});
 
   const selectedProvider = EMBEDDING_PROVIDERS.find((p) => p.value === data.embeddingProvider);
   const selectedStore = STORE_TYPES.find((s) => s.value === data.storeType);
@@ -1612,6 +1614,7 @@ export function RagEditor({
         testId="rag-media-section-toggle"
       >
         <RagMediaSettings
+          parameterCache={captionParamCache}
           knowledgeBase={data}
           minScore={data.minScore ?? 0.6}
           onChange={(multimodal) => onChange({ ...data, multimodal })}

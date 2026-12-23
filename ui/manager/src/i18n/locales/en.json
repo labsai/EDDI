@@ -707,7 +707,7 @@
       "reviewWithin": "Time to review a sample before it expires",
       "maxSamples": "Most samples per category and day",
       "policyTitle": "Earned autonomy",
-      "policyDesc": "When people keep approving the same kind of tool call unchanged, the Oversight page recommends to stop asking. A person decides. If a spot check then finds a problem, approval is required again automatically.",
+      "policyDesc": "When people keep approving the same kind of tool call unchanged, the Oversight page recommends to stop asking. A person decides. Flagged spot checks can require approval again for a category this policy lists: they count towards the number set below (0 = never), and one flagged for a serious reason does so at once.",
       "policyEnable": "Recommend which tool calls no longer need approval",
       "categories": "Categories to watch",
       "categoriesHint": "Only the categories listed here can earn autonomy. For a tool call the category is tool: followed by the approval pattern that stopped it.",
@@ -726,7 +726,7 @@
       "demoteFlagged": "Ask again after flagged samples (0 = never)",
       "cooldown": "Then wait before counting again",
       "seriousReasons": "Serious reasons",
-      "seriousReasonsHint": "One rejection for such a reason starts the count again; one flagged sample brings the approval back at once.",
+      "seriousReasonsHint": "One rejection for such a reason starts the count again. One sample flagged for it requires approval again at once; other flagged samples count towards the number above (0 = never).",
       "sameReasons": "Same serious reasons as the shared conditions",
       "channels": "Count decisions made in",
       "channelsHint": "MCP clients are often models, so they do not count unless you add them. Timeouts never count.",
@@ -748,7 +748,16 @@
       "errReasonCode": "Use 2 to 40 upper-case letters, digits and _, starting with a letter.",
       "errNoReasonCodes": "Add at least one reason, or go back to the standard reasons.",
       "errUnknownReason": "A selected reason is no longer in the list of reasons. Clear it.",
-      "errNoChannel": "Choose at least one: otherwise no decision could ever count."
+      "errNoChannel": "Choose at least one: otherwise no decision could ever count.",
+      "builtInReason": {
+        "FALSE_CLAIM": "States something untrue",
+        "FACTUAL_ERROR": "Factual or calculation error",
+        "TONE": "Wrong tone or style",
+        "OFF_POLICY": "Against policy",
+        "FORMAT": "Wrong format",
+        "SCOPE": "Out of scope",
+        "OTHER": "Other"
+      }
     },
     "fields": {
       "unitOf": "Unit of {{field}}",
@@ -784,7 +793,7 @@
       "groupByAll": "All together",
       "minEntries": "Start from this many entries",
       "targetEntries": "Aim for this many",
-      "errTarget": "Enter 1 or more.",
+      "errTarget": "Enter a whole number, 1 or more.",
       "cite": "Check every summary against its originals",
       "citeHint": "Each new memory must name the entries it came from, and its numbers must appear in them. Recommended, because the originals are deleted.",
       "onFail": "If a summary fails the check",
@@ -810,7 +819,8 @@
       "parametersHint": "The same names as in an LLM task, for example baseUrl or temperature.",
       "parameterValue": "Value of {{name}}",
       "parameterAdd": "Add a model setting",
-      "parameterPlaceholder": "e.g. baseUrl"
+      "parameterPlaceholder": "e.g. baseUrl",
+      "errWholeNumber": "Enter a whole number."
     },
     "turn": {
       "title": "Response time and disconnects",
@@ -834,7 +844,18 @@
     "storedValueUnknown": "{{value}} (not a known value)",
     "recallOrderUnknownHint": "The stored recall order is not one {{productName}} knows, so it recalls the most recent entries. Pick one of the two orders.",
     "hitlTimeoutFixBeforeSave": "Enter the approval timeout as an ISO-8601 duration (for example PT15M), or choose a policy without a timeout, before saving.",
-    "toolApprovalsFixBeforeSave": "Fix the tool approval field marked in red (for example the timeout, as an ISO-8601 duration such as PT15M) before saving."
+    "toolApprovalsFixBeforeSave": "Fix the tool approval field marked in red (for example the timeout, as an ISO-8601 duration such as PT15M) before saving.",
+    "hitlDefaultsNotStored": "While these settings all hold the server defaults (wait indefinitely, skip on rejection), nothing extra is stored for them, and this switch reads off again after a reload.",
+    "mergeConflict": {
+      "title": "Choose which values to keep",
+      "hint": "Someone else changed the same Human-in-the-Loop settings while you were editing. The form shows your values; choose for each before saving.",
+      "yours": "Yours",
+      "theirs": "Saved version",
+      "keepMine": "Keep mine",
+      "useTheirs": "Use the saved one",
+      "notSet": "Not set",
+      "resolveFirst": "Choose which value to keep for the settings you and someone else both changed, before saving."
+    }
   },
   "wizard": {
     "title": "Agent Wizard"
@@ -3027,7 +3048,6 @@
       "sitemapUrlsSitemapHint": "Required, comma separated. The site is the first sitemap's origin; robots.txt sitemaps and sitemap indexes are read too",
       "switchTypeTitleOther": "Change this source's type?",
       "switchTypeConfirmOther": "Change type",
-
       "switchTypeDescriptionContent": "When you save, everything the knowledge base learned from this source is deleted, and the new type starts from nothing. This cannot be undone.",
       "typeSharePoint": "SharePoint",
       "typeSharePointHint": "Read a SharePoint document library through Microsoft Graph, then only what changes",

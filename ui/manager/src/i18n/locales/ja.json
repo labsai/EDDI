@@ -677,7 +677,7 @@
       "reviewWithin": "サンプルが失効するまでのレビュー期間",
       "maxSamples": "カテゴリごとの 1 日の最大サンプル数",
       "policyTitle": "実績に基づく自律",
-      "policyDesc": "同じ種類のツール呼び出しが変更なしで承認され続けると、監督ページが確認の省略を推奨します。決めるのは人です。その後の抜き取り確認で問題が見つかると、自動的に再び承認が必要になります。",
+      "policyDesc": "同じ種類のツール呼び出しが変更なしで承認され続けると、監督ページは確認をやめることを推奨します。決めるのは人です。フラグが付いた抜き取り確認は、このポリシーに記載されたカテゴリを再び承認必須にできます。下で設定する件数（0 = なし）に数えられ、重大な理由でフラグが付いたものは直ちに適用されます。",
       "policyEnable": "承認が不要になったツール呼び出しを推奨する",
       "categories": "対象とするカテゴリ",
       "categoriesHint": "ここに挙げたカテゴリだけが自律を獲得できます。ツール呼び出しのカテゴリは、tool: の後にそれを止めた承認パターンを付けたものです。",
@@ -696,7 +696,7 @@
       "demoteFlagged": "再び確認するまでのフラグ付きサンプル数（0 = しない）",
       "cooldown": "その後、再集計まで待つ期間",
       "seriousReasons": "重大な理由",
-      "seriousReasonsHint": "この理由による却下が 1 回あると集計はやり直しになり、フラグ付きサンプルが 1 件あると直ちに承認が必要に戻ります。",
+      "seriousReasonsHint": "このような理由で 1 件却下されると、カウントは最初からになります。この理由でフラグが付いたサンプルは 1 件で直ちに承認必須に戻ります。その他のフラグ付きサンプルは上の件数（0 = なし）に数えられます。",
       "sameReasons": "重大な理由は共通の条件と同じ",
       "channels": "集計する判断の場所",
       "channelsHint": "MCP クライアントはモデルであることが多いため、追加しない限り集計されません。タイムアウトは決して集計されません。",
@@ -718,7 +718,16 @@
       "errReasonCode": "英大文字、数字、_ を 2～40 文字で使用し、英字で始めてください。",
       "errNoReasonCodes": "理由を 1 つ以上追加するか、標準の理由に戻してください。",
       "errUnknownReason": "選択した理由が理由の一覧にありません。選択を解除してください。",
-      "errNoChannel": "少なくとも 1 つ選択してください。選択しないと、どの判断も集計されません。"
+      "errNoChannel": "少なくとも 1 つ選択してください。選択しないと、どの判断も集計されません。",
+      "builtInReason": {
+        "FALSE_CLAIM": "事実でないことを述べている",
+        "FACTUAL_ERROR": "事実または計算の誤り",
+        "TONE": "口調や文体が不適切",
+        "OFF_POLICY": "ポリシー違反",
+        "FORMAT": "形式が誤り",
+        "SCOPE": "対象範囲外",
+        "OTHER": "その他"
+      }
     },
     "fields": {
       "unitOf": "{{field}} の単位",
@@ -754,7 +763,7 @@
       "groupByAll": "すべてまとめて",
       "minEntries": "この件数から開始",
       "targetEntries": "目標件数",
-      "errTarget": "1 以上を入力してください。",
+      "errTarget": "1 以上の整数を入力してください。",
       "cite": "各要約を元の内容と照合する",
       "citeHint": "新しい記憶は元の項目を示し、その数値が元の項目に含まれている必要があります。元の記憶は削除されるため、有効にすることをお勧めします。",
       "onFail": "要約が照合に失敗した場合",
@@ -780,7 +789,8 @@
       "parametersHint": "LLM タスクと同じ名前です（例: baseUrl、temperature）。",
       "parameterValue": "{{name}} の値",
       "parameterAdd": "モデル設定を追加",
-      "parameterPlaceholder": "例: baseUrl"
+      "parameterPlaceholder": "例: baseUrl",
+      "errWholeNumber": "整数を入力してください。"
     },
     "turn": {
       "title": "応答時間と切断",
@@ -804,7 +814,18 @@
     "storedValueUnknown": "{{value}}（不明な値）",
     "recallOrderUnknownHint": "保存されている呼び出し順は {{productName}} が認識しない値のため、最新のエントリが呼び出されます。2 つの順序のいずれかを選んでください。",
     "hitlTimeoutFixBeforeSave": "保存する前に、承認タイムアウトを ISO-8601 の期間形式（例: PT15M）で入力するか、タイムアウトのないポリシーを選択してください。",
-    "toolApprovalsFixBeforeSave": "保存する前に、赤で示されたツール承認のフィールド（例：タイムアウトは PT15M のような ISO-8601 期間）を修正してください。"
+    "toolApprovalsFixBeforeSave": "保存する前に、赤で示されたツール承認のフィールド（例：タイムアウトは PT15M のような ISO-8601 期間）を修正してください。",
+    "hitlDefaultsNotStored": "これらの設定がすべてサーバーの既定値（無期限に待機、却下時はスキップ）の間は、追加で保存されるものはなく、再読み込みするとこのスイッチは再びオフと表示されます。",
+    "mergeConflict": {
+      "title": "どの値を残すか選択してください",
+      "hint": "編集中に、別の人が同じ Human-in-the-Loop 設定を変更しました。フォームにはあなたの値が表示されています。保存する前に項目ごとに選択してください。",
+      "yours": "あなたの値",
+      "theirs": "保存済みの版",
+      "keepMine": "自分の値を残す",
+      "useTheirs": "保存済みの値を使う",
+      "notSet": "未設定",
+      "resolveFirst": "保存する前に、あなたと別の人の両方が変更した設定について、残す値を選択してください。"
+    }
   },
   "wizard": {
     "title": "Agent ウィザード"
@@ -2944,7 +2965,6 @@
       "sitemapUrlsSitemapHint": "必須。カンマ区切り。サイトは最初のサイトマップのオリジンです。robots.txt のサイトマップとサイトマップインデックスも読みます",
       "switchTypeTitleOther": "このソースの種類を変更しますか？",
       "switchTypeConfirmOther": "種類を変更",
-
       "switchTypeDescriptionContent": "保存すると、ナレッジベースがこのソースから学習した内容はすべて削除され、新しい種類は最初からやり直しになります。この操作は元に戻せません。",
       "typeSharePoint": "SharePoint",
       "typeSharePointHint": "Microsoft Graph で SharePoint ドキュメント ライブラリを読み、以後は変更分のみを読む",

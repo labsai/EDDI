@@ -678,7 +678,7 @@
       "reviewWithin": "Tiempo para revisar una muestra antes de que caduque",
       "maxSamples": "Máximo de muestras por categoría y día",
       "policyTitle": "Autonomía ganada",
-      "policyDesc": "Cuando las personas aprueban una y otra vez el mismo tipo de llamada sin cambios, la página Supervisión recomienda dejar de preguntar. Decide una persona. Si después un muestreo detecta un problema, la aprobación vuelve a exigirse automáticamente.",
+      "policyDesc": "Cuando las personas aprueban una y otra vez el mismo tipo de llamada sin cambios, la página Supervisión recomienda dejar de preguntar. Decide una persona. Las muestras marcadas pueden volver a exigir aprobación para una categoría incluida en esta política: cuentan para el número definido más abajo (0 = nunca), y una marcada por un motivo grave lo hace de inmediato.",
       "policyEnable": "Recomendar qué llamadas a herramientas ya no necesitan aprobación",
       "categories": "Categorías que se observan",
       "categoriesHint": "Solo las categorías indicadas aquí pueden ganar autonomía. En una llamada a herramienta, la categoría es tool: seguido del patrón de aprobación que la detuvo.",
@@ -697,7 +697,7 @@
       "demoteFlagged": "Volver a preguntar tras muestras marcadas (0 = nunca)",
       "cooldown": "Después, esperar antes de volver a contar",
       "seriousReasons": "Motivos graves",
-      "seriousReasonsHint": "Un rechazo por uno de estos motivos reinicia la cuenta; una muestra marcada restablece la aprobación de inmediato.",
+      "seriousReasonsHint": "Un solo rechazo por un motivo así reinicia el recuento. Una muestra marcada por él vuelve a exigir aprobación de inmediato; las demás muestras marcadas cuentan para el número de arriba (0 = nunca).",
       "sameReasons": "Los mismos motivos graves que las condiciones comunes",
       "channels": "Contar las decisiones tomadas en",
       "channelsHint": "Los clientes MCP suelen ser modelos, así que solo cuentan si los añades. Los vencimientos de plazo nunca cuentan.",
@@ -719,7 +719,16 @@
       "errReasonCode": "Usa de 2 a 40 mayúsculas, dígitos y _, empezando por una letra.",
       "errNoReasonCodes": "Añade al menos un motivo o vuelve a los motivos estándar.",
       "errUnknownReason": "Un motivo seleccionado ya no está en la lista de motivos. Desmárcalo.",
-      "errNoChannel": "Elige al menos uno; de lo contrario, ninguna decisión podría contar."
+      "errNoChannel": "Elige al menos uno; de lo contrario, ninguna decisión podría contar.",
+      "builtInReason": {
+        "FALSE_CLAIM": "Afirma algo que no es cierto",
+        "FACTUAL_ERROR": "Error de hecho o de cálculo",
+        "TONE": "Tono o estilo inadecuado",
+        "OFF_POLICY": "Contrario a la política",
+        "FORMAT": "Formato incorrecto",
+        "SCOPE": "Fuera de alcance",
+        "OTHER": "Otro"
+      }
     },
     "fields": {
       "unitOf": "Unidad de {{field}}",
@@ -755,7 +764,7 @@
       "groupByAll": "Todos juntos",
       "minEntries": "A partir de este número de entradas",
       "targetEntries": "Número deseado",
-      "errTarget": "Introduce 1 o más.",
+      "errTarget": "Introduzca un número entero igual o mayor que 1.",
       "cite": "Comprobar cada resumen con sus originales",
       "citeHint": "Cada recuerdo nuevo debe indicar las entradas de las que procede, y sus números deben aparecer en ellas. Recomendado, porque los originales se eliminan.",
       "onFail": "Si un resumen no supera la comprobación",
@@ -781,7 +790,8 @@
       "parametersHint": "Los mismos nombres que en una tarea LLM, por ejemplo baseUrl o temperature.",
       "parameterValue": "Valor de {{name}}",
       "parameterAdd": "Añadir un ajuste del modelo",
-      "parameterPlaceholder": "p. ej. baseUrl"
+      "parameterPlaceholder": "p. ej. baseUrl",
+      "errWholeNumber": "Introduzca un número entero."
     },
     "turn": {
       "title": "Tiempo de respuesta y desconexiones",
@@ -805,7 +815,18 @@
     "storedValueUnknown": "{{value}} (valor desconocido)",
     "recallOrderUnknownHint": "{{productName}} no conoce el orden de recuperación guardado, así que recupera las entradas más recientes. Elija uno de los dos órdenes.",
     "hitlTimeoutFixBeforeSave": "Introduzca el tiempo de espera de aprobación como duración ISO-8601 (por ejemplo PT15M), o elija una política sin tiempo de espera, antes de guardar.",
-    "toolApprovalsFixBeforeSave": "Corrija el campo de aprobación de herramientas marcado en rojo (por ejemplo, el tiempo límite, como duración ISO-8601 tal como PT15M) antes de guardar."
+    "toolApprovalsFixBeforeSave": "Corrija el campo de aprobación de herramientas marcado en rojo (por ejemplo, el tiempo límite, como duración ISO-8601 tal como PT15M) antes de guardar.",
+    "hitlDefaultsNotStored": "Mientras todos estos ajustes tengan los valores predeterminados del servidor (esperar indefinidamente, omitir si se rechaza), no se guarda nada adicional para ellos y este interruptor vuelve a aparecer desactivado tras recargar.",
+    "mergeConflict": {
+      "title": "Elija qué valores conservar",
+      "hint": "Otra persona cambió los mismos ajustes de Human-in-the-Loop mientras usted editaba. El formulario muestra sus valores; elija en cada uno antes de guardar.",
+      "yours": "El suyo",
+      "theirs": "Versión guardada",
+      "keepMine": "Conservar el mío",
+      "useTheirs": "Usar el guardado",
+      "notSet": "Sin definir",
+      "resolveFirst": "Antes de guardar, elija qué valor conservar en los ajustes que cambiaron usted y otra persona."
+    }
   },
   "wizard": {
     "title": "Asistente de Agent"
@@ -2972,7 +2993,6 @@
       "sitemapUrlsSitemapHint": "Obligatorio, separados por comas. El sitio es el origen del primer mapa; también se leen los mapas de robots.txt y los índices",
       "switchTypeTitleOther": "¿Cambiar el tipo de esta fuente?",
       "switchTypeConfirmOther": "Cambiar tipo",
-
       "switchTypeDescriptionContent": "Al guardar, se elimina todo lo que la base de conocimiento aprendió de esta fuente y el nuevo tipo empieza desde cero. No se puede deshacer.",
       "typeSharePoint": "SharePoint",
       "typeSharePointHint": "Leer una biblioteca de documentos de SharePoint mediante Microsoft Graph y después solo lo que cambia",

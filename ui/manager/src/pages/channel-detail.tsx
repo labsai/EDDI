@@ -595,7 +595,7 @@ export function ChannelDetailPage() {
       );
       return;
     }
-    const deliveryProblem = draft.channelType === "webhook" ? webhookDeliveryProblems(draft.platformConfig)[0] : undefined;
+    const deliveryProblem = isWebhook ? webhookDeliveryProblems(draft.platformConfig)[0] : undefined;
     if (deliveryProblem) {
       toast.error(webhookDeliveryProblemText(t, deliveryProblem));
       return;

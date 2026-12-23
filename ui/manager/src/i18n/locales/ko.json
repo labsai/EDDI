@@ -677,7 +677,7 @@
       "reviewWithin": "표본이 만료되기 전 검토 기간",
       "maxSamples": "카테고리별 하루 최대 표본 수",
       "policyTitle": "획득한 자율성",
-      "policyDesc": "같은 종류의 도구 호출이 계속 수정 없이 승인되면 감독 페이지에서 더 이상 묻지 않도록 권장합니다. 결정은 사람이 합니다. 이후 표본 점검에서 문제가 발견되면 자동으로 다시 승인이 필요해집니다.",
+      "policyDesc": "같은 종류의 도구 호출이 계속 수정 없이 승인되면 감독 페이지에서 더 이상 묻지 않도록 권장합니다. 결정은 사람이 합니다. 표시된 표본은 이 정책에 나열된 카테고리에 다시 승인을 요구할 수 있습니다. 표시된 표본은 아래에 설정한 수(0 = 안 함)에 합산되며, 중대한 사유로 표시된 표본은 즉시 적용됩니다.",
       "policyEnable": "더 이상 승인이 필요 없는 도구 호출 권장",
       "categories": "관찰할 카테고리",
       "categoriesHint": "여기에 나열된 카테고리만 자율성을 얻을 수 있습니다. 도구 호출의 카테고리는 tool: 뒤에 해당 호출을 멈춘 승인 패턴을 붙인 것입니다.",
@@ -696,7 +696,7 @@
       "demoteFlagged": "다시 묻기까지의 표시된 표본 수(0 = 안 함)",
       "cooldown": "이후 다시 집계하기까지 대기",
       "seriousReasons": "심각한 사유",
-      "seriousReasonsHint": "이런 사유로 한 번 거부되면 집계가 다시 시작되고, 표본 하나가 표시되면 즉시 승인이 다시 필요해집니다.",
+      "seriousReasonsHint": "이런 사유로 한 번 거부되면 집계가 다시 시작됩니다. 이 사유로 표시된 표본은 하나만 있어도 즉시 승인이 다시 필요해지며, 그 밖의 표시된 표본은 위의 수(0 = 안 함)에 합산됩니다.",
       "sameReasons": "공통 조건과 동일한 심각한 사유 사용",
       "channels": "다음에서 내린 결정을 집계",
       "channelsHint": "MCP 클라이언트는 모델인 경우가 많으므로 추가하지 않으면 집계되지 않습니다. 시간 초과는 집계되지 않습니다.",
@@ -718,7 +718,16 @@
       "errReasonCode": "대문자, 숫자 및 _를 2~40자로 사용하고 문자로 시작하세요.",
       "errNoReasonCodes": "사유를 하나 이상 추가하거나 표준 사유로 돌아가세요.",
       "errUnknownReason": "선택한 사유가 더 이상 사유 목록에 없습니다. 선택을 해제하세요.",
-      "errNoChannel": "하나 이상 선택하세요. 그렇지 않으면 어떤 결정도 집계되지 않습니다."
+      "errNoChannel": "하나 이상 선택하세요. 그렇지 않으면 어떤 결정도 집계되지 않습니다.",
+      "builtInReason": {
+        "FALSE_CLAIM": "사실이 아닌 내용을 말함",
+        "FACTUAL_ERROR": "사실 또는 계산 오류",
+        "TONE": "어조나 문체가 부적절함",
+        "OFF_POLICY": "정책 위반",
+        "FORMAT": "잘못된 형식",
+        "SCOPE": "범위를 벗어남",
+        "OTHER": "기타"
+      }
     },
     "fields": {
       "unitOf": "{{field}} 단위",
@@ -754,7 +763,7 @@
       "groupByAll": "모두 함께",
       "minEntries": "이 항목 수부터 시작",
       "targetEntries": "목표 개수",
-      "errTarget": "1 이상을 입력하세요.",
+      "errTarget": "1 이상의 정수를 입력하세요.",
       "cite": "모든 요약을 원본과 대조하여 확인",
       "citeHint": "새 기억은 출처 항목을 밝혀야 하며 숫자가 그 항목에 있어야 합니다. 원본이 삭제되므로 사용을 권장합니다.",
       "onFail": "요약이 확인을 통과하지 못하면",
@@ -780,7 +789,8 @@
       "parametersHint": "LLM 작업과 같은 이름을 사용합니다(예: baseUrl 또는 temperature).",
       "parameterValue": "{{name}} 값",
       "parameterAdd": "모델 설정 추가",
-      "parameterPlaceholder": "예: baseUrl"
+      "parameterPlaceholder": "예: baseUrl",
+      "errWholeNumber": "정수를 입력하세요."
     },
     "turn": {
       "title": "응답 시간 및 연결 끊김",
@@ -804,7 +814,18 @@
     "storedValueUnknown": "{{value}} (알 수 없는 값)",
     "recallOrderUnknownHint": "저장된 불러오기 순서는 {{productName}}가 알지 못하는 값이어서 가장 최근 항목을 불러옵니다. 두 순서 중 하나를 선택하세요.",
     "hitlTimeoutFixBeforeSave": "저장하기 전에 승인 제한 시간을 ISO-8601 기간 형식(예: PT15M)으로 입력하거나 제한 시간이 없는 정책을 선택하세요.",
-    "toolApprovalsFixBeforeSave": "저장하기 전에 빨간색으로 표시된 도구 승인 필드(예: 시간 제한은 PT15M과 같은 ISO-8601 기간)를 수정하세요."
+    "toolApprovalsFixBeforeSave": "저장하기 전에 빨간색으로 표시된 도구 승인 필드(예: 시간 제한은 PT15M과 같은 ISO-8601 기간)를 수정하세요.",
+    "hitlDefaultsNotStored": "이 설정이 모두 서버 기본값(무기한 대기, 거부 시 건너뛰기)인 동안에는 추가로 저장되는 내용이 없으며, 다시 불러오면 이 스위치는 다시 꺼짐으로 표시됩니다.",
+    "mergeConflict": {
+      "title": "유지할 값을 선택하세요",
+      "hint": "편집하는 동안 다른 사람이 같은 Human-in-the-Loop 설정을 변경했습니다. 양식에는 내 값이 표시됩니다. 저장하기 전에 항목마다 선택하세요.",
+      "yours": "내 값",
+      "theirs": "저장된 버전",
+      "keepMine": "내 값 유지",
+      "useTheirs": "저장된 값 사용",
+      "notSet": "설정 안 됨",
+      "resolveFirst": "저장하기 전에 나와 다른 사람이 모두 변경한 설정에서 유지할 값을 선택하세요."
+    }
   },
   "wizard": {
     "title": "Agent 마법사"
@@ -2944,7 +2965,6 @@
       "sitemapUrlsSitemapHint": "필수, 쉼표로 구분. 사이트는 첫 번째 사이트맵의 오리진입니다. robots.txt의 사이트맵과 사이트맵 인덱스도 읽습니다",
       "switchTypeTitleOther": "이 소스의 유형을 변경할까요?",
       "switchTypeConfirmOther": "유형 변경",
-
       "switchTypeDescriptionContent": "저장하면 지식 베이스가 이 소스에서 학습한 모든 내용이 삭제되고 새 유형은 처음부터 시작합니다. 이 작업은 되돌릴 수 없습니다.",
       "typeSharePoint": "SharePoint",
       "typeSharePointHint": "Microsoft Graph로 SharePoint 문서 라이브러리를 읽고, 이후에는 변경된 내용만 읽습니다",
