@@ -121,7 +121,10 @@ class DocumentsConfigValidatorTest {
     @DisplayName("every live key saves at its design default, within the deployment's built-in bounds")
     void liveLeafSavesAtItsDefault(List<String> leaf) throws Exception {
         var config = parse(DocumentsDesignJson.withOnly(leaf.get(0), leaf.get(1)));
-        assertDoesNotThrow(() -> DocumentsConfigValidator.validate(config, PATH));
+        // index.rag (live since WP-6.2) must also name an eligible document index; the
+        // lookup stands in for the RAG store, which this test has no container for.
+        assertDoesNotThrow(() -> DocumentsConfigValidator.validate(config, PATH, DocumentsConfigValidator.LIVE_KEYS,
+                DocumentBounds.current(), () -> reference -> eligibleIndex()));
     }
 
     @Test

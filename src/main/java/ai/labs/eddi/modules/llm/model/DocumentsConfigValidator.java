@@ -95,6 +95,9 @@ public final class DocumentsConfigValidator {
             "bridge.images.outputPricePer1M", "bridge.images.maxOutputTokens", "bridge.audio.type", "bridge.audio.parameters",
             "bridge.audio.pricePerMinute",
             // --- end WP-8.2 ---
+            // --- WP-6.2: semantic searchDocument in a document index ---
+            "index.rag",
+            // --- end WP-6.2 ---
             // --- WP-4b.2: the background summary; images KEY and ALL are not built yet ---
             "large.summary.llm", "large.summary.leafOutputTokens", "large.summary.reduceFanIn", "large.summary.maxLevels",
             "large.summary.maxParallelUnits", "large.summary.maxCostPerDocument", "large.summary.images=CAPTIONS"

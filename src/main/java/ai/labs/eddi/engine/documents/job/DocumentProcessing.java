@@ -239,10 +239,10 @@ public class DocumentProcessing {
         if (rootRef == null || rootRef.isBlank()) {
             return Optional.empty();
         }
-        // A summary job reads the structure too, but its failure is the summary's,
+        // An index or summary job reads the structure too, but its failure is its own,
         // never the document's: it never stands for the reading job.
-        return service.statusOfRoot(rootRef).stream()
-                .filter(job -> job.stages().contains(Stage.STRUCTURE) && !job.stages().contains(Stage.SUMMARY)).findFirst();
+        return service.statusOfRoot(rootRef).stream().filter(job -> job.stages().contains(Stage.STRUCTURE)
+                && !job.stages().contains(Stage.INDEX) && !job.stages().contains(Stage.SUMMARY)).findFirst();
     }
 
     /** A job's status in one sentence. */

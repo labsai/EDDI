@@ -53,7 +53,7 @@ the cascade actually finished:
 > steps that did not run. Some of the user's data is still there: re-run the
 > erasure and do not report it to the data subject as done. A cascade in which
 > every step succeeded answers **200** with an empty `failedSteps`.
-> Besides the step names above, `failedSteps` can also name `clusterStop`, `erasureTombstone`, `asyncWriteDrain`, `asyncWriteConversations`, `asyncWritePending`, `autoVaultedSecrets`, `deadLetters`, `logBuffer` and a participant by its name (`alerts`, `personalSpaceResources`, `configurationOwnership`, `conversationRatings`, `toolQuotas`, `documentSpend`, `documentJobs`, `libraryDocuments`, `libraryPendingBlobDeletes`, `groupOutcomes`, ...). The dead-letter purge runs in single-node mode too, not only in a cluster.
+> Besides the step names above, `failedSteps` can also name `clusterStop`, `erasureTombstone`, `asyncWriteDrain`, `asyncWriteConversations`, `asyncWritePending`, `autoVaultedSecrets`, `deadLetters`, `logBuffer` and a participant by its name (`alerts`, `personalSpaceResources`, `configurationOwnership`, `conversationRatings`, `toolQuotas`, `documentSpend`, `documentJobs`, `documentIndexChunks`, `libraryDocuments`, `libraryPendingBlobDeletes`, `groupOutcomes`, ...). The dead-letter purge runs in single-node mode too, not only in a cluster.
 >
 > The step names are `auditRewrite`, `inFlightConversations`, `runningGroupDiscussions`,
 > `userMemories`, `restrictionCache`, `conversationIdLookup`,
@@ -537,6 +537,20 @@ each of their conversations, and every node drains its asynchronous writers — 
     also carries a notice saying the sweeper retries them; the notice is left out when the pending count
     cannot be read at that moment. Re-run the erasure once the sweep has finished; it then
     reports `0` and completes
+23. **Document index chunks** (`documentIndexChunks`) — **permanently deleted**. The chunks of a
+    document in a document index ([rag.md](rag.md#indexing-and-semantic-search)) go with the document:
+    when a file is deleted — by the cascade, with the user's conversations, or by `libraryDocuments` — its
+    chunks are deleted from every document index by the file's reference, whatever owner they were written
+    under. A delete an index refuses at that moment is retried in the background a few times and logged as
+    an error if it never succeeds; it does not fail the step that deleted the file. The
+    `documentIndexChunks` participant runs after `libraryDocuments` and is the safety net for the personal
+    library: in every RAG configuration flagged `documentIndex` it deletes every chunk whose `sourceKey` is
+    the user's personal `doclib|<ownerKey>`, whatever a missed delete left there, and returns the
+    number of indexes it swept (a vector store does not count what a delete removed). An index that cannot
+    be listed or swept fails the step rather than reporting an erasure that did not happen. Retained team
+    documents keep their chunks. Index jobs are document jobs, which `documentJobs` stops first. The
+    export carries no section: a chunk is a derived copy of a document's text, and the documents are
+    exported with their own data.
 
 #### The erasure guarantee for asynchronously written data
 

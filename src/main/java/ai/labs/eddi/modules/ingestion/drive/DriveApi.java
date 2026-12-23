@@ -473,6 +473,7 @@ final class DriveApi {
                     throw new SourceException(new SourceError.Transient("The run's time budget was spent while "
                             + "authorising; the Google Drive API was not called"));
                 }
+                chargeDaily(units);
                 requests++;
                 DriveResponse response = transport.get(uri, credential, maxBytes);
                 if (response.tooLarge() || (response.status() >= 200 && response.status() < 300)) {
@@ -480,6 +481,11 @@ final class DriveApi {
                 }
                 failure = classify(response, clock.get());
             } catch (SourceException e) {
+                if (e.error() instanceof SourceError.BudgetSpent) {
+                    // Nothing was sent: not a throttle Drive asked for, so no cooldown is
+                    // shared and nothing is retried.
+                    throw e;
+                }
                 failure = e;
             }
             // Retry-After counts from the answer, not from after the waiting it caused.
@@ -594,9 +600,24 @@ final class DriveApi {
         for (;;) {
             Duration wait = quota.reserve(connection, units, clock.get());
             if (wait.isZero() || wait.isNegative()) {
-                return;
+                break;
             }
             waitWithinDeadline(wait, "this connection's Google Drive quota units are spent for the minute");
+        }
+    }
+
+    /**
+     * Takes {@code units} from the source's own daily ceiling, kept for the whole
+     * cluster. Not a throttle to wait out: when it is spent, nothing more goes
+     * today. Asked only for a request about to be sent — Drive counts one whether
+     * or not it succeeds, and one that never leaves costs nothing.
+     */
+    private void chargeDaily(int units) throws SourceException {
+        Optional<Duration> spent = quota.chargeDaily(context, units, clock.get());
+        if (spent.isPresent()) {
+            throw new SourceException(new SourceError.BudgetSpent("the source's daily Google Drive budget "
+                    + "(googleDrive.maxQuotaUnitsPerDay, " + context.source().getGoogleDrive().getMaxQuotaUnitsPerDay()
+                    + " units) is spent", spent.get()));
         }
     }
 
