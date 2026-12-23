@@ -817,6 +817,22 @@ scheme other than `http`/`https`, and reads at most
 `eddi.attachments.max-size-bytes`. The peer learns only that the URI could not be
 fetched, never why. See [A2A — file parts](a2a-protocol.md#file-parts).
 
+An **upload by URL** (`POST /conversations/{id}/attachments/from-url`, only with
+large uploads on — `eddi.attachments.large.max-size-bytes` above `0`) is the
+same case again: the caller chooses the URL. It is fetched through `OutboundHttp`
+with the `default` profile, so `SsrfPolicy.STRICT` applies to the URL and every
+redirect hop; only `http`/`https`; the body is capped at the large limit and
+written to the document work directory, whose disk budget it reserves first;
+the response's `Content-Type` is ignored and the file judged by its first bytes
+(PDF only by default); each user may run
+`eddi.attachments.large.max-concurrent-url-fetches-per-user` (1) fetches at once
+per instance. Both this limit and the disk budget are the instance's own: the
+user's storage quota is reserved only after the download, so it bounds what is
+stored, not what a user may be fetching on several instances at once. The URL is
+logged without its query. Large multipart uploads keep the 411 refusal of chunked
+bodies, and their body limit is raised for the upload route only. See
+[Large uploads](attachments-guide.md#large-uploads).
+
 Server-Side Request Forgery (SSRF) occurs when an attacker tricks a server-side application into making requests to internal services. EDDI prevents this with `UrlValidationUtils.validateUrl(url)`:
 
 > ### ⚠️ Configured outbound calls are a separate, opt-in case
