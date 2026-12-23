@@ -826,8 +826,10 @@ written to the document work directory, whose disk budget it reserves first;
 the response's `Content-Type` is ignored and the file judged by its first bytes
 (PDF only by default); each user may run
 `eddi.attachments.large.max-concurrent-url-fetches-per-user` (1) fetches at once
-per instance, so slow downloads cannot fill the work directory; the URL is logged
-without its query. Large multipart uploads keep the 411 refusal of chunked
+per instance. Both this limit and the disk budget are the instance's own: the
+user's storage quota is reserved only after the download, so it bounds what is
+stored, not what a user may be fetching on several instances at once. The URL is
+logged without its query. Large multipart uploads keep the 411 refusal of chunked
 bodies, and their body limit is raised for the upload route only. See
 [Large uploads](attachments-guide.md#large-uploads).
 

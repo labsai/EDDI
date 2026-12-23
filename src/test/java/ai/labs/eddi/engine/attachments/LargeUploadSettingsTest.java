@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Test;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Locale;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -79,6 +80,20 @@ class LargeUploadSettingsTest {
     @Test
     void offIgnoresTheOtherSettings() {
         assertDoesNotThrow(() -> new LargeUploadSettings(0, List.of(), 0, 0, 20 * MB).validate());
+    }
+
+    @Test
+    void typesAreNormalizedWhateverTheDefaultLocale() {
+        Locale before = Locale.getDefault();
+        try {
+            // In Turkish the lower case of I is a dotless i.
+            Locale.setDefault(Locale.forLanguageTag("tr-TR"));
+            LargeUploadSettings settings = new LargeUploadSettings(512 * MB, List.of("APPLICATION/PDF"), 1, 150, 20 * MB);
+            assertEquals(List.of("application/pdf"), settings.mimeTypes());
+            assertTrue(settings.allowsMime("APPLICATION/PDF"));
+        } finally {
+            Locale.setDefault(before);
+        }
     }
 
     @Test

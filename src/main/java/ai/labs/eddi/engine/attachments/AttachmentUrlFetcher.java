@@ -43,12 +43,13 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * actual — fails and its partial file is deleted.</li>
  * <li><b>Disk:</b> the cap is reserved from the work directory's byte budget
  * ({@code eddi.attachments.large.work-dir-max-bytes}) before the request is
- * sent, and given back when the download is closed.</li>
+ * sent, and given back when the download is closed and its file deleted; a file
+ * that cannot be deleted keeps its bytes reserved.</li>
  * <li><b>Per user:</b> at most
  * {@code eddi.attachments.large.max-concurrent-url-fetches-per-user} fetches at
  * once on this node, so one user cannot fill the work directory with slow
- * downloads. The quota reservation the store takes afterwards is the bound
- * across nodes.</li>
+ * downloads. Nothing bounds a user's fetches across nodes: the store reserves
+ * the quota only after the download, so it bounds what is stored.</li>
  * <li><b>Time:</b> {@code eddi.attachments.large.url-fetch-timeout-seconds} per
  * hop, four times that for the body.</li>
  * </ul>
@@ -186,7 +187,7 @@ public class AttachmentUrlFetcher {
             if (size > cap) {
                 throw new FetchRefused("The file is larger than the " + cap + " bytes this server accepts (eddi.attachments.large.max-size-bytes).");
             }
-            Download download = new Download(written, size, reservation);
+            Download download = new Download(written, size, workDir, reservation);
             handedOver = true;
             return download;
         } catch (FetchRefused e) {
@@ -200,21 +201,8 @@ public class AttachmentUrlFetcher {
             throw new FetchRefused(failureMessage(e, cap));
         } finally {
             if (!handedOver) {
-                deleteQuietly(target);
-                deleteQuietly(written);
-                reservation.close();
+                workDir.releaseAfterDeleting(reservation, target, written);
             }
-        }
-    }
-
-    private static void deleteQuietly(Path file) {
-        if (file == null) {
-            return;
-        }
-        try {
-            Files.deleteIfExists(file);
-        } catch (IOException e) {
-            LOGGER.warnf("Could not delete a partial URL download: %s", sanitize(e.getMessage()));
         }
     }
 
@@ -253,11 +241,13 @@ public class AttachmentUrlFetcher {
     public static final class Download implements AutoCloseable {
         private final Path path;
         private final long size;
+        private final DocumentWorkDir workDir;
         private final DocumentWorkDir.Reservation reservation;
 
-        Download(Path path, long size, DocumentWorkDir.Reservation reservation) {
+        Download(Path path, long size, DocumentWorkDir workDir, DocumentWorkDir.Reservation reservation) {
             this.path = path;
             this.size = size;
+            this.workDir = workDir;
             this.reservation = reservation;
         }
 
@@ -271,15 +261,7 @@ public class AttachmentUrlFetcher {
 
         @Override
         public void close() {
-            try {
-                Files.deleteIfExists(path);
-            } catch (IOException e) {
-                LOGGER.warnf("Could not delete a URL download: %s", sanitize(e.getMessage()));
-            } finally {
-                if (reservation != null) {
-                    reservation.close();
-                }
-            }
+            workDir.releaseAfterDeleting(reservation, path);
         }
     }
 

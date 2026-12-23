@@ -15,6 +15,7 @@ import ai.labs.eddi.engine.documents.DocumentWorkDir;
 import ai.labs.eddi.engine.documents.job.DocumentProcessing;
 import ai.labs.eddi.engine.documents.job.DocumentProcessing.Phase;
 import ai.labs.eddi.engine.documents.job.DocumentProcessing.Status;
+import ai.labs.eddi.engine.gdpr.erasure.ErasureGuard;
 import ai.labs.eddi.engine.httpclient.outbound.OutboundBlockedException;
 import ai.labs.eddi.engine.httpclient.outbound.OutboundHttp;
 import ai.labs.eddi.engine.httpclient.outbound.OutboundResponse;
@@ -54,6 +55,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
@@ -324,6 +326,86 @@ class RestAttachmentLargeUploadTest {
             assertEquals(201, response.getStatus());
             verify(processing).request("ref-large", CONVERSATION, OWNER);
             assertEquals("queued", body(response).get("processingState"));
+        }
+    }
+
+    /**
+     * A permanent delete records the conversation's tombstone, then removes its
+     * attachments. A file committed after that scan would survive the delete.
+     */
+    @Nested
+    class DeletedWhileStoring {
+
+        private ErasureGuard erasure;
+
+        @BeforeEach
+        void guardAndStore() throws Exception {
+            erasure = mock(ErasureGuard.class);
+            endpoint.erasureGuard = erasure;
+            when(policy.processOnUpload(AGENT, 3)).thenReturn(true);
+            when(store.store(any(InputStream.class), anyLong(), any(), any(), any(), any(), any(), any(), any())).thenAnswer(inv -> {
+                // The tombstone and the attachment scan happen while the bytes stream.
+                when(erasure.isConversationErased(CONVERSATION)).thenReturn(true);
+                return new Attachment("ref-late", "a.pdf", "application/pdf", 20_000, CONVERSATION);
+            });
+            when(store.store(any(byte[].class), any(), any(), any(), any(), any())).thenAnswer(inv -> {
+                when(erasure.isConversationErased(CONVERSATION)).thenReturn(true);
+                return new Attachment("ref-late", "a.pdf", "application/pdf", 500, CONVERSATION);
+            });
+            when(store.delete("ref-late", CONVERSATION)).thenReturn(true);
+        }
+
+        private void assertDropped(Response response) throws Exception {
+            assertEquals(404, response.getStatus(), String.valueOf(response.getEntity()));
+            assertEquals("CONVERSATION_NOT_FOUND", body(response).get("code"));
+            verify(store).delete("ref-late", CONVERSATION);
+            verify(processing, never()).request(any(), any(), any());
+            verify(store, never()).setPageCount(any(), anyInt());
+        }
+
+        @ParameterizedTest
+        @ValueSource(ints = {500, 20_000})
+        void aMultipartUploadIsRemovedAgain(int size) throws Exception {
+            Path file = pdfFile(size);
+
+            assertDropped(capture(a -> endpoint.uploadAttachment(CONVERSATION, upload(file, "a.pdf", "application/pdf"), null, a)));
+        }
+
+        @ParameterizedTest
+        @ValueSource(ints = {500, 20_000})
+        void anUploadByUrlIsRemovedAgain(int size) throws Exception {
+            byte[] pdf = Files.readAllBytes(pdfFile(size));
+            when(http.send(any(), any())).thenAnswer(inv -> {
+                Path target = workDir.directory().resolve("late-" + System.nanoTime() + ".part");
+                Files.write(target, pdf);
+                return new OutboundResponse<>(200, "OK", Map.of(), URI.create("https://files.example.com/a.pdf"), List.of(), target, false);
+            });
+
+            assertDropped(capture(a -> endpoint.uploadAttachmentFromUrl(CONVERSATION,
+                    new UrlUploadRequest("https://files.example.com/a.pdf", null), null, a)));
+        }
+
+        @Test
+        void anUnreadableTombstoneStoreKeepsNothing() throws Exception {
+            when(store.store(any(byte[].class), any(), any(), any(), any(), any()))
+                    .thenReturn(new Attachment("ref-late", "a.pdf", "application/pdf", 500, CONVERSATION));
+            when(erasure.isConversationErased(CONVERSATION)).thenThrow(new IllegalStateException("store down"));
+            Path file = pdfFile(500);
+
+            Response response = capture(a -> endpoint.uploadAttachment(CONVERSATION, upload(file, "a.pdf", "application/pdf"), null, a));
+
+            assertEquals(503, response.getStatus(), String.valueOf(response.getEntity()));
+            verify(store).delete("ref-late", CONVERSATION);
+        }
+
+        @Test
+        void aFileThatCannotBeRemovedIsNotReportedAsDropped() throws Exception {
+            when(store.delete("ref-late", CONVERSATION)).thenThrow(new IAttachmentStore.AttachmentStoreException("down"));
+            Path file = pdfFile(500);
+
+            Response response = capture(a -> endpoint.uploadAttachment(CONVERSATION, upload(file, "a.pdf", "application/pdf"), null, a));
+
+            assertEquals(500, response.getStatus(), String.valueOf(response.getEntity()));
         }
     }
 

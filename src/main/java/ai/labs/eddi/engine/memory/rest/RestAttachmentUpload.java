@@ -16,6 +16,7 @@ import ai.labs.eddi.engine.attachments.blob.StreamedUpload;
 import ai.labs.eddi.engine.documents.DocumentStructureService;
 import ai.labs.eddi.engine.documents.job.DocumentProcessing;
 import ai.labs.eddi.engine.documents.job.DocumentProcessing.Status;
+import ai.labs.eddi.engine.gdpr.erasure.ErasureGuard;
 import ai.labs.eddi.engine.memory.descriptor.IConversationDescriptorStore;
 import ai.labs.eddi.engine.memory.descriptor.model.ConversationDescriptor;
 import ai.labs.eddi.engine.org.OrgBound;
@@ -141,6 +142,13 @@ public class RestAttachmentUpload {
      */
     @Inject
     DocumentUploadPolicy uploadPolicy;
+
+    /**
+     * Where a permanent delete records that it has begun; {@code null} (direct
+     * construction): not asked.
+     */
+    @Inject
+    ErasureGuard erasureGuard;
 
     @Inject
     public RestAttachmentUpload(IAttachmentStore attachmentStore,
@@ -287,6 +295,11 @@ public class RestAttachmentUpload {
 
                 Attachment attachment = attachmentStore.store(
                         bytes, mimeType, fileName, conversationId, safeTenantId, ownerUserId);
+                Response dropped = dropIfDeleted(attachment, conversationId);
+                if (dropped != null) {
+                    asyncResponse.resume(dropped);
+                    return;
+                }
                 recordPageCount(attachment, bytes);
 
                 LOGGER.infof("Attachment uploaded for conversation '%s': %s (%s, %d bytes) → %s",
@@ -466,6 +479,10 @@ public class RestAttachmentUpload {
         try {
             byte[] bytes = Files.readAllBytes(download.path());
             Attachment attachment = attachmentStore.store(bytes, detected, fileName, conversationId, tenantId, ownerUserId);
+            Response dropped = dropIfDeleted(attachment, conversationId);
+            if (dropped != null) {
+                return dropped;
+            }
             recordPageCount(attachment, bytes);
             LOGGER.infof("Attachment fetched by URL for conversation '%s': %s (%s, %d bytes) → %s", sanitize(conversationId),
                     sanitize(fileName), attachment.mimeType(), attachment.sizeBytes(), attachment.storageRef());
@@ -485,6 +502,52 @@ public class RestAttachmentUpload {
         } catch (IResourceStore.ResourceNotFoundException e) {
             return false;
         }
+    }
+
+    /**
+     * The fence against a permanent delete that runs while a file is stored, asked
+     * after the store committed: the delete records the conversation's tombstone
+     * before it scans for attachments, so a file the scan could miss is committed
+     * after the tombstone, and is removed here.
+     *
+     * @return {@code null} when the file stays; else the answer to send
+     */
+    private Response dropIfDeleted(Attachment attachment, String conversationId) {
+        if (erasureGuard == null) {
+            return null;
+        }
+        boolean deleted;
+        boolean unknown = false;
+        try {
+            deleted = erasureGuard.isConversationErased(conversationId);
+        } catch (RuntimeException e) {
+            LOGGER.warnf("Could not check whether conversation '%s' is being deleted; the uploaded file is removed: %s",
+                    sanitize(conversationId), sanitize(e.getMessage()));
+            deleted = true;
+            unknown = true;
+        }
+        if (!deleted) {
+            return null;
+        }
+        try {
+            attachmentStore.delete(attachment.storageRef(), conversationId);
+        } catch (IAttachmentStore.AttachmentStoreException | RuntimeException e) {
+            LOGGER.errorf(e, "Attachment %s of conversation '%s', stored while the conversation was being deleted, could not be removed",
+                    attachment.storageRef(), sanitize(conversationId));
+            return Response.status(Response.Status.INTERNAL_SERVER_ERROR)
+                    .entity(Map.of("error", "The conversation is being deleted and the uploaded file could not be removed",
+                            "code", "ATTACHMENT_UPLOAD_FAILED"))
+                    .build();
+        }
+        if (unknown) {
+            return Response.status(Response.Status.SERVICE_UNAVAILABLE)
+                    .entity(Map.of("error", "The upload could not be verified; try again", "code", "ATTACHMENT_UPLOAD_FAILED"))
+                    .build();
+        }
+        LOGGER.infof("Conversation '%s' was deleted while a file was stored for it; the file is removed", sanitize(conversationId));
+        return Response.status(Response.Status.NOT_FOUND)
+                .entity(Map.of("error", "The conversation was deleted while the file was being stored", "code", "CONVERSATION_NOT_FOUND"))
+                .build();
     }
 
     /**
@@ -521,6 +584,10 @@ public class RestAttachmentUpload {
                     QuotaMode.LARGE_PER_USER);
         } catch (IAttachmentStore.AttachmentStoreException e) {
             return storeRefused(e, conversationId);
+        }
+        Response dropped = dropIfDeleted(attachment, conversationId);
+        if (dropped != null) {
+            return dropped;
         }
         LOGGER.infof("Large attachment uploaded for conversation '%s': %s (%s, %d bytes) → %s", sanitize(conversationId),
                 sanitize(fileName), attachment.mimeType(), attachment.sizeBytes(), attachment.storageRef());

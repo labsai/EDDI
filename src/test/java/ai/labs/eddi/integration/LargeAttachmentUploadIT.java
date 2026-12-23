@@ -153,7 +153,7 @@ class LargeAttachmentUploadIT extends BaseIntegrationIT {
         String conversationId = conversationWithProcessingOnUpload();
 
         // 1. The large PDF: streamed, stored, processed, its outline read back.
-        Response uploaded = upload(conversationId, pdf, "large.pdf", "application/pdf");
+        Response uploaded = upload(conversationId, pdf, "application/pdf");
         assertEquals(201, uploaded.statusCode(), uploaded.asString());
         assertEquals(Files.size(pdf), uploaded.jsonPath().getLong("sizeBytes"));
         String storageRef = uploaded.jsonPath().getString("storageRef");
@@ -169,7 +169,7 @@ class LargeAttachmentUploadIT extends BaseIntegrationIT {
         // 2. A large file that is not a PDF: refused after its first bytes, nothing
         // stored.
         int before = attachmentCount(conversationId);
-        Response png = upload(conversationId, notPdf, "large.png", "image/png");
+        Response png = upload(conversationId, notPdf, "image/png");
         assertEquals(400, png.statusCode(), png.asString());
         assertEquals("ATTACHMENT_TYPE_NOT_ALLOWED", png.jsonPath().getString("code"));
         assertEquals(before, attachmentCount(conversationId));
@@ -193,8 +193,8 @@ class LargeAttachmentUploadIT extends BaseIntegrationIT {
         ExecutorService pool = Executors.newFixedThreadPool(2);
         try {
             List<Callable<Response>> both = new ArrayList<>();
-            both.add(() -> upload(other, pdf, "a.pdf", "application/pdf"));
-            both.add(() -> upload(other, pdf, "b.pdf", "application/pdf"));
+            both.add(() -> upload(other, pdf, "application/pdf"));
+            both.add(() -> upload(other, pdf, "application/pdf"));
             List<Integer> statuses = new ArrayList<>();
             List<String> bodies = new ArrayList<>();
             for (Future<Response> result : pool.invokeAll(both)) {
@@ -225,7 +225,7 @@ class LargeAttachmentUploadIT extends BaseIntegrationIT {
         return last;
     }
 
-    private static Response upload(String conversationId, Path file, String name, String type) {
+    private static Response upload(String conversationId, Path file, String type) {
         RequestSpecification request = given().multiPart("file", file.toFile(), type);
         return request.post("/conversations/" + conversationId + "/attachments");
     }

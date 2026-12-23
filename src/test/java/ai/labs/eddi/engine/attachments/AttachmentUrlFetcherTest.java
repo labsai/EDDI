@@ -151,6 +151,36 @@ class AttachmentUrlFetcherTest {
         }
 
         @Test
+        void aDownloadThatCannotBeDeletedKeepsItsDiskBudgetUntilItIsGone() throws Exception {
+            // A directory with something in it cannot be deleted, on any file system.
+            Path stuck = Files.createDirectories(workDir.directory().resolve("stuck.part"));
+            Path inside = Files.writeString(stuck.resolve("open"), "x");
+            when(http.send(any(), any())).thenAnswer(invocation -> response(200, stuck));
+
+            fetcher.fetch(URI.create("https://files.example.com/a.pdf")).close();
+
+            assertEquals(LARGE_MAX, workDir.usedBytes(), "the bytes are still on disk, so they stay accounted for");
+
+            Files.delete(inside);
+            workDir.reserve(1, Duration.ZERO).close();
+            assertFalse(Files.exists(stuck), "the next reservation retries the deletion");
+        }
+
+        @Test
+        void aRefusedDownloadThatCannotBeDeletedKeepsItsDiskBudgetToo() throws Exception {
+            Path stuck = Files.createDirectories(workDir.directory().resolve("stuck.part"));
+            Path inside = Files.writeString(stuck.resolve("open"), "x");
+            when(http.send(any(), any())).thenAnswer(invocation -> response(404, stuck));
+
+            assertThrows(FetchRefused.class, () -> fetcher.fetch(URI.create("https://files.example.com/a.pdf")));
+
+            assertEquals(LARGE_MAX, workDir.usedBytes());
+
+            Files.delete(inside);
+            workDir.reserve(1, Duration.ZERO).close();
+        }
+
+        @Test
         void aBlockedAddressIsRefusedAndLeavesNothing() throws Exception {
             when(http.send(any(), any())).thenThrow(new OutboundBlockedException("Blocked: 169.254.169.254 is link-local"));
 

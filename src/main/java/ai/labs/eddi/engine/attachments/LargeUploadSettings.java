@@ -163,7 +163,9 @@ public class LargeUploadSettings {
      * Whether {@code mime} (any case, parameters ignored) may be uploaded large.
      */
     public boolean allowsMime(String mime) {
-        return mime != null && mimeTypes.contains(MimeValidator.normalize(mime));
+        // Lower-cased here first: MimeValidator.normalize lower-cases with the
+        // default locale, which in Turkish turns I into a dotless i.
+        return mime != null && mimeTypes.contains(MimeValidator.normalize(mime.toLowerCase(Locale.ROOT)));
     }
 
     public int maxConcurrentUrlFetchesPerUser() {
@@ -184,6 +186,6 @@ public class LargeUploadSettings {
             return List.of();
         }
         return mimeTypes.stream().filter(Objects::nonNull).map(String::strip).filter(value -> !value.isEmpty())
-                .map(value -> MimeValidator.normalize(value).toLowerCase(Locale.ROOT)).distinct().toList();
+                .map(value -> MimeValidator.normalize(value.toLowerCase(Locale.ROOT))).distinct().toList();
     }
 }
