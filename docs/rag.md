@@ -718,10 +718,12 @@ is edited first.
 }
 ```
 
-`documentIndex` is `false` when absent (it is not written back for an ordinary knowledge base). In this
-version nothing writes document chunks yet and no LLM task can name an index (`documents.index.rag` is not
-available yet, see [langchain.md](langchain.md#documents-documents)); the flag, its refusals and the
-storage rules are in place first, so an index created now is already separated when indexing ships.
+`documentIndex` is `false` when absent (it is not written back for an ordinary knowledge base). An LLM task
+names the index its documents are indexed in with `documents.index.rag` (a RAG configuration id or URI;
+see [langchain.md](langchain.md#documents-documents)); a task that names none uses the deployment's
+`eddi.documents.index.default-rag`, and with neither, `searchDocument` stays lexical. How a document gets
+into the index and how it is searched is in [Indexing and semantic search](#indexing-and-semantic-search)
+below.
 
 **Eligible.** A configuration flagged `documentIndex` must also:
 
@@ -729,7 +731,9 @@ storage rules are in place first, so an index created now is already separated w
 - use a vector store that filters and deletes by metadata: `pgvector`, `elasticsearch`, `qdrant`,
   `chroma`, `in-memory` (lost on restart; for development), or `mongodb-atlas` **with an explicit
   `collectionName`** whose vector index declares `metadata.kbId`, `metadata.sourceKey` and
-  `metadata.documentId` as filter fields — an Atlas default collection is refused,
+  `metadata.documentId` as filter fields — an Atlas default collection is refused. Declare
+  `metadata.page` too: a search of named pages (`report.pdf#p40-80`) filters by it, and without it
+  such a search fails in the index and is answered lexically,
 - have no ingestion `sources`, and refuse `POST /ragstore/rags/{id}/ingest` (`400`): an index holds document chunks only.
 
 **Refused, in every direction:**
@@ -741,7 +745,7 @@ storage rules are in place first, so an index created now is already separated w
 | A RAG configuration is deleted | the configuration (or the version) `eddi.documents.index.default-rag` names (`400`): change the property first, since a node refuses to start while it names a configuration that does not exist |
 | A RAG configuration's explicit location is set | a document index may not share its `table`/`collectionName`/`indexName` with any other knowledge base, and no knowledge base may take the location of a document index — even when you may edit both |
 | A workflow is created or updated | a RAG step whose configuration is a document index (`400`, naming the step) — whether the version the step pins is one or the configuration's current version is, so pinning an earlier, ordinary version of a promoted index is refused too. This also covers an LLM task's `knowledgeBases` and `enableWorkflowRag`, which only ever reach the workflow's own RAG steps |
-| An LLM task is saved (once `documents.index.rag` is available) | a `documents.index.rag` that names a missing configuration, an ordinary knowledge base or an ineligible index |
+| An LLM task is saved | a `documents.index.rag` that names a missing configuration, an ordinary knowledge base or an ineligible index |
 | EDDI starts | an `eddi.documents.index.default-rag` ([configuration-reference.md](configuration-reference.md#documents)) that names a missing or ineligible configuration: startup fails with the reason |
 | At runtime | retrieval skips a workflow RAG step whose configuration is a document index — at the version the step pins or at its current version (one WARN per step, and a `rag:trace` entry with `"skipped": "documentIndex"`); a step whose configuration's current version cannot be determined is not searched (a `rag:trace` error entry). Every write of document chunks re-checks eligibility first, and a write into an in-memory index that holds vectors of another embedding configuration (a `${vars:…}` model that changed, say) is refused rather than replacing the store and its other documents |
 
@@ -751,6 +755,46 @@ tags that server code sets and no caller can choose: `kbId = doclib:<ragConfigId
 delete one), `sourceKey = doclib|<ownerKey>` (whose document it is) and `documentId` = the stored
 attachment's reference. pgvector's `(documentId, sourceKey)` index serves the owner filter. A document's
 chunks are deleted by `documentId`, whatever their owner, so a change of owner leaves nothing behind.
+
+#### Indexing and semantic search
+
+**When a document is indexed.** The first `searchDocument` of a PDF, by a task that has an index, asks for
+a background **index job** (stages `OUTLINE`, `STRUCTURE`, `INDEX`) acting as the conversation's user, and
+answers lexically meanwhile — saying so in its first line. The job reads the document a window of pages at
+a time (windows a reading job stored already are skipped), then embeds the stored text of each page, one
+chunk set per page, with the page as chunk metadata. Image captions and summaries are not indexed yet.
+Once the job is `READY` (or `PARTIAL`: the pages of windows it could not read are not indexed, and the
+answer names the pages searched), every later search of that document by a task with the same index is
+**semantic** and its first line says `Semantic search`. A failed index job is reported and not retried by
+a search; the document itself stays readable and searchable lexically.
+
+**Before every write** the job reads the index's configuration again and refuses if it is no longer
+eligible (the job fails, the document's own reading job does not); it reads the root's owner and refuses if
+it is no longer the owner the job was asked for; it asks the document spend gate to admit the window's
+estimated embedding cost, after admitting the whole document's estimate once (`eddi.documents.spend.*`: a
+daily ceiling puts the job back in the queue for tomorrow — counted as an attempt once a window was
+embedded, so a document that always outruns the ceiling ends `FAILED` — and the tenant budget fails it) and charges what the provider reports afterwards; and it heartbeats,
+so a deleted root or an erased user stops it. A run that stops early removes the chunks it added; the next
+claim starts again from the first window. Embedding the **query** of a search is not metered, as ordinary
+retrieval's query is not.
+
+**Whose key.** The filter of a search is built by the server only: the index's `doclib:` tag,
+`documentId` = the root, and `sourceKey = doclib|<ownerKey>` of the **root's** owner — never the asking
+conversation's. A conversation the document was shared with searches under the owner's key. The model
+supplies the query string and nothing else. Pages named with the file (`report.pdf#p641-1200`) bound the
+query itself (`page` between the two), so better pages elsewhere cannot crowd the range out.
+
+**Owner changes and deletion.** When a root is deleted, its chunks are deleted by `documentId` from every
+document index (retried in the background, a few times, if the document is busy or an index cannot be
+reached). That covers a library document too, however it goes: its retention ran out, the purge after its
+grace period, or an erasure. When a root changes owner (saved to a personal library, added to a team's, or
+moved between libraries), its chunks are deleted the same way, so no search under the previous owner's key
+finds them, and the index is asked for again for the new owner; until that job is ready, search is lexical
+and says so. In this version a background job cannot read a library document, so a library document is not
+re-indexed and its search stays lexical. Removing a document from a library deletes no chunks — it can be
+restored — but while it is removed no conversation can read or search it. A GDPR erasure sweeps every
+document index for chunks under the user's personal `doclib|<ownerKey>`
+([gdpr-compliance.md](gdpr-compliance.md)).
 
 ## Ingestion Sources
 
