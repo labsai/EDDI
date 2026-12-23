@@ -19,3 +19,14 @@ erasure and finished after it put the grant, or the erased name, back.
 Not covered: name and description are still last-write-wins between two editors.
 [GDPR compliance](../gdpr-compliance.md) names what an erasure can still miss, a configuration newly
 created for or shared with the erased user.
+
+## fix(gdpr): an erasure no longer hangs behind a stalled log write (2026-12-23)
+
+**Repo:** EDDI (`fix/concurrent-config-writes`), issue 1574
+
+Erasure waited without limit for the log flush in progress, so one stalled database connection held
+it open. [`BoundedLogStore`](../../src/main/java/ai/labs/eddi/engine/runtime/BoundedLogStore.java) now
+waits up to 8 seconds, below the 10 seconds a replica has to answer the cluster stop. After that the
+entries still in memory are rewritten, the user is marked as erased, and the step is reported:
+`logBuffer` in `failedSteps`, or `clusterStop` for another replica. Re-run the erasure once the
+database answers.

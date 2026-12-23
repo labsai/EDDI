@@ -189,7 +189,13 @@ each of their conversations, and every node drains its asynchronous writers — 
    that restarts during the hour (or was not running when the cluster stop went
    out) has no mark, so a log entry it writes for that user afterward reaches the
    database with the raw id. Re-run the erasure if a replica restarted within the
-   hour; the persisted-log sweep (step 13) pseudonymises what reached the database.
+   hour.
+   A write of log entries that is already on its way to the database is waited for
+   up to 8 seconds. When it takes longer (a stalled connection), the entries held
+   in memory are rewritten all the same and the step fails: `logBuffer` appears in
+   `failedSteps`, or `clusterStop` when it was another replica. The entries of
+   that write may still be stored with the raw id, so re-run the erasure once the
+   database answers again; the persisted-log sweep (step 13) pseudonymises what reached the database.
    Every replica lists its stop steps (`stopSteps`, a failed one included and
    reported as an error) in its `gdpr-stop` reply; a reply that lacks one of the erasing node's steps — a replica of an
    older release, which has no `logBuffer` step — fails `clusterStop`, even when it
