@@ -2346,7 +2346,7 @@ monthly cost budget are described with the settings above; three more are off un
 - **Images count per call.** A native image embedding or a caption reports no tokens, so each is taken
   to cost `mediaCostPerItemUsd` (`0.01` unless set) against every dollar ceiling: two calls per image
   under `BOTH`. The ceiling is checked and reserved for all of an image's calls before the first is
-  made, and only the calls that ran are charged. An image whose calls cost more than a whole run or day
+  made, and only the calls the provider answered are charged. An image whose calls cost more than a whole run or day
   ceiling is never sent. If a call fails after others of the same image succeeded (a companion model
   refused on a later step, or a failed text embedding), the image is not stored, but the calls that were
   answered are charged; the call that failed is not.
@@ -2401,8 +2401,9 @@ monthly cost budget are described with the settings above; three more are off un
     or over a lowered `maxMediaBytes`, and a changed Drive image after the current version withdrew
     media, are removed while the source is listed, without a download or a provider call. That takes a
     listing run (a cron fire or **Run now**); a continuation lists nothing, and a spent Drive unit
-    ceiling postpones the listing. A Drive listing gives no size to compare: a Drive file that changed to
-    one over `maxMediaBytes` is removed when it is downloaded, so a spent ceiling holds that one.
+    ceiling postpones the listing. A Drive image that grew over `maxMediaBytes` is not downloaded
+    either: the change feed queues its deletion, and a full listing counts it as missing
+    (`tombstoneAfterMissedRuns`).
   - **Per-run budget:** no `resumeAfter`, and no continuation is armed for what is queued — it would drain on the same
     exhausted ceiling, since continuations count against the run that queued their work. One is armed
     only while a queued document waits for a retry (a deletion in its backoff, which costs nothing);
