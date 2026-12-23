@@ -6,7 +6,7 @@ import { Button } from "@eddi/ui";
 import { Input } from "@eddi/app-kit/components/ui/input";
 import { AgentPicker } from "@eddi/app-kit/components/shared/agent-picker";
 import { OutputMatchBuilder } from "./output-match-builder";
-import { alertErrorCode, useSaveAlertRule, useTestAlertRule } from "@/hooks/use-alerts";
+import { alertErrorCode, useReloadAlertRule, useSaveAlertRule, useTestAlertRule } from "@/hooks/use-alerts";
 import { isApiError } from "@eddi/app-kit/lib/api-client";
 import { ruleProblems, throttleProblems } from "@/lib/alert-rules";
 import {
@@ -45,6 +45,9 @@ export function AlertRuleEditor({ initial, isAdmin, onDone }: AlertRuleEditorPro
   const [rule, setRule] = useState<AlertRule>(initial);
   const save = useSaveAlertRule();
   const test = useTestAlertRule();
+  const reload = useReloadAlertRule();
+  /** The server holds a newer version than the one being edited. */
+  const [outdated, setOutdated] = useState(false);
   const [testResults, setTestResults] = useState<TestDelivery[] | null>(null);
   const problems = ruleProblems(rule);
   const throttleInvalid = throttleProblems(rule.throttle);
@@ -109,7 +112,20 @@ export function AlertRuleEditor({ initial, isAdmin, onDone }: AlertRuleEditorPro
       toast.success(t("alerts.saved", "Alert rule saved."));
       onDone();
     } catch (err) {
-      toast.error(explain(err));
+      // The edits stay on screen until the user asks for the current rule.
+      if (alertErrorCode(err) === "RULE_MODIFIED") setOutdated(true);
+      else toast.error(explain(err));
+    }
+  };
+
+  const doReload = async () => {
+    if (!rule.id) return;
+    try {
+      setRule(await reload.mutateAsync(rule.id));
+      setTestResults(null);
+      setOutdated(false);
+    } catch {
+      toast.error(t("alerts.reloadFailed", "The current rule could not be loaded. It may have been deleted."));
     }
   };
 
@@ -441,6 +457,20 @@ export function AlertRuleEditor({ initial, isAdmin, onDone }: AlertRuleEditorPro
             </li>
           ))}
         </ul>
+      )}
+
+      {outdated && (
+        <div role="alert" className="space-y-2 rounded-lg border border-destructive/40 bg-destructive/5 p-3 text-sm" data-testid="alert-rule-outdated">
+          <p>
+            {t(
+              "alerts.outdated",
+              "This rule was changed by someone else while you were editing it, so your version was not saved. Loading the current rule replaces your changes here.",
+            )}
+          </p>
+          <Button size="sm" variant="outline" onClick={() => void doReload()} disabled={reload.isPending} data-testid="alert-rule-reload">
+            {t("alerts.loadCurrent", "Load the current rule")}
+          </Button>
+        </div>
       )}
 
       <div className="flex flex-wrap justify-end gap-2">

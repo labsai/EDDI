@@ -6751,6 +6751,9 @@
     "replyRatings": "Rated replies: {{n}} (shown at their steps below)"
   },
   "alerts": {
+    "outdated": "This rule was changed by someone else while you were editing it, so your version was not saved. Loading the current rule replaces your changes here.",
+    "loadCurrent": "Load the current rule",
+    "reloadFailed": "The current rule could not be loaded. It may have been deleted.",
     "acknowledge": "Acknowledge",
     "acknowledgeAll": "Acknowledge everything here",
     "acknowledgeFailed": "The alert could not be acknowledged.",

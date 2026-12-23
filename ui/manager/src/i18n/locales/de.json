@@ -6751,6 +6751,9 @@
     "replyRatings": "Bewertete Antworten: {{n}} (unten bei ihren Schritten)"
   },
   "alerts": {
+    "outdated": "Diese Regel wurde geändert, während Sie sie bearbeitet haben. Ihre Version wurde deshalb nicht gespeichert. Wenn Sie die aktuelle Regel laden, werden Ihre Änderungen hier ersetzt.",
+    "loadCurrent": "Aktuelle Regel laden",
+    "reloadFailed": "Die aktuelle Regel konnte nicht geladen werden. Möglicherweise wurde sie gelöscht.",
     "acknowledge": "Bestätigen",
     "acknowledgeAll": "Alles hier bestätigen",
     "acknowledgeFailed": "Der Alarm konnte nicht bestätigt werden.",

@@ -59,3 +59,27 @@ between the look and the delete lost its key.
 looks again after the delete and puts back every key a deployment has started to use, or all of them
 when the second look fails. Still open, and listed in [Agent signing](../agent-signing.md): an older
 version that another node is loading during both looks, or that is deployed after the key is gone.
+
+## feat(alerts): alert rules carry a version, and a stale save is refused (2026-12-23)
+
+**Repo:** EDDI (`fix/concurrent-config-writes`), issue 1743
+
+Two people editing one alert rule silently overwrote each other; an editor left open could switch a
+rule back on that a colleague had switched off.
+
+- `AlertRule` has a `version`, set by the server and counted up on every save in one conditional
+  write on MongoDB and PostgreSQL. A `PUT /alerts/rules/{ruleId}` from an older version answers
+  `409 RULE_MODIFIED`.
+- **Existing clients keep working:** a `PUT` without `version` replaces whatever is stored, as before.
+  Rules stored by an older release read as version `0`; nothing is migrated.
+- A GDPR erasure that takes a name off a rule counts the version up, so an update in flight cannot
+  bring the name back.
+- The Manager's rule editor, for every source including agent health, sends the version. On the `409`
+  it keeps the edits on screen and offers **Load the current rule**
+  ([`alert-rule-editor.tsx`](../../ui/manager/src/components/alerts/alert-rule-editor.tsx)).
+
+See [Alerts](../alerts.md).
+
+```decision-log
+| 2026-12-23 | An alert-rule `PUT` without a `version` keeps replacing the stored rule | API clients written before the field existed send none and must keep working (issue 1743) | Refusing it with `400` or `409`; an `If-Match` header as the model price catalog has: the rule is read and sent back whole, so the field travels with it |
+```

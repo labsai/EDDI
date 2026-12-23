@@ -6751,6 +6751,9 @@
     "replyRatings": "已评价回复：{{n}}（显示在下方对应步骤）"
   },
   "alerts": {
+    "outdated": "您编辑此规则时，其他人已对其进行了更改，因此您的版本未保存。加载当前规则会替换您在此处所做的更改。",
+    "loadCurrent": "加载当前规则",
+    "reloadFailed": "无法加载当前规则。它可能已被删除。",
     "acknowledge": "确认",
     "acknowledgeAll": "确认此处全部",
     "acknowledgeFailed": "无法确认该告警。",

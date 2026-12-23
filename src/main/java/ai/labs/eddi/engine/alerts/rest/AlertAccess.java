@@ -186,8 +186,7 @@ public class AlertAccess {
         boolean admin = hasAdminRole();
         List<DeliveryTarget> targets = rule.delivery().stream()
                 .map(t -> t != null && t.type() == DeliveryTarget.DeliveryType.SLACK ? t.withAdminAdmitted(admin) : t).toList();
-        return new AlertRule(rule.id(), rule.name(), rule.enabled(), rule.scope(), rule.source(), rule.condition(), targets, rule.throttle(),
-                rule.digest(), rule.createdBy(), rule.createdAt(), rule.updatedBy(), rule.updatedAt());
+        return rule.withDelivery(targets);
     }
 
     /** May the caller see or act on this event? */
@@ -218,8 +217,7 @@ public class AlertAccess {
                     ? masked
                     : new DeliveryTarget(masked.type(), masked.channelId(), masked.url(), null, masked.urlConfigured(), masked.targetId());
         }).toList();
-        return new AlertRule(rule.id(), rule.name(), rule.enabled(), rule.scope(), rule.source(), rule.condition(), targets, rule.throttle(),
-                rule.digest(), rule.createdBy(), rule.createdAt(), rule.updatedBy(), rule.updatedAt());
+        return rule.withDelivery(targets);
     }
 
     static String blankToNull(String value) {

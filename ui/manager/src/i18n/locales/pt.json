@@ -6807,6 +6807,9 @@
     "replyRatings": "Respostas avaliadas: {{n}} (mostradas nas etapas abaixo)"
   },
   "alerts": {
+    "outdated": "Esta regra foi alterada por outra pessoa enquanto você a editava, por isso sua versão não foi salva. Carregar a regra atual substitui as alterações feitas aqui.",
+    "loadCurrent": "Carregar a regra atual",
+    "reloadFailed": "Não foi possível carregar a regra atual. Ela pode ter sido excluída.",
     "acknowledge": "Confirmar",
     "acknowledgeAll": "Confirmar tudo aqui",
     "acknowledgeFailed": "Não foi possível confirmar o alerta.",

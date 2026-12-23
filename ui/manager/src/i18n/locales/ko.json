@@ -6751,6 +6751,9 @@
     "replyRatings": "평가된 답변: {{n}}(아래 해당 단계에 표시)"
   },
   "alerts": {
+    "outdated": "편집하는 동안 다른 사용자가 이 규칙을 변경하여 내 버전이 저장되지 않았습니다. 현재 규칙을 불러오면 여기에서 변경한 내용이 대체됩니다.",
+    "loadCurrent": "현재 규칙 불러오기",
+    "reloadFailed": "현재 규칙을 불러올 수 없습니다. 삭제되었을 수 있습니다.",
     "acknowledge": "확인",
     "acknowledgeAll": "여기 있는 모든 항목 확인",
     "acknowledgeFailed": "알림을 확인 처리할 수 없습니다.",

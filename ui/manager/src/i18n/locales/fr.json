@@ -6807,6 +6807,9 @@
     "replyRatings": "Réponses évaluées : {{n}} (affichées à leurs étapes ci-dessous)"
   },
   "alerts": {
+    "outdated": "Cette règle a été modifiée par quelqu'un d'autre pendant que vous l'éditiez ; votre version n'a donc pas été enregistrée. Charger la règle actuelle remplace vos modifications ici.",
+    "loadCurrent": "Charger la règle actuelle",
+    "reloadFailed": "La règle actuelle n'a pas pu être chargée. Elle a peut-être été supprimée.",
     "acknowledge": "Acquitter",
     "acknowledgeAll": "Tout acquitter ici",
     "acknowledgeFailed": "L'alerte n'a pas pu être acquittée.",
