@@ -505,6 +505,25 @@
     "rerunOnlyLast": "Solo se puede volver a ejecutar el último turno."
   },
   "groups": {
+    "groupTargets": {
+      "title": "Iniciar el debate de otro equipo",
+      "hint": "Los miembros pueden pasar una pregunta a uno de estos equipos. Ese equipo la debate con su propio presupuesto y devuelve su respuesta.",
+      "needs": "Además, cada agente miembro necesita tener activadas las herramientas integradas, entre ellas delegate_to_group, y la persona de la conversación debe poder usar el otro equipo.",
+      "off": "Aún no tiene efecto: active primero los agentes dinámicos y la delegación en «Editar nombre, miembros y ajustes».",
+      "none": "No hay ningún equipo indicado, así que los miembros no pueden iniciar el debate de otro equipo.",
+      "label": "Equipos que los miembros pueden iniciar",
+      "add": "Añadir un equipo…",
+      "noMore": "No hay más equipos que añadir",
+      "remove": "Quitar {{name}}",
+      "unknown": "No está entre los equipos que usted puede ver",
+      "self": "Es el propio equipo: sus miembros no pueden iniciarlo desde su propio debate.",
+      "loading": "Cargando equipos…",
+      "error": "No se pudo cargar la lista de equipos.",
+      "forbidden": "No tiene permiso para ver la lista de equipos, así que no se puede añadir ninguno aquí.",
+      "limit": "Como máximo {{max}} equipos.",
+      "wait": "Los miembros esperan al otro equipo hasta {{wait}} segundos, pero su propio turno termina a los {{turn}} segundos. Ponga el tiempo de espera de delegación por debajo del tiempo del turno; si no, la respuesta llega tarde.",
+      "summary": "Puede iniciar equipos"
+    },
     "attachmentConfig": {
       "title": "Los miembros pueden compartir archivos",
       "hint": "Ofrece a los miembros la herramienta shareWithGroup, que entrega un archivo de su propia conversación a la discusión. Cada agente miembro debe además permitir pasar archivos a delegados en su sección Documentos. Un archivo se rechaza mientras el grupo tenga un miembro HUMAN que no sea su propietario.",

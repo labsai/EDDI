@@ -25,6 +25,7 @@ import { useDeleteGroup, useDeleteGroupWithMembers, useUpdateGroup } from "../..
 import { offerEndMemberConversations } from "../../hooks/use-end-member-conversations";
 import { CatalogListingToggle } from "../shared/catalog-listing-toggle";
 import { GroupAdvancedEditor } from "./group-advanced-editor";
+import { useGroupOptions } from "../../hooks/use-group-options";
 import { DOCUMENT_SPLIT_DEFAULTS, MEMBER_SHARING_DEFAULT_MAX } from "../../lib/group-document-split";
 import { GroupHitlEditor } from "./group-hitl-editor";
 import { GroupPhaseEditor } from "./group-phase-editor";
@@ -666,6 +667,9 @@ export function GroupConfigPanel({
                     value={config.dynamicAgents.allowedDelegationTargets!.join(", ")}
                   />
                 )}
+                {(config.dynamicAgents.allowedGroupTargets?.length ?? 0) > 0 && (
+                  <GroupTargetsRow ids={config.dynamicAgents.allowedGroupTargets!} />
+                )}
               </>
             )}
             <InfoRow
@@ -942,6 +946,19 @@ export function GroupConfigPanel({
         </div>
       )}
     </div>
+  );
+}
+
+/** The teams members may start, by name; an id nobody can resolve stays an id. */
+function GroupTargetsRow({ ids }: { ids: string[] }) {
+  const { t } = useTranslation();
+  const { data } = useGroupOptions();
+  return (
+    <InfoRow
+      testId="group-summary-group-targets"
+      label={t("groups.groupTargets.summary", "May start teams")}
+      value={ids.map((id) => data?.find((g) => g.id === id)?.name ?? id).join(", ")}
+    />
   );
 }
 

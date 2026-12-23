@@ -609,6 +609,12 @@ export interface DynamicAgentConfig {
    * deployed agent.
    */
   allowedDelegationTargets?: string[] | null;
+  /**
+   * Ids of the groups whose discussion this group's members may start
+   * (`delegate_to_group`). Empty/absent means NONE, and the tool is not offered —
+   * the opposite of {@link allowedDelegationTargets}. At most 50, no blank ids.
+   */
+  allowedGroupTargets?: string[] | null;
   allowedProviders: string[];
   allowedModels: Record<string, string[]>;
   inheritParentModel: boolean;

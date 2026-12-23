@@ -2665,6 +2665,12 @@ A standalone conversation (no group policy) never gets the tool: it has no
 |---|---|---|
 | `allowedGroupTargets` | `null` (none: the tool is absent) | Group ids this group's members may start a discussion with. At most 50 entries and no blank ids, checked at save. A group stored before the field existed keeps working unchanged: no tool |
 
+**In the UI.** Two places edit the list, both by picking teams by name: the team's settings in Workforce
+(**Dynamic Agents**, below the delegation limits, where the two switches are as well) and the collaboration
+settings of the group page in the Manager. A stored team that no longer exists, or that you cannot see, stays
+in the list, marked, until you remove it. The form warns when `delegationTimeoutSeconds` is not shorter than
+the member's own turn.
+
 When the model calls it, the tool checks, in this order: dynamic agents and delegation enabled;
 the group is on `allowedGroupTargets`; it is not the group of the discussion the
 turn belongs to; the conversation's user may **use** the group (the same USE check

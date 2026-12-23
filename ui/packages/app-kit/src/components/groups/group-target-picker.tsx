@@ -1,0 +1,170 @@
+import { useId } from "react";
+import { useTranslation } from "react-i18next";
+import { AlertTriangle, RefreshCw, Users, X } from "lucide-react";
+import { useGroupOptions } from "../../hooks/use-group-options";
+import { isApiError } from "../../lib/api-client";
+import { MAX_ALLOWED_GROUP_TARGETS } from "../../lib/group-targets";
+
+/**
+ * The teams a group's members may start a discussion with
+ * (`dynamicAgents.allowedGroupTargets`, the `delegate_to_group` tool), picked
+ * from the teams the caller can list.
+ *
+ * "None" is off here: unlike the agent allow-list beside it, an empty list never
+ * means "any", and the text says so. A stored id that is not in the list (deleted,
+ * or not visible to this person) stays, marked, until somebody removes it.
+ */
+export function GroupTargetPicker({
+  value,
+  onChange,
+  selfGroupId,
+  waitSeconds,
+  turnSeconds,
+}: {
+  value: readonly string[];
+  onChange: (next: string[]) => void;
+  /** The group being edited: never offered, because the backend refuses it. */
+  selfGroupId?: string;
+  /** `delegationTimeoutSeconds`: how long a member waits for the other team. */
+  waitSeconds?: number;
+  /** `protocol.agentTimeoutSeconds`: when the waiting member's own turn ends. */
+  turnSeconds?: number;
+}) {
+  const { t } = useTranslation();
+  const uid = useId();
+  const { data: options, isLoading, isError, error, refetch } = useGroupOptions();
+  const nameOf = new Map((options ?? []).map((o) => [o.id, o.name]));
+  const addable = (options ?? []).filter((o) => o.id !== selfGroupId && !value.includes(o.id));
+  const names = addable.map((o) => o.name);
+  // Two teams may share a name; only then is the id worth reading.
+  const optionLabel = (o: { id: string; name: string }) =>
+    names.filter((n) => n === o.name).length > 1 ? `${o.name} (${o.id})` : o.name;
+  const forbidden = isError && isApiError(error) && error.status === 403;
+  const full = value.length >= MAX_ALLOWED_GROUP_TARGETS;
+  const answerTooLate =
+    value.length > 0 && waitSeconds != null && turnSeconds != null && turnSeconds > 0 && waitSeconds >= turnSeconds;
+
+  return (
+    <div className="space-y-2" data-testid="group-target-picker">
+      <p id={`${uid}-label`} className="text-xs font-medium text-foreground">
+        {t("groups.groupTargets.label", "Teams members may start")}
+      </p>
+      {value.length === 0 ? (
+        <p className="text-xs text-muted-foreground" data-testid="group-target-none">
+          {t("groups.groupTargets.none", "No team listed, so members cannot start another team's discussion.")}
+        </p>
+      ) : (
+        <ul className="space-y-1" aria-labelledby={`${uid}-label`}>
+          {value.map((id, i) => {
+            const name = nameOf.get(id);
+            return (
+              <li
+                key={`${id}-${i}`}
+                className="flex items-center gap-2 rounded-md border border-border bg-background px-2 py-1.5"
+                data-testid={`group-target-${id}`}
+              >
+                <Users className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                <div className="min-w-0 flex-1">
+                  <p className={`truncate text-xs text-foreground ${name ? "font-medium" : "font-mono"}`} title={id}>
+                    {name ?? id}
+                  </p>
+                  {id === selfGroupId ? (
+                    <p className="text-[10px] text-warn-600 dark:text-warn-400">
+                      {t(
+                        "groups.groupTargets.self",
+                        "This is the team itself: members cannot start it from inside its own discussion.",
+                      )}
+                    </p>
+                  ) : (
+                    options &&
+                    !name && (
+                      <p className="text-[10px] text-warn-600 dark:text-warn-400">
+                        {t("groups.groupTargets.unknown", "Not among the teams you can see")}
+                      </p>
+                    )
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onChange(value.filter((_, j) => j !== i))}
+                  aria-label={t("groups.groupTargets.remove", "Remove {{name}}", { name: name ?? id })}
+                  className="rounded p-1 text-muted-foreground hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  <X className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+
+      {isLoading ? (
+        <p className="text-xs text-muted-foreground" role="status">
+          {t("groups.groupTargets.loading", "Loading teams…")}
+        </p>
+      ) : isError ? (
+        <div className="flex flex-wrap items-center gap-2 text-xs text-destructive" role="alert" data-testid="group-target-error">
+          <span>
+            {forbidden
+              ? t("groups.groupTargets.forbidden", "You are not allowed to list teams, so none can be added here.")
+              : t("groups.groupTargets.error", "The list of teams could not be loaded.")}
+          </span>
+          {!forbidden && (
+            <button
+              type="button"
+              onClick={() => void refetch()}
+              className="inline-flex items-center gap-1 rounded font-medium text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <RefreshCw className="h-3 w-3" aria-hidden="true" />
+              {t("common.retry", "Retry")}
+            </button>
+          )}
+        </div>
+      ) : full ? (
+        <p className="text-xs text-muted-foreground">
+          {t("groups.groupTargets.limit", "At most {{max}} teams.", { max: MAX_ALLOWED_GROUP_TARGETS })}
+        </p>
+      ) : (
+        <select
+          value=""
+          onChange={(e) => e.target.value && onChange([...value, e.target.value])}
+          disabled={addable.length === 0}
+          aria-label={t("groups.groupTargets.add", "Add a team…")}
+          className="h-8 w-full rounded-md border border-input bg-background px-2 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring disabled:opacity-60"
+          data-testid="group-target-add"
+        >
+          <option value="">
+            {addable.length === 0
+              ? t("groups.groupTargets.noMore", "No other team to add")
+              : t("groups.groupTargets.add", "Add a team…")}
+          </option>
+          {addable.map((o) => (
+            <option key={o.id} value={o.id}>
+              {optionLabel(o)}
+            </option>
+          ))}
+        </select>
+      )}
+
+      {answerTooLate && (
+        <p
+          className="flex items-start gap-1.5 text-[11px] text-warn-600 dark:text-warn-400"
+          data-testid="group-target-wait-warning"
+        >
+          <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" aria-hidden="true" />
+          {t(
+            "groups.groupTargets.wait",
+            "Members wait up to {{wait}} seconds for the other team, but their own turn ends after {{turn}} seconds. Set the delegation timeout below the turn timeout, or the answer comes too late.",
+            { wait: waitSeconds, turn: turnSeconds },
+          )}
+        </p>
+      )}
+      <p className="text-[11px] text-muted-foreground">
+        {t(
+          "groups.groupTargets.needs",
+          "Each member agent also needs built-in tools switched on, with delegate_to_group among them, and the person in the conversation must be allowed to use the other team.",
+        )}
+      </p>
+    </div>
+  );
+}

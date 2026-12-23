@@ -10,7 +10,11 @@ import { LLM_PROVIDERS } from "../../lib/api/agent-setup";
 import { ProviderSelect } from "../shared/provider-select";
 import { HandoffConfigSection } from "./handoff-config-section";
 import { GroupDocumentSplitSection, GroupMemberSharingSection } from "./group-document-split-editor";
+import { GroupTargetPicker } from "./group-target-picker";
 import { documentSplitProblems, memberSharingProblems } from "../../lib/group-document-split";
+import { delegationEnabled, withGroupTargets } from "../../lib/group-targets";
+import { effectiveDelegationTimeout } from "../../lib/group-config";
+import { DEFAULT_AGENT_TIMEOUT_SECONDS } from "../../lib/group-templates";
 import { handoffProblems, type GroupHandoffConfig } from "../../lib/api/team-handoffs";
 import { offeredWithoutBaseUrl } from "../../lib/model-suggestions";
 import {
@@ -161,6 +165,12 @@ export function GroupAdvancedEditor({
   // another field writes these blocks back exactly as they were loaded.
   const [documentSplit, setDocumentSplit] = useState(config.documentSplit);
   const [attachmentConfig, setAttachmentConfig] = useState(config.attachmentConfig);
+  // --- teams the members may start (delegate_to_group) ---
+  // The two switches that make the list work are on the Workforce settings page;
+  // here a team without them sees why the list does nothing.
+  const canDelegate = delegationEnabled(config.dynamicAgents);
+  const storedGroupTargets = config.dynamicAgents?.allowedGroupTargets;
+  const [groupTargets, setGroupTargets] = useState<readonly string[] | null | undefined>(storedGroupTargets);
   // The split runs at a PLAN or EXECUTE phase, which only TASK_FORCE and CUSTOM
   // groups have; elsewhere the panel shows only to let a stored block be removed.
   const showDocumentSplit = isTaskForce || config.style === "CUSTOM" || config.documentSplit != null;
@@ -294,6 +304,9 @@ export function GroupAdvancedEditor({
     if (documentSplit !== config.documentSplit) {
       if (documentSplit == null) delete next.documentSplit;
       else next.documentSplit = documentSplit;
+    }
+    if (groupTargets !== storedGroupTargets && config.dynamicAgents) {
+      next.dynamicAgents = withGroupTargets(config.dynamicAgents, groupTargets ?? []);
     }
     if (attachmentConfig !== config.attachmentConfig) {
       if (attachmentConfig == null) delete next.attachmentConfig;
@@ -711,6 +724,36 @@ export function GroupAdvancedEditor({
         stored={config.attachmentConfig}
         onChange={setAttachmentConfig}
       />
+
+      {/* ---- starting another team's discussion ---- */}
+      <section className="space-y-1.5 border-t border-border pt-2.5" data-testid="adv-group-targets">
+        <h5 className="text-xs font-medium text-foreground">
+          {t("groups.groupTargets.title", "Start another team's discussion")}
+        </h5>
+        <p className="text-[10px] text-muted-foreground">
+          {t(
+            "groups.groupTargets.hint",
+            "Members may pass a question to one of these teams. That team discusses it on its own budget and sends its answer back.",
+          )}
+        </p>
+        {!canDelegate && (
+          <p className="text-[10px] text-warn-600 dark:text-warn-400" data-testid="adv-group-targets-off">
+            {t(
+              "groups.groupTargets.off",
+              "Has no effect yet: switch on Dynamic Agents and Allow Delegation first, under “Edit name, members and settings”.",
+            )}
+          </p>
+        )}
+        {(canDelegate || (storedGroupTargets?.length ?? 0) > 0) && (
+          <GroupTargetPicker
+            value={groupTargets ?? []}
+            onChange={setGroupTargets}
+            selfGroupId={groupId}
+            waitSeconds={effectiveDelegationTimeout(config.dynamicAgents?.delegationTimeoutSeconds)}
+            turnSeconds={config.protocol?.agentTimeoutSeconds || DEFAULT_AGENT_TIMEOUT_SECONDS}
+          />
+        )}
+      </section>
 
       {/* ---- cross-team handoff ---- */}
       <HandoffConfigSection value={handoffConfig} onChange={setHandoffConfig} />

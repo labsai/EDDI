@@ -505,6 +505,25 @@
     "rerunOnlyLast": "Seul le dernier tour peut être relancé."
   },
   "groups": {
+    "groupTargets": {
+      "title": "Lancer la discussion d'une autre équipe",
+      "hint": "Les membres peuvent transmettre une question à l'une de ces équipes. Elle en discute sur son propre budget et renvoie sa réponse.",
+      "needs": "Chaque agent membre doit aussi avoir ses outils intégrés activés, dont delegate_to_group, et la personne de la conversation doit avoir le droit d'utiliser l'autre équipe.",
+      "off": "Sans effet pour l'instant : activez d'abord les agents dynamiques et la délégation dans « Modifier le nom, les membres et les paramètres ».",
+      "none": "Aucune équipe indiquée : les membres ne peuvent pas lancer la discussion d'une autre équipe.",
+      "label": "Équipes que les membres peuvent lancer",
+      "add": "Ajouter une équipe…",
+      "noMore": "Aucune autre équipe à ajouter",
+      "remove": "Retirer {{name}}",
+      "unknown": "Absente des équipes que vous pouvez voir",
+      "self": "C'est l'équipe elle-même : ses membres ne peuvent pas la lancer depuis sa propre discussion.",
+      "loading": "Chargement des équipes…",
+      "error": "La liste des équipes n'a pas pu être chargée.",
+      "forbidden": "Vous n'avez pas le droit de lister les équipes ; aucune ne peut être ajoutée ici.",
+      "limit": "{{max}} équipes au maximum.",
+      "wait": "Les membres attendent l'autre équipe jusqu'à {{wait}} secondes, mais leur propre tour se termine après {{turn}} secondes. Réglez le délai de délégation en dessous du délai de tour, sinon la réponse arrive trop tard.",
+      "summary": "Peut lancer des équipes"
+    },
     "attachmentConfig": {
       "title": "Les membres peuvent partager des fichiers",
       "hint": "Donne aux membres l'outil shareWithGroup, qui transmet un fichier de leur propre conversation à la discussion. Chaque agent membre doit aussi autoriser la transmission de fichiers aux délégués dans sa section Documents. Un fichier est refusé tant que le groupe compte un membre HUMAN qui n'en est pas le propriétaire.",

@@ -63,6 +63,8 @@ import {
 import { DEFAULT_AGENT_TIMEOUT_SECONDS } from "@eddi/app-kit/lib/group-templates";
 import { AdvisorAvatar } from "@eddi/app-kit/components/workforce/advisor-avatar";
 import { AgentPicker } from "@eddi/app-kit/components/shared/agent-picker";
+import { GroupTargetPicker } from "@eddi/app-kit/components/groups/group-target-picker";
+import { withGroupTargets } from "@eddi/app-kit/lib/group-targets";
 import { AlertDialog } from "@eddi/app-kit/components/ui/alert-dialog";
 import { PermanentDeleteOption } from "@eddi/app-kit/components/shared/permanent-delete-option";
 import { Button } from "@eddi/ui";
@@ -1580,6 +1582,24 @@ function WorkforceSettings() {
                         {t("Workforce.settings.allowedDelegationTargetsHelp", "Comma-separated agent IDs. Leave empty to allow any deployed agent.")}
                       </p>
                     </FormField>
+                    <div className="space-y-2 border-t border-border pt-4" data-testid="settings-group-targets">
+                      <h3 className="text-sm font-medium text-foreground">
+                        {t("groups.groupTargets.title", "Start another team's discussion")}
+                      </h3>
+                      <p className="text-xs text-muted-foreground">
+                        {t(
+                          "groups.groupTargets.hint",
+                          "Members may pass a question to one of these teams. That team discusses it on its own budget and sends its answer back.",
+                        )}
+                      </p>
+                      <GroupTargetPicker
+                        value={dynamicAgents.allowedGroupTargets ?? []}
+                        onChange={(targets) => setDynamicAgents((p) => withGroupTargets(p, targets))}
+                        selfGroupId={boardId}
+                        waitSeconds={dynamicAgents.delegationTimeoutSeconds ?? DEFAULT_DELEGATION_TIMEOUT_SECONDS}
+                        turnSeconds={protocol.agentTimeoutSeconds || DEFAULT_AGENT_TIMEOUT_SECONDS}
+                      />
+                    </div>
                   </div>
                 )}
 

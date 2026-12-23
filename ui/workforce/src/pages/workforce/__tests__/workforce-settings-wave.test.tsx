@@ -40,6 +40,29 @@ async function expandSection(user: ReturnType<typeof userEvent.setup>, name: Reg
 describe("WorkforceSettings — group collaboration parity", () => {
   beforeEach(() => vi.clearAllMocks());
 
+  describe("teams members may start (delegate_to_group)", () => {
+    it("picks a team from the list and saves its id with the delegation settings", async () => {
+      const user = userEvent.setup();
+      const put = capturePut();
+      render();
+      await screen.findByDisplayValue("Product Review Panel");
+      await expandSection(user, /Dynamic Agents/i);
+      await user.click(screen.getByRole("switch", { name: /Enable Dynamic Agents/i }));
+
+      expect(screen.getByTestId("group-target-none")).toBeInTheDocument();
+      await user.selectOptions(await screen.findByTestId("group-target-add"), "Strategy Debate");
+      await user.click(screen.getByRole("button", { name: /Save Changes/i }));
+
+      await waitFor(() => expect(put.body).toBeDefined());
+      expect(put.body!.dynamicAgents).toMatchObject({
+        enabled: true,
+        allowDelegation: true,
+        delegationTimeoutSeconds: 120,
+        allowedGroupTargets: ["grp2"],
+      });
+    });
+  });
+
   describe("cost ceiling (I1)", () => {
     it("shows the stored ceiling and its policy", async () => {
       const user = userEvent.setup();

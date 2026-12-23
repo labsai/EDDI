@@ -502,6 +502,25 @@
     "rerunOnlyLast": "Nur der letzte Durchlauf kann erneut ausgeführt werden."
   },
   "groups": {
+    "groupTargets": {
+      "title": "Diskussion eines anderen Teams starten",
+      "hint": "Mitglieder dürfen eine Frage an eines dieser Teams weitergeben. Dieses Team diskutiert sie mit seinem eigenen Budget und schickt seine Antwort zurück.",
+      "needs": "Bei jedem Mitglieds-Agenten müssen außerdem die eingebauten Tools eingeschaltet sein, darunter delegate_to_group, und die Person in der Konversation muss das andere Team verwenden dürfen.",
+      "off": "Noch ohne Wirkung: Schalten Sie zuerst „Dynamische Agenten“ und „Delegierung erlauben“ ein, unter „Name, Mitglieder und Einstellungen bearbeiten“.",
+      "none": "Kein Team eingetragen, daher können Mitglieder keine Diskussion eines anderen Teams starten.",
+      "label": "Teams, die Mitglieder starten dürfen",
+      "add": "Team hinzufügen…",
+      "noMore": "Kein weiteres Team vorhanden",
+      "remove": "{{name}} entfernen",
+      "unknown": "Nicht unter den für Sie sichtbaren Teams",
+      "self": "Das ist das Team selbst: Mitglieder können es nicht aus seiner eigenen Diskussion heraus starten.",
+      "loading": "Teams werden geladen…",
+      "error": "Die Liste der Teams konnte nicht geladen werden.",
+      "forbidden": "Sie dürfen keine Teams auflisten, daher kann hier keines hinzugefügt werden.",
+      "limit": "Höchstens {{max}} Teams.",
+      "wait": "Mitglieder warten bis zu {{wait}} Sekunden auf das andere Team, ihr eigener Beitrag endet aber nach {{turn}} Sekunden. Stellen Sie das Delegierungs-Timeout kürzer als das Beitrags-Timeout ein, sonst kommt die Antwort zu spät.",
+      "summary": "Darf Teams starten"
+    },
     "attachmentConfig": {
       "title": "Mitglieder dürfen Dateien teilen",
       "hint": "Bietet Mitgliedern das Werkzeug shareWithGroup an, das eine Datei ihrer eigenen Unterhaltung an die Diskussion übergibt. Jeder Mitglieds-Agent muss zudem in seinem Abschnitt „Dokumente“ das Weitergeben von Dateien an Delegierte erlauben. Eine Datei wird abgelehnt, solange die Gruppe ein HUMAN-Mitglied hat, das nicht ihr Eigentümer ist.",
