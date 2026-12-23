@@ -82,7 +82,7 @@ class OrgStoreAccessGuardTest {
             "PostgresConnectionNameClaimStore", "MongoConnectionSettingsStore", "PostgresConnectionSettingsStore",
             "MongoWorkspaceSettingsStore", "PostgresWorkspaceSettingsStore", "BrandingStore", "PostgresBrandingStore", "GlobalVariableStore",
             "PostgresGlobalVariableStore", "ConversationRatingStore", "PostgresConversationRatingStore", "MongoTeamBudgetStore",
-            "PostgresTeamBudgetStore");
+            "PostgresTeamBudgetStore", "MongoDelegationAllowanceStore", "PostgresDelegationAllowanceStore");
 
     private static final Set<String> NOT_YET_ROUTED = Set.of("AlertEventStore", "AlertRuleStore", "AuditStore", "DatabaseLogs",
             "EmbeddingStoreFactory", "GridFsAttachmentStore", "MigrationLogStore",
@@ -113,6 +113,9 @@ class OrgStoreAccessGuardTest {
             "PostgresDocumentSpendStore", "MongoTeamLibrarySettingsStore", "PostgresTeamLibrarySettingsStore",
             // ingestion cost ceilings: with the ingestion state stores
             "MongoIngestionBudgetStore", "PostgresIngestionBudgetStore",
+            // charges waiting for a tenant's or a day's counter: with the tenant quota
+            // stores; its sweep posts those of every org
+            "MongoSpendOutboxStore", "PostgresSpendOutboxStore",
             // audit checkpoints: with the audit ledger
             "MongoAuditCheckpointStore", "PostgresAuditCheckpointStore", "MongoAuditCheckpointPublicationStore",
             "PostgresAuditCheckpointPublicationStore",

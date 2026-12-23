@@ -11,10 +11,18 @@
 - Counters take a charge by id: `ITenantQuotaStore.tryAddCostOnce` and `IDocumentSpendStore.addOnce` write the id and
   the amount in one step (one document on MongoDB, one transaction on PostgreSQL: new tables `tenant_cost_charges` and
   `document_spend_charges`), so a repeated posting changes nothing.
+  A tenant's counter takes a month's charges until 30 days after the month ended and keeps their ids 10 days longer
+  (MongoDB moves older ids to `tenant_charge_ids`); a day's counter keeps them as long as the day itself. So a charge
+  counts once however long it waits. Resetting a tenant's usage does not forget them.
+- MongoDB: while `tenant_usage` holds two documents for one tenant, so that its unique index cannot be built, system
+  charges wait in the outbox instead of possibly being counted in both. The log names the collection, and the index is
+  tried again every minute without a restart.
+- `eddi.tenant.usage.cost` counts a system charge once, when it is settled, also when the first answer was lost.
 - User erasure deletes the user's waiting daily charges and removes the user id from waiting tenant charges; the export
   lists them. The outbox is an async erasure writer (`SpendErasureWriter`): a charge that another node holds in memory,
   or that is being posted while the user is erased, does not bring the user's data back. When the erasure cannot be
-  checked, the charge waits instead of being dropped. Each charge with a user costs a few tombstone reads for this.
+  checked, the charge waits instead of being dropped. Taking a daily charge back can be retried after a
+  failure. Each charge with a user costs a few tombstone reads for this.
 - Docs: [Tenant quotas](../tenant-quotas.md#charges-the-store-could-not-take), [GDPR](../gdpr-compliance.md).
 
 ### Design decisions
@@ -25,6 +33,8 @@
   the next sweep or an orderly shutdown; a node killed in that state loses them.
 - After a failed outbox write, charges go straight to memory for 10 seconds, so an outage does not cost the caller two
   driver timeouts per charge.
+- A counter keeps a charge's id for as long as it would still take that charge, whether or not the outbox row is gone:
+  a node whose claim on the row ran out may still be about to post it.
 - Conversation turns are not routed through the outbox: `TurnCostMeter` already keeps their delta with the conversation.
 
 ## A delegation's allowance counts until it is settled, across turns and nested delegations (#1615) (2026-12-23)
@@ -36,8 +46,8 @@
 - Under a cost ceiling, `converse_with_agent` and `create_sub_agent` now store each delegation's allowance
   (`DelegationLedger`, collection/table `delegation_allowances`) and delete it once the caller is stored with the
   charge. One that is left — a timeout, a pause, a tool cut off by its own timeout, a dead node, a caller's turn that
-  could not be stored — counts against the caller's ceiling in
-  its later turns: at the allowance while the callee can still spend, then at what the callee's stored steps cost.
+  could not be stored — counts against the caller's ceiling in its later turns: at the allowance while the callee can
+  still spend, then at what the callee's stored steps cost. The records are limited to the bound organization.
 - The tool loop's check between model rounds counts allowances that are still held.
 - A callee's own open delegations are counted into the caller's.
 - New `dynamicAgents.delegationBudgetShare` (default `0.8`) and `eddi.delegation.allowance-ttl` (default `1h`).

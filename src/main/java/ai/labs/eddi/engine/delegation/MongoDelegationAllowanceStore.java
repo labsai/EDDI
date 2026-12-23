@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.delegation;
 
+import ai.labs.eddi.engine.org.OrgCollections;
 import com.mongodb.MongoException;
 import com.mongodb.client.MongoCollection;
 import com.mongodb.client.MongoDatabase;
@@ -65,6 +66,11 @@ public class MongoDelegationAllowanceStore implements IDelegationAllowanceStore 
         }
     }
 
+    /** Limits a filter to the bound org. */
+    private static Bson scoped(Bson filter) {
+        return OrgCollections.filter(filter);
+    }
+
     private static <T> T with(String failure, Supplier<T> work) {
         try {
             return work.get();
@@ -75,12 +81,12 @@ public class MongoDelegationAllowanceStore implements IDelegationAllowanceStore 
 
     @Override
     public void add(DelegationAllowance allowance) {
-        with("Could not store a delegation's allowance", () -> rows.insertOne(new Document("_id", allowance.id())
+        with("Could not store a delegation's allowance", () -> rows.insertOne(OrgCollections.stamp(new Document("_id", allowance.id())
                 .append(F_PARENT, allowance.parentId()).append(F_CALLER, allowance.callerConversationId())
                 .append("callerStep", allowance.callerStep()).append(F_CALLEE, allowance.calleeConversationId())
                 .append("allowanceUsd", allowance.allowanceUsd()).append(F_CHARGED, allowance.chargedUsd())
                 .append("anyTurn", allowance.anyTurn()).append(F_CALLEE_SPENT, allowance.calleeSpentUsd()).append(F_SETTLED, allowance.settledUsd())
-                .append("expiresAt", allowance.expiresAt().toEpochMilli())));
+                .append("expiresAt", allowance.expiresAt().toEpochMilli()))));
         ensureIndexes();
     }
 
@@ -124,12 +130,12 @@ public class MongoDelegationAllowanceStore implements IDelegationAllowanceStore 
     }
 
     private void update(Bson which, Bson update) {
-        with("Could not change a delegation's allowance", () -> rows.updateOne(which, update));
+        with("Could not change a delegation's allowance", () -> rows.updateOne(scoped(which), update));
     }
 
     @Override
     public void delete(String id) {
-        with("Could not delete a delegation's allowance", () -> rows.deleteOne(eq("_id", id)));
+        with("Could not delete a delegation's allowance", () -> rows.deleteOne(scoped(eq("_id", id))));
     }
 
     @Override
@@ -148,7 +154,7 @@ public class MongoDelegationAllowanceStore implements IDelegationAllowanceStore 
     }
 
     private List<DelegationAllowance> find(String field, String value) {
-        return with("Could not read delegation allowances", () -> rows.find(eq(field, value)).map(MongoDelegationAllowanceStore::toAllowance)
+        return with("Could not read delegation allowances", () -> rows.find(scoped(eq(field, value))).map(MongoDelegationAllowanceStore::toAllowance)
                 .into(new ArrayList<>()));
     }
 

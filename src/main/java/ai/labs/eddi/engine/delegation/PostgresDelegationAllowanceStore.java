@@ -5,6 +5,7 @@
 package ai.labs.eddi.engine.delegation;
 
 import ai.labs.eddi.datastore.postgres.PostgresSchema;
+import ai.labs.eddi.engine.org.OrgSql;
 import io.quarkus.arc.DefaultBean;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
@@ -37,9 +38,18 @@ public class PostgresDelegationAllowanceStore implements IDelegationAllowanceSto
                 any_turn BOOLEAN NOT NULL,
                 callee_spent_usd DOUBLE PRECISION,
                 settled_usd DOUBLE PRECISION,
-                expires_at BIGINT NOT NULL
+                expires_at BIGINT NOT NULL,
+                org_id TEXT NOT NULL
             )
             """;
+
+    private static final String INSERT = """
+            INSERT INTO delegation_allowances (id, parent_id, caller_conversation_id, caller_step, callee_conversation_id, allowance_usd,
+                                               charged_usd, any_turn, callee_spent_usd, settled_usd, expires_at, org_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """;
+
+    private static final String FAILED = "The delegation allowance store failed";
 
     private final Instance<DataSource> dataSourceInstance;
     private volatile boolean schemaInitialized;
@@ -55,15 +65,25 @@ public class PostgresDelegationAllowanceStore implements IDelegationAllowanceSto
         T run(PreparedStatement statement) throws SQLException;
     }
 
-    private <T> T with(String sql, Work<T> work) {
+    /**
+     * Runs a statement on the bound org's rows only.
+     *
+     * @param sql
+     *            ends with its {@code WHERE} clause, which the org is added to
+     * @param parameters
+     *            how many parameters {@code sql} has
+     */
+    private <T> T with(String sql, int parameters, Work<T> work) {
+        OrgSql.Predicate org = OrgSql.predicate();
         try {
             createSchema();
             try (Connection connection = dataSourceInstance.get().getConnection();
-                    PreparedStatement statement = connection.prepareStatement(sql)) {
+                    PreparedStatement statement = connection.prepareStatement(sql + org.sql())) {
+                org.bind(statement, parameters + 1);
                 return work.run(statement);
             }
         } catch (SQLException e) {
-            throw new DelegationStoreException("The delegation allowance store failed", e);
+            throw new DelegationStoreException(FAILED, e);
         }
     }
 
@@ -82,24 +102,28 @@ public class PostgresDelegationAllowanceStore implements IDelegationAllowanceSto
 
     @Override
     public void add(DelegationAllowance allowance) {
-        with("""
-                INSERT INTO delegation_allowances (id, parent_id, caller_conversation_id, caller_step, callee_conversation_id, allowance_usd,
-                                                   charged_usd, any_turn, callee_spent_usd, settled_usd, expires_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """, statement -> {
-            statement.setString(1, allowance.id());
-            statement.setString(2, allowance.parentId());
-            statement.setString(3, allowance.callerConversationId());
-            statement.setInt(4, allowance.callerStep());
-            statement.setString(5, allowance.calleeConversationId());
-            statement.setDouble(6, allowance.allowanceUsd());
-            statement.setDouble(7, allowance.chargedUsd());
-            statement.setBoolean(8, allowance.anyTurn());
-            statement.setObject(9, allowance.calleeSpentUsd());
-            statement.setObject(10, allowance.settledUsd());
-            statement.setLong(11, allowance.expiresAt().toEpochMilli());
-            return statement.executeUpdate();
-        });
+        String org = OrgSql.stampValue();
+        try {
+            createSchema();
+            try (Connection connection = dataSourceInstance.get().getConnection();
+                    PreparedStatement statement = connection.prepareStatement(INSERT)) {
+                statement.setString(1, allowance.id());
+                statement.setString(2, allowance.parentId());
+                statement.setString(3, allowance.callerConversationId());
+                statement.setInt(4, allowance.callerStep());
+                statement.setString(5, allowance.calleeConversationId());
+                statement.setDouble(6, allowance.allowanceUsd());
+                statement.setDouble(7, allowance.chargedUsd());
+                statement.setBoolean(8, allowance.anyTurn());
+                statement.setObject(9, allowance.calleeSpentUsd());
+                statement.setObject(10, allowance.settledUsd());
+                statement.setLong(11, allowance.expiresAt().toEpochMilli());
+                statement.setString(12, org);
+                statement.executeUpdate();
+            }
+        } catch (SQLException e) {
+            throw new DelegationStoreException(FAILED, e);
+        }
     }
 
     @Override
@@ -109,7 +133,7 @@ public class PostgresDelegationAllowanceStore implements IDelegationAllowanceSto
 
     @Override
     public void attach(String id, String calleeConversationId) {
-        with("UPDATE delegation_allowances SET callee_conversation_id = ? WHERE id = ? AND settled_usd IS NULL", statement -> {
+        with("UPDATE delegation_allowances SET callee_conversation_id = ? WHERE id = ? AND settled_usd IS NULL", 2, statement -> {
             statement.setString(1, calleeConversationId);
             statement.setString(2, id);
             return statement.executeUpdate();
@@ -118,7 +142,7 @@ public class PostgresDelegationAllowanceStore implements IDelegationAllowanceSto
 
     @Override
     public void letGo(String id, boolean anyTurn, Instant expiresAt) {
-        with("UPDATE delegation_allowances SET any_turn = ?, expires_at = ? WHERE id = ? AND settled_usd IS NULL", statement -> {
+        with("UPDATE delegation_allowances SET any_turn = ?, expires_at = ? WHERE id = ? AND settled_usd IS NULL", 3, statement -> {
             statement.setBoolean(1, anyTurn);
             statement.setLong(2, expiresAt.toEpochMilli());
             statement.setString(3, id);
@@ -134,7 +158,7 @@ public class PostgresDelegationAllowanceStore implements IDelegationAllowanceSto
 
     @Override
     public void forgetCallee(String id) {
-        with("UPDATE delegation_allowances SET callee_conversation_id = NULL WHERE id = ?", statement -> {
+        with("UPDATE delegation_allowances SET callee_conversation_id = NULL WHERE id = ?", 1, statement -> {
             statement.setString(1, id);
             return statement.executeUpdate();
         });
@@ -152,7 +176,7 @@ public class PostgresDelegationAllowanceStore implements IDelegationAllowanceSto
     }
 
     private void setAmount(String sql, String id, double usd) {
-        with(sql, statement -> {
+        with(sql, 2, statement -> {
             statement.setDouble(1, usd);
             statement.setString(2, id);
             return statement.executeUpdate();
@@ -161,7 +185,7 @@ public class PostgresDelegationAllowanceStore implements IDelegationAllowanceSto
 
     @Override
     public void delete(String id) {
-        with("DELETE FROM delegation_allowances WHERE id = ?", statement -> {
+        with("DELETE FROM delegation_allowances WHERE id = ?", 1, statement -> {
             statement.setString(1, id);
             return statement.executeUpdate();
         });
@@ -183,7 +207,7 @@ public class PostgresDelegationAllowanceStore implements IDelegationAllowanceSto
     }
 
     private List<DelegationAllowance> find(String sql, String value) {
-        return with(sql, statement -> {
+        return with(sql, 1, statement -> {
             statement.setString(1, value);
             List<DelegationAllowance> found = new ArrayList<>();
             try (ResultSet rows = statement.executeQuery()) {
