@@ -1814,6 +1814,8 @@
       "libraryScopeTeam": "Une équipe et les administrateurs (l’utilisateur confirme chaque document)",
       "libraryScopesHint": "Si rien n’est coché, la valeur du déploiement s’applique (cet agent uniquement sauf réglage contraire).",
       "libraryTeams": "Bibliothèques d’équipe qu’il peut utiliser",
+      "libraryTeamsDefault": "Valeur du déploiement (aucune équipe sauf réglage)",
+      "libraryTeamsListed": "Uniquement les équipes listées ci-dessous (aucune si la liste est vide)",
       "libraryTeamsHint": "Uniquement pour les utilisateurs membres de l’équipe. Pour que l’agent ajoute des documents, cochez aussi l’option équipe ci-dessus.",
       "libraryNoTeam": "Indiquez au moins une équipe, sinon l’agent ne peut rien ajouter à une bibliothèque d’équipe.",
       "libraryMemoryCard": "Rappeler à l’agent les documents enregistrés",
@@ -7262,6 +7264,8 @@
     "shareHint": "Un agent peut alors envoyer un fichier de l’équipe à un autre système, par exemple dans un appel d’API. Sinon, le fichier est refusé.",
     "retentionHint": "Compté depuis la dernière ouverture. Cette version ne supprime pas encore automatiquement les documents d’équipe.",
     "shareOperatorOff": "L’opérateur ne l’autorise pas ; ce réglage est donc sans effet.",
-    "saved": "Limites enregistrées"
+    "saved": "Limites enregistrées",
+    "conflict": "Non enregistré : quelqu’un d’autre a modifié ces valeurs pendant que vous les éditiez. Vos saisies sont toujours dans le formulaire ; enregistrez à nouveau pour les appliquer.",
+    "conflictItem": "{{field}} : désormais {{value}}"
   }
 }

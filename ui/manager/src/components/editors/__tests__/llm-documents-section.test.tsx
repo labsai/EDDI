@@ -528,6 +528,20 @@ describe("LlmDocumentsSection — document library", () => {
     expect(spy).toHaveBeenLastCalledWith(base);
   });
 
+  it("offers the deployment's teams and an explicit list, even an empty one, as two choices", async () => {
+    const user = userEvent.setup();
+    const spy = vi.fn();
+    renderWithProviders(<Harness initial={{ ...base }} onChangeSpy={spy} />);
+    await openLibrary(user);
+    const mode = screen.getByTestId("documents-library-teams-mode");
+    expect(mode).toHaveValue("");
+    await user.selectOptions(mode, "listed");
+    expect(spy).toHaveBeenLastCalledWith({ ...base, documents: { library: { teams: [] } } });
+    expect(mode).toHaveValue("listed");
+    await user.selectOptions(mode, "");
+    expect(spy).toHaveBeenLastCalledWith(base);
+  });
+
   it("adds and removes teams, and warns when the team scope has none", async () => {
     const user = userEvent.setup();
     const spy = vi.fn();
@@ -540,7 +554,8 @@ describe("LlmDocumentsSection — document library", () => {
     });
     expect(screen.queryByTestId("documents-library-no-team")).not.toBeInTheDocument();
     await user.click(screen.getByTestId("documents-library-team-remove-team:acme/eng"));
-    expect(spy).toHaveBeenLastCalledWith({ ...base, documents: { library: { scopes: ["team"] } } });
+    // Removing the last team is "no team", not "whatever the deployment names".
+    expect(spy).toHaveBeenLastCalledWith({ ...base, documents: { library: { scopes: ["team"], teams: [] } } });
   });
 
   it("opens a stored block, and keeps a value and a key it does not know", async () => {

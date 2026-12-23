@@ -7,7 +7,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { ErrorState } from "@/components/shared/error-state";
 import { Input } from "@eddi/app-kit/components/ui/input";
 import { Skeleton } from "@eddi/app-kit/components/ui/skeleton";
-import { useTeamLibrarySettings, useUpdateTeamLibrarySettings } from "@eddi/app-kit/hooks/use-document-library";
+import { useTeamLibrarySettings, useSaveTeamLibrarySettings } from "@eddi/app-kit/hooks/use-document-library";
 import { getErrorMessage, isApiError } from "@eddi/app-kit/lib/api-client";
 import { formatBytes } from "@eddi/app-kit/lib/api/attachments";
 import type { TeamLibrarySettings, TeamLibrarySettingsView } from "@eddi/app-kit/lib/api/document-library";
@@ -73,15 +73,70 @@ function parseWhole(text: string): number | null | undefined {
   return Number.isSafeInteger(value) ? value : undefined;
 }
 
+type Field = "maxDocuments" | "maxTotalBytes" | "retentionDays" | "maxConcurrentJobs" | "allowExternalShare";
+
+/** `undefined` is a text that is not a number yet. */
+type Value = number | boolean | null | undefined;
+
+/** A field the person changed: what they entered, and what was stored then. */
+interface Edit {
+  input: Partial<Draft>;
+  base: Value;
+}
+
+type Edits = Partial<Record<Field, Edit>>;
+
+const FIELDS: readonly Field[] = ["maxDocuments", "maxTotalBytes", "retentionDays", "maxConcurrentJobs", "allowExternalShare"];
+
+const storedValue = (settings: TeamLibrarySettings, field: Field): Value => settings[field] ?? null;
+
+function draftValue(draft: Draft, field: Field): Value {
+  if (field === "allowExternalShare") return draft.allowExternalShare;
+  if (field === "maxTotalBytes") return draft.bytes.trim() ? toBytes(draft.bytes, draft.unit) : null;
+  return parseWhole(draft[field]);
+}
+
+/**
+ * The stored settings with the person's edits over them: an untouched field
+ * follows the server. So does one they changed and then put back, once the
+ * server's value moves.
+ */
+function draftWith(settings: TeamLibrarySettings, edits: Edits): Draft {
+  const stored = draftOf(settings);
+  let draft = stored;
+  for (const field of FIELDS) {
+    const edit = edits[field];
+    if (!edit) continue;
+    const changed = draftValue({ ...stored, ...edit.input }, field) !== edit.base;
+    if (changed || storedValue(settings, field) === edit.base) draft = { ...draft, ...edit.input };
+  }
+  return draft;
+}
+
 function SettingsForm({ view, spaceId }: { view: TeamLibrarySettingsView; spaceId: string }) {
   const { t, i18n } = useTranslation();
   const uid = useId();
-  const [draft, setDraft] = useState(() => draftOf(view.settings));
-  const update = useUpdateTeamLibrarySettings(spaceId);
+  const [edits, setEdits] = useState<Edits>({});
+  const update = useSaveTeamLibrarySettings(spaceId);
+  const draft = draftWith(view.settings, edits);
   const { effective, operatorMaximum: max } = view;
   const number = new Intl.NumberFormat(i18n.language);
 
-  const bytes = draft.bytes.trim() ? toBytes(draft.bytes, draft.unit) : null;
+  const bytes = draftValue(draft, "maxTotalBytes") as number | null | undefined;
+
+  const edit = (field: Field, patch: Partial<Draft>) =>
+    setEdits((all) => {
+      const current = draftWith(view.settings, all);
+      const input: Partial<Draft> =
+        field === "maxTotalBytes"
+          ? { bytes: current.bytes, unit: current.unit, ...patch }
+          : patch;
+      const previous = all[field];
+      const stored = storedValue(view.settings, field);
+      // An edit that was put back and then overtaken by the server starts over.
+      const live = previous && (draftValue(current, field) !== stored || previous.base === stored);
+      return { ...all, [field]: { input, base: live ? previous.base : stored } };
+    });
 
   /** What is wrong with a value, or null. The server checks the same bounds. */
   const problem = (value: number | null | undefined, limit: number, show: (n: number) => string, alwaysBound = false): string | null => {
@@ -100,26 +155,46 @@ function SettingsForm({ view, spaceId }: { view: TeamLibrarySettingsView; spaceI
     maxConcurrentJobs: problem(parseWhole(draft.maxConcurrentJobs), max.maxConcurrentJobs, plain, true),
   };
   const invalid = Object.values(errors).some((e) => e !== null);
-  const dirty = JSON.stringify(draft) !== JSON.stringify(draftOf(view.settings));
+  const changed = FIELDS.filter((field) => edits[field] !== undefined && draftValue(draft, field) !== edits[field].base);
+  const dirty = changed.some((field) => draftValue(draft, field) !== storedValue(view.settings, field));
 
   const save = () => {
-    if (invalid || !dirty) return;
-    // The PUT replaces the settings, so everything stored goes back with it,
-    // a field this form does not know included.
-    const settings: TeamLibrarySettings = {
-      ...view.settings,
-      maxDocuments: parseWhole(draft.maxDocuments) ?? null,
-      maxTotalBytes: bytes ?? null,
-      retentionDays: parseWhole(draft.retentionDays) ?? null,
-      maxConcurrentJobs: parseWhole(draft.maxConcurrentJobs) ?? null,
-      allowExternalShare: draft.allowExternalShare,
-    };
-    update.mutate(settings, {
-      onSuccess: (saved) => {
-        setDraft(draftOf(saved.settings));
-        toast.success(t("teamLibraries.saved"));
+    if (invalid || !dirty || update.isPending) return;
+    update.mutate(
+      {
+        changes: Object.fromEntries(changed.map((field) => [field, draftValue(draft, field)])),
+        base: Object.fromEntries(changed.map((field) => [field, edits[field]!.base])),
       },
-    });
+      {
+        onSuccess: ({ view: stored, conflicts }) => {
+          if (conflicts.length === 0) {
+            setEdits({});
+            toast.success(t("teamLibraries.saved"));
+            return;
+          }
+          // What the person entered stays; saving again now overwrites knowingly.
+          setEdits((all) => {
+            const next = { ...all };
+            for (const field of conflicts as Field[]) next[field] = { ...next[field]!, base: storedValue(stored.settings, field) };
+            return next;
+          });
+        },
+      },
+    );
+  };
+
+  const fieldLabels: Record<Field, string> = {
+    maxDocuments: t("teamLibraries.maxDocuments"),
+    maxTotalBytes: t("teamLibraries.maxTotalBytes"),
+    retentionDays: t("teamLibraries.retentionDays"),
+    maxConcurrentJobs: t("teamLibraries.maxConcurrentJobs"),
+    allowExternalShare: t("teamLibraries.allowExternalShare"),
+  };
+  /** A number field someone else changed, with what they stored. */
+  const storedText = (field: Field) => {
+    const value = update.data?.view.settings[field as keyof TeamLibrarySettings];
+    if (typeof value !== "number") return t("teamLibraries.operatorValue");
+    return field === "maxTotalBytes" ? formatBytes(value) : number.format(value);
   };
 
   /** Label, control, what applies now and the most the operator allows. */
@@ -151,7 +226,7 @@ function SettingsForm({ view, spaceId }: { view: TeamLibrarySettingsView; spaceI
       min={1}
       step={1}
       value={draft[id]}
-      onChange={(e) => setDraft((d) => ({ ...d, [id]: e.target.value }))}
+      onChange={(e) => edit(id, { [id]: e.target.value })}
       placeholder={t("teamLibraries.operatorValue")}
       aria-invalid={errors[id] ? true : undefined}
       aria-describedby={described(id, errors[id])}
@@ -162,105 +237,117 @@ function SettingsForm({ view, spaceId }: { view: TeamLibrarySettingsView; spaceI
 
   return (
     <form
-      className="space-y-5"
       noValidate
       onSubmit={(e) => {
         e.preventDefault();
         save();
       }}
     >
-      <div className="grid gap-5 sm:grid-cols-2">
-        {row(
-          "maxDocuments",
-          t("teamLibraries.maxDocuments"),
-          numberInput("maxDocuments"),
-          orUnlimited(effective.maxDocuments, plain),
-          max.maxDocuments > 0 ? plain(max.maxDocuments) : null,
-          errors.maxDocuments,
-          t("teamLibraries.removedCount"),
-        )}
-        {row(
-          "maxTotalBytes",
-          t("teamLibraries.maxTotalBytes"),
-          <div className="flex gap-2">
-            <Input
-              id={`${uid}-maxTotalBytes`}
-              type="number"
-              inputMode="decimal"
-              min={0}
-              step="any"
-              value={draft.bytes}
-              onChange={(e) => setDraft((d) => ({ ...d, bytes: e.target.value }))}
-              placeholder={t("teamLibraries.operatorValue")}
-              aria-invalid={errors.maxTotalBytes ? true : undefined}
-              aria-describedby={described("maxTotalBytes", errors.maxTotalBytes)}
-              data-testid="team-library-maxTotalBytes"
+      {/* Held while saving: an edit made then would be dropped by the answer. */}
+      <fieldset className="min-w-0 space-y-5" disabled={update.isPending}>
+        <div className="grid gap-5 sm:grid-cols-2">
+          {row(
+            "maxDocuments",
+            t("teamLibraries.maxDocuments"),
+            numberInput("maxDocuments"),
+            orUnlimited(effective.maxDocuments, plain),
+            max.maxDocuments > 0 ? plain(max.maxDocuments) : null,
+            errors.maxDocuments,
+            t("teamLibraries.removedCount"),
+          )}
+          {row(
+            "maxTotalBytes",
+            t("teamLibraries.maxTotalBytes"),
+            <div className="flex gap-2">
+              <Input
+                id={`${uid}-maxTotalBytes`}
+                type="number"
+                inputMode="decimal"
+                min={0}
+                step="any"
+                value={draft.bytes}
+                onChange={(e) => edit("maxTotalBytes", { bytes: e.target.value })}
+                placeholder={t("teamLibraries.operatorValue")}
+                aria-invalid={errors.maxTotalBytes ? true : undefined}
+                aria-describedby={described("maxTotalBytes", errors.maxTotalBytes)}
+                data-testid="team-library-maxTotalBytes"
+              />
+              <select
+                value={draft.unit}
+                onChange={(e) => edit("maxTotalBytes", { unit: e.target.value as ByteUnit })}
+                aria-label={t("teamLibraries.unit")}
+                className="h-10 rounded-lg border border-input bg-background px-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/50"
+                data-testid="team-library-unit"
+              >
+                {BYTE_UNITS.map((unit) => (
+                  <option key={unit} value={unit}>
+                    {unit}
+                  </option>
+                ))}
+              </select>
+            </div>,
+            orUnlimited(effective.maxTotalBytes, formatBytes),
+            max.maxTotalBytes > 0 ? formatBytes(max.maxTotalBytes) : null,
+            errors.maxTotalBytes,
+          )}
+          {row(
+            "retentionDays",
+            t("teamLibraries.retentionDays"),
+            numberInput("retentionDays"),
+            effective.retentionDays > 0 ? days(effective.retentionDays) : t("teamLibraries.keptForever"),
+            max.retentionDays > 0 ? days(max.retentionDays) : null,
+            errors.retentionDays,
+            t("teamLibraries.retentionHint"),
+          )}
+          {row(
+            "maxConcurrentJobs",
+            t("teamLibraries.maxConcurrentJobs"),
+            numberInput("maxConcurrentJobs"),
+            plain(effective.maxConcurrentJobs),
+            plain(max.maxConcurrentJobs),
+            errors.maxConcurrentJobs,
+          )}
+        </div>
+        <div className="space-y-1">
+          <label className="flex items-start gap-2 text-sm font-medium text-foreground">
+            <input
+              type="checkbox"
+              className="mt-0.5 accent-primary"
+              checked={draft.allowExternalShare}
+              // Off can always be stored; on has no effect until the operator allows it.
+              disabled={!max.allowExternalShare && !draft.allowExternalShare}
+              onChange={(e) => edit("allowExternalShare", { allowExternalShare: e.target.checked })}
+              aria-describedby={`${uid}-share-hint`}
+              data-testid="team-library-share"
             />
-            <select
-              value={draft.unit}
-              onChange={(e) => setDraft((d) => ({ ...d, unit: e.target.value as ByteUnit }))}
-              aria-label={t("teamLibraries.unit")}
-              className="h-10 rounded-lg border border-input bg-background px-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/50"
-              data-testid="team-library-unit"
-            >
-              {BYTE_UNITS.map((unit) => (
-                <option key={unit} value={unit}>
-                  {unit}
-                </option>
+            {t("teamLibraries.allowExternalShare")}
+          </label>
+          <p id={`${uid}-share-hint`} className="text-xs text-muted-foreground">
+            {max.allowExternalShare ? t("teamLibraries.shareHint") : t("teamLibraries.shareOperatorOff")}
+          </p>
+        </div>
+        {update.data && update.data.conflicts.length > 0 && (
+          <div className="space-y-1 rounded-lg border border-warning/40 bg-warning/10 p-3 text-sm text-foreground" role="alert" data-testid="team-library-conflict">
+            <p>{t("teamLibraries.conflict")}</p>
+            <ul className="list-disc ps-5">
+              {(update.data.conflicts as Field[]).map((field) => (
+                <li key={field}>{t("teamLibraries.conflictItem", { field: fieldLabels[field], value: storedText(field) })}</li>
               ))}
-            </select>
-          </div>,
-          orUnlimited(effective.maxTotalBytes, formatBytes),
-          max.maxTotalBytes > 0 ? formatBytes(max.maxTotalBytes) : null,
-          errors.maxTotalBytes,
+            </ul>
+          </div>
         )}
-        {row(
-          "retentionDays",
-          t("teamLibraries.retentionDays"),
-          numberInput("retentionDays"),
-          effective.retentionDays > 0 ? days(effective.retentionDays) : t("teamLibraries.keptForever"),
-          max.retentionDays > 0 ? days(max.retentionDays) : null,
-          errors.retentionDays,
-          t("teamLibraries.retentionHint"),
+        {update.isError && (
+          <p className="text-sm text-destructive" role="alert" data-testid="team-library-save-error">
+            {getErrorMessage(update.error)}
+          </p>
         )}
-        {row(
-          "maxConcurrentJobs",
-          t("teamLibraries.maxConcurrentJobs"),
-          numberInput("maxConcurrentJobs"),
-          plain(effective.maxConcurrentJobs),
-          plain(max.maxConcurrentJobs),
-          errors.maxConcurrentJobs,
-        )}
-      </div>
-      <div className="space-y-1">
-        <label className="flex items-start gap-2 text-sm font-medium text-foreground">
-          <input
-            type="checkbox"
-            className="mt-0.5 accent-primary"
-            checked={draft.allowExternalShare}
-            // Off can always be stored; on has no effect until the operator allows it.
-            disabled={!max.allowExternalShare && !draft.allowExternalShare}
-            onChange={(e) => setDraft((d) => ({ ...d, allowExternalShare: e.target.checked }))}
-            aria-describedby={`${uid}-share-hint`}
-            data-testid="team-library-share"
-          />
-          {t("teamLibraries.allowExternalShare")}
-        </label>
-        <p id={`${uid}-share-hint`} className="text-xs text-muted-foreground">
-          {max.allowExternalShare ? t("teamLibraries.shareHint") : t("teamLibraries.shareOperatorOff")}
-        </p>
-      </div>
-      {update.isError && (
-        <p className="text-sm text-destructive" role="alert" data-testid="team-library-save-error">
-          {getErrorMessage(update.error)}
-        </p>
-      )}
-      <div className="flex justify-end">
-        <Button type="submit" disabled={invalid || !dirty || update.isPending} data-testid="team-library-save">
-          <Save aria-hidden="true" />
-          {t("common.save", "Save")}
-        </Button>
-      </div>
+        <div className="flex justify-end">
+          <Button type="submit" disabled={invalid || !dirty} data-testid="team-library-save">
+            <Save aria-hidden="true" />
+            {t("common.save", "Save")}
+          </Button>
+        </div>
+      </fieldset>
     </form>
   );
 }

@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
+import type { QueryClient } from "@tanstack/react-query";
+import { documentLibraryKeys } from "@eddi/app-kit/hooks/use-document-library";
 import { http, HttpResponse } from "msw";
 import { toast } from "sonner";
 import { renderAs, userEvent } from "@eddi/app-kit/test/test-utils";
@@ -124,11 +126,113 @@ describe("Manager: Team libraries", () => {
       maxDocuments: null,
       maxTotalBytes: 2_097_152,
       retentionDays: 90,
-      maxConcurrentJobs: null,
+      // maxConcurrentJobs was not stored and not edited: left out, which is the operator's value.
       allowExternalShare: true,
       orphanGraceDays: 9,
     });
     await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Limits saved"));
+  });
+
+  /** The stored settings, which another administrator can change under the open form. */
+  function changingServer(stored: Record<string, unknown>) {
+    const state = { stored: { spaceId: "team:engineering", allowExternalShare: true, ...stored } as Record<string, unknown>, fail: false };
+    const sent: Record<string, unknown>[] = [];
+    const max = { maxDocuments: 200, maxTotalBytes: 5_368_709_120, retentionDays: 365, allowExternalShare: true, maxConcurrentJobs: 2 };
+    const view = () => ({ settings: state.stored, effective: max, operatorMaximum: max });
+    server.use(
+      http.get("*/documentlibrary/teams/:spaceId+/settings", () =>
+        state.fail ? HttpResponse.json({ error: "Store down." }, { status: 500 }) : HttpResponse.json(view()),
+      ),
+      http.put("*/documentlibrary/teams/:spaceId+/settings", async ({ request }) => {
+        state.stored = (await request.json()) as Record<string, unknown>;
+        sent.push(state.stored);
+        return HttpResponse.json(view());
+      }),
+    );
+    return { state, sent };
+  }
+
+  const refresh = (queryClient: QueryClient) =>
+    act(() => queryClient.refetchQueries({ queryKey: documentLibraryKeys.settings("team:engineering") }));
+
+  it("lets untouched fields follow a refresh and keeps edited ones", async () => {
+    workspaces(["engineering"]);
+    const user = userEvent.setup();
+    const { state } = changingServer({ maxDocuments: 50, retentionDays: 30 });
+    const { queryClient } = open("eddi-admin");
+    await user.clear(await screen.findByTestId("team-library-retentionDays"));
+    await user.type(screen.getByTestId("team-library-retentionDays"), "60");
+    state.stored = { ...state.stored, maxDocuments: 75, allowExternalShare: false };
+    await refresh(queryClient);
+    await waitFor(() => expect(screen.getByTestId("team-library-maxDocuments")).toHaveValue(75));
+    expect(screen.getByTestId("team-library-share")).not.toBeChecked();
+    expect(screen.getByTestId("team-library-retentionDays")).toHaveValue(60);
+  });
+
+  it("sends the latest stored values for everything the person did not edit", async () => {
+    workspaces(["engineering"]);
+    const user = userEvent.setup();
+    const { state, sent } = changingServer({ maxDocuments: 50 });
+    open("eddi-admin");
+    await user.type(await screen.findByTestId("team-library-retentionDays"), "90");
+    state.stored = { ...state.stored, maxDocuments: 75, allowExternalShare: false };
+    await user.click(screen.getByTestId("team-library-save"));
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]).toMatchObject({ maxDocuments: 75, allowExternalShare: false, retentionDays: 90 });
+  });
+
+  it("says so instead of overwriting a field someone else changed meanwhile", async () => {
+    workspaces(["engineering"]);
+    const user = userEvent.setup();
+    const { state, sent } = changingServer({ maxDocuments: 50 });
+    open("eddi-admin");
+    const docs = await screen.findByTestId("team-library-maxDocuments");
+    await user.clear(docs);
+    await user.type(docs, "60");
+    state.stored = { ...state.stored, maxDocuments: 75 };
+    await user.click(screen.getByTestId("team-library-save"));
+    expect(await screen.findByTestId("team-library-conflict")).toHaveTextContent("75");
+    expect(sent).toHaveLength(0);
+    expect(docs).toHaveValue(60);
+    // Saving again is now a choice made knowing the other value.
+    await user.click(screen.getByTestId("team-library-save"));
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]).toMatchObject({ maxDocuments: 60 });
+    expect(screen.queryByTestId("team-library-conflict")).not.toBeInTheDocument();
+  });
+
+  it("writes nothing when the current settings cannot be read", async () => {
+    workspaces(["engineering"]);
+    const user = userEvent.setup();
+    const { state, sent } = changingServer({ maxDocuments: 50 });
+    open("eddi-admin");
+    await user.type(await screen.findByTestId("team-library-retentionDays"), "90");
+    state.fail = true;
+    await user.click(screen.getByTestId("team-library-save"));
+    expect(await screen.findByTestId("team-library-save-error")).toBeInTheDocument();
+    expect(sent).toHaveLength(0);
+  });
+
+  it("holds the form while a save is pending", async () => {
+    workspaces(["engineering"]);
+    const user = userEvent.setup();
+    changingServer({ maxDocuments: 50 });
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    server.use(
+      http.put("*/documentlibrary/teams/:spaceId+/settings", async () => {
+        await held;
+        return undefined;
+      }),
+    );
+    open("eddi-admin");
+    await user.type(await screen.findByTestId("team-library-retentionDays"), "90");
+    await user.click(screen.getByTestId("team-library-save"));
+    await waitFor(() => expect(screen.getByTestId("team-library-maxDocuments")).toBeDisabled());
+    expect(screen.getByTestId("team-library-unit")).toBeDisabled();
+    expect(screen.getByTestId("team-library-share")).toBeDisabled();
+    release();
+    await waitFor(() => expect(toast.success).toHaveBeenCalled());
   });
 
   it("refuses a value above the operator's maximum before sending it", async () => {

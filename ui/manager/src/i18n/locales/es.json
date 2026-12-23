@@ -1814,6 +1814,8 @@
       "libraryScopeTeam": "Un equipo y los administradores (el usuario confirma cada documento)",
       "libraryScopesHint": "Si no se marca nada, se aplica el valor predeterminado del despliegue (solo este agente si no se define).",
       "libraryTeams": "Bibliotecas de equipo que puede usar",
+      "libraryTeamsDefault": "Predeterminado del despliegue (ningún equipo si no se define)",
+      "libraryTeamsListed": "Solo los equipos indicados abajo (ninguno si la lista está vacía)",
       "libraryTeamsHint": "Solo para usuarios que están en el equipo. Para que el agente añada documentos, marque también la opción de equipo de arriba.",
       "libraryNoTeam": "Indique al menos un equipo o el agente no podrá añadir a ninguna biblioteca de equipo.",
       "libraryMemoryCard": "Recordar al agente los documentos guardados",
@@ -7262,6 +7264,8 @@
     "shareHint": "Un agente puede entonces enviar un archivo del equipo a otro sistema, por ejemplo en una llamada a una API. Sin esto, el archivo se rechaza.",
     "retentionHint": "Se cuenta desde la última apertura. Esta versión aún no elimina automáticamente los documentos de equipo.",
     "shareOperatorOff": "El operador no lo permite, así que no tiene efecto.",
-    "saved": "Límites guardados"
+    "saved": "Límites guardados",
+    "conflict": "No se ha guardado: otra persona cambió estos valores mientras los editaba. Sus datos siguen en el formulario; guarde de nuevo para aplicarlos.",
+    "conflictItem": "{{field}}: ahora {{value}}"
   }
 }

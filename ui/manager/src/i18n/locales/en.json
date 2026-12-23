@@ -1838,6 +1838,8 @@
       "libraryScopeTeam": "A team and administrators (the user confirms each one)",
       "libraryScopesHint": "With nothing checked the deployment default applies (this agent only, unless set).",
       "libraryTeams": "Team libraries it may use",
+      "libraryTeamsDefault": "Deployment default (no team unless set)",
+      "libraryTeamsListed": "Only the teams listed below (none if the list is empty)",
       "libraryTeamsHint": "Only for users who are in the team. To let the agent add documents, also check the team option above.",
       "libraryNoTeam": "Name at least one team, or the agent cannot add to any team library.",
       "libraryMemoryCard": "Remind the agent of saved documents",
@@ -7206,6 +7208,8 @@
     "shareHint": "An agent may then send a team file to another system, for example in an API call. Without this, the file is refused.",
     "retentionHint": "Counted from the last opening. This version does not delete team documents by schedule yet.",
     "shareOperatorOff": "The operator does not allow this, so it has no effect.",
-    "saved": "Limits saved"
+    "saved": "Limits saved",
+    "conflict": "Not saved: someone else changed these values while you were editing. Your entries are still in the form; save again to apply them.",
+    "conflictItem": "{{field}}: now {{value}}"
   }
 }

@@ -1814,6 +1814,8 @@
       "libraryScopeTeam": "Uma equipe e os administradores (o usuário confirma cada documento)",
       "libraryScopesHint": "Se nada estiver marcado, vale o padrão da implantação (somente este agente se não definido).",
       "libraryTeams": "Bibliotecas de equipe que ele pode usar",
+      "libraryTeamsDefault": "Padrão da implantação (nenhuma equipe se não definido)",
+      "libraryTeamsListed": "Somente as equipes listadas abaixo (nenhuma se a lista estiver vazia)",
       "libraryTeamsHint": "Somente para usuários que estão na equipe. Para o agente adicionar documentos, marque também a opção de equipe acima.",
       "libraryNoTeam": "Informe pelo menos uma equipe, ou o agente não poderá adicionar a nenhuma biblioteca de equipe.",
       "libraryMemoryCard": "Lembrar o agente dos documentos salvos",
@@ -7262,6 +7264,8 @@
     "shareHint": "Um agente pode então enviar um arquivo da equipe a outro sistema, por exemplo em uma chamada de API. Sem isso, o arquivo é recusado.",
     "retentionHint": "Contado desde a última abertura. Esta versão ainda não exclui documentos de equipe automaticamente.",
     "shareOperatorOff": "O operador não permite isso, portanto não tem efeito.",
-    "saved": "Limites salvos"
+    "saved": "Limites salvos",
+    "conflict": "Não salvo: outra pessoa alterou estes valores enquanto você os editava. O que você digitou continua no formulário; salve novamente para aplicar.",
+    "conflictItem": "{{field}}: agora {{value}}"
   }
 }

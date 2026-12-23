@@ -1796,6 +1796,8 @@
       "libraryScopeTeam": "团队和管理员（每份文档均由用户确认）",
       "libraryScopesHint": "若均未勾选，则使用部署默认值（未设置时仅此代理）。",
       "libraryTeams": "可使用的团队文档库",
+      "libraryTeamsDefault": "部署默认值（未设置时没有团队）",
+      "libraryTeamsListed": "仅下面列出的团队（列表为空则没有任何团队）",
       "libraryTeamsHint": "仅适用于团队成员。要让代理添加文档，还需勾选上方的团队选项。",
       "libraryNoTeam": "请至少指定一个团队，否则代理无法向任何团队文档库添加文档。",
       "libraryMemoryCard": "提醒代理已保存的文档",
@@ -7206,6 +7208,8 @@
     "shareHint": "开启后，代理可以将团队文件发送到其他系统，例如通过 API 调用。未开启时，文件会被拒绝。",
     "retentionHint": "从最后一次打开时算起。此版本尚不会自动删除团队文档。",
     "shareOperatorOff": "运维人员不允许，因此不会生效。",
-    "saved": "限制已保存"
+    "saved": "限制已保存",
+    "conflict": "未保存：在您编辑期间，其他人更改了这些值。您的输入仍保留在表单中；再次保存即可应用。",
+    "conflictItem": "{{field}}：现在为 {{value}}"
   }
 }

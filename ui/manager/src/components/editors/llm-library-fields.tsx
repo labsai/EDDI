@@ -59,6 +59,8 @@ export function LlmLibraryFields({ documents, set, readOnly, errorFor, fieldErro
   };
   const scopes = strings("library.scopes");
   const teams = strings("library.teams");
+  // A stored list, even an empty one, replaces the deployment default.
+  const teamsListed = Array.isArray(documentsValue(documents, "library.teams"));
   const offered = SCOPES.filter((s) => isLiveDocumentsKey("library.scopes", s));
   // A scope this form does not know keeps its place: shown, and removable.
   const scopeChoices: string[] = [...offered, ...scopes.filter((s) => !(offered as readonly string[]).includes(s))];
@@ -187,12 +189,23 @@ export function LlmLibraryFields({ documents, set, readOnly, errorFor, fieldErro
           </fieldset>
 
           <div className="space-y-1" data-testid="documents-library-teams">
-            <span className="text-xs font-medium text-foreground">
+            <label htmlFor={`${uid}-teams-mode`} className="mb-0.5 block text-xs font-medium text-foreground">
               {t("llmEditor.documents.libraryTeams", "Team libraries it may use")}
-            </span>
+            </label>
+            <select
+              id={`${uid}-teams-mode`}
+              value={teamsListed ? "listed" : ""}
+              onChange={(e) => set("library.teams", e.target.value === "listed" ? teams : undefined)}
+              disabled={readOnly}
+              className={selectCls}
+              data-testid="documents-library-teams-mode"
+            >
+              <option value="">{t("llmEditor.documents.libraryTeamsDefault", "Deployment default (no team unless set)")}</option>
+              <option value="listed">{t("llmEditor.documents.libraryTeamsListed", "Only the teams listed below (none if the list is empty)")}</option>
+            </select>
             <ChipInput
               values={teams}
-              onChange={(values) => setList("library.teams", values)}
+              onChange={(values) => set("library.teams", values)}
               pending={pendingTeam}
               onPendingChange={setPendingTeam}
               inputLabel={t("llmEditor.documents.libraryTeams", "Team libraries it may use")}
@@ -207,7 +220,7 @@ export function LlmLibraryFields({ documents, set, readOnly, errorFor, fieldErro
                   <button
                     key={team.id}
                     type="button"
-                    onClick={() => setList("library.teams", [...teams, team.id])}
+                    onClick={() => set("library.teams", [...teams, team.id])}
                     className="inline-flex items-center gap-1 rounded border border-dashed border-border px-1.5 py-0.5 text-[10px] text-muted-foreground hover:text-foreground"
                     data-testid={`documents-library-suggest-${team.id}`}
                   >

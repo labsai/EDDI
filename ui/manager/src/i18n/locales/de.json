@@ -1796,6 +1796,8 @@
       "libraryScopeTeam": "Ein Team und Administratoren (der Benutzer bestätigt jedes Dokument)",
       "libraryScopesHint": "Ist nichts angekreuzt, gilt der Deployment-Standard (nur dieser Agent, sofern nicht gesetzt).",
       "libraryTeams": "Teambibliotheken, die er nutzen darf",
+      "libraryTeamsDefault": "Deployment-Standard (kein Team, sofern nicht gesetzt)",
+      "libraryTeamsListed": "Nur die unten aufgeführten Teams (keines, wenn die Liste leer ist)",
       "libraryTeamsHint": "Nur für Benutzer, die im Team sind. Damit der Agent Dokumente hinzufügen kann, kreuzen Sie oben auch die Team-Option an.",
       "libraryNoTeam": "Nennen Sie mindestens ein Team, sonst kann der Agent zu keiner Teambibliothek hinzufügen.",
       "libraryMemoryCard": "Den Agenten an gespeicherte Dokumente erinnern",
@@ -7206,6 +7208,8 @@
     "shareHint": "Ein Agent darf dann eine Teamdatei an ein anderes System senden, zum Beispiel in einem API-Aufruf. Ohne diese Einstellung wird die Datei abgelehnt.",
     "retentionHint": "Gezählt ab dem letzten Öffnen. Diese Version löscht Teamdokumente noch nicht automatisch.",
     "shareOperatorOff": "Der Betreiber erlaubt das nicht, daher hat es keine Wirkung.",
-    "saved": "Grenzen gespeichert"
+    "saved": "Grenzen gespeichert",
+    "conflict": "Nicht gespeichert: Jemand anderes hat diese Werte geändert, während Sie sie bearbeitet haben. Ihre Eingaben stehen noch im Formular; speichern Sie erneut, um sie anzuwenden.",
+    "conflictItem": "{{field}}: jetzt {{value}}"
   }
 }

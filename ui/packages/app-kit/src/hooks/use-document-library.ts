@@ -162,26 +162,47 @@ export function useMyTeams(): { teams: SpaceInfo[]; enforced: boolean; isLoading
   return { teams, enforced: data?.enabled === true, isLoading, error };
 }
 
+/** How many of the caller's teams are asked before concluding libraries are off. */
+const MAX_PROBED_TEAMS = 5;
+
+/**
+ * Whether one of these teams' libraries answers. A 404 is "off", and also "this
+ * team is not yours" (a membership list older than the token), so the next team
+ * is asked.
+ */
+async function anyTeamLibrary(teamIds: readonly string[]): Promise<boolean> {
+  for (const team of teamIds) {
+    try {
+      await listLibraryDocuments({ team }, { limit: 1 });
+      return true;
+    } catch (error) {
+      if (!(isApiError(error) && error.status === 404)) throw error;
+    }
+  }
+  return false;
+}
+
 /**
  * The caller's teams, where this deployment has team libraries. Workspaces can
  * be on while team libraries are off (the default), and nothing but a team's
  * listing tells: it answers 404 to a member only when they are off. One switch
- * covers every team, so the first one answers for all. When the answer cannot
- * be had, the teams are offered and the library explains itself.
+ * covers every team, so one answer is enough; "off" takes a refusal from every
+ * team asked and is asked again the next time. When the answer cannot be had,
+ * the teams are offered and the library explains itself.
  */
 export function useLibraryTeams(): { teams: SpaceInfo[]; isLoading: boolean } {
   const { teams, isLoading } = useMyTeams();
-  const first = teams[0]?.id ?? null;
+  const asked = teams.slice(0, MAX_PROBED_TEAMS).map((t) => t.id);
   const probe = useQuery({
-    queryKey: [...documentLibraryKeys.available, first],
-    queryFn: () => listLibraryDocuments({ team: first }, { limit: 1 }),
-    enabled: first !== null,
-    staleTime: 5 * 60 * 1000,
+    queryKey: [...documentLibraryKeys.available, "teams", asked],
+    queryFn: () => anyTeamLibrary(asked),
+    enabled: asked.length > 0,
+    staleTime: (query) => (query.state.data === true ? 5 * 60 * 1000 : 0),
     retry: retryTransient,
     refetchOnWindowFocus: false,
   });
-  const off = isApiError(probe.error) && probe.error.status === 404;
-  const pending = isLoading || (first !== null && probe.isPending);
+  const off = probe.data === false;
+  const pending = isLoading || (asked.length > 0 && probe.isPending);
   return { teams: pending || off ? NO_TEAMS : teams, isLoading: pending };
 }
 
@@ -205,10 +226,36 @@ export function useTeamLibrarySettings(spaceId: string | null, enabled = true) {
   });
 }
 
-export function useUpdateTeamLibrarySettings(spaceId: string) {
+export interface TeamSettingsEdit {
+  /** The fields the person changed, and nothing else. */
+  changes: Partial<TeamLibrarySettings>;
+  /** What each of those fields held when they started changing it. */
+  base: Partial<TeamLibrarySettings>;
+}
+
+/**
+ * The PUT replaces the whole record, so the stored settings are read again and
+ * only the changed fields are laid over them. When one of those was changed by
+ * somebody else meanwhile, nothing is written and `conflicts` names it. The API
+ * has no revision check: a write between this read and the PUT is still lost.
+ */
+export function useSaveTeamLibrarySettings(spaceId: string) {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (settings: TeamLibrarySettings) => updateTeamLibrarySettings(spaceId, settings),
-    onSuccess: (view) => queryClient.setQueryData(documentLibraryKeys.settings(spaceId), view),
+    mutationFn: async ({ changes, base }: TeamSettingsEdit) => {
+      const current = await getTeamLibrarySettings(spaceId);
+      const conflicts = (Object.keys(changes) as (keyof TeamLibrarySettings)[]).filter((key) => {
+        const stored = current.settings[key] ?? null;
+        return stored !== base[key] && stored !== changes[key];
+      });
+      if (conflicts.length > 0) return { view: current, conflicts };
+      return { view: await updateTeamLibrarySettings(spaceId, { ...current.settings, ...changes }), conflicts };
+    },
+    onSuccess: async ({ view }) => {
+      const queryKey = documentLibraryKeys.settings(spaceId);
+      // A read still on its way may hold what was there before.
+      await queryClient.cancelQueries({ queryKey });
+      queryClient.setQueryData(queryKey, view);
+    },
   });
 }
