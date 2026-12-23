@@ -1,2 +1,2 @@
 Says that resumeAfter after a budget stop is when budget is free again, and that only queued
-documents continue by themselves; unlisted documents need a new run.
+work resumes by itself.

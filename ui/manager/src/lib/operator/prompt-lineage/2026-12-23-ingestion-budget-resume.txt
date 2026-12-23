@@ -1,4 +1,6 @@
 # Lines of the default operator instructions that revision note 2026-12-23-ingestion-budget-resume added. Generated; see history.txt.
 00e9c276
-343dd20d
+1b154657
+3a0cf19b
 786ef07a
+fb6334a1
