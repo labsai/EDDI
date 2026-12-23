@@ -943,6 +943,65 @@ describe("ChannelDetailPage — email integration", () => {
     expect(card.getByTestId("target-approval-policy-0")).toHaveValue("everyTurn");
   });
 
+  it("keeps the policy of a renamed card when the store gave the new name to another target, and says so", async () => {
+    const shared = { ...emailChannel.targets[0]!, targetId: "shared" };
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    installHandlers(
+      http.get("*/channelstore/channels/:id", async ({ request }) => {
+        const strict = { ...shared, name: "strict", approvalPolicy: "everyTurn" };
+        const loose = { ...shared, name: "loose", approvalPolicy: "none" };
+        const doc = { ...emailChannel, targets: [strict, loose], defaultTargetName: "strict" };
+        if (new URL(request.url).searchParams.get("version") !== "2") return HttpResponse.json(doc);
+        await held;
+        return HttpResponse.json({ ...doc, targets: [{ ...loose, name: "strict2" }], defaultTargetName: "strict2" });
+      }),
+    );
+    withOwnDescriptor();
+    renderChannelDetail("mail1", 1, true);
+    const user = userEvent.setup();
+    await user.click(await screen.findByTestId("channel-tab-mail-control"));
+    await user.type(await screen.findByTestId("email-senders-allow-input"), "alice@partner.com{Enter}");
+    await user.click(screen.getByTestId("email-senders-apply"));
+    await waitFor(() => expect(screen.getByTestId("channel-version")).toHaveTextContent("v2 ·"));
+    await user.click(screen.getByTestId("channel-tab-settings"));
+    await user.type(screen.getByTestId("target-name-0"), "2");
+    release();
+
+    expect(await screen.findByTestId("channel-adoption-kept")).toHaveTextContent("strict2 – Approval before acting");
+    expect(within(screen.getByTestId("target-card-0")).getByTestId("target-approval-policy-0")).toHaveValue("everyTurn");
+  });
+
+  it("saves a change of the channel type although an approval edit fits no target any more", async () => {
+    const puts: { version: string | null; type: string }[] = [];
+    installHandlers(
+      http.get("*/channelstore/channels/:id/currentversion", () => HttpResponse.json(2)),
+      http.put("*/channelstore/channels/:id", async ({ request }) => {
+        const version = new URL(request.url).searchParams.get("version");
+        puts.push({ version, type: ((await request.json()) as { channelType: string }).channelType });
+        if (version === "1") return HttpResponse.json({ message: "conflict" }, { status: 409 });
+        return HttpResponse.json({ location: "/channelstore/channels/mail1?version=3" }, { status: 200 });
+      }),
+      http.get("*/channelstore/channels/:id", ({ request }) => {
+        if (new URL(request.url).searchParams.get("version") === "1") return HttpResponse.json(emailChannel);
+        return HttpResponse.json({ ...emailChannel, targets: [{ ...emailChannel.targets[0], targetId: "agent9" }, emailChannel.targets[1]] });
+      }),
+    );
+    withOwnDescriptor();
+    renderChannelDetail("mail1", 1, true);
+    const user = userEvent.setup();
+    await user.click(await screen.findByTestId("channel-tab-mail-control"));
+    const tab = await screen.findByTestId("mail-control-tab");
+    await waitFor(() => expect(within(tab).getByTestId("target-approval-policy-0")).toBeEnabled());
+    await user.selectOptions(within(tab).getByTestId("target-approval-policy-0"), "everyTurn");
+    await user.click(screen.getByTestId("mail-control-approval-apply"));
+    expect(await screen.findByTestId("mail-control-approval-unmatched")).toBeInTheDocument();
+    await user.click(screen.getByTestId("channel-tab-settings"));
+    await user.selectOptions(screen.getByTestId("channel-type-select"), "webhook");
+    await user.click(screen.getByTestId("save-channel-btn"));
+    await waitFor(() => expect(puts).toEqual([{ version: "1", type: "email" }, { version: "2", type: "webhook" }]));
+  });
+
   it("shows a revoked sender as gone on the target card, so editing the list does not bring it back", async () => {
     const withSenders = (allowedSenders: string[]) => ({
       ...emailChannel,
@@ -971,6 +1030,7 @@ describe("ChannelDetailPage — email integration", () => {
     await user.type(screen.getByTestId("target-name-0"), "-desk");
     release();
     await waitFor(() => expect(screen.getByTestId("email-target-allowed-senders-0")).toHaveValue("bob@x.com"));
+    expect(await screen.findByTestId("channel-adoption-replaced")).toHaveTextContent("Allowed senders for this target");
     expect(screen.getByTestId("target-name-0")).toHaveValue(`${emailChannel.targets[0]!.name}-desk`);
     // Typing goes on from what is shown, the separator included.
     await user.type(screen.getByTestId("email-target-allowed-senders-0"), ", amy@x.com");

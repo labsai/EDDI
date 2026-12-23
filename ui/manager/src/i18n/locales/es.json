@@ -6940,7 +6940,8 @@
     "saved": "Guardado como versión {{version}}.",
     "conflict": "Alguien cambió esta integración mientras tanto. Se ha recargado conservando sus cambios; revíselos y vuelva a aplicarlos.",
     "targetsRemoved": "Eliminados, renombrados o asignados a otro agente en la versión guardada, pero aún presentes en su Configuración sin guardar: {{targets}}. Al guardar se restablece su versión; compruébelos antes.",
-    "approvalReplaced": "Un valor de aprobación guardado entretanto reemplazó el valor distinto que usted había puesto en Configuración para: {{targets}}. Compruébelos en la pestaña Control de correo.",
+    "approvalReplaced": "Una regla guardada entretanto reemplazó la de su Configuración sin guardar para: {{targets}}. Compruébela antes de guardar.",
+    "policyKept": "Se conserva de su Configuración sin guardar, aunque la versión guardada tiene otras reglas: {{targets}}. Al guardar se vuelve a escribir su versión; compárelas antes.",
     "discard": "Descartar",
     "senders": {
       "title": "Listas de remitentes",

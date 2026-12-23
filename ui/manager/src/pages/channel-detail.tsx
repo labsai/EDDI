@@ -421,6 +421,11 @@ export function ChannelDetailPage() {
   // mounted (hidden) once opened, so switching to Settings keeps those edits; the
   // guard covers leaving the page with them.
   const [mailControlDirty, setMailControlDirty] = useState(false);
+  const [mailControlBlocksSave, setMailControlBlocksSave] = useState(false);
+  const reportMailControl = useCallback((dirty: boolean, blocksSave = dirty) => {
+    setMailControlDirty(dirty);
+    setMailControlBlocksSave(blocksSave);
+  }, []);
   useUnsavedChangesGuard(isDirty || mailControlDirty);
   // Mounted on first visit and kept, so its section drafts outlive a tab switch.
   const [mailControlMounted, setMailControlMounted] = useState(false);
@@ -501,7 +506,7 @@ export function ChannelDetailPage() {
         const adopted = prev
           ? adoptStoredVersion(prev, base, config, { draftKeys: targetKeysRef.current, baseKeys: oldBaseKeys })
           : { ...config };
-        // Said, not decided: the merge keeps the stored approval and the draft's own routing.
+        // Said, not decided: no policy is replaced or written back without being named.
         const conflicts =
           prev && JSON.stringify([prev.targets, prev.defaultTargetName]) !== JSON.stringify([base.targets, base.defaultTargetName])
             ? adoptionConflicts(
@@ -511,7 +516,7 @@ export function ChannelDetailPage() {
                 { draftKeys: targetKeysRef.current, baseKeys: oldBaseKeys },
                 (adopted.channelType ?? "email").toLowerCase() === "email",
               )
-            : { removed: [], replaced: [] };
+            : { removed: [], replaced: [], kept: [] };
         if (conflicts.removed.length > 0) {
           toast.warning(
             tRef.current("mailControl.targetsRemoved", {
@@ -527,9 +532,19 @@ export function ChannelDetailPage() {
             tRef.current("mailControl.approvalReplaced", {
               targets: approvalConflictList(conflicts.replaced, tRef.current),
               defaultValue:
-                "An approval value stored meanwhile replaced the different one you had set in Settings for: {{targets}}. Check them in the Mail control tab.",
+                "A rule stored meanwhile replaced the one in your unsaved Settings for: {{targets}}. Check it before you save.",
             }),
             { duration: 20_000, testId: "channel-adoption-replaced" },
+          );
+        }
+        if (conflicts.kept.length > 0) {
+          toast.warning(
+            tRef.current("mailControl.policyKept", {
+              targets: approvalConflictList(conflicts.kept, tRef.current),
+              defaultValue:
+                "Kept from your unsaved Settings although the stored version has different rules: {{targets}}. Saving writes yours back; compare them first.",
+            }),
+            { duration: 20_000, testId: "channel-adoption-kept" },
           );
         }
         setDraft(adopted);
@@ -599,8 +614,7 @@ export function ChannelDetailPage() {
 
   const handleSave = async (confirmOpen = false) => {
     if (!draft || !id || pendingSenderVersion !== null) return;
-    // Switched to another type, the draft hides that tab and carries none of its settings.
-    if (mailControlDirty && isEmail) {
+    if (mailControlBlocksSave) {
       toast.error(
         t(
           "mailControl.unappliedBlocksSave",
@@ -997,7 +1011,7 @@ export function ChannelDetailPage() {
                 setPendingSender({ id, version: newVersion });
                 setSearchParams(withTab({ version: String(newVersion) }), { replace: true });
               },
-              onDirtyChange: setMailControlDirty,
+              onDirtyChange: reportMailControl,
             }}
           />
         </div>
