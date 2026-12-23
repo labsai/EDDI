@@ -736,6 +736,10 @@ below.
   such a search fails in the index and is answered lexically,
 - have no ingestion `sources`, and refuse `POST /ragstore/rags/{id}/ingest` (`400`): an index holds document chunks only.
 
+In the Manager the flag is *Use as a document index* under **Vector Store**. It names what makes the
+configuration ineligible while you edit; a workflow that still uses the configuration is found by the save.
+Once saved, the switch is locked.
+
 **Refused, in every direction:**
 
 | When | What is refused |
@@ -908,6 +912,10 @@ down gracefully are closed as `CANCELLED` rather than left to be reaped.
 | `tombstoneAfterMissedRuns` | `2` | Consecutive complete runs a document may be missing before its vectors go |
 | `timeBudgetMinutes` | `10` | Wall-clock ceiling for one run, 1–1440 |
 | `fullResyncEveryDays` | `7` | For a source type that keeps a change cursor: once the listing a cursor continues is older than this, the next run ignores the cursors and lists every partition in full, which is the only run that reconciles deletions by absence. 1–365. Used by `microsoft365Files`; ignored by `web`, `sitemap` and `upload`, which list in full every run |
+
+The Manager offers the month ceiling on the source itself, and the run and day ceilings, the embedding price,
+the cost per image call and hidden text under its *Costs and hidden text*. The other fields of this table are
+set in the JSON tab.
 
 `enabled` (default `true`) is on the source itself: a disabled source keeps its configuration and its
 history, loses its schedule, and is **refused** by a manual run with a 409 — rather than accepted and
@@ -2552,6 +2560,14 @@ save rather than accepted and ignored.
 | `settings.media.acknowledgeProviderProcessing` | `false` | Required. Every image leaves the deployment: it goes to the embedding provider and to the companion model. |
 | `settings.media.acknowledgePaidTier` | `false` | The second acknowledgement (§9 of the plan): required when the deployment sets `eddi.rag.multimodal.require-paid-tier-ack=true`, on save and at run time — the provider keys are on a paid tier, whose terms do not use the content to improve the model. |
 | `settings.media.acknowledgedBy`, `acknowledgedAt` | — | Stamped by the server on the save that gave the acknowledgement — the caller's principal and the time — and kept by later saves while it stands; a value in the request is replaced. Cleared when the acknowledgement is withdrawn. |
+
+**In the Manager.** Open the knowledge base and its **Images** section: *Index images*, what is stored per
+image, the caption model with its parameters, and under *Advanced image settings* the similarity score, the
+caption instructions and the longest caption. Then open each Files or Google Drive source: *Index images
+from this source*, the confirmation that its images may be sent to the AI providers, the paid-tier
+confirmation and the largest image. Save stays blocked, with the reason, while the server would refuse the
+combination. The paid-tier rule is a deployment property the Manager cannot read, so a missing confirmation
+is reported by the save itself.
 
 **Two vectors per image by default.** Under `BOTH` every image is stored as two entries: its native
 image embedding, and its caption embedded as text. Both carry the same text, the same metadata and

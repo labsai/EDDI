@@ -13,6 +13,7 @@ import ai.labs.eddi.engine.hitl.tools.MandatoryApprovalAttribution;
 import ai.labs.eddi.engine.hitl.tools.MandatoryApprovals;
 import ai.labs.eddi.engine.hitl.tools.TaskToolApprovalsResolver;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
+import ai.labs.eddi.engine.memory.AttachmentContextExtractor.WithheldFiles;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.security.ResolutionPrincipal;
 import ai.labs.eddi.utils.LogSanitizer;
@@ -64,13 +65,14 @@ import java.util.UUID;
  * between the pause and the approval, and an approver who saw {@code "2"}
  * approved nothing definite); <b>a whole file</b> — a root or a stored view of
  * one — never a page range (no slice builder in this release, and a part is
- * never widened to its whole file); its root <b>not withheld</b>; readable by
- * the conversation; and its root's <b>owner</b> one whose files this
- * conversation may send — the conversation itself, the conversation's own
- * verified user (a file another conversation of the same user owns, or the
- * user's library), or a team whose
- * {@link TeamExternalShare#allowsExternalShare} says so. A file another user
- * owns — a grant from a group with a HUMAN member, say — never leaves.</li>
+ * never widened to its whole file); its root <b>not withheld</b> (when the
+ * store cannot say which files are, every file is refused); readable by the
+ * conversation; and its root's <b>owner</b> one whose files this conversation
+ * may send — the conversation itself, the conversation's own verified user (a
+ * file another conversation of the same user owns, or the user's library), or a
+ * team whose {@link TeamExternalShare#allowsExternalShare} says so. A file
+ * another user owns — a grant from a group with a HUMAN member, say — never
+ * leaves.</li>
  * <li>The path's <b>MIME allow-list</b>, <b>file count</b> and <b>byte cap</b>
  * (all files of the call together).</li>
  * </ol>
@@ -113,7 +115,8 @@ public class EgressGate {
                                                                         "this kind of file may not be sent to this agent"), TOO_MANY(
                                                                                 "too many files for one call"), TOO_LARGE(
                                                                                         "the files of this call are larger than this agent accepts"), UNAVAILABLE(
-                                                                                                "sending files is not available");
+                                                                                                "sending files is not available"), WITHHELD_UNKNOWN(
+                                                                                                        "whether this file may be sent could not be checked just now; try again");
 
         private final String text;
 
@@ -347,9 +350,15 @@ public class EgressGate {
             return refuseAll(requested, callRefusal);
         }
 
+        WithheldFiles withheld = AttachmentContextExtractor.withheldFiles(memory, store);
+        if (withheld.unresolved()) {
+            // The root of a refused view is unknown, so no file is known to be clear of
+            // it: nothing leaves.
+            return refuseAll(requested, Refusal.WITHHELD_UNKNOWN);
+        }
         String conversationId = memory.getConversationId();
-        ConversationListing listing = ConversationListing.of(conversationId, store,
-                AttachmentContextExtractor.withheldStorageRefs(memory, store), AttachmentContextExtractor.recordedDerived(memory));
+        ConversationListing listing = ConversationListing.of(conversationId, store, withheld.refs(),
+                AttachmentContextExtractor.recordedDerived(memory));
         List<String> displayNames = listing.displayNames();
 
         List<ShareResult.Refused> refused = new ArrayList<>();

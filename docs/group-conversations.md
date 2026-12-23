@@ -599,6 +599,8 @@ claim/lease/retry/dead-letter; the executor branches on
    (the stored config is never written) and the cadence's `maxCostPerRun`
    rides the inherited-ceiling slot: dollar-primary, per the Dream precedent.
    The discussion runs under the cadence *creator's* identity.
+   A cadence that a turn started by a mail added or edited runs without tools: see
+   [the email approval gate](email-integration.md#the-approval-gate-of-a-target).
 4. **Claim** — a conditional store write on `runningDiscussionId`, taken before
    any task turn can complete and without any in-JVM lock. Two pods firing
    concurrently both start a discussion; the one that loses the CAS cancels its

@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { type QueryClient, useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   deleteConversation,
   getMyChatDescriptors,
@@ -40,6 +40,8 @@ import { useEnrichedGroupDescriptors } from "@eddi/app-kit/hooks/use-groups";
 
 /** How many chats the sidebar reads (the backend clamps a page at 100). */
 export const SIDEBAR_CHAT_LIMIT = 100;
+/** The backend refuses a page that starts deeper than this (`index * limit`). */
+const MAX_CHAT_OFFSET = 10_000;
 /** How many teams' sessions it reads, and how many sessions per team. */
 export const SIDEBAR_TEAM_LIMIT = 20;
 export const SIDEBAR_SESSIONS_PER_TEAM = 10;
@@ -61,6 +63,21 @@ export function useMyChatDescriptors() {
   return useQuery({
     queryKey: workforceKeys.chats,
     queryFn: () => getMyChatDescriptors(SIDEBAR_CHAT_LIMIT, 0),
+    staleTime: 15_000,
+  });
+}
+
+/**
+ * The same chats page by page, for a picker that must reach the old ones too.
+ * Keyed under the sidebar's list, so what refreshes that refreshes these.
+ */
+export function useMyChatPages() {
+  return useInfiniteQuery({
+    queryKey: [...workforceKeys.chats, "pages"],
+    queryFn: ({ pageParam }) => getMyChatDescriptors(SIDEBAR_CHAT_LIMIT, pageParam),
+    initialPageParam: 0,
+    getNextPageParam: (last, pages) =>
+      last.length >= SIDEBAR_CHAT_LIMIT && pages.length * SIDEBAR_CHAT_LIMIT <= MAX_CHAT_OFFSET ? pages.length : undefined,
     staleTime: 15_000,
   });
 }

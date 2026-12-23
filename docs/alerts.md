@@ -319,6 +319,19 @@ alerts folded into this one.
 Rules: `GET /alerts/rules` (`agentId`, required unless the caller is an administrator; `index`, `limit` ≤ 100, default 20), `GET`/`PUT`/`DELETE /alerts/rules/{ruleId}`,
 `POST /alerts/rules`. Deleting a rule keeps its events.
 
+Every rule carries a `version` that the server counts up on each save. Send back the
+`version` you read: a `PUT` made from an older one is refused with `409 RULE_MODIFIED`
+and changes nothing, so a stale editor cannot switch a rule back on that somebody else
+switched off. Read the rule again and repeat the change; the Manager's rule editor offers
+that as **Load the current rule**. A `PUT` without `version` replaces whatever is stored,
+as before the field existed, and counts the version up all the same. A rule saved by an
+older release reads as version `0`. An older release also writes rules without the version:
+during a rolling upgrade, or after a rollback, a save by such a server drops it, the rule reads
+as version `0` again and the count restarts, so a `PUT` made from an earlier read can be accepted
+and overwrite the newer rule. Edit alert rules only once every server runs the new release, and
+after a rollback reload any editor left open before saving. The `version` in a `POST` is ignored, and a GDPR
+erasure that takes a name off a rule counts the version up too.
+
 ## Who may do what
 
 Roles `eddi-admin` and `eddi-editor`, enumerated (REST has no role hierarchy;

@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.configs;
 
+import ai.labs.eddi.configs.agents.rest.RestAgentStore;
 import ai.labs.eddi.configs.channels.rest.RestChannelIntegrationStore;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -48,7 +49,8 @@ class CorsExposedHeadersConfigTest {
     @DisplayName("every header a browser client of EDDI reads is exposed")
     void exposesWhatClientsRead() throws Exception {
         List<String> exposed = exposedHeaders();
-        for (String header : List.of("Location", "Mcp-Session-Id", "Retry-After", RestChannelIntegrationStore.WARNINGS_HEADER)) {
+        for (String header : List.of("Location", "Mcp-Session-Id", "Retry-After", RestChannelIntegrationStore.WARNINGS_HEADER,
+                RestAgentStore.CONVERSATIONS_LEFT_OPEN_HEADER)) {
             assertTrue(exposed.contains(header.toLowerCase()), header + " is missing from " + EXPOSED_HEADERS + ": " + exposed);
         }
     }

@@ -5,6 +5,7 @@ import {
   aiDisclosureEnabled,
   emailConfigProblems,
   emailControlProblems,
+  emailRelayHost,
   emailMode,
   emailTargetProblems,
   initialEmailPlatformConfig,
@@ -101,7 +102,8 @@ describe("email channel rules", () => {
   it("always writes the transport and a mode, trigger unless conversation is chosen", () => {
     // actWhen is not preselected: "addressed" depends on the sender's provider signing To.
     expect(initialEmailPlatformConfig()).toEqual({ mode: "trigger", transport: "imap" });
-    expect(withEmailFixedKeys({ ...VALID, transport: "graph" })).toEqual({ ...VALID, mode: "trigger", ...EMAIL_FIXED_KEYS });
+    // A transport the Manager does not know is written as IMAP; "graph" is kept (email-channel-graph.test.ts).
+    expect(withEmailFixedKeys({ ...VALID, transport: "pop3" })).toEqual({ ...VALID, mode: "trigger", ...EMAIL_FIXED_KEYS });
     expect(withEmailFixedKeys({ ...VALID, mode: "whatever" }).mode).toBe("trigger");
     expect(withEmailFixedKeys({ ...VALID, mode: "conversation", smtpHost: "smtp.example.com" }).mode).toBe("conversation");
   });
@@ -299,6 +301,11 @@ describe("emailControl.smime", () => {
 
   it("mirrors the backend: required needs a connection, and a name follows the grammar", () => {
     expect(emailControlProblems(null)).toEqual([]);
+    // Without a relay a signing connection has nothing to sign for; Graph's form has no host to ask for.
+    const signed = { smime: { connection: "mailbox-smime" } };
+    expect(emailControlProblems(signed, emailRelayHost({ transport: "imap" }))).toEqual(["smimeNeedsSmtpHost"]);
+    expect(emailControlProblems(signed, emailRelayHost({ transport: "imap", smtpHost: "smtp.example.com" }))).toEqual([]);
+    expect(emailControlProblems(signed, emailRelayHost({ transport: "graph" }))).toEqual([]);
     expect(emailControlProblems({ smime: { sign: "required" } })).toEqual(["smimeConnectionRequired"]);
     expect(emailControlProblems({ smime: { sign: "required", connection: "mailbox-smime" } })).toEqual([]);
     expect(emailControlProblems({ smime: { connection: "bad name/x" } })).toEqual(["smimeConnectionInvalid"]);

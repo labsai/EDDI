@@ -7,6 +7,7 @@ package ai.labs.eddi.modules.llm.impl;
 import ai.labs.eddi.engine.lifecycle.ConversationEventSink;
 import ai.labs.eddi.engine.lifecycle.TaskId;
 import ai.labs.eddi.engine.lifecycle.ToolDisplay;
+import ai.labs.eddi.engine.memory.RestrictedTaskErrors;
 
 import java.util.Map;
 import java.util.concurrent.locks.ReentrantLock;
@@ -165,6 +166,12 @@ final class TextObservingEventSink implements ConversationEventSink {
     @Override
     public void onTaskFailed(TaskId taskId, String taskType, long durationMs, String errorType, String errorSummary) {
         forward(() -> delegate.onTaskFailed(taskId, taskType, durationMs, errorType, errorSummary));
+    }
+
+    @Override
+    public void onTaskFailed(TaskId taskId, String taskType, long durationMs, String errorType, String errorSummary,
+                             RestrictedTaskErrors.Failure restricted) {
+        forward(() -> delegate.onTaskFailed(taskId, taskType, durationMs, errorType, errorSummary, restricted));
     }
 
     @Override

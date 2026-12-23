@@ -9,6 +9,7 @@ import ai.labs.eddi.engine.hitl.tools.ApproverRule;
 import ai.labs.eddi.engine.hitl.tools.ClearedToolCalls;
 import ai.labs.eddi.engine.hitl.tools.MandatoryApproval;
 import ai.labs.eddi.engine.hitl.tools.ToolApprovalGate;
+import ai.labs.eddi.engine.memory.ConversationMemory;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.IData;
 import ai.labs.eddi.engine.memory.model.Data;
@@ -19,6 +20,7 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -27,6 +29,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
@@ -602,6 +605,100 @@ class EmailApprovalGateTest {
             assertFalse(EmailApprovalGate.records(Map.of("policy", "none"), carried));
             assertFalse(EmailApprovalGate.records(Map.of("policy", "everyTurn", "readOnlyTools", List.of("*")), carried));
             assertTrue(EmailApprovalGate.records(null, Map.of("policy", "none")));
+        }
+    }
+
+    @Nested
+    @DisplayName("a group discussion a team cadence starts")
+    class Discussions {
+
+        private final Map<String, Object> failClosed = EmailApprovalGate.failClosedCarried();
+
+        @Test
+        @DisplayName("the bound gate is the discussion's, in its sticky form, and ends with the call")
+        void boundForTheCall() throws Exception {
+            Map<String, Object> carried = Map.of("policy", "actions", "readOnlyTools", List.of("lookup"), "preRun", true);
+            assertNull(EmailApprovalGate.discussionGate());
+            assertEquals(Map.of("policy", "actions", "readOnlyTools", List.of("lookup")),
+                    EmailApprovalGate.callWithDiscussionGate(carried, EmailApprovalGate::discussionGate));
+            assertNull(EmailApprovalGate.discussionGate());
+            assertThrows(IllegalStateException.class, () -> EmailApprovalGate.callWithDiscussionGate(carried, () -> {
+                throw new IllegalStateException("failed");
+            }));
+            assertNull(EmailApprovalGate.discussionGate(), "also when the work fails");
+        }
+
+        @Test
+        @DisplayName("no gate, or an explicit none, binds nothing and lifts no gate already bound")
+        void noneNeverLiftsAGate() throws Exception {
+            assertNull(EmailApprovalGate.callWithDiscussionGate(null, EmailApprovalGate::discussionGate));
+            assertNull(EmailApprovalGate.callWithDiscussionGate(Map.of("policy", "none"), EmailApprovalGate::discussionGate));
+            assertEquals(failClosed, EmailApprovalGate.callWithDiscussionGate(failClosed,
+                    () -> EmailApprovalGate.callWithDiscussionGate(Map.of("policy", "none"), EmailApprovalGate::discussionGate)));
+            Map<String, Object> inner = Map.of("policy", "everyTurn", "readOnlyTools", List.of());
+            assertEquals(failClosed, EmailApprovalGate.callWithDiscussionGate(failClosed, () -> {
+                assertEquals(inner, EmailApprovalGate.callWithDiscussionGate(inner, EmailApprovalGate::discussionGate));
+                return EmailApprovalGate.discussionGate();
+            }), "an inner binding restores the outer one");
+        }
+
+        @Test
+        @DisplayName("a gate that cannot be read fails closed: from the metadata, bound, and on a member's context")
+        void unreadableFailsClosed() throws Exception {
+            assertNull(EmailApprovalGate.carriedIn(null));
+            assertNull(EmailApprovalGate.carriedIn(Map.of("teamCadenceType", "team_cadence")));
+            Map<String, Object> unreadable = EmailApprovalGate.carriedIn(Map.of(EmailApprovalGate.SCHEDULE_METADATA_KEY, "garbage"));
+            assertEquals(failClosed, EmailApprovalGate.callWithDiscussionGate(unreadable, EmailApprovalGate::discussionGate));
+            assertEquals(failClosed, EmailApprovalGate.callWithDiscussionGate(Map.of(), EmailApprovalGate::discussionGate));
+            Map<String, Context> context = new HashMap<>();
+            EmailApprovalGate.putGate(context, Map.of("policy", "someday"));
+            assertEquals(EmailApprovalGate.FAIL_CLOSED, EmailApprovalGate.parse(context.get(EmailApprovalGate.CONTEXT_KEY)));
+        }
+
+        @Test
+        @DisplayName("a discussion without a gate adds nothing to a member's context")
+        void noGateNoContext() {
+            Map<String, Context> context = new HashMap<>();
+            EmailApprovalGate.putGate(context, null);
+            EmailApprovalGate.putGate(context, Map.of("policy", "none"));
+            assertTrue(context.isEmpty());
+        }
+
+        @Test
+        @DisplayName("a member turn with the discussion's context pauses its tool calls and refuses its rule-driven calls")
+        void memberTurnIsGated() {
+            var memory = new ConversationMemory("member", 1, "pm@example.com");
+            memory.setOrigin(TurnOrigin.EMAIL);
+            assertNull(EmailApprovalGate.of(memory), "tainted, and no gate of its own: the gap this closes");
+
+            Map<String, Context> context = new HashMap<>();
+            EmailApprovalGate.putGate(context, failClosed);
+            memory.getCurrentStep().storeData(new Data<>("context:" + EmailApprovalGate.CONTEXT_KEY, context.get(EmailApprovalGate.CONTEXT_KEY)));
+
+            var gate = EmailApprovalGate.of(memory);
+            var create = call("c1", "createOrder");
+            var result = EmailApprovalGate.overlay(gate, new ToolApprovalGate.GateResult(List.of(), List.of(create), Map.of(), Map.of()), SOURCES,
+                    ENDPOINTS);
+            assertEquals(List.of(create), result.gated());
+            assertTrue(EmailApprovalGate.refusesRuleCall(memory, EmailApprovalGate.httpCallAddresses("createOrder", "POST", "/orders")));
+            assertTrue(EmailApprovalGate.refusesRuleCall(memory, EmailApprovalGate.mcpCallAddresses("send", "send_mail")));
+        }
+
+        @Test
+        @DisplayName("under everyTurn a member turn is not held before it runs, but its calls are gated")
+        void everyTurnDoesNotHoldAMember() {
+            var memory = new ConversationMemory("member", 1, "pm@example.com");
+            memory.setOrigin(TurnOrigin.EMAIL);
+            Map<String, Object> everyTurn = Map.of("policy", "everyTurn", "readOnlyTools", List.of());
+            memory.setEmailApprovalGate(everyTurn);
+            assertNotNull(EmailApprovalGate.preRunRequested(memory, List.of(), true), "without its own gate it would inherit the wait");
+
+            Map<String, Context> context = new HashMap<>();
+            EmailApprovalGate.putGate(context, everyTurn);
+            var datum = new Data<>("context:" + EmailApprovalGate.CONTEXT_KEY, context.get(EmailApprovalGate.CONTEXT_KEY));
+            assertNull(EmailApprovalGate.preRunRequested(memory, List.of(datum), true));
+            memory.getCurrentStep().storeData(datum);
+            assertTrue(EmailApprovalGate.refusesRuleCall(memory, List.of("createOrder")));
         }
     }
 }

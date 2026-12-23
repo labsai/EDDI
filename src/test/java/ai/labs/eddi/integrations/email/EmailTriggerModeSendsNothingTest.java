@@ -86,10 +86,12 @@ class EmailTriggerModeSendsNothingTest {
     private static final Pattern TRANSPORT_SEND = Pattern.compile("transport\\.send\\w*\\s*\\(");
     /**
      * The reply sender ({@code sendMail}), the self-test ({@code sendSelfTest}, to
-     * the mailbox itself only) and the send-out service (an approved
-     * {@code sendMail} tool call).
+     * the mailbox itself only), the send-out service (an approved {@code sendMail}
+     * tool call), and the router they all hold: {@code MailTransports.routing()}
+     * only hands their calls to the integration's transport.
      */
-    private static final Set<String> TRANSPORT_SEND_ALLOWED = Set.of("EmailReplySender.java", "EmailSelfTest.java", "EmailSendOutService.java");
+    private static final Set<String> TRANSPORT_SEND_ALLOWED = Set.of("EmailReplySender.java", "EmailSelfTest.java", "EmailSendOutService.java",
+            "MailTransports.java");
 
     private static List<String> offenders(Pattern pattern, Set<String> allowed) throws IOException {
         List<String> offenders = new ArrayList<>();

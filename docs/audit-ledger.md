@@ -250,10 +250,10 @@ Every operation on a [team document library](workspaces.md#team-document-librari
 | `userId` | the acting user — pseudonymised by a GDPR erasure like every other record |
 | `taskId` / `taskType` | `ai.labs.documents.library` / `documentlibrary` |
 | `input` | `action`: `TEAM_LIBRARY_ADDED`, `_OPENED`, `_SEARCHED`, `_SHARED_ONWARD`, `_DOWNLOADED`, `_REMOVED`, `_RESTORED`, `_MOVED`, `_EXPIRED` or `_SETTINGS_CHANGED` |
-| `output` | `surface` (`tool`, `rest`, `mcp`, `system`), `team` (`team:<path>`), `documentId` (the first 16 bytes of the SHA-256 of the document's reference, hex — never the reference itself); an add also `actingAs` (when a mandatory approval confirmed it: `USER` — the tool refuses an administrator's approval on the user's behalf, so `ADMIN_ON_BEHALF` and `onBehalfOf`, the user's keyed pseudonym, are defined but not written in this release); a search `matched`, the number of documents found; a move `toTeam` |
+| `output` | `surface` (`tool`, `rest`, `mcp`, `system`), `team` (`team:<path>`), `documentId` (the first 16 bytes of the SHA-256 of the document's reference, hex — never the reference itself); an add also `actingAs` (when a mandatory approval confirmed it: `USER` — the tool refuses an administrator's approval on the user's behalf, so `ADMIN_ON_BEHALF` and `onBehalfOf`, the user's keyed pseudonym, are defined but not written in this release); a search `matched`, the number of documents found; a move `toTeam`; a share onward `target` (for a handoff, `handoff <id> to group <groupId>`) |
 | `actions` | the `action` |
 
-A record never holds a search query, a title, a file name or any text of the document. An administrator who holds a document's reference finds its records by computing its `documentId`. In this release the tools, REST and MCP write `ADDED`, `OPENED`, `SEARCHED`, `DOWNLOADED`, `REMOVED`, `RESTORED`, `MOVED` and `SETTINGS_CHANGED`; `SHARED_ONWARD` and `EXPIRED` are defined for the sharing paths and the retention reaper, which do not write them yet.
+A record never holds a search query, a title, a file name or any text of the document. An administrator who holds a document's reference finds its records by computing its `documentId`. In this release the tools, REST and MCP write `ADDED`, `OPENED`, `SEARCHED`, `DOWNLOADED`, `REMOVED`, `RESTORED`, `MOVED` and `SETTINGS_CHANGED`, and a filed [handoff that carries files](team-handoff.md#files-with-a-handoff) writes one `SHARED_ONWARD` per document (`output.target` names the handoff and the receiving group); `EXPIRED` is defined for the retention reaper, which does not write it yet.
 
 ### Keyed GDPR pseudonyms
 
@@ -348,7 +348,7 @@ A checkpoint is a signed statement about a set of ledger entries: "these entries
 It does two things the HMAC and the agent signatures cannot do on their own:
 
 - **A third party can check it.** The HMAC is symmetric, so only a holder of the key can verify it. A checkpoint is verified with a public key.
-- **It keeps agent signatures meaningful if Ed25519 is broken.** An agent's signature on an entry is Ed25519. Someone who can forge Ed25519 and write to the database can add an entry with a forged signature and an old timestamp. A checkpoint signed *before* such an attack existed proves which entries and which agent signatures were already there. Entries that no checkpoint covers have no such proof, and a checkpoint cannot be made for the past: every period without one is evidence that can no longer be created.
+- **It keeps agent signatures meaningful if Ed25519 is broken.** An agent's signature on an entry may be Ed25519, as every key made before 6.8 is. Someone who can forge Ed25519 and write to the database can add an entry with a forged signature and an old timestamp. A checkpoint signed *before* such an attack existed proves which entries and which agent signatures were already there. Entries that no checkpoint covers have no such proof, and a checkpoint cannot be made for the past: every period without one is evidence that can no longer be created.
 
 ### What a checkpoint covers, and what it does not
 

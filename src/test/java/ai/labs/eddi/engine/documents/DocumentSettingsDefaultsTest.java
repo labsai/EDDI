@@ -411,4 +411,22 @@ class DocumentSettingsDefaultsTest {
         assertEquals(DocumentSettings.DEFAULT_TOOLS_MAX_SEARCHES_PER_TURN, explicit.toolsMaxSearchesPerTurn());
         assertEquals(DocumentSettings.DEFAULT_SEARCH_MAX_SCAN_BYTES, explicit.searchMaxScanBytes());
     }
+
+    @Test
+    void summaryLimitsOfExplicitSettingsAreTheBuiltInDefaultsEvenWithoutBounds() {
+        System.setProperty(DocumentSettings.SUMMARY_MAX_CALLS_PER_TURN, "10");
+        System.setProperty(DocumentSettings.SUMMARY_MAX_CALLS_PER_DOCUMENT_PER_DAY, "11");
+        System.setProperty(DocumentSettings.ESTIMATE_TOKENS_PER_PAGE, "12");
+        try {
+            var explicit = DocumentSettings.of(Map.of(), null);
+
+            assertEquals(DocumentSettings.DEFAULT_SUMMARY_MAX_CALLS_PER_TURN, explicit.summaryMaxCallsPerTurn());
+            assertEquals(DocumentSettings.DEFAULT_SUMMARY_MAX_CALLS_PER_DOCUMENT_PER_DAY, explicit.summaryMaxCallsPerDocumentPerDay());
+            assertEquals(DocumentSettings.DEFAULT_ESTIMATE_TOKENS_PER_PAGE, explicit.estimateTokensPerPage());
+        } finally {
+            System.clearProperty(DocumentSettings.SUMMARY_MAX_CALLS_PER_TURN);
+            System.clearProperty(DocumentSettings.SUMMARY_MAX_CALLS_PER_DOCUMENT_PER_DAY);
+            System.clearProperty(DocumentSettings.ESTIMATE_TOKENS_PER_PAGE);
+        }
+    }
 }

@@ -49,7 +49,7 @@ python scripts/cluster-demo/demo.py --reuse --only 2,3
 python scripts/cluster-demo/demo.py --baseline
 ```
 
-Each run writes `results-<db>[-s<scenarios>].json` and the three nodes' logs (`logs-<db>…/`)
+Each run writes `results-<db>[-s<scenarios>].json` and the logs of the three nodes and nginx (`logs-<db>…/`)
 next to the script and prints one line per scenario: `PASS`, `FAIL`, or `N/A` with the reason
 when a scenario cannot be driven through the public API. `--app` defaults to `$EDDI_APP`, then to
 this checkout's `target/quarkus-app`.
@@ -64,9 +64,16 @@ opened it (see [Clustering](../../docs/clustering.md#residual-limitations)).
 
 ## Scenarios
 
+Before the first scenario, one turn per node has to reach the mock LLM and leave its conversation
+`READY`; otherwise the run stops and prints the node's last errors. A turn whose LLM task failed
+still answers 200, so without this check several scenarios pass with no LLM call behind them. The
+nodes set `EDDI_VAULT_ALLOW_PLAINTEXT_REMOTE_HOSTS=true` because the mock is plain http and the
+agent's vaulted API key is refused over plaintext to a remote host otherwise (see
+[Destination allow-list](../../docs/secrets-vault.md#destination-allow-list-allowedhosts)).
+
 | # | What it does | Passes when |
 |---|---|---|
-| 1 | 18 concurrent slow turns and 120 instant turns of one conversation, spread over the three nodes | The mock LLM saw no two calls of the conversation overlap, every call carried the previous call's user message, nothing stored twice or lost |
+| 1 | 18 concurrent slow turns and 120 instant turns of one conversation, spread over the three nodes | Every turn answered 200 reached the mock LLM, which saw no two calls of the conversation overlap; every call carried the previous call's user message, nothing stored twice or lost |
 | 2 | `docker kill` (SIGKILL) of the node running a slow turn, then a turn on another node | The next turn succeeds once the lease expires (≤ `eddi.cluster.lease.ttl`), the killed turn is not stored, the conversation is `READY` |
 | 3 | Stop one NATS node, then all three, then start them again | One node down: nothing visible. All down: every node reports `degraded`, readiness stays UP, turns keep working. Afterwards all nodes reconnect |
 | 4 | Restart the three nodes one after another (graceful, 70 s) under continuous load through nginx | No request fails other than 409 (with `Retry-After`) or 503 from a draining node, both retried by the client; no accepted turn is lost, HITL crash recovery never touches a live conversation |
@@ -78,7 +85,7 @@ opened it (see [Clustering](../../docs/clustering.md#residual-limitations)).
 | 10 | A paginated tool response stored on node 1 | Its page 2 is fetched through node 2 |
 | 11 | HITL pause on node 1 | Resumed through node 2 |
 | 12 | Audit chains of the conversations above, written by three nodes | `/auditstore/verify` reports no break, no sequence-collision warning |
-| 13 | A zombie write: the lease is deleted under a running turn and another node takes the conversation | The late write is fenced and dead-lettered; every node lists it; replay on node 3 stores it; discard answers 204 then 404 |
+| 13 | A zombie write: the lease is deleted under a running turn and another node takes the conversation | The late write is fenced and dead-lettered; every node lists it; replay on node 3 is refused with 409, because the caller was already told to send the turn again; discard answers 204 then 404 |
 | 14 | `--baseline`: the stock image with three nodes | Shows the overlapping turns cluster mode prevents |
 
 The mock LLM (`mock_llm.py`) answers in OpenAI format and logs each request with its start and

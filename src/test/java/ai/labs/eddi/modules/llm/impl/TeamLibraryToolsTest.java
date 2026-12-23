@@ -6,6 +6,8 @@ package ai.labs.eddi.modules.llm.impl;
 
 import ai.labs.eddi.configs.hitl.model.ToolApprovalsConfig;
 import ai.labs.eddi.configs.properties.IUserMemoryStore;
+import ai.labs.eddi.engine.attachments.Derivation;
+import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.InMemoryAttachmentStore;
 import ai.labs.eddi.engine.attachments.LibraryEntry;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.OwnerRef;
@@ -83,9 +85,12 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -551,6 +556,36 @@ class TeamLibraryToolsTest {
             String result = approvedRun(contribution, addCall("handbook.pdf", TEAM),
                     new MandatoryApprovalAttribution("alice", null, ActingAs.USER), true);
             assertTrue(result.startsWith("Not added"), result);
+            assertEquals(OwnerScope.CONVERSATION, ownerScope());
+        }
+
+        @Test
+        @DisplayName("while the store cannot say what a refused reference is a view of, no file is named to the approver or added")
+        void unresolvedWithheldFilesAreNotAdded() throws Exception {
+            String slice = "6560a1b2c3d4e5f6a7b8c9ef";
+            store = spy(store.putDerived(slice, "slice.pdf", "application/pdf", FILE, Derivation.Kind.TEXT_PART));
+            library = new DocumentLibraryService(store, new SimpleMeterRegistry(), new DocumentCardWriter(memories))
+                    .withAudit(new DocumentLibraryAudit(ledger));
+            memory = memory(CONV, "alice");
+            memory.getCurrentStep().storeData(new Data<>(MemoryKeys.ATTACHMENTS.key(),
+                    List.of(new Attachment("application/pdf", "slice.pdf", 1, slice))));
+            memory.getCurrentStep().storeData(new Data<>(MemoryKeys.LLM_INPUT_WITHHELD_PREFIX + "t", true));
+            memory.startNextStep();
+            var alice = new MandatoryApprovalAttribution("alice", null, ActingAs.USER);
+            doThrow(new IAttachmentStore.AttachmentStoreException("down")).when(store).rootOf(eq(slice), any());
+
+            ToolAssemblyContext ctx = new ToolAssemblyContext(memory, teamTask(), null, null, "alice", AGENT, null);
+            LibraryToolsProvider provider = provider();
+            ToolContribution contribution = provider.contribute(ctx);
+            String sentence = MandatoryApprovals.evaluate(provider.mandatoryApprovals(ctx), addCall("handbook.pdf", TEAM)).summaryForApprover();
+            assertFalse(sentence.contains("handbook.pdf"), sentence);
+            String unresolved = approvedRun(contribution, addCall("handbook.pdf", TEAM), alice, true);
+            assertTrue(unresolved.startsWith("Not added: whether this file may be added could not be checked"), unresolved);
+            assertEquals(OwnerScope.CONVERSATION, ownerScope());
+
+            doReturn(FILE).when(store).rootOf(eq(slice), any());
+            String resolved = approvedRun(contribute(provider(), memory, teamTask(), null), addCall("handbook.pdf", TEAM), alice, true);
+            assertTrue(resolved.startsWith("Not added: no file named"), resolved);
             assertEquals(OwnerScope.CONVERSATION, ownerScope());
         }
 

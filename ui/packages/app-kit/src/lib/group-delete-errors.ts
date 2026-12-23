@@ -1,6 +1,19 @@
 import type { TFunction } from "i18next";
 import { getErrorMessage } from "./api-client";
-import { GroupMembersDeleteError } from "./api/groups";
+import { GroupDeleteAfterMembersError, GroupMembersDeleteError } from "./api/groups";
+
+/**
+ * Says that the member agents `agentIds` were deleted with conversations left
+ * open, and how to end them. Each is named with its id, which the API calls take.
+ */
+export function describeConversationsLeftOpen(
+  memberNames: Readonly<Record<string, string>>,
+  agentIds: readonly string[],
+  t: TFunction,
+): string {
+  const names = agentIds.map((id) => (memberNames[id] ? `${memberNames[id]} (${id})` : id)).join(", ");
+  return t("groups.deleteMembersConversationsLeftOpen", "These member agents were deleted, but some of their conversations could not be ended: {{names}}. End them with the API: for each agent id, list them with GET /conversationstore/conversations/active/{id} and send that list to POST /conversationstore/conversations/end. Leave out entries in state AWAITING_HUMAN to keep them waiting for approval.", { names });
+}
 
 /** The name the group gives an agent, or its id (the moderator has no name in the group). */
 export function memberLabel(err: GroupMembersDeleteError, agentId: string): string {
@@ -18,6 +31,9 @@ export function memberLabel(err: GroupMembersDeleteError, agentId: string): stri
  * them) are named as such, not as failures. Anything else is the backend's own message.
  */
 export function describeGroupDeleteError(err: unknown, t: TFunction): string {
+  if (err instanceof GroupDeleteAfterMembersError) {
+    return `${getErrorMessage(err.cause)} ${describeConversationsLeftOpen(err.memberNames, err.conversationsLeftOpen, t)}`;
+  }
   if (err instanceof GroupMembersDeleteError) {
     const open = new Set(err.withOpenConversations.map((m) => m.agentId));
     const others = err.failedAgentIds.filter((id) => !open.has(id));

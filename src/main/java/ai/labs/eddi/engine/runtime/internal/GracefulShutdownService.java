@@ -4,15 +4,21 @@
  */
 package ai.labs.eddi.engine.runtime.internal;
 
+import ai.labs.eddi.engine.org.OrgJobs;
 import ai.labs.eddi.engine.runtime.IConversationCoordinator;
+import io.quarkus.runtime.ShutdownDelayInitiatedEvent;
 import io.quarkus.runtime.ShutdownEvent;
+import io.quarkus.runtime.StartupEvent;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
 
+import jakarta.annotation.Priority;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
+import jakarta.enterprise.event.Reception;
 import jakarta.inject.Inject;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Graceful shutdown for conversation processing (B3).
@@ -26,7 +32,7 @@ import java.util.Map;
  * </p>
  *
  * <p>
- * On {@link ShutdownEvent} this observer, in order:
+ * On the shutdown signal this observer, in order:
  * </p>
  * <ol>
  * <li><b>flips readiness</b> — {@link ShutdownReadinessHealthCheck} is a
@@ -77,11 +83,12 @@ public class GracefulShutdownService {
      * protecting are dropped anyway.
      * <p>
      * {@code k8s/base/eddi-deployment.yaml} and {@code k8s/quickstart.yaml} set
-     * {@code terminationGracePeriodSeconds: 30}, as the Helm chart does outside
-     * cluster mode (in cluster mode it sets 75 s and a 65 s drain, and refuses to
-     * render a grace period the drain, readiness grace and preStop sleep do not fit
-     * in). The defaults below therefore total 3 s readiness grace + 20 s drain = 23
-     * s, leaving headroom for the rest of the Quarkus shutdown sequence.
+     * {@code terminationGracePeriodSeconds: 35}, as the Helm chart does outside
+     * cluster mode (in cluster mode it sets 80 s and a 65 s drain, and refuses to
+     * render a grace period the drain, readiness grace, response timeout and
+     * preStop sleep do not fit in). The defaults below therefore total 3 s
+     * readiness grace + 20 s drain = 23 s, leaving headroom for the rest of the
+     * Quarkus shutdown sequence.
      * <p>
      * Operators who raise {@code terminationGracePeriodSeconds} can raise
      * {@code eddi.shutdown.drain-timeout-seconds} to match — but the two must be
@@ -121,6 +128,12 @@ public class GracefulShutdownService {
      */
     private volatile boolean readinessDown;
 
+    /** Set once every other startup observer has succeeded. */
+    private volatile boolean started;
+
+    /** The shutdown runs once, whichever of the two events comes first. */
+    private final AtomicBoolean shutdownStarted = new AtomicBoolean();
+
     @Inject
     public GracefulShutdownService(IConversationCoordinator conversationCoordinator,
             @ConfigProperty(name = "eddi.shutdown.drain-timeout-seconds", defaultValue = DEFAULT_DRAIN_TIMEOUT_SECONDS) int drainTimeoutSeconds,
@@ -139,9 +152,9 @@ public class GracefulShutdownService {
     }
 
     /**
-     * @return {@code true} once the readiness grace after a {@link ShutdownEvent}
-     *         has passed. New conversation turns must be refused from this point
-     *         on. During the grace, readiness is already DOWN
+     * @return {@code true} once the readiness grace after the shutdown signal has
+     *         passed. New conversation turns must be refused from this point on.
+     *         During the grace, readiness is already DOWN
      *         ({@link #isReadinessDown()}) but turns still routed here are served.
      */
     public boolean isShuttingDown() {
@@ -149,16 +162,55 @@ public class GracefulShutdownService {
     }
 
     /**
-     * @return {@code true} from the moment a {@link ShutdownEvent} is observed:
+     * @return {@code true} from the moment the shutdown signal is observed:
      *         {@link ShutdownReadinessHealthCheck} reports DOWN.
      */
     public boolean isReadinessDown() {
         return readinessDown;
     }
 
+    /** Runs last, so a startup that another observer refuses never gets here. */
+    void onStartup(@Observes
+    @Priority(Integer.MAX_VALUE) StartupEvent event) {
+        OrgJobs.run("startup:GracefulShutdownService.onStartup", () -> started = true);
+    }
+
+    /**
+     * The regular trigger. Quarkus fires this event before it stops any service and
+     * waits for its observers, so the HTTP server still answers during the
+     * readiness grace and the drain. It is only fired when the application was
+     * built with {@code quarkus.shutdown.delay-enabled=true}.
+     * <p>
+     * Unlike {@link ShutdownEvent} it is also fired when startup failed. Nothing
+     * was served then, and a grace would only delay the log line that says why.
+     */
+    void onShutdownInitiated(@Observes(notifyObserver = Reception.IF_EXISTS) ShutdownDelayInitiatedEvent event) {
+        if (started) {
+            shutDownOnce();
+        }
+    }
+
+    /**
+     * Fallback for a build without the event above. By now Quarkus has closed the
+     * HTTP server: running turns still finish and are stored, but their callers get
+     * no answer.
+     */
     void onShutdown(@Observes ShutdownEvent shutdownEvent) {
+        shutDownOnce();
+    }
+
+    /**
+     * Never throws: a failing observer would keep the later ones of the same event
+     * (the stream shutdown in {@code SseStreams}) from running.
+     */
+    private void shutDownOnce() {
+        if (!shutdownStarted.compareAndSet(false, true)) {
+            return;
+        }
         try {
             drain();
+        } catch (RuntimeException e) {
+            LOGGER.warn("Shutdown drain failed", e);
         } finally {
             completeShutdown();
         }

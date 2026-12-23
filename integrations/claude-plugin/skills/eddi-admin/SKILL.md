@@ -246,7 +246,11 @@ audit trail → server log → the configuration that produced it. Follow
   memory-less, and the email channel sends no reply from its conversation. Mail it sends is S/MIME-signed when `emailControl.smime.connection` names an
   `SMIME_SIGNING` connection and signing is not switched off (`sign: false` sends it unsigned; `sign: "required"` holds mail rather than send it unsigned). To check
   that the provider DKIM-signs the domain, run `run_email_self_test` (no token: start; then call it
-  again with the returned token for the findings). Where a helpdesk already owns the mailbox, use a
+  again with the returned token for the findings). With `transport: "graph"` the same mailbox is read and
+  answered through Microsoft Graph instead (no IMAP/SMTP host; `processedAction: "move:<folder>"` is required;
+  a canary mailbox the app must not read, `canaryMailbox: "<address>"`, is checked on save, warnings `email.graph-canary-readable`,
+  `email.graph-canary-unchecked`, `email.graph-no-canary`): `read_docs("email-providers")`.
+  Where a helpdesk already owns the mailbox, use a
   `webhook` channel instead. `read_docs("email-integration")`.
   To allow or block one sender, never rewrite the integration: `list_email_senders` gives the
   `version`, then `update_email_senders` with that `expectedVersion`, the entries to add or

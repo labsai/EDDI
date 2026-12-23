@@ -4,12 +4,14 @@ import { AlertTriangle, Info, ShieldCheck } from "lucide-react";
 import { Input } from "@eddi/app-kit/components/ui/input";
 import { useConnectionDescriptors } from "@eddi/app-kit/hooks/use-connections";
 import {
+  EMAIL_TARGET_RULE_FIELDS,
   EMAIL_ACT_WHEN,
   EMAIL_ATTACHMENT_MODES,
   EMAIL_DEFAULTS,
   EMAIL_DEFAULT_AI_DISCLOSURE,
   EMAIL_DEFAULT_INPUT_TEMPLATE,
   EMAIL_DEFAULT_REPLY_TEMPLATE,
+  EMAIL_GRAPH_DEFAULT_MOVE,
   EMAIL_IDENTITY_MODES,
   EMAIL_MODES,
   EMAIL_PORTS,
@@ -18,10 +20,13 @@ import {
   EMAIL_SMTP_PORTS,
   EMAIL_TEMPLATE_VARIABLES,
   EMAIL_THREAD_PARTICIPANTS,
+  EMAIL_TRANSPORTS,
   aiDisclosureEnabled,
   emailConfigProblems,
   emailControlProblems,
+  emailRelayHost,
   emailMode,
+  emailTransport,
   isOpenTrigger,
   repliesToThread,
   smimeSign,
@@ -43,6 +48,8 @@ const labelClass = "text-xs font-medium";
 
 /** The connection auth types an IMAP login can use. */
 const MAIL_AUTH_TYPES = new Set(["BASIC", "OAUTH2_CLIENT_CREDENTIALS", "OAUTH2_JWT_BEARER"]);
+/** The connection auth type a Graph mailbox can use: client credentials (certificate or secret). */
+const GRAPH_AUTH_TYPES = new Set(["OAUTH2_CLIENT_CREDENTIALS"]);
 
 /**
  * Platform settings of an `email` channel integration: EDDI polls the mailbox
@@ -52,9 +59,10 @@ const MAIL_AUTH_TYPES = new Set(["BASIC", "OAUTH2_CLIENT_CREDENTIALS", "OAUTH2_J
  *
  * Only keys the user set are written (a blank field removes its key, so the
  * backend default applies). The one exception is `aiDisclosure`, whose empty
- * value is how the disclosure is switched off. `transport` is fixed and the
- * other mode's keys are dropped at save time by `withEmailFixedKeys`; switching
- * the mode drops them at once. The backend validates everything again.
+ * value is how the disclosure is switched off. The other mode's and the other
+ * transport's keys are dropped at save time by `withEmailFixedKeys`; switching
+ * the mode or the transport drops them at once. The backend validates
+ * everything again.
  */
 export function EmailPlatformFields({
   platformConfig: pc,
@@ -91,17 +99,19 @@ export function EmailPlatformFields({
   // Offering the existing mail-capable connections by name is a convenience
   // only: the list is eddi-admin-only, and anyone else simply types the name.
   const { data: connections } = useConnectionDescriptors(100);
+  const transport = emailTransport(pc);
+  const graph = transport === "graph";
   const connectionNames = useMemo(
     () =>
       (connections ?? [])
-        .filter(
-          (c) =>
-            MAIL_AUTH_TYPES.has(c.authType) ||
-            (c.authType === "OAUTH2_AUTHORIZATION_CODE" && c.binding === "MAILBOX"),
+        .filter((c) =>
+          graph
+            ? GRAPH_AUTH_TYPES.has(c.authType)
+            : MAIL_AUTH_TYPES.has(c.authType) || (c.authType === "OAUTH2_AUTHORIZATION_CODE" && c.binding === "MAILBOX"),
         )
         .map((c) => c.connectionName)
         .filter((n): n is string => !!n),
-    [connections],
+    [connections, graph],
   );
   // A dedicated-mailbox (MAILBOX) connection: is this integration's address
   // linked? Known only to an administrator (the grant list is eddi-admin) and
@@ -129,7 +139,7 @@ export function EmailPlatformFields({
   const smimeConnection = emailControl?.smime?.connection ?? "";
   const setSmime = (patch: { sign?: true | false | "required"; connection?: string }) =>
     onEmailControlChange?.(withSmime(emailControl, { sign, connection: smimeConnection, ...patch }));
-  const controlProblems = new Set(emailControlProblems(emailControl, pc.smtpHost ?? ""));
+  const controlProblems = new Set(emailControlProblems(emailControl, emailRelayHost(pc)));
   const controlProblemFor = (...codes: EmailControlProblem[]) => {
     const code = codes.find((c) => controlProblems.has(c));
     return code ? (
@@ -169,6 +179,14 @@ export function EmailPlatformFields({
   // The other mode's keys go at once: the backend refuses them, and a hidden
   // field must not keep a value the user can no longer see.
   const setMode = (next: string) => onChange(withEmailFixedKeys({ ...pc, mode: next }));
+  // The other transport's keys go at once, and Graph always moves processed mail.
+  // S/MIME goes with the relay it signs for: Graph hides it and the backend refuses it.
+  const setTransport = (next: string) => {
+    const switched: Record<string, string> = { ...pc, transport: next };
+    if (next === "graph" && !(pc.processedAction ?? "").startsWith("move:")) switched.processedAction = EMAIL_GRAPH_DEFAULT_MOVE;
+    onChange(withEmailFixedKeys(switched));
+    if (next === "graph" && emailControl?.smime) onEmailControlChange?.(withSmime(emailControl, {}));
+  };
   const setDisclosure = (on: boolean) => {
     const next = { ...pc };
     if (on) delete next.aiDisclosure;
@@ -203,7 +221,7 @@ export function EmailPlatformFields({
                 )
               : t("emailChannel.modeNote", "Trigger mode: mail starts agent turns; no reply is ever sent.")}
           </p>
-          <p className="font-mono text-muted-foreground">mode: {mode} · transport: imap</p>
+          <p className="font-mono text-muted-foreground">mode: {mode} · transport: {transport}</p>
         </div>
       </div>
 
@@ -224,6 +242,18 @@ export function EmailPlatformFields({
       )}
 
       {/* Mailbox */}
+      <div className="space-y-1">
+        <label htmlFor={`${uid}-transport`} className={labelClass}>{t("emailChannel.transport", "Transport")}</label>
+        <select id={`${uid}-transport`} data-testid="email-transport" className={selectClass} value={transport} onChange={(e) => setTransport(e.target.value)}>
+          {EMAIL_TRANSPORTS.map((tr) => (
+            <option key={tr} value={tr}>
+              {tr === "imap"
+                ? t("emailChannel.transportImap", "IMAP and SMTP")
+                : t("emailChannel.transportGraph", "Microsoft Graph (Exchange Online)")}
+            </option>
+          ))}
+        </select>
+      </div>
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <div className="space-y-1">
           <label htmlFor={`${uid}-connection`} className={labelClass}>{t("emailChannel.connection", "Connection")}</label>
@@ -239,7 +269,9 @@ export function EmailPlatformFields({
             {connectionNames.map((n) => (<option key={n} value={n} />))}
           </datalist>
           <p className={hintClass}>
-            {t("emailChannel.connectionHint", "Required. The name of an OAUTH2_CLIENT_CREDENTIALS (XOAUTH2) or BASIC (app password) connection, or of a MAILBOX-bound OAUTH2_AUTHORIZATION_CODE connection on which this address is linked (Google Workspace). Its allowlist must contain imaps://<host> or imap://<host>:143.")}
+            {graph
+              ? t("emailChannel.graphConnectionHint", "Required. The name of an OAUTH2_CLIENT_CREDENTIALS connection to Microsoft Graph (a certificate, or a client secret) whose allowlist contains https://graph.microsoft.com.")
+              : t("emailChannel.connectionHint", "Required. The name of an OAUTH2_CLIENT_CREDENTIALS (XOAUTH2) or BASIC (app password) connection, or of a MAILBOX-bound OAUTH2_AUTHORIZATION_CODE connection on which this address is linked (Google Workspace). Its allowlist must contain imaps://<host> or imap://<host>:143.")}
           </p>
           {problemFor("connectionRequired", "connectionReference")}
           {mailboxConnection && mailboxGrants.isSuccess && mailboxAddress && (
@@ -262,6 +294,23 @@ export function EmailPlatformFields({
           <p className={hintClass}>{t("emailChannel.addressHint", "Required. Each mailbox can belong to one integration only.")}</p>
           {problemFor("addressRequired", "addressInvalid")}
         </div>
+        {graph ? (
+          <>
+            <div className="space-y-1">
+              <label htmlFor={`${uid}-mailbox`} className={labelClass}>{t("emailChannel.mailbox", "Graph mailbox")}</label>
+              <Input id={`${uid}-mailbox`} data-testid="email-mailbox" value={pc.mailbox ?? ""} onChange={(e) => set("mailbox", e.target.value)} placeholder={pc.address || "invoices@example.com"} />
+              <p className={hintClass}>{t("emailChannel.mailboxHint", "Optional. The user principal name or object id to read, when it differs from the mailbox address.")}</p>
+              {problemFor("mailboxInvalid")}
+            </div>
+            <div className="space-y-1">
+              <label htmlFor={`${uid}-canary`} className={labelClass}>{t("emailChannel.canaryMailbox", "Canary mailbox")}</label>
+              <Input id={`${uid}-canary`} data-testid="email-canary-mailbox" value={pc.canaryMailbox ?? ""} onChange={(e) => set("canaryMailbox", e.target.value)} placeholder="ceo@example.com" />
+              <p className={hintClass}>{t("emailChannel.canaryMailboxHint", "Recommended. A mailbox the app must not be able to read; saving warns if it can.")}</p>
+              {problemFor("canaryInvalid", "canarySameMailbox")}
+            </div>
+          </>
+        ) : (
+          <>
         <div className="space-y-1">
           <label htmlFor={`${uid}-host`} className={labelClass}>{t("emailChannel.host", "IMAP host")}</label>
           <Input id={`${uid}-host`} data-testid="email-host" value={pc.host ?? ""} onChange={(e) => set("host", e.target.value)} placeholder="outlook.office365.com" />
@@ -278,6 +327,8 @@ export function EmailPlatformFields({
           </select>
           {problemFor("port")}
         </div>
+          </>
+        )}
         <div className="space-y-1">
           <label htmlFor={`${uid}-folder`} className={labelClass}>{t("emailChannel.folder", "Folder")}</label>
           <Input id={`${uid}-folder`} data-testid="email-folder" value={pc.folder ?? ""} onChange={(e) => set("folder", e.target.value)} placeholder={EMAIL_DEFAULTS.folder} />
@@ -292,7 +343,7 @@ export function EmailPlatformFields({
               value={isMove ? "move" : "flag"}
               onChange={(e) => set("processedAction", e.target.value === "move" ? "move:" : "flag")}
             >
-              <option value="flag">{t("emailChannel.processedFlag", "Flag it ($EddiProcessed)")}</option>
+              {!graph && <option value="flag">{t("emailChannel.processedFlag", "Flag it ($EddiProcessed)")}</option>}
               <option value="move">{t("emailChannel.processedMove", "Move it to a folder")}</option>
             </select>
             {isMove && (
@@ -306,7 +357,7 @@ export function EmailPlatformFields({
             )}
           </div>
           <p className={hintClass}>{t("emailChannel.processedHint", "Mail is never deleted.")}</p>
-          {problemFor("moveFolderRequired")}
+          {problemFor("moveFolderRequired", "graphMoveRequired")}
         </div>
       </div>
 
@@ -428,7 +479,7 @@ export function EmailPlatformFields({
       {/* Sending: the SMTP relay (replies in conversation mode, the self-test in both) and S/MIME signing. */}
       <div className="space-y-3 border-t border-border/50 pt-3" data-testid="email-sending-section">
         <p className="text-xs font-semibold text-muted-foreground">{t("emailChannel.sendingSection", "Sending (SMTP)")}</p>
-        {!conversation && (
+        {!conversation && !graph && (
           <p className={hintClass} data-testid="email-smtp-trigger-hint">
             {t(
               "emailChannel.smtpTriggerHint",
@@ -437,6 +488,8 @@ export function EmailPlatformFields({
           </p>
         )}
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          {!graph && (
+          <>
           <div className="space-y-1">
             <label htmlFor={`${uid}-smtp-host`} className={labelClass}>{t("emailChannel.smtpHost", "SMTP host")}</label>
             <Input id={`${uid}-smtp-host`} data-testid="email-smtp-host" value={pc.smtpHost ?? ""} onChange={(e) => set("smtpHost", e.target.value)} placeholder="smtp.office365.com" />
@@ -458,6 +511,8 @@ export function EmailPlatformFields({
             </select>
             {problemFor("smtpPort")}
           </div>
+          </>
+          )}
           <div className="space-y-1">
             <label htmlFor={`${uid}-from-name`} className={labelClass}>{t("emailChannel.fromName", "Sender name")}</label>
             <Input id={`${uid}-from-name`} data-testid="email-from-name" value={pc.fromName ?? ""} onChange={(e) => set("fromName", e.target.value)} placeholder="Contoso Support" />
@@ -465,7 +520,7 @@ export function EmailPlatformFields({
             {problemFor("fromNameInvalid")}
           </div>
         </div>
-        {onEmailControlChange && (
+        {onEmailControlChange && !graph && (
           <div className="space-y-3" data-testid="email-smime-section">
             <p className="text-xs font-semibold text-muted-foreground">{t("emailChannel.smimeSection", "S/MIME signing")}</p>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -517,6 +572,11 @@ export function EmailPlatformFields({
       {conversation && (
         <div className="space-y-3 border-t border-border/50 pt-3" data-testid="email-replies-section">
           <p className="text-xs font-semibold text-muted-foreground">{t("emailChannel.repliesSection", "Replies")}</p>
+          {graph && (
+            <p className={hintClass} data-testid="email-graph-send-note">
+              {t("emailChannel.graphSendNote", "Replies are sent from the mailbox through Microsoft Graph (sendMail) and kept in its Sent Items; no SMTP server is involved.")}
+            </p>
+          )}
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div className="space-y-1">
               <label htmlFor={`${uid}-participants`} className={labelClass}>{t("emailChannel.threadParticipants", "Who may continue a thread")}</label>
@@ -897,10 +957,30 @@ export function EmailTargetRules({
     allowedSenders: (target.allowedSenders ?? []).join(", "),
     consultable: (target.consultable ?? []).join(", "),
   }));
+  // A handle is stored without its "@"; people type it with one.
+  const entriesOf = (field: keyof EmailTargetRuleValues, value: string) =>
+    splitList(field === "mentions" ? value.replace(/(^|[\s,])@/g, "$1") : value);
+  // A newer stored version can change a list under this card (a revoked sender). The text then
+  // follows it: the old one would show the wrong rule, and the next keystroke would save it back.
+  const lists = JSON.stringify(EMAIL_TARGET_RULE_FIELDS.map((field) => target[field] ?? []));
+  const [seenLists, setSeenLists] = useState(lists);
+  if (lists !== seenLists) {
+    setSeenLists(lists);
+    setText((prev) => {
+      const next = { ...prev };
+      for (const field of EMAIL_TARGET_RULE_FIELDS) {
+        const stored = target[field] ?? [];
+        if (JSON.stringify(entriesOf(field, prev[field])) !== JSON.stringify(stored)) {
+          // A separator just typed stays, or the next entry would run into the last one.
+          next[field] = stored.join(", ") + (stored.length > 0 && /,\s*$/.test(prev[field]) ? ", " : "");
+        }
+      }
+      return next;
+    });
+  }
   const update = (field: keyof EmailTargetRuleValues, value: string) => {
     setText((prev) => ({ ...prev, [field]: value }));
-    // A handle is stored without its "@"; people type it with one.
-    const entries = splitList(field === "mentions" ? value.replace(/(^|[\s,])@/g, "$1") : value);
+    const entries = entriesOf(field, value);
     const next: EmailTargetRuleValues = { ...target };
     if (entries.length === 0) delete next[field];
     else next[field] = entries;
@@ -956,7 +1036,7 @@ export function EmailTargetRules({
         <p className={hintClass}>
           {t(
             "emailChannel.targetAllowedSendersHint",
-            "When set, only authenticated senders matching one of these reach this target, however the mail was routed. Anyone else is refused, never sent to the default target instead.",
+            "When set, only authenticated senders matching one of these reach this target, however the mail was routed. Anyone else is refused, never sent to the default target instead. A send-out recipient's answer is exempt.",
           )}
         </p>
       </div>

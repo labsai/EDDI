@@ -13,6 +13,7 @@ import ai.labs.eddi.engine.lifecycle.TaskId;
 import ai.labs.eddi.engine.lifecycle.ToolDisplay;
 import ai.labs.eddi.engine.lifecycle.model.ControlSignal;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision;
+import ai.labs.eddi.engine.memory.RestrictedTaskErrors;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.model.Deployment.Environment;
@@ -407,6 +408,12 @@ public interface IConversationService {
 
         default void onTaskFailed(TaskId taskId, String taskType, long durationMs,
                                   String errorType, String errorSummary) {
+        }
+
+        /** See ConversationEventSink#onTaskFailed with a restricted summary. */
+        default void onTaskFailed(TaskId taskId, String taskType, long durationMs,
+                                  String errorType, String errorSummary, RestrictedTaskErrors.Failure restricted) {
+            onTaskFailed(taskId, taskType, durationMs, errorType, errorSummary);
         }
 
         /** One tool call is about to execute — see ConversationEventSink#onToolCall. */

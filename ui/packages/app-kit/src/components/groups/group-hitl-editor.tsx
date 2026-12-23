@@ -15,6 +15,8 @@ import {
   MAX_PAUSED_CADENCE_RUNS,
   withCadenceRunSettings,
 } from "../../lib/group-cadence-runs";
+import { GroupHitlReviewFields } from "./group-hitl-review-fields";
+import { groupReviewHasErrors, savedGroupReview } from "../../lib/hitl-group-review";
 import { useUpdateGroup } from "../../hooks/use-groups";
 import { getErrorMessage } from "../../lib/api-client";
 import type { AgentGroupConfiguration } from "../../lib/api/groups";
@@ -84,6 +86,7 @@ export function GroupHitlEditor({
   const noPhaseSelected =
     enabled && basePhases.length > 0 && approvalPhases.size === 0;
   const contextInvalid = enabled && approvalContextHasErrors(hitl.approvalContext, "group");
+  const reviewInvalid = enabled && groupReviewHasErrors(hitl.review);
   const [slackIntegration, setSlackIntegration] = useState<string | null>(config.hitlConfig?.notify?.slack?.integration ?? null);
   const [slackInvalidState, setSlackInvalid] = useState(false);
   const slackInvalid = enabled && slackInvalidState;
@@ -99,13 +102,13 @@ export function GroupHitlEditor({
   const patchHitl = (u: Partial<GroupHitlConfig>) => setHitl((h) => ({ ...h, ...u }));
 
   const save = () => {
-    if (timeoutInvalid || noPhaseSelected || contextInvalid || slackInvalid || cadenceInvalid) return;
+    if (timeoutInvalid || noPhaseSelected || contextInvalid || reviewInvalid || slackInvalid || cadenceInvalid) return;
     let phases: AgentGroupConfiguration["phases"];
     let hitlConfig: GroupHitlConfig | undefined;
     if (enabled) {
       phases = applyApprovalPhases(basePhases, [...approvalPhases]);
       hitlConfig = {
-        // keep every field this editor has no control for (e.g. `review`)
+        // keep every field this editor has no control for
         ...config.hitlConfig,
         // Only a finite timeout policy needs a duration — drop any leftover draft
         // when the policy was switched back to WAIT_INDEFINITELY (the field hides
@@ -120,6 +123,7 @@ export function GroupHitlEditor({
         approvalCompletesBacklogTask:
           isTaskForce && hitl.granularity === "TASK" && hitl.approvalCompletesBacklogTask ? true : undefined,
         approvalContext: hitl.approvalContext ?? null,
+        review: savedGroupReview(hitl.review),
         notify: mergeNotify(config.hitlConfig?.notify, { slack: slackIntegration ? { integration: slackIntegration } : null }),
       };
       hitlConfig = withCadenceRunSettings(hitlConfig, cadence);
@@ -246,6 +250,12 @@ export function GroupHitlEditor({
             idPrefix="group-approval-context"
           />
 
+          <GroupHitlReviewFields
+            value={hitl.review}
+            phases={[...new Set(basePhases.filter((p) => approvalPhases.has(p.name)).map((p) => p.name))]}
+            onChange={(review) => patchHitl({ review })}
+          />
+
           <SlackNotifyField
             value={slackIntegration}
             onChange={setSlackIntegration}
@@ -366,7 +376,7 @@ export function GroupHitlEditor({
           size="sm"
           className="h-7 flex-1 text-xs"
           onClick={save}
-          disabled={update.isPending || timeoutInvalid || noPhaseSelected || contextInvalid || slackInvalid || cadenceInvalid}
+          disabled={update.isPending || timeoutInvalid || noPhaseSelected || contextInvalid || reviewInvalid || slackInvalid || cadenceInvalid}
           data-testid="group-hitl-save"
         >
           {update.isPending ? <RefreshCw className="h-3 w-3 animate-spin me-1" /> : <Save className="h-3 w-3 me-1" />}

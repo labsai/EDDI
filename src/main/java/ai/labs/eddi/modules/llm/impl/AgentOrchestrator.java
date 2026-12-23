@@ -37,6 +37,7 @@ import ai.labs.eddi.engine.documents.job.DocumentProcessing;
 import ai.labs.eddi.engine.documents.index.DocumentIndexing;
 import ai.labs.eddi.engine.documents.search.LexicalDocumentSearch;
 import ai.labs.eddi.engine.documents.search.SemanticDocumentSearch;
+import ai.labs.eddi.engine.documents.summary.DocumentSummaryService;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
 import ai.labs.eddi.engine.memory.IConversationMemory;
@@ -376,6 +377,13 @@ class AgentOrchestrator implements IAgentOrchestrator {
 
     @Inject
     volatile DocumentIndexing documentIndexing;
+
+    /**
+     * The background summary behind {@code summarizeDocument}; null under direct
+     * construction, where the tool is not offered.
+     */
+    @Inject
+    volatile DocumentSummaryService documentSummaryService;
 
     /**
      * The personal document library, for the library tools
@@ -1061,7 +1069,8 @@ class AgentOrchestrator implements IAgentOrchestrator {
         var contextual = contextualToolsProvider();
         var phaseOne = new ArrayList<ToolSourceProvider>(List.of(builtinToolsProvider, contextual, dynamicAgentToolsProvider(),
                 new GroupTaskToolsProvider(liveDiscussionRegistry, agentGroupStore),
-                new TeamHandoffToolsProvider(liveDiscussionRegistry, agentGroupStore, teamHandoffService),
+                new TeamHandoffToolsProvider(liveDiscussionRegistry, agentGroupStore, teamHandoffService,
+                        new HandoffFileSupport(attachmentStore, documentLibraryService, documentSettings, teamLibraryEnvironment)),
                 new ArtifactToolsProvider(liveDiscussionRegistry, agentGroupStore, sharedArtifactStore),
                 new GroupShareToolsProvider(liveDiscussionRegistry, agentGroupStore, attachmentShareService, attachmentStore, documentSettings,
                         maxAttachmentsPerTurn),
@@ -1539,7 +1548,7 @@ class AgentOrchestrator implements IAgentOrchestrator {
     private DocumentToolsProvider documentToolsProvider() {
         return new DocumentToolsProvider(attachmentStore, documentStructureService, attachmentTextExtractor, documentSettings)
                 .withProcessing(documentProcessing).withSearch(lexicalDocumentSearch)
-                .withSemanticSearch(semanticDocumentSearch, documentIndexing);
+                .withSemanticSearch(semanticDocumentSearch, documentIndexing).withSummaries(documentSummaryService);
     }
 
     /**

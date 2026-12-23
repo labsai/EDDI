@@ -232,9 +232,17 @@ class SlackUserIdentityTest {
         return snapshot;
     }
 
+    /**
+     * A post that returns no timestamp was refused, and its record is dropped.
+     */
+    private void slackAcceptsTheCard() {
+        when(slackApi.postBlocksMessage(anyString(), eq("C_APPROVAL"), any(), any(), anyString())).thenReturn("1700000000.000100");
+    }
+
     @Test
     void notifyApprovers_recordsTheCardForThisPause() {
         Instant pausedAt = Instant.ofEpochMilli(5_000L);
+        slackAcceptsTheCard();
 
         handler.notifyApprovers(resolvedWithApprovalChannel(), "conv-1", "agent-1", bookmarkPausedAt(pausedAt));
 
@@ -255,6 +263,7 @@ class SlackUserIdentityTest {
     @Test
     void notifyApprovers_idempotencySurvivesARestart() {
         Instant pausedAt = Instant.ofEpochMilli(5_000L);
+        slackAcceptsTheCard();
         handler.notifyApprovers(resolvedWithApprovalChannel(), "conv-1", "agent-1", bookmarkPausedAt(pausedAt));
 
         // A fresh handler instance over the same persisted store — as after a restart.

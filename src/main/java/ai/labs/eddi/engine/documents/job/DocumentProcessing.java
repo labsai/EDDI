@@ -21,11 +21,13 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Supplier;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
@@ -56,6 +58,9 @@ public class DocumentProcessing {
 
     /** The stages a conversation asks for: enough to read and describe the file. */
     public static final List<Stage> STAGES = List.of(Stage.OUTLINE, Stage.STRUCTURE);
+
+    /** Jobs with one of these stages are not the document's reading job. */
+    public static final Set<Stage> NOT_READING = Set.copyOf(EnumSet.of(Stage.INDEX, Stage.SUMMARY));
 
     /**
      * Where a document's processing stands, in the words a model and a user read.
@@ -239,10 +244,9 @@ public class DocumentProcessing {
         if (rootRef == null || rootRef.isBlank()) {
             return Optional.empty();
         }
-        // An index job reads the structure too, but its failure is the index's, never
-        // the document's: it never stands for the reading job.
-        return service.statusOfRoot(rootRef).stream().filter(job -> job.stages().contains(Stage.STRUCTURE) && !job.stages().contains(Stage.INDEX))
-                .findFirst();
+        // An index or summary job reads the structure too, but its failure is its own,
+        // never the document's: it never stands for the reading job.
+        return service.statusOfRootWithout(rootRef, NOT_READING).stream().filter(job -> job.stages().contains(Stage.STRUCTURE)).findFirst();
     }
 
     /** A job's status in one sentence. */
