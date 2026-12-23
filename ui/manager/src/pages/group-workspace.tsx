@@ -108,6 +108,9 @@ export function GroupWorkspacePage() {
   // bare link then opened the first version and its back-link carried it on).
   const version = useResolvedGroupVersion(groupId, searchParams.get("version"));
   const versionQuery = version !== undefined ? `?version=${version}` : "";
+  // For a link with a query of its own. Behind a literal "?" so that
+  // route-integrity.test.ts can still resolve the path.
+  const versionParam = version !== undefined ? `version=${version}&` : "";
   const { data: groupConfig } = useGroup(version !== undefined ? groupId || "" : "", version);
   // Lessons are read and configured from the group's CURRENT version on the
   // backend, so whether to show them is too: a version-less link (read as
@@ -325,7 +328,7 @@ export function GroupWorkspacePage() {
             {workspace.parkedRuns!.map((run) => (
               <li key={run.discussionId} className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs">
                 <Link
-                  to={`/manage/groups/${groupId}${versionQuery ? `${versionQuery}&` : "?"}conversation=${encodeURIComponent(run.discussionId)}`}
+                  to={`/manage/groups/${groupId}?${versionParam}conversation=${encodeURIComponent(run.discussionId)}`}
                   className="font-medium text-primary hover:underline"
                 >
                   {t("groupWorkspace.parkedRuns.open", "Open discussion")}
