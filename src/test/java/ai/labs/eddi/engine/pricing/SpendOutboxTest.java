@@ -78,6 +78,9 @@ class SpendOutboxTest {
     private boolean answerLost;
     private boolean rowGoneDuringPost;
     private boolean failReadsAfterPost;
+    private boolean erasedDuringPost;
+    private boolean removalsDown;
+    private final SimpleMeterRegistry meters = new SimpleMeterRegistry();
     private CountDownLatch inCounter;
     private CountDownLatch releaseCounter;
     private final InMemoryErasureTombstoneStore tombstones = new InMemoryErasureTombstoneStore();
@@ -112,7 +115,18 @@ class SpendOutboxTest {
             if (kind == SubjectKind.USER && failReadsAfterPost) {
                 tombstones.failReads = true;
             }
+            if (kind == SubjectKind.USER && erasedDuringPost) {
+                guard().tombstoneUser(USER, List.of());
+            }
             return super.addOnce(chargeId, kind, subject, epochDay, usd, oldestRetainedDay);
+        }
+
+        @Override
+        public void removeUserCharge(String chargeId, long epochDay, double usd) {
+            if (removalsDown) {
+                throw new DocumentSpendStoreException("down", null);
+            }
+            super.removeUserCharge(chargeId, epochDay, usd);
         }
     };
 
@@ -126,7 +140,7 @@ class SpendOutboxTest {
 
     /** A node over the shared stores, with its meter installed. */
     private SpendOutbox node() {
-        var quota = new TenantQuotaService(quotas, new SimpleMeterRegistry(), "default");
+        var quota = new TenantQuotaService(quotas, meters, "default");
         var created = new SpendOutbox(quota, days, new SpendSinks(List.of(events::add)), rows, guard(), clock);
         SystemSpendMeter
                 .install(new SystemSpendMeter(quota, created, new DocumentSpendGate(quota, days, DocumentSpendLimits::defaults, clock, created)));
@@ -142,6 +156,11 @@ class SpendOutboxTest {
         SystemSpendMeter.charge(OWNER, "k", PriceOverride.of(1.0, null), Map.of("inputTokens", 1_000_000, "outputTokens", 0), "d");
     }
 
+    private double usageMetric() {
+        var counter = meters.find("eddi.tenant.usage.cost").tag("tenant", "acme").counter();
+        return counter != null ? counter.count() : 0.0;
+    }
+
     private static long day(Instant at) {
         return LocalDate.ofInstant(at, ZoneOffset.UTC).toEpochDay();
     }
@@ -153,6 +172,16 @@ class SpendOutboxTest {
         assertTrue(rows.rows().isEmpty());
         assertEquals(1.0, quotas.getMonthlyCost("acme"));
         assertEquals(1, events.size());
+        assertEquals(1.0, usageMetric());
+    }
+
+    @Test
+    @DisplayName("the usage metric leaves out a tenant without an enabled quota, which has no counter")
+    void noMetricWithoutAQuota() {
+        quotas.setQuota(new TenantQuota("acme", -1, -1, -1, 100.0, false));
+        chargeOneDollar();
+        assertEquals(1, events.size(), "the sinks see it");
+        assertEquals(0.0, usageMetric());
     }
 
     @Test
@@ -172,6 +201,7 @@ class SpendOutboxTest {
         assertEquals(0.0, days.spent(SubjectKind.USER, USER, day(clock.now)), "not today's ceiling");
         assertEquals(0.0, quotas.getMonthlyCost("acme"), "December's spend is not January's");
         assertEquals(1, events.size());
+        assertEquals(0.0, usageMetric(), "no counter took it");
         assertEquals(DECEMBER, events.getFirst().at());
         assertTrue(rows.rows().isEmpty());
     }
@@ -195,9 +225,12 @@ class SpendOutboxTest {
         chargeOneDollar();
         answerLost = false;
         assertEquals(1.0, quotas.getMonthlyCost("acme"), "the write had landed");
+        assertEquals(0.0, usageMetric(), "not settled yet");
+        outbox.sweep();
         outbox.sweep();
         assertEquals(1.0, quotas.getMonthlyCost("acme"));
         assertEquals(1, events.size());
+        assertEquals(1.0, usageMetric(), "counted when settled, although the counter already had it");
     }
 
     @Test
@@ -386,11 +419,31 @@ class SpendOutboxTest {
     @Test
     @DisplayName("a removal that fails is recorded without the user id and finished later")
     void pendingRemoval() {
-        countersDown = true;
+        erasedDuringPost = true;
+        removalsDown = true;
+        chargeOneDollar();
+        assertEquals(1.0, days.spent(SubjectKind.USER, USER, day(DECEMBER)), "could not be taken back");
+        var pending = tombstones.pendingRemovals(SpendErasureWriter.NAME, null, null, null, 10);
+        assertEquals(1, pending.size());
+        assertFalse(pending.getFirst().toString().contains(USER));
+
+        ErasureGuard guard = guard(writer(outbox));
+        assertEquals(0, guard.retryPending(SpendErasureWriter.NAME, null, null), "still down");
+        assertEquals(1L, guard.pendingRemovalBacklog());
+
+        removalsDown = false;
+        assertEquals(1, guard.retryPending(SpendErasureWriter.NAME, null, null));
+        assertEquals(0L, guard.pendingRemovalBacklog());
+        assertTrue(days.findBySubject(SubjectKind.USER, USER, 10).isEmpty());
+        assertEquals(1.0, days.spent(SubjectKind.TEAM, "team:a", day(DECEMBER)));
+    }
+
+    @Test
+    @DisplayName("a row id names one charge, in the outbox or in its day's bucket")
+    void removesOneRow() {
         SpendErasureWriter writer = writer(outbox);
         SpendCharge daily = SpendCharge.daily(SpendCharge.Target.USER_DAY, USER, day(DECEMBER), DECEMBER, 0.5, 35);
         SpendCharge other = SpendCharge.daily(SpendCharge.Target.USER_DAY, USER, day(DECEMBER), DECEMBER, 0.25, 35);
-        countersDown = false;
         List.of(daily, other).forEach(outbox::post);
         rows.add(daily);
         assertFalse(SpendErasureWriter.dayRowId(daily).contains(USER));

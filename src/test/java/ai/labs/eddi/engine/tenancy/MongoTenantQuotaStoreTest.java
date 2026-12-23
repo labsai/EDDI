@@ -823,11 +823,12 @@ class MongoTenantQuotaStoreTest {
     class ResetUsage {
 
         @Test
-        @DisplayName("should delete usage document")
+        @DisplayName("sets the counters to 0 and keeps the document, which holds the charge ids")
         void success() {
             sut.resetUsage(TENANT_ID);
 
-            verify(usageCollection).deleteOne(any(Bson.class));
+            verify(usageCollection).updateMany(any(Bson.class), any(Bson.class));
+            verify(usageCollection, never()).deleteOne(any(Bson.class));
         }
     }
 

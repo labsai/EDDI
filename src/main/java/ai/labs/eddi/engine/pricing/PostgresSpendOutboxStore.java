@@ -176,8 +176,12 @@ public class PostgresSpendOutboxStore implements ISpendOutboxStore {
                 statement.setString(2, SpendCharge.Target.USER_DAY.name());
                 changed = statement.executeUpdate();
             }
-            try (PreparedStatement statement = connection.prepareStatement("UPDATE spend_outbox SET user_id = NULL WHERE user_id = ?")) {
+            // Only the tenants': a daily charge stored since the delete keeps its user, so
+            // the erasure's verification still finds it.
+            try (PreparedStatement statement = connection
+                    .prepareStatement("UPDATE spend_outbox SET user_id = NULL WHERE user_id = ? AND target = ?")) {
                 statement.setString(1, userId);
+                statement.setString(2, SpendCharge.Target.TENANT_MONTH.name());
                 return changed + statement.executeUpdate();
             }
         });
@@ -187,10 +191,11 @@ public class PostgresSpendOutboxStore implements ISpendOutboxStore {
     public void eraseCharge(String id) {
         with("Could not erase a spend charge", connection -> {
             try (PreparedStatement delete = connection.prepareStatement("DELETE FROM spend_outbox WHERE id = ? AND target = ?");
-                    PreparedStatement update = connection.prepareStatement("UPDATE spend_outbox SET user_id = NULL WHERE id = ?")) {
+                    PreparedStatement update = connection.prepareStatement("UPDATE spend_outbox SET user_id = NULL WHERE id = ? AND target = ?")) {
                 delete.setString(1, id);
                 delete.setString(2, SpendCharge.Target.USER_DAY.name());
                 update.setString(1, id);
+                update.setString(2, SpendCharge.Target.TENANT_MONTH.name());
                 return delete.executeUpdate() + update.executeUpdate();
             }
         });

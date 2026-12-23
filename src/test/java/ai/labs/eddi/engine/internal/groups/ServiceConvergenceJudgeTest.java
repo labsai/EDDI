@@ -459,7 +459,7 @@ class ServiceConvergenceJudgeTest {
 
             assertTrue(outcome.isContinue(), "a refused judge is not converged");
             verify(summarizer, never()).summarizeWithUsage(anyString(), anyString(), anyString(), anyString(), any(), any(), any());
-            verify(quota, never()).recordCostOnce(anyString(), anyString(), any(), anyDouble());
+            verify(quota, never()).recordCostOnce(any(), any(), any(), anyDouble());
             assertTrue(gc.getMemberCosts().isEmpty());
             assertEquals(1, meters.get(ServiceConvergenceJudge.METRIC_DURATION).tag("outcome", "error").timers().size());
         }

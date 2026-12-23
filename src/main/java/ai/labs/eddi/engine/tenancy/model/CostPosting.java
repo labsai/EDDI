@@ -17,10 +17,12 @@ public enum CostPosting {
     RECORDED_OVER_BUDGET,
     /** An earlier call already added this charge; nothing changed. */
     ALREADY_RECORDED,
+    /** The tenant has no enabled quota, so there is no total to add to. */
+    NO_COUNTER,
     /**
-     * The counter has moved on to a later month, so the charge's month no longer
-     * has a counter. Nothing was added: a closed month's spend must not use up the
-     * current month's budget.
+     * The counter has moved on to a later month, or the charge's month ended too
+     * long ago, so that month no longer has a counter. Nothing was added: a closed
+     * month's spend must not use up the current month's budget.
      */
     PERIOD_CLOSED,
     /**

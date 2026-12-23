@@ -40,14 +40,15 @@ public interface SpendOutboxStoreContract {
     }
 
     @Test
-    @DisplayName("a charge comes back exactly as stored, nulls included, and a second add of its id changes nothing")
+    @DisplayName("a charge comes back exactly as stored, nulls included, and a second add of its id changes nothing, whatever it carries")
     default void roundTrip() {
         drain();
         SpendCharge full = tenantCharge("u-1", T0);
         SpendCharge bare = new SpendCharge(SpendCharge.newId(), Target.TENANT_MONTH, null, 20_810L, T0.plusSeconds(1), 0.5, 0,
                 SpendEvent.Kind.GROUP_SYSTEM, null, null, null, null, 0, 0L, 0L);
         store().add(full);
-        store().add(full);
+        store().add(new SpendCharge(full.id(), Target.TENANT_MONTH, "tenant-b", 20_811L, T0.plusSeconds(5), 9.0, 0, SpendEvent.Kind.GROUP_SYSTEM,
+                "u-2", null, null, "other", 0, 0L, 0L));
         store().add(bare);
 
         assertEquals(full, store().claimNext(T0, T0.plusSeconds(60)).orElseThrow(), "oldest first");

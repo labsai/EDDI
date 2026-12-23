@@ -136,7 +136,7 @@ public class PostgresDocumentSpendStore implements IDocumentSpendStore {
             connection.setAutoCommit(false);
             try {
                 after = increment(connection, kind, subject, epochDay, amount);
-                added = remember(connection, chargeId, kind, subject, epochDay);
+                added = chargeId == null || remember(connection, chargeId, kind, subject, epochDay);
                 if (added) {
                     connection.commit();
                 } else {
@@ -213,10 +213,26 @@ public class PostgresDocumentSpendStore implements IDocumentSpendStore {
     public void removeUserCharge(String chargeId, long epochDay, double usd) {
         createSchema();
         double amount = Double.isFinite(usd) && usd > 0.0 ? usd : 0.0;
-        // One statement, so one transaction; the bucket left without a charge goes with
-        // the second.
-        try (Connection connection = dataSourceInstance.get().getConnection();
-                PreparedStatement takeBack = connection.prepareStatement(TAKE_BACK);
+        // One transaction: a retry after a failure starts from the charge again.
+        try (Connection connection = dataSourceInstance.get().getConnection()) {
+            boolean autoCommit = connection.getAutoCommit();
+            connection.setAutoCommit(false);
+            try {
+                takeBack(connection, chargeId, epochDay, amount);
+                connection.commit();
+            } catch (SQLException e) {
+                connection.rollback();
+                throw e;
+            } finally {
+                connection.setAutoCommit(autoCommit);
+            }
+        } catch (SQLException e) {
+            throw new DocumentSpendStoreException("Could not take back document spend", e);
+        }
+    }
+
+    private static void takeBack(Connection connection, String chargeId, long epochDay, double amount) throws SQLException {
+        try (PreparedStatement takeBack = connection.prepareStatement(TAKE_BACK);
                 PreparedStatement deleteEmpty = connection
                         .prepareStatement("DELETE FROM document_spend_days WHERE subject_kind = 'USER' AND subject = ? AND day = ? AND calls <= 0")) {
             takeBack.setLong(1, epochDay);
@@ -229,8 +245,6 @@ public class PostgresDocumentSpendStore implements IDocumentSpendStore {
                     deleteEmpty.executeUpdate();
                 }
             }
-        } catch (SQLException e) {
-            throw new DocumentSpendStoreException("Could not take back document spend", e);
         }
     }
 

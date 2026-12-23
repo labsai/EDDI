@@ -213,14 +213,14 @@ public class PostgresTenantQuotaStore implements ITenantQuotaStore {
             CREATE TABLE IF NOT EXISTS tenant_cost_charges (
                 tenant_id TEXT NOT NULL,
                 charge_id TEXT NOT NULL,
-                applied_at BIGINT NOT NULL,
+                expires_at BIGINT NOT NULL,
                 PRIMARY KEY (tenant_id, charge_id)
             )
             """;
 
-    /** For the sweep of old ids. */
+    /** For the sweep of expired ids. */
     private static final String CREATE_CHARGES_INDEX = """
-            CREATE INDEX IF NOT EXISTS idx_tenant_cost_charges_applied ON tenant_cost_charges (applied_at)
+            CREATE INDEX IF NOT EXISTS idx_tenant_cost_charges_expiry ON tenant_cost_charges (expires_at)
             """;
 
     /** See {@link #ROLL_MONTH} for why a later month is kept. */
@@ -638,15 +638,15 @@ public class PostgresTenantQuotaStore implements ITenantQuotaStore {
         return QuotaCheckResult.denied("API rate limit reached (" + limit + "/min)");
     }
 
-    /** Every charge id is kept this long; a retry comes within minutes. */
-    private static final long CHARGE_ID_RETENTION_MS = Duration.ofDays(7).toMillis();
-
     private static final long CHARGE_ID_SWEEP_MS = Duration.ofMinutes(10).toMillis();
 
     private final AtomicLong nextChargeSweepAt = new AtomicLong();
 
     @Override
     public CostPosting tryAddCostOnce(String tenantId, String chargeId, YearMonth month, double cost, double limit) {
+        if (ITenantQuotaStore.tooLate(month, clock.instant())) {
+            return CostPosting.PERIOD_CLOSED;
+        }
         try {
             ensureSchema();
             try (Connection conn = dataSourceInstance.get().getConnection()) {
@@ -654,7 +654,7 @@ public class PostgresTenantQuotaStore implements ITenantQuotaStore {
                 conn.setAutoCommit(false);
                 CostPosting posting;
                 try {
-                    posting = addCostOnce(conn, tenantId, chargeId, month.toString(), cost, limit);
+                    posting = addCostOnce(conn, tenantId, chargeId, month, cost, limit);
                     conn.commit();
                 } catch (SQLException e) {
                     conn.rollback();
@@ -662,7 +662,7 @@ public class PostgresTenantQuotaStore implements ITenantQuotaStore {
                 } finally {
                     conn.setAutoCommit(autoCommit);
                 }
-                forgetOldCharges(conn);
+                forgetExpiredCharges(conn);
                 return posting;
             }
         } catch (SQLException | QuotaAccountingUnavailableException e) {
@@ -672,8 +672,9 @@ public class PostgresTenantQuotaStore implements ITenantQuotaStore {
     }
 
     /** In one transaction; the usage row's lock serialises postings per tenant. */
-    private CostPosting addCostOnce(Connection conn, String tenantId, String chargeId, String monthKey, double cost, double limit)
+    private CostPosting addCostOnce(Connection conn, String tenantId, String chargeId, YearMonth month, double cost, double limit)
             throws SQLException {
+        String monthKey = month.toString();
         try (PreparedStatement ps = conn.prepareStatement(ENSURE_USAGE_ROW)) {
             ps.setString(1, tenantId);
             ps.setLong(2, clock.instant().truncatedTo(ChronoUnit.DAYS).toEpochMilli());
@@ -704,10 +705,10 @@ public class PostgresTenantQuotaStore implements ITenantQuotaStore {
             return CostPosting.PERIOD_CLOSED;
         }
         try (PreparedStatement ps = conn
-                .prepareStatement("INSERT INTO tenant_cost_charges (tenant_id, charge_id, applied_at) VALUES (?, ?, ?)")) {
+                .prepareStatement("INSERT INTO tenant_cost_charges (tenant_id, charge_id, expires_at) VALUES (?, ?, ?)")) {
             ps.setString(1, tenantId);
             ps.setString(2, chargeId);
-            ps.setLong(3, clock.millis());
+            ps.setLong(3, ITenantQuotaStore.chargeIdsExpireAt(month).toEpochMilli());
             ps.executeUpdate();
         }
         try (PreparedStatement ps = conn.prepareStatement(ADD_COST)) {
@@ -723,17 +724,17 @@ public class PostgresTenantQuotaStore implements ITenantQuotaStore {
     }
 
     /** After the posting has committed: a failure is only logged. */
-    private void forgetOldCharges(Connection conn) {
+    private void forgetExpiredCharges(Connection conn) {
         long now = clock.millis();
         long due = nextChargeSweepAt.get();
         if (now < due || !nextChargeSweepAt.compareAndSet(due, now + CHARGE_ID_SWEEP_MS)) {
             return;
         }
-        try (PreparedStatement ps = conn.prepareStatement("DELETE FROM tenant_cost_charges WHERE applied_at < ?")) {
-            ps.setLong(1, now - CHARGE_ID_RETENTION_MS);
+        try (PreparedStatement ps = conn.prepareStatement("DELETE FROM tenant_cost_charges WHERE expires_at < ?")) {
+            ps.setLong(1, now);
             ps.executeUpdate();
         } catch (SQLException e) {
-            LOGGER.debugf("Could not delete old charge ids; retried later: %s", sanitize(e.getMessage()));
+            LOGGER.debugf("Could not delete expired charge ids; retried later: %s", sanitize(e.getMessage()));
         }
     }
 

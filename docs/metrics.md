@@ -616,7 +616,9 @@ eddi_llm_spend_refused_total{reason}        # Paid LLM calls skipped by the spen
 **priced** spend is charged to an enabled tenant quota — see
 [Tenant Quotas → The monthly cost budget](tenant-quotas.md#the-monthly-cost-budget).
 An unpriced model meters $0, so a flat line on a busy deployment usually means
-the models carry no `inputPricePer1M` / `outputPricePer1M`. A rising
+the models carry no `inputPricePer1M` / `outputPricePer1M`. A
+[system charge](tenant-quotas.md#charges-the-store-could-not-take) that had to be posted more than once
+moves it once, when it is settled. A rising
 `outcome="unavailable"` means turns spent money the counter could not record at
 the time — the quota store was down when they settled. The amount is carried on the
 conversation (`audit:pending_cost`) and charged at its next settle.

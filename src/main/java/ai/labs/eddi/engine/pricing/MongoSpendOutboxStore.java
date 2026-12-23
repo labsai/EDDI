@@ -122,7 +122,10 @@ public class MongoSpendOutboxStore implements ISpendOutboxStore {
         }
         try {
             long deleted = charges.deleteMany(and(eq("userId", userId), eq("target", SpendCharge.Target.USER_DAY.name()))).getDeletedCount();
-            return deleted + charges.updateMany(eq("userId", userId), Updates.set("userId", null)).getModifiedCount();
+            // Only the tenants': a daily charge stored since the delete keeps its user, so
+            // the erasure's verification still finds it.
+            return deleted + charges.updateMany(and(eq("userId", userId), eq("target", SpendCharge.Target.TENANT_MONTH.name())),
+                    Updates.set("userId", null)).getModifiedCount();
         } catch (MongoException e) {
             throw new SpendOutboxException("Could not erase spend charges", e);
         }
@@ -132,7 +135,7 @@ public class MongoSpendOutboxStore implements ISpendOutboxStore {
     public void eraseCharge(String id) {
         try {
             charges.deleteOne(and(eq("_id", id), eq("target", SpendCharge.Target.USER_DAY.name())));
-            charges.updateOne(eq("_id", id), Updates.set("userId", null));
+            charges.updateOne(and(eq("_id", id), eq("target", SpendCharge.Target.TENANT_MONTH.name())), Updates.set("userId", null));
         } catch (MongoException e) {
             throw new SpendOutboxException("Could not erase a spend charge", e);
         }

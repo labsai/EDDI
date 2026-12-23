@@ -21,6 +21,7 @@ import java.util.Map;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -121,7 +122,9 @@ class SystemSpendMeterTest {
         var ids = ArgumentCaptor.forClass(String.class);
         verify(quota, times(2)).recordCostOnce(eq("default"), ids.capture(), any(), eq(2.0));
         assertEquals(1, Set.copyOf(ids.getAllValues()).size(), "retried under its own id, so a counter that had taken it ignores the retry");
-        verify(quota).recordCostOnce(eq("default"), anyString(), any(), eq(1.0));
+        var newId = ArgumentCaptor.forClass(String.class);
+        verify(quota).recordCostOnce(eq("default"), newId.capture(), any(), eq(1.0));
+        assertNotEquals(ids.getValue(), newId.getValue(), "another charge has another id");
         assertEquals(2, events.size(), "one event per charge, each with its own amount");
         assertEquals(2.0, events.get(0).usd(), 1e-12, "the carried $2");
         assertEquals(1.0, events.get(1).usd(), 1e-12, "the new $1");
@@ -134,14 +137,16 @@ class SystemSpendMeterTest {
         SystemSpendMeter.charge(gc, "k", PriceOverride.of(1.0, null), usage(1_500_000, 0), "w");
         verify(quota).recordCostOnce(eq("default"), anyString(), any(), eq(1.0));
         verify(quota).recordCostOnce(eq("default"), anyString(), any(), doubleThat(d -> Math.abs(d - 0.5) < 1e-12));
-        verify(quota, times(2)).recordCostOnce(anyString(), anyString(), any(), anyDouble());
+        var ids = ArgumentCaptor.forClass(String.class);
+        verify(quota, times(2)).recordCostOnce(any(), ids.capture(), any(), anyDouble());
+        assertEquals(2, Set.copyOf(ids.getAllValues()).size(), "the increase is a charge of its own");
         assertEquals(2, events.size());
     }
 
     @Test
     void anUnpricedCallChargesNothing() {
         assertEquals(0.0, SystemSpendMeter.charge(gc, "k", PriceOverride.NONE, usage(10, 10), "w"));
-        verify(quota, never()).recordCostOnce(anyString(), anyString(), any(), anyDouble());
+        verify(quota, never()).recordCostOnce(any(), any(), any(), anyDouble());
     }
 
     @Test

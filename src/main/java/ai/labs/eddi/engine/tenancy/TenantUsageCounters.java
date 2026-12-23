@@ -12,8 +12,8 @@ import java.time.Instant;
 import java.time.YearMonth;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
-import java.util.LinkedHashSet;
-import java.util.Set;
+import java.util.HashMap;
+import java.util.Map;
 
 /**
  * Mutable per-tenant usage counters. Package-private — used only by
@@ -40,8 +40,8 @@ class TenantUsageCounters {
     private Instant minuteWindowStart;
     private Instant dayStart;
     private YearMonth costMonth;
-    /** The newest charge ids {@link #addCostOnce} took, oldest first. */
-    private final Set<String> chargeIds = new LinkedHashSet<>();
+    /** The charge ids {@link #addCostOnce} took, with their month. */
+    private final Map<String, YearMonth> chargeIds = new HashMap<>();
     private double reservedUsd;
     /** Epoch millis the held total started (0 = nothing held). */
     private long reservedSince;
@@ -99,21 +99,32 @@ class TenantUsageCounters {
 
     /**
      * Adds {@code cost} to {@code month} once per {@code chargeId}. Call
-     * {@link #resetExpiredWindows} first.
+     * {@link #resetExpiredWindows} first. A later month than the counter's (another
+     * clock is ahead) starts that month.
      */
     CostPosting addCostOnce(String chargeId, YearMonth month, double cost) {
-        if (chargeIds.contains(chargeId)) {
+        if (ITenantQuotaStore.tooLate(month, clock.instant())) {
+            return CostPosting.PERIOD_CLOSED;
+        }
+        if (chargeIds.containsKey(chargeId)) {
             return CostPosting.ALREADY_RECORDED;
         }
         if (month.isBefore(costMonth)) {
             return CostPosting.PERIOD_CLOSED;
         }
-        chargeIds.add(chargeId);
-        if (chargeIds.size() > ITenantQuotaStore.REMEMBERED_CHARGES) {
-            chargeIds.remove(chargeIds.iterator().next());
+        if (month.isAfter(costMonth)) {
+            startMonth(month);
         }
+        chargeIds.put(chargeId, month);
         monthlyCostUsd += cost;
         return CostPosting.RECORDED;
+    }
+
+    private void startMonth(YearMonth month) {
+        monthlyCostUsd = 0.0;
+        costMonth = month;
+        Instant now = clock.instant();
+        chargeIds.values().removeIf(charged -> now.isAfter(ITenantQuotaStore.chargeIdsExpireAt(charged)));
     }
 
     /**
@@ -159,7 +170,8 @@ class TenantUsageCounters {
      * <p>
      * Resets: per-minute API call counter, daily conversation counter, and monthly
      * cost accumulator — all on calendar boundaries in UTC, matching the DB-backed
-     * stores.
+     * stores. A month that a charge from a clock further ahead has already started
+     * is kept.
      */
     void resetExpiredWindows() {
         Instant now = clock.instant();
@@ -174,14 +186,13 @@ class TenantUsageCounters {
             dayStart = currentDayStart;
         }
         YearMonth currentMonth = YearMonth.now(clock.withZone(ZoneOffset.UTC));
-        if (!currentMonth.equals(costMonth)) {
-            monthlyCostUsd = 0.0;
-            costMonth = currentMonth;
+        if (costMonth.isBefore(currentMonth)) {
+            startMonth(currentMonth);
         }
     }
 
+    /** The charge ids stay, see {@link ITenantQuotaStore#resetUsage}. */
     void resetAll() {
-        chargeIds.clear();
         conversationsToday = 0;
         apiCallsThisMinute = 0;
         monthlyCostUsd = 0.0;

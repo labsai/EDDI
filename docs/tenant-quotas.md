@@ -96,8 +96,19 @@ waiting charges, once a minute:
   not belong to — but its spend event is still delivered, dated when the spend happened. A daily
   charge older than `eddi.documents.spend.retention-days` is dropped with the day it belonged to.
 - **Once.** Each charge has an id that the counter stores together with the amount, so a charge whose
-  answer was lost, or that two nodes post, counts once. MongoDB remembers the newest 1,000 ids per
-  counter, PostgreSQL those of the last 7 days (tenant) or as long as the day's counter is kept.
+  answer was lost, or that two nodes post, counts once however long it waited. A counter keeps an id
+  for as long as it would still take that charge. A month takes charges until 30 days after it ended
+  and keeps their ids 10 days longer; a later one is treated like one for a month the counter has
+  already left. A day's counter keeps its ids until the retention deletes it. Resetting a tenant's
+  usage does not forget ids: a waiting charge that was already counted is not added to the new total.
+  Where the ids are: MongoDB in the `tenant_usage` document (the latest) and the `tenant_charge_ids`
+  collection (the others), and in the `document_spend_days` document; PostgreSQL in
+  `tenant_cost_charges` and `document_spend_charges`.
+- **Only into a unique counter.** On MongoDB, `tenant_usage` can hold two documents for one tenant,
+  written by an early release; its unique `tenantId` index then cannot be built. Until the duplicates
+  are removed, charges stay in the outbox (an ERROR names the collection, and
+  `eddi_tenant_quota_unavailable_total{type="cost"}` rises). The index is tried again every minute, so
+  no restart is needed. A charge still waiting 30 days after its month ended is no longer added.
 - **Spend events** (attribution for analytics; per-team budgets do not use them) are withheld until
   the counter has taken the charge. They carry no such id, so one can be delivered twice when the answer
   to storing a charge was lost and another node had posted it by the time it was stored again.

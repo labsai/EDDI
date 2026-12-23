@@ -126,7 +126,7 @@ class SystemSpendMeterOwnerTest {
     @DisplayName("an unpriced call charges no tenant and invents no price, but counts the call in the buckets")
     void unpriced() {
         assertEquals(0.0, SystemSpendMeter.charge(OWNER, "k", PriceOverride.NONE, usage(10, 10), "d"));
-        verify(quota, never()).recordCostOnce(anyString(), anyString(), any(), anyDouble());
+        verify(quota, never()).recordCostOnce(any(), any(), any(), anyDouble());
         assertEquals(0, events.size());
         assertEquals(0.0, store.spent(SubjectKind.USER, USER, TODAY));
         assertEquals(1L, store.findBySubject(SubjectKind.USER, USER, 1).getFirst().calls());
@@ -187,7 +187,7 @@ class SystemSpendMeterOwnerTest {
         assertEquals(1.0, SystemSpendMeter.charge((SpendOwner) null, "k", PriceOverride.of(1.0, null), usage(1_000_000, 0), "d"), 1e-12);
         SystemSpendMeter.install(null);
         assertEquals(1.0, SystemSpendMeter.charge(OWNER, "k", PriceOverride.of(1.0, null), usage(1_000_000, 0), "d"), 1e-12);
-        verify(quota, never()).recordCostOnce(anyString(), anyString(), any(), anyDouble());
+        verify(quota, never()).recordCostOnce(any(), any(), any(), anyDouble());
         assertEquals(0.0, store.spent(SubjectKind.USER, USER, TODAY));
     }
 }
