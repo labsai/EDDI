@@ -1,2 +1,4 @@
 # Lines of the default operator instructions that revision note 2026-12-22-onedrive-per-user-and-folder-scope added. Generated; see history.txt.
 d373d67f
+f091d99d
+f412eab4
