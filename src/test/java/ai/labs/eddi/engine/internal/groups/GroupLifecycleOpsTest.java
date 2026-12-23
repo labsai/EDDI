@@ -1320,6 +1320,20 @@ class GroupLifecycleOpsTest {
     }
 
     @Test
+    void discussionThatLostItsEmailGate_isNeitherContinuedNorFollowedUp() throws Exception {
+        var stored = completedGc();
+        stored.setSchemaVersion(GroupConversation.EMAIL_GATE_SCHEMA_VERSION);
+        var continued = continueOps(stored, new AtomicInteger(), new AtomicReference<String>());
+        when(conversationStore.read("gc-1")).thenReturn(stored);
+        assertThrows(IGroupConversationService.GroupEmailGateLostException.class, () -> continued.continueDiscussion("gc-1", "round three?", null));
+
+        var followedUp = followUpOps(stored);
+        assertThrows(IGroupConversationService.GroupEmailGateLostException.class, () -> followedUp.followUpWithMember("gc-1", AGENT_A, "one more?"));
+
+        verify(conversationStore, never()).compareAndSetState(any(), any(), any());
+    }
+
+    @Test
     void continueDiscussion_ofADocumentStoredWithStalePauseState_resetsItBeforeTheRoundRuns() throws Exception {
         // A COMPLETED document written before failConversation cleared these.
         var stored = completedGc();
