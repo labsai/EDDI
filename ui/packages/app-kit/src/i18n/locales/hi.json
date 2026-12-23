@@ -792,6 +792,7 @@
     "keepTheseAgents": "इन एजेंटों को रखें",
     "endConversationsUnavailable": "सक्रिय बातचीत वाले सदस्यों के बारे में प्रश्न लोड नहीं हो सका, संभवतः क्योंकि EDDI अपडेट हुआ है। वे सदस्य हटाए नहीं गए। पेज रीलोड करें और उन्हें फिर से हटाएँ।",
     "reloadPage": "पेज रीलोड करें",
+    "deleteMembersConversationsLeftOpen": "ये सदस्य एजेंट हटा दिए गए, लेकिन इनकी कुछ बातचीत समाप्त नहीं की जा सकीं: {{names}}। उन्हें बातचीत पेज पर समाप्त करें।",
     "deleteMembersKeptOpenConversations": "ये सदस्य एजेंट रखे गए क्योंकि इनकी सक्रिय बातचीत चल रही हैं: {{names}}।",
     "deleteGroupDeletedState": "समूह हटा दिया गया।",
     "deleteGroupKeptState": "समूह रखा गया।",

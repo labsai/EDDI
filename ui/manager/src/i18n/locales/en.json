@@ -317,6 +317,7 @@
     "deleteReload": "Reload the current version",
     "deleteOpenConversations": "It was not deleted: the agent is deployed and has {{n}} active conversation(s). Deleting it ends them; conversations waiting for a human approval are left alone. This cannot be undone.",
     "deleteOpenConversationsNoCount": "It was not deleted: the agent is deployed and has active conversations. Deleting it ends them; conversations waiting for a human approval are left alone. This cannot be undone.",
+    "deletedConversationsLeftOpen": "The agent was deleted, but some of its conversations could not be ended. End them on the Conversations page.",
     "deleteEndConversationsConfirm": "End conversations and delete"
   },
   "agentDetail": {

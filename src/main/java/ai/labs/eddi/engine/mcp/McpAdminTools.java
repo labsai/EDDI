@@ -12,6 +12,7 @@ import ai.labs.eddi.engine.org.OrgBound;
 import ai.labs.eddi.engine.triggermanagement.IRestAgentTriggerStore;
 import ai.labs.eddi.configs.agents.AgentCascadeService;
 import ai.labs.eddi.configs.agents.IRestAgentStore;
+import ai.labs.eddi.configs.agents.rest.RestAgentStore;
 import ai.labs.eddi.configs.agents.model.AgentCascadeRequest;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.descriptors.IRestDocumentDescriptorStore;
@@ -393,7 +394,8 @@ public class McpAdminTools {
     @McpAudited(refusalsOnly = true, target = 0)
     @Tool(name = "delete_agent", description = "Delete a agent. Optionally cascade-delete all referenced workflows and resources. "
             + "A deployed agent with open conversations is NOT deleted (the error says how many): set endAllActiveConversations=true "
-            + "to end them and delete it.")
+            + "to end them and delete it. conversationsLeftOpen=true in the answer means the agent was deleted but some of its "
+            + "conversations could not be ended and are still open.")
     public String deleteAgent(@ToolArg(description = "Agent ID (required)") String agentId,
                               @ToolArg(description = "Version number (required)") Integer version,
                               @ToolArg(description = "Permanently delete? (default: false)", required = false,
@@ -413,8 +415,12 @@ public class McpAdminTools {
             if (response != null && response.getStatus() >= 300) {
                 return refusalJson(response);
             }
-            return resultJson("deleted",
+            var result = new LinkedHashMap<String, Object>(
                     Map.of("agentId", agentId, "version", ver, "permanent", isPermanent, "cascade", isCascade, "status", response.getStatus()));
+            if ("true".equals(response.getHeaderString(RestAgentStore.CONVERSATIONS_LEFT_OPEN_HEADER))) {
+                result.put("conversationsLeftOpen", true);
+            }
+            return resultJson("deleted", result);
         } catch (WebApplicationException e) {
             String refusal = inUseRefusal(e.getResponse());
             return refusal != null ? refusal : toolFailure(LOGGER, "delete_agent", "Failed to delete agent", e);

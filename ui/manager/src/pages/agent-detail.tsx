@@ -613,8 +613,16 @@ export function AgentDetailPage() {
         ? { id: agentId, version: resolvedVersion, endAllActiveConversations: true }
         : { id: agentId, version: resolvedVersion },
       {
-        onSuccess: () => {
+        onSuccess: ({ conversationsLeftOpen }) => {
           toast.success(t("agents.deleted", "{{name}} deleted", { name: agentDisplayName }));
+          if (conversationsLeftOpen) {
+            toast.warning(
+              t(
+                "agents.deletedConversationsLeftOpen",
+                "The agent was deleted, but some of its conversations could not be ended. End them on the Conversations page.",
+              ),
+            );
+          }
           // Finished after the page moved to another agent: that one's dialog and
           // route are not this delete's to close.
           if (currentIdRef.current !== agentId) return;

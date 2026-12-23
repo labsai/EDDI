@@ -287,6 +287,7 @@
     "deleteReload": "현재 버전 다시 불러오기",
     "deleteOpenConversations": "삭제되지 않았습니다: 에이전트가 배포되어 있고 활성 대화가 {{n}}개 있습니다. 삭제하면 해당 대화가 종료됩니다. 사람의 승인을 기다리는 대화는 그대로 유지됩니다. 이 작업은 되돌릴 수 없습니다.",
     "deleteOpenConversationsNoCount": "삭제되지 않았습니다: 에이전트가 배포되어 있고 활성 대화가 있습니다. 삭제하면 해당 대화가 종료됩니다. 사람의 승인을 기다리는 대화는 그대로 유지됩니다. 이 작업은 되돌릴 수 없습니다.",
+    "deletedConversationsLeftOpen": "에이전트가 삭제되었지만 일부 대화를 종료하지 못했습니다. 대화 페이지에서 종료하세요.",
     "deleteEndConversationsConfirm": "대화 종료 후 삭제"
   },
   "agentDetail": {

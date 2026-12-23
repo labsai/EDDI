@@ -115,7 +115,7 @@ public class RestAgentStore implements IRestAgentStore {
     static final String WARNINGS_HEADER = "X-Eddi-Warnings";
 
     /** On a delete that could not end every conversation it was asked to end. */
-    static final String CONVERSATIONS_LEFT_OPEN_HEADER = "X-Conversations-Left-Open";
+    public static final String CONVERSATIONS_LEFT_OPEN_HEADER = "X-Conversations-Left-Open";
 
     /**
      * The save-time check of {@code healthConfig.externalRefs} against the agent's
@@ -761,13 +761,24 @@ public class RestAgentStore implements IRestAgentStore {
         // the conversations gone. From here on no version can be added, so the versions
         // are fixed; one deployed since the check above is found by looking again.
         if (endConversations && inUseGuard != null) {
-            liveDeployments = withDeploymentsMadeSince(id, liveDeployments);
+            LiveDeployments now = withDeploymentsMadeSince(id, liveDeployments);
+            liveDeployments = now.deployments();
+            boolean mayBeLeftOpen = !now.complete();
+            if (mayBeLeftOpen) {
+                // Unlike before the delete, no reason to refuse: the agent is gone. But a
+                // version nobody saw may have conversations nobody will end.
+                log.errorf("Agent %s was deleted, but its deployments could not be listed again: open conversations of a version"
+                        + " deployed while the delete ran are not ended", sanitize(id));
+            }
             try {
                 inUseGuard.endOpenConversations(id, liveDeployments.stream().map(DeploymentInfo::getAgentVersion).distinct().toList());
             } catch (RuntimeException e) {
                 // The agent is gone: its deployments, schedules and records must still go,
                 // and the caller is told what is left.
                 log.errorf(e, "Agent %s was deleted, but not all of its open conversations could be ended", sanitize(id));
+                mayBeLeftOpen = true;
+            }
+            if (mayBeLeftOpen) {
                 response = Response.fromResponse(response).header(CONVERSATIONS_LEFT_OPEN_HEADER, "true").build();
             }
         }
@@ -897,17 +908,19 @@ public class RestAgentStore implements IRestAgentStore {
 
     /**
      * {@code known} and every deployment of {@code id} made since it was read. One
-     * that cannot be listed now is no reason to fail: the agent is deleted already.
+     * that cannot be listed now is no reason to fail, the agent is deleted already;
+     * the result then says it is not complete.
      */
-    private List<DeploymentInfo> withDeploymentsMadeSince(String id, List<DeploymentInfo> known) {
+    private LiveDeployments withDeploymentsMadeSince(String id, List<DeploymentInfo> known) {
         List<DeploymentInfo> all = new ArrayList<>(known);
-        for (DeploymentInfo now : liveDeploymentsOf(id).deployments()) {
+        LiveDeployments current = liveDeploymentsOf(id);
+        for (DeploymentInfo now : current.deployments()) {
             if (known.stream().noneMatch(seen -> seen.getEnvironment() == now.getEnvironment()
                     && Objects.equals(seen.getAgentVersion(), now.getAgentVersion()))) {
                 all.add(now);
             }
         }
-        return all;
+        return new LiveDeployments(all, current.complete());
     }
 
     /**

@@ -567,16 +567,30 @@ export function revokeAgentSigningKey(
  * human approval are left alone). Send it only after the user confirmed exactly
  * that — {@link openConversationsRefusal} recognises the refusal to ask about.
  */
+/**
+ * Set to `true` on an agent delete that went through although some of the agent's
+ * conversations could not be ended; absent otherwise.
+ */
+export const CONVERSATIONS_LEFT_OPEN_HEADER = "X-Conversations-Left-Open";
+
+/** What an agent delete answers beyond "deleted". */
+export interface AgentDeleteResult {
+  /** Some conversations are still open; nothing but ending them by hand will close them. */
+  conversationsLeftOpen: boolean;
+}
+
 export function deleteAgent(
   id: string,
   version: number,
   options?: { cascade?: boolean; permanent?: boolean; endAllActiveConversations?: boolean }
-): Promise<void> {
+): Promise<AgentDeleteResult> {
   const params = new URLSearchParams({ version: String(version) });
   if (options?.cascade) params.set("cascade", "true");
   if (options?.permanent) params.set("permanent", "true");
   if (options?.endAllActiveConversations) params.set("endAllActiveConversations", "true");
-  return api.delete(`/agentstore/agents/${seg(id)}?${params}`);
+  return api
+    .deleteWithResponse<void>(`/agentstore/agents/${seg(id)}?${params}`)
+    .then(({ headers }) => ({ conversationsLeftOpen: headers.get(CONVERSATIONS_LEFT_OPEN_HEADER) === "true" }));
 }
 
 /** The code of the `409` a delete of a deployed agent with active conversations gets. */

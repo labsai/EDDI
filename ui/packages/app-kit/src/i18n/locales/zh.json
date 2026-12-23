@@ -792,6 +792,7 @@
     "keepTheseAgents": "保留这些智能体",
     "endConversationsUnavailable": "无法加载关于有活动会话的成员的确认，可能是因为 EDDI 已更新。这些成员未被删除。请重新加载页面并再次删除它们。",
     "reloadPage": "重新加载页面",
+    "deleteMembersConversationsLeftOpen": "这些成员智能体已删除，但其部分会话未能结束：{{names}}。请在对话页面结束它们。",
     "deleteMembersKeptOpenConversations": "这些成员智能体因有活跃会话而被保留：{{names}}。",
     "deleteGroupDeletedState": "群组已删除。",
     "deleteGroupKeptState": "群组已保留。",

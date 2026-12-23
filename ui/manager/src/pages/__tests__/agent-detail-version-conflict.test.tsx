@@ -11,7 +11,7 @@ import { server } from "@eddi/app-kit/test/mocks/server";
 
 vi.mock("sonner", async () => {
   const actual = await vi.importActual<typeof import("sonner")>("sonner");
-  return { ...actual, toast: { ...actual.toast, error: vi.fn(), success: vi.fn() } };
+  return { ...actual, toast: { ...actual.toast, error: vi.fn(), success: vi.fn(), warning: vi.fn() } };
 });
 import { toast } from "sonner";
 
@@ -221,6 +221,35 @@ describe("Agent detail — a save that conflicts", () => {
       description: "edited elsewhere",
       sessionManagement: { autoSnapshot: { enabled: true } },
     });
+  });
+
+  it.each([
+    ["true", 1],
+    [null, 0],
+  ])("a delete answered with X-Conversations-Left-Open: %s warns %i time(s)", async (header, warnings) => {
+    vi.mocked(toast.warning).mockClear();
+    vi.mocked(toast.success).mockClear();
+    server.use(
+      http.delete("*/agentstore/agents/:id", ({ params }) => {
+        if (params.id !== agentId) return;
+        return new HttpResponse(null, {
+          status: 200,
+          headers: header ? { "X-Conversations-Left-Open": header } : {},
+        });
+      }),
+    );
+    const user = userEvent.setup();
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("version-badge")).toHaveTextContent("v1"));
+
+    await user.click(screen.getByTestId("delete-agent-btn"));
+    await user.click(screen.getByTestId("alert-dialog-confirm"));
+
+    await waitFor(() => expect(toast.success).toHaveBeenCalled());
+    expect(toast.warning).toHaveBeenCalledTimes(warnings);
+    if (warnings > 0) {
+      expect(String(vi.mocked(toast.warning).mock.calls[0]![0])).toContain("could not be ended");
+    }
   });
 
   it("a delete refused for active conversations asks, and only the confirmation sends endAllActiveConversations", async () => {

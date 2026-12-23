@@ -288,6 +288,7 @@
     "deleteReload": "Recarregar a versão atual",
     "deleteOpenConversations": "Não foi excluído: o agente está implantado e tem {{n}} conversa(s) ativa(s). Excluí-lo as encerra; as conversas que aguardam uma aprovação humana não são afetadas. Esta ação não pode ser desfeita.",
     "deleteOpenConversationsNoCount": "Não foi excluído: o agente está implantado e tem conversas ativas. Excluí-lo as encerra; as conversas que aguardam uma aprovação humana não são afetadas. Esta ação não pode ser desfeita.",
+    "deletedConversationsLeftOpen": "O agente foi excluído, mas algumas de suas conversas não puderam ser encerradas. Encerre-as na página Conversas.",
     "deleteEndConversationsConfirm": "Encerrar conversas e excluir"
   },
   "agentDetail": {

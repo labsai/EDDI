@@ -42,7 +42,11 @@ deletes first, which the store refuses for a stale version, and ends the convers
 including those of a version deployed while the delete ran.
 
 **Behaviour change:** conversations that cannot be ended no longer stop the delete. It completes and
-the response carries `X-Conversations-Left-Open: true`. See
+the response carries `X-Conversations-Left-Open: true`, also when the deployments cannot be listed
+again after the delete. MCP `delete_agent` answers `conversationsLeftOpen: true`, and the Manager shows
+a warning, for a single agent and for the members of a group; the header is exposed through CORS.
+`AgentDeleteEndsConversationsParityTest` runs the delete as a non-admin owner with workspace
+enforcement on, against MongoDB and PostgreSQL. See
 [Deployment management](../deployment-management-of-agents.md).
 
 ```decision-log

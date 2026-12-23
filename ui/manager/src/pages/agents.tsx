@@ -128,8 +128,16 @@ export function AgentsPage() {
       deleteMutation.mutate(
         endConversations ? { ...deleteTarget, endAllActiveConversations: true } : deleteTarget,
         {
-          onSuccess: () => {
+          onSuccess: ({ conversationsLeftOpen }) => {
             toast.success(t("common.delete") + " ✓");
+            if (conversationsLeftOpen) {
+              toast.warning(
+                t(
+                  "agents.deletedConversationsLeftOpen",
+                  "The agent was deleted, but some of its conversations could not be ended. End them on the Conversations page.",
+                ),
+              );
+            }
             closeDeleteDialog();
           },
           onError: (err) => {

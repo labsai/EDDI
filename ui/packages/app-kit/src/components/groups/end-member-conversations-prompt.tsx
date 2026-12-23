@@ -4,6 +4,7 @@ import { AlertDialog } from "../ui/alert-dialog";
 import { useResumeGroupDeleteEndingConversations } from "../../hooks/use-groups";
 import { offerEndMemberConversations, useEndMemberConversationsStore } from "../../hooks/use-end-member-conversations";
 import { describeGroupDeleteError, memberLabel } from "../../lib/group-delete-errors";
+import { GroupMembersDeleteError } from "../../lib/api/groups";
 
 /**
  * The question a group-and-members delete asks when the backend refused some
@@ -36,15 +37,28 @@ export function EndMemberConversationsPromptHost() {
   function confirm() {
     if (!pending) return;
     const { groupId, version, config, error, onDeleted } = pending;
+    /** Members deleted now whose conversations could not all be ended: nobody else will say so. */
+    const warnLeftOpen = (agentIds: readonly string[]) => {
+      if (agentIds.length === 0) return;
+      toast.warning(
+        t(
+          "groups.deleteMembersConversationsLeftOpen",
+          "These member agents were deleted, but some of their conversations could not be ended: {{names}}. End them on the Conversations page.",
+          { names: agentIds.map((id) => memberLabel(error, id)).join(", ") },
+        ),
+      );
+    };
     resume.mutate(
       { groupId, version, config, previous: error },
       {
-        onSuccess: () => {
+        onSuccess: (leftOpen) => {
           setPending(null);
           onDeleted();
+          warnLeftOpen(leftOpen);
         },
         onError: (err) => {
           setPending(null);
+          if (err instanceof GroupMembersDeleteError) warnLeftOpen(err.conversationsLeftOpen);
           // A member that gained conversations since is asked about again;
           // anything else is reported.
           if (offerEndMemberConversations(err, { groupId, version, config, onDeleted })) return;

@@ -792,6 +792,7 @@
     "keepTheseAgents": "Diese Agenten behalten",
     "endConversationsUnavailable": "Die Frage zu Mitgliedern mit aktiven Unterhaltungen konnte nicht geladen werden, vermutlich wurde EDDI aktualisiert. Diese Mitglieder wurden nicht gelöscht. Laden Sie die Seite neu und löschen Sie sie erneut.",
     "reloadPage": "Seite neu laden",
+    "deleteMembersConversationsLeftOpen": "Diese Mitglieds-Agenten wurden gelöscht, aber einige ihrer Unterhaltungen konnten nicht beendet werden: {{names}}. Beenden Sie sie auf der Seite „Gespräche“.",
     "deleteMembersKeptOpenConversations": "Diese Mitglieds-Agenten wurden behalten, weil sie aktive Unterhaltungen haben: {{names}}.",
     "deleteGroupDeletedState": "Die Gruppe wurde gelöscht.",
     "deleteGroupKeptState": "Die Gruppe wurde behalten.",

@@ -288,6 +288,7 @@
     "deleteReload": "Recargar la versión actual",
     "deleteOpenConversations": "No se eliminó: el agente está desplegado y tiene {{n}} conversación(es) activa(s). Eliminarlo las finaliza; las conversaciones que esperan una aprobación humana no se tocan. Esta acción no se puede deshacer.",
     "deleteOpenConversationsNoCount": "No se eliminó: el agente está desplegado y tiene conversaciones activas. Eliminarlo las finaliza; las conversaciones que esperan una aprobación humana no se tocan. Esta acción no se puede deshacer.",
+    "deletedConversationsLeftOpen": "El agente se eliminó, pero algunas de sus conversaciones no se pudieron finalizar. Finalícelas en la página Conversaciones.",
     "deleteEndConversationsConfirm": "Finalizar conversaciones y eliminar"
   },
   "agentDetail": {

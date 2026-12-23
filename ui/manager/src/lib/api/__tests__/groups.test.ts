@@ -8,16 +8,25 @@ import {
 } from "@eddi/app-kit/lib/api/groups";
 
 // We need to mock the api module
-vi.mock("@eddi/app-kit/lib/api-client", () => ({
-  api: {
-    get: vi.fn(),
-    post: vi.fn(),
-    put: vi.fn(),
-    delete: vi.fn(),
-    getAuthHeader: vi.fn().mockReturnValue({}),
-    getBaseUrl: vi.fn().mockReturnValue("http://localhost:7070"),
-  },
-}));
+vi.mock("@eddi/app-kit/lib/api-client", () => {
+  const del = vi.fn();
+  return {
+    api: {
+      get: vi.fn(),
+      post: vi.fn(),
+      put: vi.fn(),
+      delete: del,
+      // Agents are deleted through this one, for a response header. Same stub, so a
+      // test sees every delete in one list; a stub that answers Headers sets them.
+      deleteWithResponse: vi.fn(async (path: string) => {
+        const answer: unknown = await del(path);
+        return { data: undefined, status: 200, headers: answer instanceof Headers ? answer : new Headers() };
+      }),
+      getAuthHeader: vi.fn().mockReturnValue({}),
+      getBaseUrl: vi.fn().mockReturnValue("http://localhost:7070"),
+    },
+  };
+});
 
 describe("parseGroupResourceUri", () => {
   it("parses standard group URI", () => {
@@ -400,6 +409,26 @@ describe("deleteGroupWithMembers — members with active conversations", () => {
     expect(err.withOpenConversations).toEqual([{ agentId: "agent-b", openConversations: 2 }]);
     expect(err.memberNames["agent-b"]).toBe("Ben");
     expect(calls().some((p) => p.includes("endAllActiveConversations"))).toBe(false);
+  });
+
+  it("reports a member deleted with conversations left open, also when another member failed", async () => {
+    const { api } = await import("@eddi/app-kit/lib/api-client");
+    const groups = await import("@eddi/app-kit/lib/api/groups");
+    let failC = false;
+    vi.mocked(api.get).mockReset().mockImplementation(async () => 3);
+    vi.mocked(api.delete)
+      .mockReset()
+      .mockImplementation(async (path: string) => {
+        if (path.includes("agentstore/agents/agent-b")) return new Headers({ "X-Conversations-Left-Open": "true" });
+        if (failC && path.includes("agentstore/agents/agent-c")) throw new Error("down");
+        return undefined;
+      });
+    expect(await groups.deleteGroupWithMembers("grp1", 3, config as never)).toEqual(["agent-b"]);
+
+    failC = true;
+    const err = await groups.deleteGroupWithMembers("grp1", 3, config as never).catch((e) => e);
+    expect(err.failedAgentIds).toEqual(["agent-c"]);
+    expect(err.conversationsLeftOpen).toEqual(["agent-b"]);
   });
 
   it("a 409 without that code (a stale version) is an ordinary failure", async () => {

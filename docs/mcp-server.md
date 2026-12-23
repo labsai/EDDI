@@ -86,7 +86,7 @@ The files then go through the code the REST endpoints use, so an MCP client can 
 | `get_deployment_status` | Get deployment status of a specific agent version                               |
 | `list_workflows`        | List all workflows (pipeline configurations)                                     |
 | `create_agent`          | Create a new agent                                                              |
-| `delete_agent`          | Delete an agent (with optional cascade). A deployed agent with open conversations is refused; `endAllActiveConversations=true` ends them first |
+| `delete_agent`          | Delete an agent (with optional cascade). A deployed agent with open conversations is refused; `endAllActiveConversations=true` deletes it and ends them. `conversationsLeftOpen: true` in the answer means some could not be ended |
 | `update_agent`          | Update an agent's name/description and optionally redeploy                       |
 | `read_workflow`         | Read a workflow's full pipeline configuration                                    |
 | `read_resource`         | Read any resource config by type (behavior, langchain, httpcalls, output, rag, etc.) — read only; `rag` has no create/update/delete case |

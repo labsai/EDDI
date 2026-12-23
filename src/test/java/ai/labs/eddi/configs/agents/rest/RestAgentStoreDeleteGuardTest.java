@@ -212,6 +212,23 @@ class RestAgentStoreDeleteGuardTest {
         verify(deploymentStore).deleteDeploymentInfos(AGENT_ID);
     }
 
+    @Test
+    @DisplayName("deployments that cannot be listed again after the delete: the known conversations end and the response says some may be left")
+    void anIncompleteSecondLookIsReported() throws Exception {
+        when(agentStore.getCurrentResourceId(AGENT_ID)).thenReturn(version(1));
+        doAnswer(call -> {
+            when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed))
+                    .thenThrow(new IResourceStore.ResourceStoreException("store down"));
+            return null;
+        }).when(agentStore).delete(AGENT_ID, 1);
+
+        Response response = store.deleteAgent(AGENT_ID, 1, false, false, true);
+
+        assertEquals(200, response.getStatus());
+        assertEquals("true", response.getHeaderString(RestAgentStore.CONVERSATIONS_LEFT_OPEN_HEADER));
+        verify(restConversations).endActiveConversationsLeavingPaused(argThat(page -> "c1".equals(page.getFirst().getConversationId())), anyString());
+    }
+
     /**
      * Ending a conversation checks EDIT on its agent, whose descriptor is flagged
      * deleted by then.
