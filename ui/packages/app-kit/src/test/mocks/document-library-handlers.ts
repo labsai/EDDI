@@ -204,7 +204,9 @@ export const documentLibraryHandlers = [
   http.post("*/documentlibrary/documents/:ref/restore", ({ params, request }) => {
     const doc = find(params.ref, teamOf(request));
     if (!doc) return notFound();
-    const { removedAt: _removed, expiresAt: _expires, ...rest } = doc;
+    const rest = { ...doc };
+    delete rest.removedAt;
+    delete rest.expiresAt;
     return HttpResponse.json(replace(rest));
   }),
 
