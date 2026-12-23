@@ -111,6 +111,8 @@ does.
 - A scheduled fire of a stale schedule takes the higher of the two versions' `mediaCostPerItemUsd`.
 - When a later call of an image fails, the image is not stored; the media calls that were answered
   before the failure are charged.
+- Rows a spent Drive day holds wait until exactly the day's end, so a raised ceiling releases them too, and
+  two Azure deployments count as two models when a stale schedule looks for a price.
 - Removals need no budget: an image the source no longer reads, or an upload over `maxMediaBytes`, is
   removed while the source is listed instead of waiting in the queue behind a spent ceiling. A Drive file
   that changed to one over the limit still needs its download. `docs/rag.md` says so.

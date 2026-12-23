@@ -933,6 +933,24 @@ class RagSourceIngestionServiceTest {
         }
 
         @Test
+        @DisplayName("another Azure deployment is another model, and an omitted one is the default deployment")
+        void aStaleFireComparesAzureDeployments() throws Exception {
+            var older = knowledgeBase(priced(null, 0.05));
+            older.setEmbeddingProvider("azure-openai");
+            older.setEmbeddingParameters(Map.of("deploymentName", "a"));
+            when(ragStore.read(KB_ID, 1)).thenReturn(older);
+            var newer = knowledgeBase(priced(0.01, 0.05));
+            newer.setEmbeddingProvider("azure-openai");
+            newer.setEmbeddingParameters(Map.of("deploymentName", "text-embedding-3-small"));
+            newestVersionIs(newer);
+
+            assertNull(fire().settings().getCostPerMillionTokens(), "deployment a stays unpriced");
+
+            older.setEmbeddingParameters(Map.of());
+            assertEquals(0.01, fire().settings().getCostPerMillionTokens(), "the omitted deployment is the default one");
+        }
+
+        @Test
         @DisplayName("an omitted model is the provider's default: naming it later is not another model")
         void aStaleFireTreatsAnOmittedModelAsTheDefault() throws Exception {
             when(ragStore.read(KB_ID, 1)).thenReturn(knowledgeBase(priced(null, 0.05)));

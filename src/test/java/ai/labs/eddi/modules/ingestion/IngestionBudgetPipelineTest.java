@@ -157,6 +157,10 @@ class IngestionBudgetPipelineTest {
         final Map<String, String> bodies = new LinkedHashMap<>();
         /** Fetches refused for a spent Drive budget, by id. */
         Set<String> budgetSpentOnFetch = Set.of();
+        /** What a fetch refused for a spent Drive budget says is left of the day. */
+        Duration budgetSpentFor = Duration.ofHours(15);
+        /** Every id a fetch was asked for. */
+        final List<String> fetched = new ArrayList<>();
         /**
          * The listing itself is refused for a spent Drive budget, after the first id.
          */
@@ -240,9 +244,9 @@ class IngestionBudgetPipelineTest {
 
         @Override
         public SourceDocument fetch(WorkItem item, SourceContext context) throws SourceException {
+            fetched.add(item.documentId());
             if (budgetSpentOnFetch.contains(item.documentId())) {
-                throw new SourceException(new SourceError.BudgetSpent("the daily units are spent",
-                        Duration.ofHours(15)));
+                throw new SourceException(new SourceError.BudgetSpent("the daily units are spent", budgetSpentFor));
             }
             return new SourceDocument(item.documentId(),
                     new Content.Text(bodies.getOrDefault(item.documentId(), "Body " + item.documentId())),
@@ -527,11 +531,15 @@ class IngestionBudgetPipelineTest {
     void aSpentUnitBudgetHoldsReleasedRowsAgain() {
         list("a", "b");
         listing.budgetSpentOnFetch = Set.of("a", "b");
+        // Measured from an earlier clock reading than the one the pipeline adds it to.
+        listing.budgetSpentFor = Duration.ofHours(15).plusSeconds(2);
         run(source(null, null));
         assertEquals(0, counts().queued());
+        listing.fetched.clear();
 
         run(source(null, null));
 
+        assertFalse(listing.fetched.isEmpty(), "the listing run released a held row and tried it");
         assertEquals(0, counts().queued(), "nothing is left due");
         assertEquals(2, counts().waiting());
         assertTrue(armed.get(armed.size() - 1).isAfter(clock.plus(Duration.ofHours(1))), String.valueOf(armed));

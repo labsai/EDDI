@@ -2302,8 +2302,8 @@ monthly cost budget are described with the settings above; three more are off un
   under `BOTH`. The ceiling is checked and reserved for all of an image's calls before the first is
   made, and only the calls that ran are charged. An image whose calls cost more than a whole run or day
   ceiling is never sent. If a call fails after others of the same image succeeded (a companion model
-  refused on a later step, or a failed text embedding), the image is not stored and those calls are not
-  charged.
+  refused on a later step, or a failed text embedding), the image is not stored, but the calls that were
+  answered are charged; the call that failed is not.
 - **One spend.** What a document cost is worked out once, when the provider has answered — at the tokens
   it reported, else the estimate — and that figure is what the month's counter, the tenant's budget, the
   day's and the run's counters and the `INGESTION` spend event all record. The run history's `costUsd` is

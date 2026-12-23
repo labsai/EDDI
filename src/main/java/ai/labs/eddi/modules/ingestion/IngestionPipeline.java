@@ -96,6 +96,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.YearMonth;
 import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -5063,6 +5064,9 @@ public class IngestionPipeline {
                 Instant resume = spent.retryAfter()
                         .filter(delay -> !delay.isNegative() && !delay.isZero())
                         .map(now::plus)
+                        // The delay was measured a moment before `now`, so the sum lies just past
+                        // the day's end; resumeDeferredWork looks for exactly the day's end.
+                        .map(until -> until.truncatedTo(ChronoUnit.DAYS).isAfter(now) ? until.truncatedTo(ChronoUnit.DAYS) : until)
                         .orElse(IngestionBudgets.dayEnd(now));
                 if (documentId != null) {
                     deferForCost(documentId, false, BUDGET_DRIVE, resume);

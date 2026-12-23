@@ -1207,6 +1207,12 @@ public class RagSourceIngestionService {
 
     /** The named model, or the one the factory builds when none is named. */
     private static String effectiveModelOf(RagConfiguration knowledgeBase) {
+        if ("azure-openai".equalsIgnoreCase(embeddingProviderOf(knowledgeBase))) {
+            // Azure names its model by deployment; it takes no model parameter.
+            Map<String, String> parameters = knowledgeBase.getEmbeddingParameters();
+            String deployment = parameters == null ? null : parameters.get("deploymentName");
+            return deployment == null || deployment.isBlank() ? EmbeddingParameters.AZURE_DEFAULT_DEPLOYMENT : deployment;
+        }
         String model = IngestionPipeline.embeddingModelName(knowledgeBase);
         return model == null || model.isBlank()
                 ? EmbeddingParameters.defaultModel(embeddingProviderOf(knowledgeBase))
