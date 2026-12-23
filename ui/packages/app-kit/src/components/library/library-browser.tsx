@@ -19,6 +19,7 @@ import {
   useRestoreLibraryDocument,
 } from "../../hooks/use-document-library";
 import { LibraryDocumentDialog } from "./library-document-dialog";
+import { MetaLine } from "./meta-line";
 import { MoveDocumentDialog } from "./move-document-dialog";
 
 export interface LibraryBrowserProps {
@@ -242,17 +243,17 @@ export function LibraryBrowser({ team, teams, isAdmin, agentNames = NO_NAMES, em
                       <span className="min-w-0 break-words">{visibilityText(t, doc, agentNameOf(doc))}</span>
                     </p>
                     <p className="mt-0.5 text-xs text-muted-foreground">
-                      {[
-                        formatBytes(doc.sizeBytes),
-                        doc.contributedBy ? t("documentLibrary.addedByShort", { name: doc.contributedBy }) : null,
-                        date
-                          ? doc.removedAt
-                            ? t("documentLibrary.deletedOn", { date: dateFormat.format(new Date(date)) })
-                            : dateFormat.format(new Date(date))
-                          : null,
-                      ]
-                        .filter(Boolean)
-                        .join(" · ")}
+                      <MetaLine
+                        parts={[
+                          formatBytes(doc.sizeBytes),
+                          doc.contributedBy ? t("documentLibrary.addedByShort", { name: doc.contributedBy }) : null,
+                          date
+                            ? doc.removedAt
+                              ? t("documentLibrary.deletedOn", { date: dateFormat.format(new Date(date)) })
+                              : dateFormat.format(new Date(date))
+                            : null,
+                        ]}
+                      />
                     </p>
                   </div>
                   {doc.removedAt ? (

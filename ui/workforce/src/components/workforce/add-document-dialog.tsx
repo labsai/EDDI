@@ -7,6 +7,7 @@ import { AccessibleDialog } from "@eddi/app-kit/components/ui/accessible-dialog"
 import { Input } from "@eddi/app-kit/components/ui/input";
 import { Skeleton } from "@eddi/app-kit/components/ui/skeleton";
 import { ConversationFiles } from "@eddi/app-kit/components/library/conversation-files";
+import { MetaLine } from "@eddi/app-kit/components/library/meta-line";
 import { getErrorMessage } from "@eddi/app-kit/lib/api-client";
 import { parseConversationUri } from "@eddi/app-kit/lib/api/conversations";
 import { useMyChatDescriptors } from "@/hooks/use-workforce-sessions";
@@ -90,7 +91,7 @@ export function AddDocumentDialog({ initialTeam, agentNames, onClose }: AddDocum
                       <span className="block truncate text-sm text-foreground" dir="auto">
                         {row.title}
                       </span>
-                      <span className="block truncate text-xs text-muted-foreground">{[row.agent, row.date].filter(Boolean).join(" · ")}</span>
+                      <span className="block truncate text-xs text-muted-foreground"><MetaLine parts={[row.agent, row.date]} /></span>
                     </span>
                     <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground rtl:rotate-180" aria-hidden="true" />
                   </button>

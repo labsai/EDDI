@@ -69,8 +69,8 @@ export function LibraryDocumentDialog({
             .map(([label, value]) => (
               <div key={label} className="contents">
                 <dt className="text-muted-foreground">{label}</dt>
-                <dd className="min-w-0 break-words text-foreground" dir="auto">
-                  {value}
+                <dd className="min-w-0 break-words text-foreground">
+                  <bdi>{value}</bdi>
                 </dd>
               </div>
             ))}
