@@ -44,6 +44,17 @@ export const DOCUMENTS_LIVE_KEYS: ReadonlySet<string> = new Set([
   "images.renderDpi",
   "tables.image",
   // --- end WP-2b.4 ---
+  // --- WP-5a.6: the document library ---
+  "library.enabled",
+  "library.promote",
+  "library.scopes=self",
+  "library.scopes=global",
+  "library.scopes=team",
+  "library.teams",
+  "library.memoryCard",
+  "library.maxCardsRecalled",
+  "library.retentionDays",
+  // --- end WP-5a.6 ---
 ]);
 
 /**

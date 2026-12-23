@@ -1921,7 +1921,8 @@ is never seen. A **turn deadline** makes every layer spend from one budget inste
 }
 ```
 
-Both are **agent-level** settings (on the agent configuration, not on an LLM task). Unset
+Both are **agent-level** settings (on the agent configuration, not on an LLM task; in the Manager under **Response time and
+disconnects** on the agent's page, in seconds). Unset
 `turnDeadlineMs` — the default — means no deadline: every layer applies only its own timeouts,
 exactly as before.
 

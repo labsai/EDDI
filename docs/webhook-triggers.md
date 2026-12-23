@@ -106,6 +106,8 @@ endpoint path as `webhookEndpoint`.
 | `correlationKeyPath` | — | `correlate` only (required there): JSON pointer into the event, e.g. `/data/pull_request/number` |
 | `maxDeliveriesPerWindow` | `3000` | Most deliveries this integration may have remembered in one 10-minute window, per node (1 to 100000; a delivery stores up to two replay-protection keys, so the default is 6,000 keys). Over it, new deliveries get a retryable `503` while every other integration is unaffected. Raise it for a genuinely busy sender; see "Where the keys live" |
 
+In the Manager, `eventIdHeader` and `maxDeliveriesPerWindow` are under *Repeated and busy deliveries* on the channel page.
+
 `channelId` is not used: a webhook integration is addressed by its own id.
 `observeMode` targets are refused for this channel type.
 

@@ -94,6 +94,8 @@ Two rules hold at every step:
 
 ### Agent level
 
+In the Manager: the agent's page, **Response time and disconnects** (in seconds there).
+
 | Setting | Meaning | Default |
 | --- | --- | --- |
 | `turnDeadlineMs` | Wall-clock budget of one turn, counted from the request's arrival. Every layer spends from it | unset (no deadline) |
