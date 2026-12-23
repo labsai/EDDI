@@ -141,6 +141,14 @@ describe("retired and invalid model ids", () => {
   });
 });
 
+describe("models a provider's builder cannot serve with tools", () => {
+  // Azure answers function tools for gpt-6.3-astra on the Responses API only,
+  // and the Azure builder has no Responses route.
+  it("does not suggest gpt-6.3-astra for Azure OpenAI", () => {
+    expect(MODEL_SUGGESTIONS["azure-openai"]).not.toContain("gpt-6.3-astra");
+  });
+});
+
 describe("setup-provisionable providers", () => {
   // gemini-vertex needs projectId and location; neither setup request can carry
   // them, so an agent created on it failed on its first message.

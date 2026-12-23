@@ -166,7 +166,6 @@ export const MODEL_SUGGESTIONS: Record<string, string[]> = {
   // on Azure AI Foundry. gpt-4o, gpt-4.1 and gpt-4o-mini are deprecated there
   // (retiring by 2027-04-14), and "gpt-4-turbo" was never a Foundry model name.
   "azure-openai": [
-    "gpt-6.3-astra",
     "gpt-6.2-astra",
     "gpt-6.2-sol",
     "gpt-6.1-terra",

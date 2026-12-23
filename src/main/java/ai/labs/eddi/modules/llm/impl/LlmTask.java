@@ -4684,7 +4684,7 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
                 }
                 // Self-hosted endpoints: required fields and capability flags.
                 OpenAiCompatibleConfigValidator.validate(llmConfiguration);
-                validateAnswerMode(llmConfiguration);
+                validateAnswerMode(llmConfiguration, globalVariableResolver);
                 validateVaultReferencePlacement(vaultReferencePlacementGuard, llmConfiguration);
                 warnOnDeprecatedParameters(llmConfiguration);
                 warnOnDocumentsConfig(llmConfiguration, documentSettings, uri.toString());
@@ -4772,7 +4772,8 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
      * configuration imported or stored before the check), and notes at INFO a
      * forced tool call a provider cannot honour.
      */
-    static void validateAnswerMode(LlmConfiguration llmConfiguration) throws WorkflowConfigurationException {
+    static void validateAnswerMode(LlmConfiguration llmConfiguration, GlobalVariableResolver resolver)
+            throws WorkflowConfigurationException {
         if (llmConfiguration == null || llmConfiguration.tasks() == null) {
             return;
         }
@@ -4783,7 +4784,7 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
                 throw new WorkflowConfigurationException("Invalid answerMode configuration: " + e.getMessage(), e);
             }
         }
-        AnswerTool.reportAtConfigure(llmConfiguration);
+        AnswerTool.reportAtConfigure(llmConfiguration, resolver == null ? UnaryOperator.identity() : resolver::resolveValue);
     }
 
     /**

@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.llm.impl;
 
+import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.modules.llm.capability.JsonResponseFormatPolicy;
 import ai.labs.eddi.modules.llm.capability.ResponseSchemaConverter;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
@@ -23,6 +24,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 
 import static ai.labs.eddi.modules.llm.bootstrap.LlmModule.LLM_TYPE_ANTHROPIC;
@@ -165,7 +167,7 @@ final class AnswerTool {
      * provider or model (the task's or a cascade step's) cannot honour falls back
      * to {@code auto}. Logged at INFO once per configuration load.
      */
-    static void reportAtConfigure(LlmConfiguration llmConfiguration) {
+    static void reportAtConfigure(LlmConfiguration llmConfiguration, UnaryOperator<String> resolve) {
         if (llmConfiguration == null || llmConfiguration.tasks() == null) {
             return;
         }
@@ -173,22 +175,45 @@ final class AnswerTool {
             if (!enabled(task) || !AnswerToolConfigValidator.forcesToolCall(task)) {
                 continue;
             }
-            String taskModel = modelName(task.getParameters());
-            Set<String> unsupported = new LinkedHashSet<>();
-            noteUnsupported(unsupported, task.getType(), taskModel);
-            var cascade = task.getModelCascade();
-            if (cascade != null && cascade.isEnabled() && cascade.getSteps() != null) {
-                for (var step : cascade.getSteps()) {
-                    String stepModel = modelName(step.getParameters());
-                    noteUnsupported(unsupported, step.getType() != null ? step.getType() : task.getType(),
-                            stepModel != null ? stepModel : taskModel);
-                }
-            }
-            for (String target : unsupported) {
+            for (String target : unsupportedTargets(task, resolve)) {
                 LOGGER.infof("LLM task '%s': answerToolChoice \"required\" is not supported by %s; its requests use "
                         + "\"auto\", so the model may answer in plain text, which then goes through onInvalidJson",
                         sanitize(String.valueOf(task.getId())), sanitize(target));
             }
+        }
+    }
+
+    /**
+     * The providers and models of this task (its own and its cascade steps') that
+     * cannot honour a forced tool call. {@code ${vars:...}} references are resolved
+     * first, as the request path does; one that cannot be resolved stays as
+     * configured.
+     */
+    static Set<String> unsupportedTargets(LlmConfiguration.Task task, UnaryOperator<String> resolve) {
+        String taskType = resolved(task.getType(), resolve);
+        String taskModel = resolved(modelName(task.getParameters()), resolve);
+        Set<String> unsupported = new LinkedHashSet<>();
+        noteUnsupported(unsupported, taskType, taskModel);
+        var cascade = task.getModelCascade();
+        if (cascade != null && cascade.isEnabled() && cascade.getSteps() != null) {
+            for (var step : cascade.getSteps()) {
+                String stepModel = resolved(modelName(step.getParameters()), resolve);
+                noteUnsupported(unsupported, step.getType() != null ? resolved(step.getType(), resolve) : taskType,
+                        stepModel != null ? stepModel : taskModel);
+            }
+        }
+        return unsupported;
+    }
+
+    private static String resolved(String value, UnaryOperator<String> resolve) {
+        if (value == null || !GlobalVariableResolver.containsReference(value)) {
+            return value;
+        }
+        try {
+            String result = resolve.apply(value);
+            return result != null ? result : value;
+        } catch (RuntimeException e) {
+            return value;
         }
     }
 

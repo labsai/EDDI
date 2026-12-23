@@ -679,22 +679,22 @@
     {
       "provider": "gemini",
       "model": "gemini-3.8-flash",
-      "inputPricePer1M": 1.5,
-      "outputPricePer1M": 7.5,
-      "cacheReadPricePer1M": 0.15,
+      "inputPricePer1M": 0.75,
+      "outputPricePer1M": 3.75,
+      "cacheReadPricePer1M": 0.075,
       "asOf": "2026-12-22",
       "source": "https://aistudio.google.com/docs/pricing",
-      "note": "text input price from 2027-01-01 (half until then); context-cache storage per hour is not modelled"
+      "note": "text input price through 2026-12-31; from 2027-01-01 input 1.50, output 7.50, cache read 0.15; context-cache storage per hour is not modelled"
     },
     {
       "provider": "gemini",
       "model": "gemini-3.6-flash",
-      "inputPricePer1M": 1.5,
-      "outputPricePer1M": 7.5,
-      "cacheReadPricePer1M": 0.15,
+      "inputPricePer1M": 0.75,
+      "outputPricePer1M": 3.75,
+      "cacheReadPricePer1M": 0.075,
       "asOf": "2026-12-22",
       "source": "https://aistudio.google.com/docs/pricing",
-      "note": "text input price from 2027-01-01 (half until then); context-cache storage per hour is not modelled"
+      "note": "text input price through 2026-12-31; from 2027-01-01 input 1.50, output 7.50, cache read 0.15; context-cache storage per hour is not modelled"
     },
     {
       "provider": "gemini",

@@ -42,7 +42,7 @@ Everything in EDDI can be set up and inspected by hand in the Manager. The bette
 - **It consults agents that can reach what it cannot.** An EDDI agent can hold a connection to a database, an internal API or a knowledge base that your personal assistant has no access to. Your assistant asks the agent, or a whole group of agents, and works with the answer. The credentials stay in EDDI's vault and the exchange lands in the audit ledger.
 - **It collaborates across systems.** Other agent platforms reach EDDI agents the same way, over [A2A](docs/a2a-protocol.md) or the [OpenAI-compatible API](docs/open-webui-integration.md).
 
-EDDI also stands on its own. End users can talk to agents and teams of agents directly in [Workforce](docs/workforce-guide.md), in the embeddable [chat UI](docs/chat-ui-embedding.md), or in Slack, Microsoft Teams, Discord and email. For Claude Code there is a [plugin](integrations/claude-plugin/README.md) with ready-made skills.
+EDDI also stands on its own. End users can talk to agents and teams of agents directly in [Workforce](docs/workforce-guide.md) or in Slack, Discord and email, and to single agents in the embeddable [chat UI](docs/chat-ui-embedding.md) and in Microsoft Teams. For Claude Code there is a [plugin](integrations/claude-plugin/README.md) with ready-made skills.
 
 ## Quick start
 

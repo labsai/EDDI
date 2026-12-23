@@ -338,7 +338,7 @@
           "type": "enum",
           "group": "connection",
           "label": "API",
-          "description": "auto uses the Responses API for models that call tools only there (gpt-6.3-astra, gpt-6.2-astra, gpt-6.2-sol, gpt-6.1-sol, gpt-6.1-terra, gpt-6-astra, gpt-6-sol, gpt-6-luna, o1-pro, o3-pro) on OpenAI's own endpoint, Chat Completions otherwise.",
+          "description": "auto uses the Responses API for models that call tools only there (gpt-6.2-astra, gpt-6.2-sol, gpt-6.1-sol, gpt-6.1-terra, gpt-6-astra, gpt-6-sol, gpt-6-luna, o1-pro, o3-pro) and, as a precaution, for gpt-6.3-astra, on OpenAI's own endpoint, Chat Completions otherwise.",
           "enum": [
             "auto",
             "chat-completions",
@@ -2903,9 +2903,20 @@
           "body": true,
           "rules": [
             {
-              "models": "^glm-5\\.(3(-flash)?|4)$",
+              "models": "^glm-5\\.3(-flash)?$",
               "effect": "ignored",
-              "note": "glm-5.4, glm-5.3 and glm-5.3-flash always think; disabled is ignored.",
+              "note": "glm-5.3 and glm-5.3-flash always think; disabled is ignored.",
+              "when": {
+                "key": "thinkingType",
+                "values": [
+                  "disabled"
+                ]
+              }
+            },
+            {
+              "models": "^glm-5\\.4$",
+              "effect": "rejected",
+              "note": "glm-5.4 always thinks and answers disabled with an error.",
               "when": {
                 "key": "thinkingType",
                 "values": [
@@ -2962,9 +2973,9 @@
           "default": 1,
           "rules": [
             {
-              "models": "^MiniMax-M4",
+              "models": "^MiniMax-(M3|M4)",
               "effect": "ignored",
-              "note": "MiniMax-M4 fixes temperature at 1."
+              "note": "MiniMax-M3, M3.1-Flash and M4 fix temperature at 1."
             }
           ],
           "source": "https://platform.minimax.io/docs/api-reference/text-openai-api"

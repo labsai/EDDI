@@ -53,6 +53,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -497,5 +498,26 @@ class AgentOrchestratorAnswerToolTest {
         assertFalse(withReply.toolExecutors().containsKey("reply"));
         assertFalse(withReply.toolSources().containsKey("reply"));
         assertEquals(1.0, outcome(AnswerTool.OUTCOME_COLLISION));
+    }
+
+    @Test
+    @DisplayName("the deploy notice sees a ${vars:...} model name through the variable, for the task and its cascade steps")
+    void deployNoticeResolvesVariableModelNames() {
+        var task = new LlmConfiguration.Task();
+        task.setType("anthropic");
+        task.setParameters(Map.of("modelName", "${vars:default-model}"));
+        var step = new LlmConfiguration.CascadeStep();
+        step.setParameters(Map.of("modelName", "${vars:step-model}"));
+        var cascade = new LlmConfiguration.ModelCascadeConfig();
+        cascade.setEnabled(true);
+        cascade.setSteps(List.of(step));
+        task.setModelCascade(cascade);
+        var variables = Map.of("${vars:default-model}", "claude-sonnet-5-5", "${vars:step-model}", "claude-opus-5-5");
+
+        assertEquals(Set.of("model 'claude-sonnet-5-5'", "model 'claude-opus-5-5'"),
+                AnswerTool.unsupportedTargets(task, value -> variables.getOrDefault(value, value)));
+        assertEquals(Set.of(), AnswerTool.unsupportedTargets(task, value -> {
+            throw new IllegalStateException("resolver down");
+        }), "an unresolvable reference stays as configured");
     }
 }

@@ -15,12 +15,12 @@ documentation. No provider call was made: everything here follows what the vendo
 - **`answerMode: "tool"` on current Claude models.** Claude Fable and Mythos 5.1 and later, and Opus and Sonnet 5.5 and
   later, answer a forced tool call with a 400. EDDI forced one by default, so the mode failed there. `AnswerTool` now
   sends `auto` to those models, which `JsonResponseFormatPolicy` identifies by the new `modelName`. A
-  `${vars:...}` model name is resolved first.
+  `${vars:...}` model name is resolved first, for the request and for the deploy-time fallback notice.
 - **Tool warning for `gemini-helium` on `gemini-vertex`.** Its id carries no version, so the Gemini 3+ warning missed it.
 
 **Model suggestions**
 
-- Added: Claude Opus 5.6 and Sonnet 5.6, GPT-6.3 Astra, Gemini Helium (and Gemini 4 Carbon and Neon on Vertex), GLM-5.4,
+- Added: Claude Opus 5.6 and Sonnet 5.6, GPT-6.3 Astra (not for Azure OpenAI), Gemini Helium (and Gemini 4 Carbon and Neon on Vertex), GLM-5.4,
   MiniMax-M4 and M4-Highspeed, Kimi K3.1 on Bedrock.
 - Removed, because they are retired or retire within weeks: Grok Build 0.1, Codestral, the Kimi K2 models, Gemini 4 Argon
   on the Gemini API (Vertex keeps it), Gemini 3.7 Flash on Vertex, Kimi K3 on Bedrock.
@@ -28,6 +28,10 @@ documentation. No provider call was made: everything here follows what the vendo
 
 **Also changed**
 
+- The Gemini 3.8 and 3.6 Flash reference prices are those in force through 2026-12-31. Google doubles them on
+  2027-01-01; each entry's note carries the new figures.
+- `glm-5.4` with thinking disabled is now `rejected` (Z.ai answers it with an error), and MiniMax-M3 and M3.1-Flash,
+  like M4, ignore `temperature`.
 - Parameter rules cover the new models, and `docs/llm-parameters.md` and the Manager's copy were regenerated.
 - Reference prices added for the new Claude, GPT and Gemini models. Without their own rows, Opus 5.6 and Sonnet 5.6 were
   priced as `claude-opus-5*` and `claude-sonnet-5*`.
@@ -42,5 +46,7 @@ documentation. No provider call was made: everything here follows what the vendo
 - `whisper-1`, the speech-to-text default, shuts down on 2027-02-26, and Vertex `text-embedding-005` retires on
   2027-04-01.
 - The backend still defaults to `claude-sonnet-4-6` where the setup wizard offers `claude-sonnet-5-5`.
-- The `azure-openai` builder has no Responses API option, so function tools on Azure GPT-6.1 Sol and newer may fail. Not
-  tested.
+- The `azure-openai` builder has no Responses API option. Microsoft documents that function tools fail on Chat Completions
+  for `gpt-6-astra`, `gpt-6.1-sol`, `gpt-6.2-astra`, `gpt-6.2-sol` and `gpt-6.3-astra`, and for `gpt-6-sol`, `gpt-6-luna`
+  and `gpt-6.1-terra` unless `reasoningEffort` is `none`. `gpt-6.3-astra` is therefore not suggested for Azure; the others
+  were suggested before and still are. Not tested.

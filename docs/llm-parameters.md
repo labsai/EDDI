@@ -156,7 +156,7 @@ Model-specific behaviour:
 | Parameter | Type | Values | Description |
 | --- | --- | --- | --- |
 | `serviceTier` | enum | `auto` / `default` / `flex` / `priority`; default `auto` | Processing tier: flex is cheaper but slower, priority is faster but costs more. |
-| `api` | enum | `auto` / `chat-completions` / `responses`; default `auto` | auto uses the Responses API for models that call tools only there (gpt-6.3-astra, gpt-6.2-astra, gpt-6.2-sol, gpt-6.1-sol, gpt-6.1-terra, gpt-6-astra, gpt-6-sol, gpt-6-luna, o1-pro, o3-pro) on OpenAI's own endpoint, Chat Completions otherwise. |
+| `api` | enum | `auto` / `chat-completions` / `responses`; default `auto` | auto uses the Responses API for models that call tools only there (gpt-6.2-astra, gpt-6.2-sol, gpt-6.1-sol, gpt-6.1-terra, gpt-6-astra, gpt-6-sol, gpt-6-luna, o1-pro, o3-pro) and, as a precaution, for gpt-6.3-astra, on OpenAI's own endpoint, Chat Completions otherwise. |
 | `organizationId` | string |  | The OpenAI organization to bill when the key belongs to several. |
 | `projectId` | string |  | The OpenAI project to use when the key belongs to several. |
 
@@ -755,7 +755,7 @@ Model-specific behaviour:
 | Parameter | Type | Values | Description |
 | --- | --- | --- | --- |
 | `serviceTier` | enum | `default` / `priority` / `fast` | Processing tier; fast and priority are the same. |
-| `api` | enum | `auto` / `chat-completions` / `responses`; default `auto` | auto uses the Responses API for models that call tools only there (gpt-6.3-astra, gpt-6.2-astra, gpt-6.2-sol, gpt-6.1-sol, gpt-6.1-terra, gpt-6-astra, gpt-6-sol, gpt-6-luna, o1-pro, o3-pro) on OpenAI's own endpoint, Chat Completions otherwise. |
+| `api` | enum | `auto` / `chat-completions` / `responses`; default `auto` | auto uses the Responses API for models that call tools only there (gpt-6.2-astra, gpt-6.2-sol, gpt-6.1-sol, gpt-6.1-terra, gpt-6-astra, gpt-6-sol, gpt-6-luna, o1-pro, o3-pro) and, as a precaution, for gpt-6.3-astra, on OpenAI's own endpoint, Chat Completions otherwise. |
 | `organizationId` | string |  | The OpenAI organization to bill when the key belongs to several. |
 | `projectId` | string |  | The OpenAI project to use when the key belongs to several. |
 
@@ -838,7 +838,7 @@ Model-specific behaviour:
 | Parameter | Type | Values | Description |
 | --- | --- | --- | --- |
 | `serviceTier` | enum | `auto` / `default` / `flex` / `priority`; default `auto` | Processing tier: flex is cheaper but slower, priority is faster but costs more. |
-| `api` | enum | `auto` / `chat-completions` / `responses`; default `auto` | auto uses the Responses API for models that call tools only there (gpt-6.3-astra, gpt-6.2-astra, gpt-6.2-sol, gpt-6.1-sol, gpt-6.1-terra, gpt-6-astra, gpt-6-sol, gpt-6-luna, o1-pro, o3-pro) on OpenAI's own endpoint, Chat Completions otherwise. |
+| `api` | enum | `auto` / `chat-completions` / `responses`; default `auto` | auto uses the Responses API for models that call tools only there (gpt-6.2-astra, gpt-6.2-sol, gpt-6.1-sol, gpt-6.1-terra, gpt-6-astra, gpt-6-sol, gpt-6-luna, o1-pro, o3-pro) and, as a precaution, for gpt-6.3-astra, on OpenAI's own endpoint, Chat Completions otherwise. |
 | `organizationId` | string |  | The OpenAI organization to bill when the key belongs to several. |
 | `projectId` | string |  | The OpenAI project to use when the key belongs to several. |
 
@@ -928,7 +928,7 @@ Model-specific behaviour:
 | Parameter | Type | Values | Description |
 | --- | --- | --- | --- |
 | `serviceTier` | enum | `auto` / `default` / `flex` / `priority`; default `auto` | Processing tier: flex is cheaper but slower, priority is faster but costs more. |
-| `api` | enum | `auto` / `chat-completions` / `responses`; default `auto` | auto uses the Responses API for models that call tools only there (gpt-6.3-astra, gpt-6.2-astra, gpt-6.2-sol, gpt-6.1-sol, gpt-6.1-terra, gpt-6-astra, gpt-6-sol, gpt-6-luna, o1-pro, o3-pro) on OpenAI's own endpoint, Chat Completions otherwise. |
+| `api` | enum | `auto` / `chat-completions` / `responses`; default `auto` | auto uses the Responses API for models that call tools only there (gpt-6.2-astra, gpt-6.2-sol, gpt-6.1-sol, gpt-6.1-terra, gpt-6-astra, gpt-6-sol, gpt-6-luna, o1-pro, o3-pro) and, as a precaution, for gpt-6.3-astra, on OpenAI's own endpoint, Chat Completions otherwise. |
 | `organizationId` | string |  | The OpenAI organization to bill when the key belongs to several. |
 | `projectId` | string |  | The OpenAI project to use when the key belongs to several. |
 
@@ -1009,7 +1009,7 @@ OpenAI-compatible: accepts everything the [OpenAI](#openai-openai) builder does,
 | Parameter | Type | Values | Description |
 | --- | --- | --- | --- |
 | `serviceTier` | enum | `auto` / `default` / `flex` / `priority`; default `auto` | Processing tier: flex is cheaper but slower, priority is faster but costs more. |
-| `api` | enum | `auto` / `chat-completions` / `responses`; default `auto` | auto uses the Responses API for models that call tools only there (gpt-6.3-astra, gpt-6.2-astra, gpt-6.2-sol, gpt-6.1-sol, gpt-6.1-terra, gpt-6-astra, gpt-6-sol, gpt-6-luna, o1-pro, o3-pro) on OpenAI's own endpoint, Chat Completions otherwise. |
+| `api` | enum | `auto` / `chat-completions` / `responses`; default `auto` | auto uses the Responses API for models that call tools only there (gpt-6.2-astra, gpt-6.2-sol, gpt-6.1-sol, gpt-6.1-terra, gpt-6-astra, gpt-6-sol, gpt-6-luna, o1-pro, o3-pro) and, as a precaution, for gpt-6.3-astra, on OpenAI's own endpoint, Chat Completions otherwise. |
 | `organizationId` | string |  | The OpenAI organization to bill when the key belongs to several. |
 | `projectId` | string |  | The OpenAI project to use when the key belongs to several. |
 
@@ -1059,7 +1059,8 @@ Model-specific behaviour:
 
 - `reasoningEffort` — **No effect** on models matching `^glm-(4\.\d+|5|5\.1)$`: This GLM model has no reasoning effort setting.
 - `reasoningEffort` — **No effect** on models matching `^glm-` when `thinkingType` is `disabled`: reasoningEffort has no effect while thinking is disabled.
-- `thinkingType` — **No effect** on models matching `^glm-5\.(3(-flash)?|4)$` when `thinkingType` is `disabled`: glm-5.4, glm-5.3 and glm-5.3-flash always think; disabled is ignored.
+- `thinkingType` — **No effect** on models matching `^glm-5\.3(-flash)?$` when `thinkingType` is `disabled`: glm-5.3 and glm-5.3-flash always think; disabled is ignored.
+- `thinkingType` — **Rejected** on models matching `^glm-5\.4$` when `thinkingType` is `disabled`: glm-5.4 always thinks and answers disabled with an error.
 
 ### Output
 
@@ -1102,7 +1103,7 @@ Model-specific behaviour:
 | Parameter | Type | Values | Description |
 | --- | --- | --- | --- |
 | `serviceTier` | enum | `auto` / `default` / `flex` / `priority`; default `auto` | Processing tier: flex is cheaper but slower, priority is faster but costs more. |
-| `api` | enum | `auto` / `chat-completions` / `responses`; default `auto` | auto uses the Responses API for models that call tools only there (gpt-6.3-astra, gpt-6.2-astra, gpt-6.2-sol, gpt-6.1-sol, gpt-6.1-terra, gpt-6-astra, gpt-6-sol, gpt-6-luna, o1-pro, o3-pro) on OpenAI's own endpoint, Chat Completions otherwise. |
+| `api` | enum | `auto` / `chat-completions` / `responses`; default `auto` | auto uses the Responses API for models that call tools only there (gpt-6.2-astra, gpt-6.2-sol, gpt-6.1-sol, gpt-6.1-terra, gpt-6-astra, gpt-6-sol, gpt-6-luna, o1-pro, o3-pro) and, as a precaution, for gpt-6.3-astra, on OpenAI's own endpoint, Chat Completions otherwise. |
 | `organizationId` | string |  | The OpenAI organization to bill when the key belongs to several. |
 | `projectId` | string |  | The OpenAI project to use when the key belongs to several. |
 
@@ -1134,7 +1135,7 @@ OpenAI-compatible: accepts everything the [OpenAI](#openai-openai) builder does,
 
 Model-specific behaviour:
 
-- `temperature` — **No effect** on models matching `^MiniMax-M4`: MiniMax-M4 fixes temperature at 1.
+- `temperature` — **No effect** on models matching `^MiniMax-(M3|M4)`: MiniMax-M3, M3.1-Flash and M4 fix temperature at 1.
 - `frequencyPenalty` — **No effect** on models matching `^MiniMax-`: MiniMax ignores frequencyPenalty.
 - `presencePenalty` — **No effect** on models matching `^MiniMax-`: MiniMax ignores presencePenalty.
 - `logitBias` — **No effect** on models matching `^MiniMax-`: MiniMax ignores logitBias.
@@ -1192,7 +1193,7 @@ Model-specific behaviour:
 | Parameter | Type | Values | Description |
 | --- | --- | --- | --- |
 | `serviceTier` | enum | `standard` / `priority`; default `standard` | priority gets faster admission at a higher price. |
-| `api` | enum | `auto` / `chat-completions` / `responses`; default `auto` | auto uses the Responses API for models that call tools only there (gpt-6.3-astra, gpt-6.2-astra, gpt-6.2-sol, gpt-6.1-sol, gpt-6.1-terra, gpt-6-astra, gpt-6-sol, gpt-6-luna, o1-pro, o3-pro) on OpenAI's own endpoint, Chat Completions otherwise. |
+| `api` | enum | `auto` / `chat-completions` / `responses`; default `auto` | auto uses the Responses API for models that call tools only there (gpt-6.2-astra, gpt-6.2-sol, gpt-6.1-sol, gpt-6.1-terra, gpt-6-astra, gpt-6-sol, gpt-6-luna, o1-pro, o3-pro) and, as a precaution, for gpt-6.3-astra, on OpenAI's own endpoint, Chat Completions otherwise. |
 | `organizationId` | string |  | The OpenAI organization to bill when the key belongs to several. |
 | `projectId` | string |  | The OpenAI project to use when the key belongs to several. |
 
@@ -1286,7 +1287,7 @@ Model-specific behaviour:
 | Parameter | Type | Values | Description |
 | --- | --- | --- | --- |
 | `serviceTier` | enum | `auto` / `default` / `flex` / `priority`; default `auto` | Processing tier: flex is cheaper but slower, priority is faster but costs more. |
-| `api` | enum | `auto` / `chat-completions` / `responses`; default `auto` | auto uses the Responses API for models that call tools only there (gpt-6.3-astra, gpt-6.2-astra, gpt-6.2-sol, gpt-6.1-sol, gpt-6.1-terra, gpt-6-astra, gpt-6-sol, gpt-6-luna, o1-pro, o3-pro) on OpenAI's own endpoint, Chat Completions otherwise. |
+| `api` | enum | `auto` / `chat-completions` / `responses`; default `auto` | auto uses the Responses API for models that call tools only there (gpt-6.2-astra, gpt-6.2-sol, gpt-6.1-sol, gpt-6.1-terra, gpt-6-astra, gpt-6-sol, gpt-6-luna, o1-pro, o3-pro) and, as a precaution, for gpt-6.3-astra, on OpenAI's own endpoint, Chat Completions otherwise. |
 | `organizationId` | string |  | The OpenAI organization to bill when the key belongs to several. |
 | `projectId` | string |  | The OpenAI project to use when the key belongs to several. |
 | `providerOrder` → `provider.order` | stringList |  | Provider names to try in this order. |
@@ -1389,7 +1390,7 @@ Model-specific behaviour:
 | Parameter | Type | Values | Description |
 | --- | --- | --- | --- |
 | `serviceTier` | enum | `auto` / `on_demand` / `flex` / `performance`; default `on_demand` | flex has higher limits but fails fast when busy; performance is for enterprise accounts. |
-| `api` | enum | `auto` / `chat-completions` / `responses`; default `auto` | auto uses the Responses API for models that call tools only there (gpt-6.3-astra, gpt-6.2-astra, gpt-6.2-sol, gpt-6.1-sol, gpt-6.1-terra, gpt-6-astra, gpt-6-sol, gpt-6-luna, o1-pro, o3-pro) on OpenAI's own endpoint, Chat Completions otherwise. |
+| `api` | enum | `auto` / `chat-completions` / `responses`; default `auto` | auto uses the Responses API for models that call tools only there (gpt-6.2-astra, gpt-6.2-sol, gpt-6.1-sol, gpt-6.1-terra, gpt-6-astra, gpt-6-sol, gpt-6-luna, o1-pro, o3-pro) and, as a precaution, for gpt-6.3-astra, on OpenAI's own endpoint, Chat Completions otherwise. |
 | `organizationId` | string |  | The OpenAI organization to bill when the key belongs to several. |
 | `projectId` | string |  | The OpenAI project to use when the key belongs to several. |
 
@@ -1477,7 +1478,7 @@ OpenAI-compatible: accepts everything the [OpenAI](#openai-openai) builder does,
 | Parameter | Type | Values | Description |
 | --- | --- | --- | --- |
 | `serviceTier` | enum | `auto` / `default` / `flex` / `priority`; default `auto` | Processing tier: flex is cheaper but slower, priority is faster but costs more. |
-| `api` | enum | `auto` / `chat-completions` / `responses`; default `auto` | auto uses the Responses API for models that call tools only there (gpt-6.3-astra, gpt-6.2-astra, gpt-6.2-sol, gpt-6.1-sol, gpt-6.1-terra, gpt-6-astra, gpt-6-sol, gpt-6-luna, o1-pro, o3-pro) on OpenAI's own endpoint, Chat Completions otherwise. |
+| `api` | enum | `auto` / `chat-completions` / `responses`; default `auto` | auto uses the Responses API for models that call tools only there (gpt-6.2-astra, gpt-6.2-sol, gpt-6.1-sol, gpt-6.1-terra, gpt-6-astra, gpt-6-sol, gpt-6-luna, o1-pro, o3-pro) and, as a precaution, for gpt-6.3-astra, on OpenAI's own endpoint, Chat Completions otherwise. |
 | `organizationId` | string |  | The OpenAI organization to bill when the key belongs to several. |
 | `projectId` | string |  | The OpenAI project to use when the key belongs to several. |
 | `serverName` | string | default `openai-compatible` | Names the server in traces and metrics, e.g. vllm or llama-server; up to 32 characters of a-z, 0-9, dot, dash and underscore. |

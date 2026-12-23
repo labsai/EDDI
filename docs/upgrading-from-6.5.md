@@ -738,9 +738,10 @@ not secrets (model names offered as quick replies, an OAuth `clientId` placehold
 ### OpenAI: some models now use the Responses API
 
 Some OpenAI models call tools only through the Responses API. For those, `openai` tasks on OpenAI's own endpoint now
-use it automatically, because `api` defaults to `auto`: `gpt-6.3-astra`, `gpt-6.2-astra`, `gpt-6.2-sol`,
-`gpt-6.1-sol`, `gpt-6.1-terra`, `gpt-6-astra`, `gpt-6-sol`, `gpt-6-luna`, `o1-pro` and `o3-pro`. Other models and
-OpenAI-compatible servers stay on Chat Completions.
+use it automatically, because `api` defaults to `auto`: `gpt-6.2-astra`, `gpt-6.2-sol`, `gpt-6.1-sol`,
+`gpt-6.1-terra`, `gpt-6-astra`, `gpt-6-sol`, `gpt-6-luna`, `o1-pro` and `o3-pro`. `gpt-6.3-astra` uses the Responses
+API too, but as a precaution: OpenAI does not say whether its function tools work on Chat Completions. Other models
+and OpenAI-compatible servers stay on Chat Completions.
 
 The Responses API has no field for `customParameters`, `customQueryParams`, `stopSequences`, `seed`, `metadata`,
 `user`, `logitBias`, `sendThinking` and the two penalty settings. EDDI leaves them out and logs a warning that names
