@@ -163,6 +163,11 @@ public class EmailSelfTest {
      *             limit is reached
      */
     public EmailSelfTestResult start(String integrationId, EmailChannelSettings settings) {
+        if (settings != null && settings.usesGraph()) {
+            // Not "set smtpHost": a Graph integration refuses that key.
+            throw new Refused("The self-test sends through an SMTP relay, and transport 'graph' has none (it sends through Microsoft "
+                    + "Graph), so the self-test is not available for this integration.", false);
+        }
         if (settings == null || !settings.hasSmtp() || settings.address() == null) {
             throw new Refused("The self-test sends a mail through the integration's SMTP relay: set platformConfig.smtpHost (and smtpPort) "
                     + "first. A trigger-mode integration still never replies; it uses the relay only for this test.", false);

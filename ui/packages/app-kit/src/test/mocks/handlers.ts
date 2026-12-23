@@ -1704,7 +1704,7 @@ export const handlers = [
         validFromMs: Date.now(),
         validUntilMs: 0,
         revoked: false,
-        algorithm: query.get("algorithm") ?? "Ed25519",
+        algorithm: query.get("algorithm") ?? "ML-DSA-65",
       },
       {
         status: 200,

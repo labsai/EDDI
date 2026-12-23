@@ -20,13 +20,25 @@ import java.util.UUID;
  * @param digest
  *            how overflow past the throttle cap is delivered; {@code null}
  *            means {@link DigestMode#HOURLY}
+ * @param version
+ *            counts the saves of the rule, from 1; the server sets it. 0 on a
+ *            rule stored before rules had one. In the body of an update, the
+ *            version the editor read, or {@code null} to replace whatever is
+ *            stored
  */
 public record AlertRule(String id, String name, boolean enabled, AlertScope scope, AlertSource source, AlertCondition condition,
         List<DeliveryTarget> delivery, Throttle throttle, DigestMode digest, String createdBy, Instant createdAt, String updatedBy,
-        Instant updatedAt) {
+        Instant updatedAt, Integer version) {
 
     public AlertRule {
         delivery = delivery == null ? List.of() : List.copyOf(delivery);
+    }
+
+    /** A rule without a version. */
+    public AlertRule(String id, String name, boolean enabled, AlertScope scope, AlertSource source, AlertCondition condition,
+            List<DeliveryTarget> delivery, Throttle throttle, DigestMode digest, String createdBy, Instant createdAt, String updatedBy,
+            Instant updatedAt) {
+        this(id, name, enabled, scope, source, condition, delivery, throttle, digest, createdBy, createdAt, updatedBy, updatedAt, null);
     }
 
     /**
@@ -83,16 +95,21 @@ public record AlertRule(String id, String name, boolean enabled, AlertScope scop
 
     public AlertRule withDelivery(List<DeliveryTarget> newDelivery) {
         return new AlertRule(id, name, enabled, scope, source, condition, newDelivery, throttle, digest, createdBy, createdAt, updatedBy,
-                updatedAt);
+                updatedAt, version);
     }
 
     public AlertRule withId(String newId) {
         return new AlertRule(newId, name, enabled, scope, source, condition, delivery, throttle, digest, createdBy, createdAt, updatedBy,
-                updatedAt);
+                updatedAt, version);
+    }
+
+    public AlertRule withVersion(Integer newVersion) {
+        return new AlertRule(id, name, enabled, scope, source, condition, delivery, throttle, digest, createdBy, createdAt, updatedBy,
+                updatedAt, newVersion);
     }
 
     public AlertRule withAudit(String newCreatedBy, Instant newCreatedAt, String newUpdatedBy, Instant newUpdatedAt) {
         return new AlertRule(id, name, enabled, scope, source, condition, delivery, throttle, digest, newCreatedBy, newCreatedAt,
-                newUpdatedBy, newUpdatedAt);
+                newUpdatedBy, newUpdatedAt, version);
     }
 }

@@ -740,6 +740,42 @@ public class MongoResourceStorage<T> implements IResourceStorage<T> {
     }
 
     /**
+     * History first, as {@link #storeHistoryAndUpdate}. The archive is
+     * insert-if-absent, so an attempt that archived the row and then missed leaves
+     * a copy that predates the in-place change it missed; the attempt that wins
+     * replaces such a copy with the row it superseded. Only while that copy is
+     * still the one it found: an erasure may have rewritten it since.
+     */
+    @Override
+    public boolean storeHistoryAndUpdateIfUnchanged(IResource<T> newResource, IResource<T> expected) {
+        Document successor = checkInternalResource(newResource).getMongoDocument();
+        Document read = checkInternalResource(expected).getMongoDocument();
+        HistoryResource archive = checkInternalHistoryResource(newHistoryResourceFor(expected, false));
+        Document archived = archive.getMongoDocument();
+        Object historyRowId = archived.get(ID_FIELD);
+        if (OrgLayout.predicatesActive() && !liveInThisOrg(newResource.getId())) {
+            // As in storeHistoryAndUpdate: a row archived for another org's resource would
+            // stay behind and hold the key that org needs.
+            return false;
+        }
+
+        // Stamps archived in place, so it compares with the stored row below. read is
+        // left as it is: it has to equal the stored document.
+        durableInsertHistory(archive);
+        Document found = historyCollection.withReadPreference(ReadPreference.primary()).find(scoped(Filters.eq(ID_FIELD, historyRowId))).first();
+
+        if (currentCollection.withWriteConcern(WriteConcern.MAJORITY).replaceOne(scoped(unchangedSince(read)), stamped(successor))
+                .getMatchedCount() == 0) {
+            return false;
+        }
+        if (found != null && !found.equals(archived)) {
+            historyCollection.withWriteConcern(WriteConcern.MAJORITY).replaceOne(scoped(unchangedSince(found)), stamped(archived));
+        }
+        clearStaleTombstone(historyRowId);
+        return true;
+    }
+
+    /**
      * Takes a {@code deleted} flag off a history row whose version was, a moment
      * ago, the live one.
      * <p>
@@ -809,11 +845,12 @@ public class MongoResourceStorage<T> implements IResourceStorage<T> {
         }
 
         try {
-            var result = currentCollection.withWriteConcern(WriteConcern.MAJORITY).deleteOne(
+            Document removed = currentCollection.withWriteConcern(WriteConcern.MAJORITY).findOneAndDelete(
                     scoped(Filters.and(
                             Filters.eq(ID_FIELD, new ObjectId(id)),
                             Filters.eq(VERSION_FIELD, expectedCurrentVersion))));
-            if (result.getDeletedCount() > 0) {
+            if (removed != null) {
+                archiveWhatWasRemoved(durableHistory, removed, historyResource.getMongoDocument());
                 return;
             }
             if (currentCollection.countDocuments(scoped(Filters.eq(ID_FIELD, new ObjectId(id)))) == 0) {
@@ -831,6 +868,21 @@ public class MongoResourceStorage<T> implements IResourceStorage<T> {
         untombstoneMovedOnVersion(durableHistory, historyRow, id, expectedCurrentVersion);
         throw new IResourceStore.ResourceModifiedException(
                 String.format("Resource was modified concurrently (id=%s, expected version=%d)", id, expectedCurrentVersion));
+    }
+
+    /**
+     * Makes the tombstone hold the row the delete removed rather than the one its
+     * caller read, when that was rewritten in place in between (by a GDPR erasure,
+     * for one). Only while the tombstone is still ours: an erasure may have
+     * rewritten it already.
+     */
+    private void archiveWhatWasRemoved(MongoCollection<Document> durableHistory, Document removed, Document tombstone) {
+        // Stamped before the comparison: the tombstone was stamped when it was written,
+        // and a row from before organizations carries no orgId.
+        Document archived = stamped(checkInternalHistoryResource(newHistoryResourceFor(new Resource(removed), true)).getMongoDocument());
+        if (!archived.equals(tombstone)) {
+            durableHistory.replaceOne(scoped(unchangedSince(tombstone)), stamped(archived));
+        }
     }
 
     /**

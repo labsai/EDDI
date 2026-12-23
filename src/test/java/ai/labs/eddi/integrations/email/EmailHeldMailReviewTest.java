@@ -13,6 +13,7 @@ import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.LedgerEntry;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.State;
 import ai.labs.eddi.integrations.email.ledger.InMemoryEmailMessageLedger;
 import ai.labs.eddi.integrations.email.transport.MailTransport;
+import ai.labs.eddi.integrations.email.transport.MailTransports;
 import ai.labs.eddi.integrations.email.transport.MailboxException;
 import ai.labs.eddi.integrations.email.transport.UidFolderSession;
 import ai.labs.eddi.modules.ingestion.HtmlToMarkdownConverter;
@@ -30,7 +31,12 @@ import java.util.Optional;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.never;
 
 /**
  * The live preview of held mail (v3 plan §7.2): re-read by Message-ID, shown
@@ -119,6 +125,30 @@ class EmailHeldMailReviewTest {
         assertTrue(preview.textTruncated());
         assertEquals(List.of(mail.messageId() + "|" + row.contentHash()), asked, "asked for exactly the held mail");
         assertTrue(preview.item().runAndAllowOffered());
+    }
+
+    @Test
+    @DisplayName("the preview reads through the integration's own transport: a Graph integration never opens IMAP")
+    void previewOverGraph() throws Exception {
+        EmailTestMail mail = EmailTestMail.mail().from("stranger@partner.com").subject("Quote");
+        byte[] raw = mail.bytes();
+        LedgerEntry row = held(raw, mail.messageId());
+        MailTransport imap = mock(MailTransport.class);
+        when(imap.id()).thenReturn("imap");
+        MailTransport graph = mock(MailTransport.class);
+        when(graph.id()).thenReturn("graph");
+        MailTransport.MailboxSession session = mock(MailTransport.MailboxSession.class);
+        when(graph.open(any(), any())).thenReturn(session);
+        when(session.findByMessageId(any(), any(), anyLong(), any(), any()))
+                .thenReturn(Optional.of(new MailTransport.FoundMessage(raw, Instant.now(), "graph:m1")));
+        var routed = new EmailHeldMailReview(ledger, new MailTransports(List.of(imap, graph)),
+                new MimeMessageParser(new HtmlToMarkdownConverter()), mock(EmailSenderListAudit.class));
+        var config = EmailInboundProcessorTest.integration(Map.of());
+        config.setPlatformConfig(Map.of("mode", "trigger", "transport", "graph", "connection", "graph-mail", "address", "support@example.com",
+                "processedAction", "move:EDDI Processed"));
+
+        assertEquals("Quote", routed.preview(EmailInboundProcessorTest.INTEGRATION, config, row).subject());
+        verify(imap, never()).open(any(), any());
     }
 
     @Test

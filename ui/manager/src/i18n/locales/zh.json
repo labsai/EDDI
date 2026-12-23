@@ -287,6 +287,7 @@
     "deleteReload": "重新加载当前版本",
     "deleteOpenConversations": "未删除：该智能体已部署，有 {{n}} 个活跃会话。删除会结束这些会话；等待人工审批的会话不受影响。此操作无法撤销。",
     "deleteOpenConversationsNoCount": "未删除：该智能体已部署且有活跃会话。删除会结束这些会话；等待人工审批的会话不受影响。此操作无法撤销。",
+    "deletedConversationsLeftOpen": "代理已删除，但其部分对话无法结束。请通过 API 结束：用 GET /conversationstore/conversations/active/{{id}} 列出这些对话，再将该列表发送到 POST /conversationstore/conversations/end。如需让状态为 AWAITING_HUMAN 的对话继续等待审批，请从列表中去掉它们。",
     "deleteEndConversationsConfirm": "结束会话并删除"
   },
   "agentDetail": {
@@ -6277,7 +6278,11 @@
       "consultableObserver": "不能咨询观察者；只能咨询可被点名的目标。",
       "smimeConnectionRequired": "签名设为 'required' 时需要一个签名连接：否则所有外发邮件都会被暂扣。",
       "smimeConnectionInvalid": "连接名称只能包含字母、数字、'.'、'_' 和 '-'。",
-      "smimeNeedsSmtpHost": "签名适用于通过 SMTP 中继发送的邮件：请填写 SMTP 主机，或关闭签名。"
+      "smimeNeedsSmtpHost": "签名适用于通过 SMTP 中继发送的邮件：请填写 SMTP 主机，或关闭签名。",
+      "graphMoveRequired": "Microsoft Graph 会将已处理的邮件移动到文件夹：请选择一个。",
+      "mailboxInvalid": "请输入邮箱地址或其 Entra 对象 ID。",
+      "canaryInvalid": "请输入金丝雀邮箱的地址或其 Entra 对象 ID。",
+      "canarySameMailbox": "金丝雀必须是另一个邮箱：应用不应能读取的邮箱。"
     },
     "warning": {
       "openTrigger": "已保存，但互联网上的任何人都能让此智能体运行：没有发件人允许列表，且未经验证的邮件也会被处理。",
@@ -6300,7 +6305,10 @@
       "anonymousTools": "已保存。未验证的邮件会被处理：它会以匿名方式使用目标代理的全部工具运行。从审核中放行的未验证邮件不会——它仅限只读工具。",
       "addressedNeedsSignedTo": "已保存，但“仅处理发给 {{productName}} 的邮件”只读取发件人邮件服务商签名的“收件人”。如果发件人的服务商不对“收件人”签名，其发往该邮箱的第一封邮件会被记录为未寻址，且不会得到回复。",
       "guardedPathForeignHost": "已保存，但此集成指向的某个智能体有一个 HTTP 调用，会在其他系统的主机上写入受邮件升级防护保护的路径。由邮件启动的轮次在运行时会被拒绝执行该调用。",
-      "replyAudienceThread": "已保存。回复会抄送给会话中允许的收件人：代理查到的内容也会传给他们，并且此集成不为每个人保留长期记忆。"
+      "replyAudienceThread": "已保存。回复会抄送给会话中允许的收件人：代理查到的内容也会传给他们，并且此集成不为每个人保留长期记忆。",
+      "graphCanaryReadable": "已保存，但应用可以读取金丝雀邮箱：其邮件权限并未限定于此邮箱。请删除所有 Entra Mail.* 同意，并将 Exchange 角色限定于此邮箱；角色更改最多需要 2 小时生效。",
+      "graphCanaryUnchecked": "已保存，但无法检查金丝雀邮箱（未找到或 Graph 出错），因此未测试邮箱范围限制。",
+      "graphNoCanary": "已保存。请指定一个金丝雀邮箱，以测试应用只能读取此邮箱：没有它，就无法检查范围限制。"
     },
     "defaultTargetHint": "默认目标接收所有加号标签（invoices+urgent@…）或主题都不匹配其他目标触发词的邮件。创建后可以添加更多目标。",
     "triggerLabel": "加号标签或主题词",
@@ -6455,7 +6463,16 @@
       "internalDomainsLabel": "内部域",
       "internalDomainsHint": "其地址视为内部的域，例如 contoso.com 或 *.contoso.com（仅子域）。未设置时，所有收件人都是外部。",
       "internalDomainInvalid": "请输入 contoso.com 这样的域，或用 *.contoso.com 表示其子域。"
-    }
+    },
+    "transport": "传输方式",
+    "transportImap": "IMAP 和 SMTP",
+    "transportGraph": "Microsoft Graph（Exchange Online）",
+    "graphConnectionHint": "必填。指向 Microsoft Graph 的 OAUTH2_CLIENT_CREDENTIALS 连接名称（证书或客户端密钥），其允许列表需包含 https://graph.microsoft.com。",
+    "mailbox": "Graph 邮箱",
+    "mailboxHint": "可选。要读取的用户主体名称或对象 ID（与邮箱地址不同时填写）。",
+    "canaryMailbox": "金丝雀邮箱",
+    "canaryMailboxHint": "推荐。应用不应能读取的邮箱；如果能读取，保存时会发出警告。",
+    "graphSendNote": "回复通过 Microsoft Graph（sendMail）从该邮箱发送，并保存在其“已发送邮件”中；不使用 SMTP 服务器。"
   },
   "emailSenders": {
     "loading": "正在加载发件人列表…",
@@ -6761,6 +6778,9 @@
     "replyRatings": "已评价回复：{{n}}（显示在下方对应步骤）"
   },
   "alerts": {
+    "outdated": "您编辑此规则时，其他人已对其进行了更改，因此您的版本未保存。加载当前规则会替换您在此处所做的更改。",
+    "loadCurrent": "加载当前规则",
+    "reloadFailed": "无法加载当前规则。它可能已被删除。",
     "acknowledge": "确认",
     "acknowledgeAll": "确认此处全部",
     "acknowledgeFailed": "无法确认该告警。",

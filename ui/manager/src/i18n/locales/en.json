@@ -317,6 +317,7 @@
     "deleteReload": "Reload the current version",
     "deleteOpenConversations": "It was not deleted: the agent is deployed and has {{n}} active conversation(s). Deleting it ends them; conversations waiting for a human approval are left alone. This cannot be undone.",
     "deleteOpenConversationsNoCount": "It was not deleted: the agent is deployed and has active conversations. Deleting it ends them; conversations waiting for a human approval are left alone. This cannot be undone.",
+    "deletedConversationsLeftOpen": "The agent was deleted, but some of its conversations could not be ended. End them with the API: list them with GET /conversationstore/conversations/active/{{id}} and send that list to POST /conversationstore/conversations/end. Leave out entries in state AWAITING_HUMAN to keep them waiting for approval.",
     "deleteEndConversationsConfirm": "End conversations and delete"
   },
   "agentDetail": {
@@ -6277,7 +6278,11 @@
       "consultableObserver": "An observer cannot be consulted; only an addressable target can.",
       "smimeConnectionRequired": "Signing 'required' needs a signing connection: without one every outgoing mail would be held.",
       "smimeConnectionInvalid": "A connection name has letters, digits, '.', '_' and '-' only.",
-      "smimeNeedsSmtpHost": "Signing applies to mail sent through the SMTP relay: set an SMTP host, or switch signing off."
+      "smimeNeedsSmtpHost": "Signing applies to mail sent through the SMTP relay: set an SMTP host, or switch signing off.",
+      "graphMoveRequired": "Microsoft Graph moves processed mail to a folder: choose one.",
+      "mailboxInvalid": "Enter the mailbox's address or its Entra object id.",
+      "canaryInvalid": "Enter the canary mailbox's address or its Entra object id.",
+      "canarySameMailbox": "The canary must be another mailbox: one the app must not be able to read."
     },
     "warning": {
       "openTrigger": "Saved, but anyone on the internet can make this agent run: there is no sender allowlist and unauthenticated mail is processed.",
@@ -6300,7 +6305,10 @@
       "anonymousTools": "Saved. Unauthenticated mail is processed: it runs anonymously with every tool the target's agent has. Unauthenticated mail released from review never does — it is limited to Read-only tools.",
       "addressedNeedsSignedTo": "Saved, but \"Only mail that addresses {{productName}}\" reads only the To a sender's mail provider signs. A first mail to the mailbox from a sender whose provider does not sign To is recorded as not addressed and gets no answer.",
       "guardedPathForeignHost": "Saved, but an agent this integration targets has an HTTP call that writes to a path the email escalation guard protects, on another system's host. A turn started by a mail is refused that call when it runs.",
-      "replyAudienceThread": "Saved. Replies are copied to the thread's allowed recipients: whatever the agent looks up reaches them too, and this integration keeps no long-term memory per person."
+      "replyAudienceThread": "Saved. Replies are copied to the thread's allowed recipients: whatever the agent looks up reaches them too, and this integration keeps no long-term memory per person.",
+      "graphCanaryReadable": "Saved, but the app can read the canary mailbox: its mail permission is not limited to this mailbox. Remove any Entra Mail.* consent and scope the Exchange role to this mailbox; role changes take up to 2 hours to apply.",
+      "graphCanaryUnchecked": "Saved, but the canary mailbox could not be checked (it was not found, or Graph failed), so the mailbox scoping was not tested.",
+      "graphNoCanary": "Saved. Name a canary mailbox to test that the app can read only this mailbox: without one, nothing checks the scoping."
     },
     "defaultTargetHint": "The default target handles every mail whose plus-tag (invoices+urgent@…) or subject matches no other target's trigger. You can add more targets after creation.",
     "triggerLabel": "Plus-tags or subject words",
@@ -6455,7 +6463,16 @@
       "internalDomainsLabel": "Internal domains",
       "internalDomainsHint": "Domains whose addresses count as internal, such as contoso.com or *.contoso.com (subdomains only). With none, every recipient is external.",
       "internalDomainInvalid": "Enter a domain such as contoso.com, or *.contoso.com for its subdomains."
-    }
+    },
+    "transport": "Transport",
+    "transportImap": "IMAP and SMTP",
+    "transportGraph": "Microsoft Graph (Exchange Online)",
+    "graphConnectionHint": "Required. The name of an OAUTH2_CLIENT_CREDENTIALS connection to Microsoft Graph (a certificate, or a client secret) whose allowlist contains https://graph.microsoft.com.",
+    "mailbox": "Graph mailbox",
+    "mailboxHint": "Optional. The user principal name or object id to read, when it differs from the mailbox address.",
+    "canaryMailbox": "Canary mailbox",
+    "canaryMailboxHint": "Recommended. A mailbox the app must not be able to read; saving warns if it can.",
+    "graphSendNote": "Replies are sent from the mailbox through Microsoft Graph (sendMail) and kept in its Sent Items; no SMTP server is involved."
   },
   "emailSenders": {
     "loading": "Loading the sender lists…",
@@ -6761,6 +6778,9 @@
     "replyRatings": "Rated replies: {{n}} (shown at their steps below)"
   },
   "alerts": {
+    "outdated": "This rule was changed by someone else while you were editing it, so your version was not saved. Loading the current rule replaces your changes here.",
+    "loadCurrent": "Load the current rule",
+    "reloadFailed": "The current rule could not be loaded. It may have been deleted.",
     "acknowledge": "Acknowledge",
     "acknowledgeAll": "Acknowledge everything here",
     "acknowledgeFailed": "The alert could not be acknowledged.",

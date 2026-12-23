@@ -81,8 +81,8 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * values</li>
  * <li>{@link AuditHmac} — computes the HMAC-SHA256 integrity hash with the
  * signing key from {@link AuditKeyring} (none when signing is disabled)</li>
- * <li>{@link AuditAgentSigner} — the agent's own Ed25519 signature over that
- * HMAC, when the agent version that produced the entry signs</li>
+ * <li>{@link AuditAgentSigner} — the agent's own signature over that HMAC, when
+ * the agent version that produced the entry signs</li>
  * </ol>
  *
  * @author ginccc
@@ -717,7 +717,7 @@ public class AuditLedgerService implements UserErasureParticipant {
                 signed = scrubbed;
             }
 
-            // The agent's own Ed25519 signature, over the HMAC just computed.
+            // The agent's own signature, over the HMAC just computed.
             signed = signAsAgent(signed);
 
             queue.offer(signed);

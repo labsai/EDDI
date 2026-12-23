@@ -27,6 +27,7 @@ import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.model.Deployment;
 import ai.labs.eddi.engine.runtime.IAgent;
 import ai.labs.eddi.engine.runtime.IAgentFactory;
+import ai.labs.eddi.engine.runtime.internal.DeploymentListener;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.secrets.ISecretProvider;
@@ -233,12 +234,23 @@ class RestAgentStoreSigningAlgorithmTest {
         }
 
         @Test
-        @DisplayName("an absent or empty algorithm is the default, Ed25519")
-        void theDefaultIsEd25519() throws Exception {
+        @DisplayName("an absent or empty algorithm is the default, ML-DSA-65")
+        void theDefaultIsMlDsa65() throws Exception {
             var key = (AgentPublicKey) store.createSigningKey(AGENT_ID, 1, null).getEntity();
 
-            assertEquals("Ed25519", key.algorithm());
-            assertEquals(SignatureAlgorithm.ED25519, SignatureAlgorithm.ofPublicKey(key.publicKeyB64()));
+            assertEquals("ML-DSA-65", key.algorithm());
+            assertEquals(SignatureAlgorithm.ML_DSA_65, SignatureAlgorithm.ofPublicKey(key.publicKeyB64()));
+        }
+
+        @Test
+        @DisplayName("an explicit Ed25519 is still Ed25519, and the default moves such an agent to ML-DSA-65")
+        void ed25519IsStillAChoice() throws Exception {
+            var chosen = (AgentPublicKey) store.createSigningKey(AGENT_ID, 1, "Ed25519").getEntity();
+            assertEquals(SignatureAlgorithm.ED25519, SignatureAlgorithm.ofPublicKey(chosen.publicKeyB64()));
+
+            storedKeys(chosen);
+            var next = (AgentPublicKey) store.createSigningKey(AGENT_ID, 1, null).getEntity();
+            assertEquals(SignatureAlgorithm.ML_DSA_65, SignatureAlgorithm.ofPublicKey(next.publicKeyB64()));
         }
 
         /** An empty query parameter reaches a resource method as null or as "". */
@@ -247,12 +259,12 @@ class RestAgentStoreSigningAlgorithmTest {
         void aBlankAlgorithmIsTheDefault() throws Exception {
             var key = (AgentPublicKey) store.createSigningKey(AGENT_ID, 1, " ").getEntity();
 
-            assertEquals(SignatureAlgorithm.ED25519, SignatureAlgorithm.ofPublicKey(key.publicKeyB64()));
+            assertEquals(SignatureAlgorithm.ML_DSA_65, SignatureAlgorithm.ofPublicKey(key.publicKeyB64()));
         }
 
         /**
-         * Never a silent Ed25519: the caller asked for something, and the weakest
-         * algorithm in its place would be a downgrade nobody chose.
+         * Never a silent default: the caller asked for something, and another algorithm
+         * in its place would be a choice nobody made.
          */
         @ParameterizedTest
         @ValueSource(strings = {"ML-DSA", "ML-DSA-44", "mldsa65", "RSA", "none"})
@@ -285,7 +297,7 @@ class RestAgentStoreSigningAlgorithmTest {
         @Test
         @DisplayName("refuses a key weaker than the agent's newest key")
         void refusesAKeyWeakerThanTheNewest() throws Exception {
-            storedKeys(key(1, SignatureAlgorithm.ML_DSA_65));
+            storedKeys(key(1, SignatureAlgorithm.ML_DSA_87));
 
             var e = assertThrows(BadRequestException.class, () -> store.createSigningKey(AGENT_ID, 1, "Ed25519"));
             assertTrue(e.getMessage().contains("newest key"), e.getMessage());
@@ -482,6 +494,25 @@ class RestAgentStoreSigningAlgorithmTest {
             when(running.getAgentId()).thenReturn(AGENT_ID);
             when(running.getAgentVersion()).thenReturn(8);
             when(agentFactory.getAllDeployedAgents(Deployment.Environment.production)).thenReturn(List.of(running));
+
+            store.supersedeSigningKey(AGENT_ID, 1, 1);
+
+            assertTrue(inVault(1));
+        }
+
+        @Test
+        @DisplayName("keeps the private half while a deployment of a version that signs with it is still waiting to start")
+        void keepsThePrivateHalfForAQueuedDeployment() throws Exception {
+            var queuedVersion = new AgentConfiguration();
+            queuedVersion.setSecurity(stored.getSecurity());
+            var queuedIdentity = new AgentIdentity();
+            queuedIdentity.setKeys(new ArrayList<>(List.of(ed)));
+            queuedVersion.setIdentity(queuedIdentity);
+            when(agentStore.read(AGENT_ID, 9)).thenReturn(queuedVersion);
+            var listener = new DeploymentListener();
+            listener.registerAgentDeployment(AGENT_ID, 9);
+            // What the container does: this class builds its key cleanup by hand.
+            store.retiredKeySources(null, listener);
 
             store.supersedeSigningKey(AGENT_ID, 1, 1);
 

@@ -8,6 +8,7 @@ import ai.labs.eddi.configs.agents.AgentCascadeService;
 import ai.labs.eddi.configs.agents.IRestAgentStore;
 import ai.labs.eddi.configs.agents.AgentCascadeService;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
+import ai.labs.eddi.configs.agents.rest.RestAgentStore;
 import ai.labs.eddi.configs.agents.AgentCascadeService;
 import ai.labs.eddi.configs.descriptors.IRestDocumentDescriptorStore;
 import ai.labs.eddi.configs.agents.AgentCascadeService;
@@ -310,6 +311,16 @@ class McpAdminToolsTest {
 
         assertNotNull(result);
         verify(AgentStore).deleteAgent(AGENT_ID, 1, false, false);
+    }
+
+    @Test
+    void deleteAgent_reportsConversationsLeftOpen() throws IOException {
+        when(jsonSerialization.serialize(any())).thenAnswer(call -> String.valueOf((Object) call.getArgument(0)));
+        when(AgentStore.deleteAgent(AGENT_ID, 1, false, false, true)).thenReturn(Response.ok().build(),
+                Response.ok().header(RestAgentStore.CONVERSATIONS_LEFT_OPEN_HEADER, "true").build());
+
+        assertFalse(tools.deleteAgent(AGENT_ID, 1, false, false, true).contains("conversationsLeftOpen"));
+        assertTrue(tools.deleteAgent(AGENT_ID, 1, false, false, true).contains("conversationsLeftOpen=true"));
     }
 
     @Test

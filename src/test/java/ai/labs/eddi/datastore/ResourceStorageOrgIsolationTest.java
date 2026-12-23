@@ -14,6 +14,7 @@ import ai.labs.eddi.engine.org.OrgId;
 import ai.labs.eddi.engine.org.OrgTestLayout;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.mongodb.client.model.Filters;
+import com.mongodb.client.model.Updates;
 import org.bson.Document;
 import org.bson.types.ObjectId;
 import org.junit.jupiter.api.BeforeAll;
@@ -228,6 +229,98 @@ class ResourceStorageOrgIsolationTest extends MongoTestBase {
         });
     }
 
+    // ─── conditional update and archive-on-delete ───────────────
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"mongo", "postgres"})
+    @DisplayName("another org's archive-and-update-if-unchanged does nothing, though it holds the exact row")
+    void conditionalArchivingUpdateIsRefused(String backend) throws Exception {
+        var storage = storage(backend);
+        OrgTestLayout.inMultiMode(() -> {
+            var read = OrgContext.callAs(ACME, () -> {
+                var resource = storage.newResource(new Config("acme's"));
+                storage.store(resource);
+                return storage.read(resource.getId(), 1);
+            });
+            String id = read.getId();
+            var before = rawRows(backend, id);
+
+            OrgContext.callAs(BETA, () -> {
+                assertFalse(storage.storeHistoryAndUpdateIfUnchanged(storage.newResource(id, 2, new Config("beta's")), read));
+                return null;
+            });
+            assertEquals(before, rawRows(backend, id), "nothing changed and no archived row of beta's was left");
+
+            OrgContext.callAs(ACME, () -> {
+                assertTrue(storage.storeHistoryAndUpdateIfUnchanged(storage.newResource(id, 2, new Config("second")), read), "the owner updates");
+                assertEquals("second", storage.read(id, 2).getData().name);
+                assertEquals("acme's", storage.readHistory(id, 1).getData().name, "and the version read is archived");
+                return null;
+            });
+            assertEquals("acme", archivedOrg(backend, id, 1), "the archived row is stamped");
+            return null;
+        });
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"mongo", "postgres"})
+    @DisplayName("the delete archives the row it removed, stamped, and another org's delete changes nothing")
+    void theRemovedRowIsArchivedForItsOrgOnly(String backend) throws Exception {
+        var storage = storage(backend);
+        OrgTestLayout.inMultiMode(() -> {
+            String id = createWithHistory(storage, "acme's");
+            var stale = OrgContext.callAs(ACME, () -> {
+                var read = storage.read(id, 2);
+                var tombstone = storage.newHistoryResourceFor(read, true);
+                // rewritten in place after the caller read it, as a GDPR erasure does
+                assertTrue(storage.replaceIfUnchanged(storage.newResource(id, 2, new Config("rewritten")), read));
+                return tombstone;
+            });
+            var before = rawRows(backend, id);
+
+            OrgContext.callAs(BETA, () -> {
+                storage.storeHistoryAndRemove(stale, id, 2);
+                return null;
+            });
+            assertEquals(before, rawRows(backend, id), "nothing changed and nothing was added");
+
+            OrgContext.callAs(ACME, () -> {
+                storage.storeHistoryAndRemove(stale, id, 2);
+                assertNull(storage.read(id, 2));
+                assertEquals("rewritten", storage.readHistory(id, 2).getData().name, "what was removed, not what was read");
+                assertTrue(storage.readHistory(id, 2).isDeleted());
+                return null;
+            });
+            assertEquals("acme", archivedOrg(backend, id, 2), "the archived row is stamped");
+            return null;
+        });
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"mongo", "postgres"})
+    @DisplayName("a row from before organizations is still updated if unchanged and archived on delete, with stamped history")
+    void aRowWithoutAnOrgIsStillUnchanged(String backend) throws Exception {
+        var storage = storage(backend);
+        inDefault(() -> {
+            var resource = storage.newResource(new Config("old"));
+            storage.store(resource);
+            String id = resource.getId();
+            dropOrg(backend, id);
+
+            var read = storage.read(id, 1);
+            assertTrue(storage.storeHistoryAndUpdateIfUnchanged(storage.newResource(id, 2, new Config("next")), read), "unchanged");
+            assertEquals("default", archivedOrg(backend, id, 1));
+
+            dropOrg(backend, id);
+            var tombstone = storage.newHistoryResourceFor(storage.read(id, 2), true);
+            storage.storeHistoryAndRemove(tombstone, id, 2);
+            assertNull(storage.read(id, 2));
+            assertTrue(storage.readHistory(id, 2).isDeleted());
+            assertEquals("default", archivedOrg(backend, id, 2));
+            return null;
+        });
+    }
+
     // ─── creates and archives ───────────────────────────────────
 
     @ParameterizedTest(name = "{0}")
@@ -332,6 +425,9 @@ class ResourceStorageOrgIsolationTest extends MongoTestBase {
                 assertRefusedAsCollision(() -> storage.storeHistoryAndUpdate(
                         history(storage, id, 1, "beta's"), storage.newResource(id, 2, new Config("beta's next")), 1));
                 assertEquals(before, rawRows(backend, id), "the update was not applied without its archive");
+                var read = storage.read(id, 1);
+                assertRefusedAsCollision(() -> storage.storeHistoryAndUpdateIfUnchanged(storage.newResource(id, 2, new Config("beta's next")), read));
+                assertEquals(before, rawRows(backend, id), "nor the conditional update");
                 assertRefusedAsCollision(() -> storage.storeHistoryAndRemove(tombstone(storage, id, 1), id, 1));
                 assertEquals(before, rawRows(backend, id), "the live resource was not deleted without its tombstone");
                 return null;
@@ -479,6 +575,34 @@ class ResourceStorageOrgIsolationTest extends MongoTestBase {
             }
         }
         return rows;
+    }
+
+    private static String archivedOrg(String backend, String id, int version) throws Exception {
+        if (backend.equals("mongo")) {
+            return getDatabase().getCollection(COLLECTION + ".history")
+                    .find(Filters.and(Filters.eq("_id._id", new ObjectId(id)), Filters.eq("_id._version", version))).first().getString("orgId");
+        }
+        try (Connection conn = postgresDataSource.getConnection();
+                PreparedStatement ps = conn.prepareStatement(
+                        "SELECT org_id FROM resources_history WHERE id = ?::uuid AND collection_name = ? AND version = ?")) {
+            ps.setString(1, id);
+            ps.setString(2, COLLECTION);
+            ps.setInt(3, version);
+            try (ResultSet rs = ps.executeQuery()) {
+                assertTrue(rs.next(), "no archived row");
+                return rs.getString(1);
+            }
+        }
+    }
+
+    /**
+     * Makes the live MongoDB row one written before organizations. A PostgreSQL row
+     * of that age already reads as the default org, through the column default.
+     */
+    private static void dropOrg(String backend, String id) {
+        if (backend.equals("mongo")) {
+            getDatabase().getCollection(COLLECTION).updateOne(Filters.eq("_id", new ObjectId(id)), Updates.unset("orgId"));
+        }
     }
 
     private static <T> T inDefault(Callable<T> work) throws Exception {

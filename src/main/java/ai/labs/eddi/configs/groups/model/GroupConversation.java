@@ -926,7 +926,7 @@ public class GroupConversation {
      * @param targetAgentId
      *            who this entry addresses (for CRITIQUE), null if broadcast
      * @param signature
-     *            Base64-encoded Ed25519 signature if the agent has
+     *            Base64-encoded signature if the agent has
      *            {@code signInterAgentMessages=true}, null otherwise
      * @param signatureNonce
      *            UUID nonce for replay protection (null if unsigned)

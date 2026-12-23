@@ -14,6 +14,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.function.Function;
 
@@ -50,6 +51,14 @@ public class WorkspaceHandoffs {
     public static final int MAX_DECLINED = 200;
     /** Longest lineage chain recorded on an origin. */
     public static final int MAX_LINEAGE = 8;
+    /** Most team library documents one handoff carries (WP-7.4). */
+    public static final int MAX_DOCUMENTS = 10;
+    /**
+     * Longest team path whose documents a handoff carries. With
+     * {@value #MAX_DOCUMENTS} names at this length and a full slug each, the list
+     * still fits a task description with room to spare, so it is never cut.
+     */
+    public static final int MAX_DOCUMENT_TEAM_PATH = 200;
 
     /** Who filed: a standalone agent or a group. */
     public enum SourceKind {
@@ -123,13 +132,27 @@ public class WorkspaceHandoffs {
      *            the handoff, or {@code null}. A human accepting a REVIEW item does
      *            not clear it: the task it becomes carries it on (email plan v3
      *            §5.3). An old document reads as untainted.
+     * @param documents
+     *            the team library documents that went with the handoff (WP-7.4), by
+     *            their owner-qualified names; never a storage reference, and never
+     *            a conversation's or a personal library's document. An old document
+     *            reads as none
      */
     public record HandoffOrigin(String handoffId, SourceKind sourceKind, String sourceId, Integer sourceVersion, String sourceConversationId,
             String sourceMemberAgentId, Trigger trigger, String decisionRef, String artifactId, String reference, int hop, List<String> lineage,
-            String dedupeKey, Instant filedAt, Intake intake, Instant reviewedAt, String turnOrigin) {
+            String dedupeKey, Instant filedAt, Intake intake, Instant reviewedAt, String turnOrigin, List<HandoffDocument> documents) {
 
         public HandoffOrigin {
             lineage = lineage == null ? List.of() : List.copyOf(lineage);
+            documents = documents == null ? List.of() : documents.stream().filter(Objects::nonNull).limit(MAX_DOCUMENTS).toList();
+        }
+
+        /** The form that predates {@code documents}: a handoff without files. */
+        public HandoffOrigin(String handoffId, SourceKind sourceKind, String sourceId, Integer sourceVersion, String sourceConversationId,
+                String sourceMemberAgentId, Trigger trigger, String decisionRef, String artifactId, String reference, int hop,
+                List<String> lineage, String dedupeKey, Instant filedAt, Intake intake, Instant reviewedAt, String turnOrigin) {
+            this(handoffId, sourceKind, sourceId, sourceVersion, sourceConversationId, sourceMemberAgentId, trigger, decisionRef, artifactId,
+                    reference, hop, lineage, dedupeKey, filedAt, intake, reviewedAt, turnOrigin, List.of());
         }
 
         /** The form that predates {@code turnOrigin}: an untainted handoff. */
@@ -149,8 +172,59 @@ public class WorkspaceHandoffs {
         /** This origin after a human decided. */
         public HandoffOrigin reviewed(Intake decided, Instant at) {
             return new HandoffOrigin(handoffId, sourceKind, sourceId, sourceVersion, sourceConversationId, sourceMemberAgentId, trigger,
-                    decisionRef, artifactId, reference, hop, lineage, dedupeKey, filedAt, decided, at, turnOrigin);
+                    decisionRef, artifactId, reference, hop, lineage, dedupeKey, filedAt, decided, at, turnOrigin, documents);
         }
+    }
+
+    /**
+     * A team library document that went with a handoff: what the receiving team
+     * opens it by ({@code openLibraryDocument}) and its title. Only a name — the
+     * workspace is readable over REST by everyone with VIEW on the receiving group,
+     * and a storage reference is a capability that never leaves the store layer.
+     *
+     * @param name
+     *            the owner-qualified name, {@code team:<path>/<slug>}
+     * @param title
+     *            the title it was added under
+     */
+    public record HandoffDocument(String name, String title) {
+    }
+
+    /**
+     * {@code description} with a closing paragraph naming {@code documents}, so the
+     * receiving team's run knows what to open; at most
+     * {@link SharedTaskList#MAX_AGENT_TASK_DESCRIPTION_LENGTH} characters (the
+     * description is shortened, never the list). Server-written: it lists only the
+     * owner-qualified names of documents the engine put into the team's library,
+     * never their titles.
+     */
+    public static String withDocuments(String description, List<HandoffDocument> documents) {
+        String text = description == null ? "" : description;
+        if (documents == null || documents.isEmpty()) {
+            return text;
+        }
+        StringBuilder block = new StringBuilder("\n\nDocuments in the team library that go with this task (open them with "
+                + "openLibraryDocument):");
+        for (HandoffDocument document : documents) {
+            if (document == null || document.name() == null) {
+                continue;
+            }
+            // The name only: its slug and team path are engine-made. The title is the
+            // uploader's text and stays on the origin — appended here it would reach the
+            // receiving team's prompt after admission screening and a reviewer's accept.
+            block.append("\n- ").append(document.name());
+        }
+        int room = SharedTaskList.MAX_AGENT_TASK_DESCRIPTION_LENGTH - block.length();
+        if (room <= 0) {
+            String list = block.substring(2);
+            return list.length() <= SharedTaskList.MAX_AGENT_TASK_DESCRIPTION_LENGTH
+                    ? list
+                    : list.substring(0, SharedTaskList.MAX_AGENT_TASK_DESCRIPTION_LENGTH);
+        }
+        if (text.length() > room) {
+            text = text.substring(0, Math.max(0, room - 1)) + "…";
+        }
+        return text + block;
     }
 
     /** One REVIEW item waiting for a human. */

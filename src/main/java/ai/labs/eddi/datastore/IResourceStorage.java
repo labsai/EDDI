@@ -306,6 +306,24 @@ public interface IResourceStorage<T> {
     }
 
     /**
+     * As {@link #storeHistoryAndUpdate}, but the update lands only while the
+     * current row is still exactly what {@code expected} - a row returned by
+     * {@link #read} - holds, and {@code expected} is what is archived.
+     * <p>
+     * For a document whose current version is also rewritten in place (a
+     * descriptor: sharing, renames, GDPR erasure): the version alone does not tell
+     * such a rewrite apart, and a successor built from the older content would undo
+     * it.
+     *
+     * @return {@code false} when the current row changed, moved on or is gone; the
+     *         current row is then untouched
+     */
+    default boolean storeHistoryAndUpdateIfUnchanged(IResource<T> newResource, IResource<T> expected) {
+        throw new UnsupportedOperationException(
+                "storeHistoryAndUpdateIfUnchanged is not implemented by " + getClass().getName());
+    }
+
+    /**
      * Archive {@code history} (flagged deleted) and remove the current row - but
      * only while the current row is still at {@code expectedCurrentVersion} - as
      * ONE unit of work.

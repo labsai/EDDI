@@ -287,6 +287,7 @@
     "deleteReload": "現在のバージョンを再読み込み",
     "deleteOpenConversations": "削除されていません: このエージェントはデプロイ済みで、アクティブな会話が {{n}} 件あります。削除するとそれらは終了します。人による承認を待っている会話はそのまま残ります。この操作は元に戻せません。",
     "deleteOpenConversationsNoCount": "削除されていません: このエージェントはデプロイ済みで、アクティブな会話があります。削除するとそれらは終了します。人による承認を待っている会話はそのまま残ります。この操作は元に戻せません。",
+    "deletedConversationsLeftOpen": "エージェントは削除されましたが、一部の会話を終了できませんでした。API で終了してください。GET /conversationstore/conversations/active/{{id}} で一覧を取得し、その一覧を POST /conversationstore/conversations/end に送信します。状態が AWAITING_HUMAN の項目は、除外すれば承認待ちのままになります。",
     "deleteEndConversationsConfirm": "会話を終了して削除"
   },
   "agentDetail": {
@@ -6277,7 +6278,11 @@
       "consultableObserver": "オブザーバーには相談できません。相談できるのはアドレス指定可能なターゲットだけです。",
       "smimeConnectionRequired": "署名 'required' には署名接続が必要です。ないと、すべての送信メールが保留されます。",
       "smimeConnectionInvalid": "接続名に使えるのは英字、数字、'.'、'_'、'-' だけです。",
-      "smimeNeedsSmtpHost": "署名は SMTP リレー経由で送信するメールに適用されます。SMTP ホストを設定するか、署名をオフにしてください。"
+      "smimeNeedsSmtpHost": "署名は SMTP リレー経由で送信するメールに適用されます。SMTP ホストを設定するか、署名をオフにしてください。",
+      "graphMoveRequired": "Microsoft Graph は処理済みのメールをフォルダーに移動します。フォルダーを選択してください。",
+      "mailboxInvalid": "メールボックスのアドレスまたは Entra オブジェクト ID を入力してください。",
+      "canaryInvalid": "カナリア メールボックスのアドレスまたは Entra オブジェクト ID を入力してください。",
+      "canarySameMailbox": "カナリアは別のメールボックス、つまりアプリが読み取れてはならないメールボックスである必要があります。"
     },
     "warning": {
       "openTrigger": "保存しましたが、インターネット上の誰でもこのエージェントを実行させられます。送信者の許可リストがなく、認証されていないメールも処理されます。",
@@ -6300,7 +6305,10 @@
       "anonymousTools": "保存しました。未認証メールが処理されます: 対象エージェントのすべてのツールで匿名実行されます。確認から解放された未認証メールは例外で、読み取り専用ツールに限定されます。",
       "addressedNeedsSignedTo": "保存しましたが、「{{productName}} 宛てのメールのみ」は送信者のメールプロバイダーが署名した To だけを読み取ります。プロバイダーが To に署名しない送信者からメールボックスに届いた最初のメールは「宛先指定なし」として記録され、返信されません。",
       "guardedPathForeignHost": "保存しましたが、この統合が対象とするエージェントに、メールのエスカレーションガードが保護するパスへ、別のシステムのホスト上で書き込む HTTP 呼び出しがあります。メールから開始されたターンでは、この呼び出しは実行時に拒否されます。",
-      "replyAudienceThread": "保存しました。返信はスレッドの許可された受信者にも Cc されます。エージェントが調べた内容も彼らに届き、この連携は個人ごとの長期記憶を保持しません。"
+      "replyAudienceThread": "保存しました。返信はスレッドの許可された受信者にも Cc されます。エージェントが調べた内容も彼らに届き、この連携は個人ごとの長期記憶を保持しません。",
+      "graphCanaryReadable": "保存しましたが、アプリはカナリア メールボックスを読み取れます。メール権限がこのメールボックスに限定されていません。Entra の Mail.* 同意をすべて削除し、Exchange ロールをこのメールボックスに限定してください。ロールの変更が反映されるまで最大 2 時間かかります。",
+      "graphCanaryUnchecked": "保存しましたが、カナリア メールボックスを確認できませんでした（見つからないか、Graph が失敗しました）。そのため、メールボックスの範囲制限はテストされていません。",
+      "graphNoCanary": "保存しました。アプリがこのメールボックスだけを読み取れることをテストするには、カナリア メールボックスを指定してください。指定しない場合、範囲制限は何も確認されません。"
     },
     "defaultTargetHint": "既定のターゲットは、プラスタグ（invoices+urgent@…）や件名が他のどのターゲットのトリガーにも一致しないメールをすべて受け取ります。作成後にターゲットを追加できます。",
     "triggerLabel": "プラスタグまたは件名の単語",
@@ -6455,7 +6463,16 @@
       "internalDomainsLabel": "内部ドメイン",
       "internalDomainsHint": "アドレスを内部とみなすドメイン（例: contoso.com、サブドメインのみなら *.contoso.com）。指定がなければ、すべての受信者が外部です。",
       "internalDomainInvalid": "contoso.com のようなドメイン、またはサブドメイン用に *.contoso.com を入力してください。"
-    }
+    },
+    "transport": "トランスポート",
+    "transportImap": "IMAP と SMTP",
+    "transportGraph": "Microsoft Graph（Exchange Online）",
+    "graphConnectionHint": "必須。Microsoft Graph への OAUTH2_CLIENT_CREDENTIALS 接続（証明書またはクライアント シークレット）の名前。その許可リストに https://graph.microsoft.com が含まれている必要があります。",
+    "mailbox": "Graph メールボックス",
+    "mailboxHint": "任意。メールボックスのアドレスと異なる場合に、読み取るユーザー プリンシパル名またはオブジェクト ID。",
+    "canaryMailbox": "カナリア メールボックス",
+    "canaryMailboxHint": "推奨。アプリが読み取れてはならないメールボックス。読み取れる場合は保存時に警告します。",
+    "graphSendNote": "返信は Microsoft Graph（sendMail）を通じてこのメールボックスから送信され、その送信済みアイテムに保存されます。SMTP サーバーは使用しません。"
   },
   "emailSenders": {
     "loading": "送信者リストを読み込んでいます…",
@@ -6761,6 +6778,9 @@
     "replyRatings": "評価された返答：{{n}}（下の各ステップに表示）"
   },
   "alerts": {
+    "outdated": "編集中にほかのユーザーがこのルールを変更したため、あなたの変更は保存されませんでした。現在のルールを読み込むと、ここでの変更は置き換えられます。",
+    "loadCurrent": "現在のルールを読み込む",
+    "reloadFailed": "現在のルールを読み込めませんでした。削除された可能性があります。",
     "acknowledge": "確認済みにする",
     "acknowledgeAll": "ここをすべて確認済みにする",
     "acknowledgeFailed": "アラートを確認済みにできませんでした。",

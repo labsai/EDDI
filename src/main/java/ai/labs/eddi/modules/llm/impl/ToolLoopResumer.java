@@ -1093,7 +1093,7 @@ class ToolLoopResumer {
         }
         try {
             ResolvedRequest current = resolver.resolve(rebuiltRequest(c));
-            if (current.fingerprint() == null) {
+            if (current == null || current.fingerprint() == null) {
                 return "the request could no longer be resolved for comparison";
             }
             if (!current.fingerprint().equals(c.getRequestFingerprint())) {

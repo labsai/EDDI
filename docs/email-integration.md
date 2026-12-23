@@ -225,13 +225,17 @@ Saving checks, besides the keys below: the host passes the [mail socket policy](
 exists, you may use it (USE access, as for any connection an integration names), it may log in by `BASIC` or OAuth,
 is not `PER_USER`, and its allowlist names the IMAP origin; and no other email integration of the deployment polls the
 same mailbox (otherwise every mail would run twice). The same mailbox means the same address, or, for a `BASIC`
-connection, which logs in as its own user name whatever `address` says, the same connection, host and folder. Saving creates the
+connection, which logs in as its own user name whatever `address` says, the same connection, host and folder. With `transport: graph` there is
+no host: the connection must be a client-credentials one whose allowlist names the Graph origin, the configured folder
+is read once, and `mailbox` counts as the same mailbox too ([details](email-providers.md#microsoft-365-over-graph)).
+Saving creates the
 poll schedule `email-poll:<integrationId>`; deleting the integration removes it.
 
 An update checks USE access on the mail `connection` again when it names another `connection`, another `address` (an
 OAuth login opens the mailbox `address` names, and replies are sent as it), or another IMAP or SMTP host or port (adding
 or removing `smtpHost` included), or when it switches from `trigger` to `conversation` mode. This holds for every auth
-type, `BASIC` included. The [S/MIME signing](#smime-signing) connection is checked again when the update names another
+type, `BASIC` included. With `transport: graph` there are no hosts to compare: another `mailbox`, a new or another
+`canaryMailbox`, or a switch of the `transport` is checked instead. The [S/MIME signing](#smime-signing) connection is checked again when the update names another
 one, switches signing on, changes `address` or the SMTP relay, or switches to `conversation` mode. Editing the sender
 lists, the roles or the targets needs no USE on either.
 
@@ -260,13 +264,15 @@ conversation integration, which always keeps a thread in one conversation.
 | Key | Default | Meaning |
 |---|---|---|
 | `mode` | — (required) | `trigger` or `conversation` |
-| `transport` | — (required) | `imap` |
+| `transport` | — (required) | `imap`, or `graph` for Microsoft 365 over Microsoft Graph ([Microsoft 365 over Graph](email-providers.md#microsoft-365-over-graph)) |
 | `connection` | — (required) | Name of the connection (or `${connection:name}`) |
-| `host` | — (required) | IMAP server, e.g. `outlook.office365.com` |
+| `host` | — (required for `imap`) | IMAP server, e.g. `outlook.office365.com`. Refused for `graph`, like `port`, `smtpHost` and `smtpPort` |
+| `mailbox` | *(the `address`)* | `graph` only: the user principal name or Entra object id to read and send as |
+| `canaryMailbox` | *(none)* | `graph` only: a mailbox the app must **not** be able to read. Saving reads it and warns (`email.graph-canary-readable`) when that succeeds |
 | `port` | `993` | `993` (TLS) or `143` (STARTTLS, required — never a plaintext login) |
 | `address` | — (required) | The mailbox address. Unique per deployment. Mail **from** it (or one of its `aliases`) is always refused |
 | `folder` | `INBOX` | The one folder that is polled. Poll the folder that comes *after* the server's spam filtering |
-| `processedAction` | `flag` | `flag`: set the IMAP keyword `$EddiProcessed`. `move:<folder>`: set it and move the mail there (created if missing; needs the server's `MOVE`, else it is only flagged). Never `\Seen`, never deleted, never expunged. A server whose `PERMANENTFLAGS` allow neither `\*` nor the keyword (Exchange Online, some hosters) gets no keyword: polling goes on, relying on the cursor and the ledger, with one WARN per integration and `eddi_email_poll_marked_total{result="nothing"}` — **use `move:<folder>` there**. `label:<name>` is reserved for transports with labels (the Gmail API) and is refused for `imap`, which has none |
+| `processedAction` | `flag` | `transport: graph` requires `move:<folder>`. `flag`: set the IMAP keyword `$EddiProcessed`. `move:<folder>`: set it and move the mail there (created if missing; needs the server's `MOVE`, else it is only flagged). Never `\Seen`, never deleted, never expunged. A server whose `PERMANENTFLAGS` allow neither `\*` nor the keyword (Exchange Online, some hosters) gets no keyword: polling goes on, relying on the cursor and the ledger, with one WARN per integration and `eddi_email_poll_marked_total{result="nothing"}` — **use `move:<folder>` there**. `label:<name>` is reserved for transports with labels (the Gmail API) and is refused for `imap`, which has none |
 | `pollSeconds` | `60` | Poll interval, 60 – 86400 |
 | `requireAuthentication` | `true` | Only mail whose sender passes DKIM with DMARC alignment runs a turn. `false` also runs unauthenticated mail — under a one-off anonymous identity with **no memory** ([Identity](#identity)). Always `true` in conversation mode: `false` is refused |
 | `senderAllowlist` | *(empty — anyone)* | Comma-separated `user@domain`, `*@domain` (that domain only) or `*@*.domain` (its subdomains), at most 200 entries. Matched against the `From`, which without `requireAuthentication` anyone can forge |
@@ -1365,7 +1371,8 @@ send-out can cause one.
 | target `sendOutTarget` | `false` | This AGENT target's agent gets `sendMail`; refused on GROUP targets and other channel types |
 
 Saving refuses send-out without `outboundRecipients`, without a send-out target, and — in this version — on a
-trigger-mode integration: the mail leaves through the integration's SMTP settings, which only conversation mode has.
+trigger-mode integration: the mail leaves the way the integration's replies do (its SMTP relay, or Graph for
+`transport: graph`), which only conversation mode has.
 
 **The tool.** `sendMail(recipient, subject, body)` takes one plain address (no display name, no list, no `%` or `!`
 source routing), a subject on one line (CR, LF and bidirectional format characters are removed) and a body of at most
@@ -1394,7 +1401,8 @@ again. A provider that issues a new tool-call id then produces a send the ledger
 cap. Sends that need approval are not affected. Tracked in [#1758](https://github.com/labsai/EDDI/issues/1758).
 
 **What leaves.** One mail from the integration's address, to the recipient, the requester in `Cc` — the same message
-submitted to both. Its ledger row is kind `SENDOUT`, names the requester (new column `requester`, both stores) and the
+submitted to both. Over SMTP the copy is a submission of its own, and its failure does not undo the send; over Graph
+both go out in one submission, or neither does. Its ledger row is kind `SENDOUT`, names the requester (new column `requester`, both stores) and the
 agent, and names **no conversation**: an answer can never be correlated into the requester's conversation. The mail
 is not S/MIME-signed in this version.
 
@@ -1787,7 +1795,8 @@ Integrations row.
 
 ### Limits of this phase
 
-- IMAP in, SMTP out, one folder per integration, polling (no IDLE). Microsoft Graph and relay webhooks are later phases.
+- IMAP in and SMTP out, or Microsoft Graph delta in and `sendMail` out (`transport: graph`); one folder per integration,
+  polling (no IDLE, no Graph change notifications). Relay webhooks are a later phase.
 - A sender who does not sign with DKIM can only be processed in trigger mode with `requireAuthentication: false`,
   without memory — and never gets a reply.
 - Mail already in the folder when the integration is created is not processed.

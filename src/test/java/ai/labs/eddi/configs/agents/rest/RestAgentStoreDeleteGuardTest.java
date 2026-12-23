@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.configs.agents.rest;
 
+import ai.labs.eddi.configs.descriptors.model.AccessLevel;
 import ai.labs.eddi.configs.agents.AgentCascadeService;
 import ai.labs.eddi.configs.agents.AgentSigningService;
 import ai.labs.eddi.configs.agents.CapabilityRegistryService;
@@ -27,6 +28,8 @@ import ai.labs.eddi.engine.memory.rest.RestConversationStore;
 import ai.labs.eddi.engine.model.Deployment;
 import ai.labs.eddi.engine.runtime.IAgentFactory;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
+import ai.labs.eddi.engine.security.spaces.CallerSpaces;
+import ai.labs.eddi.engine.security.spaces.DescriptorAccess;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import jakarta.ws.rs.WebApplicationException;
 import jakarta.ws.rs.core.Response;
@@ -38,6 +41,7 @@ import org.mockito.InOrder;
 import java.net.URI;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -45,7 +49,10 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -120,12 +127,12 @@ class RestAgentStoreDeleteGuardTest {
     void staleVersionEndsNothing() throws Exception {
         // The agent moved on to v2; v1 is still the deployed one.
         when(agentStore.getCurrentResourceId(AGENT_ID)).thenReturn(version(2));
+        doThrow(new IResourceStore.ResourceModifiedException("current version is 2")).when(agentStore).delete(AGENT_ID, 1);
 
-        var refused = assertThrows(WebApplicationException.class, () -> store.deleteAgent(AGENT_ID, 1, false, false, true));
+        assertThrows(IResourceStore.ResourceModifiedException.class, () -> store.deleteAgent(AGENT_ID, 1, false, false, true));
 
-        assertEquals(409, refused.getResponse().getStatus());
         verify(restConversations, never()).endActiveConversationsLeavingPaused(any(), anyString());
-        verify(agentStore, never()).delete(anyString(), anyInt());
+        verify(deploymentStore, never()).deleteDeploymentInfos(anyString());
     }
 
     @Test
@@ -141,15 +148,100 @@ class RestAgentStoreDeleteGuardTest {
     }
 
     @Test
-    @DisplayName("with endAllActiveConversations on the live version: the conversations end, then the agent is deleted")
-    void endsThenDeletes() throws Exception {
+    @DisplayName("with endAllActiveConversations on the live version: the agent is deleted, then its conversations end")
+    void deletesThenEnds() throws Exception {
         when(agentStore.getCurrentResourceId(AGENT_ID)).thenReturn(version(1));
 
         assertEquals(200, store.deleteAgent(AGENT_ID, 1, false, false, true).getStatus());
 
         InOrder order = inOrder(restConversations, agentStore);
-        order.verify(restConversations).endActiveConversationsLeavingPaused(any(), eq(IConversationService.END_REASON_AGENT_DELETED));
         order.verify(agentStore).delete(AGENT_ID, 1);
+        order.verify(restConversations).endActiveConversationsLeavingPaused(any(), eq(IConversationService.END_REASON_AGENT_DELETED));
+    }
+
+    /**
+     * Version 2 is saved after every check passed and before the delete, which the
+     * store then refuses (#1571).
+     */
+    @Test
+    @DisplayName("an update committing between the checks and the delete: 409, and no conversation is ended")
+    void anUpdateDuringTheDeleteEndsNothing() throws Exception {
+        when(agentStore.getCurrentResourceId(AGENT_ID)).thenReturn(version(1));
+        doThrow(new IResourceStore.ResourceModifiedException("moved on to version 2")).when(agentStore).delete(AGENT_ID, 1);
+
+        assertThrows(IResourceStore.ResourceModifiedException.class, () -> store.deleteAgent(AGENT_ID, 1, false, false, true));
+
+        verify(restConversations, never()).endActiveConversationsLeavingPaused(any(), anyString());
+        verify(deploymentStore, never()).deleteDeploymentInfos(anyString());
+    }
+
+    @Test
+    @DisplayName("a version deployed between the check and the delete has its conversations ended too")
+    void aVersionDeployedDuringTheDeleteIsCovered() throws Exception {
+        when(agentStore.getCurrentResourceId(AGENT_ID)).thenReturn(version(3));
+        var second = new DeploymentInfo();
+        second.setAgentId(AGENT_ID);
+        second.setAgentVersion(2);
+        second.setEnvironment(Deployment.Environment.production);
+        var before = deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed);
+        when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(before);
+        doAnswer(call -> {
+            when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed)).thenReturn(List.of(before.getFirst(), second));
+            return null;
+        }).when(agentStore).delete(AGENT_ID, 3);
+        when(conversations.loadOpenConversationActivity(AGENT_ID, 2, null, 500))
+                .thenReturn(List.of(new ConversationActivitySummary("c2", ConversationState.READY, AGENT_ID, 2, null)));
+        when(conversations.loadOpenConversationActivity(AGENT_ID, 2, "c2", 500)).thenReturn(List.of());
+
+        assertEquals(200, store.deleteAgent(AGENT_ID, 3, false, false, true).getStatus());
+
+        verify(restConversations).endActiveConversationsLeavingPaused(argThat(page -> "c1".equals(page.getFirst().getConversationId())), anyString());
+        verify(restConversations).endActiveConversationsLeavingPaused(argThat(page -> "c2".equals(page.getFirst().getConversationId())), anyString());
+    }
+
+    @Test
+    @DisplayName("conversations that cannot be ended: the delete is finished and the response says so")
+    void aFailureToEndFinishesTheDeleteAndIsReported() throws Exception {
+        when(agentStore.getCurrentResourceId(AGENT_ID)).thenReturn(version(1));
+        when(restConversations.endActiveConversationsLeavingPaused(any(), anyString())).thenReturn(Response.serverError().build());
+
+        Response response = store.deleteAgent(AGENT_ID, 1, false, false, true);
+
+        assertEquals(200, response.getStatus());
+        assertEquals("true", response.getHeaderString(RestAgentStore.CONVERSATIONS_LEFT_OPEN_HEADER));
+        verify(deploymentStore).deleteDeploymentInfos(AGENT_ID);
+    }
+
+    @Test
+    @DisplayName("deployments that cannot be listed again after the delete: the known conversations end and the response says some may be left")
+    void anIncompleteSecondLookIsReported() throws Exception {
+        when(agentStore.getCurrentResourceId(AGENT_ID)).thenReturn(version(1));
+        doAnswer(call -> {
+            when(deploymentStore.readDeploymentInfos(DeploymentInfo.DeploymentStatus.deployed))
+                    .thenThrow(new IResourceStore.ResourceStoreException("store down"));
+            return null;
+        }).when(agentStore).delete(AGENT_ID, 1);
+
+        Response response = store.deleteAgent(AGENT_ID, 1, false, false, true);
+
+        assertEquals(200, response.getStatus());
+        assertEquals("true", response.getHeaderString(RestAgentStore.CONVERSATIONS_LEFT_OPEN_HEADER));
+        verify(restConversations).endActiveConversationsLeavingPaused(argThat(page -> "c1".equals(page.getFirst().getConversationId())), anyString());
+    }
+
+    /**
+     * Ending a conversation checks EDIT on its agent, whose descriptor is flagged
+     * deleted by then.
+     */
+    @Test
+    @DisplayName("the owner of a deleted agent still holds the access that ending its conversations checks")
+    void aDeletedAgentsOwnerKeepsAccess() {
+        var descriptor = new DocumentDescriptor();
+        descriptor.setOwnerId("alice");
+        descriptor.setVisibility("private");
+        descriptor.setDeleted(true);
+
+        assertEquals(AccessLevel.OWN, DescriptorAccess.effectiveLevel(descriptor, CallerSpaces.of("alice", Set.of()), false));
     }
 
     @Test

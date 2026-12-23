@@ -836,6 +836,7 @@
     "keepTheseAgents": "これらのエージェントを残す",
     "endConversationsUnavailable": "アクティブな会話があるメンバーについての確認を読み込めませんでした。EDDI が更新された可能性があります。それらのメンバーは削除されていません。ページを再読み込みして、もう一度削除してください。",
     "reloadPage": "ページを再読み込み",
+    "deleteMembersConversationsLeftOpen": "これらのメンバーエージェントは削除されましたが、一部の会話を終了できませんでした: {{names}}。API で終了してください。エージェント ID ごとに GET /conversationstore/conversations/active/{id} で一覧を取得し、その一覧を POST /conversationstore/conversations/end に送信します。状態が AWAITING_HUMAN の項目は、除外すれば承認待ちのままになります。",
     "deleteMembersKeptOpenConversations": "アクティブな会話があるため、これらのメンバーエージェントは残されました: {{names}}。",
     "deleteGroupDeletedState": "グループは削除されました。",
     "deleteGroupKeptState": "グループは残されました。",

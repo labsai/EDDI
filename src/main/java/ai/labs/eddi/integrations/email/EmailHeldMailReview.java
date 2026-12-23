@@ -17,8 +17,8 @@ import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.Direction;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.Kind;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.LedgerEntry;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.State;
-import ai.labs.eddi.integrations.email.transport.ImapMailTransport;
 import ai.labs.eddi.integrations.email.transport.MailTransport;
+import ai.labs.eddi.integrations.email.transport.MailTransports;
 import ai.labs.eddi.integrations.email.transport.MailboxException;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -76,8 +76,8 @@ public class EmailHeldMailReview {
     int maxPlainCharacters = MailLimits.DEFAULT_MAX_PLAIN_CHARACTERS;
 
     @Inject
-    public EmailHeldMailReview(IEmailMessageLedger ledger, ImapMailTransport transport, MimeMessageParser parser, EmailSenderListAudit audit) {
-        this(ledger, (MailTransport) transport, parser, audit);
+    public EmailHeldMailReview(IEmailMessageLedger ledger, MailTransports transports, MimeMessageParser parser, EmailSenderListAudit audit) {
+        this(ledger, transports.routing(), parser, audit);
     }
 
     /** For tests: any transport. */

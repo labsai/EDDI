@@ -18,16 +18,23 @@ import dev.langchain4j.agent.tool.ToolExecutionRequest;
  * calls pause and are approved on their name and arguments alone. The exception
  * is a built-in whose argument is looked up again when it runs:
  * {@code addToTeamLibrary} ({@code LibraryToolsProvider}) pins the file the
- * argument named at the pause. {@code public} (unlike most SPI-adjacent types,
- * which stay package-private) because it is referenced from three packages: the
- * providers that produce it ({@code HttpCallToolsProvider},
- * {@code McpToolsProvider}, {@code A2AToolsProvider}, in {@code impl}), the
- * assembled {@link ToolContribution} that carries it ({@code tools.spi}), and
- * the pause/resume machinery that consumes it
+ * argument named at the pause, and {@code handoff_to_team}
+ * ({@code TeamHandoffToolsProvider}) the files and the receiving team.
+ * {@code public} (unlike most SPI-adjacent types, which stay package-private)
+ * because it is referenced from three packages: the providers that produce it
+ * ({@code HttpCallToolsProvider}, {@code McpToolsProvider},
+ * {@code A2AToolsProvider}, in {@code impl}), the assembled
+ * {@link ToolContribution} that carries it ({@code tools.spi}), and the
+ * pause/resume machinery that consumes it
  * ({@code impl.orchestration.ToolApprovalGateSupport},
  * {@code ToolLoopResumer}).
  */
 @FunctionalInterface
 public interface ToolRequestResolver {
+    /**
+     * The request {@code toolRequest} would send, or {@code null} when this call
+     * has nothing to pin: it is then treated as a call of a tool without a resolver
+     * — approved, and checked, on its arguments.
+     */
     ResolvedRequest resolve(ToolExecutionRequest toolRequest) throws LifecycleException;
 }

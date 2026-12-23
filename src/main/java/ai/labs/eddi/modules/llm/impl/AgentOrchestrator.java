@@ -1061,7 +1061,8 @@ class AgentOrchestrator implements IAgentOrchestrator {
         var contextual = contextualToolsProvider();
         var phaseOne = new ArrayList<ToolSourceProvider>(List.of(builtinToolsProvider, contextual, dynamicAgentToolsProvider(),
                 new GroupTaskToolsProvider(liveDiscussionRegistry, agentGroupStore),
-                new TeamHandoffToolsProvider(liveDiscussionRegistry, agentGroupStore, teamHandoffService),
+                new TeamHandoffToolsProvider(liveDiscussionRegistry, agentGroupStore, teamHandoffService,
+                        new HandoffFileSupport(attachmentStore, documentLibraryService, documentSettings, teamLibraryEnvironment)),
                 new ArtifactToolsProvider(liveDiscussionRegistry, agentGroupStore, sharedArtifactStore),
                 new GroupShareToolsProvider(liveDiscussionRegistry, agentGroupStore, attachmentShareService, attachmentStore, documentSettings,
                         maxAttachmentsPerTurn),

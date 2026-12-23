@@ -288,6 +288,7 @@
     "deleteReload": "Recharger la version actuelle",
     "deleteOpenConversations": "Non supprimé : l'agent est déployé et a {{n}} conversation(s) active(s). Le supprimer y met fin ; les conversations en attente d'une approbation humaine ne sont pas touchées. Cette action est irréversible.",
     "deleteOpenConversationsNoCount": "Non supprimé : l'agent est déployé et a des conversations actives. Le supprimer y met fin ; les conversations en attente d'une approbation humaine ne sont pas touchées. Cette action est irréversible.",
+    "deletedConversationsLeftOpen": "L'agent a été supprimé, mais certaines de ses conversations n'ont pas pu être terminées. Terminez-les avec l'API : listez-les avec GET /conversationstore/conversations/active/{{id}} et envoyez cette liste à POST /conversationstore/conversations/end. Retirez les entrées à l'état AWAITING_HUMAN pour qu'elles continuent d'attendre l'approbation.",
     "deleteEndConversationsConfirm": "Terminer les conversations et supprimer"
   },
   "agentDetail": {
@@ -6333,7 +6334,11 @@
       "consultableObserver": "Un observateur ne peut pas être consulté ; seule une cible adressable peut l'être.",
       "smimeConnectionRequired": "La signature « required » nécessite une connexion de signature : sans elle, chaque message sortant serait retenu.",
       "smimeConnectionInvalid": "Un nom de connexion ne contient que des lettres, des chiffres, '.', '_' et '-'.",
-      "smimeNeedsSmtpHost": "La signature s'applique au courrier envoyé par le relais SMTP : renseignez un hôte SMTP ou désactivez la signature."
+      "smimeNeedsSmtpHost": "La signature s'applique au courrier envoyé par le relais SMTP : renseignez un hôte SMTP ou désactivez la signature.",
+      "graphMoveRequired": "Microsoft Graph déplace les e-mails traités vers un dossier : choisissez-en un.",
+      "mailboxInvalid": "Saisissez l'adresse de la boîte aux lettres ou son identifiant d'objet Entra.",
+      "canaryInvalid": "Saisissez l'adresse de la boîte aux lettres témoin ou son identifiant d'objet Entra.",
+      "canarySameMailbox": "La boîte témoin doit être une autre boîte aux lettres : une que l'application ne doit pas pouvoir lire."
     },
     "warning": {
       "openTrigger": "Enregistré, mais n'importe qui sur Internet peut faire agir cet agent : il n'y a pas de liste d'expéditeurs autorisés et les e-mails non authentifiés sont traités.",
@@ -6356,7 +6361,10 @@
       "anonymousTools": "Enregistré. Les courriels non authentifiés sont traités : ils s'exécutent anonymement avec tous les outils de l'agent cible. Un courriel non authentifié libéré après examen jamais — il est limité aux outils en lecture seule.",
       "addressedNeedsSignedTo": "Enregistré, mais « Uniquement les e-mails adressés à {{productName}} » ne lit que le champ À signé par le fournisseur de messagerie de l'expéditeur. Un premier e-mail envoyé à la boîte par un expéditeur dont le fournisseur ne signe pas le champ À est enregistré comme non adressé et reste sans réponse.",
       "guardedPathForeignHost": "Enregistré, mais un agent ciblé par cette intégration possède un appel HTTP qui écrit, sur l'hôte d'un autre système, dans un chemin protégé par la garde d'escalade des e-mails. Cet appel est refusé à l'exécution pour un tour déclenché par un e-mail.",
-      "replyAudienceThread": "Enregistré. Les réponses sont copiées aux destinataires autorisés du fil : ce que l'agent consulte leur parvient aussi, et cette intégration ne garde aucune mémoire à long terme par personne."
+      "replyAudienceThread": "Enregistré. Les réponses sont copiées aux destinataires autorisés du fil : ce que l'agent consulte leur parvient aussi, et cette intégration ne garde aucune mémoire à long terme par personne.",
+      "graphCanaryReadable": "Enregistré, mais l'application peut lire la boîte aux lettres témoin : son autorisation de messagerie n'est pas limitée à cette boîte. Supprimez tout consentement Entra Mail.* et limitez le rôle Exchange à cette boîte ; les modifications de rôle prennent jusqu'à 2 heures pour s'appliquer.",
+      "graphCanaryUnchecked": "Enregistré, mais la boîte aux lettres témoin n'a pas pu être vérifiée (introuvable, ou échec de Graph) ; la limitation à la boîte aux lettres n'a donc pas été testée.",
+      "graphNoCanary": "Enregistré. Indiquez une boîte aux lettres témoin pour vérifier que l'application ne peut lire que cette boîte : sans elle, rien ne contrôle la limitation."
     },
     "defaultTargetHint": "La cible par défaut reçoit chaque e-mail dont le plus-tag (invoices+urgent@…) ou l'objet ne correspond au déclencheur d'aucune autre cible. Vous pourrez ajouter d'autres cibles après la création.",
     "triggerLabel": "Plus-tags ou mots de l'objet",
@@ -6511,7 +6519,16 @@
       "internalDomainsLabel": "Domaines internes",
       "internalDomainsHint": "Domaines dont les adresses sont internes, par exemple contoso.com ou *.contoso.com (sous-domaines uniquement). Sans domaine, tout destinataire est externe.",
       "internalDomainInvalid": "Saisissez un domaine comme contoso.com, ou *.contoso.com pour ses sous-domaines."
-    }
+    },
+    "transport": "Mode de transport",
+    "transportImap": "IMAP et SMTP",
+    "transportGraph": "Microsoft Graph (pour Exchange Online)",
+    "graphConnectionHint": "Obligatoire. Le nom d'une connexion OAUTH2_CLIENT_CREDENTIALS vers Microsoft Graph (un certificat ou un secret client) dont la liste d'autorisation contient https://graph.microsoft.com.",
+    "mailbox": "Boîte aux lettres Graph",
+    "mailboxHint": "Facultatif. Le nom d'utilisateur principal ou l'identifiant d'objet à lire, s'il diffère de l'adresse de la boîte aux lettres.",
+    "canaryMailbox": "Boîte aux lettres témoin",
+    "canaryMailboxHint": "Recommandé. Une boîte aux lettres que l'application ne doit pas pouvoir lire ; l'enregistrement avertit si elle le peut.",
+    "graphSendNote": "Les réponses sont envoyées depuis la boîte aux lettres via Microsoft Graph (sendMail) et conservées dans ses Éléments envoyés ; aucun serveur SMTP n'intervient."
   },
   "emailSenders": {
     "loading": "Chargement des listes d'expéditeurs…",
@@ -6817,6 +6834,9 @@
     "replyRatings": "Réponses évaluées : {{n}} (affichées à leurs étapes ci-dessous)"
   },
   "alerts": {
+    "outdated": "Cette règle a été modifiée par quelqu'un d'autre pendant que vous l'éditiez ; votre version n'a donc pas été enregistrée. Charger la règle actuelle remplace vos modifications ici.",
+    "loadCurrent": "Charger la règle actuelle",
+    "reloadFailed": "La règle actuelle n'a pas pu être chargée. Elle a peut-être été supprimée.",
     "acknowledge": "Acquitter",
     "acknowledgeAll": "Tout acquitter ici",
     "acknowledgeFailed": "L'alerte n'a pas pu être acquittée.",

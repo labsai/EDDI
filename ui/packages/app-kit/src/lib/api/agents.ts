@@ -156,10 +156,13 @@ export interface AgentIdentity {
 
 /**
  * The signature algorithms an agent key can use, weakest first — the order a
- * minimum-algorithm floor compares by. `Ed25519` is the default for a new key.
+ * minimum-algorithm floor compares by.
  */
 export const SIGNATURE_ALGORITHMS = ["Ed25519", "ML-DSA-65", "ML-DSA-87"] as const;
 export type SignatureAlgorithm = (typeof SIGNATURE_ALGORITHMS)[number];
+
+/** The algorithm offered for a new key, and the backend's default when none is sent. */
+export const DEFAULT_SIGNATURE_ALGORITHM: SignatureAlgorithm = "ML-DSA-65";
 
 /**
  * Where `algorithm` ranks in {@link SIGNATURE_ALGORITHMS}. An absent one is
@@ -502,8 +505,9 @@ export function generateAgentSigningKey(
   version: number,
   algorithm?: SignatureAlgorithm
 ): Promise<AgentPublicKey & { location?: string }> {
-  // Left out for the default, so the request is the one every backend knows.
-  const query = algorithm && algorithm !== "Ed25519" ? `&algorithm=${encodeURIComponent(algorithm)}` : "";
+  // Always sent when chosen: which algorithm an absent one means is the backend's
+  // default, which has changed before.
+  const query = algorithm ? `&algorithm=${encodeURIComponent(algorithm)}` : "";
   return api.post<AgentPublicKey & { location?: string }>(
     `/agentstore/agents/${seg(id)}/signing-keys?version=${version}${query}`
   );
@@ -567,16 +571,30 @@ export function revokeAgentSigningKey(
  * human approval are left alone). Send it only after the user confirmed exactly
  * that — {@link openConversationsRefusal} recognises the refusal to ask about.
  */
+/**
+ * Set to `true` on an agent delete that went through although some of the agent's
+ * conversations could not be ended; absent otherwise.
+ */
+export const CONVERSATIONS_LEFT_OPEN_HEADER = "X-Conversations-Left-Open";
+
+/** What an agent delete answers beyond "deleted". */
+export interface AgentDeleteResult {
+  /** Some conversations are still open; nothing but ending them by hand will close them. */
+  conversationsLeftOpen: boolean;
+}
+
 export function deleteAgent(
   id: string,
   version: number,
   options?: { cascade?: boolean; permanent?: boolean; endAllActiveConversations?: boolean }
-): Promise<void> {
+): Promise<AgentDeleteResult> {
   const params = new URLSearchParams({ version: String(version) });
   if (options?.cascade) params.set("cascade", "true");
   if (options?.permanent) params.set("permanent", "true");
   if (options?.endAllActiveConversations) params.set("endAllActiveConversations", "true");
-  return api.delete(`/agentstore/agents/${seg(id)}?${params}`);
+  return api
+    .deleteWithResponse<void>(`/agentstore/agents/${seg(id)}?${params}`)
+    .then(({ headers }) => ({ conversationsLeftOpen: headers.get(CONVERSATIONS_LEFT_OPEN_HEADER) === "true" }));
 }
 
 /** The code of the `409` a delete of a deployed agent with active conversations gets. */

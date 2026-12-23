@@ -836,6 +836,7 @@
     "keepTheseAgents": "Diese Agenten behalten",
     "endConversationsUnavailable": "Die Frage zu Mitgliedern mit aktiven Unterhaltungen konnte nicht geladen werden, vermutlich wurde EDDI aktualisiert. Diese Mitglieder wurden nicht gelöscht. Laden Sie die Seite neu und löschen Sie sie erneut.",
     "reloadPage": "Seite neu laden",
+    "deleteMembersConversationsLeftOpen": "Diese Mitgliedsagenten wurden gelöscht, aber einige ihrer Konversationen konnten nicht beendet werden: {{names}}. Beenden Sie sie über die API: Listen Sie sie je Agenten-ID mit GET /conversationstore/conversations/active/{id} auf und senden Sie diese Liste an POST /conversationstore/conversations/end. Lassen Sie Einträge im Status AWAITING_HUMAN weg, damit sie weiter auf die Freigabe warten.",
     "deleteMembersKeptOpenConversations": "Diese Mitglieds-Agenten wurden behalten, weil sie aktive Unterhaltungen haben: {{names}}.",
     "deleteGroupDeletedState": "Die Gruppe wurde gelöscht.",
     "deleteGroupKeptState": "Die Gruppe wurde behalten.",

@@ -27,6 +27,7 @@ import {
 import type { AgentEdit } from "@/lib/agent-draft";
 import { useSkills } from "@eddi/app-kit/hooks/use-capabilities";
 import {
+  DEFAULT_SIGNATURE_ALGORITHM,
   SIGNATURE_ALGORITHMS,
   signatureAlgorithmRank,
   type Agent,
@@ -218,11 +219,11 @@ export const SecurityIdentitySection = memo(function SecurityIdentitySection({
   const floor = agent.security?.minimumSignatureAlgorithm;
   const floorRank = floor ? signatureAlgorithmRank(floor) : -1;
   const weakestAllowedRank = Math.max(0, floorRank, signingKey ? signatureAlgorithmRank(signingKey.algorithm) : 0);
-  const [chosenAlgorithm, setChosenAlgorithm] = useState<SignatureAlgorithm>("Ed25519");
+  const [chosenAlgorithm, setChosenAlgorithm] = useState<SignatureAlgorithm>(DEFAULT_SIGNATURE_ALGORITHM);
   const algorithm =
     signatureAlgorithmRank(chosenAlgorithm) >= weakestAllowedRank
       ? chosenAlgorithm
-      : (SIGNATURE_ALGORITHMS[Math.min(weakestAllowedRank, SIGNATURE_ALGORITHMS.length - 1)] ?? "Ed25519");
+      : (SIGNATURE_ALGORITHMS[Math.min(weakestAllowedRank, SIGNATURE_ALGORITHMS.length - 1)] ?? DEFAULT_SIGNATURE_ALGORITHM);
   // A key can be superseded only while a newer key is current, as the backend checks.
   const newestCurrentVersion = keys.reduce(
     (highest, k) => (isCurrentKey(k) && (k.version ?? 0) > highest ? (k.version ?? 0) : highest),

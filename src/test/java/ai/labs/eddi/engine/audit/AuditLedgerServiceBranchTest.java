@@ -9,6 +9,7 @@ import ai.labs.eddi.configs.agents.AgentSigningService;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.agents.SigningTestSupport;
 import ai.labs.eddi.configs.agents.crypto.AgentPublicKey;
+import ai.labs.eddi.configs.agents.crypto.SignatureAlgorithm;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.audit.model.AuditEntry;
@@ -284,8 +285,8 @@ class AuditLedgerServiceBranchTest {
     }
 
     /**
-     * Sign, store, verify — with real Ed25519 keys over an in-memory vault, and a
-     * signing agent version from a stubbed agent store.
+     * Sign, store, verify — with real keys over an in-memory vault, and a signing
+     * agent version from a stubbed agent store.
      */
     @Nested
     @DisplayName("agent signature round trip")
@@ -563,7 +564,8 @@ class AuditLedgerServiceBranchTest {
          * agent's unversioned vault name.
          */
         private AuditEntry legacySignedRow() throws Exception {
-            var legacy = signingService.generateKey("default", "agent1", 5);
+            // The legacy key is always Ed25519.
+            var legacy = signingService.generateKey("default", "agent1", 5, SignatureAlgorithm.ED25519);
             config.getIdentity().setPublicKey(legacy.publicKeyB64());
             service.submit(entry("id1", "conv1", "agent1"));
             AuditEntry stored = flushedEntry(service);

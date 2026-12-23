@@ -694,6 +694,25 @@ path, where the missing agent is refused, and, after `eddi.schedule.max-retries`
   `audit-checkpoints` without being the server's row blocks creation: EDDI logs a warning and writes no
   checkpoints until you rename or delete it.
 
+### New agent signing keys are ML-DSA-65: generate them only after every node runs 6.8
+
+6.8 adds a way to generate, supersede and revoke agent signing keys, in the Manager and under
+`POST /agentstore/agents/{id}/signing-keys`. A new key is post-quantum by default (`ML-DSA-65`); up to 6.7
+every key was Ed25519. Existing keys keep signing and verifying, and nothing is rotated by the upgrade.
+
+- **Rollout order.** Do not generate, supersede or revoke any key, of any algorithm, until every node runs
+  6.8. A 6.7 node gives no clear error:
+  - It cannot sign with an ML-DSA key, so it sends the agent's messages **unsigned** and logs only a
+    warning. It cannot verify ML-DSA signatures either.
+  - When it rewrites an agent, it drops the key fields it does not know: `revoked`, `supersededAtMs` and
+    `algorithm`, and the agent's `minimumSignatureAlgorithm`. **A revoked key is then no longer marked as
+    revoked.**
+  - It answers `400` to a save whose body was read from a 6.8 node and holds those fields.
+- **Rolling back to 6.7** has the same effects on every agent whose keys were changed on 6.8.
+- **Storage.** A signing agent writes about 13 KB more audit data per turn with ML-DSA-65 than unsigned,
+  and its group transcripts reach MongoDB's 16 MB document limit sooner. See
+  [Agent Signing → Storage](agent-signing.md#storage).
+
 ### Slack integrations that share a token or a signing secret
 
 Saving a Slack integration whose `botToken` or `signingSecret` reference (or `teamId`) another Slack integration already
@@ -712,13 +731,6 @@ is refused with `400`, have the other integration or the agent shared with you f
   answered with 403 and a WARN names the workspace. Before upgrading, compare the `teamId` of each Slack
   integration with its bot token, and let EDDI reach `slack.com`: while Slack cannot be reached, events
   are answered 503 and Slack delivers them again.
-
-### Agent signing: upgrade every node before using an ML-DSA key
-
-Ed25519 stays the default, so nothing changes until you use the new options. A node on an older release
-refuses to save an agent that has an ML-DSA key, and drops a key's superseded mark and the agent's minimum
-algorithm when it rewrites the agent. Finish a rolling upgrade first, then generate the first ML-DSA key,
-supersede a key or set a minimum ([Agent Signing Keys](agent-signing.md#algorithms)).
 
 ### Slack channels still declared on an agent
 
