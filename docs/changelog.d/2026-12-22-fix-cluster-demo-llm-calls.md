@@ -16,6 +16,9 @@ Scenarios 2, 5, 7, 9, 10, 11 and 13 of the nightly `Cluster demo` jobs failed in
 - The opt-in belongs on the throw-away stack: the refusal is correct in production.
 - Scenario 4 still fails on a 502. Those 502s are not caused by this harness fault and its check is not loosened: in the node logs, a stopping node that served 5 to 7 turns a second logs no new turn during the 3 s readiness grace in which it reports that turns are still admitted. That points at the HTTP listener closing before the grace, which is a matter for a separate change.
 
-### Not verified
+### First run with working LLM calls, and two checks it corrected
 
-The changed demo has not been run end to end. The LLM scenarios have never passed in CI, so they may show further faults once their LLM calls work.
+[Run 51303219630](https://github.com/labsai/EDDI/actions/runs/51303219630): scenarios 1, 2, 3, 5, 6, 7, 10, 11 and 12 passed on both databases with LLM calls behind them. Scenario 4 failed on its 502s, as described above. Two failures came from the demo's own checks:
+
+- Scenario 9 counted a result as allowed when its text contained `42` anywhere, including the provenance lines around a refusal. It now compares the tool's own output, and every call has to be either allowed or denied.
+- Scenario 13 expected a replay of the fenced turn to store it. Since #1242 the caller of such a turn is answered 409 (retry) and its dead letter is refused for replay (`ANSWERED_RETRY`), because a replay on top of the retry would run it twice. The scenario now requires that refusal. A replay that succeeds is therefore no longer part of the demo; unit tests cover it.

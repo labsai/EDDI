@@ -657,6 +657,13 @@ def s8_nonce(infra, ctx):
                 "degraded store fails closed)."))
 
 
+def tool_payload(result):
+    """What the tool returned, without the provenance lines EDDI puts around it. Their block id is hex,
+    so looking for "42" in the whole text also finds it in some ids."""
+    m = re.search(r"\]\n(.*)\n\[end of tool result ", result, re.S)
+    return (m.group(1) if m else result).strip()
+
+
 def s9_ratelimit(infra, ctx):
     """Global tool limit 10/min: 15 calls spread over nodes, exactly 10 allowed."""
     agent = ctx["llm"]
@@ -666,9 +673,9 @@ def s9_ratelimit(infra, ctx):
     convs = [start_conv(NODES[i % 3], agent) for i in range(15)]
     for i, c in enumerate(convs):
         say(NODES[i % 3], c, '[s9] usetool:calculate:{"expression":"6*7"}')
-    results = [e["tool_result"] or "" for e in mock_entries("[s9]", since=t0) if e.get("role") == "tool"]
+    results = [tool_payload(e["tool_result"] or "") for e in mock_entries("[s9]", since=t0) if e.get("role") == "tool"]
     ctx["ratelimit_window_used"] = time.time()
-    allowed = sum(1 for r in results if "42" in r)
+    allowed = sum(1 for r in results if r == "42")
     denied = sum(1 for r in results if "Rate limit exceeded" in r)
     elapsed = time.time() - t0
     refilled = int(elapsed * limit / 60)
@@ -676,8 +683,9 @@ def s9_ratelimit(infra, ctx):
     # one bucket for the cluster: never more than the burst plus what refilled meanwhile,
     # where three node-local buckets would have admitted all 15
     record("9", "global tool rate limit (10/min) enforced cluster-wide, calls spread over three nodes",
-           len(results) == 15 and allowed <= limit + refilled and denied >= 15 - limit - refilled and denied > 0,
-           tool_calls=len(results), allowed=allowed, denied=denied, elapsed_s=round(elapsed, 1),
+           len(results) == 15 and allowed + denied == 15 and allowed <= limit + refilled and denied >= 15 - limit - refilled and denied > 0,
+           tool_calls=len(results), allowed=allowed, denied=denied,
+           unexpected=[r[:200] for r in results if r != "42" and "Rate limit exceeded" not in r][:3], elapsed_s=round(elapsed, 1),
            refilled_during_run=refilled, global_decisions_per_node=decisions)
 
 
@@ -780,8 +788,9 @@ def fenced_turn(infra, conv, text):
 
 
 def s13_deadletters(infra, ctx):
-    """A write refused by the fence is dead-lettered with its input; every node lists it; replay on n3
-    stores it; discard answers 204 then 404; purge empties the stream."""
+    """A write refused by the fence is dead-lettered with its input; every node lists it; its
+    caller was told 409 "retry", so a replay on n3 is refused (it would run the turn twice);
+    discard answers 204 then 404; purge empties the stream."""
     agent = ctx["llm"]
     conv = start_conv(NODES[0], agent)
     say(NODES[0], conv, "[s13] warmup")
@@ -796,7 +805,7 @@ def s13_deadletters(infra, ctx):
     replay = None
     if entry:
         replay = http(NODES[2], "POST", f"/administration/coordinator/dead-letters/{entry['id']}/replay")[0]
-        wait_until(lambda: "[s13] linger fenced one" in stored_inputs(conv), 40)
+        time.sleep(3)  # a replay that was wrongly accepted would run now
     stored_after = stored_inputs(conv)
     still = [e for e in (jl(http(NODES[0], "GET", "/administration/coordinator/dead-letters")[2]) or [])
              if e.get("conversationId") == conv]
@@ -810,9 +819,10 @@ def s13_deadletters(infra, ctx):
         discard2 = http(NODES[2], "DELETE", f"/administration/coordinator/dead-letters/{l2[0]['id']}")[0]
     purge = http(NODES[0], "DELETE", "/administration/coordinator/dead-letters")
     after_purge = [len(jl(http(n, "GET", "/administration/coordinator/dead-letters")[2]) or []) for n in NODES]
-    record("13", "a fenced write is dead-lettered with its input; listed on every node, replayed on n3, discarded 204 then 404",
+    record("13", "a fenced write is dead-lettered with its input; listed on every node, replay refused (its caller retries), discarded 204 then 404",
            fenced >= 1 and all(len(m) >= 1 for m in mine) and "[s13] linger fenced one" not in stored
-           and replay == 204 and "[s13] linger fenced one" in stored_after and not still
+           and status == 409 and (entry.get("turn") or {}).get("answeredRetry") is True
+           and replay == 409 and "[s13] linger fenced one" not in stored_after and len(still) == 1
            and discard == 204 and discard2 == 404 and after_purge == [0, 0, 0],
            fence_raised=raised, fenced_turn_status=status, fence_rejected=fenced, listed_per_node=[len(m) for m in mine],
            entry_turn=(entry or {}).get("turn"), stored_before_replay=("[s13] linger fenced one" in stored),
