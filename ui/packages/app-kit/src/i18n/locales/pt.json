@@ -1000,7 +1000,18 @@
     "createAllAgents": "Este campo não sabe a qual agente pertence, então o segredo é criado para todos os agentes. Restrinja depois em Segredos.",
     "literalNudge": "Isso parece um segredo digitado em texto simples. Ele seria salvo na configuração, no histórico de versões e nas exportações. Armazene-o no cofre e use uma referência.",
     "literalStoreInVault": "Armazenar no cofre",
-    "literalKeepPlain": "Manter como texto simples"
+    "literalKeepPlain": "Manter como texto simples",
+    "askAdmin": "Pedir a um administrador",
+    "copyRequest": "Copiar pedido para um administrador",
+    "requestCopied": "Pedido copiado",
+    "requestCopyFailed": "Não foi possível copiar o pedido",
+    "lockedNotGranted": "\"{{key}}\" está reservada a determinados agentes. Peça acesso a um administrador.",
+    "lockedNoHostLimit": "\"{{key}}\" pode ser enviada para qualquer servidor. Um administrador precisa primeiro limitar os hosts.",
+    "noneAvailable": "Ainda não há chaves partilhadas consigo. Fale com um administrador.",
+    "requestGrant": "Permita que o agente {{agent}} use a chave \"{{key}}\" do cofre, por favor.",
+    "requestGrantNewAgent": "Gostaria de usar a chave \"{{key}}\" do cofre para um novo agente. Pode autorizar?",
+    "requestHostLimit": "Limite, por favor, os hosts para os quais a chave \"{{key}}\" do cofre pode ser enviada, para que eu a possa usar num agente.",
+    "keysUnavailable": "A lista de chaves guardadas não está disponível para si. Peça o nome da chave a um administrador e escreva {{example}}."
   },
   "Workforce": {
     "advisor": {

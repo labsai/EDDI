@@ -992,7 +992,18 @@
     "createAllAgents": "此字段不知道它属于哪个智能体，因此该密钥会为所有智能体创建。之后请在“密钥”中缩小范围。",
     "literalNudge": "这看起来像以明文输入的密钥。它会被保存到配置、其版本历史和导出文件中。请改为存入保管库并使用引用。",
     "literalStoreInVault": "存入保管库",
-    "literalKeepPlain": "保留为明文"
+    "literalKeepPlain": "保留为明文",
+    "askAdmin": "请联系管理员",
+    "copyRequest": "复制发给管理员的请求",
+    "requestCopied": "请求已复制",
+    "requestCopyFailed": "无法复制请求",
+    "lockedNotGranted": "“{{key}}”仅供特定智能体使用。请向管理员申请访问权限。",
+    "lockedNoHostLimit": "“{{key}}”可能被发送到任意服务器。管理员需要先限制其主机。",
+    "noneAvailable": "还没有与您共享的密钥。请联系管理员。",
+    "requestGrant": "请允许智能体 {{agent}} 使用保管库密钥“{{key}}”。",
+    "requestGrantNewAgent": "我想在新的智能体中使用保管库密钥“{{key}}”。可以批准吗？",
+    "requestHostLimit": "请限制保管库密钥“{{key}}”可发送到的主机，以便我在智能体中使用它。",
+    "keysUnavailable": "您无法查看已存储密钥的列表。请向管理员询问密钥名称，然后输入 {{example}}。"
   },
   "Workforce": {
     "advisor": {

@@ -20,6 +20,7 @@ vi.mock("@eddi/app-kit/hooks/use-auth", () => ({
     logout: () => {},
   }),
   useHasRole: () => true,
+  useCan: () => true,
 }));
 
 function renderActivation(overrides: Partial<Parameters<typeof OperatorActivation>[0]> = {}) {

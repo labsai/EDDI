@@ -896,7 +896,7 @@ A request carrying `vaultKeyName` is the exception: it fails with a clear error 
 
 ### Endpoints
 
-All endpoints are under the base path `/secretstore/secrets`. All endpoints require the `eddi-admin` role.
+All endpoints in this table are under the base path `/secretstore/secrets` and require the `eddi-admin` role. The [key names for agent authors](#key-names-for-agent-authors) are a separate endpoint.
 
 | Method   | Path                         | Description                                            |
 | -------- | ---------------------------- | ------------------------------------------------------ |
@@ -913,6 +913,33 @@ All endpoints are under the base path `/secretstore/secrets`. All endpoints requ
 | `POST`   | `/admin/adopt-master-key?confirm=true` | Make the configured master key the vault's after the previous one was **lost** — never during an unfinished rotation. Lists the tenants that still need a reset |
 
 > **⚠️ Important:** The `GET` endpoints return **metadata only** (`tenantId`, `keyName`, `createdAt`, `lastAccessedAt`, `lastRotatedAt`, `description`, `allowedAgents`, `allowedHosts`; the list endpoint adds `unrestrictedDestination` and `referencedBy`). Secret values are **write-only** — they can be stored and used by the engine but never retrieved via API. The integrity **checksum is not returned over REST**: it is a value keyed to the plaintext, and exposing it would give an offline attacker a target to test guesses against. It is kept internally only for de-duplication and value-match.
+
+### Key names for agent authors
+
+`GET /secretstore/keys` lists the names of the shared vault's keys for whoever builds agents (`eddi-admin` and `eddi-editor`). It is a separate resource: everything under `/secretstore/secrets` stays `eddi-admin` only.
+
+```json
+{
+  "keys": [
+    { "keyName": "anthropic-key", "state": "AVAILABLE", "description": "Shared by all teams" },
+    { "keyName": "billing-key", "state": "AGENT_NOT_GRANTED" },
+    { "keyName": "old-key", "state": "NO_HOST_LIMIT" }
+  ],
+  "lockedHidden": false
+}
+```
+
+| State | Meaning | What an administrator does |
+| --- | --- | --- |
+| `AVAILABLE` | Open to every agent, or granted to the agent in `?agentId=`, and limited to named hosts | Nothing |
+| `AGENT_NOT_GRANTED` | Granted to other agents only | [Adds the agent](#adding-one-agent-to-a-grant) |
+| `NO_HOST_LIMIT` | May be sent to any host | Sets [`allowedHosts`](#destination-allow-list-allowedhosts) |
+
+- It never returns a value, a grant list or a host list. The description comes only with an `AVAILABLE` key.
+- `agentId` counts only if the caller may edit that agent.
+- With [workspaces](workspaces.md) enforced, a non-administrator does not get the locked keys, and `lockedHidden` is `true`.
+- Secrets that users typed into a conversation are never listed, and neither are a space's own secrets, which its members see on the space endpoints.
+- The state is advice for the person choosing a key, not a control. A reference typed by hand is still checked at deploy time and whenever it is resolved, by the rules above.
 
 ### Response Examples
 
@@ -1244,6 +1271,8 @@ The EDDI Manager includes a dedicated **Secrets Admin** page at `/manage/secrets
 - **Add Secret** — dialog with masked password input (eye toggle, `autoComplete="new-password"`)
 - **Delete Secret** — confirmation dialog before permanent deletion
 - **Vault Health** — live status badge showing vault online/offline state
+
+The page itself is for administrators. In the configuration editors, an editor picks from the [key names](#key-names-for-agent-authors) instead. A locked key is not inserted; the picker says why and offers a request text to copy for an administrator.
 
 ### Security
 

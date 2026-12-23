@@ -1,0 +1,161 @@
+/*
+ * Copyright EDDI contributors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package ai.labs.eddi.secrets.rest;
+
+import ai.labs.eddi.configs.descriptors.model.AccessLevel;
+import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
+import ai.labs.eddi.engine.security.spaces.WorkspaceSettings;
+import ai.labs.eddi.secrets.AutoVaultedSecrets;
+import ai.labs.eddi.secrets.ISecretProvider;
+import ai.labs.eddi.secrets.model.SecretMetadata;
+import ai.labs.eddi.secrets.rest.SecretKeyView.State;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.annotation.security.RolesAllowed;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+
+import java.time.Instant;
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+@DisplayName("RestSecretKeys")
+class RestSecretKeysTest {
+
+    private static final String AGENT = "0123456789abcdef01234567";
+    private static final String OTHER_AGENT = "fedcba9876543210fedcba98";
+    private static final List<String> ALL = List.of("*");
+    private static final List<String> HOST = List.of("api.anthropic.com");
+
+    private final ISecretProvider provider = mock(ISecretProvider.class);
+    private final ResourceAccessGuard guard = mock(ResourceAccessGuard.class);
+    private final WorkspaceSettings settings = mock(WorkspaceSettings.class);
+    private final RestSecretKeys rest = new RestSecretKeys(provider, guard);
+
+    @BeforeEach
+    void setUp() {
+        when(provider.isAvailable()).thenReturn(true);
+        when(guard.settings()).thenReturn(settings);
+    }
+
+    @Test
+    @DisplayName("admits administrators and editors, while the store stays admin-only")
+    void roles() {
+        assertEquals(List.of("eddi-admin", "eddi-editor"), List.of(IRestSecretKeys.class.getAnnotation(RolesAllowed.class).value()));
+        assertEquals(List.of("eddi-admin"), List.of(IRestSecretStore.class.getAnnotation(RolesAllowed.class).value()));
+    }
+
+    @Test
+    @DisplayName("a key open to every agent and limited to hosts is available, the others are locked")
+    void states() throws Exception {
+        stored(key("restricted", List.of(OTHER_AGENT), HOST), key("open", ALL, HOST), key("anywhere", ALL, List.of()),
+                key("legacy", null, null));
+
+        assertEquals(List.of(new SecretKeyView("anywhere", State.NO_HOST_LIMIT, null), new SecretKeyView("legacy", State.NO_HOST_LIMIT, null),
+                new SecretKeyView("open", State.AVAILABLE, "note on open"), new SecretKeyView("restricted", State.AGENT_NOT_GRANTED, null)),
+                list(null).keys());
+        assertFalse(list(null).lockedHidden());
+    }
+
+    @Test
+    @DisplayName("a key granted to the asking agent is available, unless it has no host limit")
+    void grantedToAgent() throws Exception {
+        when(guard.hasAccess(AGENT, AccessLevel.EDIT)).thenReturn(true);
+        stored(key("mine", List.of(OTHER_AGENT, AGENT), HOST), key("mine-anywhere", List.of(OTHER_AGENT, AGENT), null));
+
+        assertEquals(List.of(State.AVAILABLE, State.NO_HOST_LIMIT), list(AGENT).keys().stream().map(SecretKeyView::state).toList());
+        assertEquals(State.AGENT_NOT_GRANTED, list(null).keys().getFirst().state());
+    }
+
+    @Test
+    @DisplayName("an agent the caller may not edit counts as no agent")
+    void foreignAgent() throws Exception {
+        when(guard.hasAccess(AGENT, AccessLevel.EDIT)).thenReturn(false);
+        stored(key("theirs", List.of(OTHER_AGENT, AGENT), HOST));
+
+        assertEquals(State.AGENT_NOT_GRANTED, list(AGENT).keys().getFirst().state());
+    }
+
+    @Test
+    @DisplayName("with workspaces enforced an editor does not learn the names of locked keys")
+    void lockedHiddenWhenEnforcing() throws Exception {
+        when(settings.isEnforcing()).thenReturn(true);
+        stored(key("restricted", List.of(OTHER_AGENT), HOST), key("anywhere", ALL, null), key("open", ALL, HOST));
+
+        assertEquals(List.of("open"), list(null).keys().stream().map(SecretKeyView::keyName).toList());
+        assertTrue(list(null).lockedHidden());
+
+        when(guard.isAdmin()).thenReturn(true);
+        assertEquals(3, list(null).keys().size());
+        assertFalse(list(null).lockedHidden());
+    }
+
+    @Test
+    @DisplayName("secrets users typed into a conversation are never listed, not even to their agent's editor")
+    void conversationSecrets() throws Exception {
+        when(guard.hasAccess(AGENT, AccessLevel.EDIT)).thenReturn(true);
+        stored(key(AutoVaultedSecrets.newSlotName(AGENT, "user-1", "token"), List.of(AGENT), HOST), key(AGENT + ".token", List.of(AGENT), HOST),
+                key("open", ALL, HOST));
+
+        assertEquals(List.of("open"), list(AGENT).keys().stream().map(SecretKeyView::keyName).toList());
+    }
+
+    @Test
+    @DisplayName("the JSON carries no agents, hosts or checksum, and only the shared tenant is read")
+    void nothingElseLeaks() throws Exception {
+        stored(key("restricted", List.of(OTHER_AGENT), HOST), key("open", ALL, HOST));
+
+        String json = new ObjectMapper().writeValueAsString(list(null));
+        assertFalse(json.contains(OTHER_AGENT), json);
+        assertFalse(json.contains("anthropic"), json);
+        assertFalse(json.contains("checksum"), json);
+        assertFalse(json.contains("note on restricted"), json);
+        verify(provider).listKeys("default");
+        verify(provider, never()).listKeys("other");
+    }
+
+    @Test
+    @DisplayName("without a vault the answer is 503, and a failing vault is a 500 without details")
+    void failures() throws Exception {
+        when(provider.listKeys(any())).thenThrow(new ISecretProvider.SecretProviderException("jdbc:postgresql://db"));
+        var failed = rest.listKeys(null);
+        assertEquals(500, failed.getStatus());
+        assertFalse(failed.getEntity().toString().contains("jdbc"));
+
+        when(provider.isAvailable()).thenReturn(false);
+        assertEquals(503, rest.listKeys(null).getStatus());
+    }
+
+    @Test
+    @DisplayName("a blank agent id is not looked up")
+    void blankAgent() throws Exception {
+        stored(key("open", ALL, HOST));
+        assertNull(list(" ").keys().stream().filter(k -> k.state() != State.AVAILABLE).findFirst().orElse(null));
+        verify(guard, never()).hasAccess(any(), any());
+    }
+
+    private SecretKeyView.Listing list(String agentId) {
+        var response = rest.listKeys(agentId);
+        assertEquals(200, response.getStatus());
+        return (SecretKeyView.Listing) response.getEntity();
+    }
+
+    private void stored(SecretMetadata... secrets) throws Exception {
+        when(provider.listKeys("default")).thenReturn(List.of(secrets));
+    }
+
+    private static SecretMetadata key(String name, List<String> agents, List<String> hosts) {
+        return new SecretMetadata("default", name, Instant.EPOCH, null, null, "checksum", "note on " + name, agents, hosts);
+    }
+}

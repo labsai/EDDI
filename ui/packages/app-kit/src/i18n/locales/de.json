@@ -992,7 +992,18 @@
     "createAllAgents": "Dieses Feld weiß nicht, zu welchem Agent es gehört, deshalb wird das Secret für alle Agents angelegt. Schränken Sie es anschließend unter Secrets ein.",
     "literalNudge": "Das sieht nach einem im Klartext eingegebenen Secret aus. Es würde in der Konfiguration, ihrem Versionsverlauf und in Exporten gespeichert. Legen Sie es besser im Tresor ab und verweisen Sie darauf.",
     "literalStoreInVault": "Im Tresor ablegen",
-    "literalKeepPlain": "Als Klartext behalten"
+    "literalKeepPlain": "Als Klartext behalten",
+    "askAdmin": "Administrator fragen",
+    "copyRequest": "Anfrage für einen Administrator kopieren",
+    "requestCopied": "Anfrage kopiert",
+    "requestCopyFailed": "Die Anfrage konnte nicht kopiert werden",
+    "lockedNotGranted": "„{{key}}“ ist bestimmten Agenten vorbehalten. Bitten Sie einen Administrator um Zugriff.",
+    "lockedNoHostLimit": "„{{key}}“ könnte an jeden Server gesendet werden. Ein Administrator muss zuerst die erlaubten Hosts einschränken.",
+    "noneAvailable": "Für Sie sind noch keine Schlüssel freigegeben. Wenden Sie sich an einen Administrator.",
+    "requestGrant": "Bitte erlauben Sie dem Agenten {{agent}}, den Vault-Schlüssel „{{key}}“ zu verwenden.",
+    "requestGrantNewAgent": "Ich möchte den Vault-Schlüssel „{{key}}“ für einen neuen Agenten verwenden. Können Sie das freigeben?",
+    "requestHostLimit": "Bitte schränken Sie ein, an welche Hosts der Vault-Schlüssel „{{key}}“ gesendet werden darf, damit ich ihn für einen Agenten verwenden kann.",
+    "keysUnavailable": "Die Liste der gespeicherten Schlüssel ist für Sie nicht verfügbar. Fragen Sie einen Administrator nach dem Namen des Schlüssels und geben Sie {{example}} ein."
   },
   "Workforce": {
     "advisor": {

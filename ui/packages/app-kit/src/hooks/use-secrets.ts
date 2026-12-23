@@ -1,6 +1,7 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   listSecrets,
+  listSecretKeys,
   storeSecret,
   deleteSecret,
   getVaultHealth,
@@ -22,6 +23,8 @@ export const secretKeys = {
   all: ["secrets"] as const,
   list: (tenantId: string) => ["secrets", "list", tenantId] as const,
   health: ["secrets", "health"] as const,
+  /** The author's view of the key names, per agent they are meant for. */
+  keys: (agentId: string) => ["secrets", "keys", agentId] as const,
   /**
    * The dry-run impact of a proposed grant. Keyed on the candidate list itself,
    * so each list is asked about once and editing back to a previous one is
@@ -34,11 +37,21 @@ export const secretKeys = {
 /* ─── Hooks ─── */
 
 /** List secrets for a tenant. */
-export function useSecrets(tenantId: string) {
+export function useSecrets(tenantId: string, options: { enabled?: boolean } = {}) {
   return useQuery({
     queryKey: secretKeys.list(tenantId),
     queryFn: () => listSecrets(tenantId),
-    enabled: !!tenantId,
+    enabled: !!tenantId && (options.enabled ?? true),
+  });
+}
+
+/** The vault's key names for someone who builds agents but does not manage the vault. */
+export function useSecretKeys(agentId: string | undefined, options: { enabled?: boolean } = {}) {
+  return useQuery({
+    queryKey: secretKeys.keys(agentId ?? ""),
+    queryFn: () => listSecretKeys(agentId),
+    enabled: options.enabled ?? true,
+    retry: false,
   });
 }
 

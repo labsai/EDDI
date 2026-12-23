@@ -18,6 +18,7 @@ vi.mock("@eddi/app-kit/hooks/use-auth", () => ({
     logout: () => {},
   }),
   useHasRole: () => true,
+  useCan: () => true,
 }));
 
 /**

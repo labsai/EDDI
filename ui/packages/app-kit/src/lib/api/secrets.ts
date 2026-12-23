@@ -369,6 +369,41 @@ export async function listSecrets(
   return res.json();
 }
 
+/**
+ * Whether an agent author can use a key as it is (`SecretKeyView.State`):
+ * `AGENT_NOT_GRANTED` and `NO_HOST_LIMIT` both need an administrator first.
+ */
+export type SecretKeyState = "AVAILABLE" | "AGENT_NOT_GRANTED" | "NO_HOST_LIMIT";
+
+/** One vault key as an agent author sees it: no agents, no hosts, no value. */
+export interface SecretKeyView {
+  keyName: string;
+  state: SecretKeyState;
+  /** Only on an `AVAILABLE` key. */
+  description?: string | null;
+}
+
+export interface SecretKeyListing {
+  keys: SecretKeyView[];
+  /** Locked keys may exist but were left out, so an unlisted key is not a missing one. */
+  lockedHidden: boolean;
+}
+
+/**
+ * The key names of the shared vault, for whoever builds agents (admin and editor).
+ * With `agentId`, a key granted to that agent counts as available.
+ */
+export async function listSecretKeys(agentId?: string): Promise<SecretKeyListing> {
+  const query = agentId ? `?agentId=${encodeURIComponent(agentId)}` : "";
+  const res = await api.authorizedFetch(`${api.getBaseUrl()}/secretstore/keys${query}`, {
+    headers: api.getAuthHeader(),
+  });
+  if (!res.ok) {
+    await throwVaultError(res, "list vault keys");
+  }
+  return res.json();
+}
+
 /** Store (create or update) a secret. */
 export async function storeSecret(
   tenantId: string,

@@ -992,7 +992,18 @@
     "createAllAgents": "このフィールドはどのエージェントに属するか分からないため、シークレットはすべてのエージェント向けに作成されます。後でシークレット画面で範囲を絞ってください。",
     "literalNudge": "平文で入力されたシークレットのようです。設定、そのバージョン履歴、エクスポートに保存されます。代わりにボールトに保存して参照してください。",
     "literalStoreInVault": "ボールトに保存",
-    "literalKeepPlain": "平文のままにする"
+    "literalKeepPlain": "平文のままにする",
+    "askAdmin": "管理者に依頼",
+    "copyRequest": "管理者への依頼文をコピー",
+    "requestCopied": "依頼文をコピーしました",
+    "requestCopyFailed": "依頼文をコピーできませんでした",
+    "lockedNotGranted": "「{{key}}」は特定のエージェント専用です。管理者にアクセスを依頼してください。",
+    "lockedNoHostLimit": "「{{key}}」は任意のサーバーに送信される可能性があります。先に管理者がホストを制限する必要があります。",
+    "noneAvailable": "共有されているキーはまだありません。管理者に問い合わせてください。",
+    "requestGrant": "エージェント {{agent}} に Vault キー「{{key}}」の使用を許可してください。",
+    "requestGrantNewAgent": "新しいエージェントで Vault キー「{{key}}」を使用したいです。許可していただけますか？",
+    "requestHostLimit": "エージェントで使用できるように、Vault キー「{{key}}」の送信先ホストを制限してください。",
+    "keysUnavailable": "保存済みキーの一覧を表示できません。管理者にキー名を確認し、{{example}} と入力してください。"
   },
   "Workforce": {
     "advisor": {

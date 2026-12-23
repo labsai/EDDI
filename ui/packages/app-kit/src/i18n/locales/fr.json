@@ -1000,7 +1000,18 @@
     "createAllAgents": "Ce champ ne sait pas à quel agent il appartient : le secret est donc créé pour tous les agents. Restreignez-le ensuite dans Secrets.",
     "literalNudge": "Cela ressemble à un secret saisi en clair. Il serait enregistré dans la configuration, son historique de versions et les exports. Stockez-le plutôt dans le coffre et référencez-le.",
     "literalStoreInVault": "Stocker dans le coffre",
-    "literalKeepPlain": "Garder en clair"
+    "literalKeepPlain": "Garder en clair",
+    "askAdmin": "Demander à un administrateur",
+    "copyRequest": "Copier la demande pour un administrateur",
+    "requestCopied": "Demande copiée",
+    "requestCopyFailed": "Impossible de copier la demande",
+    "lockedNotGranted": "« {{key}} » est réservée à certains agents. Demandez l'accès à un administrateur.",
+    "lockedNoHostLimit": "« {{key}} » pourrait être envoyée à n'importe quel serveur. Un administrateur doit d'abord limiter ses hôtes.",
+    "noneAvailable": "Aucune clé n'est encore partagée avec vous. Adressez-vous à un administrateur.",
+    "requestGrant": "Merci d'autoriser l'agent {{agent}} à utiliser la clé « {{key}} » du coffre.",
+    "requestGrantNewAgent": "Je souhaite utiliser la clé « {{key}} » du coffre pour un nouvel agent. Pouvez-vous l'autoriser ?",
+    "requestHostLimit": "Merci de limiter les hôtes auxquels la clé « {{key}} » du coffre peut être envoyée, afin que je puisse l'utiliser pour un agent.",
+    "keysUnavailable": "La liste des clés enregistrées ne vous est pas accessible. Demandez le nom de la clé à un administrateur et saisissez {{example}}."
   },
   "Workforce": {
     "advisor": {

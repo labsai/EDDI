@@ -297,6 +297,7 @@
     "GET /schedulestore/schedules/admin/failed",
     "GET /schedulestore/schedules/{scheduleId}",
     "GET /schedulestore/schedules/{scheduleId}/fires",
+    "GET /secretstore/keys",
     "GET /secretstore/secrets/health",
     "GET /secretstore/secrets/{tenantId}",
     "GET /secretstore/secrets/{tenantId}/{keyName}",

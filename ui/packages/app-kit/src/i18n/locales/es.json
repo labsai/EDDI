@@ -1000,7 +1000,18 @@
     "createAllAgents": "Este campo no sabe a qué agente pertenece, así que el secreto se crea para todos los agentes. Restríngelo después en Secretos.",
     "literalNudge": "Parece un secreto escrito en texto plano. Se guardaría en la configuración, su historial de versiones y las exportaciones. Guárdalo en la bóveda y usa una referencia.",
     "literalStoreInVault": "Guardar en la bóveda",
-    "literalKeepPlain": "Mantener como texto plano"
+    "literalKeepPlain": "Mantener como texto plano",
+    "askAdmin": "Pedir a un administrador",
+    "copyRequest": "Copiar la solicitud para un administrador",
+    "requestCopied": "Solicitud copiada",
+    "requestCopyFailed": "No se pudo copiar la solicitud",
+    "lockedNotGranted": "«{{key}}» está reservada para ciertos agentes. Pida acceso a un administrador.",
+    "lockedNoHostLimit": "«{{key}}» podría enviarse a cualquier servidor. Un administrador debe limitar antes sus hosts.",
+    "noneAvailable": "Todavía no hay claves compartidas con usted. Consulte a un administrador.",
+    "requestGrant": "Permita que el agente {{agent}} use la clave «{{key}}» del almacén, por favor.",
+    "requestGrantNewAgent": "Me gustaría usar la clave «{{key}}» del almacén para un agente nuevo. ¿Puede autorizarlo?",
+    "requestHostLimit": "Limite, por favor, los hosts a los que puede enviarse la clave «{{key}}» del almacén para que pueda usarla en un agente.",
+    "keysUnavailable": "La lista de claves guardadas no está disponible para usted. Pida el nombre de la clave a un administrador y escriba {{example}}."
   },
   "Workforce": {
     "advisor": {

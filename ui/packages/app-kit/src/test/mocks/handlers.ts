@@ -4642,6 +4642,20 @@ function findMockSecret(tenantId: unknown, keyName: unknown): MockSecret | undef
 }
 
 export const secretsHandlers = [
+  // The author's view: names and a state, as `RestSecretKeys` derives it.
+  http.get("*/secretstore/keys", ({ request }) => {
+    const agentId = new URL(request.url).searchParams.get("agentId");
+    const keys = secretsState
+      .filter((s) => s.tenantId === "default")
+      .map((s) => {
+        const open = !s.allowedAgents?.length || s.allowedAgents.includes("*");
+        const granted = open || (agentId !== null && s.allowedAgents.includes(agentId));
+        const state = !granted ? "AGENT_NOT_GRANTED" : s.allowedHosts?.length ? "AVAILABLE" : "NO_HOST_LIMIT";
+        return { keyName: s.keyName, state, ...(state === "AVAILABLE" ? { description: s.description } : {}) };
+      });
+    return HttpResponse.json({ keys, lockedHidden: false });
+  }),
+
   // List secrets (tenant-scoped, no agentId)
   http.get("*/secretstore/secrets/:tenantId", ({ params, request }) => {
     // Skip the health endpoint

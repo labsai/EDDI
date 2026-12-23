@@ -33,7 +33,8 @@ export const EDDI_ROLES: readonly string[] = [ROLE_ADMIN, ROLE_EDITOR, ROLE_USER
  *   `variables.manage`, `groups.*`, `channels.manage`, `triggers.manage`,
  *   `schedules.manage`, `capabilities.read`, `sync.run`, `chat.use`,
  *   `operator.use`, `conversations.monitor`, `alerts.manage`, `feedback.read`,
- *   `modelPrices.read`, `workspaces.read`, `connections.read` — from
+ *   `modelPrices.read`, `workspaces.read`, `connections.read`, `secrets.list`
+ *   (`IRestSecretKeys`: key names, never values or grants) — from
  *   `IRestAgentStore`, `IRestDocumentDescriptorStore`, `IRestWorkflowStore`,
  *   the extension stores, `IRestAgentGroupStore`, `IRestAgentAdministration`,
  *   `IRestDeploymentStore`, `IRestChannelIntegrationStore`,
@@ -116,6 +117,7 @@ export const CAPABILITY_ROLES = {
   "workspaces.manage": [ROLE_ADMIN],
   "teamBudgets.transfer": [ROLE_ADMIN],
   "secrets.manage": [ROLE_ADMIN],
+  "secrets.list": [ROLE_ADMIN, ROLE_EDITOR],
   "logs.read": [ROLE_ADMIN],
   "audit.read": [ROLE_ADMIN],
   "quotas.manage": [ROLE_ADMIN],
