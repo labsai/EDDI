@@ -635,6 +635,22 @@
       "asOf": "2026-11-02",
       "source": "https://aistudio.google.com/docs/pricing",
       "note": "text input price; context-cache storage per hour is not modelled"
+    },
+    {
+      "provider": "gemini",
+      "model": "gemini-embedding-2",
+      "inputPricePer1M": 0.2,
+      "asOf": "2026-11-23",
+      "source": "https://aistudio.google.com/docs/pricing",
+      "note": "embedding model: text input, standard tier; media is priced per unit and is not modelled here"
+    },
+    {
+      "provider": "gemini",
+      "model": "gemini-embedding-001",
+      "inputPricePer1M": 0.15,
+      "asOf": "2026-11-23",
+      "source": "https://aistudio.google.com/docs/pricing",
+      "note": "embedding model: input, standard tier"
     }
   ]
 }
