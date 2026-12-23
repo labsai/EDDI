@@ -22,6 +22,11 @@ The personal and the team document library had a REST API, agent tools and MCP t
 - **The form says that team retention is not applied yet.** It is stored, but this version has no job that deletes a team's documents. The package that adds the job (WP-5b.3) has to change `teamLibraries.retentionHint`.
 - **The workspaces API client moved to `@eddi/app-kit`**, because Workforce now needs the caller's teams. The Manager's module re-exports it.
 
+### Shared code touched
+
+- `@eddi/conversation` keeps the `storageRef` of a sent file on its message. It was dropped there, so *Save to library* never appeared under a sent file.
+- `AccessibleDialog` ignores the `space-y-*` margin of its host, which left a strip of the page uncovered by the backdrop.
+
 ### Not possible with the API as it is
 
 - A document view does not say whether the caller may change it. So Remove and Move are offered on every team document with the note that only the person who added it (or an administrator) can use them, and the refusal is explained.

@@ -25,7 +25,7 @@ export function AttachmentSaveAction({
   const { t } = useTranslation();
   const { data: files } = useConversationFiles(conversationId);
   // The file itself, not a flag: saving takes it off the chat's list, and the
-  // dialog has to outlive that to confirm the save.
+  // open dialog must not depend on it still being there.
   const [saving, setSaving] = useState<ConversationFile | null>(null);
   const file = files?.find((f) => f.storageRef === attachment.storageRef);
 

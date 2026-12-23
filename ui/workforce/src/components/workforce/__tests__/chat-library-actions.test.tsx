@@ -52,7 +52,6 @@ describe("saving a chat's file to the library", () => {
     await user.click(within(dialog).getByTestId("save-to-library-submit"));
     await waitFor(() => expect(screen.queryByTestId("save-to-library-dialog")).not.toBeInTheDocument());
     await waitFor(() => expect(screen.queryByTestId("attachment-save")).not.toBeInTheDocument());
-    // The file left the list before the dialog closed: the confirmation still has to come.
     expect(toast.success).toHaveBeenCalledWith("Saved “document.pdf” to the library");
   });
 
