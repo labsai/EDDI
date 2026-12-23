@@ -55,4 +55,6 @@ split. Conversations without a ceiling behave as before and store nothing.
   a crash cannot separate the two, and turns other clients run on that conversation are not counted.
 - Late spend stays with the record instead of being written into the caller's steps from another turn, so the ceiling
   counts it while the conversation's reported cost does not.
-- If the allowance cannot be stored the delegation is refused; if stored ones cannot be read, model calls go on.
+- If the allowance cannot be stored the delegation is refused; if stored ones cannot be read, model calls go on. A
+  failed read is not repeated for 5 seconds and never made under the lock the turn's parallel tool calls share.
+- A finished delegation whose record cannot be removed is tried once more, so one failed write does not count twice.

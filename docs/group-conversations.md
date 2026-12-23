@@ -1830,7 +1830,10 @@ delegations and settles those of delegations to it.
   `eddi.delegation.allowance-ttl` above the longest turn you expect.
 - Delegations made by a conversation's start turn (`CONVERSATION_START`) are held for that turn only: the
   conversation has no id yet to store an allowance under.
-- If the store cannot be read, model calls go on without counting earlier turns' delegations (a warning is logged).
+- If the store cannot be read, model calls go on without counting earlier turns' delegations (a warning is logged);
+  the read is tried again after 5 seconds.
+- If the store fails twice in a row while a finished delegation is being recorded, later turns count what it cost a
+  second time (a warning is logged), which errs toward stopping early.
 - The charge-back of a continued conversation is the growth of its total between the ownership check and the turn's
   answer, so a turn another client ran on it in between is charged too, which errs toward stopping early.
 

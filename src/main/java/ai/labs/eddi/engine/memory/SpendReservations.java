@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.memory;
 
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -49,6 +50,8 @@ public final class SpendReservations {
     private double heldForDelegationsUsd;
     private int openDelegations;
     private OutstandingDelegations outstandingDelegations;
+    /** Until when a failed read of them is not repeated; null: none failed. */
+    private Instant outstandingPausedUntil;
     /**
      * What running tool loops have spent and not yet recorded; see
      * {@link #trackUnrecorded}.
@@ -75,6 +78,17 @@ public final class SpendReservations {
     /** As remembered, or null before the first read. */
     public synchronized OutstandingDelegations outstandingDelegations() {
         return outstandingDelegations;
+    }
+
+    /**
+     * Notes that a read failed and need not be tried again before {@code until}.
+     */
+    public synchronized void pauseOutstandingReads(Instant until) {
+        outstandingPausedUntil = until;
+    }
+
+    public synchronized boolean outstandingReadsPaused(Instant now) {
+        return outstandingPausedUntil != null && now.isBefore(outstandingPausedUntil);
     }
 
     /** Remembers {@code found} unless a read finished before; returns the first. */

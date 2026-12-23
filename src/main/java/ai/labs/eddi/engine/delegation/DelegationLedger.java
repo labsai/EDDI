@@ -59,6 +59,9 @@ public class DelegationLedger {
     /** Far above any {@code maxDelegationDepth} in use; stops a cycle. */
     private static final int MAX_DEPTH = 20;
 
+    /** How long a turn goes on without asking again after a failed read. */
+    static final Duration READ_PAUSE = Duration.ofSeconds(5);
+
     private static volatile DelegationLedger instance;
 
     private final IDelegationAllowanceStore store;
@@ -102,16 +105,27 @@ public class DelegationLedger {
      * What delegations made before {@code memory} was loaded may still cost it.
      * Read once per loaded conversation, so call it only when a ceiling applies.
      * When the store cannot answer: nothing — a turn does not fail over it, and
-     * {@link #open} refuses new delegations.
+     * {@link #open} refuses new delegations. A failed read is not repeated for
+     * {@link #READ_PAUSE}, and none is made under the {@link SpendReservations}
+     * monitor, where it would stall the turn's parallel tool calls: read before
+     * taking it.
      */
     public static OutstandingDelegations outstanding(IConversationMemory memory) {
         DelegationLedger ledger = instance;
         if (ledger == null || memory == null || memory.getConversationId() == null) {
             return OutstandingDelegations.NONE;
         }
+        SpendReservations live = memory.getSpendReservations();
+        if (live != null && live.outstandingDelegations() == null
+                && (Thread.holdsLock(live) || live.outstandingReadsPaused(ledger.clock.instant()))) {
+            return OutstandingDelegations.NONE;
+        }
         try {
             return ledger.load(memory);
         } catch (RuntimeException e) {
+            if (live != null) {
+                live.pauseOutstandingReads(ledger.clock.instant().plus(READ_PAUSE));
+            }
             LOGGER.warnf("The outstanding delegations of conversation %s could not be read and are not counted now: %s",
                     sanitize(memory.getConversationId()), sanitize(e.getMessage()));
             return OutstandingDelegations.NONE;
@@ -173,23 +187,36 @@ public class DelegationLedger {
 
     /**
      * The callee is done and the caller has charged {@code chargedUsd}, all of it.
+     * When the store fails, one more write is tried: the row must go or carry
+     * {@code chargedUsd}, or later turns count that amount a second time.
      *
      * @return what delegations the callee made may still cost; the row then stays
      *         for them
      */
     public double finished(String id, double chargedUsd) {
-        double[] nested = {0.0};
-        quietly("finish", id, () -> {
+        double nested = 0.0;
+        boolean nothingOwed = false;
+        try {
             for (DelegationAllowance child : store.findByParent(id)) {
-                nested[0] += evaluate(child, 1, false).usd();
+                nested += evaluate(child, 1, false).usd();
             }
-            if (nested[0] > 0.0) {
-                store.letGo(id, chargedUsd, true, clock.instant().plus(ttl));
-            } else {
-                store.delete(id);
-            }
-        });
-        return nested[0];
+            nothingOwed = !(nested > 0.0);
+            close(id, chargedUsd, nothingOwed);
+        } catch (RuntimeException e) {
+            LOGGER.debugf("Finishing delegation allowance %s failed; trying once more: %s", id, sanitize(e.getMessage()));
+            boolean delete = nothingOwed;
+            quietly("finish", id, () -> close(id, chargedUsd, delete));
+        }
+        return nested;
+    }
+
+    /** Deletes the row, or keeps it for what nested delegations may still cost. */
+    private void close(String id, double chargedUsd, boolean delete) {
+        if (delete) {
+            store.delete(id);
+        } else {
+            store.letGo(id, chargedUsd, true, clock.instant().plus(ttl));
+        }
     }
 
     /**

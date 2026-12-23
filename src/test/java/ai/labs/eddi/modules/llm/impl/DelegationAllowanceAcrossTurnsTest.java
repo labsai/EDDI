@@ -9,6 +9,7 @@ import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.api.IConversationService.ConversationResult;
 import ai.labs.eddi.engine.delegation.DelegationAllowance;
 import ai.labs.eddi.engine.delegation.DelegationLedger;
+import ai.labs.eddi.engine.delegation.DelegationStoreException;
 import ai.labs.eddi.engine.delegation.IDelegationAllowanceStore;
 import ai.labs.eddi.engine.delegation.InMemoryDelegationAllowanceStore;
 import ai.labs.eddi.engine.memory.ConversationMemory;
@@ -41,7 +42,10 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -49,6 +53,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.AdditionalAnswers.delegatesTo;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyMap;
@@ -457,6 +462,67 @@ class DelegationAllowanceAcrossTurnsTest {
         assertEquals(0.0, caller.getSpendReservations().heldUsd());
         store.down = false;
         assertTrue(new MemoryDelegationBudget(caller).admit().allowance().getAsDouble() > 0.0);
+    }
+
+    @Test
+    @DisplayName("a failed read of earlier delegations is not repeated at once, never made under the turn's monitor, and tried again later")
+    void failedReadsDoNotStallTheTurn() {
+        timedOut(turn(1), CALLEE, 0.1);
+        ConversationMemory caller = turn(2);
+        var gate = new LlmSpendGate(null, new SimpleMeterRegistry());
+        var reads = new AtomicInteger();
+        var underMonitor = new AtomicInteger();
+        var slow = mock(IDelegationAllowanceStore.class, delegatesTo(store));
+        doAnswer(call -> {
+            reads.incrementAndGet();
+            if (Thread.holdsLock(caller.getSpendReservations())) {
+                underMonitor.incrementAndGet();
+            }
+            return store.findByCaller(call.getArgument(0));
+        }).when(slow).findByCaller(anyString());
+        DelegationLedger.install(ledger(slow));
+
+        store.down = true;
+        for (int i = 0; i < 3; i++) {
+            gate.admit(caller, 0.0, 0.0).close();
+            assertEquals(1.0, left(caller), 1e-9);
+        }
+        assertEquals(1, reads.get());
+        // the pause ends while the next caller waits for the monitor
+        now = now.plusSeconds(60);
+        assertEquals(0.0, caller.getSpendReservations().computeExclusively(() -> DelegationLedger.outstanding(caller).totalUsd()));
+        assertEquals(0, underMonitor.get());
+
+        store.down = false;
+        assertEquals(0.3, left(caller), 1e-9, "1.0 less what the running callee still holds");
+        assertEquals(2, reads.get());
+        assertEquals(0, underMonitor.get());
+    }
+
+    @Test
+    @DisplayName("a store that fails once while a delegation is finished does not make later turns count it twice")
+    void finishIsTriedOnceMore() {
+        for (String broken : List.of("findByParent", "delete")) {
+            var failed = new AtomicBoolean();
+            var flaky = mock(IDelegationAllowanceStore.class, call -> {
+                if (call.getMethod().getName().equals(broken) && failed.compareAndSet(false, true)) {
+                    throw new DelegationStoreException("blip", null);
+                }
+                return delegatesTo(store).answer(call);
+            });
+            DelegationLedger.install(ledger(flaky));
+            ConversationMemory caller = turn(1);
+            var budget = new MemoryDelegationBudget(caller, 0.8);
+            var hold = budget.admit();
+            hold.started(CALLEE);
+            calleeRan(CALLEE, marked(hold), 0.0, 0.3, ConversationState.READY);
+            budget.charge(0.3);
+            hold.finish(0.3);
+
+            assertTrue(failed.get(), broken);
+            assertEquals(1.0, left(turn(2)), 1e-9, broken + ": nothing beyond what the caller's own steps carry");
+            assertTrue(store.rows().isEmpty(), broken);
+        }
     }
 
     @Test
