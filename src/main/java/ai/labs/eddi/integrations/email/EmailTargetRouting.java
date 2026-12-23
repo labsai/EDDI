@@ -237,14 +237,16 @@ public final class EmailTargetRouting {
         List<MailAddress> recipients = new ArrayList<>(mail.to());
         recipients.addAll(mail.cc());
         for (MailAddress recipient : recipients) {
-            String address = recipient.address().toLowerCase(Locale.ROOT);
+            String address = AddressNormalizer.lowerCase(recipient.address());
             int recipientAt = address.lastIndexOf('@');
             if (recipientAt <= 0 || !address.substring(recipientAt + 1).equals(domain)) {
                 continue;
             }
             String recipientLocal = address.substring(0, recipientAt);
             if (recipientLocal.startsWith(local + "+") && recipientLocal.length() > local.length() + 1) {
-                tags.add(recipientLocal.substring(local.length() + 1));
+                // A label, not an address: lower-cased as the names and triggers it is
+                // compared with are.
+                tags.add(recipientLocal.substring(local.length() + 1).toLowerCase(Locale.ROOT));
             }
         }
         return tags;
