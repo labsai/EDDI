@@ -655,8 +655,7 @@ const BODY_KNOWLEDGE_BASES = `Knowledge bases (RAG):
      the step nor a vector store.
 - "Why is my agent not using its knowledge base?" — check those three in order,
   reading the agent, its workflow and its LLM config, and say which one fails.
-  All three right, \`audience: OWNER\`, still nothing in a group, scheduled or
-  delegated conversation: expected, it answers only its owner's own turns.
+  \`audience: OWNER\`: nothing in group, scheduled or delegated turns (by design).
 - "Is it set up correctly?" is answered from the document: which embedding
   provider and model, and which vector store. Report what you actually checked.
   A \`storeType\` of \`in-memory\` (the default) is dev/test only: it loses every
