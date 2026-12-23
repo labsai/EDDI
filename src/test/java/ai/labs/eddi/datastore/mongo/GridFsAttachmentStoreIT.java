@@ -5,6 +5,7 @@
 package ai.labs.eddi.datastore.mongo;
 
 import ai.labs.eddi.configs.groups.model.GroupConversation;
+import ai.labs.eddi.engine.attachments.IAttachmentStore.OwnerRef;
 import ai.labs.eddi.configs.groups.mongo.GroupConversationStore;
 import ai.labs.eddi.configs.migration.IMigrationLogStore;
 import ai.labs.eddi.configs.migration.MigrationLogStore;
@@ -28,6 +29,7 @@ import ai.labs.eddi.engine.attachments.PdfLikeStream;
 import ai.labs.eddi.engine.attachments.QuotaMode;
 import ai.labs.eddi.engine.attachments.QuotaReservationContract;
 import ai.labs.eddi.engine.attachments.StreamingAttachmentStoreContract;
+import ai.labs.eddi.engine.attachments.TeamLibraryPolicy;
 import ai.labs.eddi.engine.attachments.blob.BlobBackendSelector;
 import ai.labs.eddi.engine.attachments.blob.FaultInjectingBlobBackend;
 import com.mongodb.client.MongoCollection;
@@ -41,6 +43,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import jakarta.enterprise.inject.Instance;
+
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
@@ -50,6 +54,8 @@ import java.util.Date;
 import java.util.List;
 import java.util.Set;
 
+import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.mock;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -86,6 +92,8 @@ class GridFsAttachmentStoreIT extends MongoTestBase
         ownerChanged = new RecordingEvent<>();
         store.ownerChangedEvent = ownerChanged;
         setLibraryLimits(LibraryStoreSupport.Limits.defaults());
+        setTeamLibraryLimits(LibraryStoreSupport.DEFAULT_MAX_PER_TEAM, LibraryStoreSupport.DEFAULT_MAX_TOTAL_BYTES_PER_TEAM);
+        setTeamLibraryPolicy(null);
         store.ensureIndexes();
         store.ensureLineageIndexes();
         store.ensureLibraryIndexes();
@@ -138,6 +146,21 @@ class GridFsAttachmentStoreIT extends MongoTestBase
     private GroupConversationStore groupConversations;
     private RecordingEvent<AttachmentRootDeleted> rootDeleted;
     private RecordingEvent<AttachmentOwnerChanged> ownerChanged;
+
+    @Override
+    @SuppressWarnings("unchecked")
+    public void setTeamLibraryPolicy(TeamLibraryPolicy policy) {
+        Instance<TeamLibraryPolicy> instance = mock(Instance.class);
+        when(instance.isResolvable()).thenReturn(policy != null);
+        when(instance.get()).thenReturn(policy);
+        store.teamLibraryPolicy = instance;
+    }
+
+    @Override
+    public void setTeamLibraryLimits(long maxPerTeam, long maxTotalBytesPerTeam) {
+        store.teamLibraryMaxPerTeam = maxPerTeam;
+        store.teamLibraryMaxTotalBytesPerTeam = maxTotalBytesPerTeam;
+    }
 
     @Override
     public void setLibraryLimits(LibraryStoreSupport.Limits limits) {
@@ -478,6 +501,166 @@ class GridFsAttachmentStoreIT extends MongoTestBase
         assertEquals(olderRef, retried, "the bytes are those of the older version");
         assertTrue(store.listDerived(root, Derivation.Kind.TEXT_PART, OWNER).stream().map(IAttachmentStore.Attachment::storageRef).toList()
                 .contains(newerRef), "the version stored after it is not this call's to delete");
+    }
+
+    @Test
+    @DisplayName("a grant that stalled past its lease does not land on a document another node has moved meanwhile")
+    void aGrantIsNotWrittenAfterATakeoverMovedTheDocument() throws Exception {
+        String root = fileOf("team secret");
+        store.promote(root, ORIGIN, LIB_MINE, library("handbook"));
+        store.moveOwner(root, LIB_KEY, new OwnerRef(OwnerScope.TEAM, LIB_TEAM_KEY, null));
+        boolean[] takenOver = new boolean[1];
+        GridFsAttachmentStore stalled = new GridFsAttachmentStore(getDatabase()) {
+            @Override
+            boolean holdsAll(List<String[]> held) {
+                boolean holds = super.holdsAll(held);
+                if (!takenOver[0]) {
+                    takenOver[0] = true;
+                    // The lease runs out after the check, and another node moves the document.
+                    getDatabase().getCollection(GridFsAttachmentStore.LOCKS_COLLECTION).updateMany(new Document(),
+                            Updates.set("expiresAt", new Date(0)));
+                    try {
+                        store.moveOwner(root, LIB_TEAM_KEY, new OwnerRef(OwnerScope.TEAM, LIB_OTHER_TEAM_KEY, null));
+                    } catch (IAttachmentStore.AttachmentStoreException e) {
+                        throw new AssertionError(e);
+                    }
+                }
+                return holds;
+            }
+        };
+
+        assertThrows(IAttachmentStore.AttachmentNotFoundException.class,
+                () -> stalled.grantAccessIfOwnedBy(root, LIB_GRANTEE, LIB_TEAM_KEY));
+
+        assertTrue(takenOver[0], "the move ran inside the grant");
+        assertThrows(IAttachmentStore.AttachmentStoreException.class, () -> store.load(root, LIB_GRANTEE), "no grant was written");
+        assertEquals(0, getDatabase().getCollection(GridFsAttachmentStore.GRANTS_COLLECTION)
+                .countDocuments(Filters.eq("conversationId", LIB_GRANTEE)));
+    }
+
+    @Test
+    @DisplayName("a repeated team add that stalled past its lease writes nothing on a document moved meanwhile")
+    void aRepeatedAddDoesNotWriteToADocumentThatMovedOn() throws Exception {
+        String root = fileOf("for the team");
+        store.storeDerived("page".getBytes(StandardCharsets.UTF_8), "text/plain", "u1.txt",
+                Derivation.of(root, Derivation.Kind.TEXT_PART, "u1"), ORIGIN);
+        rejectGrantRows(true);
+        try {
+            assertThrows(RuntimeException.class,
+                    () -> store.promote(root, ORIGIN, teamAdd(LIB_TEAM_KEY, "alice"), library("handbook")));
+        } finally {
+            rejectGrantRows(false);
+        }
+        boolean[] takenOver = new boolean[1];
+        var grants = getDatabase().getCollection(GridFsAttachmentStore.GRANTS_COLLECTION);
+        GridFsAttachmentStore stalled = new GridFsAttachmentStore(getDatabase()) {
+            @Override
+            boolean holdsAll(List<String[]> held) {
+                boolean holds = super.holdsAll(held);
+                if (!takenOver[0]) {
+                    takenOver[0] = true;
+                    getDatabase().getCollection(GridFsAttachmentStore.LOCKS_COLLECTION).updateMany(new Document(),
+                            Updates.set("expiresAt", new Date(0)));
+                    try {
+                        store.moveOwner(root, LIB_TEAM_KEY, new OwnerRef(OwnerScope.TEAM, LIB_OTHER_TEAM_KEY, null));
+                    } catch (IAttachmentStore.AttachmentStoreException e) {
+                        throw new AssertionError(e);
+                    }
+                    grants.deleteMany(new Document());
+                }
+                return holds;
+            }
+        };
+
+        assertThrows(IAttachmentStore.AttachmentNotFoundException.class,
+                () -> stalled.promote(root, ORIGIN, teamAdd(LIB_TEAM_KEY, "alice"), library("x")));
+
+        assertTrue(takenOver[0], "the move ran inside the repeated add");
+        assertEquals(0, grants.countDocuments(), "no grant row was written");
+        assertEquals(0, getDatabase().getCollection("attachments.files").countDocuments(
+                Filters.and(Filters.exists("metadata.rootRef"), Filters.ne("metadata.ownerKey", LIB_OTHER_TEAM_KEY))),
+                "the views stay with the new owner");
+    }
+
+    /** Every insert of a grant row fails while {@code reject} is on. */
+    private static void rejectGrantRows(boolean reject) {
+        var database = getDatabase();
+        if (!database.listCollectionNames().into(new ArrayList<>()).contains(GridFsAttachmentStore.GRANTS_COLLECTION)) {
+            database.createCollection(GridFsAttachmentStore.GRANTS_COLLECTION);
+        }
+        database.runCommand(new Document("collMod", GridFsAttachmentStore.GRANTS_COLLECTION).append("validator",
+                reject ? new Document("never", new Document("$exists", true)) : new Document()));
+    }
+
+    private String fileOf(String content) throws Exception {
+        return store.store(content.getBytes(StandardCharsets.UTF_8), "text/plain", "f.txt", ORIGIN, "default", null).storageRef();
+    }
+
+    private static LibraryMeta library(String slug) {
+        return new LibraryMeta(slug, slug, null, null);
+    }
+
+    private static OwnerRef teamAdd(String teamKey, String contributor) {
+        return new OwnerRef(OwnerScope.TEAM, teamKey, contributor);
+    }
+
+    @Test
+    @DisplayName("a team add that moved the file and then failed is finished by the same add again, and by no other")
+    void aHalfDoneTeamAddIsFinishedByTheSameAdd() throws Exception {
+        String root = fileOf("for the team");
+        rejectGrantRows(true);
+        try {
+            assertThrows(RuntimeException.class,
+                    () -> store.promote(root, ORIGIN, teamAdd(LIB_TEAM_KEY, "alice"), library("handbook")));
+        } finally {
+            rejectGrantRows(false);
+        }
+        assertTrue(store.getLibraryEntry(LIB_TEAM_KEY, root).isPresent(), "the move happened");
+        int changesBefore = ownerChanges().size();
+
+        for (Object[] other : new Object[][]{{ORIGIN, teamAdd(LIB_TEAM_KEY, "bob")}, {LIB_STRANGER, teamAdd(LIB_TEAM_KEY, "alice")},
+                {ORIGIN, teamAdd(LIB_OTHER_TEAM_KEY, "alice")}, {ORIGIN, LIB_MINE}}) {
+            var refused = assertThrows(IAttachmentStore.AttachmentAccessDeniedException.class,
+                    () -> store.promote(root, (String) other[0], (OwnerRef) other[1], library("x")));
+            assertTrue(refused.getMessage().contains("in a library already"), refused.getMessage());
+        }
+
+        assertTrue(store.unfinishedTeamAdd(root, ORIGIN, teamAdd(LIB_TEAM_KEY, "alice")).isPresent());
+        assertTrue(store.unfinishedTeamAdd(root, ORIGIN, teamAdd(LIB_TEAM_KEY, "bob")).isEmpty());
+        assertTrue(store.unfinishedTeamAdd(root, LIB_STRANGER, teamAdd(LIB_TEAM_KEY, "alice")).isEmpty());
+        var added = store.promote(root, ORIGIN, teamAdd(LIB_TEAM_KEY, "alice"), library("another"));
+
+        assertEquals("handbook", added.slug(), "what the first attempt stored");
+        assertArrayEquals("for the team".getBytes(StandardCharsets.UTF_8), store.load(root, ORIGIN));
+        assertEquals(1, getDatabase().getCollection(GridFsAttachmentStore.GRANTS_COLLECTION)
+                .countDocuments(Filters.eq("conversationId", ORIGIN)), "the grant row");
+        assertEquals(changesBefore + 1, ownerChanges().size(), "the owner change is announced");
+        assertThrows(IAttachmentStore.AttachmentAccessDeniedException.class,
+                () -> store.promote(root, ORIGIN, teamAdd(LIB_TEAM_KEY, "alice"), library("x")), "a finished add is not repeated");
+        assertTrue(store.unfinishedTeamAdd(root, ORIGIN, teamAdd(LIB_TEAM_KEY, "alice")).isEmpty());
+    }
+
+    @Test
+    @DisplayName("a half-done team add of a document removed or moved since is not finished")
+    void aHalfDoneTeamAddOfARemovedDocumentStaysRefused() throws Exception {
+        String root = fileOf("for the team");
+        rejectGrantRows(true);
+        try {
+            assertThrows(RuntimeException.class,
+                    () -> store.promote(root, ORIGIN, teamAdd(LIB_TEAM_KEY, "alice"), library("handbook")));
+        } finally {
+            rejectGrantRows(false);
+        }
+        store.softRemove(LIB_TEAM_KEY, root, Instant.now());
+        assertThrows(IAttachmentStore.AttachmentAccessDeniedException.class,
+                () -> store.promote(root, ORIGIN, teamAdd(LIB_TEAM_KEY, "alice"), library("x")), "removed");
+        store.restore(LIB_TEAM_KEY, root);
+        assertThrows(IAttachmentStore.AttachmentAccessDeniedException.class,
+                () -> store.promote(root, ORIGIN, teamAdd(LIB_TEAM_KEY, "alice"), library("x")), "removed and restored");
+        store.moveOwner(root, LIB_TEAM_KEY, new OwnerRef(OwnerScope.TEAM, LIB_OTHER_TEAM_KEY, null));
+        store.moveOwner(root, LIB_OTHER_TEAM_KEY, new OwnerRef(OwnerScope.TEAM, LIB_TEAM_KEY, null));
+        assertThrows(IAttachmentStore.AttachmentAccessDeniedException.class,
+                () -> store.promote(root, ORIGIN, teamAdd(LIB_TEAM_KEY, "alice"), library("x")), "moved away and back");
     }
 
     @Test

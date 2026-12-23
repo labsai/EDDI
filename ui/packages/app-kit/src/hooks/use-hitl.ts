@@ -24,6 +24,7 @@ import {
 import { submitHumanInput, type GroupConversation } from "../lib/api/groups";
 import { patchQueries, restoreQueries } from "../lib/optimistic";
 import { clearChatPause } from "./use-chat";
+import { useCan } from "./use-auth";
 
 // A conversation resumed or cancelled here may be the one the (persistent,
 // app-wide) chat panel or drawer is showing. Neither reloads on its own, so
@@ -50,12 +51,18 @@ export function isPendingApprovalsCapped(
   return (list?.length ?? 0) >= limit;
 }
 
-/** Pending approvals for regular (1:1) conversations. */
+/**
+ * Pending approvals for regular (1:1) conversations. Asked only by a role the
+ * endpoint admits (`approvals.decide`): a dedicated `eddi-viewer` polled it
+ * every ten seconds on every Manager page and got 403 each time.
+ */
 export function usePendingApprovals(limit = PENDING_APPROVALS_LIMIT) {
+  const mayList = useCan("approvals.decide");
   return useQuery({
     queryKey: ["pending-approvals", { limit }],
     queryFn: () => listPendingApprovals(limit),
     refetchInterval: 10_000,
+    enabled: mayList,
   });
 }
 
@@ -64,13 +71,16 @@ export function usePendingApprovals(limit = PENDING_APPROVALS_LIMIT) {
  * the backend's `GET /groups/pending-approvals` (no per-group fan-out). The
  * backend returns a plain, `limit`-capped list with no truncation flag of its
  * own; `truncated` is a client-side heuristic (result count reached `limit`)
- * and can false-positive when the true count is exactly `limit`.
+ * and can false-positive when the true count is exactly `limit`. Asked only by
+ * a role the endpoint admits (`approvals.decide`), like the 1:1 list.
  */
 export function useAllGroupPendingApprovals(limit = 200) {
+  const mayList = useCan("approvals.decide");
   const query = useQuery({
     queryKey: ["all-group-pending-approvals", { limit }],
     queryFn: () => listAllGroupPendingApprovals(limit),
     refetchInterval: 10_000,
+    enabled: mayList,
   });
   return {
     data: query.data,

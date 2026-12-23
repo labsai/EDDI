@@ -84,14 +84,22 @@ class EmailControlTest {
         }
 
         @Test
-        void anUnknownSignValueReadsAsTrueFromTheStore() throws Exception {
-            // A stored document with a value this version does not know still loads.
-            assertEquals(EmailControl.SignMode.TRUE,
+        void anUnknownSignValueReadsAsRequiredFromTheStore() throws Exception {
+            // A stored document with a value this version does not know still loads, and
+            // fails closed: never as the one mode that may send unsigned.
+            assertEquals(EmailControl.SignMode.REQUIRED,
                     MAPPER.readValue("{\"smime\":{\"sign\":\"sometimes\"}}", EmailControl.class).getSmime().getSign());
-            assertEquals(EmailControl.SignMode.TRUE, MAPPER.readValue("{\"smime\":{\"sign\":7}}", EmailControl.class).getSmime().getSign());
+            assertEquals(EmailControl.SignMode.REQUIRED, MAPPER.readValue("{\"smime\":{\"sign\":7}}", EmailControl.class).getSmime().getSign());
             var read = MAPPER.readValue("{\"name\":\"m\",\"channelType\":\"email\",\"emailControl\":{\"smime\":{\"sign\":{\"x\":1},"
                     + "\"connection\":\"cert\"}}}", ChannelIntegrationConfiguration.class);
-            assertEquals(EmailControl.SignMode.TRUE, read.getEmailControl().getSmime().getSign());
+            assertEquals(EmailControl.SignMode.REQUIRED, read.getEmailControl().getSmime().getSign());
+            assertTrue(EmailChannelSettings.from(read).wantsSignature(), "mail that cannot be signed is held, not sent unsigned");
+            // With no signing connection named, the document no longer validates: the
+            // poller
+            // refuses it until the integration is saved again.
+            var unnamed = email(trigger(), MAPPER.readValue("{\"smime\":{\"sign\":\"sometimes\"}}", EmailControl.class));
+            assertTrue(EmailChannelSettings.validate(unnamed).stream().anyMatch(error -> error.contains("'required' needs")),
+                    EmailChannelSettings.validate(unnamed).toString());
             assertEquals("cert", read.getEmailControl().getSmime().getConnection(), "the fields after it are still read");
         }
 
@@ -105,6 +113,50 @@ class EmailControlTest {
                     "{\"name\":\"m\",\"channelType\":\"email\",\"emailControl\":{\"smime\":{\"sign\":\"yes\"}}}"
                             .getBytes(StandardCharsets.UTF_8),
                     ChannelIntegrationConfiguration.class));
+        }
+
+        @Test
+        void minimumKeyIsAJsonCreatorSoJackson3ReadsEveryAcceptedSpelling() throws Exception {
+            var creator = EmailControl.MinimumKey.class.getMethod("fromJson", Object.class).getAnnotation(JsonCreator.class);
+            assertNotNull(creator, "Jackson 3 binds REST bodies through the creator");
+            assertEquals(EmailControl.MinimumKey.STRONG, EmailControl.MinimumKey.fromJson(" Strong "));
+        }
+
+        @Test
+        void minimumKeyIsAnyOrStrongAndAbsentByDefault() throws Exception {
+            var strong = new EmailControl(new EmailControl.Smime(EmailControl.SignMode.TRUE, "cert", EmailControl.MinimumKey.STRONG));
+            assertEquals("{\"smime\":{\"sign\":true,\"connection\":\"cert\",\"minimumKey\":\"strong\"}}", MAPPER.writeValueAsString(strong));
+            assertEquals(EmailControl.MinimumKey.STRONG,
+                    MAPPER.readValue("{\"smime\":{\"minimumKey\":\"Strong\"}}", EmailControl.class).getSmime().getMinimumKey());
+            assertEquals(EmailControl.MinimumKey.ANY,
+                    MAPPER.readValue("{\"smime\":{\"minimumKey\":\"any\"}}", EmailControl.class).getSmime().getMinimumKey());
+            assertNull(MAPPER.readValue("{\"smime\":{\"sign\":true}}", EmailControl.class).getSmime().getMinimumKey());
+            assertEquals(EmailControl.MinimumKey.ANY,
+                    EmailChannelSettings.from(trigger(), smime(EmailControl.SignMode.TRUE, "cert")).smimeMinimumKey(),
+                    "absent reads as any: everything accepted before the field existed");
+            assertEquals(EmailControl.MinimumKey.STRONG, EmailChannelSettings.from(trigger(), strong).smimeMinimumKey());
+        }
+
+        @Test
+        void anUnknownMinimumKeyKeepsTheFloorFromTheStoreAndIsARestBadRequest() throws Exception {
+            assertEquals(EmailControl.MinimumKey.STRONG,
+                    MAPPER.readValue("{\"smime\":{\"minimumKey\":\"p384\"}}", EmailControl.class).getSmime().getMinimumKey());
+            assertEquals(EmailControl.MinimumKey.STRONG, MAPPER.readValue("{\"smime\":{\"minimumKey\":3072}}", EmailControl.class).getSmime()
+                    .getMinimumKey());
+            var parser = new StrictConfigurationParser(MAPPER);
+            assertThrows(BadRequestException.class,
+                    () -> parser.parse("{\"name\":\"m\",\"channelType\":\"email\",\"emailControl\":{\"smime\":{\"minimumKey\":\"weak\"}}}",
+                            ChannelIntegrationConfiguration.class));
+        }
+
+        @Test
+        void copyKeepsTheMinimumKey() {
+            var original = new EmailControl(new EmailControl.Smime(EmailControl.SignMode.TRUE, "cert", EmailControl.MinimumKey.STRONG));
+            var copy = original.copy();
+            assertEquals(EmailControl.MinimumKey.STRONG, copy.getSmime().getMinimumKey());
+            assertEquals(original, copy);
+            assertFalse(original.equals(new EmailControl(new EmailControl.Smime(EmailControl.SignMode.TRUE, "cert"))),
+                    "the minimum is part of equality");
         }
 
         @Test
@@ -374,5 +426,16 @@ class EmailControlTest {
                     .warnings(EmailChannelSettings.from(email(conversation(), review(EmailControl.ReplyReview.EXTERNAL, "contoso.com"))));
             assertFalse(withDomains.contains(EmailChannelSettings.WARNING_REPLY_REVIEW_NO_INTERNAL_DOMAINS));
         }
+    }
+    @Test
+    void copyDoesNotShareTheSendOutRecipientList() {
+        var recipients = new ArrayList<>(List.of("a@x.com", "b@x.com"));
+        var control = new EmailControl()
+                .withSendOut(new EmailControl.SendOut(true, recipients, null, null, null, null, null, null), null);
+
+        control.copy().getSendOut().outboundRecipients().clear();
+        control.withSendOut(control.getSendOut(), null).getSendOut().outboundRecipients().clear();
+
+        assertEquals(List.of("a@x.com", "b@x.com"), control.getSendOut().outboundRecipients());
     }
 }

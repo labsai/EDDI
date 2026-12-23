@@ -5,9 +5,13 @@
 package ai.labs.eddi.engine.runtime.internal;
 
 import ai.labs.eddi.datastore.IResourceStore;
+import ai.labs.eddi.engine.documents.library.DocumentLibrarySchedules;
+import ai.labs.eddi.engine.audit.checkpoint.AuditCheckpointSchedules;
 import ai.labs.eddi.engine.continuation.ConversationContinuations;
 import ai.labs.eddi.engine.health.HealthSchedules;
 import ai.labs.eddi.engine.hitl.HitlSchedules;
+import ai.labs.eddi.engine.org.OrgJobs;
+import ai.labs.eddi.engine.org.OrgPropagation;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration;
 import ai.labs.eddi.engine.schedule.model.ScheduleConfiguration.FireStatus;
@@ -284,6 +288,10 @@ public class SchedulePollerService {
     @Scheduled(every = "${eddi.schedule.poll-interval:15s}", identity = "schedule-poller",
                concurrentExecution = Scheduled.ConcurrentExecution.SKIP)
     void pollDueSchedules() {
+        OrgJobs.run("job:SchedulePollerService.pollDueSchedules", () -> pollDueSchedulesBound());
+    }
+
+    private void pollDueSchedulesBound() {
         if (!schedulingEnabled || stopping) {
             return;
         }
@@ -377,6 +385,10 @@ public class SchedulePollerService {
     @Scheduled(every = "${eddi.schedule.fire-log-prune-interval:1h}", identity = "schedule-fire-log-prune",
                concurrentExecution = Scheduled.ConcurrentExecution.SKIP)
     void pruneFireLogs() {
+        OrgJobs.run("job:SchedulePollerService.pruneFireLogs", () -> pruneFireLogsBound());
+    }
+
+    private void pruneFireLogsBound() {
         if (!schedulingEnabled || fireLogRetention == null || fireLogRetention.isZero() || fireLogRetention.isNegative()) {
             return;
         }
@@ -550,7 +562,8 @@ public class SchedulePollerService {
         InFlightFire fire = new InFlightFire();
         FutureTask<Void> task = new FutureTask<>(() -> {
             try {
-                fireClaimedSchedule(schedule);
+                // a background fire: per item once the schedule carries its org (plan §7.4)
+                OrgJobs.run("job:SchedulePollerService.fire", () -> fireClaimedSchedule(schedule));
             } finally {
                 fire.finish();
             }
@@ -1060,8 +1073,12 @@ public class SchedulePollerService {
             rearmHitlTimeout(schedule);
             return;
         }
-        if (HealthSchedules.isRollup(schedule.getMetadata())) {
-            rearmHealthRollup(schedule);
+        if (AuditCheckpointSchedules.isServerOwned(schedule)) {
+            rearmAuditCheckpoint(schedule);
+            return;
+        }
+        if (HealthSchedules.isRollup(schedule.getMetadata()) || DocumentLibrarySchedules.isReaper(schedule.getMetadata())) {
+            rearmHeartbeat(schedule);
             return;
         }
         int newFailCount = schedule.getFailCount() + 1;
@@ -1106,6 +1123,22 @@ public class SchedulePollerService {
     }
 
     /**
+     * A lapsed claim or failed fire of the audit checkpoint heartbeat goes back to
+     * PENDING at a fixed interval and is never dead-lettered, whatever the
+     * {@code max-retries} count says. A run that ignored the watchdog interrupt
+     * reports nothing, and each lapse would otherwise count toward the dead letter:
+     * the heartbeat would stop for good, with nobody told, and entries would go
+     * uncovered until someone re-enabled it ({@link AuditCheckpointSchedules}).
+     */
+    private void rearmAuditCheckpoint(ScheduleConfiguration schedule) throws IResourceStore.ResourceStoreException {
+        Instant retryAt = Instant.now().plusSeconds(Math.max(1L, (long) backoffBaseSeconds));
+        scheduleStore.markSkipped(schedule.getId(), schedule.getFireId(), retryAt);
+        fireFailedCounter.increment();
+        LOGGER.warnf("[SCHEDULE] Audit checkpoint heartbeat (id=%s) did not report an outcome — re-armed for %s, never dead-lettered",
+                schedule.getId(), retryAt);
+    }
+
+    /**
      * A failed Agent Health rollup pass is re-armed at its next heartbeat, not
      * retried toward a dead letter. Its failures are the queue's, not the
      * schedule's (a health store briefly unavailable, a pass past the fire
@@ -1113,15 +1146,19 @@ public class SchedulePollerService {
      * five in a row stopped all daily rows until an administrator retried the
      * system schedule by hand, restarts included. Every attempt stays visible as a
      * FAILED fire log.
+     * <p>
+     * The document library reaper is re-armed the same way: one document that
+     * cannot be deleted would otherwise dead-letter it, and retention would stop
+     * for every other document.
      */
-    private void rearmHealthRollup(ScheduleConfiguration schedule) throws IResourceStore.ResourceStoreException {
+    private void rearmHeartbeat(ScheduleConfiguration schedule) throws IResourceStore.ResourceStoreException {
         long seconds = schedule.getHeartbeatIntervalSeconds() != null && schedule.getHeartbeatIntervalSeconds() > 0
                 ? schedule.getHeartbeatIntervalSeconds()
                 : 300L;
         Instant retryAt = Instant.now().plusSeconds(seconds);
         scheduleStore.markSkipped(schedule.getId(), schedule.getFireId(), retryAt);
         fireFailedCounter.increment();
-        LOGGER.warnf("[SCHEDULE] Agent Health rollup pass failed (schedule %s) — re-armed for %s", schedule.getId(), retryAt);
+        LOGGER.warnf("[SCHEDULE] '%s' pass failed (schedule %s) — re-armed for %s", schedule.getName(), schedule.getId(), retryAt);
     }
 
     private ZoneId resolveTimeZone(String timeZone) {
@@ -1180,13 +1217,14 @@ public class SchedulePollerService {
         AtomicBoolean endedInterrupted = new AtomicBoolean();
         ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
         try {
-            Future<ScheduleFireLog> future = executor.submit(() -> {
+            // a manual fire: the requester's org carries on to the fire thread (plan §6.3)
+            Future<ScheduleFireLog> future = executor.submit(OrgPropagation.wrap(() -> {
                 try {
                     return fire.call();
                 } finally {
                     endedInterrupted.set(Thread.interrupted());
                 }
-            });
+            }));
             try {
                 ScheduleFireLog log = future.get(Math.max(bound.toMillis(), 1L), TimeUnit.MILLISECONDS);
                 restoreInterrupt(endedInterrupted.get());

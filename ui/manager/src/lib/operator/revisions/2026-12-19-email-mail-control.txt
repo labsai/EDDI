@@ -1,0 +1,1 @@
+Can read the effective policy summary of an email integration (GET /channelstore/channels/{id}/email-policy) and points to the email-integration docs page for the Manager Mail control tab and send-out; it changes none of them.

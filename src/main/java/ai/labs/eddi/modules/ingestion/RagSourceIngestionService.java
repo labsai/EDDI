@@ -7,8 +7,10 @@ package ai.labs.eddi.modules.ingestion;
 import ai.labs.eddi.configs.rag.IRagStore;
 import ai.labs.eddi.configs.rag.model.IngestionSource;
 import ai.labs.eddi.configs.rag.model.KnowledgeBaseStorage;
+import ai.labs.eddi.configs.rag.model.MediaModality;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.datastore.IResourceStore;
+import ai.labs.eddi.engine.org.OrgJobs;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
 import ai.labs.eddi.engine.org.OrgPropagation;
 import ai.labs.eddi.engine.runtime.internal.CronParser;
@@ -54,6 +56,7 @@ import java.util.concurrent.Semaphore;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 
 /**
  * Runs a knowledge base's ingestion sources, on demand or on a cron, and keeps
@@ -136,6 +139,7 @@ public class RagSourceIngestionService {
         this.jsonSerialization = jsonSerialization;
         // Asked again by every run under its claim, for the store it acquired.
         pipeline.useRemovalGate(this::requireNoConflictAt);
+        pipeline.useMediaPolicy(this::currentMediaPermit);
     }
 
     /**
@@ -825,7 +829,9 @@ public class RagSourceIngestionService {
         capped.setType(source.getType());
         capped.setWeb(source.getWeb());
         capped.setUpload(source.getUpload());
+        capped.setSitemap(source.getSitemap());
         capped.setGoogleDrive(source.getGoogleDrive());
+        capped.setMicrosoft365Files(source.getMicrosoft365Files());
         capped.setCron(null);
 
         var settings = new IngestionSource.IngestionSettings();
@@ -834,6 +840,10 @@ public class RagSourceIngestionService {
         settings.setMaxBytesPerPage(original.getMaxBytesPerPage());
         settings.setTombstoneAfterMissedRuns(original.getTombstoneAfterMissedRuns());
         settings.setMaxSegmentsPerRun(original.getMaxSegmentsPerRun());
+        settings.setFullResyncEveryDays(original.getFullResyncEveryDays());
+        // So the preview projects the cost the run would have.
+        settings.setCostPerThousandSegments(original.getCostPerThousandSegments());
+        settings.setCostPerMillionTokens(original.getCostPerMillionTokens());
         settings.setTimeBudgetMinutes(Math.min(original.timeBudgetMinutesOrDefault(), PREVIEW_TIME_BUDGET_MINUTES));
         capped.setSettings(settings);
         return capped;
@@ -894,6 +904,21 @@ public class RagSourceIngestionService {
             continuations.disarm(ragConfigId, sourceIdOf(source));
         }
         return true;
+    }
+
+    /**
+     * Forgets where a source's change feed resumes, so its next run lists it in
+     * full and reconciles deletions. The caller is expected to have checked EDIT
+     * access.
+     *
+     * <p>
+     * Under the run claim, like {@link #purge}: a run in flight would otherwise
+     * write its next checkpoint straight back over the reset.
+     *
+     * @return false when a run holds the source, and nothing was reset
+     */
+    public boolean resetCursors(String ragConfigId, RagConfiguration knowledgeBase, IngestionSource source) {
+        return pipeline.resetCursors(ragConfigId, knowledgeBase, source);
     }
 
     /**
@@ -961,7 +986,7 @@ public class RagSourceIngestionService {
         if (!source.isEnabled()) {
             return IngestionReport.skipped(source.effectiveId(), "Source is disabled");
         }
-        String stopped = stoppedSince(ragConfigId, version, source);
+        String stopped = stoppedSince(ragConfigId, version, knowledgeBase, source);
         if (stopped != null) {
             return IngestionReport.skipped(source.effectiveId(), stopped);
         }
@@ -993,6 +1018,45 @@ public class RagSourceIngestionService {
     }
 
     /**
+     * What the current version lets this source read as media. Throws when that
+     * version cannot be read.
+     */
+    private IngestionPipeline.MediaPermit currentMediaPermit(String ragConfigId, String sourceId) {
+        Optional<RagConfiguration> current = currentKnowledgeBase(ragConfigId);
+        IngestionSource now = current.map(knowledgeBase -> knowledgeBase.findSource(sourceId)).orElse(null);
+        if (now == null) {
+            return IngestionPipeline.MediaPermit.NONE;
+        }
+        return new IngestionPipeline.MediaPermit(
+                now.mediaModalities(current.get().getMultimodal(), pipeline.requiresPaidTierAck()),
+                now.settings().mediaOrDefault().maxMediaBytesOrDefault());
+    }
+
+    /**
+     * What an upload against {@code selected}, a version the editor chose, may
+     * store as media: what both it and the current version allow, under the smaller
+     * size limit. Nothing when the current version cannot be read.
+     */
+    public IngestionPipeline.MediaPermit admissibleMedia(String ragConfigId, RagConfiguration selected,
+                                                         IngestionSource source) {
+        Set<MediaModality> modalities = source.mediaModalities(selected.getMultimodal(), pipeline.requiresPaidTierAck());
+        if (modalities.isEmpty()) {
+            return IngestionPipeline.MediaPermit.NONE;
+        }
+        IngestionPipeline.MediaPermit current;
+        try {
+            current = currentMediaPermit(ragConfigId, source.effectiveId());
+        } catch (RuntimeException e) {
+            LOGGER.warnf(e, "Could not read the current media settings of knowledge base %s; no image is admitted",
+                    LogSanitizer.sanitize(ragConfigId));
+            return IngestionPipeline.MediaPermit.NONE;
+        }
+        return new IngestionPipeline.MediaPermit(
+                modalities.stream().filter(current.modalities()::contains).collect(Collectors.toSet()),
+                Math.min(source.settings().mediaOrDefault().maxMediaBytesOrDefault(), current.maxMediaBytes()));
+    }
+
+    /**
      * Why a schedule that names an older version must not fire, if a newer version
      * stopped it.
      *
@@ -1011,7 +1075,8 @@ public class RagSourceIngestionService {
      *         the newest version cannot be read, so a store hiccup does not drop a
      *         run
      */
-    private String stoppedSince(String ragConfigId, Integer version, IngestionSource scheduled) {
+    private String stoppedSince(String ragConfigId, Integer version, RagConfiguration scheduledKnowledgeBase,
+                                IngestionSource scheduled) {
         String sourceId = scheduled.effectiveId();
         Optional<RagConfiguration> current;
         try {
@@ -1036,18 +1101,31 @@ public class RagSourceIngestionService {
         if (now.getCron() == null || now.getCron().isBlank()) {
             return "Source has no schedule in " + newest + " (scheduled version " + version + ")";
         }
-        if (!scheduled.sameScopeAs(now)) {
+        // A web source switched to sitemap keeps its ingested pages (same family), but
+        // a stale web
+        // schedule must not crawl beyond what the sitemap lists: the concrete type
+        // counts here.
+        if (!scheduled.typeOrDefault().equals(now.typeOrDefault()) || !scheduled.sameScopeAs(now)) {
             // A schedule that survived a failed synchronisation would list the old
             // scope in full and tombstone, as missing, what the newer version's runs
             // indexed from the new one. A cron-only change keeps the same scope and runs.
             return "Source reads something else in " + newest + " (scheduled version " + version
                     + "); the schedule is stale";
         }
-        if (scheduled.getGoogleDrive() != null && now.getGoogleDrive() != null
-                && scheduled.getGoogleDrive().maxFileBytesOrDefault() != now.getGoogleDrive().maxFileBytesOrDefault()) {
+        // Media the newest version no longer lets this source read must not reach a
+        // provider through a schedule that still carries the old permission.
+        boolean paidTier = pipeline.requiresPaidTierAck();
+        if (!now.mediaModalities(current.get().getMultimodal(), paidTier)
+                .containsAll(scheduled.mediaModalities(scheduledKnowledgeBase.getMultimodal(), paidTier))) {
+            return "Source no longer reads all of its media in " + newest + " (scheduled version " + version
+                    + "); the schedule is stale";
+        }
+        Long scheduledCap = scheduled.maxFileBytesOrNull();
+        if (scheduledCap != null && !scheduledCap.equals(now.maxFileBytesOrNull())) {
             // The size cap is not scope, but a scheduled run under the old cap skips files
             // the newer cap indexes without marking them seen, and a whole-source run would
-            // then count them as missing and tombstone their chunks.
+            // then count them as missing and tombstone their chunks. A SharePoint run goes
+            // further: it sends an explicit delete for a known file over its cap.
             return "Source has a different maxFileBytes in " + newest + " (scheduled version " + version
                     + "); the schedule is stale";
         }
@@ -1256,6 +1334,10 @@ public class RagSourceIngestionService {
     }
 
     void onStartup(@Observes StartupEvent event) {
+        OrgJobs.run("startup:RagSourceIngestionService.onStartup", () -> onStartupBound(event));
+    }
+
+    private void onStartupBound(StartupEvent event) {
         repairUnarmedSchedules();
         // Off the startup thread: a retry talks to the vector store, which must not
         // hold up the boot. Its failures are logged by the sweep itself.
@@ -1278,6 +1360,10 @@ public class RagSourceIngestionService {
     @Scheduled(every = "${eddi.rag.ingestion.cleanup-sweep-interval:15m}", delayed = "10m", identity = "rag-pending-cleanup-sweep",
                concurrentExecution = Scheduled.ConcurrentExecution.SKIP)
     void sweepPendingCleanups() {
+        OrgJobs.run("job:RagSourceIngestionService.sweepPendingCleanups", () -> sweepPendingCleanupsBound());
+    }
+
+    private void sweepPendingCleanupsBound() {
         try {
             retryAllPendingCleanups();
         } catch (RuntimeException e) {

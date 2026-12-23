@@ -1,6 +1,6 @@
 # MCP Client — connecting EDDI to external MCP servers
 
-> EDDI is an MCP **server** (see [MCP Server](mcp-server.md), 135 tools) *and* an
+> EDDI is an MCP **server** (see [MCP Server](mcp-server.md), 144 tools) *and* an
 > MCP **client**. This page is about the client half: pointing one of your agents
 > at somebody else's MCP server so its tools become the agent's tools.
 
@@ -314,7 +314,13 @@ context. Four layers apply, none of which you configure to get:
    the server's client is dropped.
 4. **Tool results** are wrapped in a provenance delimiter naming the tool and its
    source and stating that the content is data, not instructions; directive-shaped
-   content in a result is redacted by default. A result is also capped at
+   content in a result is redacted by default. A result the server marks
+   `isError: true` (a validation message, "No conversation found") is passed on
+   the same way, as `Error: the MCP tool '<name>' reported: <server text>`, its
+   text capped at 2,000 characters and stripped of control characters, so the
+   model can correct its arguments; it is logged at DEBUG, not as an error. Only
+   a protocol (JSON-RPC) error or an EDDI-side failure is reported generically,
+   with a reference into the server log. A result is also capped at
    `toolResponseLimits` — 50,000 characters, `headTail`, when the task sets none.
    A **rule-triggered** call's (`mcpCalls`) result has its directive-shaped content
    redacted before it is stored in memory (`eddi.mcpcalls.result-screening.enabled`,

@@ -102,10 +102,10 @@ public class RestAuditStore implements IRestAuditStore {
 
     @Override
     public AuditVerificationReport verifyConversation(String conversationId, int skip, int limit) {
-        List<AuditEntry> entries = auditStore.getEntries(conversationId, clampSkip(skip), clampLimit(limit));
+        List<AuditEntry> entries = auditStore.getEntriesInChainOrder(conversationId, clampSkip(skip), clampLimit(limit));
         // Anchoring the run at sequence 0 is only sound when the window provably
-        // holds the WHOLE conversation. skip == 0 does NOT establish that: getEntries
-        // sorts by timestamp DESCENDING ("newest first"), so skip == 0 is the most
+        // holds the WHOLE conversation. skip == 0 does NOT establish that: the chain
+        // order is sequence DESCENDING (newest first), so skip == 0 is the most
         // recent page. Verifying the latest 10 entries of a 1000-entry conversation
         // would otherwise report ~990 deleted. Compare against the stored count
         // instead, which is independent of sort order and paging.
@@ -145,6 +145,7 @@ public class RestAuditStore implements IRestAuditStore {
         int invalid = 0;
         int unsigned = 0;
         int agentSignatureUnproven = 0;
+        int agentSignatureLegacy = 0;
         var problems = new ArrayList<EntryProblem>();
         // One budget for the whole sweep — see AuditRecoveryBudget. Spent only on
         // rows whose direct check already failed.
@@ -168,6 +169,11 @@ public class RestAuditStore implements IRestAuditStore {
                 // missing. Not tampering (an owner deleting their agent is routine),
                 // but not proven either.
                 case AGENT_SIGNATURE_MISSING, AGENT_KEY_REVOKED, AGENT_KEY_UNAVAILABLE -> agentSignatureUnproven++;
+                // The signature verified, under a key the agent has superseded or one
+                // below the minimum algorithm now in force: proven, and old. Listed with
+                // the problems so an auditor can tell which entries, counted on its own so
+                // retiring a key or raising the minimum does not turn the sweep red.
+                case AGENT_KEY_LEGACY -> agentSignatureLegacy++;
                 case UNSIGNED -> unsigned++;
                 case SIGNING_DISABLED -> {
                     // counted only as a problem — nothing was actually checked
@@ -187,8 +193,8 @@ public class RestAuditStore implements IRestAuditStore {
                 : ChainStatus.NOT_APPLICABLE;
 
         return new AuditVerificationReport(scope, scopeId, signingEnabled, entries.size(), valid, recovered,
-                recoveryBudget.searchesSkipped(), invalid, unsigned, agentSignatureUnproven, chainStatus, missing, undelivered, duplicates, problems,
-                Instant.now());
+                recoveryBudget.searchesSkipped(), invalid, unsigned, agentSignatureUnproven, agentSignatureLegacy, chainStatus, missing,
+                undelivered, duplicates, problems, Instant.now());
     }
 
     /**

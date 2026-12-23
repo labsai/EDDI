@@ -17,6 +17,7 @@ import ai.labs.eddi.configs.shared.TurnDeadline;
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.engine.security.EmailApprovalGate;
+import ai.labs.eddi.engine.security.TurnToolCeiling;
 import ai.labs.eddi.configs.workflows.IWorkflowStore;
 import ai.labs.eddi.configs.workflows.model.ExtensionDescriptor;
 import ai.labs.eddi.engine.health.model.HealthFailure;
@@ -4594,6 +4595,16 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
      */
     private String executeHttpCallRag(IConversationMemory memory, String httpCallName, String userInput, Map<String, Object> templateDataObjects) {
 
+        // A sender role's tool ceiling (email plan v3 §9) names the calls a turn may
+        // make. A rule-driven httpcall and an http tool are held to it by call name;
+        // this is the third way the same httpcall runs, with the mail's text as
+        // userInput, so it is held to it too: a role that may call no tool gets no
+        // retrieval call either.
+        if (!TurnToolCeiling.permits(TurnToolCeiling.current(), httpCallName)) {
+            LOGGER.warnf("httpCall RAG '%s' skipped: the sender role's tool limits of this turn do not name it", sanitize(httpCallName));
+            return null;
+        }
+
         // Discover all httpCall configs from the workflow
         var stepConfigs = WorkflowTraversal.discoverConfigs(memory, HTTPCALLS_TYPE, ApiCallsConfiguration.class, agentStore, workflowStore,
                 resourceClientLibrary);
@@ -4675,7 +4686,7 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
                 validateAnswerMode(llmConfiguration);
                 validateVaultReferencePlacement(vaultReferencePlacementGuard, llmConfiguration);
                 warnOnDeprecatedParameters(llmConfiguration);
-                warnOnDocumentsConfig(llmConfiguration, documentSettings);
+                warnOnDocumentsConfig(llmConfiguration, documentSettings, uri.toString());
                 return llmConfiguration;
             } catch (ServiceException e) {
                 LOGGER.error(e.getLocalizedMessage(), e);
@@ -4718,6 +4729,20 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
      *         across a shared test JVM)
      */
     static List<String> warnOnDocumentsConfig(LlmConfiguration llmConfiguration, DocumentSettings settings) {
+        return warnOnDocumentsConfig(llmConfiguration, settings, null);
+    }
+
+    /**
+     * {@link #warnOnDocumentsConfig(LlmConfiguration, DocumentSettings)}, each line
+     * naming {@code source} — the LLM configuration's URI, its id and version — in
+     * front of the task id: a deploy runs without an agent in the log context, and
+     * a task id such as {@code openai} is shared by many agents.
+     *
+     * @param source
+     *            the configuration's URI; {@code null} names the task alone
+     */
+    static List<String> warnOnDocumentsConfig(LlmConfiguration llmConfiguration, DocumentSettings settings, String source) {
+        String where = source != null ? "LLM config " + sanitize(source) + ", task " : "LLM task ";
         List<String> logged = new ArrayList<>();
         if (llmConfiguration == null || llmConfiguration.tasks() == null) {
             return logged;
@@ -4730,10 +4755,10 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
             try {
                 var effective = EffectiveDocumentsConfig.resolve(task.getDocuments(), settings != null ? settings : DocumentSettings.none());
                 for (String warning : effective.clampWarnings()) {
-                    logged.add(String.format("LLM task '%s': %s", taskId, warning));
+                    logged.add(String.format("%s'%s': %s", where, taskId, warning));
                 }
             } catch (RuntimeException e) {
-                logged.add(String.format("LLM task '%s': the documents block could not be resolved (%s); built-in defaults apply", taskId,
+                logged.add(String.format("%s'%s': the documents block could not be resolved (%s); built-in defaults apply", where, taskId,
                         e.getClass().getSimpleName()));
             }
         }

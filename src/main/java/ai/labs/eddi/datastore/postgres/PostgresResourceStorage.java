@@ -382,21 +382,29 @@ public class PostgresResourceStorage<T> implements IResourceStorage<T>, ISubstri
     }
 
     @Override
-    public boolean setNumberField(String id, String fieldName, long value) {
+    public boolean raiseNumberField(String id, String fieldName, long value) {
         checkNotNull(id, "id");
         IResourceStorage.requireTopLevelFieldName(fieldName);
         if (!PostgresIds.isStorableId(id)) {
             return false;
         }
         // One UPDATE on the live row: jsonb_set rewrites only this key, the version
-        // and every other field stay as they are.
-        String sql = "UPDATE resources SET data = jsonb_set(data, ?::text[], to_jsonb(?::bigint)) "
-                + "WHERE id = ?::uuid AND collection_name = ?";
+        // and every other field stay as they are; a larger stored number is kept.
+        // The numeric cast sits in a WHEN that the type check before it guards:
+        // CASE evaluates its branches in order, so a non-number is never cast.
+        String raised = "jsonb_set(data, ?::text[], to_jsonb(?::bigint))";
+        String sql = "UPDATE resources SET data = CASE WHEN jsonb_typeof(data -> ?) IS DISTINCT FROM 'number' THEN " + raised
+                + " WHEN (data ->> ?)::numeric > ? THEN data ELSE " + raised + " END WHERE id = ?::uuid AND collection_name = ?";
         try (Connection conn = dataSource.getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
-            ps.setString(1, "{" + fieldName + "}");
-            ps.setLong(2, value);
-            ps.setString(3, id);
-            ps.setString(4, collectionName);
+            ps.setString(1, fieldName);
+            ps.setString(2, "{" + fieldName + "}");
+            ps.setLong(3, value);
+            ps.setString(4, fieldName);
+            ps.setLong(5, value);
+            ps.setString(6, "{" + fieldName + "}");
+            ps.setLong(7, value);
+            ps.setString(8, id);
+            ps.setString(9, collectionName);
             return ps.executeUpdate() > 0;
         } catch (SQLException e) {
             throw new RuntimeException("Failed to set field " + fieldName, e);
@@ -798,6 +806,46 @@ public class PostgresResourceStorage<T> implements IResourceStorage<T>, ISubstri
             return ps.executeUpdate() > 0;
         } catch (SQLException e) {
             throw new RuntimeException("Failed to replace history", e);
+        }
+    }
+
+    @Override
+    public boolean replaceIfUnchanged(IResource<T> replacement, IResource<T> expected) {
+        Resource row = checkInternalResource(replacement);
+        Resource read = checkInternalResource(expected);
+        // jsonb equality: the whole document, evaluated inside the one UPDATE.
+        String sql = "UPDATE resources SET version = ?, data = ?::jsonb "
+                + "WHERE id = ?::uuid AND collection_name = ? AND version = ? AND data = ?::jsonb";
+        try (Connection conn = dataSource.getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setInt(1, row.getVersion());
+            ps.setString(2, row.getJson());
+            ps.setString(3, row.getId());
+            ps.setString(4, collectionName);
+            ps.setInt(5, read.getVersion());
+            ps.setString(6, read.getJson());
+            return ps.executeUpdate() > 0;
+        } catch (SQLException e) {
+            throw new RuntimeException("Failed to replace unchanged resource", e);
+        }
+    }
+
+    @Override
+    public boolean replaceHistoryIfUnchanged(IHistoryResource<T> history, IHistoryResource<T> expected) {
+        HistoryResource row = checkInternalHistoryResource(history);
+        HistoryResource read = checkInternalHistoryResource(expected);
+        String sql = "UPDATE resources_history SET data = ?::jsonb, deleted = ? "
+                + "WHERE id = ?::uuid AND collection_name = ? AND version = ? AND deleted = ? AND data = ?::jsonb";
+        try (Connection conn = dataSource.getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, row.getJson());
+            ps.setBoolean(2, row.isDeleted());
+            ps.setString(3, row.getId());
+            ps.setString(4, collectionName);
+            ps.setInt(5, row.getVersion());
+            ps.setBoolean(6, read.isDeleted());
+            ps.setString(7, read.getJson());
+            return ps.executeUpdate() > 0;
+        } catch (SQLException e) {
+            throw new RuntimeException("Failed to replace unchanged history", e);
         }
     }
 

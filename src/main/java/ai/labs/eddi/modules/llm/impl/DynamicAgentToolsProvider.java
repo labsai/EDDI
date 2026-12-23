@@ -30,16 +30,24 @@ import ai.labs.eddi.engine.memory.MemoryKeys;
 import ai.labs.eddi.engine.memory.model.Data;
 import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.engine.runtime.IAgentFactory;
+import ai.labs.eddi.engine.security.ClientContextGuard;
 import ai.labs.eddi.engine.setup.AgentSetupService;
+import ai.labs.eddi.engine.security.EmailApprovalGate;
+import ai.labs.eddi.integrations.email.EmailConsults;
+import ai.labs.eddi.integrations.email.EmailUserIdentity;
 import ai.labs.eddi.modules.llm.model.DocumentsConfig;
 import ai.labs.eddi.modules.llm.tools.AttachmentShareBinding;
 import ai.labs.eddi.modules.llm.tools.ConverseWithAgentAndFilesTool;
 import ai.labs.eddi.modules.llm.tools.ConverseWithAgentTool;
 import ai.labs.eddi.modules.llm.tools.CreateSubAgentTool;
+import ai.labs.eddi.modules.llm.tools.DelegateToGroupAndFilesTool;
+import ai.labs.eddi.modules.llm.tools.DelegateToGroupTool;
 import ai.labs.eddi.modules.llm.tools.DelegationBudget;
 import ai.labs.eddi.modules.llm.tools.FindAgentsByCapabilityTool;
+import ai.labs.eddi.modules.llm.tools.GroupDiscussionLauncher;
 import ai.labs.eddi.modules.llm.tools.RecruitAgentTool;
 import ai.labs.eddi.modules.llm.tools.TeardownAgentTool;
+import ai.labs.eddi.modules.llm.tools.FileHandOn;
 import ai.labs.eddi.modules.llm.tools.TurnCounter;
 import ai.labs.eddi.modules.llm.tools.spi.ToolAssemblyContext;
 import ai.labs.eddi.modules.llm.tools.spi.ToolContribution;
@@ -51,6 +59,7 @@ import org.jboss.logging.Logger;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashSet;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -165,6 +174,23 @@ class DynamicAgentToolsProvider implements ToolSourceProvider {
      */
     static final String KEY_SHARES = "documents:shares";
 
+    /** The dispatch name of {@code delegateToGroup}. */
+    static final String DELEGATE_TO_GROUP_TOOL = "delegateToGroup";
+
+    /** The whitelist slug of {@code delegateToGroup}. */
+    static final String DELEGATE_TO_GROUP_SLUG = "delegate_to_group";
+
+    /**
+     * Starts the group discussions of {@code delegate_to_group}; {@code null}
+     * (hand- built tests) means the tool is never assembled.
+     */
+    private GroupDiscussionLauncher groupLauncher;
+
+    DynamicAgentToolsProvider withGroupLauncher(GroupDiscussionLauncher groupLauncher) {
+        this.groupLauncher = groupLauncher;
+        return this;
+    }
+
     /**
      * What handing files on through {@code converseWithAgent} needs. Absent (or
      * with a {@code null} service or store) means no file sharing at all: the
@@ -230,6 +256,9 @@ class DynamicAgentToolsProvider implements ToolSourceProvider {
         return this;
     }
 
+    /** See the constructor; may be {@code null}. */
+    private final Function<String, String> resourceOwner;
+
     /**
      * Handed to {@code create_sub_agent}, which refuses what the LLM store would;
      * {@code null} in hand-built tests.
@@ -261,7 +290,26 @@ class DynamicAgentToolsProvider implements ToolSourceProvider {
             IConversationService conversationService, IAgentFactory agentFactory, IAgentStore agentStore,
             IDeploymentStore deploymentStore, LiveDiscussionRegistry liveDiscussionRegistry,
             IAgentGroupStore agentGroupStore, BiPredicate<String, String> useCheck, FileSharing fileSharing) {
+        this(agentSetupService, capabilityRegistryService, conversationService, agentFactory, agentStore, deploymentStore,
+                liveDiscussionRegistry, agentGroupStore, useCheck, fileSharing, null);
+    }
+
+    /**
+     * @param fileSharing
+     *            file sharing through delegation, or {@code null} for none
+     * @param resourceOwner
+     *            {@code resourceId -> owner principal or null}: whose USE rights an
+     *            email turn's delegation is checked against (the email
+     *            integration's owner). {@code null} leaves the email identity
+     *            itself as the principal, which owns nothing.
+     */
+    DynamicAgentToolsProvider(AgentSetupService agentSetupService, CapabilityRegistryService capabilityRegistryService,
+            IConversationService conversationService, IAgentFactory agentFactory, IAgentStore agentStore,
+            IDeploymentStore deploymentStore, LiveDiscussionRegistry liveDiscussionRegistry,
+            IAgentGroupStore agentGroupStore, BiPredicate<String, String> useCheck, FileSharing fileSharing,
+            Function<String, String> resourceOwner) {
         this.fileSharing = fileSharing;
+        this.resourceOwner = resourceOwner;
         this.useCheck = useCheck;
         this.agentSetupService = agentSetupService;
         this.capabilityRegistryService = capabilityRegistryService;
@@ -342,8 +390,12 @@ class DynamicAgentToolsProvider implements ToolSourceProvider {
             return ToolContribution.empty();
         }
         List<Object> tools = new ArrayList<>();
+        // The execution timeout ToolExecutionService will hold delegateToGroup to: the
+        // tool's own wait must end inside it, or its "still running" answer is lost.
+        int toolTimeoutMs = ToolLoopRunner.resolveToolTimeoutMs(ctx.task().getToolTimeoutsMs(), DELEGATE_TO_GROUP_TOOL,
+                DELEGATE_TO_GROUP_SLUG, ToolLoopRunner.defaultToolTimeoutMs(ctx.task()));
         addDynamicAgentTools(tools, ctx.builtInToolsWhitelist(), ctx.memory(), ctx.groupConversationId(), ctx.task().getId(),
-                ctx.task().getDocuments(), ctx.task().getMaxContextTokens());
+                ctx.task().getDocuments(), ctx.task().getMaxContextTokens(), toolTimeoutMs);
         if (tools.isEmpty()) {
             return ToolContribution.empty();
         }
@@ -399,6 +451,17 @@ class DynamicAgentToolsProvider implements ToolSourceProvider {
      */
     void addDynamicAgentTools(List<Object> tools, List<String> whitelist, IConversationMemory memory, String groupConversationId,
                               String taskId, DocumentsConfig documents, Integer maxContextTokens) {
+        addDynamicAgentTools(tools, whitelist, memory, groupConversationId, taskId, documents, maxContextTokens,
+                ToolLoopRunner.DEFAULT_TOOL_TIMEOUT_MS);
+    }
+
+    /**
+     * As above, with the execution timeout {@code ToolExecutionService} applies to
+     * {@code delegateToGroup} ({@code toolTimeoutMs}; non-positive means none): the
+     * tool's own wait for the discussion is cut to end inside it.
+     */
+    void addDynamicAgentTools(List<Object> tools, List<String> whitelist, IConversationMemory memory, String groupConversationId,
+                              String taskId, DocumentsConfig documents, Integer maxContextTokens, int toolTimeoutMs) {
         // V7. An omitted whitelist means "all built-in tools" everywhere else —
         // docs/langchain.md says so ("Omitting builtInToolsWhitelist enables all
         // available built-in tools") and BuiltinToolsProvider implements exactly
@@ -446,7 +509,17 @@ class DynamicAgentToolsProvider implements ToolSourceProvider {
         DelegationBudget delegationBudget = new MemoryDelegationBudget(memory);
 
         boolean anyDynamicToolAdded = false;
-        if (allows(whitelist, whitelistOmitted, "create_sub_agent") && agentSetupService != null && conversationService != null) {
+        // Email v2 plan §10.3: a turn a mail started may reach only the agents the
+        // inbound processor allowed (converse_with_agent's scope below). Creating,
+        // discovering or recruiting agents would run as the sender's own identity,
+        // with their memory and no such bound, so those tools are not assembled.
+        boolean fromEmail = EmailUserIdentity.originatesFromEmail(userId);
+        if (fromEmail && (allows(whitelist, whitelistOmitted, "create_sub_agent") || allows(whitelist, whitelistOmitted, "find_agents_by_capability")
+                || allows(whitelist, whitelistOmitted, "recruit_agent"))) {
+            LOGGER.debugf("[DYNAMIC] create_sub_agent, find_agents_by_capability and recruit_agent withheld from an email turn of agent='%s'",
+                    sanitize(parentAgentId));
+        }
+        if (!fromEmail && allows(whitelist, whitelistOmitted, "create_sub_agent") && agentSetupService != null && conversationService != null) {
             // Outside a discussion nothing else bounds how many agents one user keeps
             // deployed across conversations, so the per-user cap applies there; a
             // discussion's agents are bounded and cleaned up by the group engine.
@@ -500,7 +573,8 @@ class DynamicAgentToolsProvider implements ToolSourceProvider {
                             ? liveDiscussionRegistry.getForMember(groupConversationId, callerConversationId).orElse(null)
                             : null)
                     .withChangeContext(changeContext)
-                    .withAuthoringCheck(authoringCheck));
+                    .withAuthoringCheck(authoringCheck)
+                    .markPeerOrigin(() -> reachedByA2aPeer(memory, callerConversationId)));
             LOGGER.debugf("[DYNAMIC] CreateSubAgentTool enabled for agent='%s' (%d already created)",
                     sanitize(parentAgentId), sharedCreatedIds.size());
             anyDynamicToolAdded = true;
@@ -528,12 +602,26 @@ class DynamicAgentToolsProvider implements ToolSourceProvider {
             // Counted on the step: this method runs once per tool assembly, and a turn
             // assembles once per cascade step and again on a HITL resume.
             TurnCounter delegations = TurnCounter.onStep(memory, KEY_DELEGATIONS_PREFIX + (taskId != null ? taskId : "default"));
-            AttachmentShareBinding shareBinding = shareBinding(memory, documents, maxContextTokens);
+            ConverseWithAgentTool.CallerScope scope = emailScope(memory, userId);
+            Integer ceiling = resolveDelegationCeiling(memory);
+            if (scope != null) {
+                // Email v2 plan §10.3: depth 1. The consulted agent consults nobody, and
+                // the ceiling rides into its conversation as delegationDepthMax.
+                ceiling = ceiling == null ? EMAIL_MAX_DELEGATION_DEPTH : Math.min(ceiling, EMAIL_MAX_DELEGATION_DEPTH);
+            }
+            // A consulted agent runs memory-less and sends no reply, so a mail turn hands
+            // it
+            // no files.
+            AttachmentShareBinding shareBinding = scope != null ? null : shareBinding(memory, documents, maxContextTokens);
             var converse = new ConverseWithAgentTool(conversationService, userId, dynamicConfig, delegationDepth, delegationUseCheck,
-                    resolveDelegationCeiling(memory), delegations, delegationBudget, shareBinding);
+                    ceiling, delegations, delegationBudget, shareBinding, scope)
+                    .markPeerOrigin(() -> reachedByA2aPeer(memory, callerConversationId));
             // Exactly one of the two classes (I8): the files argument exists only when
             // delegation may hand files on and memory shows a stored file to hand on.
-            if (shareBinding != null && dynamicConfig.isEnabled() && dynamicConfig.isAllowDelegation() && hasStoredFile(memory)) {
+            boolean withFiles = shareBinding != null && dynamicConfig.isEnabled() && dynamicConfig.isAllowDelegation() && hasStoredFile(memory);
+            // Read by the tools that tell the model what it can do with a file.
+            FileHandOn.mark(memory, taskId, withFiles);
+            if (withFiles) {
                 tools.add(new ConverseWithAgentAndFilesTool(converse));
                 LOGGER.debugf("[DYNAMIC] ConverseWithAgentTool enabled with files for agent='%s' at delegation depth %d",
                         sanitize(parentAgentId), delegationDepth);
@@ -543,10 +631,12 @@ class DynamicAgentToolsProvider implements ToolSourceProvider {
                         sanitize(parentAgentId), delegationDepth);
             }
         }
+        addDelegateToGroupTool(tools, whitelist, whitelistOmitted, memory, taskId, documents, maxContextTokens, toolTimeoutMs,
+                dynamicConfig);
         // Finding I4: allowRecruitment was documented as an enforced cap but was
         // never read. Capability lookup is the recruitment entry point, so it is
         // gated here.
-        if (allows(whitelist, whitelistOmitted, "find_agents_by_capability") && capabilityRegistryService != null) {
+        if (!fromEmail && allows(whitelist, whitelistOmitted, "find_agents_by_capability") && capabilityRegistryService != null) {
             if (dynamicConfig.isEnabled() && dynamicConfig.isAllowRecruitment()) {
                 // The caller's USE rule filters discovery as it does the REST search;
                 // without it the model learned every agent's id and metadata.
@@ -572,7 +662,7 @@ class DynamicAgentToolsProvider implements ToolSourceProvider {
         // before here. A guard only on this line implied a nullability the rest of the
         // method does not honour, which reads as though one path were safe and the
         // others overlooked.
-        if (allows(whitelist, whitelistOmitted, "recruit_agent") && dynamicConfig.isEnabled() && dynamicConfig.isAllowRecruitment()
+        if (!fromEmail && allows(whitelist, whitelistOmitted, "recruit_agent") && dynamicConfig.isEnabled() && dynamicConfig.isAllowRecruitment()
                 && groupConversationId != null && liveDiscussionRegistry != null) {
             var liveDiscussion = liveDiscussionRegistry.getForMember(groupConversationId, callerConversationId);
             // The roster must be READ, not merely attempted: without it the tool
@@ -622,6 +712,229 @@ class DynamicAgentToolsProvider implements ToolSourceProvider {
             currentStep.storeData(new Data<>(KEY_DYNAMIC_RETAINED_AGENT_IDS, sharedRetainedIds));
             currentStep.storeData(new Data<>(KEY_DYNAMIC_TORN_DOWN_AGENT_IDS, sharedTornDownIds));
         }
+    }
+
+    /** Delegation depth ceiling of a turn a mail started (email v2 plan §10.3). */
+    static final int EMAIL_MAX_DELEGATION_DEPTH = 1;
+
+    /**
+     * The start context of each consulted agent: the approval gate of the target
+     * the mail named, for its tool calls. The wait before the agent runs
+     * ({@code preRun}) is always off: a target whose direct mail would wait is not
+     * in {@code mail.consultRequested} at all ({@code EmailInboundProcessor}).
+     * {@code policy} comes from the processor's record of the consultation; an
+     * entry whose policy cannot be read gets the strictest gate (actions, nothing
+     * read-only) rather than none.
+     */
+    static Map<String, Map<String, Context>> consultGateContexts(IConversationMemory memory, Set<String> only) {
+        Map<String, Map<String, Context>> contexts = new HashMap<>();
+        if (only == null || only.isEmpty()) {
+            return contexts;
+        }
+        Map<String, Map<String, Object>> gates = EmailConsults.consultGates(memory);
+        for (String agentId : only) {
+            Map<String, Object> gate = gates.get(agentId);
+            Object recorded = gate == null ? null : gate.get("policy");
+            String policy = recorded instanceof String text && !text.isBlank() ? text : EmailApprovalGate.POLICY_ACTIONS;
+            @SuppressWarnings("unchecked")
+            List<String> readOnly = gate == null ? List.of() : (List<String>) gate.get("readOnlyTools");
+            contexts.put(agentId, Map.of(EmailApprovalGate.CONTEXT_KEY,
+                    EmailApprovalGate.contextValue(policy, readOnly, false, null, null)));
+        }
+        return contexts;
+    }
+
+    /**
+     * How a turn a mail started delegates (email v2 plan §10.3), or {@code null}
+     * for every other caller:
+     * <ul>
+     * <li>The delegate runs as an {@code email-consult:} identity, which has no
+     * long-term memory — never as the sender, whose {@code global} entries every
+     * agent would see.</li>
+     * <li>For the processor's consultations the USE check asks about the email
+     * integration's owner: the sender owns nothing in any workspace, the owner
+     * chose the integration's agents. A group member's turn is checked as the email
+     * identity itself.</li>
+     * <li>Without a group policy the turn may reach only the agents the inbound
+     * processor put into {@code mail.consultRequested} ({@code EmailConsults}); a
+     * standalone agent's delegation guardrails have no admin surface to narrow
+     * them. A group member's turn keeps its group's
+     * {@code allowedDelegationTargets}.</li>
+     * <li>No continuation by id: the delegate conversation belongs to another
+     * identity.</li>
+     * </ul>
+     * A consulted agent's own turn ({@code email-consult:}) and an anonymous
+     * sender's get an empty target set: they consult nobody.
+     */
+    ConverseWithAgentTool.CallerScope emailScope(IConversationMemory memory, String userId) {
+        if (!EmailUserIdentity.originatesFromEmail(userId)) {
+            return null;
+        }
+        String integrationId = EmailUserIdentity.integrationIdOf(userId).orElse(null);
+        Set<String> only;
+        if (EmailUserIdentity.isConsultIdentity(userId)
+                || !(userId.startsWith(EmailUserIdentity.PREFIX) || userId.startsWith(EmailUserIdentity.THREAD_PREFIX))) {
+            only = Set.of();
+        } else if (hasGroupPolicy(memory)) {
+            only = null;
+        } else {
+            only = EmailConsults.requestedAgentIds(memory);
+        }
+        // The owner's USE right stands in for the sender's only where the set of agents
+        // is the processor's (the integration owner chose those targets). A group
+        // member's set is its group's allowedDelegationTargets, which may be empty
+        // (= any agent): lending the owner's rights there would let a mail reach every
+        // agent the owner may use, so that turn is checked as the email identity, which
+        // holds USE nowhere under workspace enforcement.
+        String accessPrincipal = userId;
+        if (only != null) {
+            String owner = null;
+            if (integrationId != null && resourceOwner != null) {
+                try {
+                    owner = resourceOwner.apply(integrationId);
+                } catch (RuntimeException e) {
+                    LOGGER.debugf("[DYNAMIC] Owner of email integration '%s' could not be read: %s", sanitize(integrationId), e.getMessage());
+                }
+            }
+            // Unknown owner: the email identity itself — fail closed.
+            if (owner != null && !owner.isBlank()) {
+                accessPrincipal = owner;
+            }
+        }
+        // Keyed to the sender's address, so an erasure request for the address reaches
+        // the consulted conversations (EmailIdentityGdprParticipant); the id carries a
+        // hash, never the address.
+        String delegate = EmailUserIdentity.addressOf(userId).or(() -> EmailConsults.consultSender(memory))
+                .map(address -> EmailUserIdentity.consult(integrationId, address))
+                .orElseGet(() -> EmailUserIdentity.consult(integrationId));
+        return new ConverseWithAgentTool.CallerScope(delegate, accessPrincipal, only, true, consultGateContexts(memory, only));
+    }
+
+    /**
+     * {@code delegate_to_group} (WP-7.5), assembled only when every gate holds —
+     * gate by absence (I8):
+     * <ul>
+     * <li>the whitelist allows {@value #DELEGATE_TO_GROUP_SLUG} and a launcher is
+     * wired;</li>
+     * <li>a group policy governs this turn, its {@code enabled} and
+     * {@code allowDelegation} are on and its {@code allowedGroupTargets} names at
+     * least one group. A standalone conversation gets the permissive default, whose
+     * list is empty, so it never gets the tool: no configuration surface could have
+     * allowed it;</li>
+     * <li>the depth of the discussion this turn belongs to is known
+     * ({@code context:groupDepth}) and one more level still fits
+     * {@code eddi.groups.max-depth} — the tool is offered inside a member turn only
+     * where a nested group could run.</li>
+     * </ul>
+     * The files variant needs, as for {@code converseWithAgent}, the effective
+     * {@code documents.sharing.delegation} and a stored file in memory.
+     */
+    private void addDelegateToGroupTool(List<Object> tools, List<String> whitelist, boolean whitelistOmitted, IConversationMemory memory,
+                                        String taskId, DocumentsConfig documents, Integer maxContextTokens, int toolTimeoutMs,
+                                        DynamicAgentConfig dynamicConfig) {
+        GroupDiscussionLauncher launcher = groupLauncher;
+        if (!allows(whitelist, whitelistOmitted, DELEGATE_TO_GROUP_SLUG) || launcher == null || !hasGroupPolicy(memory)
+                || !dynamicConfig.isEnabled() || !dynamicConfig.isAllowDelegation() || !hasGroupTargets(dynamicConfig)) {
+            return;
+        }
+        Integer groupDepth = resolveGroupDepth(memory);
+        if (groupDepth == null) {
+            LOGGER.warnf("[DYNAMIC] delegate_to_group withheld for agent='%s': the turn's group depth is unknown",
+                    sanitize(memory.getAgentId()));
+            return;
+        }
+        if (groupDepth + 1 > launcher.maxDepth()) {
+            LOGGER.debugf("[DYNAMIC] delegate_to_group withheld for agent='%s': group depth %d leaves no room under %d",
+                    sanitize(memory.getAgentId()), groupDepth, launcher.maxDepth());
+            return;
+        }
+        TurnCounter delegations = TurnCounter.onStep(memory, KEY_DELEGATIONS_PREFIX + (taskId != null ? taskId : "default"));
+        AttachmentShareBinding shareBinding = shareBinding(memory, documents, maxContextTokens);
+        var tool = new DelegateToGroupTool(launcher, memory.getUserId(), memory.getConversationId(), dynamicConfig, groupDepth,
+                resolveContextString(memory, "context:" + ClientContextGuard.KEY_GROUP_ID), useCheck, delegations, shareBinding,
+                groupWaitMillis(dynamicConfig, toolTimeoutMs))
+                .markPeerOrigin(() -> reachedByA2aPeer(memory, memory.getConversationId()));
+        if (shareBinding != null && hasStoredFile(memory)) {
+            tools.add(new DelegateToGroupAndFilesTool(tool));
+        } else {
+            tools.add(tool);
+        }
+        LOGGER.debugf("[DYNAMIC] DelegateToGroupTool enabled for agent='%s' at group depth %d", sanitize(memory.getAgentId()),
+                groupDepth);
+    }
+
+    /** Whether the policy names at least one non-blank group. */
+    static boolean hasGroupTargets(DynamicAgentConfig config) {
+        List<String> targets = config.getAllowedGroupTargets();
+        return targets != null && targets.stream().anyMatch(t -> t != null && !t.isBlank());
+    }
+
+    /**
+     * How long {@code delegateToGroup} waits for the discussion: the policy's
+     * {@code delegationTimeoutSeconds}, cut to end before the tool's execution
+     * timeout ({@code toolTimeoutMs}; non-positive means none) with a margin, so
+     * the tool can still answer with the discussion's id.
+     */
+    static long groupWaitMillis(DynamicAgentConfig config, int toolTimeoutMs) {
+        long wait = config.getDelegationTimeoutSeconds() * 1000L;
+        if (toolTimeoutMs > 0) {
+            long margin = Math.min(5_000L, toolTimeoutMs / 2L);
+            wait = Math.min(wait, Math.max(1L, toolTimeoutMs - margin));
+        }
+        return wait;
+    }
+
+    /**
+     * The depth of the group discussion this turn belongs to
+     * ({@code context:groupDepth}): the current step first, then the deepest
+     * earlier step — or {@code null} when no step carries a readable value. Exact
+     * key reads, like every reserved key here.
+     */
+    static Integer resolveGroupDepth(IConversationMemory memory) {
+        String key = "context:" + ClientContextGuard.KEY_GROUP_DEPTH;
+        var currentStep = memory.getCurrentStep();
+        if (currentStep != null) {
+            Integer depth = parseDelegationDepth(currentStep.getData(key));
+            if (depth != null) {
+                return depth;
+            }
+        }
+        var allSteps = memory.getAllSteps();
+        List<IData<Object>> entries = allSteps != null ? allSteps.getExactDataPerStep(key) : null;
+        Integer deepest = null;
+        if (entries != null) {
+            for (IData<Object> entry : entries) {
+                Integer depth = parseDelegationDepth(entry);
+                if (depth != null) {
+                    deepest = deepest == null ? depth : Math.max(deepest, depth);
+                }
+            }
+        }
+        return deepest;
+    }
+
+    /**
+     * A string context value: the current step first, then the most recent earlier
+     * step; {@code null} when none.
+     */
+    private static String resolveContextString(IConversationMemory memory, String key) {
+        var currentStep = memory.getCurrentStep();
+        if (currentStep != null && currentStep.getData(key) != null && currentStep.getData(key).getResult() instanceof Context ctx
+                && ctx.getValue() instanceof String value && !value.isBlank()) {
+            return value;
+        }
+        var allSteps = memory.getAllSteps();
+        List<IData<Object>> entries = allSteps != null ? allSteps.getExactDataPerStep(key) : null;
+        if (entries != null) {
+            for (int i = entries.size() - 1; i >= 0; i--) {
+                IData<Object> entry = entries.get(i);
+                if (entry != null && entry.getResult() instanceof Context ctx && ctx.getValue() instanceof String value
+                        && !value.isBlank()) {
+                    return value;
+                }
+            }
+        }
+        return null;
     }
 
     /**
@@ -1198,5 +1511,21 @@ class DynamicAgentToolsProvider implements ToolSourceProvider {
             }
         }
         return null;
+    }
+
+    /**
+     * The turn's memory, or the stored mark set after it was loaded. An unreadable
+     * mark counts as set: the child then gets no document library.
+     */
+    private boolean reachedByA2aPeer(IConversationMemory memory, String conversationId) {
+        if (memory.isA2aPeer()) {
+            return true;
+        }
+        try {
+            return conversationId != null && conversationService.isA2aPeer(conversationId);
+        } catch (RuntimeException e) {
+            LOGGER.warnf("Could not read a conversation's A2A mark before delegating: %s", e.getClass().getSimpleName());
+            return true;
+        }
     }
 }

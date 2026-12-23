@@ -202,6 +202,12 @@ export const READ_ENDPOINTS: readonly string[] = [
   // untrusted mail text, nor the decision POST: deciding held mail is a person's
   // decision, made on the Approvals page.
   "GET /channelstore/channels/{id}/email-held",
+  // The send-out settings (email plan v3 §10), read only for the same reason: their
+  // PUT can widen outboundRecipients, who an agent may mail.
+  "GET /channelstore/channels/{id}/email-send-out",
+  // The policy in plain words (email plan v3 §11): derived from the stored
+  // version, read-only by construction — the endpoint has no write.
+  "GET /channelstore/channels/{id}/email-policy",
   // Agents
   "GET /agentstore/agents/descriptors",
   "GET /agentstore/agents/{id}",
@@ -377,6 +383,17 @@ export const READ_ENDPOINTS: readonly string[] = [
   // nothing the agent read above does not. "Who changed this agent's prompt?" is
   // the question an admin asks first after a misbehaving deploy.
   "GET /auditstore/admin-actions",
+  // Audit checkpoints (EDDI 6.8.0+, backend `IRestAuditCheckpoints`): whether
+  // they are switched on, the newest one, the public checkpoint keys, and the
+  // verification report ("is the ledger still what was signed?"). Counts,
+  // hashes, entry ids and PUBLIC keys only — no entry content, and the private
+  // half never leaves the vault. `POST /auditstore/checkpoints`, which writes
+  // one, is deliberately not granted: a read-only operator must not add to the
+  // evidence chain, and the schedule does it anyway.
+  // `verify` checks one page: `allValid` covers only that page, so the chain is
+  // verified only once calls with `from=nextFrom` have run until it is null.
+  "GET /auditstore/checkpoints/status",
+  "GET /auditstore/checkpoints/verify",
   // Conversation ratings (EDDI 6.6.0+): what the people chatting thought of an
   // agent — the list, the aggregates and the triage-queue count. "How is agent X
   // rated since version N?" is answered from the summary grouped by agentVersion.
@@ -643,10 +660,13 @@ export const READ_ENDPOINTS: readonly string[] = [
  * for the same document-integrity reason as `PUT`. Also excluded: any
  * schedule verb but disable (creating one is attacker persistence — see
  * above), every `DELETE` (no undo exists in any of these stores), and
- * `POST /agentstore/agents/{id}/signing-keys` and its `/{keyVersion}/revoke`:
- * both are eddi-admin only on the backend because whoever mints or retires an
- * agent's signing key decides what signs as that agent, and the system prompt
- * sends the administrator to the Manager instead.
+ * `POST /agentstore/agents/{id}/signing-keys`, its `/{keyVersion}/supersede`
+ * and `/{keyVersion}/revoke`, and
+ * `POST /agentstore/agents/{id}/minimum-signature-algorithm/{algorithm}`:
+ * all are eddi-admin only on the backend because whoever mints or retires an
+ * agent's signing key, or lowers the algorithm it must use, decides what signs
+ * as that agent, and the system prompt sends the administrator to the Manager
+ * instead.
  *
  * Because `buildToolApprovals` gates every `http.{post,put,patch,delete}:*`
  * unconditionally, anything added here is gated the moment it is added — the

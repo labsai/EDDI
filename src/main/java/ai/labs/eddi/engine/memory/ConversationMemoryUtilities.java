@@ -20,7 +20,10 @@ import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.memory.model.Data;
 import ai.labs.eddi.engine.memory.model.PendingToolCallBatch;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
+import ai.labs.eddi.secrets.model.SecretReference;
+import ai.labs.eddi.secrets.sanitize.ConfigSecretRedactor;
 import ai.labs.eddi.secrets.sanitize.SecretRedactionFilter;
+import ai.labs.eddi.secrets.sanitize.UriRedactor;
 import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.engine.model.TurnError;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -110,6 +113,7 @@ public class ConversationMemoryUtilities {
         snapshot.setOrigin(conversationMemory.getOrigin());
         snapshot.setEmailApprovalGate(conversationMemory.getEmailApprovalGate());
         snapshot.setToolCeiling(conversationMemory.getToolCeiling());
+        snapshot.setA2aPeer(conversationMemory.isA2aPeer() ? Boolean.TRUE : null);
 
         if (conversationMemory.getConversationId() != null) {
             snapshot.setConversationId(conversationMemory.getConversationId());
@@ -194,6 +198,7 @@ public class ConversationMemoryUtilities {
         conversationMemory.setOrigin(snapshot.getOrigin());
         conversationMemory.setEmailApprovalGate(snapshot.getEmailApprovalGate());
         conversationMemory.setToolCeiling(snapshot.getToolCeiling());
+        conversationMemory.setA2aPeer(Boolean.TRUE.equals(snapshot.getA2aPeer()));
         conversationMemory.setHitlPausedWorkflowId(snapshot.getHitlPausedWorkflowId());
         conversationMemory.setHitlPausedAbsoluteTaskIndex(snapshot.getHitlPausedAbsoluteTaskIndex());
         conversationMemory.setHitlPausedAt(snapshot.getHitlPausedAt());
@@ -421,6 +426,39 @@ public class ConversationMemoryUtilities {
      *            key
      */
     private static Object redactDetailedValue(Object value, boolean underCredentialKey) {
+        return redactDetailedValue(value, underCredentialKey, false);
+    }
+
+    /**
+     * The value of a credential-named header in a stored request record: replaced
+     * outright, except for a secret reference and a value that is already the
+     * redaction marker.
+     */
+    private static Object redactCredentialHeaderValue(Object value) {
+        String text = String.valueOf(value).strip();
+        if (SecretReference.compiledPattern().matcher(text).matches() || SecretRedactionFilter.REDACTED.equals(text)) {
+            return value;
+        }
+        return SecretRedactionFilter.REDACTED;
+    }
+
+    /**
+     * @param headerMap
+     *            whether {@code value} is the map stored under a {@code headers}
+     *            key (a request record): its keys are header names, judged by the
+     *            runtime header rule
+     *            ({@link ConfigSecretRedactor#isRuntimeCredentialHeaderName}) as
+     *            well. A record stored before the request redactor applied that
+     *            rule holds an {@code Ocp-Apim-Subscription-Key} value in full, and
+     *            this is where it would be returned. A value under a credential
+     *            header name is replaced whatever its length, as the request
+     *            redactor does when it records one — the 8-character floor of
+     *            {@link SecretRedactionFilter#maskCredentialValue} is for free
+     *            text, and a short header credential is still a credential. Only a
+     *            secret reference, which names a vault entry and holds no secret,
+     *            is kept.
+     */
+    private static Object redactDetailedValue(Object value, boolean underCredentialKey, boolean headerMap) {
         if (underCredentialKey && (value instanceof Map<?, ?> || value instanceof Collection<?> || value instanceof Object[])) {
             // Everything beneath a credential-named key is secret material — map KEYS
             // included, and a pattern filter cannot recognise a shapeless credential used
@@ -443,9 +481,19 @@ public class ConversationMemoryUtilities {
             var redacted = new LinkedHashMap<Object, Object>();
             for (var entry : map.entrySet()) {
                 boolean credentialKey = underCredentialKey
-                        || entry.getKey() instanceof String k && SecretRedactionFilter.isCredentialFieldName(k);
+                        || entry.getKey() instanceof String k && SecretRedactionFilter.isCredentialFieldName(k)
+                        || headerMap && entry.getKey() instanceof String h && ConfigSecretRedactor.isRuntimeCredentialHeaderName(h);
+                boolean headers = entry.getKey() instanceof String name && "headers".equalsIgnoreCase(name) && entry.getValue() instanceof Map<?, ?>;
                 var key = entry.getKey() instanceof String k ? SecretRedactionFilter.redact(k) : entry.getKey();
-                redacted.put(key, redactDetailedValue(entry.getValue(), credentialKey));
+                Object entryValue = entry.getValue();
+                // The two rules RequestRedactor.redactHeaderValue replaces a value by.
+                boolean credentialHeader = headerMap && entry.getKey() instanceof String header
+                        && (UriRedactor.isSensitiveHeaderName(header) || ConfigSecretRedactor.isRuntimeCredentialHeaderName(header));
+                if (credentialHeader && (entryValue instanceof String || entryValue instanceof Number || entryValue instanceof Boolean)) {
+                    redacted.put(key, redactCredentialHeaderValue(entryValue));
+                    continue;
+                }
+                redacted.put(key, redactDetailedValue(entryValue, credentialKey, headers));
             }
             return redacted;
         }

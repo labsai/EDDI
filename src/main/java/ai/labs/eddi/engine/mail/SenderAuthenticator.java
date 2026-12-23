@@ -28,6 +28,7 @@ import java.util.Locale;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.Predicate;
+import java.util.regex.Pattern;
 
 /**
  * Who sent this mail, as far as DNS and cryptography can say: EDDI's own DKIM
@@ -77,7 +78,10 @@ import java.util.function.Predicate;
  * block of {@link MailLimits#DEFAULT_MAX_HEADER_BYTES}, the body hashed at most
  * twice. Never throws: hostile or broken input is a {@code FAIL} or
  * {@code NONE} with a reason. Each verdict is counted as
- * {@code eddi.email.auth{result}}.
+ * {@code eddi.email.auth{result}}, and each signature whose published key was
+ * read as {@code eddi.email.dkim.signatures{algorithm, key_bits, outcome}}: how
+ * much mail rests on {@code ed25519-sha256} or on short RSA keys. Counted,
+ * never refused (see {@code docs/cryptography.md}).
  * <p>
  * Thread-safe.
  */
@@ -87,6 +91,7 @@ public class SenderAuthenticator {
     private static final Logger LOGGER = Logger.getLogger(SenderAuthenticator.class);
 
     static final String METER_AUTH = "eddi.email.auth";
+    static final String METER_DKIM_SIGNATURES = "eddi.email.dkim.signatures";
 
     private static final Set<MailAnomaly> AMBIGUOUS_FROM = Set.of(MailAnomaly.MULTIPLE_FROM, MailAnomaly.MISSING_FROM);
 
@@ -116,6 +121,37 @@ public class SenderAuthenticator {
      * picks out a part they quoted into the victim's reply.
      */
     static final List<String> CONTENT_HEADERS = List.of("content-type", "content-transfer-encoding", "mime-version");
+
+    /**
+     * A line shaped like a MIME boundary delimiter: {@code --} and boundary
+     * characters (RFC 2046 §5.1.1), spaces left out, and not dashes alone. Mail
+     * clients generate boundaries without spaces, and leaving them out keeps the
+     * separator lines of a forwarded or quoted plain-text mail
+     * ({@code ---------- Forwarded message ---------},
+     * {@code -----Original Message-----}) from matching; a line of dashes alone
+     * ({@code ---}, {@code ----------}) is such a separator too.
+     * <p>
+     * RFC 2046 caps a boundary at 70 characters, but parsers accept longer ones,
+     * and this pattern is used to refuse: a cap at 70 would let a longer delimiter
+     * through unchecked. The bound is therefore the longest line ever matched
+     * against it ({@link DkimVerifier#MAX_FIRST_LINE}, which cuts every body line
+     * it reads), so no line is too long to be recognised. The pattern has no nested
+     * quantifier: matching is linear.
+     */
+    static final Pattern MIME_DELIMITER = Pattern.compile("--(?!-*$)[0-9A-Za-z'()+_,./:=?-]{1," + (DkimVerifier.MAX_FIRST_LINE - 2) + "}");
+
+    /**
+     * Why a multipart mail with a preamble is no aligned pass when its signer does
+     * not cover {@code Content-Type}: the signed body holds MIME parts, but text
+     * (usually "This is a multi-part message in MIME format.") stands before the
+     * first delimiter, so the boundary the unsigned header names cannot be checked
+     * against the body's first line. Usually a genuine mail from a client that
+     * writes a preamble; a signed mail whose {@code Content-Type} was swapped looks
+     * the same, which is why it is refused. It has its own reason so that the email
+     * channel can record and count it apart from other authentication failures.
+     */
+    public static final String REFUSAL_MULTIPART_PREAMBLE = "the signature does not cover content-type, and the signed body has "
+            + "text (a MIME preamble) before its first part";
 
     private final Clock clock;
     private final Duration maxDeliveryAge;
@@ -229,6 +265,7 @@ public class SenderAuthenticator {
             result = new MailAuthentication(Verdict.FAIL, null, "internal error during verification", false, List.of());
         }
         count(result.verdict());
+        countSignatures(result.signatures());
         return result;
     }
 
@@ -384,9 +421,16 @@ public class SenderAuthenticator {
      * The body is covered by the body hash, so a header swapped for one with a
      * boundary of the attacker's choosing fails unless the signed body already
      * begins with their delimiter; a swap that keeps the boundary only re-labels
-     * the signer's own parts. With {@code strict}, refused.</li>
-     * <li>anything else: accepted (the body is the signed bytes, read as that
-     * single part).</li>
+     * the signer's own parts.</li>
+     * <li>anything else (an unparseable value counts as {@code text/plain}):
+     * accepted (the body is the signed bytes, read as that single part), unless the
+     * body's first non-blank line is shaped like a MIME delimiter
+     * ({@link #MIME_DELIMITER}), or a delimiter-shaped line directly followed by a
+     * {@code Content-} header line comes later (a multipart with a preamble) — then
+     * a genuine multipart was relabelled as one part, which would hide its quote
+     * structure, and it is refused.</li>
+     * <li>With {@code strict}, any unsigned {@code Content-Type} is refused,
+     * whatever its value.</li>
      * <li>{@code Content-Transfer-Encoding}: accepted by default (on a multipart it
      * makes the parser skip the body; on a single part it can only re-decode the
      * signed bytes); with {@code strict}, only an identity encoding ({@code 7bit},
@@ -409,7 +453,7 @@ public class SenderAuthenticator {
             }
             String value = verification.headerValues(name).get(0).strip();
             if ("content-type".equals(name)) {
-                String refusal = unsignedContentTypeRefusal(value, verification.firstBodyLine(), strict);
+                String refusal = unsignedContentTypeRefusal(value, verification.firstBodyLine(), verification.bodyHasMimePart(), strict);
                 if (refusal != null) {
                     return refusal;
                 }
@@ -422,26 +466,46 @@ public class SenderAuthenticator {
         return null;
     }
 
-    private static String unsignedContentTypeRefusal(String value, String firstBodyLine, boolean strict) {
+    private static String unsignedContentTypeRefusal(String value, String firstBodyLine, boolean bodyHasMimePart, boolean strict) {
+        if (strict) {
+            // The hardened rule trusts no unsigned Content-Type in either direction:
+            // its value is the attacker's to choose, single part as much as multipart.
+            return "the signature does not cover content-type";
+        }
         ContentType type;
         try {
             type = new ContentType(value);
         } catch (ParseException e) {
             // The parser reads an unparseable type as text/plain, and so does this.
-            return null;
+            type = null;
         }
-        String base = type.getBaseType().toLowerCase(Locale.ROOT);
+        String base = type == null ? "text/plain" : type.getBaseType().toLowerCase(Locale.ROOT);
         if (base.startsWith("message/")) {
             return "the signature does not cover content-type, and it makes the body an enclosed message";
         }
         if (!base.startsWith("multipart/")) {
+            // A genuine multipart whose unsigned header was swapped for a single type
+            // would be read as one part: quoted text loses its quote structure and a
+            // quoted @mention reads as the sender's own. The signed body still begins
+            // with its delimiter, which a single-part body does not — or, after a
+            // preamble, still holds a delimiter line followed by a part's header.
+            if (firstBodyLine != null && MIME_DELIMITER.matcher(firstBodyLine).matches()) {
+                return "the signature does not cover content-type, and the signed body begins with a MIME delimiter";
+            }
+            if (bodyHasMimePart) {
+                return "the signature does not cover content-type, and the signed body holds a MIME part";
+            }
             return null;
-        }
-        if (strict) {
-            return "the signature does not cover content-type, and the message is multipart";
         }
         String boundary = type.getParameter("boundary");
         if (boundary == null || boundary.isEmpty() || firstBodyLine == null || !firstBodyLine.equals("--" + boundary)) {
+            // Still refused: with a preamble the first line says nothing about the
+            // boundary. But a body that starts with plain text and holds MIME parts
+            // further down is what a client writing a preamble sends, and is named so.
+            if (boundary != null && !boundary.isEmpty() && firstBodyLine != null && !MIME_DELIMITER.matcher(firstBodyLine).matches()
+                    && bodyHasMimePart) {
+                return REFUSAL_MULTIPART_PREAMBLE;
+            }
             return "the signature does not cover content-type, and the signed body does not begin with its boundary";
         }
         return null;
@@ -566,5 +630,46 @@ public class SenderAuthenticator {
         if (meterRegistry != null) {
             meterRegistry.counter(METER_AUTH, "result", verdict.name().toLowerCase(Locale.ROOT)).increment();
         }
+    }
+
+    /**
+     * One count per signature whose key was read. Every tag value comes from a
+     * fixed set — the algorithm is EDDI's name for it, never the sender's
+     * {@code a=} text — so a sender cannot grow the series.
+     */
+    private void countSignatures(List<DkimResult> signatures) {
+        if (meterRegistry == null || signatures == null) {
+            return;
+        }
+        for (DkimResult signature : signatures) {
+            if (signature.keyAlgorithm() == null || signature.keyBits() == null) {
+                continue;
+            }
+            meterRegistry.counter(METER_DKIM_SIGNATURES, "algorithm", signature.keyAlgorithm(), "key_bits",
+                    keyBitsBucket(signature.keyAlgorithm(), signature.keyBits()), "outcome", signature.outcome().name().toLowerCase(Locale.ROOT))
+                    .increment();
+        }
+    }
+
+    /**
+     * {@code 256} for Ed25519; for RSA {@code <1024} (refused, but counted),
+     * {@code 1024-2047}, {@code 2048-3071}, {@code 3072-4095} or {@code 4096+}
+     * (which includes the oversized keys that are refused). A fixed set, whatever
+     * the key.
+     */
+    static String keyBitsBucket(String keyAlgorithm, int bits) {
+        if (!"rsa-sha256".equals(keyAlgorithm)) {
+            return "256";
+        }
+        if (bits < DkimVerifier.MIN_RSA_BITS) {
+            return "<1024";
+        }
+        if (bits < 2048) {
+            return "1024-2047";
+        }
+        if (bits < 3072) {
+            return "2048-3071";
+        }
+        return bits < 4096 ? "3072-4095" : "4096+";
     }
 }

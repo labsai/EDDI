@@ -107,6 +107,31 @@ public class AgentConfiguration {
     private Integer compatibilityGeneration;
 
     /**
+     * {@code true} when whoever wrote this version held one of
+     * {@code eddi.caller-identity.author-roles}, {@code false} otherwise.
+     * <p>
+     * <strong>Owned by the store</strong>, like {@link #compatibilityGeneration}:
+     * {@code AgentStore} sets it on every create and update from the identity of
+     * the request doing the write and ignores whatever the body carries, so a copy,
+     * an export, an import or a sync cannot carry it into a version an author did
+     * not write. A version is immutable, so the mark answers "who assembled
+     * <em>this</em> version" for good.
+     * <p>
+     * {@code CallerTokenChainPolicy} reads it before {@code ${caller:token}} is
+     * released: the token of the person chatting goes out only from an agent
+     * version (and a workflow version) an author assembled.
+     * <p>
+     * <strong>Absent</strong> only on a version saved before 6.8, because every
+     * write since sets {@code true} or {@code false}. Such a version releases no
+     * caller token until an author saves it again, unless
+     * {@code eddi.caller-identity.grandfather-pre-upgrade-versions} accepts it.
+     *
+     * @since 6.8.0
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Boolean callerTokenAuthor;
+
+    /**
      * Cryptographic identity for inter-agent trust. Empty until an admin generates
      * a signing key with {@code POST /agentstore/agents/{id}/signing-keys}, which
      * adds the public key here and stores the private key in the Secrets Vault.
@@ -220,6 +245,14 @@ public class AgentConfiguration {
 
     public void setCompatibilityGeneration(Integer compatibilityGeneration) {
         this.compatibilityGeneration = compatibilityGeneration;
+    }
+
+    public Boolean getCallerTokenAuthor() {
+        return callerTokenAuthor;
+    }
+
+    public void setCallerTokenAuthor(Boolean callerTokenAuthor) {
+        this.callerTokenAuthor = callerTokenAuthor;
     }
 
     public List<Capability> getCapabilities() {
@@ -835,6 +868,13 @@ public class AgentConfiguration {
          * Versioned key list for rotation. If empty, falls back to {@code publicKey}.
          */
         private List<AgentPublicKey> keys = new ArrayList<>();
+        /**
+         * When an admin superseded the legacy {@code publicKey} (key version 0), in
+         * epoch milliseconds on the server's clock; {@code null} while it is not
+         * superseded. The legacy key is one string with no entry in {@link #keys} to
+         * carry the state, and it is the key the oldest agents migrate away from.
+         */
+        private Long publicKeySupersededAtMs;
 
         public AgentIdentity() {
         }
@@ -866,6 +906,43 @@ public class AgentConfiguration {
 
         public void setKeys(List<AgentPublicKey> keys) {
             this.keys = keys != null ? keys : new ArrayList<>();
+        }
+
+        public Long getPublicKeySupersededAtMs() {
+            return publicKeySupersededAtMs;
+        }
+
+        public void setPublicKeySupersededAtMs(Long publicKeySupersededAtMs) {
+            this.publicKeySupersededAtMs = publicKeySupersededAtMs;
+        }
+
+        /**
+         * When key {@code version} was superseded, in epoch milliseconds, or
+         * {@code null} when this identity does not say it was: the earliest time of the
+         * {@link #keys} entries of that version, or for version 0 the time the legacy
+         * {@code publicKey} was superseded at. Ask the agent's <em>newest</em> version:
+         * older versions are stored documents that still declare the key as current.
+         * Not a getter, so it stays out of the stored JSON.
+         */
+        public Long supersededAtMs(int version) {
+            Long earliest = version == 0 ? publicKeySupersededAtMs : null;
+            if (keys != null) {
+                for (AgentPublicKey key : keys) {
+                    if (key.version() == version && key.supersededAtMs() != null
+                            && (earliest == null || key.supersededAtMs() < earliest)) {
+                        earliest = key.supersededAtMs();
+                    }
+                }
+            }
+            return earliest;
+        }
+
+        /**
+         * Whether any {@link #keys} entry of {@code version} is revoked. Not a getter,
+         * so it stays out of the stored JSON.
+         */
+        public boolean revoked(int version) {
+            return keys != null && keys.stream().anyMatch(key -> key.version() == version && key.revoked());
         }
 
         /**
@@ -969,6 +1046,25 @@ public class AgentConfiguration {
     public static class SecurityConfig {
         private boolean signInterAgentMessages = false;
         private boolean requirePeerVerification = false;
+        /**
+         * The weakest signature algorithm accepted from this agent, as a
+         * {@code SignatureAlgorithm} id ({@code Ed25519}, {@code ML-DSA-65},
+         * {@code ML-DSA-87}); {@code null} (the default) sets no floor of the agent's
+         * own. The floor in force is the stricter of this and the deployment's
+         * {@code eddi.agents.signing.minimum-algorithm}, and it is always read from the
+         * agent's <em>newest</em> version, never from the version a signature names. A
+         * save can raise it and never lowers it; lowering is the admin-only {@code POST
+         * /agentstore/agents/{id}/minimum-signature-algorithm/{algorithm}}.
+         */
+        private String minimumSignatureAlgorithm;
+
+        public String getMinimumSignatureAlgorithm() {
+            return minimumSignatureAlgorithm;
+        }
+
+        public void setMinimumSignatureAlgorithm(String minimumSignatureAlgorithm) {
+            this.minimumSignatureAlgorithm = minimumSignatureAlgorithm;
+        }
 
         public boolean isSignInterAgentMessages() {
             return signInterAgentMessages;

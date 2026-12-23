@@ -117,5 +117,10 @@ export function backendProxy(target) {
     "/integrations": p(),
     "/mcp": p(),
     "/openapi": p(),
+    // Agent Health (the portfolio, presets and owner reports; per-agent health is under /agents) and
+    // the alert inbox. Missing here, `npm run dev` answered both with index.html and the health
+    // overview showed "Unexpected non-JSON response".
+    "/health": p(),
+    "/alerts": p(),
   };
 }

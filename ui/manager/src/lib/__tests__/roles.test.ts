@@ -134,7 +134,7 @@ describe("the permission map, one role at a time", () => {
   });
 
   it("user holds approvals and their own data, nothing that authors", () => {
-    expect(allowed([ROLE_USER])).toEqual(["approvals.decide", "userdata.own"]);
+    expect(allowed([ROLE_USER])).toEqual(["approvals.decide", "workforce.use", "userdata.own"]);
   });
 
   it("approver decides approvals and reads oversight", () => {
@@ -166,7 +166,7 @@ describe("homePathForRoles — the explicit role wins over the realm's default e
   it("the realistic viewer token holds the cluster console and nothing else of the Manager", () => {
     const viewer = ["eddi-viewer", "eddi-user", "default-roles-eddi"];
     const held = (Object.keys(CAPABILITY_ROLES) as Capability[]).filter((c) => mayDo(c, viewer, false));
-    expect(held).toEqual(["approvals.decide", "cluster.read", "userdata.own"]);
+    expect(held).toEqual(["approvals.decide", "workforce.use", "cluster.read", "userdata.own"]);
   });
 });
 

@@ -6,6 +6,7 @@ package ai.labs.eddi.connections.oauth;
 
 import ai.labs.eddi.configs.connections.model.AuthType;
 import ai.labs.eddi.configs.connections.model.Binding;
+import ai.labs.eddi.configs.connections.model.ClientAssertionAlgorithm;
 import ai.labs.eddi.configs.connections.model.ConnectionConfiguration;
 import ai.labs.eddi.connections.ConnectionException;
 import ai.labs.eddi.engine.httpclient.outbound.OutboundHttp;
@@ -110,6 +111,32 @@ class OAuthTokenClientSignedJwtTest {
     }
 
     @Test
+    @DisplayName("eddi.connections.jwt.min-rsa-bits=3072: a 2048-bit key is refused and nothing is sent")
+    void raisedRsaFloorSendsNothing() throws Exception {
+        OAuthTokenClient strict = new OAuthTokenClient(httpClient, new CredentialEndpointAllowlist(Set.of("https://oauth2.googleapis.com")),
+                3072);
+
+        var e = assertThrows(ConnectionException.class, () -> strict.jwtBearer(JwtAssertionsTest.jwtBearerConnection(), JwtAssertionsTest.pem));
+
+        assertEquals(ConnectionException.Reason.INVALID_CONFIGURATION, e.getReason());
+        assertTrue(e.getMessage().contains("eddi.connections.jwt.min-rsa-bits"), e.getMessage());
+        verify(httpClient, never()).send(any(), any());
+    }
+
+    @Test
+    @DisplayName("the default floor still signs with a 2048-bit key (today's behaviour), warning once per connection")
+    void defaultFloorAcceptsA2048BitKey() throws Exception {
+        respondWith(200, TOKEN_BODY);
+        OAuthTokenClient lenient = new OAuthTokenClient(httpClient,
+                new CredentialEndpointAllowlist(Set.of("https://oauth2.googleapis.com")), 1024);
+
+        assertEquals("ya29.live", lenient.jwtBearer(JwtAssertionsTest.jwtBearerConnection(), JwtAssertionsTest.pem).accessToken());
+        SigningKey key = lenient.signingKey(JwtAssertionsTest.pem, JwtAssertionsTest.jwtBearerConnection());
+        assertEquals(2048, key.rsaBits());
+        assertTrue(key.belowRecommended());
+    }
+
+    @Test
     @DisplayName("JWT bearer: the key file's token_uri is ignored — the connection's tokenUrl is where the request goes")
     void keyFileCannotRedirectTheRequest() throws Exception {
         respondWith(200, TOKEN_BODY);
@@ -191,6 +218,21 @@ class OAuthTokenClientSignedJwtTest {
         Map<String, String> sent = form(sentRequest());
         assertEquals("refresh_token", sent.get("grant_type"));
         assertClientAssertion(connection, sent.get("client_assertion"));
+    }
+
+    @Test
+    @DisplayName("private_key_jwt with clientAssertionAlgorithm PS256: the assertion sent carries alg PS256 and a PSS signature")
+    void privateKeyJwtPs256OnTheWire() throws Exception {
+        respondWith(200, TOKEN_BODY);
+        ConnectionConfiguration connection = JwtAssertionsTest.privateKeyJwtConnection();
+        connection.getOauth().setClientAssertionAlgorithm(ClientAssertionAlgorithm.PS256.jwsName());
+
+        client.clientCredentials(connection, JwtAssertionsTest.pem);
+
+        String assertion = form(sentRequest()).get("client_assertion");
+        assertEquals("PS256", JwtAssertionsTest.header(assertion).get("alg").asText());
+        assertTrue(JwtAssertionsTest.verifiesAsPs256(assertion, JwtAssertionsTest.keyPair), "a PSS signature, RFC 7518 §3.5 parameters");
+        assertFalse(JwtAssertionsTest.verifiesAsRs256(assertion, JwtAssertionsTest.keyPair), "not PKCS#1 v1.5");
     }
 
     /**

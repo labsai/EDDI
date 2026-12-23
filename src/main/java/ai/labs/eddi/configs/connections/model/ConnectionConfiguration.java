@@ -579,6 +579,7 @@ public class ConnectionConfiguration {
             } else {
                 requireThumbprintHeader(thumbprintHeaderOrDefault());
             }
+            requireAssertionAlgorithm(oauth.getClientAssertionAlgorithm());
         } else {
             requireReference(oauth.getClientSecret(), "oauth.clientSecret");
             // null is what the token client treats as the default, client_secret_basic.
@@ -587,6 +588,7 @@ public class ConnectionConfiguration {
             requireAbsent(oauth.getPrivateKey(), "oauth.privateKey", why);
             requireAbsent(oauth.getPrivateKeyId(), "oauth.privateKeyId", why);
             requireAbsent(oauth.getCertificateThumbprint(), "oauth.certificateThumbprint", why);
+            requireDefaultAssertionAlgorithm(why);
         }
         requireAbsent(oauth.getAudience(), "oauth.audience", "it is the audience of an OAUTH2_JWT_BEARER grant assertion; a "
                 + "private_key_jwt client assertion is always addressed to oauth.tokenUrl");
@@ -607,6 +609,8 @@ public class ConnectionConfiguration {
         requireAbsent(oauth.getAuthorizationUrl(), "oauth.authorizationUrl", "OAUTH2_JWT_BEARER has no consent screen");
         requireAbsent(oauth.getCertificateThumbprint(), "oauth.certificateThumbprint",
                 "it identifies the certificate of a private_key_jwt client; a JWT bearer assertion names its key with oauth.privateKeyId");
+        requireDefaultAssertionAlgorithm("it chooses how a private_key_jwt client assertion is signed; an OAUTH2_JWT_BEARER grant assertion is "
+                + "always RS256");
         if (oauth.getExtraAuthParams() != null && !oauth.getExtraAuthParams().isEmpty()) {
             throw new IllegalArgumentException("oauth.extraAuthParams must be empty for OAUTH2_JWT_BEARER: they are added to an "
                     + "authorization request, and this flow has none.");
@@ -656,6 +660,31 @@ public class ConnectionConfiguration {
     private String thumbprintHeaderOrDefault() {
         String header = oauth.getCertificateThumbprintHeader();
         return header == null || header.isBlank() ? OAuthConfig.THUMBPRINT_X5T_S256 : header;
+    }
+
+    /**
+     * {@code private_key_jwt}: RS256 or PS256, case-sensitive as JWS {@code alg}
+     * values are (RFC 7515 §4.1.1). Null means RS256. The key is a vault reference,
+     * so whether it is RSA is decided when it is read: {@code SigningKey} refuses
+     * any other key, and any RSA key under 2048 bits, before either is used.
+     */
+    private static void requireAssertionAlgorithm(String algorithm) {
+        if (ClientAssertionAlgorithm.fromJwsName(algorithm).isEmpty()) {
+            throw new IllegalArgumentException("oauth.clientAssertionAlgorithm must be one of " + ClientAssertionAlgorithm.jwsNames() + " ("
+                    + ClientAssertionAlgorithm.DEFAULT.jwsName() + " is the default), got: " + algorithm);
+        }
+    }
+
+    /**
+     * Every flow but {@code private_key_jwt}: the field defaults to RS256, so every
+     * stored config carries it and that one value is tolerated. Any other is a
+     * setting the flow would ignore.
+     */
+    private void requireDefaultAssertionAlgorithm(String why) {
+        String algorithm = oauth.getClientAssertionAlgorithm();
+        if (algorithm != null && !ClientAssertionAlgorithm.DEFAULT.jwsName().equals(algorithm)) {
+            throw new IllegalArgumentException("oauth.clientAssertionAlgorithm must not be set to " + algorithm + ": " + why + ".");
+        }
     }
 
     private static void requireThumbprintHeader(String header) {

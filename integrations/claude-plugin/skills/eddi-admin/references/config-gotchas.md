@@ -20,6 +20,13 @@ Other template roots: `{memory.current.input}`, `{context.<key>}`, `{snippets.<n
 `{vars.<key>}`, `{userInfo.userId}`, `{conversationInfo.conversationId}`,
 `{conversationLog}`.
 
+A `{snippets.<name>}` whose snippet does not exist renders empty. `list_prompt_snippets`
+shows what you can see, not what the agent will render: a same-named snippet in another
+workspace is listed but is not injected into this agent, and an older eligible snippet can
+keep supplying a name you deleted or renamed. Create a missing one with
+`create_prompt_snippet` (names are `[a-z0-9_]+`) in the agent's workspace, then confirm the
+agent's output rather than the stored record.
+
 ## 2. Every behavior rule needs an `actionmatcher` on `lastStep`
 
 A rule with only an `inputmatcher` fires whenever the input matches, at any point in the

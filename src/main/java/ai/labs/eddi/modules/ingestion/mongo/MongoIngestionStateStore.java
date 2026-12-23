@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.ingestion.mongo;
 
+import ai.labs.eddi.modules.ingestion.IngestionWorkQueue;
 import ai.labs.eddi.modules.ingestion.IIngestionStateStore;
 import ai.labs.eddi.utils.LogSanitizer;
 import org.jboss.logging.Logger;
@@ -35,11 +36,10 @@ import org.bson.Document;
 import org.bson.conversions.Bson;
 
 import java.time.Instant;
+import java.time.YearMonth;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Date;
@@ -86,6 +86,11 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
     static final String RUNS_COLLECTION = "rag_ingestion_runs";
     /** One row per source, for what is about the source rather than a document. */
     static final String SOURCES_COLLECTION = "rag_ingestion_sources";
+    /** Spend per source and month; deliberately outside what a purge removes. */
+    static final String SPEND_COLLECTION = "rag_ingestion_spend";
+    private static final String FIELD_MONTH = "month";
+    private static final String FIELD_USD = "usd";
+
     /**
      * Removals of a removed source's content that were refused and are owed a retry
      * — see {@link IIngestionStateStore#recordPendingCleanup}.
@@ -114,6 +119,17 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
     private static final String FIELD_RESOLVED_SCOPE = "resolvedScope";
     private static final String FIELD_SCOPE_SIGNATURE = "scopeSignature";
     private static final String FIELD_UPDATED_AT = "updatedAt";
+    /**
+     * The source row's cursors: an array of {@code {partitionId, cursor,
+     * listingStartedAt, updatedAt}}, never a map keyed by partition id, because
+     * provider ids carry {@code .}, {@code !} and {@code $}, which a field name
+     * cannot.
+     */
+    private static final String FIELD_CURSORS = "cursors";
+    private static final String FIELD_PARTITION_ID = "partitionId";
+    private static final String FIELD_CURSOR = "cursor";
+    private static final String FIELD_LISTING_STARTED_AT = "listingStartedAt";
+
     /**
      * On the per-source row: the ownership token {@link #purgeSourceGeneration}
      * deletes the row under — a fresh unique value (never a counter, so a row
@@ -166,6 +182,20 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
     private static final String FIELD_TRIGGER = "trigger";
     private static final String FIELD_DOCS_THROTTLED = "documentsThrottled";
     private static final String FIELD_RESUME_AFTER = "resumeAfter";
+    private static final String FIELD_CHANGE_FEED = "changeFeed";
+    private static final String FIELD_CHANGES_SEEN = "changesSeen";
+    private static final String FIELD_MEDIA_SEGMENTS = "mediaSegments";
+    private static final String FIELD_MEDIA_COMPANION_FAILED = "mediaCompanionFailed";
+    private static final String FIELD_MEDIA_SKIPPED = "mediaSkipped";
+    private static final String FIELD_MEDIA_CAPTIONS_PENDING = "mediaCaptionsPending";
+    private static final String FIELD_MEDIA_NATIVE_EMBEDS = "mediaNativeEmbeds";
+    private static final String FIELD_MEDIA_CAPTION_CALLS = "mediaCaptionCalls";
+    /** On the source row: the change-feed cursor. */
+    private static final String FIELD_CHANGE_CURSOR = "changeCursor";
+    /** On a document row: the folder chain it was last listed under. */
+    private static final String FIELD_FOLDER_CHAIN = "folderChain";
+    /** The same chain as an array of ids, which the multikey index serves. */
+    private static final String FIELD_FOLDER_IDS = "folderIds";
 
     // The work table (IngestionWorkQueue), on the document rows. Absent on a row
     // written before it, which reads as "no work".
@@ -184,6 +214,7 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
     private final MongoCollection<Document> documents;
     private final MongoCollection<Document> runs;
     private final MongoCollection<Document> sources;
+    private final MongoCollection<Document> spend;
     private final MongoCollection<Document> pendingCleanups;
 
     @Inject
@@ -191,6 +222,9 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
         this.documents = database.getCollection(DOCUMENTS_COLLECTION);
         this.runs = database.getCollection(RUNS_COLLECTION);
         this.sources = database.getCollection(SOURCES_COLLECTION);
+        this.spend = database.getCollection(SPEND_COLLECTION);
+        this.spend.createIndex(Indexes.ascending(FIELD_SOURCE_ID, FIELD_MONTH),
+                new IndexOptions().name("idx_ingestion_spend").unique(true).background(true));
         this.pendingCleanups = database.getCollection(PENDING_CLEANUPS_COLLECTION);
 
         this.pendingCleanups.createIndex(Indexes.ascending(FIELD_CLEANUP_KEY),
@@ -213,6 +247,12 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
                 Indexes.ascending(FIELD_SOURCE_ID, FIELD_WORK_STATE, FIELD_NOT_BEFORE, FIELD_DOCUMENT_ID),
                 new IndexOptions().name("idx_ingestion_work_due_v2").background(true)
                         .partialFilterExpression(Filters.exists(FIELD_WORK_STATE, true)));
+        // Queued deletions are claimed first; without this, a source with none would
+        // have its whole due queue read to find that out.
+        this.documents.createIndex(
+                Indexes.ascending(FIELD_SOURCE_ID, FIELD_WORK_TOKEN, FIELD_NOT_BEFORE, FIELD_DOCUMENT_ID),
+                new IndexOptions().name("idx_ingestion_work_delete").background(true)
+                        .partialFilterExpression(Filters.eq(FIELD_WORK_TOKEN, DELETE_TOKEN)));
         this.runs.createIndex(Indexes.ascending(FIELD_RUN_ID),
                 new IndexOptions().name("idx_ingestion_run").unique(true).background(true));
         this.runs.createIndex(Indexes.descending(FIELD_SOURCE_ID, FIELD_STARTED_AT),
@@ -223,6 +263,44 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
         this.runs.createIndex(Indexes.ascending(FIELD_SOURCE_ID),
                 new IndexOptions().name("idx_ingestion_run_active").unique(true).background(true)
                         .partialFilterExpression(Filters.eq(FIELD_STATUS, IngestionRun.Status.RUNNING.name())));
+        // The documents under a folder, for a change feed's folder entry.
+        this.documents.createIndex(Indexes.ascending(FIELD_SOURCE_ID, FIELD_FOLDER_IDS),
+                new IndexOptions().name("idx_ingestion_folder_ids").background(true));
+        migrateFolderIds();
+    }
+
+    /**
+     * Gives every row with a folder chain but no id array one, derived from the
+     * chain — rows written before the array was kept. Idempotent and best effort: a
+     * row it misses is found again by the next start, and until then only by a
+     * later write of its chain.
+     */
+    private void migrateFolderIds() {
+        try {
+            documents.updateMany(
+                    Filters.and(Filters.exists(FIELD_FOLDER_CHAIN, true), Filters.ne(FIELD_FOLDER_CHAIN, null),
+                            Filters.exists(FIELD_FOLDER_IDS, false)),
+                    List.of(new Document("$set", new Document(FIELD_FOLDER_IDS, new Document("$filter",
+                            new Document("input", new Document("$split", List.of("$" + FIELD_FOLDER_CHAIN, "/")))
+                                    .append("cond", new Document("$ne", List.of("$$this", ""))))))));
+        } catch (MongoException e) {
+            LOGGER.warnf(e, "Could not derive the folder id arrays of older ingestion rows; a change feed finds "
+                    + "their folders once their chains are written again");
+        }
+    }
+
+    /** The ids of a chain, {@code /a/b/} to {@code [a, b]}. */
+    static List<String> folderIdsOf(String chain) {
+        if (chain == null) {
+            return null;
+        }
+        return Arrays.stream(chain.split("/")).filter(id -> !id.isEmpty()).toList();
+    }
+
+    /** Sets a row's chain, both as recorded and as the indexed id array. */
+    private static Bson setChain(String chain) {
+        return Updates.combine(Updates.set(FIELD_FOLDER_CHAIN, chain), Updates.set(FIELD_FOLDER_IDS,
+                folderIdsOf(chain)));
     }
 
     /**
@@ -397,6 +475,10 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
 
     @Override
     public void invalidateContent(String sourceId) {
+        // Cursors first: a crash between the two writes then leaves documents that
+        // still look embedded and a full listing that re-checks them, never a cursor
+        // that resumes past documents whose hashes were already forgotten.
+        clearCursors(sourceId);
         translating("invalidate a source's content", () -> documents.updateMany(
                 Filters.eq(FIELD_SOURCE_ID, sourceId),
                 Updates.combine(
@@ -425,6 +507,16 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
     }
 
     @Override
+    public double monthlySpend(String sourceId, YearMonth month) {
+        return translating("read a source's spend", () -> {
+            Document found = spend.find(Filters.and(Filters.eq(FIELD_SOURCE_ID, sourceId), Filters.eq(FIELD_MONTH, month.toString())))
+                    .first();
+            Number usd = found == null ? null : found.get(FIELD_USD, Number.class);
+            return usd == null ? 0.0 : usd.doubleValue();
+        });
+    }
+
+    @Override
     public boolean recordStoreFingerprintUnderClaim(String sourceId, String fingerprint, String claimSourceId, String claimId) {
         return translating("record a source's store fingerprint", () -> {
             // Read from the primary right before the write: the claim lives in another
@@ -445,6 +537,69 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
     }
 
     @Override
+    public void addSpend(String sourceId, YearMonth month, double usd) {
+        if (!(usd > 0) || !Double.isFinite(usd)) {
+            return;
+        }
+        Bson filter = Filters.and(Filters.eq(FIELD_SOURCE_ID, sourceId), Filters.eq(FIELD_MONTH, month.toString()));
+        translating("record a source's spend", () -> {
+            try {
+                spend.updateOne(filter, Updates.inc(FIELD_USD, usd), new UpdateOptions().upsert(true));
+            } catch (MongoWriteException e) {
+                if (e.getError().getCategory() != ErrorCategory.DUPLICATE_KEY) {
+                    throw e;
+                }
+                // Two first writes for one month raced on the upsert; the row exists now.
+                spend.updateOne(filter, Updates.inc(FIELD_USD, usd));
+            }
+        });
+    }
+
+    @Override
+    public List<PartitionCursor> cursors(String sourceId) {
+        return translating("read a source's cursors", () -> {
+            Document found = sources.find(Filters.eq(FIELD_SOURCE_ID, sourceId)).first();
+            List<PartitionCursor> cursors = new ArrayList<>();
+            if (found == null) {
+                return cursors;
+            }
+            for (Document entry : found.getList(FIELD_CURSORS, Document.class, List.of())) {
+                cursors.add(new PartitionCursor(entry.getString(FIELD_PARTITION_ID), entry.getString(FIELD_CURSOR),
+                        toInstant(entry.getDate(FIELD_LISTING_STARTED_AT)), toInstant(entry.getDate(FIELD_UPDATED_AT))));
+            }
+            return cursors;
+        });
+    }
+
+    @Override
+    public boolean saveCursor(String sourceId, String partitionId, String cursor, Instant listingStartedAt,
+                              String runId) {
+        if (cursor == null || cursor.length() > MAX_CURSOR_LENGTH || runId == null) {
+            return false;
+        }
+        Document entry = new Document(FIELD_PARTITION_ID, literal(partitionId))
+                .append(FIELD_CURSOR, literal(cursor))
+                .append(FIELD_LISTING_STARTED_AT, literal(listingStartedAt == null ? null : Date.from(listingStartedAt)))
+                .append(FIELD_UPDATED_AT, literal(Date.from(Instant.now())));
+        // One pipeline update, so the old entry is replaced rather than removed in
+        // one write and added in another, with a reader in between seeing none. The
+        // values are $literal: a cursor or partition id that starts with "$" would
+        // otherwise be read as a field path.
+        Document others = new Document("$filter", new Document("input",
+                new Document("$ifNull", List.of("$" + FIELD_CURSORS, List.of())))
+                .append("cond", new Document("$ne", List.of("$$this." + FIELD_PARTITION_ID, literal(partitionId)))));
+        List<Bson> pipeline = List.of(new Document("$set", new Document(FIELD_CURSORS,
+                new Document("$concatArrays", List.of(others, List.of(entry))))
+                .append(FIELD_REVISION, literal(newToken()))));
+        // Fenced on the run that owns the source row, and never an upsert: the row
+        // exists from the moment a run is claimed, and a run that no longer owns it
+        // must not be able to create one either.
+        return translating("store a cursor", () -> sources.updateOne(
+                Filters.and(Filters.eq(FIELD_SOURCE_ID, sourceId), Filters.eq(FIELD_FENCING_RUN_ID, runId)),
+                pipeline).getMatchedCount() > 0);
+    }
+
+    @Override
     public Optional<String> resolvedScope(String sourceId) {
         return readSourceField(sourceId, FIELD_RESOLVED_SCOPE, "read a source's resolved scope");
     }
@@ -462,6 +617,67 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
     @Override
     public void recordScopeSignature(String sourceId, String signature) {
         writeSourceField(sourceId, FIELD_SCOPE_SIGNATURE, signature, "record a source's scope signature");
+    }
+
+    @Override
+    public Optional<String> changeCursor(String sourceId) {
+        return readSourceField(sourceId, FIELD_CHANGE_CURSOR, "read a source's change cursor");
+    }
+
+    @Override
+    public boolean recordChangeCursor(String sourceId, String expected, String cursor) {
+        // A compare-and-set. With nothing expected, the row may not exist yet: an
+        // upsert whose filter only matches a row without a cursor, and a duplicate
+        // key — the row exists with a cursor — means another writer was first.
+        Bson filter = Filters.and(Filters.eq(FIELD_SOURCE_ID, sourceId), Filters.eq(FIELD_CHANGE_CURSOR, expected));
+        Bson update = Updates.combine(Updates.set(FIELD_CHANGE_CURSOR, cursor),
+                Updates.set(FIELD_UPDATED_AT, Date.from(Instant.now())));
+        return translating("record a source's change cursor", () -> {
+            try {
+                var result = sources.updateOne(filter, update, new UpdateOptions().upsert(expected == null));
+                return result.getMatchedCount() > 0 || result.getUpsertedId() != null;
+            } catch (MongoWriteException e) {
+                if (e.getError().getCategory() == ErrorCategory.DUPLICATE_KEY) {
+                    return false;
+                }
+                throw e;
+            }
+        });
+    }
+
+    @Override
+    public List<FolderMember> documentsUnderFolder(String sourceId, String folderId, String afterDocumentId,
+                                                   int limit) {
+        if (folderId == null || folderId.isEmpty()) {
+            return List.of();
+        }
+        return translating("read the documents under a folder", () -> {
+            List<Bson> filters = new ArrayList<>(List.of(
+                    Filters.eq(FIELD_SOURCE_ID, sourceId),
+                    Filters.eq(FIELD_FOLDER_IDS, folderId),
+                    Filters.or(Filters.ne(FIELD_TOMBSTONED, true),
+                            Filters.in(FIELD_WORK_STATE, WorkState.PENDING.name(), WorkState.CLAIMED.name(),
+                                    WorkState.POISON.name()))));
+            if (afterDocumentId != null) {
+                filters.add(Filters.gt(FIELD_DOCUMENT_ID, afterDocumentId));
+            }
+            List<FolderMember> members = new ArrayList<>();
+            for (Document row : documents.find(Filters.and(filters)).sort(Sorts.ascending(FIELD_DOCUMENT_ID))
+                    .limit(Math.max(1, limit))) {
+                members.add(new FolderMember(row.getString(FIELD_DOCUMENT_ID), row.getString(FIELD_FOLDER_CHAIN),
+                        deletionPending(row)));
+            }
+            return members;
+        });
+    }
+
+    @Override
+    public void recordFolderChain(String sourceId, String documentId, String runId, String folderChain) {
+        var result = translating("record a document's folder chain", () -> documents.updateOne(
+                ownedDocument(sourceId, documentId, runId), setChain(folderChain)));
+        if (result.getMatchedCount() == 0) {
+            fenced("record a folder chain", sourceId, documentId, runId);
+        }
     }
 
     private Optional<String> readSourceField(String sourceId, String field, String what) {
@@ -747,6 +963,43 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
     }
 
     @Override
+    public boolean clearCursorOwnedBy(String sourceId, String partitionId, String runId) {
+        if (runId == null) {
+            return false;
+        }
+        return translating("clear a cursor", () -> sources.updateOne(
+                Filters.and(Filters.eq(FIELD_SOURCE_ID, sourceId), Filters.eq(FIELD_FENCING_RUN_ID, runId)),
+                Updates.combine(Updates.pull(FIELD_CURSORS, Filters.eq(FIELD_PARTITION_ID, partitionId)),
+                        Updates.set(FIELD_REVISION, newToken())))
+                .getMatchedCount() > 0);
+    }
+
+    @Override
+    public void clearCursor(String sourceId, String partitionId) {
+        translating("clear a cursor", () -> sources.updateOne(Filters.eq(FIELD_SOURCE_ID, sourceId),
+                Updates.combine(Updates.pull(FIELD_CURSORS, Filters.eq(FIELD_PARTITION_ID, partitionId)),
+                        Updates.set(FIELD_REVISION, newToken()))));
+    }
+
+    @Override
+    public void clearCursors(String sourceId) {
+        translating("clear a source's cursors", () -> sources.updateOne(Filters.eq(FIELD_SOURCE_ID, sourceId),
+                Updates.combine(Updates.unset(FIELD_CURSORS), Updates.set(FIELD_REVISION, newToken()))));
+    }
+
+    @Override
+    public boolean clearCursorsOwnedBy(String sourceId, String runId) {
+        if (runId == null) {
+            return false;
+        }
+        // The fence saveCursor applies: the run that owns the source row.
+        return translating("clear a source's cursors", () -> sources.updateOne(
+                Filters.and(Filters.eq(FIELD_SOURCE_ID, sourceId), Filters.eq(FIELD_FENCING_RUN_ID, runId)),
+                Updates.combine(Updates.unset(FIELD_CURSORS), Updates.set(FIELD_REVISION, newToken())))
+                .getMatchedCount() > 0);
+    }
+
+    @Override
     public List<PendingCleanup> pendingCleanups(String ragConfigId) {
         return translating("list a knowledge base's pending cleanups",
                 () -> readPendingCleanups(Filters.eq(FIELD_RAG_CONFIG_ID, ragConfigId),
@@ -896,10 +1149,27 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
         if (run.resumeAfter() != null) {
             updates.add(Updates.set(FIELD_RESUME_AFTER, Date.from(run.resumeAfter())));
         }
+        if (run.changeFeed() != null) {
+            updates.add(Updates.set(FIELD_CHANGE_FEED, run.changeFeed()));
+        }
+        updates.add(Updates.set(FIELD_CHANGES_SEEN, run.changesSeen()));
         var result = translating("finish a run", () -> runs.updateOne(
                 Filters.and(Filters.eq(FIELD_RUN_ID, run.runId()),
                         Filters.eq(FIELD_STATUS, IngestionRun.Status.RUNNING.name())),
                 Updates.combine(updates)));
+        // A closed run moves no cursor: the source row's fence is released with it,
+        // as PostgreSQL's fence (which reads the run's status) is by the update above.
+        // By run id only — a later run that claimed the row has stamped its own.
+        try {
+            translating("release a finished run's cursors", () -> sources.updateOne(
+                    Filters.eq(FIELD_FENCING_RUN_ID, run.runId()), Updates.unset(FIELD_FENCING_RUN_ID)));
+        } catch (RuntimeException e) {
+            // The run is closed; its claims are still released below. The leftover fence
+            // lets this closed run's cursor saves through until the next claim of the
+            // source overwrites it (takeOwnership), so it is a warning, not debug.
+            LOGGER.warnf(e, "Could not release the cursor fence of finished run %s; the next claim of the source "
+                    + "replaces it", LogSanitizer.sanitize(run.runId()));
+        }
         if (result.getMatchedCount() == 0) {
             // The run was reaped while it was still working. Its own result is
             // discarded — the reaper already declared it dead, and a second run may
@@ -934,6 +1204,12 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
      */
     private static List<Bson> counterUpdates(IngestionRun run) {
         List<Bson> updates = new ArrayList<>(List.of(
+                Updates.set(FIELD_MEDIA_SEGMENTS, run.media().segments()),
+                Updates.set(FIELD_MEDIA_COMPANION_FAILED, run.media().companionFailed()),
+                Updates.set(FIELD_MEDIA_SKIPPED, run.media().skipped()),
+                Updates.set(FIELD_MEDIA_CAPTIONS_PENDING, run.media().captionsPending()),
+                Updates.set(FIELD_MEDIA_NATIVE_EMBEDS, run.media().nativeEmbeds()),
+                Updates.set(FIELD_MEDIA_CAPTION_CALLS, run.media().captionCalls()),
                 Updates.set(FIELD_DOCS_SEEN, run.documentsSeen()),
                 Updates.set(FIELD_DOCS_INGESTED, run.documentsIngested()),
                 Updates.set(FIELD_DOCS_UNCHANGED, run.documentsUnchanged()),
@@ -992,6 +1268,17 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
             // then wipe the live run's fence, and its recordSeen / recordIngested /
             // recordUnreachable / bumpAndFindMissing would all silently match nothing
             // while it kept crawling and embedding.
+            //
+            // The source row's fence first, so the reaped worker can no longer move a
+            // cursor. In the other order there is a moment when its document writes
+            // already match nothing while its saveCursor still lands, and the cursor
+            // could pass a document whose state was never recorded. PostgreSQL has no
+            // such moment: its saveCursor requires the run row to be RUNNING.
+            translating("release a reaped source's cursors",
+                    () -> sources.updateOne(
+                            Filters.and(Filters.eq(FIELD_SOURCE_ID, sourceId),
+                                    Filters.in(FIELD_FENCING_RUN_ID, reaped)),
+                            Updates.unset(FIELD_FENCING_RUN_ID)));
             translating("release ownership of a reaped source",
                     () -> documents.updateMany(
                             Filters.and(Filters.eq(FIELD_SOURCE_ID, sourceId),
@@ -1027,6 +1314,12 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
         if (requests.isEmpty()) {
             return List.of();
         }
+        return IngestionWorkQueue.lastPerDocument(requests, latest -> enqueueDistinct(sourceId, runId, latest, now));
+    }
+
+    /** {@link #enqueueWork} for requests that name each document once. */
+    private List<EnqueueOutcome> enqueueDistinct(String sourceId, String runId, List<WorkRequest> requests,
+                                                 Instant now) {
         return translating("queue documents", () -> {
             // One read of the page's rows decides each document; one unordered bulk
             // write applies it. The decision is safe to take outside the write: only the
@@ -1041,17 +1334,11 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
             EnqueueOutcome[] outcomes = new EnqueueOutcome[requests.size()];
             List<WriteModel<Document>> writes = new ArrayList<>();
             List<Integer> writeIndex = new ArrayList<>();
-            Set<String> inserting = new HashSet<>();
             for (int i = 0; i < requests.size(); i++) {
                 WorkRequest request = requests.get(i);
                 String documentId = request.documentId();
                 Document row = existing.get(documentId);
                 if (row == null) {
-                    if (!inserting.add(documentId)) {
-                        // Listed twice on one page: the first insert queued it.
-                        outcomes[i] = EnqueueOutcome.ALREADY_QUEUED;
-                        continue;
-                    }
                     writes.add(new InsertOneModel<>(newWorkRow(sourceId, runId, request, now)));
                     outcomes[i] = EnqueueOutcome.QUEUED;
                 } else if (!runId.equals(row.getString(FIELD_FENCING_RUN_ID))) {
@@ -1060,7 +1347,10 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
                     continue;
                 } else if (isEqualWork(row, request.versionToken())) {
                     writes.add(new UpdateOneModel<>(ownedDocument(sourceId, documentId, runId),
-                            Updates.set(FIELD_LAST_RUN_ID, runId)));
+                            request.folderChain() == null
+                                    ? Updates.set(FIELD_LAST_RUN_ID, runId)
+                                    : Updates.combine(Updates.set(FIELD_LAST_RUN_ID, runId),
+                                            setChain(request.folderChain()))));
                     outcomes[i] = EnqueueOutcome.ALREADY_QUEUED;
                 } else {
                     writes.add(new UpdateOneModel<>(
@@ -1112,7 +1402,7 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
     }
 
     private static Bson rearm(String runId, WorkRequest request, Instant now) {
-        return Updates.combine(
+        List<Bson> updates = new ArrayList<>(List.of(
                 Updates.set(FIELD_LAST_RUN_ID, runId),
                 Updates.set(FIELD_WORK_STATE, WorkState.PENDING.name()),
                 Updates.inc(FIELD_WORK_VERSION, 1L),
@@ -1122,7 +1412,11 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
                 Updates.set(FIELD_ATTEMPTS, 0),
                 Updates.unset(FIELD_LAST_ERROR),
                 Updates.unset(FIELD_CLAIMED_BY),
-                Updates.unset(FIELD_CLAIM_UNTIL));
+                Updates.unset(FIELD_CLAIM_UNTIL)));
+        if (request.folderChain() != null) {
+            updates.add(setChain(request.folderChain()));
+        }
+        return Updates.combine(updates);
     }
 
     /**
@@ -1141,7 +1435,9 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
                 .append(FIELD_WORK_TOKEN, request.versionToken())
                 .append(FIELD_WORK_PAYLOAD, request.payload())
                 .append(FIELD_NOT_BEFORE, Date.from(now))
-                .append(FIELD_ATTEMPTS, 0);
+                .append(FIELD_ATTEMPTS, 0)
+                .append(FIELD_FOLDER_CHAIN, request.folderChain())
+                .append(FIELD_FOLDER_IDS, folderIdsOf(request.folderChain()));
     }
 
     @Override
@@ -1169,13 +1465,19 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
         var options = new FindOneAndUpdateOptions()
                 .sort(Sorts.ascending(FIELD_NOT_BEFORE, FIELD_DOCUMENT_ID))
                 .returnDocument(ReturnDocument.AFTER);
+        // Deletions first, whenever they were queued: they cost no embedding, so one
+        // must not wait behind upserts a budget stop keeps releasing.
+        Bson dueDeletion = Filters.and(due, Filters.eq(FIELD_WORK_TOKEN, DELETE_TOKEN));
         return translating("claim queued documents", () -> {
             List<WorkClaim> claims = new ArrayList<>();
-            Document claimed;
-            while (claims.size() < limit && (claimed = documents.findOneAndUpdate(due, claim, options)) != null) {
-                claims.add(new WorkClaim(claimed.getString(FIELD_DOCUMENT_ID), longOrZero(claimed, FIELD_WORK_VERSION),
-                        claimed.getString(FIELD_WORK_TOKEN), claimed.getString(FIELD_WORK_PAYLOAD),
-                        intOrZero(claimed, FIELD_ATTEMPTS)));
+            for (Bson filter : List.of(dueDeletion, due)) {
+                Document claimed;
+                while (claims.size() < limit
+                        && (claimed = documents.findOneAndUpdate(filter, claim, options)) != null) {
+                    claims.add(new WorkClaim(claimed.getString(FIELD_DOCUMENT_ID),
+                            longOrZero(claimed, FIELD_WORK_VERSION), claimed.getString(FIELD_WORK_TOKEN),
+                            claimed.getString(FIELD_WORK_PAYLOAD), intOrZero(claimed, FIELD_ATTEMPTS)));
+                }
             }
             return claims;
         });
@@ -1259,12 +1561,31 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
     }
 
     @Override
+    public boolean cancelQueuedDeletion(String sourceId, String documentId, String runId) {
+        return translating("withdraw a queued deletion", () -> documents.updateOne(
+                Filters.and(ownedDocument(sourceId, documentId, runId),
+                        Filters.in(FIELD_WORK_STATE, WorkState.PENDING.name(), WorkState.CLAIMED.name(),
+                                WorkState.POISON.name()),
+                        Filters.eq(FIELD_WORK_TOKEN, DELETE_TOKEN)),
+                Updates.combine(
+                        Updates.unset(FIELD_WORK_STATE),
+                        Updates.unset(FIELD_WORK_PAYLOAD),
+                        Updates.unset(FIELD_NOT_BEFORE),
+                        Updates.set(FIELD_ATTEMPTS, 0),
+                        Updates.unset(FIELD_LAST_ERROR),
+                        Updates.unset(FIELD_CLAIMED_BY),
+                        Updates.unset(FIELD_CLAIM_UNTIL)))
+                .getModifiedCount() > 0);
+    }
+
+    @Override
     public int cancelUnlistedWork(String sourceId, String runId) {
         return translating("withdraw the work of unlisted documents", () -> (int) documents.updateMany(
                 Filters.and(Filters.eq(FIELD_SOURCE_ID, sourceId),
                         Filters.eq(FIELD_FENCING_RUN_ID, runId),
                         Filters.in(FIELD_WORK_STATE, WorkState.PENDING.name(), WorkState.POISON.name()),
-                        Filters.ne(FIELD_LAST_RUN_ID, runId)),
+                        Filters.ne(FIELD_LAST_RUN_ID, runId),
+                        Filters.ne(FIELD_WORK_TOKEN, DELETE_TOKEN)),
                 Updates.combine(
                         Updates.unset(FIELD_WORK_STATE),
                         Updates.unset(FIELD_WORK_PAYLOAD),
@@ -1274,6 +1595,28 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
                         Updates.unset(FIELD_CLAIMED_BY),
                         Updates.unset(FIELD_CLAIM_UNTIL)))
                 .getModifiedCount());
+    }
+
+    @Override
+    public boolean cancelWork(String sourceId, String documentId, String runId) {
+        return translating("withdraw the work of a deleted document", () -> documents.updateOne(
+                Filters.and(Filters.eq(FIELD_SOURCE_ID, sourceId),
+                        Filters.eq(FIELD_DOCUMENT_ID, documentId),
+                        Filters.eq(FIELD_FENCING_RUN_ID, runId),
+                        Filters.or(Filters.in(FIELD_WORK_STATE, WorkState.PENDING.name(), WorkState.POISON.name()),
+                                // Inherited from a closed run whose claim was never released:
+                                // the drain would take it over, so it is withdrawn too.
+                                Filters.and(Filters.eq(FIELD_WORK_STATE, WorkState.CLAIMED.name()),
+                                        Filters.ne(FIELD_CLAIMED_BY, runId)))),
+                Updates.combine(
+                        Updates.unset(FIELD_WORK_STATE),
+                        Updates.unset(FIELD_WORK_PAYLOAD),
+                        Updates.unset(FIELD_NOT_BEFORE),
+                        Updates.set(FIELD_ATTEMPTS, 0),
+                        Updates.unset(FIELD_LAST_ERROR),
+                        Updates.unset(FIELD_CLAIMED_BY),
+                        Updates.unset(FIELD_CLAIM_UNTIL)))
+                .getModifiedCount() > 0);
     }
 
     @Override
@@ -1425,6 +1768,28 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
                         Updates.combine(
                                 Updates.set(FIELD_FENCING_RUN_ID, runId),
                                 Updates.set(FIELD_FENCING_GENERATION, generation))));
+        // The source row carries the cursors, and so the same fence. Upserted: a
+        // source's first run must be able to store a cursor, and that write is
+        // never an upsert itself (see saveCursor). The generation in the filter keeps a
+        // stamp delayed past its own run's reaping from taking the row back; when a
+        // newer run already holds it, the upsert collides with the unique source
+        // index, which is the same answer.
+        translating("take ownership of a source's cursors", () -> {
+            try {
+                sources.updateOne(
+                        Filters.and(Filters.eq(FIELD_SOURCE_ID, sourceId),
+                                Filters.or(Filters.exists(FIELD_FENCING_GENERATION, false),
+                                        Filters.lt(FIELD_FENCING_GENERATION, generation))),
+                        Updates.combine(
+                                Updates.set(FIELD_FENCING_RUN_ID, runId),
+                                Updates.set(FIELD_FENCING_GENERATION, generation)),
+                        new UpdateOptions().upsert(true));
+            } catch (MongoWriteException e) {
+                if (e.getError().getCategory() != ErrorCategory.DUPLICATE_KEY) {
+                    throw e;
+                }
+            }
+        });
     }
 
     private static void fenced(String what, String sourceId, String documentId, String runId) {
@@ -1457,7 +1822,24 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
                 document.getString(FIELD_LAST_RUN_ID),
                 document.get(FIELD_MISSED_RUNS) == null ? 0 : document.getInteger(FIELD_MISSED_RUNS),
                 Boolean.TRUE.equals(document.getBoolean(FIELD_TOMBSTONED)),
-                document.getString(FIELD_CITATION_HASH));
+                document.getString(FIELD_CITATION_HASH),
+                document.getString(FIELD_FOLDER_CHAIN),
+                workPending(document),
+                deletionPending(document));
+    }
+
+    private static boolean workPending(Document row) {
+        WorkState state = WorkState.parse(row.getString(FIELD_WORK_STATE));
+        // A poisoned row is still retryable work: it counts as held.
+        return state == WorkState.PENDING || state == WorkState.CLAIMED || state == WorkState.POISON;
+    }
+
+    /** Whether a row's work is a queued deletion. */
+    private static boolean deletionPending(Document row) {
+        // A poisoned deletion counts: a retry re-arms it unchanged, so a restored file
+        // must be queued over it.
+        return (workPending(row) || WorkState.parse(row.getString(FIELD_WORK_STATE)) == WorkState.POISON)
+                && DELETE_TOKEN.equals(row.getString(FIELD_WORK_TOKEN));
     }
 
     private static IngestionRun toRun(Document document) {
@@ -1479,7 +1861,13 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
                 document.getString(FIELD_STOP_REASON),
                 IngestionRun.Trigger.parse(document.getString(FIELD_TRIGGER)),
                 intOrZero(document, FIELD_DOCS_THROTTLED),
-                toInstant(document.getDate(FIELD_RESUME_AFTER)));
+                toInstant(document.getDate(FIELD_RESUME_AFTER)),
+                document.getString(FIELD_CHANGE_FEED),
+                intOrZero(document, FIELD_CHANGES_SEEN),
+                new MediaCounts(intOrZero(document, FIELD_MEDIA_SEGMENTS),
+                        intOrZero(document, FIELD_MEDIA_COMPANION_FAILED), intOrZero(document, FIELD_MEDIA_SKIPPED),
+                        intOrZero(document, FIELD_MEDIA_CAPTIONS_PENDING), intOrZero(document, FIELD_MEDIA_NATIVE_EMBEDS),
+                        intOrZero(document, FIELD_MEDIA_CAPTION_CALLS)));
     }
 
     private static int intOrZero(Document document, String field) {

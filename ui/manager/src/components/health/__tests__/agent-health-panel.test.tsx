@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
@@ -12,14 +12,8 @@ import { healthKeys } from "../use-agent-health";
 import { formatShortDate } from "../format";
 import { api } from "../deps";
 
-// The profile, report links and export are offered only while the mock API answers them.
-const mockFlag = window as unknown as Record<string, unknown>;
-beforeEach(() => {
-  mockFlag.__EDDI_MOCK_ACTIVE__ = true;
-});
 afterEach(() => {
   resetHealthMockState();
-  delete mockFlag.__EDDI_MOCK_ACTIVE__;
 });
 
 function panel(agentId: string, props: { canEdit?: boolean; latestVersion?: number } = {}) {
@@ -172,8 +166,10 @@ describe("AgentHealthPanel", () => {
     const failure = await measureCard("agentFailureRate");
     await waitFor(() => expect(within(failure).getByTestId("health-sparkline")).toBeInTheDocument());
     expect(within(failure).getAllByTestId("health-marker").length).toBeGreaterThan(0);
-    const list = await within(await screen.findByTestId("health-section-reliability")).findByTestId("health-marker-list");
+    const list = await within(await screen.findByTestId("health-summary")).findByTestId("health-marker-list");
     expect(list.querySelectorAll("li").length).toBeGreaterThanOrEqual(3);
+    // The changes are the agent's, not a section's: listed once under the status, never repeated per section.
+    expect(screen.getAllByTestId("health-marker-list")).toHaveLength(1);
   });
 
   it("describes a sparkline by its range, not as a movement from one value to the other", async () => {
@@ -201,7 +197,7 @@ describe("AgentHealthPanel", () => {
     process.env.TZ = "Asia/Tokyo";
     try {
       renderPanel(HEALTH_AGENTS.healthy);
-      const list = await within(await screen.findByTestId("health-section-reliability")).findByTestId("health-marker-list");
+      const list = await within(await screen.findByTestId("health-summary")).findByTestId("health-marker-list");
       expect(list).toHaveTextContent(formatShortDate("2026-11-03"));
       expect(list).not.toHaveTextContent(formatShortDate("2026-11-04"));
     } finally {
@@ -246,7 +242,7 @@ describe("AgentHealthPanel", () => {
     // A section the backend sent as null is skipped.
     expect(screen.queryByTestId("health-section-broken")).toBeNull();
     // A marker of a kind the UI has never seen is listed by its label.
-    const list = await within(screen.getByTestId("health-section-reliability")).findByTestId("health-marker-list");
+    const list = await within(screen.getByTestId("health-summary")).findByTestId("health-marker-list");
     expect(list).toHaveTextContent("Quota raised");
   });
 
@@ -277,15 +273,18 @@ describe("AgentHealthPanel", () => {
     expect(screen.getByTestId("health-export-json")).toBeInTheDocument();
   });
 
-  it("offers no profile, report links or export against a backend that has none of them yet", async () => {
-    delete mockFlag.__EDDI_MOCK_ACTIVE__;
+  // The backend serves the profile (H4), report links (H4b) and export (H5): they were once offered only while the
+  // mock API ran (`__EDDI_MOCK_ACTIVE__`), which hid all three from every real deployment.
+  it("offers the profile, report links and export against a real backend, not only under the mock API", async () => {
+    const flag = window as unknown as Record<string, unknown>;
+    delete flag.__EDDI_MOCK_ACTIVE__;
     renderPanel(HEALTH_AGENTS.healthy);
     await screen.findByTestId("health-section-reliability");
     expect(screen.getByTestId("health-open-compare")).toBeInTheDocument();
-    expect(screen.queryByTestId("health-open-profile")).toBeNull();
-    expect(screen.queryByTestId("health-open-reports")).toBeNull();
-    expect(screen.queryByTestId("health-export-json")).toBeNull();
-    expect(screen.queryByTestId("health-export-csv")).toBeNull();
+    expect(screen.getByTestId("health-open-profile")).toBeInTheDocument();
+    expect(screen.getByTestId("health-open-reports")).toBeInTheDocument();
+    expect(screen.getByTestId("health-export-json")).toBeInTheDocument();
+    expect(screen.getByTestId("health-export-csv")).toBeInTheDocument();
   });
 
   it("opens and scrolls to the collapsed panel when a link adds #health", async () => {
@@ -1127,5 +1126,33 @@ describe("export", () => {
       URL.createObjectURL = original.c;
       URL.revokeObjectURL = original.r;
     }
+  });
+
+  // A young agent has one day of data: every measure repeated "Not enough days with data for a trend.",
+  // twenty-odd identical lines down the panel. With no trend anywhere in a section, it is said once.
+  it("says once per section, not once per measure, that there is no trend yet", async () => {
+    server.use(
+      http.get("*/agents/:agentId/health/series", ({ request }) => {
+        const measures = new URL(request.url).searchParams.getAll("measure");
+        return HttpResponse.json({
+          agentId: "x",
+          period: { from: "2026-12-13", to: "2026-12-19", days: 7 },
+          series: measures.map((m) => ({ measure: m, group: null, unit: "ratio", points: [{ day: "2026-12-19", value: 0.5, n: 40 }] })),
+          markers: [],
+        });
+      }),
+    );
+    renderPanel(HEALTH_AGENTS.healthy);
+    const reliability = await screen.findByTestId("health-section-reliability");
+    await within(reliability).findByTestId("health-section-no-trend");
+    expect(within(reliability).queryAllByTestId("health-sparkline-empty")).toHaveLength(0);
+    expect(within(reliability).queryAllByTestId("health-sparkline")).toHaveLength(0);
+  });
+
+  it("shows an error with a retry when the summary cannot be loaded", async () => {
+    server.use(http.get("*/agents/:agentId/health", () => HttpResponse.json({ message: "boom" }, { status: 500 })));
+    renderPanel(HEALTH_AGENTS.healthy);
+    const error = await screen.findByTestId("health-error");
+    expect(within(error).getByTestId("error-state-retry")).toBeInTheDocument();
   });
 });

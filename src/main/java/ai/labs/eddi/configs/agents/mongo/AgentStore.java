@@ -21,6 +21,7 @@ import ai.labs.eddi.datastore.IResourceStorage;
 import ai.labs.eddi.datastore.IResourceStorageFactory;
 import ai.labs.eddi.datastore.ReferringVersions;
 import ai.labs.eddi.datastore.serialization.IDocumentBuilder;
+import ai.labs.eddi.engine.security.CallerTokenChainPolicy;
 import ai.labs.eddi.utils.RuntimeUtilities;
 
 import jakarta.enterprise.context.ApplicationScoped;
@@ -60,6 +61,14 @@ public class AgentStore extends AbstractResourceStore<AgentConfiguration> implem
      */
     private final Provider<IWorkflowStore> workflowStore;
 
+    /**
+     * Who may write an agent that runs {@code ${caller:token}}, and the mark every
+     * version gets. Field-injected so the constructor keeps its shape; null in
+     * stores built by hand in tests.
+     */
+    @Inject
+    CallerTokenChainPolicy callerTokenChainPolicy;
+
     @Inject
     public AgentStore(IResourceStorageFactory storageFactory, IDocumentBuilder documentBuilder, DocumentDescriptorStore documentDescriptorStore,
             Provider<IWorkflowStore> workflowStore) {
@@ -77,6 +86,7 @@ public class AgentStore extends AbstractResourceStore<AgentConfiguration> implem
         // Store-owned: whatever the body claims is replaced. A new agent — including a
         // duplicate or an import — starts its own chain, compatible with nothing.
         agentConfiguration.setCompatibilityGeneration(FIRST_COMPATIBILITY_GENERATION);
+        applyCallerTokenChainPolicy(null, agentConfiguration);
         return super.create(agentConfiguration);
     }
 
@@ -90,10 +100,9 @@ public class AgentStore extends AbstractResourceStore<AgentConfiguration> implem
      * current, so that PUT's version check still passed and its successor erased
      * the marker. Here the version moves on, and that PUT is refused as modified.
      * <p>
-     * Not through {@link #update} either: that reads from the nearest member, which
-     * right after the create may not have the agent yet, and its generation rule
-     * would make this an incompatible change. The stored configuration is written
-     * back unchanged except for the marker, so its generation is kept.
+     * Not through {@link #update} either: its generation rule would make this an
+     * incompatible change. The stored configuration is written back unchanged
+     * except for the marker, so its generation is kept.
      * <p>
      * The {@link HistorizedResourceStore} over the primary view is built per call,
      * so its per-id locks do not serialise the stamp against a same-node permanent
@@ -105,8 +114,8 @@ public class AgentStore extends AbstractResourceStore<AgentConfiguration> implem
         RuntimeUtilities.checkNotNull(id, "id");
         RuntimeUtilities.checkNotNull(version, "version");
         RuntimeUtilities.checkNotNull(dynamicOrigin, "dynamicOrigin");
-        // From the primary: this runs right after the create, and a lagging nearest
-        // member would answer "not found" and fail the setup. The update below reads
+        // From the primary: this runs right after the create, and a lagging secondary
+        // would answer "not found" and fail the setup. The update below reads
         // through the same view and archives the version it read.
         IResourceStorage<AgentConfiguration> primary = resourceStorage.primaryReads();
         IResourceStorage.IResource<AgentConfiguration> current = primary.read(id, version);
@@ -144,8 +153,34 @@ public class AgentStore extends AbstractResourceStore<AgentConfiguration> implem
         // other), so the version replaced here always carries the agent's highest
         // generation and this rule keeps generations monotonic without looking at
         // any other version.
-        agentConfiguration.setCompatibilityGeneration(nextCompatibilityGeneration(read(id, version), compatible));
+        AgentConfiguration previous = read(id, version);
+        agentConfiguration.setCompatibilityGeneration(nextCompatibilityGeneration(previous, compatible));
+        applyCallerTokenChainPolicy(previous, agentConfiguration);
         return super.update(id, version, agentConfiguration);
+    }
+
+    /**
+     * Who wrote this version decides whether it may release {@code ${caller:token}}
+     * ({@link CallerTokenChainPolicy}). Here, below every path that writes an agent
+     * — REST, the cascade, setup-api, import, sync, upgrade — so none of them can
+     * skip it: refuse a non-author's agent whose workflows run a caller-token
+     * configuration, then stamp {@code callerTokenAuthor} from the writer, never
+     * from the body — except that a version differing from {@code previous} only in
+     * its signing identity, and one the agent cascade writes, carry
+     * {@code previous}'s mark forward and never a higher one
+     * ({@link CallerTokenChainPolicy#agentMark}). Without the policy (a store built
+     * by hand in a test) the mark is false, which only ever withholds a token.
+     *
+     * @param previous
+     *            the version being replaced; {@code null} for a create
+     */
+    private void applyCallerTokenChainPolicy(AgentConfiguration previous, AgentConfiguration agentConfiguration) {
+        if (callerTokenChainPolicy == null) {
+            agentConfiguration.setCallerTokenAuthor(Boolean.FALSE);
+            return;
+        }
+        callerTokenChainPolicy.requireMayAssembleAgent(agentConfiguration);
+        agentConfiguration.setCallerTokenAuthor(callerTokenChainPolicy.agentMark(previous, agentConfiguration));
     }
 
     /**

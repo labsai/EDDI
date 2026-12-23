@@ -400,11 +400,25 @@
     "signA2A": "Sign group-conversation messages",
     "signA2ADesc": "Sign this agent's group-conversation messages with its newest signing key",
     "generateSigningKey": "Generate signing key",
-    "generateSigningKeyHint": "Creates a new Ed25519 key pair and saves it as a new agent version. The private key stays in the secrets vault; the agent signs with the newest key.",
+    "generateSigningKeyHint": "Creates a new key pair of the chosen algorithm and saves it as a new agent version. The private key stays in the secrets vault; the agent signs with the newest key. Ed25519 is classical; ML-DSA-65 and ML-DSA-87 are post-quantum, with signatures of about 4 KB and 6 KB. An algorithm weaker than the agent's newest key or its minimum is not offered. Upgrade every node of a cluster before generating the first ML-DSA key.",
     "generateSigningKeySaveFirst": "Save or discard your changes first: the key is saved as a new agent version.",
     "generateSigningKeyLatestOnly": "Open the latest version to generate a key.",
     "signingKeyGenerated": "Signing key v{{version}} generated and saved as a new agent version.",
     "revokeSigningKey": "Revoke",
+    "keyAlgorithm": "Signature algorithm",
+    "keySuperseded": "Superseded",
+    "supersedeSigningKey": "Supersede",
+    "supersedeSigningKeyConfirm": "Supersede signing key v{{version}}?",
+    "supersedeSigningKeyDesc": "Use this to retire a key that was not compromised, for example after moving to a stronger algorithm. Audit entries it signed stay verifiable and are reported as signed with a legacy key. In group conversations its signatures are refused after a short grace period, whatever time they claim, so finish running discussions first. Its private key is deleted from the vault once no deployed agent version signs with it. This cannot be undone. If the key may have leaked, revoke it instead.",
+    "signingKeySuperseded": "Signing key v{{version}} superseded.",
+    "minimumAlgorithm": "Minimum signature algorithm",
+    "minimumAlgorithmNone": "None",
+    "minimumAlgorithmDesc": "Signatures of this agent made with a weaker key are refused in group conversations and reported as a legacy key by audit verification, and no weaker key can be generated for it. Changing it saves a new agent version at once (administrators only). An agent that signs needs a key at least this strong first.",
+    "lowerMinimumAlgorithmConfirm": "Lower the minimum signature algorithm?",
+    "lowerMinimumAlgorithmDesc": "Signatures made with weaker keys of this agent are accepted again, and a weaker key can be generated for it. The change is saved as a new agent version and recorded in the audit ledger.",
+    "lowerMinimumAlgorithm": "Lower",
+    "minimumAlgorithmSet": "Minimum signature algorithm set to {{algorithm}}.",
+    "minimumAlgorithmRemoved": "Minimum signature algorithm removed.",
     "keyRevoked": "Revoked",
     "revokeSigningKeyConfirm": "Revoke signing key v{{version}}?",
     "revokeSigningKeyDesc": "Peers stop trusting every message signed with this key, whenever it was signed. Its private key is deleted from the vault (best effort: if the delete fails, revoking again retries it). This cannot be undone. Revoking the legacy v0 key removes it; a revoked versioned key stays listed, marked revoked. If it is the newest key, the agent stops signing, and every save with signing on is refused, until you generate a new one or turn signing off.",
@@ -1783,7 +1797,32 @@
       "boundHint": "A sharing number above the deployment's bound is refused when you save; the refusal names the bound.",
       "defaultN": "(default {{n}})",
       "storedValue": "{{value}} (stored; not offered in this version)",
-      "negativeBlocksSave": "A Documents number must not be negative — fix it before saving."
+      "negativeBlocksSave": "A Documents number must not be negative — fix it before saving.",
+      "handlingAutoExpand": "Auto expand",
+      "handlingAutoExpandHint": "Auto expand adds: a whole PDF the model cannot take as a PDF is sent as its first units, its text in reading order (with figures when images are on), instead of its flat text.",
+      "unitForm": "Form",
+      "unitFormDefault": "Deployment default (Auto unless set)",
+      "unitFormAuto": "Auto",
+      "unitFormBlocks": "Blocks",
+      "unitFormHint": "Auto sends a part of a PDF as a PDF of its pages to a model that reads PDFs, else as its text (with figures when images are on). Blocks always sends the text in reading order, with figures when images are on, the same on every provider.",
+      "imagesGroup": "Images",
+      "imagesMode": "Images from the PDF",
+      "imagesModeDefault": "Deployment default (none unless set)",
+      "imagesModeEmbedded": "Embedded images",
+      "imagesModeHint": "Embedded images takes the pictures the PDF contains, each at its place in the text; with Handling on, the agent also gets extractDocumentImages. Without it no image is taken.",
+      "maxImagesPerUnit": "Max images per unit",
+      "maxEdgePx": "Longest image edge (px)",
+      "minEdgePx": "Skip images smaller than (px)",
+      "renderDpi": "Render resolution (DPI)",
+      "pageRender": "Render pages as images",
+      "pageRenderScanned": "Scanned pages",
+      "pageRenderVector": "Scanned pages and vector figures",
+      "renderNever": "Never",
+      "renderAlways": "Always",
+      "renderDefault": "Deployment default (Never unless set)",
+      "tablesImage": "Tables as images",
+      "tablesImageLowConfidence": "When the table text is unreliable",
+      "imagesHint": "Images extracted with extractDocumentImages become files of the conversation. The agent does not see them in the same turn — only on a later turn, or a delegate it hands them to."
     }
   },
   "outputEditor": {
@@ -2114,20 +2153,18 @@
     "loadError": "Couldn't load secrets",
     "allAgents": "All agents",
     "allowedAgents": "Allowed Agents",
-    "allowedAgentsHint": "Leave empty for all agents. Adding agent IDs helps track which agents use this secret.",
+    "allowedAgentsHint": "Leave empty to allow every agent. With agent IDs, only those agents may use this secret; under the default enforcement mode every other agent is refused it.",
     "allowedAgentsLabel": "Allowed Agents (optional)",
     "allowedAgentsPlaceholder": "Type agent ID and press Enter (empty = all agents)",
     "deleteKey": "Delete {{key}}",
-    "hideValue": "Hide value",
     "newValuePlaceholder": "New secret value…",
     "rotate": "Rotate",
     "rotateDesc": "Enter the new value. The existing references will continue to resolve to the updated value.",
     "rotateKey": "Rotate {{key}}",
     "rotateSuccess": "Secret \"{{key}}\" rotated",
     "rotateTitle": "Rotate \"{{key}}\"",
-    "showValue": "Show value",
     "title": "Secrets Vault",
-    "description": "Manage encrypted secrets shared across all agents in a tenant. Values are never exposed.",
+    "description": "Manage the encrypted secrets of a tenant. Values are never exposed.",
     "tenantId": "Tenant ID",
     "refresh": "Load Secrets",
     "create": "Add Secret",
@@ -2149,7 +2186,7 @@
     "confirmDeleteMessage": "Are you sure you want to permanently delete \"{{key}}\"? Any agent configs using this secret will fail to resolve. This cannot be undone.",
     "empty": "No secrets found",
     "emptyHint": "No secrets stored for tenant \"{{tenant}}\" yet. Click \"Add Secret\" to create one.",
-    "scopeExplanation": "Secrets are scoped per tenant and shared across all agents. Reference them in configs with ${vault:keyName}. Access is controlled by configuration authorship — only admins who write the config decide which secrets to use.",
+    "scopeExplanation": "Secrets are scoped per tenant. Reference them in configs with ${vault:keyName}. Each secret names the agents that may use it (Allowed Agents) and the hosts it may be sent to; under the default enforcement mode an agent not on its list is refused it.",
     "creatingFor": "Storing in tenant \"{{tenant}}\" — available to all agents",
     "vaultUp": "Vault Online",
     "vaultDown": "Vault Offline",
@@ -2311,6 +2348,8 @@
     "verify": {
       "entryInvalid": "Signature does not match",
       "entryAgentSignatureInvalid": "Agent signature does not match",
+      "entryLegacyKey": "Legacy agent key",
+      "legacyAgentKeys": "Some agent signatures were made with a legacy key: one the agent has superseded, or one below the minimum algorithm now in force. They verify; the entries are marked.",
       "entryUnproven": "Not verified",
       "signatureCount": "{{count}} of {{total}} loaded entries carry a signature.",
       "loading": "Verifying signatures…",
@@ -2751,7 +2790,50 @@
       "switchTypeTitle": "Turn this into a website source?",
       "switchTypeDescription": "When you save, this source's uploaded files and everything the knowledge base learned from them are deleted. This cannot be undone.",
       "switchTypeConfirm": "Switch to website",
-      "filesLoadFailed": "Could not load the files: {{error}}"
+      "filesLoadFailed": "Could not load the files: {{error}}",
+      "typeSitemap": "Sitemap",
+      "typeSitemapHint": "Read exactly the pages a site's sitemaps list, following no link",
+      "pathPrefixSitemapHint": "Only read listed pages under this path",
+      "maxUrls": "Max pages",
+      "maxUrlsHint": "Pages one run reads, at most 5000",
+      "maxCostPerMonth": "Monthly cost ceiling (USD)",
+      "maxCostPerMonthHint": "A run stops before the embedding that would cross it; empty means no ceiling for this source. The ceiling applies only when the embedding model has a price (costPerMillionTokens or the price catalog)",
+      "noCeiling": "No ceiling",
+      "sitemapUrlsSitemapHint": "Required, comma separated. The site is the first sitemap's origin; robots.txt sitemaps and sitemap indexes are read too",
+      "switchTypeTitleOther": "Change this source's type?",
+      "switchTypeConfirmOther": "Change type",
+
+      "switchTypeDescriptionContent": "When you save, everything the knowledge base learned from this source is deleted, and the new type starts from nothing. This cannot be undone.",
+      "typeSharePoint": "SharePoint",
+      "typeSharePointHint": "Read a SharePoint document library through Microsoft Graph, then only what changes",
+      "sharePointConnection": "Connection",
+      "sharePointConnectionHint": "A SERVICE connection to Entra (client credentials) whose app has Sites.Selected or Lists.SelectedOperations.Selected",
+      "sharePointSite": "Site",
+      "sharePointSiteHint": "host:/sites/Name, or leave empty and give the library's drive id",
+      "sharePointLibrary": "Library",
+      "sharePointLibraryHint": "The document library's name on the site",
+      "sharePointDriveId": "Drive id",
+      "sharePointDriveIdHint": "Instead of site and library, when the grant is on the library only",
+      "sharePointMaxFilesHint": "Files one run downloads; unchanged files do not count",
+      "startFromLatest": "Start from now",
+      "startFromLatestHint": "The first run ingests nothing already in the library, only what changes afterwards",
+      "resetCursor": "List in full next run",
+      "resetCursorFailed": "Could not reset the change cursor.",
+      "resetCursorDone": "The next run lists the library again. A file deleted meanwhile is removed only once a run has listed the whole library in one go and the file has been missing for the configured number of runs.",
+      "resetCursorTitle": "List the whole library on the next run?",
+      "resetCursorDescription": "Runs normally read only what changed. Use this when the change feed may have missed something: the next run reads every file again and re-embeds only what changed. A deleted file is removed only once a run has listed the whole library in one go (a run stopped by its file limit has not) and the file has been missing for the configured number of runs.",
+      "resetCursorConfirm": "Reset"
+    },
+    "media": {
+      "title": "Media",
+      "off": "Off: images are not indexed (settings.media)",
+      "kbDisabled": "Enabled on this source, but multimodal is off on the knowledge base, so no media is indexed",
+      "notAcknowledged": "Enabled, but acknowledgeProviderProcessing is not set: the knowledge base will not save",
+      "imageSkipped": "Images are skipped: the embedding model cannot embed them and no companion model is configured",
+      "imageFallback": "Images: a caption vector only, because the embedding model cannot embed images itself",
+      "imageMedia": "Images: a native image vector only",
+      "imageCaption": "Images: a caption vector only",
+      "imageBoth": "Images: a native image vector and a caption vector per image"
     },
     "chunkStrategyLegacy": "{{value}} (saved as Recursive)",
     "saveBeforeIngest": "Save your changes first — documents are ingested with the saved knowledge base's store and embedding model, not the edits on screen.",
@@ -2794,6 +2876,17 @@
       "finishedAt": "Finished",
       "cost": "Estimated cost",
       "stopReason": "How it ended",
+      "changeFeed": "Change feed",
+      "media": "Media",
+      "mediaCounts": "{{segments}} images indexed, {{companionFailed}} without a caption, {{skipped}} skipped",
+      "mediaCallsLabel": "Media calls",
+      "mediaCalls": "{{nativeEmbeds}} image embeddings and {{captionCalls}} caption calls, not in the cost estimate; {{captionsPending}} captions owed to the next run",
+      "feedStarted": "Listed the whole source, and started reading its changes from before the listing",
+      "feedNotStarted": "Listed the whole source, but could not take a starting point for reading its changes; the next run tries again",
+      "feedApplied": "Read only what changed since the last run ({{changes}} in the feed); nothing was listed",
+      "feedAppliedThenListed": "Read the changes ({{changes}} in the feed), then listed the whole source: a listing was still owed, or the periodic one was due",
+      "feedReset": "The change cursor had expired or no longer matched the scope, so the whole source was listed from a new starting point",
+      "feedStopped": "Stopped reading changes after {{changes}} entries; the next run reads on from there, and nothing was treated as deleted",
       "ingested": "Ingested",
       "skipped": "Skipped",
       "removed": "Removed",
@@ -2820,11 +2913,12 @@
       "stopCancelled": "Stopped early — cancelled, superseded, or its chunk budget was reached",
       "throttled": "Waiting (rate limit)",
       "throttledCount": "{{waiting}} waiting",
-      "stopThrottled": "Paused by the provider's quota. The throttle only stops embedding; the rest is picked up later and nothing is failed for it. If the listing was complete, documents that left the source or its scope were removed",
-      "stopThrottledUntil": "Paused by the provider's rate limit — it takes requests again from {{time}}. The throttle only stops embedding; the rest is picked up later and nothing is failed for it. If the listing was complete, documents that left the source or its scope were removed",
+      "stopThrottled": "Paused by a rate limit of the source or the embedding provider. The remaining work is picked up later and nothing is failed for it. A complete listing still removed documents missing for the configured number of runs, or outside a changed scope",
+      "stopThrottledUntil": "Paused by a rate limit — the source or the embedding provider takes requests again from {{time}}. The remaining work is picked up later and nothing is failed for it. A complete listing still removed documents missing for the configured number of runs, or outside a changed scope",
       "hoursMinutes": "{{hours}} h {{minutes}} min",
       "minutesSeconds": "{{minutes}} min {{seconds}} s",
-      "seconds": "{{seconds}} s"
+      "seconds": "{{seconds}} s",
+      "stopBudgetExhausted": "Paused — a monthly cost ceiling was reached; the rest waits for a later run. A complete listing still removed documents missing for the configured number of runs, or outside a changed scope"
     },
     "schedule": {
       "presetCustom": "Custom cron…",
@@ -3699,6 +3793,7 @@
     "duplicated": "Channel duplicated"
   },
   "channelDetail": {
+    "targetsBroughtBack": "The stored integration no longer has the target {{targets}}, but your unsaved routing still does: saving would bring it back. Check the targets before you save.",
     "saveSuccess": "Channel saved",
     "addTarget": "Add Target",
     "addTrigger": "Add trigger...",
@@ -3946,7 +4041,13 @@
       "incident_one": "{{failureClass}}: {{count}} agent, {{from}} to {{to}}",
       "incident_other": "{{failureClass}}: {{count}} agents, {{from}} to {{to}}",
       "loadMore": "Load more",
-      "emptyStatus": "Agent statuses are not calculated on this deployment yet, so a status filter matches no agent."
+      "emptyStatus": "Agent statuses are not calculated on this deployment yet, so a status filter matches no agent.",
+      "subtitle": "Which agents are doing their job, and which need you first.",
+      "loadError": "The agents' health could not be loaded.",
+      "noAgents": "No agents to show yet",
+      "noAgentsHint": "An agent appears here once you may view it; its health fills in as people talk to it.",
+      "emptyFiltered": "Choose another status, or clear the filter to see every agent.",
+      "statusesUncalculated": "Agent statuses are not calculated on this deployment yet."
     },
     "measures": {
       "agentFailureRate": "Agent-caused failures",
@@ -3971,7 +4072,8 @@
       "distinctUsers": "Distinct users",
       "returningUserShare": "Returning users",
       "turnsPerSession": "Turns per session",
-      "apdexWithT": "Response time (Apdex, T = {{t}})"
+      "apdexWithT": "Response time (Apdex, T = {{t}})",
+      "apdexNoT": "Response time (Apdex)"
     },
     "sections": {
       "reliability": "Reliability",
@@ -4048,7 +4150,9 @@
     },
     "markers": {
       "title": "Changes in this period"
-    }
+    },
+    "loadError": "The agent's health could not be loaded.",
+    "noTrendSection": "Trends appear once this section has data on at least two days."
   },
   "hitl": {
     "loadingApprovalDetails": "Loading approval details…",
@@ -4137,7 +4241,8 @@
     "argsViewFields": "Fields",
     "argsViewJson": "JSON",
     "argsViewRaw": "Raw",
-    "amendRedactedMarker": "The amended arguments still contain <REDACTED>. Replace it with the real value, or approve without amending: an amendment is sent exactly as written."
+    "amendRedactedMarker": "The amended arguments still contain <REDACTED>. Replace it with the real value, or approve without amending: an amendment is sent exactly as written.",
+    "sendOutTruncated": "The mail's text is longer than the preview shows; it cannot be approved unseen."
   },
   "hitlReview": {
     "approveEdited": "Approve with edits",
@@ -4201,6 +4306,20 @@
       "EXECUTION_INTERRUPTED": "Interrupted",
       "ERROR": "Error",
       "AWAITING_HUMAN": "Awaiting human"
+    },
+    "health": {
+      "title": "Agent health",
+      "window": "last 7 days",
+      "all": "All agents",
+      "error": "Agent health could not be loaded.",
+      "empty": "No agents to rate yet. Health fills in once people talk to your agents.",
+      "unrated": "Statuses are not calculated on this deployment yet.",
+      "allClear": "No agent needs attention right now.",
+      "needsLook": "Needs a look",
+      "allClearPartial": "None of the agents assessed so far needs attention. More agents were not assessed.",
+      "alertsIncomplete": "Some open health alerts could not be loaded, so the count may be too low.",
+      "openAlerts_one": "{{count}} open health alert",
+      "openAlerts_other": "{{count}} open health alerts"
     }
   },
   "gdpr": {
@@ -5073,6 +5192,10 @@
     "certificateThumbprintHeader": "Thumbprint header",
     "thumbprintS256": "x5t#S256 — SHA-256 (Entra default)",
     "thumbprintSha1": "x5t — SHA-1",
+    "clientAssertionAlgorithm": "Signing algorithm",
+    "assertionAlgRs256": "RS256 — PKCS#1 v1.5 (default)",
+    "assertionAlgPs256": "PS256 — RSASSA-PSS",
+    "clientAssertionAlgorithmHint": "How the client assertion is signed. Both use the same RSA key. Choose PS256 if the identity provider requires it.",
     "serviceAccountEmail": "Service account (issuer)",
     "serviceAccountEmailHint": "e.g. agent@project.iam.gserviceaccount.com. Optional when the private key is a JSON key file, which names its own account.",
     "audience": "Assertion audience (optional)",
@@ -6139,8 +6262,15 @@
       "targetAddressNotReceived": "A target address must be one of the aliases or a plus-address of the mailbox address, so the mailbox receives it.",
       "targetAddressDuplicate": "Each target address can address one target only.",
       "targetAllowedSendersInvalid": "Each allowed sender of a target must be user@domain, *@domain or *@*.domain.",
+      "consultableUnknown": "Each target a target can consult must be the name of another target of this integration.",
+      "consultableSelf": "A target cannot consult its own agent.",
+      "consultableNotAgent": "Only agent targets can consult or be consulted; a group discussion consults its own members.",
+      "consultableTooMany": "A target can consult at most {{max}} other targets.",
+      "consultableDuplicate": "Each target a target can consult can be listed once only.",
+      "consultableObserver": "An observer cannot be consulted; only an addressable target can.",
       "smimeConnectionRequired": "Signing 'required' needs a signing connection: without one every outgoing mail would be held.",
-      "smimeConnectionInvalid": "A connection name has letters, digits, '.', '_' and '-' only."
+      "smimeConnectionInvalid": "A connection name has letters, digits, '.', '_' and '-' only.",
+      "smimeNeedsSmtpHost": "Signing applies to mail sent through the SMTP relay: set an SMTP host, or switch signing off."
     },
     "warning": {
       "openTrigger": "Saved, but anyone on the internet can make this agent run: there is no sender allowlist and unauthenticated mail is processed.",
@@ -6153,12 +6283,16 @@
       "ruleCallsRefused": "Saved. A target with an approval policy has rule-driven HTTP or MCP calls: a mail turn refuses them unless Read-only tools names them.",
       "readOnlyEverything": "Saved, but a Read-only tools pattern of a target with an approval policy matches every tool (such as *): no tool call of a mail turn waits for the email gate's approval. Name the read-only tools instead. The agent's own tool approvals still apply.",
       "mailboxNotLinked": "Saved, but the mailbox is not linked to its dedicated-mailbox connection yet, so it cannot be read. An administrator links it under Connections → Mailbox grants.",
+      "consultNotEnabled": "Saved, but a target lists targets it can consult while its agent cannot delegate: turn on built-in tools and add converse_with_agent to the agent's built-in tools whitelist.",
+      "consultOwnerCannotUse": "Saved, but the integration's owner may not use the agent of a target it can consult, so that consultation is refused. An admin role or a team share does not count for mail; share the agent with the owner directly.",
       "smimeNoCertificate": "Saved, but mail goes out unsigned: S/MIME signing is on, and no SMIME_SIGNING connection is named. Add one under S/MIME signing, or switch signing off.",
       "smimeCertificateUnusable": "Saved, but the S/MIME certificate cannot sign this mailbox's mail (wrong address, missing key usage, expired, or an incomplete chain), so mail goes out unsigned.",
       "smimeCertificateExpiring": "Saved. The S/MIME certificate expires within 30 days: renew it and update the SMIME_SIGNING connection.",
       "smimeUntrustedChain": "Saved, but the S/MIME certificate does not lead to a publicly trusted root, so recipients' mail clients will show the signature as untrusted.",
       "replyReviewNoInternalDomains": "Saved. Reply review is set to external replies, but no internal domain is listed: every reply waits for review.",
       "anonymousTools": "Saved. Unauthenticated mail is processed: it runs anonymously with every tool the target's agent has. Unauthenticated mail released from review never does — it is limited to Read-only tools.",
+      "addressedNeedsSignedTo": "Saved, but \"Only mail that addresses {{productName}}\" reads only the To a sender's mail provider signs. A first mail to the mailbox from a sender whose provider does not sign To is recorded as not addressed and gets no answer.",
+      "guardedPathForeignHost": "Saved, but an agent this integration targets has an HTTP call that writes to a path the email escalation guard protects, on another system's host. A turn started by a mail is refused that call when it runs.",
       "replyAudienceThread": "Saved. Replies are copied to the thread's allowed recipients: whatever the agent looks up reaches them too, and this integration keeps no long-term memory per person."
     },
     "defaultTargetHint": "The default target handles every mail whose plus-tag (invoices+urgent@…) or subject matches no other target's trigger. You can add more targets after creation.",
@@ -6174,6 +6308,7 @@
     "repliesSection": "Replies",
     "smtpHost": "SMTP host",
     "smtpHostHint": "Required. The connection's allowlist must also contain smtp://<host>:587 or smtps://<host>; the same credential logs in.",
+    "smtpHostHintOptional": "The connection's allowlist must also contain smtp://<host>:587 or smtps://<host>; the same credential logs in.",
     "smtpPort": "SMTP port",
     "fromName": "Sender name",
     "fromNameHint": "Shown next to the mailbox address on every reply.",
@@ -6213,7 +6348,7 @@
     "actWhen": "Act on",
     "actWhenAddressed": "Only mail that addresses {{productName}}",
     "actWhenAlways": "Every mail",
-    "actWhenHint": "Addressed: a reply to a mail {{productName}} sent, a mention of a target (@finance) in the sender's own text, or the mailbox newly in To. Anything else — the mailbox only in Cc of someone's thread — is recorded as not addressed and runs nothing. A noise filter: who may make an agent act is still decided by the sender settings.",
+    "actWhenHint": "Addressed: a reply to a mail {{productName}} sent, a mention of a target (@finance) in the sender's own text, or the mailbox newly in To. Anything else — the mailbox only in Cc of someone's thread — is recorded as not addressed and runs nothing. A noise filter: who may make an agent act is still decided by the sender settings. Only the To a sender's mail provider signs counts: where a provider does not sign To, a first mail to the mailbox is not addressed and gets no answer.",
     "aliases": "Aliases",
     "aliasesHint": "Other addresses that deliver to this mailbox (an alias, a distribution list), comma-separated, at most 20. They count as the mailbox's own: mail to them addresses it, mail from them is ignored.",
     "targetMentions": "Mentions",
@@ -6240,10 +6375,14 @@
       "readOnlyHint": "Tool-approval patterns a mail may use without the email gate's approval, such as http.get:* or lookup_order. {{productName}} cannot tell what changes something: list only tools that do not. The agent's own tool approvals still apply.",
       "rejectedReplyLabel": "Reply when rejected",
       "rejectedReplyPlaceholder": "Your request was not approved.",
-      "rejectedReplyHint": "Sent in conversation mode only; trigger mode never replies."
+      "rejectedReplyHint": "Sent in conversation mode only; trigger mode never replies.",
+      "sendOutTarget": "Send-out target (this agent gets sendMail)",
+      "sendOutTargetHint": "For senders whose role allows send-out, when send-out is on: the agent may mail an allowed outbound recipient, each external send approved by a person."
     },
     "mailboxLinked": "This mailbox is linked to the connection.",
     "mailboxNotLinked": "This mailbox is not linked to the connection yet, so it cannot be read. Link it under Connections → Mailbox grants.",
+    "targetConsultable": "Can consult",
+    "targetConsultableHint": "Names of other agent targets. When a mail this agent answers also names one of them (@legal), the agent may ask it and answer the thread itself. The consulted agent sees only the question, no memory of the sender, and the email channel sends no reply from its conversation. The agent needs converse_with_agent in its built-in tools.",
     "selfTest": {
       "finding": {
         "dkimAligned": "DKIM signs for your domain",
@@ -6276,6 +6415,7 @@
       "sendFailed": "The test mail could not be sent.",
       "sentSigned": "(sent S/MIME-signed)",
       "sentUnsigned": "(sent unsigned)",
+      "earlierSettings": "This test was started before the page was last saved or reloaded: it shows the settings saved when it was started, which may differ from the ones shown here.",
       "title": "Sending-health self-test"
     },
     "sendingSection": "Sending (SMTP)",
@@ -6352,6 +6492,165 @@
     "discard": "Discard",
     "unauthenticated": "unauthenticated mail",
     "otherSenders": "other authenticated senders"
+  },
+  "emailSendOut": {
+    "unappliedBlocksSave": "Apply or discard your changes to the send-out settings first: saving the channel would lose them.",
+    "loading": "Loading the send-out settings…",
+    "saved": "Send-out settings saved as version {{version}}.",
+    "nothingChanged": "Nothing changed.",
+    "conflict": "Someone changed this integration meanwhile. The settings were reloaded; check them and apply again.",
+    "title": "Send-out to third parties",
+    "summaryOn": "On: a send-out target may mail {{patterns}} allowed address patterns; every send outside the internal domains waits for a person's approval.",
+    "summaryOff": "Off: no agent of this integration can mail anyone but the sender.",
+    "enabled": "Allow send-out",
+    "recipients": "Outbound recipients (one per line)",
+    "recipientsHint": "The agent can never mail an address outside this list; prefer exact addresses over *@domain. The requester is copied by the engine, never by the agent.",
+    "internalDomains": "Internal domains (one per line)",
+    "approveInternal": "Approve internal sends",
+    "approve": {
+      "every": "Every send",
+      "new": "The first send to an address",
+      "never": "Never"
+    },
+    "maxPerDay": "Sends per day",
+    "maxPerDayInvalid": "A whole number from 1 to 500, or empty to keep the current cap.",
+    "replyWindow": "Answers accepted for",
+    "externalAlways": "A send to an address outside the internal domains is always approved by a person, bound to its recipient, subject and body.",
+    "copyRequester": "Copy the requester (Cc)",
+    "allowReplies": "Accept the recipient's answer (in its own conversation, without tools, held for approval)",
+    "saveFirst": "Save or discard your other changes first; the send-out settings are applied on their own.",
+    "reason": "Why (for the audit log)",
+    "apply": "Apply send-out changes",
+    "discard": "Discard"
+  },
+  "mailControl": {
+    "tabSettings": "Settings",
+    "tabMailControl": "Mail control",
+    "views": "Integration views",
+    "pointer": "Sender lists, roles, approvals and send-out are in the Mail control tab.",
+    "open": "Open Mail control",
+    "viewOnly": "You can view this integration, not change it.",
+    "saveFirst": "Save or discard the changes in the Settings view first; each section here is applied on its own.",
+    "saved": "Saved as version {{version}}.",
+    "conflict": "Someone changed this integration meanwhile. It was reloaded with your changes kept; check them and apply again.",
+    "discard": "Discard",
+    "senders": {
+      "title": "Sender lists",
+      "description": "Who may make the agent run at all. Each change is a new version, audited with its reason."
+    },
+    "roles": {
+      "title": "Sender roles",
+      "description": "It matters who said it: what each authenticated sender's role may reach."
+    },
+    "approval": {
+      "title": "Approval before acting",
+      "description": "Per agent target: which mail turns wait for a person before the agent acts.",
+      "apply": "Apply approval changes",
+      "noTargets": "No targets yet: add one in the Settings view.",
+      "unnamed": "Unnamed target",
+      "groupTarget": "A group target has no email approval gate; its members' own approvals apply."
+    },
+    "sendOut": {
+      "title": "Send-out to third parties",
+      "description": "The only addresses a send-out agent may mail, and how each send is approved."
+    },
+    "gate": {
+      "title": "Gate settings",
+      "description": "Sender authentication, the per-sender and cost caps, and the reply brake.",
+      "apply": "Apply gate settings"
+    },
+    "waiting": {
+      "title": "Waiting for a human",
+      "description": "Paused mail turns and send-outs of this integration.",
+      "body": "Mail turns that wait for approval before acting, and send-outs to third parties, are decided on the approvals page, the one queue for every approval.",
+      "open": "Open the approvals page"
+    },
+    "policy": {
+      "title": "Policy summary",
+      "description": "Who can do what by mail, in plain words — derived from the stored configuration.",
+      "storedOnly": "Describes the stored version {{version}}; edits not yet applied are not included.",
+      "loading": "Reading the policy…",
+      "error": "The policy summary could not be read.",
+      "retry": "Try again",
+      "group": {
+        "senders": "Who may write",
+        "roles": "Sender roles",
+        "targets": "Targets",
+        "replies": "Replies",
+        "sendOut": "Send-out"
+      },
+      "subject": {
+        "role": "Role {{role}}",
+        "default": "Other authenticated senders (role default)",
+        "anonymous": "Unauthenticated senders (role anonymous)"
+      },
+      "listEmpty": "nothing",
+      "statement": {
+        "senders": {
+          "open": "Any sender may write: the allowlist is empty.",
+          "allowlistHeld": "Only senders on the allowlist reach an agent; mail from unknown senders is held for review.",
+          "heldUnlessUnauthenticated": "Mail from an unknown sender that also fails authentication is dropped, not held: there is nothing to release.",
+          "releasedAnonymously": "An unauthenticated mail from an unknown sender is held; released, it runs anonymously with only the target's read-only tools.",
+          "allowlistDropped": "Only senders on the allowlist reach an agent; mail from unknown senders is dropped.",
+          "blocklist": "Mail from senders on the blocklist is always dropped.",
+          "unauthenticatedHeld": "Mail whose sender cannot be authenticated (DKIM with DMARC alignment) is held for review; released, it runs anonymously with only the target's read-only tools.",
+          "unauthenticatedDropped": "Mail whose sender cannot be authenticated (DKIM with DMARC alignment) is dropped.",
+          "unauthenticatedRuns": "Mail whose sender cannot be authenticated still runs, as role anonymous and without memory.",
+          "unauthenticatedRunsWithTools": "Mail whose sender cannot be authenticated still runs, anonymously and without memory, with every tool its agent has."
+        },
+        "roles": {
+          "none": "There are no sender roles: every sender who gets through reaches every target with the agent's own tools.",
+          "unrestricted": "{{subject}} can reach every target, with the agent's own tools.",
+          "reachAll": "{{subject}} can reach every target.",
+          "reachNone": "{{subject}} can reach no target.",
+          "reachOnly": "{{subject}} can reach only {{targets}}.",
+          "noTools": "{{subject}} may use no tools.",
+          "toolsOnly": "{{subject}} may use only these tools: {{tools}}.",
+          "cap": "{{subject}}: daily mail limit per sender {{n}}.",
+          "approvalMixed": "{{subject}}: whether actions need approval depends on the target (see the targets).",
+          "approvalNone": "{{subject}}: the agent acts without asking (only its own tool approvals apply).",
+          "approvalActions": "{{subject}}: their actions need approval.",
+          "approvalFirstContact": "{{subject}}: a sender's first mail waits for approval, and their actions need approval.",
+          "approvalEveryTurn": "{{subject}}: every mail waits for approval before the agent runs.",
+          "sendOut": "{{subject}} may ask a send-out agent to mail a third party."
+        },
+        "targets": {
+          "group": "{{target}} is a group: a group turn never runs a tool that needs approval.",
+          "approvalNone": "{{target}}: the agent acts without the email gate asking.",
+          "approvalActions": "{{target}}: every action waits for approval, except read-only tools.",
+          "approvalFirstContact": "{{target}}: a sender's first mail waits for approval; every action waits, except read-only tools.",
+          "approvalEveryTurn": "{{target}}: every mail waits for approval before the agent runs; every action waits, except read-only tools.",
+          "readOnlyTools": "{{target}}: read-only tools that run without asking: {{tools}}.",
+          "allowedSenders": "{{target}} accepts only the senders it lists itself.",
+          "sendOut": "{{target}} is a send-out target."
+        },
+        "replies": {
+          "none": "Trigger mode: {{productName}} never replies to the sender.",
+          "reviewNever": "Replies go out without review.",
+          "reviewAlways": "Every reply waits for review before it is sent.",
+          "reviewFirstContact": "The reply to a sender's first mail waits for review before it is sent.",
+          "reviewExternal": "A reply to an address outside the internal domains waits for review before it is sent."
+        },
+        "sendOut": {
+          "off": "No mail goes to third parties.",
+          "unreachable": "Send-out is on, but no role may ask for it or no target is a send-out target, so nothing is sent.",
+          "repliesToEarlier": "An authenticated answer to a mail sent earlier, within the reply window, still reaches a separate conversation without tools and waits for approval before the agent runs. The agent that sent it must still be a target of this integration.",
+          "on": "Send-out agents may mail only addresses on the outbound recipient list, when asked by {{roles}}; each send outside the internal domains is approved by a person.",
+          "internalEvery": "Each internal send is approved too.",
+          "internalNever": "Internal sends need no approval.",
+          "internalNew": "The first send to an internal address is approved.",
+          "cap": "Daily send limit: {{n}}.",
+          "replies": "A recipient's answer reaches a separate conversation without tools, also from outside the allowlist, and waits for approval before the agent runs."
+        }
+      }
+    },
+    "stale": "This is version {{version}}; the current one is {{current}}. Some sections show the current version, others this one.",
+    "openCurrent": "Open the current version",
+    "accessLoading": "Checking what you may do with this integration…",
+    "accessUnknown": "Your access to this integration could not be determined, so nothing is shown.",
+    "redacted": "This integration holds a credential you cannot see, so you cannot save it as a whole. Ask an administrator to apply this change, or to replace the credential with a vault reference.",
+    "unapplied": "unapplied changes",
+    "unappliedBlocksSave": "Apply or discard your changes in the Mail control tab first: saving the integration would not carry them."
   },
   "feedback": {
     "title": "Feedback",
@@ -6587,7 +6886,15 @@
       "lt": "is less than",
       "lte": "is at most",
       "contains": "contains"
-    }
+    },
+    "sourceHealthShort": "Agent health",
+    "sourceHealth": "An agent's health gets worse",
+    "healthTrigger": {
+      "STATUS_CHANGE": "Its status gets worse",
+      "BURN_RATE": "Failures burn the error budget",
+      "CRITICAL_TREND": "A critical measure gets significantly worse"
+    },
+    "healthStatusesHint": "Report a status change into (none chosen: both)"
   },
   "groupLearning": {
     "betToggle": "File as a bet",
@@ -6665,6 +6972,37 @@
     "approved": "Change approved and applied",
     "rejected": "Change rejected; nothing was applied",
     "approveBlockedDirty": "Save your quota edits first, or reload the page to discard them: saving them after an approval would overwrite the approved quota."
+  },
+  "discordChannel": {
+    "setupTitle": "Discord setup",
+    "applicationId": "Application ID",
+    "applicationIdHint": "Required. Developer Portal → General Information → Application ID.",
+    "publicKey": "Public key",
+    "publicKeyHint": "Required. Developer Portal → General Information → Public Key (64 hex characters). It is public; {{productName}} verifies every request with it.",
+    "connection": "Connection",
+    "connectionHint": "Required. A SERVICE static connection sending 'Authorization: Bot ${vault:…}' with the bot token, allowed to reach https://discord.com. On save, {{productName}} asks Discord which application the token belongs to.",
+    "allowedGuildIds": "Allowed server IDs",
+    "allowedGuildIdsHint": "Required, comma-separated. Commands from any other server are refused.",
+    "channelId": "Text channel ID",
+    "channelIdHint": "Required. The text channel this integration answers in; it answers in threads it starts there.",
+    "commandName": "Slash command",
+    "commandNameHint": "Optional, lower-case, 1–32 characters. Default: eddi.",
+    "hitlApproverUserIds": "Approver user IDs",
+    "hitlApproverUserIdsHint": "Optional, comma-separated Discord user IDs. Only these Discord users can approve or reject a paused turn from the approval card; leave empty for cards without buttons.",
+    "hitlApproverUserIdsInvalid": "Every entry must be a Discord user ID: 17–20 digits, separated by commas.",
+    "interactionsUrl": "Interactions Endpoint URL",
+    "interactionsUrlHint": "Paste it into the Developer Portal → General Information → Interactions Endpoint URL. One URL per application; Discord checks it with a signed PING. If {{productName}} runs under a path prefix (quarkus.http.root-path, e.g. /eddi) without a proxy that strips it, add the prefix right after the host.",
+    "eventsUrl": "Webhook Events URL (optional)",
+    "eventsUrlHint": "Developer Portal → Webhooks. Subscribe to Application Authorized to be warned when the bot is added to a server outside the allowed list. Required when automatic erasure is on (eddi.discord.erase-on-deauthorize): then also subscribe to Application Deauthorized. If {{productName}} runs under a path prefix (quarkus.http.root-path, e.g. /eddi) without a proxy that strips it, add the prefix right after the host.",
+    "install": "Install the bot",
+    "installLink": "Open the install link",
+    "installHint": "Installs the app in a server with the bot and applications.commands scopes and the thread permissions it needs. Turn off User Install in the Developer Portal: user-installed commands are refused.",
+    "registerHint": "Register the slash command in every allowed server after saving, and again when the command name or the server list changes.",
+    "registerStale": "This page shows version {{version}}; registration would use the current version {{current}}. Open the current version to register.",
+    "openCurrent": "Open version {{current}}",
+    "register": "Register slash command",
+    "registered": "Slash command registered",
+    "registerPartial": "Registration failed in {{failed}} of {{total}} servers"
   },
   "emailLog": {
     "title": "Mail log",

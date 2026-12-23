@@ -121,6 +121,89 @@ added). Team features fail closed there. The user directory's recorded teams
 memberships: they are never a fallback for an empty snapshot and never grant a
 team membership (a schedule uses them only to *narrow* its creator's teams).
 
+For team document libraries this covers reading as well as adding. A turn that is
+not the user's own — resumed after somebody else's approval, resumed without a
+token (a channel button, a timeout), a schedule or a self-continuation — lists,
+opens and adds no team document, even if the user was a member when the turn
+started. The personal library is not affected. A standing team's cadence run is
+the one token-less case that reads team documents, by the rule below.
+
+### Team document libraries
+
+A team space can hold a **document library**: PDFs and other files a team
+keeps beyond any one conversation. It exists only when workspaces are enforced
+**and** `eddi.documents.team-library.enabled=true`; it is off by default. The
+team is the space — EDDI keeps no membership list of its own.
+
+| Action | Who |
+| --- | --- |
+| List, read, download | A verified member of the team; an administrator. Active documents only: a removed document is listed and read by its contributor and administrators alone, also with `includeRemoved=true` |
+| Remove (soft), restore, move to another team | The member who contributed the document; an administrator |
+| Read or change the team's settings | An administrator |
+| Add | A verified member, **with their own confirmation**: in a conversation, a [mandatory approval](hitl.md#mandatory-approvals) the conversation's user gives signed in themselves, through an agent whose `library.teams` names the team — their membership is checked again when the approved call runs; in the Manager or over REST, the member's own request — never one an agent's tool call made with the member's token (an httpcall to this deployment, or one carrying a released caller token): that answers `403 AGENT_ORIGINATED`, as do its removals, restores and moves of team documents. An administrator who is not a member does not add |
+
+- **Membership** is the current token's groups claim — the same rule as
+  everywhere in workspaces. A contributor who leaves the team loses the document
+  with their next token. A self-asserted identity (authorization off, or a
+  user id from a client header) never reaches a team library, whatever
+  `eddi.documents.library.allow-self-asserted` says.
+- **Not a member and not there look the same:** every refusal is the same 404.
+- **Moving** a document to another team needs membership of that team too (an
+  administrator may move into any team). The contributor stays recorded; the
+  document then counts against the new team's quota.
+- **Contributed by** is shown to members as a display name from the user
+  directory, never as a user id, and not at all when the directory has no name.
+- **A file already opened stays readable.** Opening a team document gives the
+  conversation its own read grant on the file, and that grant is **not withdrawn**
+  when the member leaves the team or the document is moved to another owner. A
+  removed document cannot be read while it is removed (restoring it restores the
+  earlier grants), and a purge deletes it for good. Past the per-document grant
+  cap (`eddi.documents.library.max-grants-per-document`, 1000) the oldest grant
+  is dropped. A new open always checks the current membership and owner.
+  Withdrawing grants when membership ends is planned, not built.
+- **Per-team settings** (`maxDocuments`, `maxTotalBytes`, `retentionDays`,
+  `allowExternalShare`, `maxConcurrentJobs`) only ever tighten the
+  operator's values. Team documents are not expired by schedule yet, whatever
+  the team's or the operator's `retentionDays`: an active team document
+  shows no `expiresAt`, and a removed one shows its purge date — see the [configuration reference](configuration-reference.md). A team's files leave the deployment
+  only when the operator allows it and the team does.
+
+- **Which conversations a team's documents reach.** A 1:1 conversation of a
+  verified member; a group discussion only when its starter is a verified
+  member and the group is filed in the team space; a token-less run (cadence,
+  schedule) only for a standing team whose group is filed in the space; never a
+  discussion with a HUMAN member who is not a verified member, and never a
+  self-asserted user. An agent reads a team's documents only when its
+  `library.teams` names the team or it is filed in the team space; it adds only
+  when `library.teams` names it. See [Document Handover → Team libraries in a
+  conversation](document-handover.md#team-libraries-in-a-conversation).
+- **Discovery** is the team listing. Adding a document notifies nobody, and no
+  team document gets a memory card, on upload or on open: cards are recalled into
+  every later conversation of a user without a team check.
+- **Audit.** Adds, opens, searches (never the query), downloads, removals,
+  restores, moves and settings changes are written to the [audit
+  ledger](audit-ledger.md#team-library-records), each with the acting user and
+  the team, never a title or the document's reference. The record is best effort:
+  see the ledger page.
+
+> **What the approvals do not cover (I12).** `allowExternalShare` and the
+> approvals on files that leave the deployment cover **file arguments**: a
+> document handed to an A2A peer or an http call as a file. An agent that can read
+> a team's documents and also holds outbound tools — http calls, A2A, MCP — can
+> still send a document's **text** in an ordinary argument. The control for that
+> is which tools you give such an agent, plus the ordinary tool approvals: give an
+> agent with `library.teams` only the outbound tools it needs, and put those
+> behind `requireApproval`.
+
+REST: `GET /documentlibrary/documents?team=team:<path>` lists a team library;
+`POST /documentlibrary/documents` with `"team": "team:<path>"` adds a file of
+one of the caller's conversations;
+`…/documents/{ref}?team=…` (read, `DELETE` to remove, `/restore`,
+`/content`) acts on one document; `PUT …/documents/{ref}/space?team=…` with
+`{"team": "<target>"}` moves it; `GET|PUT /documentlibrary/teams/{spaceId}/settings`
+reads and changes the team's settings. See [Document Handover → The library
+over REST](document-handover.md#the-library-over-rest).
+
 ---
 
 ## Sharing
@@ -614,9 +697,10 @@ A resource created before ownership was recorded has a descriptor with no owner
 and no space. Under `legacy-visibility=shared` every user may **read, use, edit
 and deploy** it, so an upgrade hides nothing and stops no one's work. Nobody but
 an administrator **owns** it: deleting it, sharing it or revoking a share,
-changing its visibility (publishing it), moving it to another space, and reading
-its grant list all need `OWN`, so a non-admin is refused them and the Manager
-does not offer them. An absent owner is not a grant of ownership; otherwise any
+changing its visibility (publishing it) and moving it to another space all need
+`OWN`, so a non-admin is refused them and the Manager does not offer them. Its
+grant list is shown only to an administrator or a user granted `OWN`: anyone else reading its
+sharing state gets an answer with an empty grant list. An absent owner is not a grant of ownership; otherwise any
 user could publish a colleague's pre-upgrade agent to anonymous callers, or move
 it into their own space and so take it from everyone else.
 
@@ -668,4 +752,24 @@ configuration would break every shared agent.
    endpoint, then optionally move to `legacy-visibility=admin-only`.
 
 Rolling back is setting the flag to `false`. The recorded ownership is inert
-while enforcement is off.
+while enforcement is off, with one exception: **sharing writes** (grant, revoke,
+publish, move to a space) stay the owner's or an administrator's in both states.
+The sharing state written while enforcement is off is recorded and becomes
+authoritative the moment it is switched on. Decided by the off-state "everyone
+may do everything", any editor could otherwise grant themselves ownership of
+somebody else's resource before the switch and keep it afterwards. A resource
+without an owner stays the administrator's to share, as under enforcement.
+
+Releases before 6.8 did not apply that rule while enforcement was off, and
+grants written then are kept as they are. Before switching enforcement on in a
+deployment that ran one, read the grant list of the resources that matter
+(`GET /descriptorstore/descriptors/{id}/shares`). `grantedBy` tells you which
+grants to look at, not which to revoke. A grant made by the resource's owner or
+by an administrator stands. A grant made by anybody else is not wrong for that
+alone: a user who was explicitly granted `OWN` may share, so what they granted
+while they held it is valid. For each such grant, establish whether its grantor
+held `OWN` on the resource when the grant was made (an `OWN` grant to them in
+the same list, with an earlier `grantedOn`), and revoke it only if they did
+not. Where the list cannot show that any more, because the grantor's own grant
+was revoked since, ask the owner before removing anything. Check the visibility
+and the space of those resources too.

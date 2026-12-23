@@ -926,8 +926,10 @@ export function ConnectionDetailPage() {
         />
       </section>
 
-      {/* Advanced */}
-      <section className="space-y-3 rounded-xl border border-border/50 p-5">
+      {/* Advanced — the token endpoint timeout, read only by the OAuth token client:
+          a static credential or an S/MIME certificate has no token endpoint. */}
+      {draft.authType.startsWith("OAUTH2_") && (
+      <section className="space-y-3 rounded-xl border border-border/50 p-5" data-testid="connection-advanced">
         <h2 className="text-sm font-semibold">
           {t("connections.advanced", "Advanced")}
         </h2>
@@ -962,6 +964,7 @@ export function ConnectionDetailPage() {
           />
         </div>
       </section>
+      )}
       </fieldset>
 
       {/* Raw */}

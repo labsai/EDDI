@@ -121,8 +121,10 @@ public class MongoResourceStorage<T> implements IResourceStorage<T> {
 
     /**
      * The same collections read with {@link ReadPreference#primary()}. The client
-     * default is {@code nearest()} (PersistenceModule), which can serve a lagging
-     * secondary. Indexes are not re-ensured: the source already did.
+     * default is primary too (PersistenceModule); callers that must see the latest
+     * write ask for this view explicitly, so they keep doing so if a default or a
+     * store ever reads from a secondary. Indexes are not re-ensured: the source
+     * already did.
      */
     @Override
     public IResourceStorage<T> primaryReads() {
@@ -423,14 +425,22 @@ public class MongoResourceStorage<T> implements IResourceStorage<T> {
     }
 
     @Override
-    public boolean setNumberField(String id, String fieldName, long value) {
+    public boolean raiseNumberField(String id, String fieldName, long value) {
         checkNotNull(id, "id");
         IResourceStorage.requireTopLevelFieldName(fieldName);
         if (!ObjectId.isValid(id)) {
             return false;
         }
-        // One updateOne $set on the live row: no read, and no other field is rewritten.
-        return currentCollection.updateOne(Filters.eq(ID_FIELD, new ObjectId(id)), Updates.set(fieldName, value)).getMatchedCount() > 0;
+        // One pipeline updateOne on the live row: no read, no other field rewritten.
+        // Not
+        // $max: it orders by BSON type, so a stored date or string would never be
+        // raised.
+        String current = "$" + fieldName;
+        Document keepOrRaise = new Document("$cond", List.of(
+                new Document("$and", List.of(new Document("$isNumber", current), new Document("$gt", List.of(current, value)))),
+                current, value));
+        return currentCollection.updateOne(Filters.eq(ID_FIELD, new ObjectId(id)),
+                List.of(new Document("$set", new Document(fieldName, keepOrRaise)))).getMatchedCount() > 0;
     }
 
     @Override
@@ -580,6 +590,18 @@ public class MongoResourceStorage<T> implements IResourceStorage<T> {
             return null;
         }
         return new Resource(document);
+    }
+
+    @Override
+    public IResource<T> readFromPrimary(String id, Integer version) {
+        if (!isStorableId(id)) {
+            return null;
+        }
+        Document query = new Document(ID_FIELD, new ObjectId(id));
+        query.put(VERSION_FIELD, version);
+
+        Document document = currentCollection.withReadPreference(ReadPreference.primary()).find(query).first();
+        return document == null ? null : new Resource(document);
     }
 
     @Override
@@ -779,6 +801,30 @@ public class MongoResourceStorage<T> implements IResourceStorage<T> {
         HistoryResource historyResource = checkInternalHistoryResource(history);
         Document row = historyResource.getMongoDocument();
         return historyCollection.replaceOne(Filters.eq(ID_FIELD, row.get(ID_FIELD)), row).getMatchedCount() > 0;
+    }
+
+    @Override
+    public boolean replaceIfUnchanged(IResource<T> replacement, IResource<T> expected) {
+        Document row = checkInternalResource(replacement).getMongoDocument();
+        Document read = checkInternalResource(expected).getMongoDocument();
+        return currentCollection.replaceOne(unchangedSince(read), row).getMatchedCount() > 0;
+    }
+
+    @Override
+    public boolean replaceHistoryIfUnchanged(IHistoryResource<T> history, IHistoryResource<T> expected) {
+        Document row = checkInternalHistoryResource(history).getMongoDocument();
+        Document read = checkInternalHistoryResource(expected).getMongoDocument();
+        return historyCollection.replaceOne(unchangedSince(read), row).getMatchedCount() > 0;
+    }
+
+    /**
+     * Matches the row only while the whole stored document equals {@code read}:
+     * every field, an added one included, and the deleted flag of a history row.
+     * {@code $literal}, so that no stored text is taken for an expression.
+     */
+    private static Bson unchangedSince(Document read) {
+        return Filters.and(Filters.eq(ID_FIELD, read.get(ID_FIELD)),
+                Filters.expr(new Document("$eq", List.of("$$ROOT", new Document("$literal", read)))));
     }
 
     private void durableInsertHistory(HistoryResource historyResource) {

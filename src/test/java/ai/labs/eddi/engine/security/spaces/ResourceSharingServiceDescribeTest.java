@@ -90,6 +90,7 @@ class ResourceSharingServiceDescribeTest {
         accessGuard = mock(ResourceAccessGuard.class);
         when(accessGuard.currentPrincipal()).thenReturn("alice");
         when(accessGuard.canAccess(any(), eq(AccessLevel.OWN))).thenReturn(true);
+        when(accessGuard.mayManageSharing(any())).thenReturn(true);
         directory = mock(UserDirectory.class);
         when(directory.lookup(any())).thenReturn(Map.of(
                 "alice", new DirectoryUser("alice", Subjects.user("alice"), "alice", "alice@example.com", true, "Alice Admin", List.of(), null, null),

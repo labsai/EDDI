@@ -109,7 +109,24 @@ public class GroupConversation {
     // by reference and rebuilds a part as the whole file — for this pod too, since
     // the list is gone. The bump makes such a pod refuse the document. Identity
     // hop: a v6 document has no list and rebuilds as it did before.
-    public static final int CURRENT_SCHEMA_VERSION = 7;
+    // v8: delegated (delegate_to_group). Resume-consumed: chargesTeamBudget()
+    // decides team-budget metering on every leg, so a pod that drops the flag
+    // would stop charging the target team. Identity hop: a v7 document was never
+    // delegated and reads false. Also v8: inheritedShareDepth(Max), the file hop
+    // state members inherit; resume-consumed, null reads as no files handed on.
+    // v9: memberShares (the member-share ledger and its count). Resume-consumed: a
+    // pod that drops it loses pending deliveries and resets the share cap. Not
+    // folded into v8, although no release has v8 either: v8 builds without the
+    // field are deployed from main, and only a higher version makes them refuse.
+    // MemberShare's hop fields are part of v9: no v9 build without them was
+    // released.
+    // Identity hop: a v8 document has none.
+    // v10: a2aPeer. Resume-consumed: a pod that drops it re-saves a peer's
+    // discussion unmarked, and the members it starts afterwards get the delegating
+    // user's document library. Not folded into v9, although no release has v9
+    // either: v9 builds without the field are deployed from main, and only a higher
+    // version makes them refuse. Identity hop: a v9 document has no mark.
+    public static final int CURRENT_SCHEMA_VERSION = 10;
     /**
      * The version a stored document claims when its JSON carries no
      * {@code schemaVersion} key — i.e. it was written before F6 existed, which is
@@ -237,6 +254,15 @@ public class GroupConversation {
      */
     private Integer inheritedMaxTurns;
     /**
+     * File-share hop state of the files {@code delegate_to_group} handed to this
+     * discussion (and, passed on, its sub-groups): the hops they have travelled and
+     * the ceiling they arrived with. Every member turn is given them, so a member's
+     * share policy starts from them instead of from 0 under its own limit.
+     * {@code null}: no files were handed on. Resume-consumed (schema 8).
+     */
+    private Integer inheritedShareDepth;
+    private Integer inheritedShareDepthMax;
+    /**
      * The running leg's turn counter and its current cap — runtime only, never
      * persisted. Lets a nested GROUP member's turn hand the parent's remaining
      * budget to its child and charge the child's turns back.
@@ -259,12 +285,26 @@ public class GroupConversation {
     private HandoffRunState handoffState;
     private int depth;
     /**
+     * True for a discussion a {@code delegate_to_group} call started: it runs at
+     * depth &gt; 0 but has no parent discussion paying for it, so it is admitted
+     * against, capped by and charged to its own team like a root discussion. A
+     * GROUP member's nested discussion leaves this false and stays inside its
+     * parent's budget.
+     */
+    private boolean delegated;
+    /**
      * The origin taint ({@code TurnOrigin#EMAIL}) of the discussion, or
      * {@code null}: a mail, or a turn a mail started, started it. Every member
      * conversation and nested discussion it starts inherits it (email plan v3
      * §5.3). An old document reads as untainted.
      */
     private String origin;
+    /**
+     * Whether a conversation an A2A peer reached delegated this discussion: every
+     * member conversation and nested discussion is then a peer's too, and gets no
+     * document library. Resume-consumed (schema 10).
+     */
+    private boolean a2aPeer;
     /** Current discussion round (1-based). Incremented by continueDiscussion(). */
     private int round = 1;
 
@@ -640,6 +680,18 @@ public class GroupConversation {
     private transient AgentGroupConfiguration.DynamicAgentConfig dynamicAgentConfig;
 
     /**
+     * Transient: the group configuration the running leg executes, as the group
+     * store returned it. Set by
+     * {@code GroupConversationService.executeDiscussion()} (and by a tie-break
+     * resume before its moderator turn), because a leg keeps executing the
+     * configuration it loaded whatever is saved meanwhile, and
+     * {@code CallerTokenChainPolicy} has to judge the version a member turn really
+     * runs. {@code null} outside a leg. Never persisted or serialized.
+     */
+    @JsonIgnore
+    private transient volatile AgentGroupConfiguration governingConfig;
+
+    /**
      * Transient attachments for this discussion. Set at fan-out by
      * {@code GroupConversationService} — inline files are materialized into the
      * blob store (owned by this group conversation) and each member conversation is
@@ -660,6 +712,25 @@ public class GroupConversation {
      * owns, as before.
      */
     private List<AttachmentSelector> attachmentSelectors;
+
+    /**
+     * The files members shared with this discussion through {@code shareWithGroup}
+     * (WP 3.4), in the order they were shared, each with the member conversations
+     * it has been delivered to. One list serves the per-discussion cap (its size),
+     * the duplicate check and delivery: a member started before a file was shared
+     * is given it on its next turn, and only once. Each file is also appended to
+     * {@link #attachments} and {@link #attachmentSelectors}, so a member that
+     * starts later, or a resumed leg, gets it like any other discussion file.
+     * <p>
+     * Written only on the live instance, under its monitor, and persisted by the
+     * loop's own running-discussion write, like the task list. It requires schema
+     * version 9: a pod that does not know it would re-save a paused document
+     * without it, losing the pending deliveries and the share count, so the bump
+     * makes such a pod refuse the document. The files themselves stay in
+     * {@link #attachmentSelectors}, so members that start later would still get
+     * them. {@code null} or empty: nothing was shared.
+     */
+    private List<MemberShare> memberShares;
 
     /**
      * Set by a phase executor (I1) when a turn/wave observes
@@ -1633,6 +1704,22 @@ public class GroupConversation {
         return answeredRounds != null ? answeredRounds > 0 : round > 1;
     }
 
+    public Integer getInheritedShareDepth() {
+        return inheritedShareDepth;
+    }
+
+    public void setInheritedShareDepth(Integer inheritedShareDepth) {
+        this.inheritedShareDepth = inheritedShareDepth;
+    }
+
+    public Integer getInheritedShareDepthMax() {
+        return inheritedShareDepthMax;
+    }
+
+    public void setInheritedShareDepthMax(Integer inheritedShareDepthMax) {
+        this.inheritedShareDepthMax = inheritedShareDepthMax;
+    }
+
     public Integer getInheritedMaxTurns() {
         return inheritedMaxTurns;
     }
@@ -1763,6 +1850,22 @@ public class GroupConversation {
         return negotiation;
     }
 
+    public boolean isDelegated() {
+        return delegated;
+    }
+
+    public void setDelegated(boolean delegated) {
+        this.delegated = delegated;
+    }
+
+    /**
+     * Whether this discussion is the root of its own team-budget accounting: a root
+     * discussion or a delegated one, never a nested GROUP member's turn.
+     */
+    public boolean chargesTeamBudget() {
+        return depth == 0 || delegated;
+    }
+
     public int getDepth() {
         return depth;
     }
@@ -1784,6 +1887,15 @@ public class GroupConversation {
         if (this.origin == null) {
             this.origin = origin;
         }
+    }
+
+    public boolean isA2aPeer() {
+        return a2aPeer;
+    }
+
+    /** Sets the mark once: it is never cleared, like {@link #setOrigin}. */
+    public void setA2aPeer(boolean a2aPeer) {
+        this.a2aPeer = this.a2aPeer || a2aPeer;
     }
 
     public int getRound() {
@@ -2033,6 +2145,16 @@ public class GroupConversation {
         this.dynamicAgentConfig = dynamicAgentConfig;
     }
 
+    @JsonIgnore
+    public AgentGroupConfiguration getGoverningConfig() {
+        return governingConfig;
+    }
+
+    @JsonIgnore
+    public void setGoverningConfig(AgentGroupConfiguration governingConfig) {
+        this.governingConfig = governingConfig;
+    }
+
     public Map<String, String> getMemberDisplayNames() {
         return Collections.unmodifiableMap(memberDisplayNames);
     }
@@ -2116,6 +2238,51 @@ public class GroupConversation {
 
     public void setAttachmentSelectors(List<AttachmentSelector> attachmentSelectors) {
         this.attachmentSelectors = attachmentSelectors;
+    }
+
+    public List<MemberShare> getMemberShares() {
+        return memberShares;
+    }
+
+    public void setMemberShares(List<MemberShare> memberShares) {
+        this.memberShares = memberShares;
+    }
+
+    /**
+     * One file a member shared with the discussion (WP 3.4).
+     *
+     * @param selector
+     *            the file, or the part of it, that was shared — its {@code pages}
+     *            are what members are sent
+     * @param sharedByConversationId
+     *            the member conversation that shared it
+     * @param deliveredTo
+     *            the member conversations it has been injected into (the sharer's
+     *            own is there from the start)
+     * @param shareDepth
+     *            the hops the file has travelled when a member receives it
+     * @param shareDepthMax
+     *            the hop limit it was shared under: a recipient may not share it on
+     *            once {@code shareDepth} has reached it. A share without either
+     *            value may not be shared on at all
+     * @since 6.7.0
+     */
+    public record MemberShare(AttachmentSelector selector, String sharedByConversationId, List<String> deliveredTo,
+            Integer shareDepth, Integer shareDepthMax) {
+
+        public MemberShare {
+            deliveredTo = deliveredTo == null ? List.of() : List.copyOf(deliveredTo);
+        }
+
+        /** This share, also delivered to {@code memberConversationId}. */
+        public MemberShare deliveredTo(String memberConversationId) {
+            if (memberConversationId == null || deliveredTo.contains(memberConversationId)) {
+                return this;
+            }
+            List<String> more = new ArrayList<>(deliveredTo);
+            more.add(memberConversationId);
+            return new MemberShare(selector, sharedByConversationId, more, shareDepth, shareDepthMax);
+        }
     }
 
     @JsonIgnore

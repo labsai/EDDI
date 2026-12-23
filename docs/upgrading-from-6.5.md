@@ -1,8 +1,10 @@
 # Upgrading from EDDI 6.5
 
-This guide is for an existing **EDDI 6.5.x deployment** moving to 6.6 or 6.7. Everything up to
-[Changes in 6.7](#changes-in-67) applies from 6.6 on; the last section adds what 6.7 changes on top. It
-collects the changes that a working 6.5 client notices. It is written as the changes land, so
+This guide is for an existing **EDDI 6.5.x deployment** moving to 6.6, 6.7 or 6.8, and for a 6.6 or
+6.7 deployment moving on. Everything up to [Changes in 6.7](#changes-in-67) applies from 6.6 on; that
+section adds what 6.7 changes on top, and [Changes after 6.7.0](#changes-after-670) what changed after
+6.7.0, for 6.8. The behaviour changes of the 6.7.1 patch release are listed in
+[its release notes](https://github.com/labsai/EDDI/releases/tag/6.7.1). It collects the changes that a working 6.5 client notices. It is written as the changes land, so
 read it again before you upgrade. For an older deployment, start with
 [Upgrading from 6.4](upgrading-from-6.4.md).
 
@@ -324,27 +326,6 @@ Applies only if you run more than one node.
   alert rule): the log shows `Created the alerts-maintenance system schedule`, and the schedule is listed
   again under Schedules.
 
-### Slack channels still declared on an agent
-
-Applies only if a deployed agent still carries the deprecated `channels` list
-([Slack integration](slack-integration.md)). The startup migration that turns those connectors into
-channel integrations runs once more on the first 6.7 start, because the configs it created before
-were never listed: Slack kept routing through the legacy connector, and the integrations did not
-appear in the Manager, the REST listing or `list_channel_integrations`. After this start each
-channel has one integration, owned like the agent it routes to by default (its visibility narrowed
-to `space` unless the agent is `private`), and Slack routes through it: the default target is the
-first agent by id (or, if that agent's connector sets a `groupId`, that group), and every other
-agent sharing the channel is reached through its trigger keyword, the slug of its name. An agent
-whose name slugs to the reserved `help` gets no trigger; give it another one. The configs the
-earlier run created stay in the database unreferenced; nothing reads them. A channel that already
-has an integration is left alone.
-
-If the default agent has no descriptor, the integration is unowned, and under the default `shared`
-legacy policy other editors can read its configuration (literal Slack credentials are redacted for
-non-admins). Set `eddi.workspaces.legacy-visibility=admin-only` to restrict it; explicit grants still
-apply. If a descriptor write or the descriptor listing fails, the migration stays incomplete and
-startup continues: check the migration log, fix the cause and restart to retry.
-
 ### New opt-in features
 
 None of these changes behaviour until configured; each has its own page.
@@ -448,7 +429,9 @@ See [security.md](security.md#ssrf-protection--urlvalidationutils) and [httpcall
 In email conversation mode, `maxRepliesPerThreadPerHour` used to count the replies of one *conversation*. A thread
 with several allowed senders has one conversation per sender, so it could get that many times the cap. It now counts
 the replies of the mail *thread* (its first `References` id, else `In-Reply-To`, else the mail itself) across all of
-its conversations, and a conversation's own count still applies as well. The cap can only get stricter: a busy
+its conversations, and a conversation's own count still applies as well. A reply joins the thread's count only when the
+integration's ledger holds the thread's first message and the sender takes part in that thread; anyone else is counted
+per conversation, as before. The cap can only get stricter: a busy
 thread with several participants may now get fewer replies per hour than before. Replies written before the upgrade
 carry no thread key and do not count, so the first hour after the upgrade allows at most one extra round. Nothing to
 migrate: PostgreSQL adds the `thread_key` column on first use and then builds its index `CONCURRENTLY` in the
@@ -456,9 +439,43 @@ background, so a large ledger keeps taking writes (until it is built, the thread
 the index. See
 [Email Integration](email-integration.md#delivery-retries-limits).
 
-Everything else of the email addressing release is opt-in: `actWhen` defaults to `always` (every mail runs, as
+The rest of the email addressing release is opt-in: `actWhen` defaults to `always` (every mail runs, as
 before), and the new per-target `mentions`, `addresses` and `allowedSenders` do nothing until set. The Manager
-preselects `actWhen: addressed` for **new** email integrations only.
+does not preselect `actWhen: addressed` for a new email integration: choose it knowingly, since saving it warns
+`email.addressed-needs-signed-to`. Five things do change for existing integrations:
+
+- **Routing reads signed headers only.** For an authenticated mail, `To`, `Cc`, `Subject` and `Reply-To` count only
+  as far as the aligned DKIM signature lists them in `h=`. A sender whose provider does not sign `To` therefore no
+  longer reaches a plus-tag target (`invoices+urgent@…`): unless a signed `Cc`, a mention or a signed subject routes it
+  elsewhere, the mail runs on the default target (the fallback when no other rule matches). With
+  `actWhen: addressed`, such a sender's first mail to the mailbox is not addressed either — it needs a mention, or a
+  reply to EDDI's mail. Check which providers your senders use before relying on plus-tags or `actWhen: addressed`.
+- **Unsigned content headers.** A mail whose signature leaves out `Content-Type` authenticates only when the signed body
+  matches the header it arrives with: a multipart body must begin with its boundary (a preamble such as "This is a
+  multi-part message in MIME format." before it makes the mail unauthenticated; the ledger records it as
+  `unauthenticated:multipart_preamble` and `eddi_email_inbound_total` counts it under `outcome="unauthenticated_preamble"`,
+  so affected senders can be found), and a single-part type over a body that begins with a MIME delimiter, or holds a
+  MIME part after a preamble, is refused. A signature older than the limit does not authenticate: seven days by default, set with
+  `eddi.email.dkim.max-signature-age`, and `0` turns the age check off.
+- **The strict rule refuses every unsigned `Content-Type`.** With `eddi.email.dkim.require-signed-content-headers=true`,
+  a mail whose signature leaves out `Content-Type` no longer authenticates, whatever its value: it used to refuse only an
+  unsigned multipart type and pass a single-part one. A deployment that set it now also refuses single-part mail from
+  providers that do not sign `Content-Type` (Gmail among them).
+- **An unknown stored `emailControl.smime.sign` value reads as `required`** (it read as `true`). With a signing
+  connection named, outgoing mail is signed or held and the owners are told; with none, the integration no longer
+  validates and its mailbox is not polled until it is saved again with `true`, `false` or `"required"`. This matters
+  after a rollback from a later version, or for a hand-edited value.
+- **A continuation whose conversation cannot be read** waits, retried every five minutes, for at most one day; past
+  that it is refused (`blocked:owner_unreadable`). It used to wait without a bound.
+
+### Alerts: single-agent rules post only into the agent's own Slack channels
+
+An alert rule scoped to one agent may post only into a Slack channel served by a Slack integration that targets that
+agent; this is checked at save and again at every delivery. A rule stored before this release carries no record of
+having been saved by an administrator, so a **single-agent** rule is checked like an editor's whoever saved it: if it
+posts into a channel of another integration (an ops channel, say), that Slack delivery now ends `FAILED`; the rule's
+other targets still receive the alert. An administrator re-saving the rule records the exemption. Rules covering several or all agents
+are not affected. See [Alerts](alerts.md).
 
 ### Behavior rules with `tagMatches` or a reference-less `dependency`
 
@@ -483,6 +500,39 @@ ruleset. Repair the two conditions differently:
 
 See [behavior-rules.md](behavior-rules.md#deployment-context).
 
+### `${caller:token}` agents must be saved again by an administrator
+
+Applies only with authorization on. Saving a **workflow or agent** that runs an httpcalls, mcpcalls
+or LLM configuration containing `${caller:token}` now needs `eddi.caller-identity.author-roles`
+(default `eddi-admin`), like saving that configuration already did; an editor gets **403**. And the
+token is sent only from an agent version and workflow version an author saved after the upgrade:
+versions stored before it carry no record of who wrote them, so **every existing caller-token agent
+stops sending the token** (its calls fail with a message naming the version) until an administrator
+saves its workflow and agent again and redeploys — a save without changes is enough (a save of each
+document itself: the agent cascade and MCP `apply_agent_changes` keep the old mark), but **check
+what the agent and its workflows run first**: re-saving vouches for every call in them, including
+one an editor added to forward data, and an editor's chain re-saved unread leaks again. For the
+**Platform Operator**, upgrade it from the Manager, which re-provisions it as the administrator (the
+Manager offers the upgrade, because this release raises the operator revision). The same holds for a
+**group**: its member turns carry the chatting user's credentials only when an administrator saved
+the group after the upgrade **and every agent it seats**, in its current and each deployed version.
+Until then they run with the credentials withheld, which stops more than `${caller:token}` calls:
+`CALLER_SUPPLIED` connections and tools that call EDDI back (such as creating a sub-agent) fail too,
+whether or not a member uses the caller's token. **For a group, a successful re-save and redeploy is
+not the end of it**: deploying a re-saved agent does not undeploy the version deployed before it, and
+that older version keeps the group withheld until it is undeployed; a discussion that was already
+running keeps the group version it started with. Find the blocking deployments, retire them and
+verify with a new discussion as described in
+[Restoring credentials to a group](httpcalls.md#restoring-credentials-to-a-group). At startup EDDI logs
+`[CALLER-TOKEN]` warnings naming every agent and every group affected, each group with the versions
+that block it. If you know no editor ever assembled a caller-token chain,
+`eddi.caller-identity.grandfather-pre-upgrade-versions=true` accepts every version **without a mark**
+instead. That is every version saved before the upgrade, and also a version an administrator's agent
+cascade or a signing-key rotation writes afterwards over one of them, because those keep the absent
+mark — so the upgrade date is not a boundary. An ordinary save always records who saved, so the switch
+never covers an edit of a workflow or an agent. It leaves any chain an editor did assemble before the
+upgrade exploitable. See
+[Who may assemble around it](httpcalls.md#who-may-assemble-around-it).
 ### Helm chart 3.0.0: TLS on an authenticated Ingress, SSRF protection on by default
 
 Chart 3.0.0 is a major version because an unchanged values file can break in three ways: the first two
@@ -546,3 +596,132 @@ Two steps may need doing **before** a replica of this release serves traffic:
   under the current credential, so on its first use after the upgrade it is marked `REFRESH_FAILED`, even while its
   access token is still valid. The queries that list them, and the rest of the cutover, are in
   [Connections](connections.md#a-stored-token-belongs-to-the-credential-that-obtained-it).
+
+### The image runs G1 with G1's own heap sizing: set the heap-free ratios as a pair
+
+The production image now sets `GC_TIME_RATIO=12`, `GC_MIN_HEAP_FREE_RATIO=40` and `GC_MAX_HEAP_FREE_RATIO=70` next to
+`GC_CONTAINER_OPTIONS=-XX:+UseG1GC`; the base image's entrypoint used to pass 4, 10 and 20. A deployment that overrides
+only **one** of the two heap-free ratios can now fail to start: `GC_MAX_HEAP_FREE_RATIO` set alone below 40 used to be
+paired with 10 and is now paired with 40, and the JVM stops with
+
+```
+MinHeapFreeRatio (40) must be less than or equal to MaxHeapFreeRatio (30)
+Error: Could not create the Java Virtual Machine.
+```
+
+With the `Recreate` strategy the old pod is already gone when that happens. Set both variables, with the minimum not
+above the maximum. `GC_TIME_RATIO` alone is safe. See [Garbage collector](kubernetes.md#garbage-collector).
+
+### Audit checkpoints: switch them on only after every node runs 6.8
+
+`eddi.audit.checkpoints.enabled` (off by default, see [Checkpoints](audit-ledger.md#checkpoints)) stores
+a system schedule named `audit-checkpoints`. It has **no agent**. A node older than 6.8 that shares the
+schedule store does not know the schedule: it can claim the row, send it down the ordinary conversation
+path, where the missing agent is refused, and, after `eddi.schedule.max-retries` failures, dead-letter it.
+
+- **Rollout order.** Finish the rolling upgrade so that no pre-6.8 node is left, then set
+  `eddi.audit.checkpoints.enabled=true`. Enabling it while old nodes still run only costs
+  checkpoints until the row is requeued; it does not touch the ledger.
+- **A dead-lettered row heals itself at startup.** When a 6.8 node starts with checkpoints enabled and
+  finds the row dead-lettered, it requeues it. Without a restart, requeue it from the schedule API
+  (`/schedulestore/schedules/{id}/retry`) or the Manager.
+- **Rolling back, or setting `enabled=false`, does not remove the row.** It stays in storage. Delete the
+  `audit-checkpoints` schedule before pointing a pre-6.8 node at the store, or that node can claim it as
+  described above.
+- **Only the server's own row counts.** A stored schedule that merely carries the metadata key
+  `auditCheckpointType` (any editor could save arbitrary metadata before 6.8) is an ordinary schedule: it
+  is not run as the checkpoint job and not adopted at startup. A schedule that holds the reserved name
+  `audit-checkpoints` without being the server's row blocks creation: EDDI logs a warning and writes no
+  checkpoints until you rename or delete it.
+
+### Slack channels still declared on an agent
+
+Applies only if a deployed agent still carries the deprecated `channels` list
+([Slack integration](slack-integration.md)). The startup migration that turns those connectors into
+channel integrations runs once more on the first 6.8 start, because the configs it created before
+were never listed: Slack kept routing through the legacy connector, and the integrations did not
+appear in the Manager, the REST listing or `list_channel_integrations`. After this start each
+channel has one integration, owned like the agent it routes to by default (its visibility narrowed
+to `space` unless the agent is `private`), and Slack routes through it: the default target is the
+first agent by id (or, if that agent's connector sets a `groupId`, that group), and every other
+agent sharing the channel is reached through its trigger keyword, the slug of its name. An agent
+whose name slugs to the reserved `help` gets no trigger; give it another one. The configs the
+earlier run created stay in the database unreferenced; nothing reads them. A channel that already
+has an integration is left alone.
+
+If the default agent has no descriptor, the integration is unowned, and under the default `shared`
+legacy policy other editors can read its configuration (literal Slack credentials are redacted for
+non-admins). Set `eddi.workspaces.legacy-visibility=admin-only` to restrict it; explicit grants still
+apply. If a descriptor write or the descriptor listing fails, the migration stays incomplete and
+startup continues: check the migration log, fix the cause and restart to retry.
+
+### Vault grants are checked at every resolution: knowledge-base keys must be open to every agent
+
+6.7 checked a secret's `allowedAgents` grant only when an agent was deployed. It is now checked again
+whenever the secret is resolved ([Deploy time and resolution time](secrets-vault.md#deploy-time-and-resolution-time)).
+Under `eddi.vault.grant-enforcement=enforce`, the default, a deployment that worked on 6.7 notices it in two ways:
+
+- **Knowledge bases whose keys are granted to particular agents stop working outside a conversation.** The
+  standalone knowledge-base endpoints (ingestion with `POST /ragstore/rags/{id}/ingest`, search, document
+  chunks, and the source run, preview, files and history endpoints) and scheduled source runs resolve the
+  knowledge base's embedding and vector-store secrets for no agent, so they admit only a grant open to every
+  agent: `["*"]`, or an empty or absent list. A secret whose `allowedAgents` names particular agents is refused
+  there whoever calls, an administrator included. Search answers `403` naming the secret; ingestion still
+  answers `202`, and the ingestion's status then reads `failed: Vault secret … is not resolved for knowledge
+  base ingestion …`. The same rule now covers the other work that runs without an agent: re-embedding, the
+  MCP discovery probe of the configuration editor, and group-level models such as team lesson consolidation
+  and group window and stance summaries (the SERVICE convergence judge already required it). Grant such a key
+  to every agent (`PUT /secretstore/secrets/{tenantId}/{keyName}/grant` with `{"allowedAgents": ["*"], "allowedHosts": ["api.example.com"]}`, both fields in one request so the key is never open to every host) and
+  restrict where it may be sent with [`allowedHosts`](secrets-vault.md#destination-allow-list-allowedhosts)
+  instead. Retrieval inside a conversation runs for the agent and still needs only that agent on the grant.
+- **A narrowed grant cuts off agents that are already deployed.** On 6.7 an agent kept resolving a secret
+  whose grant was narrowed until it was redeployed. Now its next turn that needs the secret is refused as soon
+  as the narrowed grant reaches the node's cache: at once through the cluster's secret-changed event, at the
+  latest after the cache TTL. An LLM task, an HTTP call or a connection then fails the turn; an MCP server or
+  A2A peer is left out of the agent's tools. Before narrowing a grant, send it with `?dryRun=true`: the answer
+  names the deployed agents that would lose access. Add one back with
+  `POST /secretstore/secrets/{tenantId}/{keyName}/grant/agents/{agentId}`.
+
+To find the affected keys before the upgrade, list each tenant's secrets (`GET /secretstore/secrets/{tenantId}`,
+for example `default`) and look for keys whose `allowedAgents` is neither `["*"]` nor empty and that a
+knowledge-base (RAG) configuration references, directly or through a `${vars:…}` or `${connection:…}`. Under
+`warn` such uses are logged instead of refused; under `off` neither check runs.
+
+### Start-up now needs the database, and 6.8 is the floor release for organizations
+
+EDDI now reads a data-layout record before anything else at start-up and refuses to start on a layout it
+does not support.
+
+- **Start-up needs the database.** If the database cannot be reached, or refuses the read, EDDI retries for
+  `eddi.org.layout-guard.wait` (default `PT60S`) and then **exits non-zero**. 6.7 started anyway and stayed
+  not ready until the database came back. On Kubernetes a database outage at pod start now shows as restarts
+  rather than a not-ready pod. Raise the wait if your database routinely becomes reachable after EDDI does
+  ([configuration reference](configuration-reference.md)).
+- **A record it cannot interpret is refused at once**, without retrying.
+- **The floor release.** 6.8 is the first release that checks the layout, and every later release does too.
+  Nothing in 6.8 writes a layout record and organizations cannot be enabled in it, so an upgrade from 6.7
+  writes none and the layout check itself does not stand in the way of a rollback (the other rollback notes in
+  this section still apply). Once a later release has enabled organizations, rolling back below 6.8 is not
+  supported: an older binary has no check, and on
+  MongoDB it would read every organization's data without org filters.
+
+### Export again: backups made with 6.7.1 or earlier can carry `${vault:REDACTED}`
+
+The export's secret scrubber in 6.7.1 and earlier mistook some ordinary values for keys and wrote
+`${vault:REDACTED}` in their place: dotted template paths such as a behavior rule's `valuePath` or an LLM
+task's `postResponse.qrBuildInstructions[].pathToTargetArray`, relative httpcall request paths, and an httpcall
+`request.body` template that also carried a `${vault:…}` reference. Only the ZIP was affected; the stored
+configurations are intact. An agent imported from such a ZIP carries the placeholder instead of the value and
+does not work. Search old export ZIPs for `${vault:REDACTED}`, and after the upgrade export the agents again
+from the running instance instead of relying on those files. The scrubber still redacts a few values that are
+not secrets (model names offered as quick replies, an OAuth `clientId` placeholder), so check a new export for
+`${vault:REDACTED}` as well. See [Import and export](import-export-an-agent.md).
+
+### The Chat UI widget shows HTML in replies as text unless the agent enables it
+
+Up to 6.7.1 the Chat UI widget rendered HTML in every agent's replies (through its sanitizer). Agents now
+carry `conversationControls`, and the widget follows `conversationControls.rawHtml`, which defaults to
+`false`: HTML in a reply of an agent that does not set it appears as literal text, while markdown renders as
+before. If an agent's replies are meant to contain HTML, set `"conversationControls": { "rawHtml": true }` on
+it and deploy the new version. See
+[Chat UI embedding](chat-ui-embedding.md#upgrading-html-in-replies-is-off-by-default).

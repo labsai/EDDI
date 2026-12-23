@@ -103,6 +103,32 @@ describe("RAG ingestion — while and after a run", () => {
     );
   });
 
+  it("says what a run did with the change feed, and nothing for a run without one", async () => {
+    server.use(
+      http.get("*/ragstore/rags/:id/sources/:sourceId/runs", () =>
+        HttpResponse.json([
+          { ...COMPLETED_RUN, runId: "run-feed", changeFeed: "APPLIED", changesSeen: 12 },
+          { ...COMPLETED_RUN, runId: "run-reset", changeFeed: "RESET", changesSeen: 0 },
+          { ...COMPLETED_RUN, runId: "run-plain" },
+        ]),
+      ),
+    );
+    const user = userEvent.setup();
+    renderRagPage();
+    await openFirstSource(user);
+
+    await user.click(await screen.findByTestId("ingestion-source-0-run-run-feed-toggle"));
+    expect(screen.getByTestId("ingestion-source-0-run-run-feed-change-feed")).toHaveTextContent(
+      "Read only what changed since the last run (12 in the feed); nothing was listed",
+    );
+    await user.click(screen.getByTestId("ingestion-source-0-run-run-reset-toggle"));
+    expect(screen.getByTestId("ingestion-source-0-run-run-reset-change-feed")).toHaveTextContent(
+      "listed from a new starting point",
+    );
+    await user.click(screen.getByTestId("ingestion-source-0-run-run-plain-toggle"));
+    expect(screen.queryByTestId("ingestion-source-0-run-run-plain-change-feed")).not.toBeInTheDocument();
+  });
+
   it("shows a run the provider's rate limit stopped as paused, not failed", async () => {
     const resumeAfter = "2026-10-14T02:05:00Z";
     server.use(
@@ -134,7 +160,7 @@ describe("RAG ingestion — while and after a run", () => {
     const time = formatUpcomingTime(resumeAfter);
     expect(time).not.toBe(new Date(resumeAfter).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
     const stopReason = screen.getByTestId("ingestion-source-0-run-run-3-stop-reason");
-    expect(stopReason).toHaveTextContent("Paused by the provider's rate limit");
+    expect(stopReason).toHaveTextContent("Paused by a rate limit");
     expect(stopReason).toHaveTextContent(time);
     expect(screen.getByTestId("ingestion-source-0-run-run-3-details")).toHaveTextContent("Waiting (rate limit)");
     expect(screen.queryByTestId("ingestion-source-0-run-run-3-error")).not.toBeInTheDocument();

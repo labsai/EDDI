@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.documents.spend;
 
+import ai.labs.eddi.engine.org.OrgQuotaKeys;
 import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.documents.spend.IDocumentSpendStore.SubjectKind;
 import ai.labs.eddi.engine.memory.TenantCostHolds;
@@ -216,7 +217,7 @@ public class DocumentSpendGate {
     }
 
     private String tenantOf(SpendOwner owner) {
-        return owner != null && owner.tenantId() != null ? owner.tenantId() : tenantQuotaService.getDefaultTenantId();
+        return owner != null && owner.tenantId() != null ? owner.tenantId() : OrgQuotaKeys.current(tenantQuotaService.getDefaultTenantId());
     }
 
     /** Gives back what this admission held beyond {@code heldBefore}. */
@@ -330,7 +331,8 @@ public class DocumentSpendGate {
         return LocalDate.ofInstant(clock.instant(), ZoneOffset.UTC).toEpochDay();
     }
 
-    static String usd(double value) {
+    /** {@code $0.25}; below a cent, four decimals ({@code $0.0030}). */
+    public static String usd(double value) {
         return String.format(Locale.ROOT, value != 0.0 && Math.abs(value) < 0.01 ? "$%.4f" : "$%.2f", value);
     }
 }

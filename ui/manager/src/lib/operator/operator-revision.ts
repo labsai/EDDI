@@ -1,19 +1,12 @@
 import revisionFile from "./operator-revision.json";
-import {
-  buildToolApprovals,
-  endpointsForScope,
-  type OperatorScope,
-} from "./tool-scopes";
-import {
-  buildOperatorSystemPrompt,
-  defaultOperatorPromptBody,
-  safetyPreambleForScope,
-} from "./system-prompt";
+import { endpointsForScope } from "./tool-scopes";
+import { defaultOperatorPromptBody } from "./system-prompt";
 import { toVaultRef } from "./vault-ref";
-import { DEFAULT_BRAND } from "@eddi/app-kit/lib/brand";
 import { getProviderConfig } from "@eddi/app-kit/lib/api/agent-setup";
 import { isBaseUrlRequired, isProvisionableBySetup } from "@eddi/app-kit/lib/model-suggestions";
 import type { OperatorConfig } from "@/lib/api/operator";
+
+export { operatorProvisioningSource } from "./provisioning-source";
 
 /**
  * The operator's provisioning revision — the answer to "is the operator running
@@ -23,58 +16,46 @@ import type { OperatorConfig } from "@/lib/api/operator";
  * safety preamble, the default instructions, the endpoint allow-list, the
  * approval gate) is a SNAPSHOT: it is written onto the agent and never changes
  * again by itself. A Manager release that teaches the operator something new
- * therefore reached nobody who had already activated one — the knowledge-base
- * section added on 2026-09-17 was invisible to every operator activated before
- * it, and so was every model added to the catalogue since.
+ * therefore reaches no operator activated before it unless this number goes up.
  *
- * The number lives in `operator-revision.json` so that BOTH halves of EDDI can
- * read it: this module, and the backend's `OperatorRevisionCheck`, which gets the
- * file on its classpath from the Maven build and logs a startup warning when the
- * deployed operator is older. One file, no second copy to forget.
+ * The number is `baseRevision` from `operator-revision.json` plus the number of
+ * revision notes (`.txt` files) in `revisions/` — one file per change, under a name no other
+ * branch picks. It used to be a single integer every operator PR incremented,
+ * next to a fingerprint of the whole provisioning source: two open operator PRs
+ * then always conflicted on the same two lines, and every merge re-conflicted
+ * the rest. Two new files never conflict, and two merged notes count as two
+ * revisions, which is exactly right for the combined change.
  *
- * The fingerprint is what keeps the number honest. `operator-revision.test.ts`
- * hashes {@link operatorProvisioningSource} and fails when it no longer matches
- * the stored fingerprint — so changing the prompt, the allow-list or the gate
- * without bumping the revision fails the build instead of silently shipping a
- * change no existing operator will ever receive.
+ * The backend's `OperatorRevisionCheck` computes the same sum: Maven copies the
+ * JSON and writes the list of notes onto the classpath. The `Operator revision note`
+ * step of CI's `UI Manager Checks` (`scripts/check-operator-revision.mjs`) keeps the count honest by failing
+ * a PR that changes {@link operatorProvisioningSource} without adding a note.
  */
-export const OPERATOR_REVISION: number = revisionFile.revision;
-
-/** Stored fingerprint of the revision above — see `operator-revision.test.ts`. */
-export const OPERATOR_REVISION_FINGERPRINT: string = revisionFile.fingerprint;
-
-const SCOPES: readonly OperatorScope[] = ["read_only", "read_write"];
+export const OPERATOR_BASE_REVISION: number = revisionFile.baseRevision;
 
 /**
- * The canonical text the revision fingerprint is computed over: everything
- * provisioning derives from Manager code rather than from the admin's choices.
- *
- * Deliberately excluded: the model, provider, credential, environment, base URL
- * and auth mode (admin choices, carried across an upgrade unchanged), the
- * tool-iteration budget (a backend-ceiling constant, not operator knowledge) and
- * the deployment's brand. The preamble names the product, so it is hashed with
- * the EDDI default: a rebrand is a deployment's own choice, not a change to what
- * this Manager provisions, and it must not make the fingerprint depend on
- * whichever brand the test (or the browser) happens to run under.
+ * Whether a file under `revisions/` is a revision note: every `.txt` file. Not
+ * Markdown: CI's backend path filter matches every `.md` under `ui/` (for the
+ * documentation link test), so a Markdown note would run the whole Java suite on
+ * every operator PR. The README is the directory's only `.md`. The backend's Maven
+ * step and the CI check apply the same rule; `operator-revision.test.ts` holds
+ * this one to the files on disk.
  */
-export function operatorProvisioningSource(): string {
-  return JSON.stringify({
-    gate: buildToolApprovals(),
-    scopes: SCOPES.map((scope) => ({
-      scope,
-      endpoints: endpointsForScope(scope),
-      preamble: safetyPreambleForScope(scope, DEFAULT_BRAND.productName),
-      defaultBody: defaultOperatorPromptBody(scope),
-      // The text provisioning actually sends: the same prompt after literal braces
-      // are escaped for Qute, so a change to that escaping reaches existing operators.
-      sentPrompt: buildOperatorSystemPrompt(
-        defaultOperatorPromptBody(scope),
-        scope,
-        DEFAULT_BRAND.productName,
-      ),
-    })),
-  });
+export function isRevisionNote(fileName: string): boolean {
+  const name = fileName.slice(fileName.lastIndexOf("/") + 1);
+  return name.endsWith(".txt");
 }
+
+/** The revision notes this build carries, by path (the glob is resolved at build time). */
+// Eager and raw: a lazy glob would make every note a dynamic import of a text file,
+// which vitest never loads but the production build would try to bundle.
+export const OPERATOR_REVISION_NOTES: readonly string[] = Object.keys(
+  import.meta.glob("./revisions/*.txt", { query: "?raw", import: "default", eager: true }),
+)
+  .filter(isRevisionNote)
+  .sort();
+
+export const OPERATOR_REVISION: number = OPERATOR_BASE_REVISION + OPERATOR_REVISION_NOTES.length;
 
 /**
  * What an upgrade would do to the operator's instructions (the editable body).

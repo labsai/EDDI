@@ -7,12 +7,14 @@ package ai.labs.eddi.engine.mcp;
 import ai.labs.eddi.engine.agenttests.IRestAgentTestRuns;
 import ai.labs.eddi.configs.agents.IRestAgentStore;
 import ai.labs.eddi.configs.channels.IRestChannelIntegrationStore;
+import ai.labs.eddi.integrations.discord.rest.IRestDiscordCommands;
 import ai.labs.eddi.configs.groups.IRestAgentGroupStore;
 import ai.labs.eddi.configs.groups.IRestGroupLessons;
 import ai.labs.eddi.configs.groups.IRestGroupTemplates;
 import ai.labs.eddi.configs.groups.IRestGroupWorkspace;
 import ai.labs.eddi.configs.groups.IRestTeamHandoffs;
 import ai.labs.eddi.configs.properties.IRestUserMemoryStore;
+import ai.labs.eddi.configs.snippets.IRestPromptSnippetStore;
 import ai.labs.eddi.configs.workflows.IRestWorkflowStore;
 import ai.labs.eddi.engine.api.IRestAgentAdministration;
 import ai.labs.eddi.engine.api.IRestAgentEngine;
@@ -104,7 +106,7 @@ class McpRoleTierParityTest {
             McpAgentTestTools.class, McpRatingTools.class, McpAlertTools.class,
             McpPricingTools.class, McpTeamHandoffTools.class, McpOversightTools.class, McpTeamBudgetTools.class,
             McpSpendControlTools.class, McpTeamCadenceTools.class, McpVaultTools.class, McpVersionTools.class,
-            McpHealthTools.class};
+            McpHealthTools.class, McpPromptSnippetTools.class};
 
     /**
      * The HITL tools: the REST HITL tier first (L5 — they used to carry no role
@@ -188,8 +190,8 @@ class McpRoleTierParityTest {
             "apply_agent_changes", "list_agent_resources", "list_agent_triggers", "create_agent_trigger", "update_agent_trigger",
             "delete_agent_trigger", "list_channel_integrations", "read_channel_integration", "create_channel_integration",
             "update_channel_integration", "delete_channel_integration", "list_email_senders", "update_email_senders", "list_email_roles",
-            "update_email_roles",
-            "run_email_self_test",
+            "update_email_roles", "list_email_send_out", "read_email_policy", "update_email_send_out",
+            "run_email_self_test", "register_discord_commands",
             // McpGroupTools
             "list_groups", "read_group", "create_group", "update_group", "delete_group", "add_team_task", "list_team_backlog",
             "list_group_templates", "create_group_from_template",
@@ -200,6 +202,8 @@ class McpRoleTierParityTest {
             "run_agent_tests", "get_agent_test_run", "list_agent_test_runs", "cancel_agent_test_run", "list_conversation_ratings",
             "summarize_conversation_ratings", "count_ratings_needing_attention", "review_conversation_rating", "list_alert_events",
             "acknowledge_alert_event", "read_model_prices",
+            // McpPromptSnippetTools
+            "list_prompt_snippets", "read_prompt_snippet", "create_prompt_snippet", "update_prompt_snippet", "delete_prompt_snippet",
             // McpHealthTools: the profile write
             "update_agent_health_profile");
 
@@ -549,6 +553,7 @@ class McpRoleTierParityTest {
         mirrors.put(IRestWorkflowStore.class, McpRoles.AUTHOR); // list_workflows, read_workflow
         mirrors.put(IRestAgentTriggerStore.class, McpRoles.AUTHOR); // *_agent_trigger
         mirrors.put(IRestChannelIntegrationStore.class, McpRoles.AUTHOR); // *_channel_integration
+        mirrors.put(IRestDiscordCommands.class, McpRoles.AUTHOR); // register_discord_commands
         mirrors.put(IRestAgentGroupStore.class, McpRoles.AUTHOR); // group configuration
         mirrors.put(IRestGroupTemplates.class, McpRoles.AUTHOR); // list_group_templates, create_group_from_template
         mirrors.put(IRestGroupWorkspace.class, McpRoles.AUTHOR); // add_team_task, list_team_backlog
@@ -559,6 +564,7 @@ class McpRoleTierParityTest {
         mirrors.put(IRestAlertEvents.class, McpRoles.AUTHOR); // list_alert_events, acknowledge_alert_event
         mirrors.put(IRestTeamHandoffs.class, McpRoles.AUTHOR); // list/accept/decline_team_handoff
         mirrors.put(IRestGroupLessons.class, McpRoles.AUTHOR); // *_lesson_consolidation
+        mirrors.put(IRestPromptSnippetStore.class, McpRoles.AUTHOR); // *_prompt_snippet(s)
         mirrors.put(IRestTenantQuota.class, McpRoles.ADMIN_ONLY); // read_tenant_quota, update_tenant_quota
         mirrors.put(IRestSpendControlChanges.class, McpRoles.ADMIN_ONLY); // list/withdraw_spend_control_change
         mirrors.put(IRestSecretStore.class, McpRoles.ADMIN_ONLY); // list_vault_keys

@@ -5,6 +5,7 @@
 package ai.labs.eddi.engine.audit;
 
 import ai.labs.eddi.engine.audit.AuditHmac.SigningKey;
+import ai.labs.eddi.engine.org.OrgJobs;
 import ai.labs.eddi.secrets.ISecretProvider;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.annotation.Priority;
@@ -156,6 +157,10 @@ public class AuditKeyring {
      */
     void deriveEarly(@Observes
     @Priority(Interceptor.Priority.APPLICATION - 100) StartupEvent event) {
+        OrgJobs.run("startup:AuditKeyring.deriveEarly", () -> deriveEarlyBound(event));
+    }
+
+    private void deriveEarlyBound(StartupEvent event) {
         if (initialized) {
             return;
         }
@@ -208,6 +213,10 @@ public class AuditKeyring {
      */
     void onStartup(@Observes
     @Priority(Interceptor.Priority.APPLICATION + 100) StartupEvent event) {
+        OrgJobs.run("startup:AuditKeyring.onStartup", () -> onStartupBound(event));
+    }
+
+    private void onStartupBound(StartupEvent event) {
         pinWithVault();
     }
 

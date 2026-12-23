@@ -5,13 +5,18 @@
 package ai.labs.eddi.datastore.mongo;
 
 import ai.labs.eddi.engine.audit.AuditStore;
+import ai.labs.eddi.engine.audit.IAuditStore;
 import ai.labs.eddi.engine.audit.model.AuditEntry;
+import org.bson.Document;
 import org.junit.jupiter.api.*;
 
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -246,6 +251,101 @@ class MongoAuditStoreTest extends MongoTestBase {
             assertEquals(store.maxSequence(id), maxima.get(id), "agrees with maxSequence for " + id);
         }
         assertTrue(store.maxSequences(List.of()).isEmpty());
+    }
+
+    // ─── Equal timestamps (scheduling-alerts-audit-2) ───────────
+
+    /**
+     * A turn's fast tasks are stamped in the same millisecond. Ordered by timestamp
+     * alone, a window that cut through such a tie group kept some sequences and
+     * dropped others, and chain verification reported an intact conversation
+     * BROKEN.
+     */
+    @Test
+    @DisplayName("chain-order windows are contiguous on the chain even inside a same-millisecond tie group")
+    void chainOrderIsContiguousAcrossEqualTimestamps() {
+        Instant sameMillis = Instant.parse("2026-12-01T10:00:00.123Z");
+        for (long sequence = 0; sequence < 6; sequence++) {
+            store.appendEntry(atSameMillis("conv_ties", "user_ties", sameMillis).withSequence(sequence));
+        }
+
+        assertEquals(List.of(5L, 4L, 3L), sequencesOf(store.getEntriesInChainOrder("conv_ties", 0, 3)));
+        assertEquals(List.of(2L, 1L, 0L), sequencesOf(store.getEntriesInChainOrder("conv_ties", 3, 3)));
+    }
+
+    /**
+     * The erasure sweep pages through a user's rows; without a unique tie-breaker a
+     * page boundary inside a tie group could leave a row on neither page.
+     */
+    @Test
+    @DisplayName("a user's pages cover every row exactly once when timestamps are equal")
+    void userPagesCoverEveryRowWithEqualTimestamps() {
+        Instant sameMillis = Instant.parse("2026-12-01T10:00:00.123Z");
+        Set<String> written = new HashSet<>();
+        for (int i = 0; i < 7; i++) {
+            AuditEntry entry = atSameMillis("conv_user_ties_" + i, "user_ties", sameMillis);
+            written.add(entry.id());
+            store.appendEntry(entry);
+        }
+
+        List<String> seen = new ArrayList<>();
+        for (int skip = 0; skip < 7; skip += 2) {
+            store.getEntriesByUserId("user_ties", skip, 2).forEach(entry -> seen.add(entry.id()));
+        }
+        assertEquals(7, seen.size(), "no row twice");
+        assertEquals(written, new HashSet<>(seen), "and none missing");
+    }
+
+    private static List<Long> sequencesOf(List<AuditEntry> entries) {
+        return entries.stream().map(AuditEntry::sequence).toList();
+    }
+
+    private static AuditEntry atSameMillis(String convId, String userId, Instant timestamp) {
+        return new AuditEntry(UUID.randomUUID().toString(), convId, "agent1", 1, userId, "test", 0, "task", "t", 0, 1L,
+                null, null, null, null, null, 0.0, timestamp, null, null);
+    }
+
+    /**
+     * One read answers both seed questions: no row at all is NO_ENTRIES (the ledger
+     * then skips the count), a row without a sequence is UNSEQUENCED (the ledger
+     * still counts), and maxSequence keeps reporting UNSEQUENCED for both.
+     */
+    @Test
+    @DisplayName("maxSequenceOrNoEntries tells a conversation with no rows from one with unsequenced rows")
+    void maxSequenceOrNoEntriesTellsNoRowsFromLegacyRows() {
+        store.appendEntry(createEntry("conv_a", "agent1", 1, "user1", "parser", "input", 0, 0, 10L).withSequence(0L));
+        store.appendEntry(createEntry("conv_a", "agent1", 1, "user1", "llm", "langchain", 0, 1, 10L).withSequence(3L));
+        store.appendEntry(createEntry("conv_legacy", "agent1", 1, "user1", "parser", "input", 0, 0, 10L));
+
+        assertEquals(3L, store.maxSequenceOrNoEntries("conv_a"));
+        assertEquals(AuditEntry.UNSEQUENCED, store.maxSequenceOrNoEntries("conv_legacy"));
+        assertEquals(IAuditStore.NO_ENTRIES, store.maxSequenceOrNoEntries("conv_none"));
+        assertEquals(AuditEntry.UNSEQUENCED, store.maxSequence("conv_none"), "maxSequence's contract is unchanged");
+        assertEquals(AuditEntry.UNSEQUENCED, store.maxSequence("conv_legacy"));
+        assertEquals(3L, store.maxSequence("conv_a"));
+
+        // a corrupt or hand-edited row holding the sentinel value, or below it, is
+        // counted
+        store.appendEntry(createEntry("conv_minus2", "agent1", 1, "user1", "parser", "input", 0, 0, 10L).withSequence(-2L));
+        store.appendEntry(createEntry("conv_minus5", "agent1", 1, "user1", "parser", "input", 0, 0, 10L).withSequence(-5L));
+        assertEquals(AuditEntry.UNSEQUENCED, store.maxSequenceOrNoEntries("conv_minus2"));
+        assertEquals(AuditEntry.UNSEQUENCED, store.maxSequenceOrNoEntries("conv_minus5"));
+    }
+
+    /**
+     * A document written before the sequence field existed has no field at all; a
+     * missing field sorts last on the descending sort, so it reads as UNSEQUENCED
+     * (rows exist, count them) and never as NO_ENTRIES.
+     */
+    @Test
+    @DisplayName("maxSequenceOrNoEntries reads a document without a sequence field as UNSEQUENCED")
+    void maxSequenceOrNoEntriesReadsAMissingFieldAsUnsequenced() {
+        getDatabase().getCollection("audit_ledger")
+                .insertOne(new Document("_id", UUID.randomUUID().toString()).append("conversationId", "conv_old"));
+        assertEquals(AuditEntry.UNSEQUENCED, store.maxSequenceOrNoEntries("conv_old"));
+
+        store.appendEntry(createEntry("conv_old", "agent1", 1, "user1", "parser", "input", 0, 0, 10L).withSequence(2L));
+        assertEquals(2L, store.maxSequenceOrNoEntries("conv_old"), "a sequenced row sorts ahead of the field-less one");
     }
 
     // ─── Helpers ────────────────────────────────────────────────

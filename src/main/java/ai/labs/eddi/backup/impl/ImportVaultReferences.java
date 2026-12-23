@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.backup.impl;
 
+import ai.labs.eddi.secrets.sanitize.SecretScrubber;
 import ai.labs.eddi.secrets.ISecretProvider;
 import ai.labs.eddi.secrets.model.SecretReference;
 import ai.labs.eddi.secrets.model.ReferenceScanner;
@@ -44,7 +45,9 @@ final class ImportVaultReferences {
         }
         Set<String> seen = new LinkedHashSet<>();
         for (ReferenceScanner.Match match : SecretReference.scanner().findAll(serializedConfig)) {
-            if (!seen.add(match.text())) {
+            // The export placeholder is reported by ImportRedactedPlaceholders, to every
+            // caller and with its location; "does not exist" would only repeat it.
+            if (!seen.add(match.text()) || SecretScrubber.REDACTED.equals(match.text())) {
                 continue;
             }
             if (!exists.test(SecretReference.of(match))) {

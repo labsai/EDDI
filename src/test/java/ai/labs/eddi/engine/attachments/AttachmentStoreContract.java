@@ -582,6 +582,33 @@ public interface AttachmentStoreContract {
     }
 
     @Test
+    default void aBridgeDescriptionAGranteeCausesIsTheRootOwnersAndUsesNoQuota() throws Exception {
+        // WP-8.2: the modality bridge stores a description or transcript as a
+        // DESCRIPTION view of the root, from whichever conversation read the file
+        String root = upload(OWNER, "1234567890").storageRef(); // 10 bytes
+        store().grantAccess(root, GRANTEE);
+        setQuotas(0, 10, 0, 0); // the owner's conversation is full
+
+        String key = "description:image:i-1:0123456789abcdef";
+        Attachment description = derive(root, Derivation.Kind.DESCRIPTION, key,
+                text("{\"version\":1,\"key\":\"" + key + "\",\"text\":\"A bar chart.\"}"), "application/json", GRANTEE);
+
+        assertEquals(OWNER, description.conversationId(), "the root owner's, not the grantee's");
+        assertEquals(store().ownerOf(root, OWNER), store().ownerOf(description.storageRef(), GRANTEE));
+        assertEquals(description.storageRef(), store().findDerived(root, Derivation.Kind.DESCRIPTION, key, GRANTEE).orElseThrow().storageRef(),
+                "found again by its key, from the grantee");
+        assertEquals(description.storageRef(), store().findDerived(root, Derivation.Kind.DESCRIPTION, key, OWNER).orElseThrow().storageRef(),
+                "and from the owner");
+        assertEquals(Derivation.Kind.DESCRIPTION, store().getDerivation(description.storageRef(), OWNER).orElseThrow().kind());
+        assertEquals(0, store().deleteByConversation(GRANTEE));
+        assertTrue(store().findDerived(root, Derivation.Kind.DESCRIPTION, key, OWNER).isPresent(), "it does not die with the grantee");
+
+        setQuotas(0, 11, 0, 0); // one byte left beside the upload, however long the description is
+        upload(OWNER, "a");
+        assertThrows(AttachmentQuotaExceededException.class, () -> upload(OWNER, "b"));
+    }
+
+    @Test
     default void theSameBytesAreSharedWithinAnOwnersRootOnlyNeverAcrossOwners() throws Exception {
         String mine = upload(OWNER, "same pdf").storageRef();
         String theirs = upload(OTHER_OWNER, "same pdf").storageRef();
@@ -811,6 +838,42 @@ public interface AttachmentStoreContract {
         assertTrue(store().findDerived(root, Derivation.Kind.TEXT_PART, "u2", OWNER).isEmpty());
         assertTrue(store().findDerived(root, Derivation.Kind.SUMMARY, "u1", OWNER).isEmpty(), "the kind is part of the key");
         assertEquals(unkeyed.storageRef(), store().findDerived(root, Derivation.Kind.SUMMARY, null, OWNER).orElseThrow().storageRef());
+    }
+
+    /**
+     * WP-8.3: a table exported from a PDF is a derived {@code TABLE} view — found
+     * by its key, its bytes, type and page kept, counted as media against the
+     * owner's bytes.
+     */
+    @Test
+    default void aTableFileRoundTripsAsAMediaView() throws Exception {
+        String root = upload(OWNER, "12345").storageRef(); // 5 bytes
+        byte[] csv = text("Region,Total\r\nNorth,10\r\n");
+        byte[] json = text("{\"table\":\"t3.1\",\"rows\":[[{\"text\":\"Region\",\"colSpan\":2}]]}");
+        Attachment csvView = store().storeDerived(csv, "text/csv", "table-t3.1.csv",
+                Derivation.of(root, Derivation.Kind.TABLE, "table:t3.1:CSV").withPage(3), OWNER);
+        Attachment jsonView = store().storeDerived(json, "application/json", "table-t3.1.json",
+                Derivation.of(root, Derivation.Kind.TABLE, "table:t3.1:JSON").withPage(3), OWNER);
+
+        Attachment found = store().findDerived(root, Derivation.Kind.TABLE, "table:t3.1:CSV", OWNER).orElseThrow();
+        assertEquals(csvView.storageRef(), found.storageRef());
+        assertArrayEquals(csv, store().load(found.storageRef(), OWNER));
+        assertEquals("text/csv", store().getMetadata(found.storageRef(), OWNER).mimeType());
+        Derivation recorded = store().getDerivation(found.storageRef(), OWNER).orElseThrow();
+        assertEquals(Derivation.Kind.TABLE, recorded.kind());
+        assertEquals("table:t3.1:CSV", recorded.unitId());
+        assertEquals(3, recorded.page());
+        assertEquals(jsonView.storageRef(), store().findDerived(root, Derivation.Kind.TABLE, "table:t3.1:JSON", OWNER).orElseThrow().storageRef());
+        byte[] markdown = text("| Region | Total |\n| --- | --- |\n| North | 10 |\n");
+        Attachment mdView = store().storeDerived(markdown, "text/markdown", "table-t3.1.md",
+                Derivation.of(root, Derivation.Kind.TABLE, "table:t3.1:MARKDOWN").withPage(3), OWNER);
+        assertEquals("text/markdown", store().getMetadata(mdView.storageRef(), OWNER).mimeType());
+        assertArrayEquals(markdown, store().load(mdView.storageRef(), OWNER));
+        assertEquals(3, store().listDerived(root, Derivation.Kind.TABLE, OWNER).size());
+
+        setQuotas(0, 5 + csv.length + json.length + markdown.length + 3, 0, 0);
+        assertNotNull(upload(OWNER, "123"), "the three table files count toward the owner's bytes, exactly once");
+        assertThrows(AttachmentQuotaExceededException.class, () -> upload(OWNER, "1"));
     }
 
     @Test

@@ -164,7 +164,19 @@ class CallerIdentityResolverTest {
     @Test
     void refusesWhenCallerHasNoToken() {
         withCaller(new CallerIdentity(null, "alice", SELF));
-        assertThrows(CallerIdentityException.class, () -> resolver.resolveValue("Bearer ${caller:token}", SELF_TARGET));
+        var e = assertThrows(CallerIdentityException.class, () -> resolver.resolveValue("Bearer ${caller:token}", SELF_TARGET));
+        assertTrue(e.getMessage().contains("carried no bearer token"), e.getMessage());
+    }
+
+    /** A-d3: the request did carry a token; this turn may not use it. */
+    @Test
+    @DisplayName("a withheld turn's refusal names the withholding and the property, not a missing token")
+    void namesTheWithholding() {
+        withCaller(new CallerIdentity("jwt-abc", "alice", SELF).withoutCredentials());
+        var e = assertThrows(CallerIdentityException.class, () -> resolver.resolveValue("Bearer ${caller:token}", SELF_TARGET));
+        assertTrue(e.getMessage().contains("withheld"), e.getMessage());
+        assertTrue(e.getMessage().contains("eddi.caller-identity.author-roles"), e.getMessage());
+        assertFalse(e.getMessage().contains("carried no bearer token"), e.getMessage());
     }
 
     @Test

@@ -6,6 +6,8 @@ package ai.labs.eddi.integrations.openai;
 
 import ai.labs.eddi.engine.internal.SseStreamsTestSupport;
 import ai.labs.eddi.engine.model.Deployment.Environment;
+import ai.labs.eddi.engine.org.OrgContext;
+import ai.labs.eddi.engine.org.OrgId;
 import ai.labs.eddi.integrations.openai.model.ChatCompletionRequest;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.ws.rs.container.ContainerRequestContext;
@@ -15,6 +17,8 @@ import org.junit.jupiter.api.Test;
 
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.Optional;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static ai.labs.eddi.integrations.openai.OpenAiTestFixtures.AGENT_ID_SUPPORT;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -159,6 +163,33 @@ class RestOpenAiAdapterTest {
     }
 
     // ─── the streaming permit ───
+
+    @Test
+    void streamingBodyRunsInTheRequestsOrgAfterTheMethodReturned() throws Exception {
+        // The StreamingOutput body runs after the @OrgBound method has returned, on a
+        // thread without the request's binding (plan §6.2).
+        var resolver = mock(AgentModelResolver.class);
+        var bridge = mock(OpenAiConversationBridge.class);
+        var adapter = new RestOpenAiAdapter(resolver, bridge, OpenAiTestFixtures.config(b -> b.maxConcurrentRequests = 1), objectMapper);
+        when(resolver.resolve(any())).thenReturn(stateless);
+        when(bridge.prepare(any(), any(), any(), any()))
+                .thenReturn(new OpenAiConversationBridge.PreparedTurn("66c0ffee0000000000000001", null, true));
+        var requestContext = mock(ContainerRequestContext.class);
+        when(requestContext.getProperty(OpenAiAuthFilter.PROP_USER_ID)).thenReturn("u_812");
+        var request = parse("""
+                {"model":"support-a3f9c1:stateless","messages":[{"role":"user","content":"Hi"}],"stream":true}""");
+        var bound = new AtomicReference<Optional<OrgId>>();
+        doAnswer(invocation -> {
+            bound.set(OrgContext.current());
+            return null;
+        }).when(bridge).stream(any(), any());
+
+        var body = OrgContext.callAs(OrgId.DEFAULT,
+                () -> (StreamingOutput) adapter.chatCompletions(request, mock(HttpHeaders.class), requestContext).getEntity());
+        body.write(new ByteArrayOutputStream());
+
+        assertEquals(Optional.of(OrgId.DEFAULT), bound.get());
+    }
 
     @Test
     void streamThatCannotGetAPermit_abandonsItsStatelessConversation() throws Exception {

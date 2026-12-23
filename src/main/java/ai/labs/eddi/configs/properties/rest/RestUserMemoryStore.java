@@ -158,6 +158,12 @@ public class RestUserMemoryStore implements IRestUserMemoryStore {
                 throw new NotFoundException("Memory entry not found: " + entryId);
             }
             ownershipValidator.validateUserAccess(identity, entry.get().userId());
+            if (UserMemoryWriteRules.isDocumentCardKey(entry.get().key())) {
+                // A memory card goes with its library document: removing the document
+                // removes the card.
+                return Response.status(Response.Status.BAD_REQUEST).entity(Map.of("error", UserMemoryWriteRules.documentCardKeyRefusal()))
+                        .build();
+            }
             if (IUserMemoryStore.isReservedKey(entry.get().key())) {
                 // Deleting the Art. 18 row is what the admin unrestrict endpoint does,
                 // with an audit entry. Here it let a restricted user release themselves.

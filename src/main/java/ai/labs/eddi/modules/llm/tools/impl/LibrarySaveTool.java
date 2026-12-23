@@ -15,6 +15,7 @@ import ai.labs.eddi.engine.documents.library.DocumentLibraryService.Reason;
 import ai.labs.eddi.engine.documents.library.DocumentLibraryService.Scope;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
 import ai.labs.eddi.engine.memory.IConversationMemory;
+import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.modules.llm.tools.TurnCounter;
 import dev.langchain4j.agent.tool.P;
 import dev.langchain4j.agent.tool.Tool;
@@ -54,6 +55,9 @@ public class LibrarySaveTool {
     private final Set<Scope> offeredScopes;
     private final TurnCounter changes;
     private final int maxChangesPerTurn;
+    private final boolean memoryCard;
+    private final String origin;
+    private final Integer retentionDays;
 
     /**
      * @param offeredScopes
@@ -65,6 +69,36 @@ public class LibrarySaveTool {
      */
     public LibrarySaveTool(IConversationMemory memory, IAttachmentStore store, DocumentLibraryService library, Caller caller,
             Set<Scope> offeredScopes, TurnCounter changes, int maxChangesPerTurn) {
+        this(memory, store, library, caller, offeredScopes, changes, maxChangesPerTurn, true,
+                memory != null ? TurnOrigin.ofConversation(memory.getOrigin(), memory.getUserId()) : null);
+    }
+
+    /**
+     * @param memoryCard
+     *            the agent's {@code library.memoryCard}: whether a saved document
+     *            gets a memory card
+     * @param origin
+     *            the origin taint of the conversation
+     *            ({@code TurnOrigin#ofConversation}, computed on the turn's thread
+     *            when the tools are assembled), which the memory card carries;
+     *            {@code null} when no mail started it
+     */
+    public LibrarySaveTool(IConversationMemory memory, IAttachmentStore store, DocumentLibraryService library, Caller caller,
+            Set<Scope> offeredScopes, TurnCounter changes, int maxChangesPerTurn, boolean memoryCard, String origin) {
+        this(memory, store, library, caller, offeredScopes, changes, maxChangesPerTurn, memoryCard, origin, null);
+    }
+
+    /**
+     * @param retentionDays
+     *            the retention a saved document gets
+     *            ({@code DocumentSettings#libraryRetentionFor} of the agent's
+     *            {@code library.retentionDays}); {@code null} for the deployment's
+     */
+    public LibrarySaveTool(IConversationMemory memory, IAttachmentStore store, DocumentLibraryService library, Caller caller,
+            Set<Scope> offeredScopes, TurnCounter changes, int maxChangesPerTurn, boolean memoryCard, String origin, Integer retentionDays) {
+        this.retentionDays = retentionDays;
+        this.memoryCard = memoryCard;
+        this.origin = origin == null || origin.isBlank() ? null : origin;
         this.memory = Objects.requireNonNull(memory, "memory");
         this.store = Objects.requireNonNull(store, "store");
         this.library = Objects.requireNonNull(library, "library");
@@ -102,14 +136,14 @@ public class LibrarySaveTool {
         Set<String> withheld = AttachmentContextExtractor.withheldStorageRefsIncludingCurrentStep(memory);
         ConversationListing listing = ConversationListing.of(memory.getConversationId(), store, withheld,
                 AttachmentContextExtractor.recordedDerived(memory));
-        Lookup lookup = lookup(file, listing);
+        Lookup lookup = lookup(library, file, listing, "Not saved");
         if (lookup.refusal() != null) {
             return lookup.refusal();
         }
         ConversationListing.Entry root = lookup.root();
         LibraryEntry saved;
         try {
-            saved = library.save(caller, root.rootRef(), withheld, chosen, title, root.displayName());
+            saved = library.save(caller, root.rootRef(), withheld, chosen, title, root.displayName(), memoryCard, origin, retentionDays);
         } catch (LibraryRefusal e) {
             return "Not saved: " + e.getMessage();
         }
@@ -130,7 +164,7 @@ public class LibrarySaveTool {
     }
 
     /** A file the model named: its root entry, or a refusal for the model. */
-    private record Lookup(ConversationListing.Entry root, String refusal) {
+    public record Lookup(ConversationListing.Entry root, String refusal) {
     }
 
     /**
@@ -139,7 +173,7 @@ public class LibrarySaveTool {
      * recorded view names its root file. Anything else is "not found" — the same
      * answer whether the file exists elsewhere or nowhere.
      */
-    private Lookup lookup(String file, ConversationListing listing) {
+    public static Lookup lookup(DocumentLibraryService library, String file, ConversationListing listing, String refusedPrefix) {
         String name = SelectorText.parse(file, listing.displayNames()).name();
         Optional<ConversationListing.Entry> entry = Optional.empty();
         if (!name.isEmpty()) {
@@ -154,7 +188,7 @@ public class LibrarySaveTool {
                         numbers.add(String.valueOf(i + 1));
                     }
                 }
-                return new Lookup(null, "Not saved: '" + LibraryTools.echo(file) + "' is ambiguous; " + exact.size()
+                return new Lookup(null, refusedPrefix + ": '" + LibraryTools.echo(file) + "' is ambiguous; " + exact.size()
                         + " files have this name. Name one by its number (" + String.join(", ", numbers) + ").");
             }
             entry = !exact.isEmpty() ? Optional.of(exact.get(0)) : number(name, listing);
@@ -162,8 +196,10 @@ public class LibrarySaveTool {
         Optional<ConversationListing.Entry> root = entry
                 .flatMap(found -> found.derived() ? listing.entryForRoot(found.rootRef()) : Optional.of(found));
         if (root.isEmpty()) {
-            library.countRefusal(Reason.NOT_FOUND);
-            return new Lookup(null, "Not saved: no file named '" + LibraryTools.echo(file) + "' was found in this conversation. "
+            if (library != null) {
+                library.countRefusal(Reason.NOT_FOUND);
+            }
+            return new Lookup(null, refusedPrefix + ": no file named '" + LibraryTools.echo(file) + "' was found in this conversation. "
                     + "Call listAttachments to see what is available.");
         }
         return new Lookup(root.get(), null);

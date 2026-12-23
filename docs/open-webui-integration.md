@@ -167,6 +167,8 @@ In the rare case that two deployed agents share both the name slug and the last 
 
 The adapter also accepts the bare agent id, the exact agent name, or the bare slug — the last two only when they match exactly one agent. An ambiguous name returns `400` listing the candidates rather than picking one.
 
+> **Address an agent by its canonical id in a URL.** `GET /v1/models/{id}` with the agent's *name* fails when the name contains `/`, `%`, `;` or `\`: an OpenAI SDK encodes the id into the path (`GET /v1/models/Sales%2FSupport`), and with OIDC on and `http-policy=permit` EDDI does not let a `/v1` path with an encoded slash, percent sign, semicolon or backslash past OIDC (fail closed; see [Security](security.md)). The caller gets OIDC's `401` with `WWW-Authenticate` instead of the adapter's answer. The canonical id (slug plus hex suffix), the agent id and names with spaces, dots or colons are unaffected, and so is `POST /v1/chat/completions`, which carries the model in the body.
+
 ### Stateless requests
 
 Both routes select the same behaviour — a throwaway conversation, ended as soon as the turn completes, with no entry in the managed-conversation store:

@@ -10,6 +10,7 @@ import ai.labs.eddi.engine.gdpr.UserErasureParticipant;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -26,11 +27,13 @@ import java.util.Map;
  * to the shared job record, and a runner on any node stops at its next
  * heartbeat, which is conditional on the job still running.</li>
  * <li>{@link #erase} runs after the cascade and deletes every job row the user
- * acts as or requested. Jobs on the user's conversation files are mostly gone
- * already: the cascade deletes the files, and
- * {@link DocumentJobLifecycleListener} removes their jobs.</li>
+ * acts as or requested, and the user's daily page counts
+ * ({@code eddi.documents.processing.max-pages-per-user-per-day}). Jobs on the
+ * user's conversation files are mostly gone already: the cascade deletes the
+ * files, and {@link DocumentJobLifecycleListener} removes their jobs.</li>
  * <li>{@link #export} lists the user's jobs: state, stages, progress and
- * timestamps; no storage references or owner keys.</li>
+ * timestamps; no storage references or owner keys — and the user's daily page
+ * counts.</li>
  * </ul>
  * The participant works on the store alone, without any conversation lookup.
  *
@@ -88,7 +91,8 @@ public class DocumentJobGdprParticipant implements IGdprParticipant, UserErasure
         }
         // One more than the cap, to know whether the cap cut anything off.
         List<DocumentJob> held = store.findByUser(userId, MAX_EXPORTED_JOBS + 1);
-        if (held.isEmpty()) {
+        Map<LocalDate, Long> pages = store.pageCountsOfUser(userId);
+        if (held.isEmpty() && pages.isEmpty()) {
             return null;
         }
         boolean truncated = held.size() > MAX_EXPORTED_JOBS;
@@ -111,6 +115,11 @@ public class DocumentJobGdprParticipant implements IGdprParticipant, UserErasure
         }
         Map<String, Object> section = new LinkedHashMap<>();
         section.put("jobs", jobs);
+        if (!pages.isEmpty()) {
+            Map<String, Long> perDay = new LinkedHashMap<>();
+            pages.forEach((day, count) -> perDay.put(day.toString(), count));
+            section.put("pagesProcessedPerDay", perDay);
+        }
         section.put(UserDataExport.SECTION_TRUNCATED, truncated);
         return section;
     }

@@ -4,9 +4,12 @@
  */
 package ai.labs.eddi.modules.ingestion;
 
+import ai.labs.eddi.configs.rag.model.MediaModality;
 import ai.labs.eddi.secrets.SecretResolver;
 import ai.labs.eddi.configs.rag.IRagStore;
 import ai.labs.eddi.configs.rag.model.IngestionSource;
+import ai.labs.eddi.configs.rag.model.MediaSourceSettings;
+import ai.labs.eddi.configs.rag.model.MultimodalSettings;
 import ai.labs.eddi.modules.ingestion.files.IIngestedFileStore.StoredFile;
 import ai.labs.eddi.modules.ingestion.files.InMemoryIngestedFileStore;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
@@ -908,6 +911,124 @@ class RagSourceIngestionServiceTest {
             verify(pipeline, never()).reserveRun(anyString(), any());
         }
 
+        private RagConfiguration mediaKnowledgeBase(boolean acknowledged) {
+            var source = driveSource("folderA", "0 2 * * *");
+            var settings = new IngestionSource.IngestionSettings();
+            var media = new MediaSourceSettings();
+            media.setEnabled(true);
+            media.setAcknowledgeProviderProcessing(acknowledged);
+            settings.setMedia(media);
+            source.setSettings(settings);
+            RagConfiguration config = knowledgeBase(source);
+            var multimodal = new MultimodalSettings();
+            multimodal.setEnabled(true);
+            config.setMultimodal(multimodal);
+            return config;
+        }
+
+        private IngestionPipeline.MediaPolicy wiredPolicy() {
+            ArgumentCaptor<IngestionPipeline.MediaPolicy> policy = ArgumentCaptor.forClass(IngestionPipeline.MediaPolicy.class);
+            verify(pipeline).useMediaPolicy(policy.capture());
+            return policy.getValue();
+        }
+
+        @Test
+        @DisplayName("the policy a run asks answers from the current version, not the one it was given")
+        void mediaPolicyReadsTheCurrentVersion() throws Exception {
+            var policy = wiredPolicy();
+
+            newestVersionIs(mediaKnowledgeBase(true));
+            assertEquals(Set.of(MediaModality.IMAGE), policy.current(KB_ID, SOURCE_ID).modalities());
+
+            newestVersionIs(mediaKnowledgeBase(false));
+            assertEquals(Set.of(), policy.current(KB_ID, SOURCE_ID).modalities());
+
+            newestVersionIs(new RagConfiguration());
+            assertEquals(IngestionPipeline.MediaPermit.NONE, policy.current(KB_ID, SOURCE_ID));
+
+            when(ragStore.getCurrentResourceId(KB_ID)).thenThrow(new IllegalStateException("database down"));
+            assertThrows(IllegalStateException.class, () -> policy.current(KB_ID, SOURCE_ID));
+        }
+
+        @Test
+        @DisplayName("an upload against an older version admits only what the current one allows too")
+        void admissibleMediaFollowsTheCurrentVersion() throws Exception {
+            RagConfiguration selected = mediaKnowledgeBase(true);
+            IngestionSource source = selected.findSource(SOURCE_ID);
+
+            RagConfiguration stricter = mediaKnowledgeBase(true);
+            stricter.findSource(SOURCE_ID).settings().getMedia().setMaxMediaBytes(1000L);
+            newestVersionIs(stricter);
+            var allowed = service.admissibleMedia(KB_ID, selected, source);
+            assertEquals(Set.of(MediaModality.IMAGE), allowed.modalities());
+            assertEquals(1000L, allowed.maxMediaBytes());
+
+            newestVersionIs(mediaKnowledgeBase(false));
+            assertEquals(Set.of(), service.admissibleMedia(KB_ID, selected, source).modalities());
+
+            when(ragStore.getCurrentResourceId(KB_ID)).thenThrow(new IllegalStateException("database down"));
+            assertEquals(Set.of(), service.admissibleMedia(KB_ID, selected, source).modalities());
+        }
+
+        @Test
+        @DisplayName("an old schedule does not send images to a provider once the newest version withdrew media")
+        void aNewerVersionThatWithdrewMediaStopsTheFire() throws Exception {
+            when(ragStore.read(KB_ID, 1)).thenReturn(mediaKnowledgeBase(true));
+            newestVersionIs(mediaKnowledgeBase(false));
+
+            IngestionReport report = service.processScheduledFire(KB_ID, 1, SOURCE_ID);
+
+            assertEquals(IngestionReport.Outcome.SKIPPED, report.outcome());
+            verify(pipeline, never()).reserveRun(anyString(), any());
+
+            newestVersionIs(mediaKnowledgeBase(true));
+            when(pipeline.run(anyString(), any(), any(), eq(Mode.INGEST), anyString(), any()))
+                    .thenReturn(IngestionReport.skipped(SOURCE_ID, "stub"));
+            assertEquals(IngestionReport.Outcome.STARTED, service.processScheduledFire(KB_ID, 1, SOURCE_ID).outcome());
+        }
+
+        @Test
+        @DisplayName("with the paid-tier acknowledgement required, withdrawing only that one stops the fire too")
+        void aWithdrawnPaidTierAcknowledgementStopsTheFire() throws Exception {
+            when(pipeline.requiresPaidTierAck()).thenReturn(true);
+            RagConfiguration acknowledged = mediaKnowledgeBase(true);
+            acknowledged.findSource(SOURCE_ID).settings().getMedia().setAcknowledgePaidTier(true);
+            when(ragStore.read(KB_ID, 1)).thenReturn(acknowledged);
+            newestVersionIs(mediaKnowledgeBase(true));
+
+            assertEquals(IngestionReport.Outcome.SKIPPED, service.processScheduledFire(KB_ID, 1, SOURCE_ID).outcome());
+            verify(pipeline, never()).reserveRun(anyString(), any());
+        }
+
+        private IngestionSource sharePointSource(String site, Long maxFileBytes) {
+            var library = new IngestionSource.Microsoft365FilesSource();
+            library.setConnection("graph-app");
+            library.setSite(site);
+            library.setMaxFileBytes(maxFileBytes);
+            var source = new IngestionSource();
+            source.setId(SOURCE_ID);
+            source.setName("policies");
+            source.setType(IngestionSource.TYPE_MICROSOFT_365_FILES);
+            source.setMicrosoft365Files(library);
+            source.setCron("0 2 * * *");
+            return source;
+        }
+
+        @Test
+        @DisplayName("an old SharePoint schedule does not fire once the newest version reads another library or another size cap")
+        void aStaleSharePointScheduleStopsTheFire() throws Exception {
+            String hr = "contoso.sharepoint.com:/sites/HR";
+            when(ragStore.read(KB_ID, 1)).thenReturn(knowledgeBase(sharePointSource(hr, null)));
+
+            newestVersionIs(knowledgeBase(sharePointSource("contoso.sharepoint.com:/sites/Legal", null)));
+            assertEquals(IngestionReport.Outcome.SKIPPED, service.processScheduledFire(KB_ID, 1, SOURCE_ID).outcome());
+
+            newestVersionIs(knowledgeBase(sharePointSource(hr, 1024L * 1024)));
+            assertEquals(IngestionReport.Outcome.SKIPPED, service.processScheduledFire(KB_ID, 1, SOURCE_ID).outcome(),
+                    "under the old cap a run would delete the files the new cap indexed");
+            verify(pipeline, never()).reserveRun(anyString(), any());
+        }
+
         @Test
         @DisplayName("an old schedule that still lists a Drive folder the newest version moved off does not fire, a cron-only change does")
         void aStaleDriveScopeStopsTheFire() throws Exception {
@@ -923,6 +1044,25 @@ class RagSourceIngestionServiceTest {
             when(pipeline.run(anyString(), any(), any(), eq(Mode.INGEST), anyString(), any()))
                     .thenReturn(IngestionReport.skipped(SOURCE_ID, "stub"));
             assertEquals(IngestionReport.Outcome.STARTED, service.processScheduledFire(KB_ID, 1, SOURCE_ID).outcome());
+        }
+
+        @Test
+        @DisplayName("an old website schedule does not fire for a source the newest version made a sitemap source")
+        void aWebToSitemapSwitchStopsTheFire() throws Exception {
+            // One family for what was ingested, but the crawl lists other pages than the
+            // sitemaps: run as the old type, it would count the sitemap's pages missing.
+            when(ragStore.read(KB_ID, 1)).thenReturn(knowledgeBase(source("0 2 * * *")));
+            var sitemap = source("0 2 * * *");
+            sitemap.setType(IngestionSource.TYPE_SITEMAP);
+            var block = new IngestionSource.SitemapSource();
+            block.setSitemapUrls(List.of("https://example.com/sitemap.xml"));
+            sitemap.setSitemap(block);
+            newestVersionIs(knowledgeBase(sitemap));
+
+            IngestionReport report = service.processScheduledFire(KB_ID, 1, SOURCE_ID);
+
+            assertEquals(IngestionReport.Outcome.SKIPPED, report.outcome());
+            verify(pipeline, never()).reserveRun(anyString(), any());
         }
 
         @Test

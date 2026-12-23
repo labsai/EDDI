@@ -19,7 +19,7 @@ describe("SecretsPage", () => {
     expect(screen.getByText("Secrets Vault")).toBeInTheDocument();
     expect(
       screen.getByText(
-        /Manage encrypted secrets shared across all agents/
+        /Manage the encrypted secrets of a tenant/
       )
     ).toBeInTheDocument();
   });
@@ -215,6 +215,34 @@ describe("SecretsPage", () => {
 
     await waitFor(() => expect(body).not.toBeNull());
     expect(body!.allowedHosts).toEqual(["api.openai.com", "eu.api.openai.com:443"]);
+  });
+
+  // A PEM signing certificate pasted into the password box lost every line
+  // break and could never be used (the S/MIME form asks for exactly that text).
+  it("keeps the line breaks of a pasted multi-line value, such as a PEM", async () => {
+    const pem = "-----BEGIN PRIVATE KEY-----\nMIIEv\nQ==\n-----END PRIVATE KEY-----\n-----BEGIN CERTIFICATE-----\nMIIC\n-----END CERTIFICATE-----";
+    let body: Record<string, unknown> | null = null;
+    server.use(
+      http.put("*/secretstore/secrets/:tenantId/:keyName", async ({ request }) => {
+        body = (await request.json()) as Record<string, unknown>;
+        return HttpResponse.json({ reference: "vault:default/k", tenantId: "default", keyName: "k" });
+      })
+    );
+    renderSecrets();
+    const user = userEvent.setup();
+    await user.click(screen.getByTestId("create-secret-button"));
+    await user.type(screen.getByTestId("new-key-input"), "smime-pem");
+    await user.click(screen.getByTestId("new-value-input"));
+    await user.paste(pem);
+    const field = screen.getByTestId("new-value-input");
+    expect(field.tagName).toBe("TEXTAREA");
+    expect(field).toHaveValue(pem);
+    expect(screen.getByTestId("new-value-input-multiline")).toBeChecked();
+    await user.type(screen.getByTestId("new-secret-hosts-input-input"), "smtp.example.com{Enter}");
+    await user.click(screen.getByTestId("confirm-create-button"));
+
+    await waitFor(() => expect(body).not.toBeNull());
+    expect(body!.value).toBe(pem);
   });
 
   it("sends [\"*\"] when Any host is chosen", async () => {

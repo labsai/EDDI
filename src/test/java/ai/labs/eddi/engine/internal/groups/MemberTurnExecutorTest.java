@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.internal.groups;
 
+import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.ContextScope;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.DiscussionPhase;
@@ -20,6 +21,7 @@ import ai.labs.eddi.configs.groups.model.GroupConversation.TranscriptEntry;
 import ai.labs.eddi.configs.groups.model.GroupConversation.TranscriptEntryType;
 import ai.labs.eddi.configs.groups.model.HumanTurnSkipReasons;
 import ai.labs.eddi.engine.api.IConversationService;
+import ai.labs.eddi.engine.api.IConversationService.ConversationAwaitingApprovalException;
 import ai.labs.eddi.engine.api.IConversationService.ConversationResponseHandler;
 import ai.labs.eddi.engine.api.IGroupConversationService.GroupDiscussionEventListener;
 import ai.labs.eddi.engine.api.IGroupConversationService.GroupDiscussionException;
@@ -422,6 +424,50 @@ class MemberTurnExecutorTest {
     }
 
     /**
+     * The group route of the caller-token confused deputy: an editor's group around
+     * an administrator's caller-token agent forwards what that agent fetched with
+     * the next administrator's token. A member turn of a group no author saved
+     * therefore starts and runs its conversation with the caller's credentials
+     * withheld; a turn of an author's group does not.
+     */
+    @Test
+    void executeAgentTurn_withholdsCredentialsUnlessAnAuthorSavedTheGroup() throws Exception {
+        var conversationService = Mockito.mock(IConversationService.class);
+        var agentFactory = Mockito.mock(IAgentFactory.class);
+        when(agentFactory.getLatestReadyAgent(any(), eq(AGENT_A))).thenReturn(Mockito.mock(IAgent.class));
+        var withheldAtStart = new Boolean[1];
+        var withheldAtSay = new Boolean[1];
+        when(conversationService.startConversation(any(), eq(AGENT_A), any(), any())).thenAnswer(inv -> {
+            withheldAtStart[0] = CallerIdentityContext.isCredentialsWithheld();
+            return new IConversationService.ConversationResult("conv-1", null);
+        });
+        var snapshot = new SimpleConversationMemorySnapshot();
+        snapshot.setConversationState(ConversationState.READY);
+        doAnswer(inv -> {
+            withheldAtSay[0] = CallerIdentityContext.isCredentialsWithheld();
+            inv.getArgument(8, ConversationResponseHandler.class).onComplete(snapshot);
+            return null;
+        }).when(conversationService).say(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any());
+        var signingGuard = Mockito.mock(GroupSigningGuard.class);
+        when(signingGuard.viewFor(eq(AGENT_A), any(), any()))
+                .thenReturn(new GroupSigningGuard.View(GroupSigningGuard.Requirement.NOT_REQUIRED, List.of()));
+        when(signingGuard.sign(any(), any())).thenAnswer(inv -> inv.getArgument(1));
+        var groups = Mockito.mock(GroupConversationService.class);
+        var executor = new MemberTurnExecutor(conversationService, agentFactory, signingGuard, new GroupContextBuilder(null), groups,
+                new SimpleMeterRegistry().counter("test.member.pause.skipped"), 180, 2);
+
+        when(groups.releasesCallerTokens(any(GroupConversation.class))).thenReturn(false);
+        executor.executeAgentTurn(member(), newGc(), "input", protocol(MemberFailurePolicy.SKIP), 0, phase(PhaseType.OPINION), null, null, null);
+        assertEquals(Boolean.TRUE, withheldAtStart[0], "an editor's group: the member's conversation starts without credentials");
+        assertEquals(Boolean.TRUE, withheldAtSay[0], "and its turn runs without them");
+        assertFalse(CallerIdentityContext.isCredentialsWithheld(), "the thread is clean afterwards");
+
+        when(groups.releasesCallerTokens(any(GroupConversation.class))).thenReturn(true);
+        executor.executeAgentTurn(member(), newGc(), "input", protocol(MemberFailurePolicy.SKIP), 0, phase(PhaseType.OPINION), null, null, null);
+        assertEquals(Boolean.FALSE, withheldAtSay[0], "an author's group: the member carries the caller's credentials");
+    }
+
+    /**
      * Email plan v3 §5.3: the taint rides on every member turn, not only on the
      * member's first — a discussion tainted after its members started (continued
      * from a tainted turn) taints conversations an untainted round started.
@@ -591,6 +637,375 @@ class MemberTurnExecutorTest {
         executor.executeAgentTurn(member(), gc, "input", protocol(MemberFailurePolicy.SKIP), 0, phase(PhaseType.OPINION), null, null, null);
 
         verify(facade).grantAndInjectAttachments(eq(gc), eq("conv-1"), any());
+    }
+
+    /**
+     * Files handed to a discussion by delegate_to_group keep their hop state: every
+     * member turn is given the consumed depth and the ceiling, so the member's
+     * share policy does not start from 0 under its own limit.
+     */
+    @Test
+    void executeAgentTurn_membersInheritTheFileHopState() throws Exception {
+        var conversationService = Mockito.mock(IConversationService.class);
+        var agentFactory = Mockito.mock(IAgentFactory.class);
+        when(agentFactory.getLatestReadyAgent(any(), eq(AGENT_A))).thenReturn(Mockito.mock(IAgent.class));
+        when(conversationService.startConversation(any(), eq(AGENT_A), any(), any()))
+                .thenReturn(new IConversationService.ConversationResult("conv-1", null));
+        var snapshot = new SimpleConversationMemorySnapshot();
+        snapshot.setConversationState(ConversationState.READY);
+        var sent = new InputData[1];
+        doAnswer(inv -> {
+            sent[0] = inv.getArgument(6);
+            inv.getArgument(8, ConversationResponseHandler.class).onComplete(snapshot);
+            return null;
+        }).when(conversationService).say(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any());
+        var gc = newGc();
+        gc.setInheritedShareDepth(1);
+        gc.setInheritedShareDepthMax(2);
+        var executor = new MemberTurnExecutor(conversationService, agentFactory, new GroupSigningGuard(null, null, "default"),
+                new GroupContextBuilder(null), Mockito.mock(GroupConversationService.class),
+                new SimpleMeterRegistry().counter("test.member.pause.skipped"), 180, 2);
+
+        executor.executeAgentTurn(member(), gc, "input", protocol(MemberFailurePolicy.SKIP), 0, phase(PhaseType.OPINION), null, null, null);
+
+        assertEquals("1", sent[0].getContext().get("attachmentShareDepth").getValue());
+        assertEquals("2", sent[0].getContext().get("attachmentShareDepthMax").getValue());
+
+        // A file another member shared under a stricter limit tightens it, on every
+        // later turn too.
+        GroupAttachmentBinder.addMemberShare(gc, AttachmentSelector.wholeFile("6560a1b2c3d4e5f6a7b8c911"), "a.pdf", "application/pdf", 1,
+                "sharer-conv", 2, 2);
+        for (int turn = 0; turn < 2; turn++) {
+            executor.executeAgentTurn(member(), gc, "input", protocol(MemberFailurePolicy.SKIP), 0, phase(PhaseType.OPINION), null, null,
+                    null);
+            assertEquals("2", sent[0].getContext().get("attachmentShareDepth").getValue());
+            assertEquals("2", sent[0].getContext().get("attachmentShareDepthMax").getValue());
+        }
+    }
+
+    /**
+     * WP 3.4: the first turn is given the discussion's files; every later turn is
+     * given the files other members shared since, and never the first-turn set
+     * again.
+     */
+    @Test
+    void executeAgentTurn_laterTurnsAreGivenTheFilesMembersSharedSince() throws Exception {
+        var conversationService = Mockito.mock(IConversationService.class);
+        var agentFactory = Mockito.mock(IAgentFactory.class);
+        when(agentFactory.getLatestReadyAgent(any(), eq(AGENT_A))).thenReturn(Mockito.mock(IAgent.class));
+        when(conversationService.startConversation(any(), eq(AGENT_A), any(), any()))
+                .thenReturn(new IConversationService.ConversationResult("conv-1", null));
+        var snapshot = new SimpleConversationMemorySnapshot();
+        snapshot.setConversationState(ConversationState.READY);
+        doAnswer(inv -> {
+            inv.getArgument(8, ConversationResponseHandler.class).onComplete(snapshot);
+            return null;
+        }).when(conversationService).say(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any());
+        var gc = newGc();
+        var facade = Mockito.mock(GroupConversationService.class);
+        var executor = new MemberTurnExecutor(conversationService, agentFactory, new GroupSigningGuard(null, null, "default"),
+                new GroupContextBuilder(null), facade, new SimpleMeterRegistry().counter("test.member.pause.skipped"), 180, 2);
+
+        executor.executeAgentTurn(member(), gc, "input", protocol(MemberFailurePolicy.SKIP), 0, phase(PhaseType.OPINION), null, null, null);
+        verify(facade).grantAndInjectAttachments(eq(gc), eq("conv-1"), any());
+        verify(facade, never()).deliverMemberShares(any(), any(), any(), any());
+
+        executor.executeAgentTurn(member(), gc, "input", protocol(MemberFailurePolicy.SKIP), 0, phase(PhaseType.OPINION), null, null, null);
+        verify(facade).grantAndInjectAttachments(eq(gc), eq("conv-1"), any());
+        verify(facade).deliverMemberShares(eq(gc), eq("conv-1"), any(), any());
+    }
+
+    /**
+     * A first turn marks as delivered only the shared files it was actually given:
+     * one whose grant failed is skipped by the binder and stays owed.
+     */
+    @Test
+    void executeAgentTurn_firstTurnMarksOnlyTheInjectedSharesAsDelivered() throws Exception {
+        var conversationService = Mockito.mock(IConversationService.class);
+        var agentFactory = Mockito.mock(IAgentFactory.class);
+        when(agentFactory.getLatestReadyAgent(any(), eq(AGENT_A))).thenReturn(Mockito.mock(IAgent.class));
+        when(conversationService.startConversation(any(), eq(AGENT_A), any(), any()))
+                .thenReturn(new IConversationService.ConversationResult("conv-1", null));
+        var snapshot = new SimpleConversationMemorySnapshot();
+        snapshot.setConversationState(ConversationState.READY);
+        doAnswer(inv -> {
+            inv.getArgument(8, ConversationResponseHandler.class).onComplete(snapshot);
+            return null;
+        }).when(conversationService).say(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any());
+        var gc = newGc();
+        var given = AttachmentSelector.wholeFile("6560a1b2c3d4e5f6a7b8c911");
+        var skipped = AttachmentSelector.wholeFile("6560a1b2c3d4e5f6a7b8c912");
+        GroupAttachmentBinder.addMemberShare(gc, given, "a.pdf", "application/pdf", 1, "sharer-conv", 1, 1);
+        GroupAttachmentBinder.addMemberShare(gc, skipped, "b.pdf", "application/pdf", 1, "sharer-conv", 1, 1);
+        var facade = Mockito.mock(GroupConversationService.class);
+        // Only the first file is injected; the second grant "failed".
+        doAnswer(inv -> {
+            Map<String, Context> context = inv.getArgument(2);
+            context.put("attachment_0", new Context(Context.ContextType.object, Map.of("storageRef", given.storageRef())));
+            return null;
+        }).when(facade).grantAndInjectAttachments(eq(gc), eq("conv-1"), any());
+        var executor = new MemberTurnExecutor(conversationService, agentFactory, new GroupSigningGuard(null, null, "default"),
+                new GroupContextBuilder(null), facade, new SimpleMeterRegistry().counter("test.member.pause.skipped"), 180, 2);
+
+        executor.executeAgentTurn(member(), gc, "input", protocol(MemberFailurePolicy.SKIP), 0, phase(PhaseType.OPINION), null, null, null);
+
+        var shares = gc.getMemberShares();
+        assertTrue(shares.get(0).deliveredTo().contains("conv-1"), "the injected share is marked delivered");
+        assertFalse(shares.get(1).deliveredTo().contains("conv-1"), "the skipped share stays owed");
+    }
+
+    private MemberTurnExecutor firstTurnExecutor(IConversationService conversationService, GroupConversationService facade) throws Exception {
+        var agentFactory = Mockito.mock(IAgentFactory.class);
+        when(agentFactory.getLatestReadyAgent(any(), eq(AGENT_A))).thenReturn(Mockito.mock(IAgent.class));
+        when(conversationService.startConversation(any(), eq(AGENT_A), any(), any()))
+                .thenReturn(new IConversationService.ConversationResult("conv-1", null));
+        return new MemberTurnExecutor(conversationService, agentFactory, new GroupSigningGuard(null, null, "default"),
+                new GroupContextBuilder(null), facade, new SimpleMeterRegistry().counter("test.member.pause.skipped"), 180, 2);
+    }
+
+    private static void injectBoth(GroupConversationService facade, GroupConversation gc, AttachmentSelector a, AttachmentSelector b) {
+        doAnswer(inv -> {
+            Map<String, Context> context = inv.getArgument(2);
+            context.put("attachment_0", new Context(Context.ContextType.object, Map.of("storageRef", a.storageRef())));
+            context.put("attachment_1", new Context(Context.ContextType.object, Map.of("storageRef", b.storageRef())));
+            return null;
+        }).when(facade).grantAndInjectAttachments(eq(gc), eq("conv-1"), any());
+    }
+
+    /**
+     * A turn the member conversation rejects (it is awaiting a human) delivers
+     * nothing: the shared files stay owed for a turn it accepts.
+     */
+    @Test
+    void executeAgentTurn_aRejectedFirstTurnLeavesTheSharesOwed() throws Exception {
+        var conversationService = Mockito.mock(IConversationService.class);
+        doAnswer(inv -> {
+            throw new ConversationAwaitingApprovalException("conv-1");
+        }).when(conversationService).say(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any());
+        var gc = newGc();
+        var a = AttachmentSelector.wholeFile("6560a1b2c3d4e5f6a7b8c911");
+        var b = AttachmentSelector.wholeFile("6560a1b2c3d4e5f6a7b8c912");
+        GroupAttachmentBinder.addMemberShare(gc, a, "a.pdf", "application/pdf", 1, "sharer-conv", 1, 1);
+        GroupAttachmentBinder.addMemberShare(gc, b, "b.pdf", "application/pdf", 1, "sharer-conv", 1, 1);
+        var facade = Mockito.mock(GroupConversationService.class);
+        injectBoth(facade, gc, a, b);
+
+        firstTurnExecutor(conversationService, facade).executeAgentTurn(member(), gc, "input", protocol(MemberFailurePolicy.SKIP), 0,
+                phase(PhaseType.OPINION), null, null, null);
+
+        assertFalse(gc.getMemberShares().get(0).deliveredTo().contains("conv-1"));
+        assertFalse(gc.getMemberShares().get(1).deliveredTo().contains("conv-1"));
+    }
+
+    /**
+     * Intake keeps only max-per-turn files: a first turn carrying more marks just
+     * those, and the rest stay owed.
+     */
+    @Test
+    void executeAgentTurn_firstTurnMarksNoMoreSharesThanIntakeAccepts() throws Exception {
+        var conversationService = Mockito.mock(IConversationService.class);
+        var snapshot = new SimpleConversationMemorySnapshot();
+        snapshot.setConversationState(ConversationState.READY);
+        doAnswer(inv -> {
+            inv.getArgument(8, ConversationResponseHandler.class).onComplete(snapshot);
+            return null;
+        }).when(conversationService).say(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any());
+        var gc = newGc();
+        var a = AttachmentSelector.wholeFile("6560a1b2c3d4e5f6a7b8c911");
+        var b = AttachmentSelector.wholeFile("6560a1b2c3d4e5f6a7b8c912");
+        GroupAttachmentBinder.addMemberShare(gc, a, "a.pdf", "application/pdf", 1, "sharer-conv", 1, 1);
+        GroupAttachmentBinder.addMemberShare(gc, b, "b.pdf", "application/pdf", 1, "sharer-conv", 1, 1);
+        var facade = Mockito.mock(GroupConversationService.class);
+        when(facade.attachmentsMaxPerTurn()).thenReturn(1);
+        injectBoth(facade, gc, a, b);
+
+        firstTurnExecutor(conversationService, facade).executeAgentTurn(member(), gc, "input", protocol(MemberFailurePolicy.SKIP), 0,
+                phase(PhaseType.OPINION), null, null, null);
+
+        assertTrue(gc.getMemberShares().get(0).deliveredTo().contains("conv-1"));
+        assertFalse(gc.getMemberShares().get(1).deliveredTo().contains("conv-1"), "the file intake would drop stays owed");
+    }
+
+    /**
+     * Intake counts every attachment entry against max-per-turn, URL entries
+     * included: a shared file behind a URL entry that fills the cap is dropped by
+     * intake and stays owed.
+     */
+    @Test
+    void executeAgentTurn_aUrlEntryUsingTheCapLeavesTheSharedFileOwed() throws Exception {
+        var conversationService = Mockito.mock(IConversationService.class);
+        var snapshot = new SimpleConversationMemorySnapshot();
+        snapshot.setConversationState(ConversationState.READY);
+        doAnswer(inv -> {
+            inv.getArgument(8, ConversationResponseHandler.class).onComplete(snapshot);
+            return null;
+        }).when(conversationService).say(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any());
+        var gc = newGc();
+        var a = AttachmentSelector.wholeFile("6560a1b2c3d4e5f6a7b8c911");
+        GroupAttachmentBinder.addMemberShare(gc, a, "a.pdf", "application/pdf", 1, "sharer-conv", 1, 1);
+        var facade = Mockito.mock(GroupConversationService.class);
+        when(facade.attachmentsMaxPerTurn()).thenReturn(1);
+        doAnswer(inv -> {
+            Map<String, Context> context = inv.getArgument(2);
+            context.put("attachment_0", new Context(Context.ContextType.object, Map.of("url", "https://example.org/x.pdf")));
+            context.put("attachment_1", new Context(Context.ContextType.object, Map.of("storageRef", a.storageRef())));
+            return null;
+        }).when(facade).grantAndInjectAttachments(eq(gc), eq("conv-1"), any());
+
+        firstTurnExecutor(conversationService, facade).executeAgentTurn(member(), gc, "input", protocol(MemberFailurePolicy.SKIP), 0,
+                phase(PhaseType.OPINION), null, null, null);
+
+        assertFalse(gc.getMemberShares().get(0).deliveredTo().contains("conv-1"));
+    }
+
+    /**
+     * A part of a file that fills the cap must not mark the whole-file share of the
+     * same file as delivered.
+     */
+    @Test
+    void executeAgentTurn_aPartDoesNotMarkTheWholeFileShareDelivered() throws Exception {
+        var conversationService = Mockito.mock(IConversationService.class);
+        var snapshot = new SimpleConversationMemorySnapshot();
+        snapshot.setConversationState(ConversationState.READY);
+        doAnswer(inv -> {
+            inv.getArgument(8, ConversationResponseHandler.class).onComplete(snapshot);
+            return null;
+        }).when(conversationService).say(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any());
+        var gc = newGc();
+        String ref = "6560a1b2c3d4e5f6a7b8c911";
+        var part = new AttachmentSelector(ref, "1-2", "page", null);
+        var whole = AttachmentSelector.wholeFile(ref);
+        GroupAttachmentBinder.addMemberShare(gc, part, "x.pdf", "application/pdf", 1, "sharer-conv", 1, 1);
+        GroupAttachmentBinder.addMemberShare(gc, whole, "x.pdf", "application/pdf", 1, "sharer-conv", 1, 1);
+        var facade = Mockito.mock(GroupConversationService.class);
+        when(facade.attachmentsMaxPerTurn()).thenReturn(1);
+        doAnswer(inv -> {
+            Map<String, Context> context = inv.getArgument(2);
+            context.put("attachment_0", new Context(Context.ContextType.object, Map.of("storageRef", ref, "pages", "1-2", "unit", "page")));
+            context.put("attachment_1", new Context(Context.ContextType.object, Map.of("storageRef", ref)));
+            return null;
+        }).when(facade).grantAndInjectAttachments(eq(gc), eq("conv-1"), any());
+
+        firstTurnExecutor(conversationService, facade).executeAgentTurn(member(), gc, "input", protocol(MemberFailurePolicy.SKIP), 0,
+                phase(PhaseType.OPINION), null, null, null);
+
+        assertTrue(gc.getMemberShares().get(0).deliveredTo().contains("conv-1"));
+        assertFalse(gc.getMemberShares().get(1).deliveredTo().contains("conv-1"), "the whole file was not given");
+    }
+
+    /**
+     * A queued turn that is skipped before it runs consumed nothing: the shares
+     * stay owed.
+     */
+    @Test
+    void executeAgentTurn_aSkippedQueuedTurnLeavesTheSharesOwed() throws Exception {
+        var conversationService = Mockito.mock(IConversationService.class);
+        var snapshot = new SimpleConversationMemorySnapshot();
+        snapshot.setConversationState(ConversationState.READY);
+        // say returns at once and the turn is never processed: the handler is not
+        // invoked.
+        var gc = newGc();
+        var a = AttachmentSelector.wholeFile("6560a1b2c3d4e5f6a7b8c911");
+        var b = AttachmentSelector.wholeFile("6560a1b2c3d4e5f6a7b8c912");
+        GroupAttachmentBinder.addMemberShare(gc, a, "a.pdf", "application/pdf", 1, "sharer-conv", 1, 1);
+        GroupAttachmentBinder.addMemberShare(gc, b, "b.pdf", "application/pdf", 1, "sharer-conv", 1, 1);
+        var facade = Mockito.mock(GroupConversationService.class);
+        injectBoth(facade, gc, a, b);
+        var agentFactory = Mockito.mock(IAgentFactory.class);
+        when(agentFactory.getLatestReadyAgent(any(), eq(AGENT_A))).thenReturn(Mockito.mock(IAgent.class));
+        var executor = new MemberTurnExecutor(conversationService, agentFactory,
+                new GroupSigningGuard(null, null, "default"), new GroupContextBuilder(null), facade,
+                new SimpleMeterRegistry().counter("test.member.pause.skipped"), 1, 0);
+        when(conversationService.startConversation(any(), eq(AGENT_A), any(), any()))
+                .thenReturn(new IConversationService.ConversationResult("conv-1", null));
+
+        executor.executeAgentTurn(member(), gc, "input", new ProtocolConfig(1, MemberFailurePolicy.SKIP, 0, MemberUnavailablePolicy.SKIP), 0,
+                phase(PhaseType.OPINION), null, null, null);
+
+        assertFalse(gc.getMemberShares().get(0).deliveredTo().contains("conv-1"));
+        assertFalse(gc.getMemberShares().get(1).deliveredTo().contains("conv-1"));
+    }
+
+    /**
+     * A queued turn the conversation drops (onSkipped): the snapshot is an earlier
+     * turn's, so no contribution is recorded and the shares stay owed.
+     */
+    @Test
+    void executeAgentTurn_aTurnDroppedAsBusyRecordsNothingAndLeavesTheSharesOwed() throws Exception {
+        var conversationService = Mockito.mock(IConversationService.class);
+        skipEveryTurn(conversationService, ConversationState.IN_PROGRESS);
+        var gc = newGc();
+        var a = AttachmentSelector.wholeFile("6560a1b2c3d4e5f6a7b8c911");
+        GroupAttachmentBinder.addMemberShare(gc, a, "a.pdf", "application/pdf", 1, "sharer-conv", 1, 1);
+        var facade = Mockito.mock(GroupConversationService.class);
+        injectBoth(facade, gc, a, a);
+        var executor = firstTurnExecutor(conversationService, facade);
+
+        var entry = executor.executeAgentTurn(member(), gc, "input", protocol(MemberFailurePolicy.SKIP), 0, phase(PhaseType.OPINION), null,
+                null, null);
+
+        assertNull(entry.content());
+        assertEquals(MemberTurnExecutor.REASON_TURN_SKIPPED, entry.errorReason());
+        assertFalse(gc.getMemberShares().getFirst().deliveredTo().contains("conv-1"));
+    }
+
+    @Test
+    void executeAgentTurn_aTurnDroppedAsPausedCancelsThePauseAndNeverResumesIt() throws Exception {
+        var conversationService = Mockito.mock(IConversationService.class);
+        skipEveryTurn(conversationService, ConversationState.AWAITING_HUMAN);
+        var gc = newGc();
+        var a = AttachmentSelector.wholeFile("6560a1b2c3d4e5f6a7b8c911");
+        GroupAttachmentBinder.addMemberShare(gc, a, "a.pdf", "application/pdf", 1, "sharer-conv", 1, 1);
+        var facade = Mockito.mock(GroupConversationService.class);
+        injectBoth(facade, gc, a, a);
+        var executor = firstTurnExecutor(conversationService, facade);
+
+        var entry = executor.executeAgentTurn(member(), gc, "input", protocol(MemberFailurePolicy.SKIP), 0, phase(PhaseType.OPINION), null,
+                null, null);
+
+        assertNull(entry.content());
+        assertFalse(gc.getMemberShares().getFirst().deliveredTo().contains("conv-1"));
+        verify(conversationService).cancelConversation(eq("conv-1"), any(), any());
+        verify(conversationService, never()).resumeConversation(any(), any(), any(), any(), any(), any());
+    }
+
+    private static void skipEveryTurn(IConversationService conversationService, ConversationState state) throws Exception {
+        var snapshot = new SimpleConversationMemorySnapshot();
+        snapshot.setConversationState(state);
+        snapshot.setHitlPauseType("TOOL_CALL");
+        doAnswer(inv -> {
+            inv.getArgument(8, ConversationResponseHandler.class).onSkipped(snapshot);
+            return null;
+        }).when(conversationService).say(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any());
+    }
+
+    /**
+     * The conversation a member is replaced with receives what the ended one had
+     * shared as another conversation's file, with that share's hop state.
+     */
+    @Test
+    void executeAgentTurn_aReplacedConversationKeepsTheHopLimitOfItsEarlierShares() throws Exception {
+        var conversationService = Mockito.mock(IConversationService.class);
+        var sent = new InputData[1];
+        var snapshot = new SimpleConversationMemorySnapshot();
+        snapshot.setConversationState(ConversationState.READY);
+        doAnswer(inv -> {
+            sent[0] = inv.getArgument(6);
+            inv.getArgument(8, ConversationResponseHandler.class).onComplete(snapshot);
+            return null;
+        }).when(conversationService).say(any(), any(), eq("conv-1"), any(), any(), any(), any(), anyBoolean(), any());
+        doThrow(new IConversationService.ConversationEndedException("ended"))
+                .when(conversationService).say(any(), any(), eq("conv-old"), any(), any(), any(), any(), anyBoolean(), any());
+        var gc = newGc();
+        gc.getMemberConversationIds().put(AGENT_A, "conv-old");
+        GroupAttachmentBinder.addMemberShare(gc, AttachmentSelector.wholeFile("6560a1b2c3d4e5f6a7b8c911"), "a.pdf", "application/pdf", 1,
+                "conv-old", 1, 1);
+        var executor = firstTurnExecutor(conversationService, Mockito.mock(GroupConversationService.class));
+
+        executor.executeAgentTurn(member(), gc, "input", protocol(MemberFailurePolicy.SKIP), 0, phase(PhaseType.OPINION), null, null, null);
+
+        assertEquals("1", sent[0].getContext().get("attachmentShareDepth").getValue());
+        assertEquals("1", sent[0].getContext().get("attachmentShareDepthMax").getValue());
     }
 
     // =================================================================

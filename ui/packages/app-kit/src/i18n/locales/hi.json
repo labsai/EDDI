@@ -93,6 +93,7 @@
     "newConversation": "नया वार्तालाप",
     "endConversation": "वार्तालाप समाप्त करें",
     "streaming": "स्ट्रीमिंग",
+    "streamingOffByAgent": "यह एजेंट स्ट्रीमिंग के बिना उत्तर देता है",
     "thinking": "सोच रहा है...",
     "usingTools": "टूल का उपयोग",
     "connectionError": "कनेक्शन त्रुटि। कृपया पुनः प्रयास करें।",
@@ -346,6 +347,10 @@
     "fullscreenDescription": "फ़ुलस्क्रीन संपादक। बंद करने के लिए Escape दबाएं।"
   },
   "secrets": {
+    "hideValue": "मान छुपाएं",
+    "showValue": "मान दिखाएं",
+    "multiLineValue": "बहु-पंक्ति मान",
+    "multiLineValueHint": "(पंक्ति विराम बनाए रखता है, जैसे PEM कुंजी और प्रमाणपत्र)",
     "createTitle": "Secret जोड़ें",
     "keyNameLabel": "कुंजी का नाम",
     "keyNamePlaceholder": "उदा: apiKey, dbPassword",
@@ -1156,6 +1161,7 @@
       "problemRole": "वह भूमिका बताएँ जो सौंप सकती है।",
       "problemRuleSubject": "निर्णय नियम {{n}}: विषय आवश्यक है।",
       "problemRuleTarget": "निर्णय नियम {{n}}: ऊपर सूचीबद्ध टीमों में से एक चुनें।",
+      "problemRuleTopN": "निर्णय नियम {{n}}: रैंक वाले हैंडऑफ़ के लिए निर्णय प्रकारों में VOTE, 1 से 10 तक की संख्या, और विषय के पहले 100 अक्षरों में {decision.candidate} चाहिए।",
       "problemRuleTypes": "निर्णय नियम {{n}}: कम से कम एक निर्णय प्रकार चुनें।",
       "problemSource": "स्वीकृत स्रोत {{n}} agent:<id> या group:<id> होना चाहिए (सटीक आईडी, वाइल्डकार्ड नहीं)।",
       "problemSourceTwice": "स्वीकृत स्रोत {{n}} दो बार सूचीबद्ध है।",
@@ -1168,7 +1174,8 @@
       "subjectTemplate": "विषय, जैसे खाते की जाँच: {decision.winner}",
       "targets": "वे टीमें जिन्हें यह समूह सौंप सकता है",
       "teamPerDay": "पूरी टीम के लिए प्रति दिन",
-      "title": "टीमों के बीच हैंडऑफ़"
+      "title": "टीमों के बीच हैंडऑफ़",
+      "topN": "शीर्ष N वोट वाले विकल्प सौंपें (VOTE, 1-10; खाली = केवल विजेता)"
     }
   },
   "feedback": {

@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.attachments;
 
+import java.io.ByteArrayInputStream;
 import java.io.InputStream;
 import java.time.Duration;
 import java.time.Instant;
@@ -25,6 +26,9 @@ import java.util.Set;
  * {@link #listAccessible} returns roots only. A small personal library
  * ({@link #promote}, {@link #listByOwner}, soft removal): a library root is
  * read through grants only. Wrap it in a Mockito {@code spy} to verify calls.
+ * <p>
+ * Thread-safe like the real stores: every method holds the store's monitor,
+ * since the members of a group discussion store and look up at the same time.
  */
 public class InMemoryAttachmentStore implements IAttachmentStore {
 
@@ -43,13 +47,13 @@ public class InMemoryAttachmentStore implements IAttachmentStore {
      * Caps every library at {@code max} documents, as
      * {@code eddi.documents.library.max-per-user} does; zero or less: no cap.
      */
-    public InMemoryAttachmentStore libraryMaxDocuments(long max) {
+    public synchronized InMemoryAttachmentStore libraryMaxDocuments(long max) {
         this.libraryMaxDocuments = max;
         return this;
     }
 
     /** Library documents, by reference (soft-removed ones included). */
-    public Map<String, LibraryEntry> libraryEntries() {
+    public synchronized Map<String, LibraryEntry> libraryEntries() {
         return Map.copyOf(library);
     }
 
@@ -59,21 +63,21 @@ public class InMemoryAttachmentStore implements IAttachmentStore {
     }
 
     /** Adds a root blob owned by {@code ownerConversationId}. */
-    public InMemoryAttachmentStore put(String storageRef, String filename, String mimeType, long size, String ownerConversationId) {
+    public synchronized InMemoryAttachmentStore put(String storageRef, String filename, String mimeType, long size, String ownerConversationId) {
         blobs.put(storageRef, new Attachment(storageRef, filename, mimeType, size, ownerConversationId));
         return this;
     }
 
     /** Adds a root blob with content. */
-    public InMemoryAttachmentStore put(String storageRef, String filename, String mimeType, byte[] content, String ownerConversationId) {
+    public synchronized InMemoryAttachmentStore put(String storageRef, String filename, String mimeType, byte[] content, String ownerConversationId) {
         put(storageRef, filename, mimeType, content.length, ownerConversationId);
         bytes.put(storageRef, content);
         return this;
     }
 
     /** Adds a derived blob of {@code rootRef}, owned with the root. */
-    public InMemoryAttachmentStore putDerived(String storageRef, String filename, String mimeType, String rootRef,
-                                              Derivation.Kind kind) {
+    public synchronized InMemoryAttachmentStore putDerived(String storageRef, String filename, String mimeType, String rootRef,
+                                                           Derivation.Kind kind) {
         Attachment root = blobs.get(rootRef);
         blobs.put(storageRef, new Attachment(storageRef, filename, mimeType, 1, root.conversationId()));
         derivations.put(storageRef, Derivation.of(rootRef, kind, null));
@@ -81,17 +85,17 @@ public class InMemoryAttachmentStore implements IAttachmentStore {
     }
 
     /** Whether {@code conversationId} holds a grant on {@code storageRef}. */
-    public boolean isGranted(String storageRef, String conversationId) {
+    public synchronized boolean isGranted(String storageRef, String conversationId) {
         return grants.getOrDefault(storageRef, Set.of()).contains(conversationId);
     }
 
     /** The number of grants on {@code storageRef}. */
-    public int grantCount(String storageRef) {
+    public synchronized int grantCount(String storageRef) {
         return grants.getOrDefault(storageRef, Set.of()).size();
     }
 
     /** The derived blobs of a root and kind, in insertion order. */
-    public List<String> derivedRefs(String rootRef, Derivation.Kind kind) {
+    public synchronized List<String> derivedRefs(String rootRef, Derivation.Kind kind) {
         List<String> refs = new ArrayList<>();
         derivations.forEach((ref, d) -> {
             if (rootRef.equals(d.rootRef()) && d.kind() == kind) {
@@ -111,10 +115,11 @@ public class InMemoryAttachmentStore implements IAttachmentStore {
         if (root == null) {
             return false;
         }
-        if (library.containsKey(root.storageRef())) {
+        LibraryEntry entry = library.get(root.storageRef());
+        if (entry != null) {
             // A library document's conversation id is origin information only: reads
-            // go through a grant, like the real stores.
-            return isGranted(root.storageRef(), conversationId);
+            // go through a grant, like the real stores, and none while it is removed.
+            return !entry.removed() && isGranted(root.storageRef(), conversationId);
         }
         return root.conversationId().equals(conversationId) || isGranted(root.storageRef(), conversationId);
     }
@@ -131,24 +136,24 @@ public class InMemoryAttachmentStore implements IAttachmentStore {
     }
 
     @Override
-    public Attachment store(byte[] bytes, String declaredMime, String filename, String conversationId, String tenantId,
-                            String userId) {
+    public synchronized Attachment store(byte[] bytes, String declaredMime, String filename, String conversationId, String tenantId,
+                                         String userId) {
         throw new UnsupportedOperationException();
     }
 
     @Override
-    public byte[] load(String storageRef, String requestingConversationId) throws AttachmentStoreException {
+    public synchronized byte[] load(String storageRef, String requestingConversationId) throws AttachmentStoreException {
         readable(storageRef, requestingConversationId);
         return bytes.getOrDefault(storageRef, new byte[0]);
     }
 
     @Override
-    public Attachment getMetadata(String storageRef, String requestingConversationId) throws AttachmentStoreException {
+    public synchronized Attachment getMetadata(String storageRef, String requestingConversationId) throws AttachmentStoreException {
         return readable(storageRef, requestingConversationId);
     }
 
     @Override
-    public void grantAccess(String storageRef, String conversationId) throws AttachmentStoreException {
+    public synchronized void grantAccess(String storageRef, String conversationId) throws AttachmentStoreException {
         if (!blobs.containsKey(storageRef)) {
             throw new AttachmentNotFoundException("Attachment not found");
         }
@@ -156,23 +161,33 @@ public class InMemoryAttachmentStore implements IAttachmentStore {
     }
 
     @Override
-    public boolean delete(String storageRef, String requestingConversationId) {
+    public synchronized void grantAccessIfOwnedBy(String storageRef, String conversationId, String expectedOwnerKey)
+            throws AttachmentStoreException {
+        var held = blobs.containsKey(storageRef) ? library.get(root(storageRef)) : null;
+        if (held == null || !expectedOwnerKey.equals(held.ownerKey())) {
+            throw new AttachmentNotFoundException("Attachment not found");
+        }
+        grantAccess(storageRef, conversationId);
+    }
+
+    @Override
+    public synchronized boolean delete(String storageRef, String requestingConversationId) {
         throw new UnsupportedOperationException();
     }
 
     @Override
-    public long deleteByConversation(String conversationId) {
+    public synchronized long deleteByConversation(String conversationId) {
         throw new UnsupportedOperationException();
     }
 
     @Override
-    public List<Attachment> listByConversation(String conversationId) {
+    public synchronized List<Attachment> listByConversation(String conversationId) {
         return blobs.values().stream().filter(a -> !derivations.containsKey(a.storageRef()) && !library.containsKey(a.storageRef())
                 && a.conversationId().equals(conversationId)).toList();
     }
 
     @Override
-    public List<Attachment> listAccessible(String conversationId) {
+    public synchronized List<Attachment> listAccessible(String conversationId) {
         List<Attachment> result = new ArrayList<>();
         for (Attachment a : blobs.values()) {
             LibraryEntry entry = library.get(a.storageRef());
@@ -184,8 +199,8 @@ public class InMemoryAttachmentStore implements IAttachmentStore {
     }
 
     @Override
-    public Attachment storeDerived(byte[] content, String mimeType, String filename, Derivation derivation,
-                                   String requestingConversationId)
+    public synchronized Attachment storeDerived(byte[] content, String mimeType, String filename, Derivation derivation,
+                                                String requestingConversationId)
             throws AttachmentStoreException {
         Attachment root = readable(root(derivation.rootRef()), requestingConversationId);
         String sha = DerivedBlobs.sha256Hex(content);
@@ -204,13 +219,13 @@ public class InMemoryAttachmentStore implements IAttachmentStore {
     }
 
     @Override
-    public Optional<Derivation> getDerivation(String storageRef, String requestingConversationId) throws AttachmentStoreException {
+    public synchronized Optional<Derivation> getDerivation(String storageRef, String requestingConversationId) throws AttachmentStoreException {
         readable(storageRef, requestingConversationId);
         return Optional.ofNullable(derivations.get(storageRef));
     }
 
     @Override
-    public List<Attachment> listDerived(String rootRef, Derivation.Kind kind, String requestingConversationId)
+    public synchronized List<Attachment> listDerived(String rootRef, Derivation.Kind kind, String requestingConversationId)
             throws AttachmentStoreException {
         readable(rootRef, requestingConversationId);
         List<Attachment> found = new ArrayList<>();
@@ -223,7 +238,7 @@ public class InMemoryAttachmentStore implements IAttachmentStore {
     }
 
     @Override
-    public Optional<Attachment> findDerived(String rootRef, Derivation.Kind kind, String unitId, String requestingConversationId)
+    public synchronized Optional<Attachment> findDerived(String rootRef, Derivation.Kind kind, String unitId, String requestingConversationId)
             throws AttachmentStoreException {
         readable(rootRef, requestingConversationId);
         Attachment found = null;
@@ -237,13 +252,13 @@ public class InMemoryAttachmentStore implements IAttachmentStore {
     }
 
     @Override
-    public String rootOf(String storageRef, String requestingConversationId) throws AttachmentStoreException {
+    public synchronized String rootOf(String storageRef, String requestingConversationId) throws AttachmentStoreException {
         readable(storageRef, requestingConversationId);
         return root(storageRef);
     }
 
     @Override
-    public OwnerRef ownerOf(String storageRef, String requestingConversationId) throws AttachmentStoreException {
+    public synchronized OwnerRef ownerOf(String storageRef, String requestingConversationId) throws AttachmentStoreException {
         readable(storageRef, requestingConversationId);
         Attachment root = blobs.get(root(storageRef));
         LibraryEntry entry = library.get(root.storageRef());
@@ -258,71 +273,93 @@ public class InMemoryAttachmentStore implements IAttachmentStore {
      * Sets the owner {@link #ownerOf} reports for a root (and so for its lineage);
      * by default a root is owned by its conversation, with no user.
      */
-    public InMemoryAttachmentStore owner(String rootRef, OwnerRef owner) {
+    public synchronized InMemoryAttachmentStore owner(String rootRef, OwnerRef owner) {
         owners.put(rootRef, owner);
         return this;
     }
 
     @Override
-    public Integer pageCount(String rootRef, String requestingConversationId) throws AttachmentStoreException {
+    public synchronized Integer pageCount(String rootRef, String requestingConversationId) throws AttachmentStoreException {
         readable(rootRef, requestingConversationId);
         return pageCounts.get(rootRef);
     }
 
     @Override
-    public void setPageCount(String rootRef, int pages) {
+    public synchronized void setPageCount(String rootRef, int pages) {
         pageCounts.put(rootRef, pages);
     }
 
     @Override
-    public QuotaReservation reserve(OwnerRef owner, String conversationId, String userId, long bytes, int count, Duration ttl,
-                                    QuotaMode mode) {
+    public synchronized QuotaReservation reserve(OwnerRef owner, String conversationId, String userId, long bytes, int count, Duration ttl,
+                                                 QuotaMode mode) {
         throw new UnsupportedOperationException();
     }
 
     @Override
-    public void release(String reservationId) {
+    public synchronized void release(String reservationId) {
         throw new UnsupportedOperationException();
     }
 
     @Override
-    public void convert(String reservationId, String storageRef) {
+    public synchronized void convert(String reservationId, String storageRef) {
         throw new UnsupportedOperationException();
     }
 
     @Override
-    public Attachment store(InputStream in, long declaredLength, String declaredMime, String filename, String conversationId,
-                            String tenantId, String userId, String reservationId, QuotaMode quotaMode) {
+    public synchronized Attachment store(InputStream in, long declaredLength, String declaredMime, String filename, String conversationId,
+                                         String tenantId, String userId, String reservationId, QuotaMode quotaMode) {
         throw new UnsupportedOperationException();
     }
 
     @Override
-    public InputStream open(String storageRef, String requestingConversationId) {
+    public synchronized InputStream open(String storageRef, String requestingConversationId) throws AttachmentStoreException {
+        readable(storageRef, requestingConversationId);
+        return new ByteArrayInputStream(bytes.getOrDefault(storageRef, new byte[0]));
+    }
+
+    @Override
+    public synchronized InputStream openRange(String storageRef, String requestingConversationId, long offset, long length) {
         throw new UnsupportedOperationException();
     }
 
     @Override
-    public InputStream openRange(String storageRef, String requestingConversationId, long offset, long length) {
-        throw new UnsupportedOperationException();
-    }
-
-    @Override
-    public long pendingTombstones(String ownerKeyOrNull) {
+    public synchronized long pendingTombstones(String ownerKeyOrNull) {
         return 0;
     }
 
     @Override
-    public int sweepTombstones(int max) {
+    public synchronized int sweepTombstones(int max) {
         return 0;
     }
 
+    /**
+     * The next promotion moves the file and then fails, as a GridFS move whose
+     * later step fails does.
+     */
+    public boolean failAfterNextPromotion;
+    private final Set<String> unfinished = new HashSet<>();
+
     @Override
-    public LibraryEntry promote(String storageRef, String owningConversationId, OwnerRef newOwner, LibraryMeta meta)
+    public synchronized Optional<Attachment> unfinishedTeamAdd(String storageRef, String conversationId, OwnerRef newOwner) {
+        Attachment root = storageRef != null ? blobs.get(storageRef) : null;
+        LibraryEntry e = root != null ? library.get(storageRef) : null;
+        boolean his = e != null && unfinished.contains(storageRef) && !e.removed() && newOwner.scope() == OwnerScope.TEAM
+                && e.scope() == OwnerScope.TEAM && e.ownerKey().equals(newOwner.ownerKey())
+                && newOwner.ownerUserId().equals(e.contributedBy()) && root.conversationId().equals(conversationId);
+        return his ? Optional.of(root) : Optional.empty();
+    }
+
+    @Override
+    public synchronized LibraryEntry promote(String storageRef, String owningConversationId, OwnerRef newOwner, LibraryMeta meta)
             throws AttachmentStoreException {
-        LibraryStoreSupport.requireLibraryOwner(newOwner);
+        LibraryStoreSupport.requirePromotionOwner(newOwner);
         Attachment root = storageRef != null ? blobs.get(storageRef) : null;
         if (root == null) {
             throw new AttachmentNotFoundException("Attachment not found");
+        }
+        if (unfinishedTeamAdd(storageRef, owningConversationId, newOwner).isPresent()) {
+            unfinished.remove(storageRef);
+            return library.get(storageRef);
         }
         if (derivations.containsKey(storageRef) || library.containsKey(storageRef) || !root.conversationId().equals(owningConversationId)) {
             throw new AttachmentAccessDeniedException("Only the owning conversation may promote a root it owns");
@@ -330,26 +367,52 @@ public class InMemoryAttachmentStore implements IAttachmentStore {
         long count = library.values().stream().filter(e -> e.ownerKey().equals(newOwner.ownerKey())).count();
         if (libraryMaxDocuments > 0 && count >= libraryMaxDocuments) {
             throw new AttachmentQuotaExceededException(AttachmentQuotaExceededException.SCOPE_LIBRARY,
-                    "The library is full: %d of %d documents. Remove a document first.".formatted(count, libraryMaxDocuments));
+                    "The library is full: %d of %d documents. A removed document counts until it is purged, after the grace period.".formatted(count,
+                            libraryMaxDocuments));
         }
         String slug = LibraryStoreSupport.uniqueSlug(meta.slug(),
                 candidate -> library.values().stream().anyMatch(e -> e.ownerKey().equals(newOwner.ownerKey()) && e.slug().equals(candidate)));
         Instant now = tick();
         LibraryEntry entry = new LibraryEntry(storageRef, meta.title(), slug, newOwner.scope(), newOwner.ownerKey(), meta.agentScope(),
                 newOwner.ownerUserId(), root.filename(), root.mimeType(), root.sizeBytes(), pageCounts.get(storageRef), now, now, null,
-                meta.retentionDays());
+                meta.retentionDays(), meta.approvedBy(), meta.onBehalfOf());
         library.put(storageRef, entry);
         grants.computeIfAbsent(storageRef, k -> new HashSet<>()).add(owningConversationId);
+        if (failAfterNextPromotion) {
+            failAfterNextPromotion = false;
+            unfinished.add(storageRef);
+            throw new AttachmentStoreException("A step after the move failed");
+        }
         return entry;
     }
 
     @Override
-    public LibraryEntry moveOwner(String storageRef, String oldOwnerKey, OwnerRef newOwner) {
-        throw new UnsupportedOperationException();
+    public synchronized LibraryEntry moveOwner(String storageRef, String oldOwnerKey, OwnerRef newOwner) throws AttachmentStoreException {
+        LibraryStoreSupport.requireLibraryOwner(newOwner);
+        if (newOwner.ownerKey().equals(oldOwnerKey)) {
+            throw new IllegalArgumentException("A document moves to another owner, not to its own");
+        }
+        LibraryEntry e = library.get(storageRef);
+        if (e == null || !e.ownerKey().equals(oldOwnerKey)) {
+            throw new AttachmentNotFoundException("Library document not found");
+        }
+        long count = library.values().stream().filter(x -> x.ownerKey().equals(newOwner.ownerKey())).count();
+        if (libraryMaxDocuments > 0 && count >= libraryMaxDocuments) {
+            throw new AttachmentQuotaExceededException(AttachmentQuotaExceededException.SCOPE_LIBRARY,
+                    "The library is full: %d of %d documents. Remove a document first.".formatted(count, libraryMaxDocuments));
+        }
+        String slug = LibraryStoreSupport.uniqueSlug(e.slug(),
+                candidate -> library.values().stream().anyMatch(x -> x.ownerKey().equals(newOwner.ownerKey()) && x.slug().equals(candidate)));
+        LibraryEntry moved = new LibraryEntry(e.storageRef(), e.title(), slug, newOwner.scope(), newOwner.ownerKey(), e.agentScope(),
+                e.contributedBy(), e.filename(), e.mimeType(), e.sizeBytes(), e.pageCount(), tick(), e.lastAccessedAt(), e.removedAt(),
+                e.retentionDays(), e.approvedBy(), e.onBehalfOf());
+        library.put(storageRef, moved);
+        unfinished.remove(storageRef);
+        return moved;
     }
 
     @Override
-    public List<LibraryEntry> listByOwner(String ownerKey, String agentScopeOrNull, boolean includeRemoved, int offset, int limit) {
+    public synchronized List<LibraryEntry> listByOwner(String ownerKey, String agentScopeOrNull, boolean includeRemoved, int offset, int limit) {
         List<LibraryEntry> all = library.values().stream().filter(e -> e.ownerKey().equals(ownerKey))
                 .filter(e -> agentScopeOrNull == null || e.agentScope() == null || e.agentScope().equals(agentScopeOrNull))
                 .filter(e -> includeRemoved || !e.removed())
@@ -360,59 +423,86 @@ public class InMemoryAttachmentStore implements IAttachmentStore {
     }
 
     @Override
-    public Optional<LibraryEntry> getLibraryEntry(String ownerKey, String storageRef) {
+    public synchronized Optional<LibraryEntry> getLibraryEntry(String ownerKey, String storageRef) {
         LibraryEntry entry = library.get(storageRef);
         return entry != null && entry.ownerKey().equals(ownerKey) ? Optional.of(entry) : Optional.empty();
     }
 
     @Override
-    public void touchAccess(String storageRef) {
+    public synchronized void touchAccess(String storageRef) {
         library.computeIfPresent(storageRef, (ref, e) -> new LibraryEntry(e.storageRef(), e.title(), e.slug(), e.scope(), e.ownerKey(),
                 e.agentScope(), e.contributedBy(), e.filename(), e.mimeType(), e.sizeBytes(), e.pageCount(), e.savedAt(), tick(),
-                e.removedAt(), e.retentionDays()));
+                e.removedAt(), e.retentionDays(), e.approvedBy(), e.onBehalfOf()));
     }
 
     @Override
-    public boolean softRemove(String ownerKey, String storageRef, Instant when) {
+    public synchronized boolean softRemove(String ownerKey, String storageRef, Instant when) {
         LibraryEntry e = library.get(storageRef);
         if (e == null || !e.ownerKey().equals(ownerKey) || e.removed()) {
             return false;
         }
         library.put(storageRef, new LibraryEntry(e.storageRef(), e.title(), e.slug(), e.scope(), e.ownerKey(), e.agentScope(),
                 e.contributedBy(), e.filename(), e.mimeType(), e.sizeBytes(), e.pageCount(), e.savedAt(), e.lastAccessedAt(), when,
-                e.retentionDays()));
+                e.retentionDays(), e.approvedBy(), e.onBehalfOf()));
+        unfinished.remove(storageRef);
         return true;
     }
 
     @Override
-    public boolean restore(String ownerKey, String storageRef) {
+    public synchronized boolean restore(String ownerKey, String storageRef) {
         LibraryEntry e = library.get(storageRef);
         if (e == null || !e.ownerKey().equals(ownerKey) || !e.removed()) {
             return false;
         }
         library.put(storageRef, new LibraryEntry(e.storageRef(), e.title(), e.slug(), e.scope(), e.ownerKey(), e.agentScope(),
                 e.contributedBy(), e.filename(), e.mimeType(), e.sizeBytes(), e.pageCount(), e.savedAt(), e.lastAccessedAt(), null,
-                e.retentionDays()));
+                e.retentionDays(), e.approvedBy(), e.onBehalfOf()));
         return true;
     }
 
     @Override
-    public long deleteByOwner(String ownerKey) {
+    public synchronized long deleteByOwner(String ownerKey) {
         throw new UnsupportedOperationException();
     }
 
     @Override
-    public boolean deleteLibraryDocument(String ownerKey, String storageRef) {
+    public synchronized boolean deleteLibraryDocument(String ownerKey, String storageRef) {
         throw new UnsupportedOperationException();
     }
 
     @Override
-    public List<LibraryEntry> expired(Instant now, int limit) {
+    public synchronized List<LibraryEntry> expired(Instant now, int offset, int limit) {
+        // As the real stores: user-owned only. This fake has no deployment default,
+        // so only a document with a retention of its own runs out.
+        return library.values().stream().filter(e -> e.scope() == OwnerScope.USER && !e.removed())
+                .filter(e -> e.retentionDays() != null && e.retentionDays() > 0
+                        && !e.lastAccessedAt().plus(Duration.ofDays(e.retentionDays())).isAfter(now))
+                .sorted(Comparator.comparing(LibraryEntry::lastAccessedAt).thenComparing(LibraryEntry::storageRef))
+                .skip(offset).limit(limit).toList();
+    }
+
+    @Override
+    public List<ViewSummary> libraryViews(String ownerKey, String storageRef) {
         throw new UnsupportedOperationException();
     }
 
     @Override
-    public List<LibraryEntry> removedBefore(Instant cutoff, int limit) {
+    public synchronized List<LibraryEntry> removedBefore(Instant cutoff, int offset, int limit) {
         throw new UnsupportedOperationException();
+    }
+
+    @Override
+    public InputStream openLibraryRange(String ownerKey, String storageRef, long offset, long length) throws AttachmentStoreException {
+        if (offset < 0 || length < 0) {
+            throw new IllegalArgumentException("offset and length must not be negative");
+        }
+        LibraryEntry entry = storageRef != null ? library.get(storageRef) : null;
+        if (entry == null || ownerKey == null || !entry.ownerKey().equals(ownerKey)) {
+            throw new AttachmentNotFoundException("Attachment not found");
+        }
+        byte[] content = bytes.getOrDefault(storageRef, new byte[0]);
+        int from = (int) Math.min(offset, content.length);
+        int count = (int) Math.min(length, content.length - from);
+        return new ByteArrayInputStream(content, from, count);
     }
 }

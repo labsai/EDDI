@@ -70,6 +70,20 @@ public record WorkItem(String documentId, String versionToken, Action action, St
     }
 
     /** What discovery learned about a document. */
+    /**
+     * The hint a connector sets on a media file's item — the modality id
+     * ({@code image}). The framework keys a media document's version under its
+     * media settings ({@code versionToken|media:<signature>}), and must know at the
+     * listing, before the fetch, that an item is media.
+     */
+    public static final String HINT_MEDIA = "eddi.media";
+
+    /**
+     * The hint with a media file's stored size in bytes, where the listing knows
+     * it.
+     */
+    public static final String HINT_MEDIA_BYTES = "eddi.media.bytes";
+
     public enum Action {
         /** New or possibly changed: ingest it unless its version says otherwise. */
         UPSERT,

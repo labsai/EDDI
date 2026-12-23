@@ -389,6 +389,14 @@ or reset would leave it open. A `PUT` to a check-back keeps the stored markers �
 `turnOrigin` — whatever the body says about them: an edit can neither drop the taint of a
 check-back a mail-started turn booked, and a body cannot add one; the only way an edit adds it is being made from a mail-started turn, which taints the schedule by its own origin.
 
+`emailApprovalGate` — the email approval gate a mail-tainted schedule fires under — is EDDI's
+too. A body never sets it: a create drops it, and an edit keeps the stored one. A schedule a
+mail-tainted request creates (REST, MCP `create_schedule`, an httpcall, or a ZIP import whose
+schedule is tainted) gets the fail-closed gate, and so does one such a request edits while it has
+no armed gate; a `persistent` schedule whose conversation does not record its gate moves to a
+new conversation under it. See
+[Email Integration → the approval gate of a target](email-integration.md#the-approval-gate-of-a-target).
+
 ### Who Can See and Manage a Schedule
 
 With authorization on, schedule access follows who the schedule **runs as**:
@@ -438,7 +446,7 @@ Dream Consolidation is a specialized schedule that performs **background memory 
 ### What It Does
 
 1. **Stale entry pruning** — Removes outdated facts that are no longer relevant
-2. **Contradiction detection** — Identifies conflicting memories (e.g., "user likes coffee" vs "user hates coffee") and logs them for review. Resolution is planned for a future version.
+2. **Contradiction detection** — Identifies conflicting memories (e.g., "user likes coffee" vs "user hates coffee") and logs them. What happens to them is `contradictionResolution`: `keep_newest` (the default) only counts and logs, `mark_contested` flags both sides `CONTESTED`, `supersede_older` retires the older side as `SUPERSEDED` only when the newest entry reaches every reader of the older one (otherwise the disagreement stays contested); no value deletes an entry. See [User Memory → Contradiction resolution](user-memory.md#contradiction-resolution).
 3. **Fact summarization** — Consolidates verbose entries into concise summaries
 
 ### Configuration
@@ -833,8 +841,9 @@ Background processing of a large document (its outline, then its structure windo
 its index and summary) runs as a **document job**: one record per piece of work in the
 `document_jobs` collection or table. The record is both the queue and the authority for the job's
 state — `QUEUED`, `RUNNING`, `READY`, `PARTIAL` (some windows failed twice), `FAILED` or
-`CANCELLED`. **Nothing requests a job in this release**: the machinery ships ahead of the stages that
-use it.
+`CANCELLED`. Stages 0 (outline) and 1 (structure) are implemented; **nothing requests a job in this
+release yet** — the card and the tools that ask for one follow
+([document-handover.md → Background jobs](document-handover.md#background-jobs-for-large-documents)).
 
 The engine mints one recurring system schedule for it, `document-job-sweeper` (a heartbeat every
 60 seconds, marked `documentJobType: sweeper`), and ensures it at startup and whenever a job is
@@ -857,10 +866,14 @@ Each fire, on whichever node holds the schedule's claim:
 2. **Claims.** Queued jobs are read round-robin across owners (each owner's oldest first) and claimed
    by compare-and-set on the record (`QUEUED → RUNNING`, attempts + 1), so two nodes can never run one
    job. A job stays queued while this node runs `.max-concurrent` (2) jobs, while its user runs
-   `.max-concurrent-per-user` (1) anywhere, or while its team library runs `.max-concurrent-per-team`
-   (2). A job whose document was deleted, or whose user's processing is restricted (GDPR Art. 18), is
+   `.max-concurrent-per-user` (1) anywhere, while its team library runs `.max-concurrent-per-team`
+   (2), or while its user's jobs have read `.max-pages-per-user-per-day` (20,000) pages today. A job
+   whose document was deleted, or whose user's processing is restricted (GDPR Art. 18), is
    cancelled instead.
-3. **Hands over** each claimed job to the runner. Every write a runner makes — heartbeat, finish — is
+3. **Hands over** each claimed job to the runner: one virtual thread per job, under this node's own
+   `.max-concurrent` permits — separate from the ones RAG crawls run under — taken before the claim.
+   A job just requested is also offered to the requesting node's runner at once, through the same
+   checks and the same claim; the sweep is what correctness rests on. Every write a runner makes — heartbeat, finish, a return to the queue — is
    conditional on it still holding that claim (state, claiming node and claim number — a counter that is
    never reset, so not even a job cancelled, re-opened and claimed again on the same node lets an old
    runner write), and first
@@ -871,10 +884,46 @@ A request is idempotent on `(owner, document, stages, configuration hash)`: aski
 same job, and a `FAILED` or `CANCELLED` one is queued again. Two users with the same file never share
 a job. A request is refused, with the limit named, beyond `.max-queued-per-user` (3) or `.max-queued`
 (50) waiting jobs; the document stays readable page by page. When a document moves to a library, its
-jobs move with it; when it is deleted, its jobs are deleted. A user's jobs are cancelled and deleted
+jobs move with it; when it is deleted, its jobs are deleted. That removal follows the deletion and is
+not durable: if the node stops in between, or the job store fails, the job record stays. The sweeper
+cancels a waiting one when it finds the document gone, and the user's erasure deletes it. A user's jobs are cancelled and deleted
 when the user is erased ([gdpr-compliance.md](gdpr-compliance.md)). Settings:
 [configuration-reference.md](configuration-reference.md#documents-background-jobs); meters:
 [metrics.md](metrics.md#document-job-metrics).
+
+## Document library reaper
+
+A document saved to a user's **personal library** ([document-handover.md](document-handover.md#the-personal-library))
+is kept until its retention runs out or until it is purged after a removal. The engine mints one
+recurring system schedule for both, `document-library-reaper` (a heartbeat every hour, marked
+`documentLibraryType: reaper`), and ensures it at startup. Like `document-job-sweeper` it cannot be
+created, changed, disabled or deleted over REST (`400` for a body that claims the name or the marker,
+`409 SYSTEM_SCHEDULE` for the stored row); `eddi-admin` can fire it by hand, and a pass that found nothing
+writes no fire log.
+
+Each fire, on whichever node holds the schedule's claim, runs three independent steps:
+
+1. **Retention.** Deletes the users' documents whose retention ran out (team documents are not
+   expired by schedule yet): `eddi.documents.library.retention-days`
+   (365) days after the document was last opened, or the shorter `documents.library.retentionDays` of
+   the agent that saved it. `0` keeps a document until it is removed — an agent may set it only when
+   `eddi.documents.library.retention.allow-unlimited=true`. A soft-removed document is not deleted by
+   retention: the grace period decides for it.
+2. **Purge.** Deletes the documents, team documents included, removed (soft) more than `eddi.documents.library.removal-grace-days`
+   (30) days ago. Until then a removed document can be restored.
+3. **Pending bytes.** Retries the due blob deletions: a document whose bytes its blob backend could not
+   delete leaves a tombstone, and this step finishes it even when nothing else is due and no file is
+   written or deleted. A tombstone that fails again backs off, by at most an hour, so it can skip a pass.
+
+Each step handles at most 10 batches of 100 per pass. Every document is read again just before
+it is deleted, and one opened, restored or removed again since it was listed is left alone. A deletion
+takes the document's derived views, the grants on it and its bytes, and then removes its background jobs
+and memory card (not durably for the job records — see [Document job sweeper](#document-job-sweeper)). A deletion that fails is logged and retried at the next pass, and the pass goes on to
+the documents behind it; a step that fails does not stop the others. A pass with a failed deletion or
+step is logged as a `FAILED` fire, and the schedule is re-armed for its next hour: it is never
+dead-lettered. Deleted documents are counted as `eddi.document.library.reaped{reason=expired|removed}`.
+A user's whole library is deleted when the user is erased ([gdpr-compliance.md](gdpr-compliance.md)).
+Settings: [configuration-reference.md](configuration-reference.md).
 
 ## Best Practices
 

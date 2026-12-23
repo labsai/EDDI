@@ -7,7 +7,9 @@ package ai.labs.eddi.engine.documents;
 import ai.labs.eddi.engine.attachments.DerivedCaps;
 import ai.labs.eddi.engine.attachments.LibraryStoreSupport;
 import ai.labs.eddi.engine.documents.job.DocumentJobLimits;
+import ai.labs.eddi.engine.documents.job.DocumentJobRunLimits;
 import ai.labs.eddi.engine.documents.library.LibraryIdentity;
+import ai.labs.eddi.engine.documents.library.LibraryRetention;
 import ai.labs.eddi.engine.documents.spend.DocumentSpendLimits;
 import ai.labs.eddi.modules.ingestion.extract.PdfWindowReader;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -25,6 +27,7 @@ import java.util.OptionalDouble;
 import java.util.OptionalInt;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 /**
  * The operator properties the documents feature reads at runtime.
@@ -136,7 +139,8 @@ public class DocumentSettings {
      * Pages one window of a large PDF holds
      * ({@code eddi.documents.structure.window-pages}, default 50): the document is
      * opened afresh per window, and a crash loses at most one. Values below 1 fall
-     * back to the default. Explicit settings return the default.
+     * back to the default. Explicit settings with non-null bounds return the
+     * default; null bounds read the deployment configuration.
      */
     public int windowPages() {
         if (bounds != null) {
@@ -167,7 +171,8 @@ public class DocumentSettings {
      * How long one whole read of a large PDF may take, all its windows and passes
      * together ({@code eddi.documents.structure.read-deadline-seconds}, default
      * 600). A turn's read; a background job sets a longer one of its own. Values
-     * below 1 fall back to the default. Explicit settings return the default.
+     * below 1 fall back to the default. Explicit settings with non-null bounds
+     * return the default; null bounds read the deployment configuration.
      */
     public Duration readDeadline() {
         if (bounds != null) {
@@ -328,7 +333,8 @@ public class DocumentSettings {
     /**
      * {@link LibraryIdentity#ALLOW_SELF_ASSERTED}: whether a self-asserted user id
      * may have a library. Anything but {@code true} reads as {@code false};
-     * explicit settings return the default.
+     * Explicit settings with non-null bounds return the default; null bounds read
+     * the deployment configuration.
      */
     public boolean libraryAllowSelfAsserted() {
         if (bounds != null) {
@@ -341,7 +347,8 @@ public class DocumentSettings {
     /**
      * {@link #LIBRARY_ALLOWED_SCOPES}, lower-cased; an unset or blank property is
      * the default (all scopes), unknown names are kept and simply match nothing.
-     * Explicit settings return the default.
+     * Explicit settings with non-null bounds return the default; null bounds read
+     * the deployment configuration.
      */
     public List<String> libraryAllowedScopes() {
         if (bounds != null) {
@@ -432,6 +439,57 @@ public class DocumentSettings {
         }
     }
 
+    // --- WP-4.4b: lexical searchDocument ---
+
+    /** Most {@code searchDocument} calls one LLM task may make in one turn. */
+    public static final String TOOLS_MAX_SEARCHES_PER_TURN = "eddi.documents.tools.max-searches-per-turn";
+
+    /** {@link #TOOLS_MAX_SEARCHES_PER_TURN} unless set. */
+    public static final int DEFAULT_TOOLS_MAX_SEARCHES_PER_TURN = 5;
+
+    /** The most stored bytes one {@code searchDocument} call reads. */
+    public static final String SEARCH_MAX_SCAN_BYTES = "eddi.documents.search.max-scan-bytes";
+
+    /** {@link #SEARCH_MAX_SCAN_BYTES} unless set: 64 MiB. */
+    public static final long DEFAULT_SEARCH_MAX_SCAN_BYTES = 67_108_864L;
+
+    /**
+     * {@link #TOOLS_MAX_SEARCHES_PER_TURN}. A CDI instance reads the deployment's
+     * configuration on every call, and a value that is not a positive number falls
+     * back to the default; explicit settings ({@link #of}, {@link #none}) return
+     * the default.
+     */
+    public int toolsMaxSearchesPerTurn() {
+        if (explicit) {
+            return DEFAULT_TOOLS_MAX_SEARCHES_PER_TURN;
+        }
+        try {
+            return ConfigProvider.getConfig().getOptionalValue(TOOLS_MAX_SEARCHES_PER_TURN, Integer.class).filter(calls -> calls > 0)
+                    .orElse(DEFAULT_TOOLS_MAX_SEARCHES_PER_TURN);
+        } catch (IllegalArgumentException notANumber) {
+            return DEFAULT_TOOLS_MAX_SEARCHES_PER_TURN;
+        }
+    }
+
+    /**
+     * {@link #SEARCH_MAX_SCAN_BYTES}: a search reads stored text until the next
+     * part would take it past this, then reports the pages it covered. A CDI
+     * instance reads the deployment's configuration on every call, and a value that
+     * is not a positive number falls back to the default; explicit settings return
+     * the default.
+     */
+    public long searchMaxScanBytes() {
+        if (explicit) {
+            return DEFAULT_SEARCH_MAX_SCAN_BYTES;
+        }
+        try {
+            return ConfigProvider.getConfig().getOptionalValue(SEARCH_MAX_SCAN_BYTES, Long.class).filter(bytes -> bytes > 0)
+                    .orElse(DEFAULT_SEARCH_MAX_SCAN_BYTES);
+        } catch (IllegalArgumentException notANumber) {
+            return DEFAULT_SEARCH_MAX_SCAN_BYTES;
+        }
+    }
+
     // --- WP-4.3a: background document jobs ---
 
     /**
@@ -466,6 +524,61 @@ public class DocumentSettings {
                 config.getOptionalValue(DocumentJobLimits.MAX_ATTEMPTS, Integer.class).orElse(DocumentJobLimits.DEFAULT_MAX_ATTEMPTS),
                 Duration.ofSeconds(config.getOptionalValue(DocumentJobLimits.HEARTBEAT_STALE_SECONDS, Long.class)
                         .orElse(DocumentJobLimits.DEFAULT_HEARTBEAT_STALE_SECONDS)));
+    }
+
+    // --- WP-4.3b: what one document job may do ---
+
+    /**
+     * One year: a larger {@code max-job-minutes} reads as this, never overflows a
+     * {@link Duration}.
+     */
+    private static final long MAX_JOB_MINUTES_CEILING = 365L * 24 * 60;
+
+    /**
+     * The limits on one running document job
+     * ({@code eddi.documents.processing.max-pages},
+     * {@code .max-pages-per-user-per-day}, {@code .max-job-minutes}). A CDI
+     * instance reads the deployment's configuration on every call; explicit
+     * settings ({@link #of}, {@link #none}) return the built-in defaults. A value
+     * below a limit's minimum reads as the minimum; a value that is not a number
+     * makes every limit fall back to its default, as for {@link #jobLimits()}.
+     */
+    public DocumentJobRunLimits jobRunLimits() {
+        if (bounds != null) {
+            return DocumentJobRunLimits.defaults();
+        }
+        try {
+            Config config = ConfigProvider.getConfig();
+            return new DocumentJobRunLimits(
+                    config.getOptionalValue(DocumentJobRunLimits.MAX_PAGES, Integer.class).orElse(DocumentJobRunLimits.DEFAULT_MAX_PAGES),
+                    config.getOptionalValue(DocumentJobRunLimits.MAX_PAGES_PER_USER_PER_DAY, Long.class)
+                            .orElse(DocumentJobRunLimits.DEFAULT_MAX_PAGES_PER_USER_PER_DAY),
+                    Duration.ofMinutes(Math.min(MAX_JOB_MINUTES_CEILING, config.getOptionalValue(DocumentJobRunLimits.MAX_JOB_MINUTES, Long.class)
+                            .orElse(DocumentJobRunLimits.DEFAULT_MAX_JOB_MINUTES))));
+        } catch (IllegalArgumentException notANumber) {
+            return DocumentJobRunLimits.defaults();
+        }
+    }
+
+    /** {@code eddi.attachments.max-size-bytes} unless set: 20 MB, as the stores. */
+    public static final long DEFAULT_ATTACHMENT_MAX_SIZE_BYTES = 20_971_520L;
+
+    /**
+     * {@code eddi.attachments.max-size-bytes} (WP-4.3b reads it): the largest blob
+     * the attachment stores hold in memory, and so the largest derived file they
+     * accept. A background job keeps each part it stores below it. Explicit
+     * settings return the default.
+     */
+    public long attachmentMaxSizeBytes() {
+        if (bounds != null) {
+            return DEFAULT_ATTACHMENT_MAX_SIZE_BYTES;
+        }
+        try {
+            return ConfigProvider.getConfig().getOptionalValue("eddi.attachments.max-size-bytes", Long.class).filter(bytes -> bytes > 0)
+                    .orElse(DEFAULT_ATTACHMENT_MAX_SIZE_BYTES);
+        } catch (IllegalArgumentException notANumber) {
+            return DEFAULT_ATTACHMENT_MAX_SIZE_BYTES;
+        }
     }
 
     // --- WP-2b.3: ordered blocks, AUTO_EXPAND, extractDocumentImages ---
@@ -519,7 +632,8 @@ public class DocumentSettings {
     /**
      * {@link #ESTIMATE_TOKENS_PER_IMAGE}. A CDI instance reads the deployment's
      * configuration on every call; a negative value or one that is not a number
-     * falls back to the default. Explicit settings return the default.
+     * falls back to the default. Explicit settings with non-null bounds return the
+     * default; null bounds read the deployment configuration.
      */
     public int estimateTokensPerImage() {
         if (bounds != null) {
@@ -536,7 +650,8 @@ public class DocumentSettings {
     /**
      * {@link #TOOLS_MAX_IMAGE_EXTRACTIONS_PER_TURN}. A CDI instance reads the
      * deployment's configuration on every call, and a value that is not a positive
-     * number falls back to the default; explicit settings return the default.
+     * number falls back to the default; explicit settings with non-null bounds
+     * return the default; null bounds read the deployment configuration.
      */
     public int toolsMaxImageExtractionsPerTurn() {
         if (bounds != null) {
@@ -548,5 +663,261 @@ public class DocumentSettings {
         } catch (IllegalArgumentException notANumber) {
             return DEFAULT_TOOLS_MAX_IMAGE_EXTRACTIONS_PER_TURN;
         }
+    }
+
+    // --- WP-8.1: embedded audio files ---
+
+    /** Most embedded files one document read looks at. */
+    public static final String EMBEDDED_FILES_MAX_ENUMERATED = "eddi.documents.embedded-files.max-enumerated";
+
+    /** {@link #EMBEDDED_FILES_MAX_ENUMERATED} unless set. */
+    public static final int DEFAULT_EMBEDDED_FILES_MAX_ENUMERATED = 50;
+
+    /**
+     * Tokens one second of audio is estimated at, when units are fitted into a
+     * budget.
+     */
+    public static final String ESTIMATE_TOKENS_PER_AUDIO_SECOND = "eddi.documents.estimate.tokens-per-audio-second";
+
+    /**
+     * {@link #ESTIMATE_TOKENS_PER_AUDIO_SECOND} unless set: the figure Google
+     * publishes for Gemini (32 tokens per second), the only provider that publishes
+     * one.
+     */
+    public static final int DEFAULT_ESTIMATE_TOKENS_PER_AUDIO_SECOND = 32;
+
+    /**
+     * {@link #EMBEDDED_FILES_MAX_ENUMERATED}: the embedded files — name-tree
+     * entries and file-attachment annotations together — one read lists, and the
+     * most the manifest lists. A CDI instance reads the deployment's configuration
+     * on every call, and a value that is not a positive number falls back to the
+     * default; explicit settings ({@link #of}, {@link #none}) return the default.
+     */
+    public int embeddedFilesMaxEnumerated() {
+        if (explicit) {
+            return DEFAULT_EMBEDDED_FILES_MAX_ENUMERATED;
+        }
+        try {
+            return ConfigProvider.getConfig().getOptionalValue(EMBEDDED_FILES_MAX_ENUMERATED, Integer.class)
+                    .filter(count -> count > 0).orElse(DEFAULT_EMBEDDED_FILES_MAX_ENUMERATED);
+        } catch (IllegalArgumentException notANumber) {
+            return DEFAULT_EMBEDDED_FILES_MAX_ENUMERATED;
+        }
+    }
+
+    /**
+     * {@link #ESTIMATE_TOKENS_PER_AUDIO_SECOND}. A CDI instance reads the
+     * deployment's configuration on every call; a negative value or one that is not
+     * a number falls back to the default. Explicit settings return the default.
+     */
+    public int estimateTokensPerAudioSecond() {
+        if (explicit) {
+            return DEFAULT_ESTIMATE_TOKENS_PER_AUDIO_SECOND;
+        }
+        try {
+            return ConfigProvider.getConfig().getOptionalValue(ESTIMATE_TOKENS_PER_AUDIO_SECOND, Integer.class)
+                    .filter(tokens -> tokens >= 0).orElse(DEFAULT_ESTIMATE_TOKENS_PER_AUDIO_SECOND);
+        } catch (IllegalArgumentException notANumber) {
+            return DEFAULT_ESTIMATE_TOKENS_PER_AUDIO_SECOND;
+        }
+    }
+
+    // --- WP-2b.4: page and region rendering ---
+
+    /** Most renderings one read produces. */
+    public static final String RENDER_MAX_PAGES_PER_WINDOW = "eddi.documents.render.max-pages-per-window";
+
+    /** Default of {@link #RENDER_MAX_PAGES_PER_WINDOW}. */
+    public static final int DEFAULT_RENDER_MAX_PAGES_PER_WINDOW = 30;
+
+    /** Most renderings stored for one document. */
+    public static final String RENDER_MAX_PAGES_PER_DOCUMENT = "eddi.documents.render.max-pages-per-document";
+
+    /** Default of {@link #RENDER_MAX_PAGES_PER_DOCUMENT}. */
+    public static final int DEFAULT_RENDER_MAX_PAGES_PER_DOCUMENT = 300;
+
+    /**
+     * Highest resolution an agent may ask for; the bound on
+     * {@code images.renderDpi} ({@link DocumentBounds}).
+     */
+    public static final String RENDER_MAX_DPI = "eddi.documents.render.max-dpi";
+
+    /** Default of {@link #RENDER_MAX_DPI}. */
+    public static final int DEFAULT_RENDER_MAX_DPI = 200;
+
+    /** How long one read's renders may take. */
+    public static final String RENDER_DEADLINE_SECONDS = "eddi.documents.render.deadline-seconds";
+
+    /** Default of {@link #RENDER_DEADLINE_SECONDS}. */
+    public static final int DEFAULT_RENDER_DEADLINE_SECONDS = 30;
+
+    /**
+     * {@link #RENDER_MAX_PAGES_PER_WINDOW}; a value that is not a positive number
+     * falls back to the default. Explicit settings return the default.
+     */
+    public int renderMaxPagesPerWindow() {
+        return positive(() -> ConfigProvider.getConfig().getOptionalValue(RENDER_MAX_PAGES_PER_WINDOW, Integer.class),
+                DEFAULT_RENDER_MAX_PAGES_PER_WINDOW);
+    }
+
+    /**
+     * {@link #RENDER_MAX_PAGES_PER_DOCUMENT}, as
+     * {@link #renderMaxPagesPerWindow()}.
+     */
+    public int renderMaxPagesPerDocument() {
+        return positive(() -> ConfigProvider.getConfig().getOptionalValue(RENDER_MAX_PAGES_PER_DOCUMENT, Integer.class),
+                DEFAULT_RENDER_MAX_PAGES_PER_DOCUMENT);
+    }
+
+    /**
+     * {@link #RENDER_MAX_DPI}, as {@link #renderMaxPagesPerWindow()}. The save-time
+     * bound on {@code images.renderDpi} reads the same property; this is the
+     * runtime cap, which holds even for settings without bounds.
+     */
+    public int renderMaxDpi() {
+        return positive(() -> ConfigProvider.getConfig().getOptionalValue(RENDER_MAX_DPI, Integer.class), DEFAULT_RENDER_MAX_DPI);
+    }
+
+    /** {@link #RENDER_DEADLINE_SECONDS}, as {@link #renderMaxPagesPerWindow()}. */
+    public Duration renderDeadline() {
+        return Duration.ofSeconds(
+                positive(() -> ConfigProvider.getConfig().getOptionalValue(RENDER_DEADLINE_SECONDS, Integer.class), DEFAULT_RENDER_DEADLINE_SECONDS));
+    }
+
+    // --- WP-8.3: structural tables and exportTable ---
+
+    /**
+     * Whether tables are detected at all: {@code false} turns detection and the
+     * {@code exportTable} tool off for every agent (table text then flows as text,
+     * as before phase 8).
+     */
+    public static final String TABLES_ENABLED = "eddi.documents.tables.enabled";
+
+    /**
+     * The confidence, 0 to 1, a detected table needs to become a table; below it
+     * its text stays text (and its region image goes beside it when
+     * {@code tables.image} asks).
+     */
+    public static final String TABLES_MIN_CONFIDENCE = "eddi.documents.tables.min-confidence";
+
+    /** Default of {@link #TABLES_MIN_CONFIDENCE}. */
+    public static final double DEFAULT_TABLES_MIN_CONFIDENCE = 0.7;
+
+    /** Most {@code exportTable} calls one LLM task may make in one turn. */
+    public static final String TOOLS_MAX_TABLE_EXPORTS_PER_TURN = "eddi.documents.tools.max-table-exports-per-turn";
+
+    /** Default of {@link #TOOLS_MAX_TABLE_EXPORTS_PER_TURN}. */
+    public static final int DEFAULT_TOOLS_MAX_TABLE_EXPORTS_PER_TURN = 3;
+
+    /**
+     * {@link #TABLES_ENABLED}; anything but {@code false} is on. Explicit settings
+     * return on.
+     */
+    public boolean tablesEnabled() {
+        if (explicit) {
+            return true;
+        }
+        try {
+            return ConfigProvider.getConfig().getOptionalValue(TABLES_ENABLED, String.class).map(v -> !"false".equalsIgnoreCase(v.strip()))
+                    .orElse(true);
+        } catch (RuntimeException e) {
+            return true;
+        }
+    }
+
+    /**
+     * {@link #TABLES_MIN_CONFIDENCE}; a value outside 0..1 or not a number falls
+     * back to the default. Explicit settings return the default.
+     */
+    public double tablesMinConfidence() {
+        if (explicit) {
+            return DEFAULT_TABLES_MIN_CONFIDENCE;
+        }
+        try {
+            return ConfigProvider.getConfig().getOptionalValue(TABLES_MIN_CONFIDENCE, Double.class).filter(v -> v >= 0 && v <= 1)
+                    .orElse(DEFAULT_TABLES_MIN_CONFIDENCE);
+        } catch (IllegalArgumentException notANumber) {
+            return DEFAULT_TABLES_MIN_CONFIDENCE;
+        }
+    }
+
+    /**
+     * {@link #TOOLS_MAX_TABLE_EXPORTS_PER_TURN}, as
+     * {@link #renderMaxPagesPerWindow()}.
+     */
+    public int toolsMaxTableExportsPerTurn() {
+        return positive(() -> ConfigProvider.getConfig().getOptionalValue(TOOLS_MAX_TABLE_EXPORTS_PER_TURN, Integer.class),
+                DEFAULT_TOOLS_MAX_TABLE_EXPORTS_PER_TURN);
+    }
+
+    // --- end WP-8.3 ---
+
+    private int positive(Supplier<Optional<Integer>> configured, int fallback) {
+        if (explicit) {
+            return fallback;
+        }
+        try {
+            return configured.get().filter(value -> value > 0).orElse(fallback);
+        } catch (IllegalArgumentException notANumber) {
+            return fallback;
+        }
+    }
+
+    // --- WP-5a.4: library retention ---
+
+    /**
+     * Explicit settings only: whether they allow unlimited library retention
+     * ({@link #withUnlimitedRetention()}); a CDI instance reads the property.
+     */
+    private boolean unlimitedRetention;
+
+    /**
+     * A copy of explicit settings that allows unlimited library retention, as
+     * {@value LibraryRetention#ALLOW_UNLIMITED_PROPERTY}{@code =true} would. For
+     * tests and callers holding explicit settings; a CDI instance is returned
+     * unchanged.
+     */
+    public DocumentSettings withUnlimitedRetention() {
+        if (bounds == null) {
+            return this;
+        }
+        DocumentSettings copy = new DocumentSettings(defaults, bounds, explicit);
+        copy.unlimitedRetention = true;
+        return copy;
+    }
+
+    /**
+     * {@value LibraryRetention#ALLOW_UNLIMITED_PROPERTY}: whether an agent may keep
+     * library documents until they are removed ({@code library.retentionDays: 0}).
+     * A CDI instance reads the deployment's configuration on every call; anything
+     * but {@code true} reads as {@code false}.
+     */
+    public boolean libraryUnlimitedRetentionAllowed() {
+        if (bounds != null) {
+            return unlimitedRetention;
+        }
+        return LibraryRetention.unlimitedAllowed();
+    }
+
+    /**
+     * The retention to store on a document an agent with the resolved
+     * {@code library.retentionDays} saves: {@link LibraryRetention#forDocument}
+     * against the deployment's {@value LibraryRetention#RETENTION_DAYS_PROPERTY}.
+     *
+     * @return the document's own retention, {@code null} for the deployment's
+     */
+    public Integer libraryRetentionFor(Integer designerDays) {
+        return LibraryRetention.forDocument(designerDays, libraryLimits().defaultRetentionDays(), libraryUnlimitedRetentionAllowed());
+    }
+
+    /**
+     * {@value LibraryRetention#REMOVAL_GRACE_DAYS_PROPERTY}: days a soft-removed
+     * library document stays restorable. Explicit settings return the default.
+     */
+    public int libraryRemovalGraceDays() {
+        if (bounds != null) {
+            return LibraryRetention.DEFAULT_REMOVAL_GRACE_DAYS;
+        }
+        return LibraryRetention.removalGraceDays();
     }
 }

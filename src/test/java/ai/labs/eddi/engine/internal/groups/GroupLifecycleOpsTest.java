@@ -26,6 +26,8 @@ import ai.labs.eddi.configs.groups.model.SharedArtifact;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
+import ai.labs.eddi.engine.model.InputData;
+import ai.labs.eddi.engine.attachments.AttachmentSelector;
 import ai.labs.eddi.engine.api.IGroupConversationService;
 import ai.labs.eddi.engine.cluster.lease.IConversationLeaseManager;
 import ai.labs.eddi.engine.cluster.lease.LeaseHandle;
@@ -1293,6 +1295,31 @@ class GroupLifecycleOpsTest {
     }
 
     @Test
+    void continueDiscussion_whoseReReadAfterTheCasFails_handsTheDiscussionBackAsCompleted() throws Exception {
+        var stored = completedGc();
+        var ops = continueOps(stored, new AtomicInteger(), new AtomicReference<String>());
+        // First read (before the CAS) works, the re-read after it throws.
+        when(conversationStore.read("gc-1")).thenReturn(stored).thenThrow(new IResourceStore.ResourceStoreException("store down"));
+
+        assertThrows(IResourceStore.ResourceStoreException.class, () -> ops.continueDiscussion("gc-1", "round three?", null));
+
+        verify(conversationStore).compareAndSetState("gc-1", GroupConversationState.IN_PROGRESS, GroupConversationState.COMPLETED);
+    }
+
+    @Test
+    void continueDiscussion_ofADocumentFromANewerVersion_isRefusedBeforeTheClaim() throws Exception {
+        var stored = completedGc();
+        stored.setSchemaVersion(GroupConversation.CURRENT_SCHEMA_VERSION + 1);
+        var ops = continueOps(stored, new AtomicInteger(), new AtomicReference<String>());
+        when(conversationStore.read("gc-1")).thenReturn(stored);
+
+        assertThrows(GroupDiscussionException.class, () -> ops.continueDiscussion("gc-1", "round three?", null));
+
+        // Nothing was claimed, so there is nothing to hand back and nothing to strand.
+        verify(conversationStore, never()).compareAndSetState(any(), any(), any());
+    }
+
+    @Test
     void continueDiscussion_ofADocumentStoredWithStalePauseState_resetsItBeforeTheRoundRuns() throws Exception {
         // A COMPLETED document written before failConversation cleared these.
         var stored = completedGc();
@@ -1346,6 +1373,72 @@ class GroupLifecycleOpsTest {
         gc.getMemberConversationIds().put(AGENT_A, "member-conv");
         gc.setMemberDisplayNames(Map.of(AGENT_A, "Agent A"));
         return gc;
+    }
+
+    @Test
+    void followUp_ofADocumentFromANewerVersion_isRefusedBeforeTheMemberRuns() throws Exception {
+        var gc = completedGc();
+        gc.setSchemaVersion(GroupConversation.CURRENT_SCHEMA_VERSION + 1);
+        var ops = followUpOps(gc);
+
+        assertThrows(GroupDiscussionException.class, () -> ops.followUpWithMember("gc-1", AGENT_A, "one more?"));
+
+        verify(followUpConversationService, never()).say(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any());
+        // Refused before the claim: nothing to hand back, nothing to strand
+        // IN_PROGRESS.
+        verify(conversationStore, never()).compareAndSetState(any(), any(), any());
+    }
+
+    @Test
+    void followUp_deliversPendingSharesWithTheirHopState_markedOnceProcessed() throws Exception {
+        var gc = completedGc();
+        var shared = AttachmentSelector.wholeFile("6560a1b2c3d4e5f6a7b8c911");
+        GroupAttachmentBinder.addMemberShare(gc, shared, "a.pdf", "application/pdf", 1, "sharer-conv", 1, 1);
+        var ops = followUpOps(gc);
+        doAnswer(inv -> {
+            List<AttachmentSelector> marks = inv.getArgument(3);
+            marks.add(shared);
+            return 1;
+        }).when(followUpFacade).deliverMemberShares(eq(gc), eq("member-conv"), any(), any());
+        var sent = new InputData[1];
+        var snapshot = new SimpleConversationMemorySnapshot();
+        snapshot.setConversationState(ConversationState.READY);
+        doAnswer(inv -> {
+            sent[0] = inv.getArgument(6);
+            inv.getArgument(8, IConversationService.ConversationResponseHandler.class).onComplete(snapshot);
+            return null;
+        }).when(followUpConversationService).say(any(), eq(AGENT_A), eq("member-conv"), any(), any(), any(), any(), anyBoolean(), any());
+
+        ops.followUpWithMember("gc-1", AGENT_A, "one more?");
+
+        assertEquals("1", sent[0].getContext().get("attachmentShareDepthMax").getValue());
+        assertTrue(gc.getMemberShares().getFirst().deliveredTo().contains("member-conv"));
+    }
+
+    @Test
+    void followUp_thatIsSkipped_recordsNoAnswerAndLeavesTheSharesOwed() throws Exception {
+        var gc = completedGc();
+        var shared = AttachmentSelector.wholeFile("6560a1b2c3d4e5f6a7b8c911");
+        GroupAttachmentBinder.addMemberShare(gc, shared, "a.pdf", "application/pdf", 1, "sharer-conv", 1, 1);
+        var ops = followUpOps(gc);
+        doAnswer(inv -> {
+            List<AttachmentSelector> marks = inv.getArgument(3);
+            marks.add(shared);
+            return 1;
+        }).when(followUpFacade).deliverMemberShares(eq(gc), eq("member-conv"), any(), any());
+        var snapshot = new SimpleConversationMemorySnapshot();
+        snapshot.setConversationState(ConversationState.IN_PROGRESS);
+        doAnswer(inv -> {
+            inv.getArgument(8, IConversationService.ConversationResponseHandler.class).onSkipped(snapshot);
+            return null;
+        }).when(followUpConversationService).say(any(), eq(AGENT_A), eq("member-conv"), any(), any(), any(), any(), anyBoolean(), any());
+
+        assertThrows(GroupDiscussionException.class, () -> ops.followUpWithMember("gc-1", AGENT_A, "one more?"));
+
+        assertFalse(gc.getMemberShares().getFirst().deliveredTo().contains("member-conv"));
+        assertTrue(gc.getTranscript().isEmpty(), "neither the question nor an earlier turn's output is recorded");
+        assertEquals(GroupConversationState.COMPLETED, gc.getState());
+        verify(followUpFacade).chargeTeamBudget(gc);
     }
 
     @Test

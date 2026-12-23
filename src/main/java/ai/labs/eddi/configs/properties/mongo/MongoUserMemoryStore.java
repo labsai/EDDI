@@ -5,6 +5,7 @@
 package ai.labs.eddi.configs.properties.mongo;
 
 import ai.labs.eddi.configs.properties.IUserMemoryStore;
+import ai.labs.eddi.configs.properties.UserMemoryWriteRules;
 import ai.labs.eddi.configs.properties.MemorySearchTerms;
 import ai.labs.eddi.configs.properties.model.Properties;
 import ai.labs.eddi.configs.properties.model.Property.Visibility;
@@ -236,9 +237,10 @@ public class MongoUserMemoryStore implements IUserMemoryStore {
     public void deleteProperties(String userId) throws IResourceStore.ResourceStoreException {
         RuntimeUtilities.checkNotNull(userId, FIELD_USER_ID);
         // Delete all global entries for this user — except the GDPR bookkeeping keys,
-        // which only the admin unrestrict path and the erasure cascade may remove.
+        // which only the admin unrestrict path and the erasure cascade may remove,
+        // and a document library's memory cards, which go with their documents.
         memoriesCollection.deleteMany(and(eq(FIELD_USER_ID, userId), eq(FIELD_VISIBILITY, Visibility.global.name()),
-                Filters.not(Filters.regex(FIELD_KEY, RESERVED_KEY_REGEX))));
+                Filters.not(Filters.regex(FIELD_KEY, RESERVED_KEY_REGEX)), ne(FIELD_CATEGORY, UserMemoryWriteRules.DOCUMENT_CATEGORY)));
     }
 
     // === Structured entries ===
@@ -360,13 +362,21 @@ public class MongoUserMemoryStore implements IUserMemoryStore {
                 ? Updates.setOnInsert(FIELD_SOURCE_AGENT_ID, entry.sourceAgentId())
                 : Updates.set(FIELD_SOURCE_AGENT_ID, entry.sourceAgentId());
 
+        // A document card (written only by the library) never clears a stored taint: a
+        // card write with no origin leaves the field as it is, atomically, so a clean
+        // rewrite that read the card before a mail-started one committed cannot
+        // overwrite that taint. Every other write keeps its overwrite semantics.
+        Bson originUpdate = entry.origin() == null && UserMemoryWriteRules.DOCUMENT_CATEGORY.equals(entry.category())
+                ? Updates.combine()
+                : Updates.set(FIELD_ORIGIN, entry.origin());
+
         return Updates.combine(Updates.set(FIELD_VALUE, entry.value()), Updates.set(FIELD_CATEGORY, entry.category()),
                 Updates.set(FIELD_VISIBILITY, entry.visibility().name()), sourceAgentUpdate,
                 Updates.set(FIELD_LAST_WRITER_AGENT_ID, writerOf(entry)),
                 Updates.set(FIELD_GROUP_IDS, entry.groupIds()), Updates.set(FIELD_SOURCE_CONVERSATION_ID, entry.sourceConversationId()),
                 Updates.set(FIELD_CONFLICTED, entry.conflicted()), Updates.set(FIELD_ASSESSMENT, entry.assessment().name()),
                 Updates.set(FIELD_SUPERSEDED_BY, entry.supersededBy()), Updates.set(FIELD_SOURCE_ENTRY_IDS, entry.sourceEntryIds()),
-                Updates.set(FIELD_ORIGIN, entry.origin()),
+                originUpdate,
                 Updates.set(FIELD_UPDATED_AT, now.toString()), Updates.setOnInsert(FIELD_USER_ID, entry.userId()),
                 Updates.setOnInsert(FIELD_KEY, entry.key()),
                 Updates.setOnInsert(FIELD_CREATED_AT, now.toString()), Updates.setOnInsert(FIELD_ACCESS_COUNT, 0));
@@ -498,7 +508,12 @@ public class MongoUserMemoryStore implements IUserMemoryStore {
         return includeTainted ? filter : and(filter, eq(FIELD_ORIGIN, null));
     }
 
-    private List<UserMemoryEntry> visibleEntries(Bson filter, String recallOrder, int maxEntries) {
+    private List<UserMemoryEntry> visibleEntries(Bson visibility, String recallOrder, int maxEntries) {
+        // A document library's memory cards are not recalled as memories: they would
+        // take places in the recall window, and Conversation loads them on their own,
+        // capped, through getEntriesByCategory (WP-5a.3). Same rule as the PostgreSQL
+        // store.
+        Bson filter = and(visibility, ne(FIELD_CATEGORY, UserMemoryWriteRules.DOCUMENT_CATEGORY));
 
         if (!RECALL_ORDER_MOST_ACCESSED.equals(recallOrder)) {
             List<UserMemoryEntry> entries = new ArrayList<>();

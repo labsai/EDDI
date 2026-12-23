@@ -53,11 +53,17 @@ import java.util.Map;
  *            cadence, a HITL resume by somebody other than the owner) has no
  *            teams, so team features fail closed. Never filled from the user
  *            directory's last-seen memberships.
+ * @param credentialsWithheld
+ *            whether the token and connection credentials were taken away by
+ *            {@link #withoutCredentials()}, for a turn no author assembled — so
+ *            a failure names that cause, and nothing falls back to another
+ *            source for the credential, instead of blaming the calling system
+ *            for not sending one.
  *
  * @author ginccc
  */
 public record CallerIdentity(String token, String userId, String origin, Map<String, String> connectionCredentials, boolean admin,
-        List<String> teamSubjects) {
+        List<String> teamSubjects, boolean credentialsWithheld) {
 
     /**
      * Defensive copies, and {@code null} normalised to empty.
@@ -76,6 +82,12 @@ public record CallerIdentity(String token, String userId, String origin, Map<Str
         teamSubjects = teamSubjects == null || teamSubjects.isEmpty()
                 ? List.of()
                 : teamSubjects.stream().filter(subject -> subject != null && !subject.isBlank()).distinct().toList();
+    }
+
+    /** An identity whose credentials, if any, are its own to use. */
+    public CallerIdentity(String token, String userId, String origin, Map<String, String> connectionCredentials, boolean admin,
+            List<String> teamSubjects) {
+        this(token, userId, origin, connectionCredentials, admin, teamSubjects, false);
     }
 
     /** An identity that belongs to no team. */
@@ -111,7 +123,26 @@ public record CallerIdentity(String token, String userId, String origin, Map<Str
      * through a team only the approver is in.
      */
     public CallerIdentity withoutTeamSubjects() {
-        return teamSubjects.isEmpty() ? this : new CallerIdentity(token, userId, origin, connectionCredentials, admin, List.of());
+        return teamSubjects.isEmpty()
+                ? this
+                : new CallerIdentity(token, userId, origin, connectionCredentials, admin, List.of(), credentialsWithheld);
+    }
+
+    /**
+     * This identity with no credential to forward: no bearer token and no
+     * caller-supplied connection credentials. The user id, origin, admin flag and
+     * teams stay, so {@code ${caller:userId}} and access decisions still work.
+     * <p>
+     * For a turn that runs inside an assembly no author vouched for — a group an
+     * editor saved, or an agent called from an editor's pipeline
+     * ({@code CallerTokenChainPolicy}): whoever assembled it decides where the
+     * answer goes, so the chatting user's credentials must not be usable there.
+     */
+    public CallerIdentity withoutCredentials() {
+        if (credentialsWithheld && token == null && connectionCredentials.isEmpty()) {
+            return this;
+        }
+        return new CallerIdentity(null, userId, origin, Map.of(), admin, teamSubjects, true);
     }
 
     /**
@@ -126,7 +157,7 @@ public record CallerIdentity(String token, String userId, String origin, Map<Str
     public String toString() {
         return "CallerIdentity[token=" + (hasToken() ? "<redacted>" : "none") + ", userId=" + userId + ", origin=" + origin
                 + ", connectionCredentials=" + connectionCredentials.size() + ", admin=" + admin + ", teamSubjects="
-                + teamSubjects.size() + "]";
+                + teamSubjects.size() + (credentialsWithheld ? ", credentialsWithheld" : "") + "]";
     }
 
     /** Whether this identity can satisfy a {@code ${caller:token}} reference. */

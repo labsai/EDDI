@@ -168,6 +168,38 @@ class EmailMailboxPollerTest {
     }
 
     @Test
+    @DisplayName("an unlinked mailbox is backed off one poll interval at most, however often it failed, so a link is picked up at once")
+    void mailboxNotLinkedDoesNotEscalate() {
+        Instant past = Instant.now().minus(Duration.ofHours(2));
+        state.recordFailure(ID, 6, past, "NOT_CONNECTED: the mailbox is not linked", past);
+        transport.failure = new MailboxException(MailboxException.Category.NOT_CONNECTED, "the mailbox is not linked", null);
+        int pollSeconds = EmailChannelSettings.from(EmailInboundProcessorTest.integration(Map.of()).getPlatformConfig()).pollSeconds();
+
+        Instant before = Instant.now();
+        assertTrue(poller.poll(ID).failed());
+
+        var recorded = state.read(ID).orElseThrow();
+        assertEquals(7, recorded.failures(), "still counted");
+        assertFalse(recorded.backoffUntil().isAfter(Instant.now().plusSeconds(pollSeconds)),
+                "backed off until " + recorded.backoffUntil() + ", more than one interval after " + before);
+    }
+
+    @Test
+    @DisplayName("the first other failure after a streak of unlinked polls backs off one interval, not by the streak's length")
+    void otherFailureAfterNotConnectedStartsOver() {
+        Instant past = Instant.now().minus(Duration.ofHours(2));
+        state.recordFailure(ID, 1_400, past, "NOT_CONNECTED: the mailbox is not linked", past);
+        transport.failure = new MailboxException(MailboxException.Category.CONNECTION, "connection reset", null);
+        int pollSeconds = EmailChannelSettings.from(EmailInboundProcessorTest.integration(Map.of()).getPlatformConfig()).pollSeconds();
+
+        assertTrue(poller.poll(ID).failed());
+
+        var recorded = state.read(ID).orElseThrow();
+        assertEquals(1, recorded.failures());
+        assertFalse(recorded.backoffUntil().isAfter(Instant.now().plusSeconds(pollSeconds)), "backed off until " + recorded.backoffUntil());
+    }
+
+    @Test
     @DisplayName("any other login failure does not claim the mailbox is unlinked")
     void otherFailureIsNotMailboxNotLinked() {
         EmailOwnerNotifier notifier = mock(EmailOwnerNotifier.class);

@@ -11,6 +11,7 @@ import ai.labs.eddi.engine.memory.ConversationFencedException;
 import ai.labs.eddi.engine.memory.ConversationMemoryTail;
 import ai.labs.eddi.engine.memory.ConversationTooLargeException;
 import ai.labs.eddi.engine.memory.IConversationMemoryStore;
+import ai.labs.eddi.engine.memory.PreviousConversationState;
 import ai.labs.eddi.engine.memory.model.ConversationActivitySummary;
 import ai.labs.eddi.engine.memory.model.ConversationGenerationCandidate;
 import ai.labs.eddi.engine.memory.model.GenerationUpgradeOutcome;
@@ -578,7 +579,8 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
                                     COALESCE(data->'conversationSteps', '[]'::jsonb) || ?::jsonb,
                                 'conversationOutputs',
                                     COALESCE(data->'conversationOutputs', '[]'::jsonb) || ?::jsonb)
-                           || """ + fenceValue + """
+                           || """ + fenceValue + " || " + STORED_A2A_PEER_MARK + """
+
                 WHERE id = ?::uuid AND COALESCE((data->>'_rev')::bigint, 0) = ?
                   AND COALESCE((data->>'_histRev')::bigint, 0) <= ?
                   AND conversation_state NOT IN ('ENDED', 'AWAITING_HUMAN', 'IN_PROGRESS')""";
@@ -684,8 +686,15 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
      * parameter, then the token when {@code fenceToken} is set.
      */
     private static String fencedData(Long fenceToken) {
-        return "((?::jsonb) - '_fence') || " + fenceValue(fenceToken);
+        return "((?::jsonb) - '_fence') || " + fenceValue(fenceToken) + " || " + STORED_A2A_PEER_MARK;
     }
+
+    /**
+     * The stored A2A peer mark, carried over a write of a body that lacks it: the
+     * mark is only ever set, possibly after the writer loaded the conversation.
+     */
+    private static final String STORED_A2A_PEER_MARK = "CASE WHEN data->'a2aPeer' = 'true'::jsonb THEN '{\"a2aPeer\":true}'::jsonb "
+            + "ELSE '{}'::jsonb END";
 
     /** States a say turn's append must never be applied over. */
     private static final Set<String> NON_APPENDABLE_STATES = Set.of(ENDED.name(),
@@ -1247,6 +1256,70 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
             ps.setString(2, conversationState.name());
             ps.setString(3, conversationId);
             ps.executeUpdate();
+        } catch (SQLException e) {
+            throw new RuntimeException("Failed to set conversation state", e);
+        }
+    }
+
+    @Override
+    public void markA2aPeer(String conversationId) {
+        if (!PostgresIds.isStorableId(conversationId)) {
+            return;
+        }
+        ensureSchema();
+        // Matches an unmarked conversation only: a peer's later messages write nothing.
+        String sql = "UPDATE conversation_memories SET data = jsonb_set(data, '{a2aPeer}', 'true'::jsonb) "
+                + "WHERE id = ?::uuid AND data->'a2aPeer' IS DISTINCT FROM 'true'::jsonb";
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, conversationId);
+            ps.executeUpdate();
+        } catch (SQLException e) {
+            throw new RuntimeException("Failed to mark a conversation as an A2A peer's", e);
+        }
+    }
+
+    @Override
+    public boolean isA2aPeer(String conversationId) {
+        if (!PostgresIds.isStorableId(conversationId)) {
+            return false;
+        }
+        ensureSchema();
+        String sql = "SELECT 1 FROM conversation_memories WHERE id = ?::uuid AND data->'a2aPeer' = 'true'::jsonb";
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, conversationId);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next();
+            }
+        } catch (SQLException e) {
+            throw new RuntimeException("Failed to read a conversation's A2A peer mark", e);
+        }
+    }
+
+    /**
+     * One statement: the row is locked by the sub-select, so the state it returns
+     * is the one the update replaced.
+     */
+    @Override
+    public ConversationState swapConversationState(String conversationId, ConversationState conversationState) {
+        if (!PostgresIds.isStorableId(conversationId)) {
+            return null;
+        }
+        ensureSchema();
+        String sql = "WITH previous AS (SELECT id, conversation_state FROM conversation_memories WHERE id = ?::uuid FOR UPDATE) "
+                + "UPDATE conversation_memories c SET conversation_state = ?, "
+                + "data = jsonb_set(c.data, '{conversationState}', to_jsonb(?::text)) "
+                + "FROM previous WHERE c.id = previous.id RETURNING previous.conversation_state";
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, conversationId);
+            ps.setString(2, conversationState.name());
+            ps.setString(3, conversationState.name());
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) {
+                    // Already written: an unknown value must not fail the end after the fact.
+                    return PreviousConversationState.parse(rs.getString(1), conversationId, conversationState);
+                }
+                return null;
+            }
         } catch (SQLException e) {
             throw new RuntimeException("Failed to set conversation state", e);
         }

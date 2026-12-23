@@ -4,14 +4,25 @@
  */
 package ai.labs.eddi.engine.documents.library;
 
+import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.InMemoryAttachmentStore;
 import ai.labs.eddi.engine.documents.DocumentSettings;
+import ai.labs.eddi.engine.documents.job.DocumentJobService;
 import ai.labs.eddi.engine.documents.library.DocumentLibraryService.Caller;
 import ai.labs.eddi.engine.documents.library.DocumentLibraryService.Scope;
+import ai.labs.eddi.engine.documents.library.rest.AddLibraryDocumentRequest;
+import ai.labs.eddi.engine.documents.library.rest.LibraryDocumentView;
+import ai.labs.eddi.engine.documents.library.rest.MoveLibraryDocumentRequest;
+import ai.labs.eddi.engine.documents.library.rest.RestDocumentLibrary;
+import ai.labs.eddi.engine.documents.library.rest.TeamLibraryRestFixture;
+import ai.labs.eddi.engine.documents.library.team.TeamLibrarySettings;
 import ai.labs.eddi.engine.memory.ConversationMemory;
+import ai.labs.eddi.engine.memory.ConversationMemoryUtilities;
+import ai.labs.eddi.engine.memory.IConversationMemoryStore;
 import ai.labs.eddi.engine.memory.MemoryKeys;
 import ai.labs.eddi.engine.memory.model.Attachment;
 import ai.labs.eddi.engine.memory.model.Data;
+import ai.labs.eddi.engine.security.ConversationAccessGuard;
 import ai.labs.eddi.engine.security.ResolutionPrincipal.Provenance;
 import ai.labs.eddi.modules.llm.model.DocumentsConfig;
 import ai.labs.eddi.modules.llm.impl.LibraryToolsAccess;
@@ -19,13 +30,18 @@ import ai.labs.eddi.modules.llm.model.LlmConfiguration;
 import ai.labs.eddi.modules.llm.tools.impl.LibrarySaveTool;
 import ai.labs.eddi.modules.llm.tools.impl.LibraryTools;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import io.quarkus.security.ForbiddenException;
+import jakarta.enterprise.inject.Instance;
+import jakarta.ws.rs.WebApplicationException;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -36,10 +52,14 @@ import java.util.stream.Stream;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /**
- * The library authorization matrix (plan §3.4), path = <b>tool</b>, created by
- * WP-5a.2. REST joins in WP-5a.5, team actors in WP-5b.1/5b.2, MCP in WP-5b.4.
+ * The library authorization matrix (plan §3.4), path = <b>tool</b> (and, in
+ * {@link RestPath}, <b>REST</b>), created by WP-5a.2. REST joins in WP-5a.5,
+ * team actors in WP-5b.1/5b.2, MCP in WP-5b.4.
  * <p>
  * One row per actor × action, read against D§12.2/12.3 for the personal
  * library: only the verified owner reaches their documents; a self-asserted
@@ -52,7 +72,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * <p>
  * Ids are realistic 24-hex ids; mutations recorded in the PR description.
  */
-@DisplayName("Library authorization matrix — tool path")
+@DisplayName("Library authorization matrix — tool and REST paths")
 class DocumentLibraryAuthorizationMatrixTest {
 
     private static final String OWNER_CONV = "64b7f0c2a1d3e4f5a6b7c8d9";
@@ -224,5 +244,261 @@ class DocumentLibraryAuthorizationMatrixTest {
     private static void assertNotFoundWithoutCandidates(String result) {
         assertTrue(result.startsWith("No document of that name is in your library."), result);
         assertFalse(result.contains("mine/"), result);
+    }
+
+    /**
+     * Path = <b>REST</b> (WP-5a.5). Identity is the request's principal: verified
+     * with authorization on; with it off, nobody — unless the operator opted in
+     * with {@code allow-self-asserted} and a principal is still named. Every
+     * refusal is a 404, never a 403. An administrator has no access to a user's
+     * library over REST and cannot move a user's file into their own library,
+     * although the conversation guard admits them to the user's conversation.
+     * Search, move and settings are not REST actions in this version.
+     */
+    @Nested
+    @DisplayName("path REST")
+    class RestPath {
+
+        /** Who asks, over REST. */
+        enum RestActor {
+            SELF_ASSERTED_OWNER("alice", false, false), SELF_ASSERTED_OWNER_OPTED_IN("alice", false, true), VERIFIED_OWNER("alice", true,
+                    false), NON_MEMBER("bob", true, false), ADMINISTRATOR("admin", true, false), TOKEN_LESS(null, true, false);
+
+            final String principal;
+            final boolean authorization;
+            final boolean optIn;
+
+            RestActor(String principal, boolean authorization, boolean optIn) {
+                this.principal = principal;
+                this.authorization = authorization;
+                this.optIn = optIn;
+            }
+        }
+
+        /** What they try, on alice's {@code global} document or alice's upload. */
+        enum RestAction {
+            LIST, READ, DOWNLOAD, ADD, REMOVE, RESTORE
+        }
+
+        /** What happens. */
+        enum RestOutcome {
+            /** Done. */
+            ALLOWED,
+            /** 404, nothing changed. */
+            NOT_FOUND,
+            /** 200 with an empty library: the caller's own, which holds nothing. */
+            NOTHING_LISTED
+        }
+
+        static Stream<Arguments> restMatrix() {
+            List<Arguments> rows = new ArrayList<>();
+            for (RestAction action : RestAction.values()) {
+                rows.add(Arguments.of(RestActor.SELF_ASSERTED_OWNER, action, RestOutcome.NOT_FOUND));
+                rows.add(Arguments.of(RestActor.SELF_ASSERTED_OWNER_OPTED_IN, action, RestOutcome.ALLOWED));
+                rows.add(Arguments.of(RestActor.VERIFIED_OWNER, action, RestOutcome.ALLOWED));
+                RestOutcome stranger = action == RestAction.LIST ? RestOutcome.NOTHING_LISTED : RestOutcome.NOT_FOUND;
+                rows.add(Arguments.of(RestActor.NON_MEMBER, action, stranger));
+                rows.add(Arguments.of(RestActor.ADMINISTRATOR, action, stranger));
+                rows.add(Arguments.of(RestActor.TOKEN_LESS, action, RestOutcome.NOT_FOUND));
+            }
+            return rows.stream();
+        }
+
+        private RestDocumentLibrary rest(RestActor actor) throws Exception {
+            if (actor.optIn) {
+                System.setProperty(LibraryIdentity.ALLOW_SELF_ASSERTED, "true");
+            }
+            ConversationAccessGuard guard = mock(ConversationAccessGuard.class);
+            when(guard.authorizationEnabled()).thenReturn(actor.authorization);
+            when(guard.callerActor(any())).thenReturn(actor.principal);
+            // The real guard: the owner, and any administrator, are admitted; others 403.
+            when(guard.requireExistingConversationOwner(any())).thenAnswer(i -> {
+                if ("alice".equals(actor.principal) || "admin".equals(actor.principal)) {
+                    return "alice";
+                }
+                throw new ForbiddenException("not the owner");
+            });
+            var acting = new ConversationMemory(ACTING_CONV, AGENT, 1, "alice");
+            acting.getCurrentStep().storeData(new Data<>(MemoryKeys.ATTACHMENTS.key(),
+                    List.of(new Attachment("application/pdf", "upload.pdf", 100, NEW_UPLOAD))));
+            IConversationMemoryStore memoryStore = mock(IConversationMemoryStore.class);
+            when(memoryStore.loadConversationMemorySnapshot(ACTING_CONV)).thenReturn(ConversationMemoryUtilities.convertConversationMemory(acting));
+            @SuppressWarnings("unchecked")
+            Instance<IAttachmentStore> stores = mock(Instance.class);
+            when(stores.isResolvable()).thenReturn(true);
+            when(stores.get()).thenReturn(store);
+            @SuppressWarnings("unchecked")
+            Instance<DocumentJobService> jobs = mock(Instance.class);
+            return new RestDocumentLibrary(stores, library, guard, memoryStore, DocumentSettings.of(Map.of(), null), jobs);
+        }
+
+        private static int status(ThrowingCall call) {
+            try {
+                return call.call();
+            } catch (WebApplicationException e) {
+                return e.getResponse().getStatus();
+            }
+        }
+
+        @FunctionalInterface
+        interface ThrowingCall {
+            int call();
+        }
+
+        @ParameterizedTest(name = "{0} × {1} → {2}")
+        @MethodSource("restMatrix")
+        void cell(RestActor actor, RestAction action, RestOutcome expected) throws Exception {
+            RestDocumentLibrary rest = rest(actor);
+            if (action == RestAction.RESTORE) {
+                store.softRemove(LibraryIdentity.ownerKeyOf("alice"), GLOBAL_DOC, Instant.parse("2026-11-01T10:00:00Z"));
+            }
+            boolean allowed = expected == RestOutcome.ALLOWED;
+            int expectedStatus = expected == RestOutcome.NOT_FOUND ? 404 : 200;
+            switch (action) {
+                case LIST -> {
+                    int status = status(() -> {
+                        var page = rest.listDocuments(null, null, null, null, null, null);
+                        List<String> refs = page.items().stream().map(LibraryDocumentView::ref).toList();
+                        assertEquals(allowed, refs.contains(GLOBAL_DOC) && refs.contains(SELF_DOC), refs.toString());
+                        assertEquals(allowed ? 2 : 0, page.total());
+                        return 200;
+                    });
+                    assertEquals(expectedStatus, status);
+                }
+                case READ -> assertEquals(expectedStatus, status(() -> {
+                    assertEquals(GLOBAL_DOC, rest.readDocument(GLOBAL_DOC, null).ref());
+                    return 200;
+                }));
+                case DOWNLOAD -> assertEquals(expectedStatus, status(() -> rest.downloadDocument(GLOBAL_DOC, null, null).getStatus()));
+                case ADD -> {
+                    int status = status(() -> rest.addDocument(new AddLibraryDocumentRequest(ACTING_CONV, NEW_UPLOAD, null, null, null))
+                            .getStatus());
+                    assertEquals(allowed ? 201 : 404, status);
+                    assertEquals(allowed, store.libraryEntries().containsKey(NEW_UPLOAD), "moved only for the owner");
+                }
+                case REMOVE -> {
+                    assertEquals(expectedStatus, status(() -> {
+                        rest.removeDocument(GLOBAL_DOC, null);
+                        return 200;
+                    }));
+                    assertEquals(allowed, store.libraryEntries().get(GLOBAL_DOC).removed());
+                }
+                case RESTORE -> {
+                    assertEquals(expectedStatus, status(() -> {
+                        rest.restoreDocument(GLOBAL_DOC, null);
+                        return 200;
+                    }));
+                    assertEquals(!allowed, store.libraryEntries().get(GLOBAL_DOC).removed());
+                }
+            }
+        }
+    }
+
+    /**
+     * Path REST, team actors (WP-5b.1), against the engineering library: read
+     * against D§12.2. A member lists, reads and downloads; the contributor or an
+     * administrator removes, restores and moves; settings are an administrator's
+     * only; a member adds a file of their own conversation (WP-5b.2), an
+     * administrator outside the team does not. Everyone else — a non-member, a
+     * contributor who left, a self-asserted caller (authorization off makes every
+     * caller an "administrator", which must not count), anyone while the team
+     * library is off — gets the one 404 and changes nothing.
+     */
+    @Nested
+    @DisplayName("path REST, team actors")
+    class TeamRestPath {
+
+        /** Who acts on the engineering library. */
+        enum TeamActor {
+            CONTRIBUTOR("carol", false, true, true, "engineering", "sales"), MEMBER("dave", false, true, true, "engineering",
+                    "sales"), NON_MEMBER("erin", false, true, true, "sales"), CONTRIBUTOR_WHO_LEFT("carol", false, true, true,
+                            "sales"), ADMINISTRATOR("root", true, true, true), SELF_ASSERTED_MEMBER("carol", false, false, true, "engineering",
+                                    "sales"), TEAM_LIBRARY_OFF("carol", false, true, false, "engineering", "sales");
+
+            final String principal;
+            final boolean admin;
+            final boolean authorization;
+            final boolean enabled;
+            final String[] groups;
+
+            TeamActor(String principal, boolean admin, boolean authorization, boolean enabled, String... groups) {
+                this.principal = principal;
+                this.admin = admin;
+                this.authorization = authorization;
+                this.enabled = enabled;
+                this.groups = groups;
+            }
+        }
+
+        /** What it tries, on carol's engineering document. */
+        enum TeamAction {
+            LIST, READ, DOWNLOAD, ADD, REMOVE, RESTORE, MOVE, SETTINGS_READ, SETTINGS_WRITE
+        }
+
+        static Stream<Arguments> teamMatrix() {
+            List<Arguments> rows = new ArrayList<>();
+            for (TeamAction action : TeamAction.values()) {
+                boolean view = action == TeamAction.LIST || action == TeamAction.READ || action == TeamAction.DOWNLOAD;
+                boolean own = action == TeamAction.REMOVE || action == TeamAction.RESTORE || action == TeamAction.MOVE;
+                boolean settings = action == TeamAction.SETTINGS_READ || action == TeamAction.SETTINGS_WRITE;
+                // ADD (WP-5b.2) adds carol's own upload: only a verified member adding a file
+                // of their own conversation; an administrator outside the team does not add.
+                rows.add(Arguments.of(TeamActor.CONTRIBUTOR, action, view || own || action == TeamAction.ADD ? 200 : 404));
+                rows.add(Arguments.of(TeamActor.MEMBER, action, view ? 200 : 404));
+                rows.add(Arguments.of(TeamActor.ADMINISTRATOR, action, view || own || settings ? 200 : 404));
+                rows.add(Arguments.of(TeamActor.NON_MEMBER, action, 404));
+                rows.add(Arguments.of(TeamActor.CONTRIBUTOR_WHO_LEFT, action, 404));
+                // No team path is reached at all.
+                rows.add(Arguments.of(TeamActor.SELF_ASSERTED_MEMBER, action, 404));
+                rows.add(Arguments.of(TeamActor.TEAM_LIBRARY_OFF, action, 404));
+            }
+            return rows.stream();
+        }
+
+        @ParameterizedTest(name = "{0} × {1} → {2}")
+        @MethodSource("teamMatrix")
+        void cell(TeamActor actor, TeamAction action, int expected) throws Exception {
+            TeamLibraryRestFixture f = new TeamLibraryRestFixture();
+            if (action == TeamAction.RESTORE) {
+                f.store.softRemove(TeamLibraryRestFixture.ENG.ownerKey(), TeamLibraryRestFixture.ENG_DOC, Instant.parse("2026-11-01T10:00:00Z"));
+            }
+            f.as(actor.principal, actor.groups);
+            f.admin = actor.admin;
+            f.authorization = actor.authorization;
+            f.teamLibraryEnabled = actor.enabled;
+            RestDocumentLibrary rest = f.rest;
+            String team = "team:engineering";
+            String doc = TeamLibraryRestFixture.ENG_DOC;
+            int status = TeamLibraryRestFixture.status(() -> {
+                switch (action) {
+                    case LIST -> assertTrue(rest.listDocuments(null, null, null, null, null, team).items().stream()
+                            .anyMatch(v -> v.ref().equals(doc)));
+                    case READ -> assertEquals(doc, rest.readDocument(doc, team).ref());
+                    case DOWNLOAD -> assertEquals(200, rest.downloadDocument(doc, null, team).getStatus());
+                    case ADD -> rest.addDocument(new AddLibraryDocumentRequest(TeamLibraryRestFixture.CAROL_CONV, TeamLibraryRestFixture.CAROL_FILE,
+                            null, null, team));
+                    case REMOVE -> rest.removeDocument(doc, team);
+                    case RESTORE -> rest.restoreDocument(doc, team);
+                    case MOVE -> rest.moveDocument(doc, team, new MoveLibraryDocumentRequest("sales"));
+                    case SETTINGS_READ -> rest.readTeamSettings(team);
+                    case SETTINGS_WRITE -> rest.writeTeamSettings(team, new TeamLibrarySettings(null, 10, null, null, false, null));
+                }
+            });
+            assertEquals(expected, status);
+            boolean changed = expected == 200;
+            var entry = f.store.libraryEntries().get(doc);
+            switch (action) {
+                case REMOVE -> assertEquals(changed, entry.removed(), "removed only when allowed");
+                case RESTORE -> assertEquals(!changed, entry.removed(), "restored only when allowed");
+                case MOVE -> assertEquals(changed ? TeamLibraryRestFixture.SALES.ownerKey() : TeamLibraryRestFixture.ENG.ownerKey(),
+                        entry.ownerKey(), "moved only when allowed");
+                case SETTINGS_WRITE -> assertEquals(changed, !f.settingsRows.isEmpty(), "stored only when allowed");
+                case ADD -> assertEquals(changed, f.store.getLibraryEntry(TeamLibraryRestFixture.ENG.ownerKey(), TeamLibraryRestFixture.CAROL_FILE)
+                        .isPresent(), "added only when allowed");
+                default -> {
+                    // Reads change nothing.
+                }
+            }
+        }
     }
 }

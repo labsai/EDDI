@@ -93,6 +93,7 @@
     "newConversation": "محادثة جديدة",
     "endConversation": "إنهاء المحادثة",
     "streaming": "بث",
+    "streamingOffByAgent": "يجيب هذا الوكيل دون بث",
     "thinking": "يفكر...",
     "usingTools": "استخدام الأدوات",
     "connectionError": "خطأ في الاتصال. يرجى المحاولة مرة أخرى.",
@@ -354,6 +355,10 @@
     "fullscreenDescription": "محرر ملء الشاشة. اضغط Escape للإغلاق."
   },
   "secrets": {
+    "hideValue": "إخفاء القيمة",
+    "showValue": "إظهار القيمة",
+    "multiLineValue": "قيمة متعددة الأسطر",
+    "multiLineValueHint": "(يحتفظ بفواصل الأسطر، مثل مفتاح وشهادة PEM)",
     "createTitle": "إضافة Secret",
     "keyNameLabel": "اسم المفتاح",
     "keyNamePlaceholder": "مثال: apiKey, dbPassword",
@@ -1192,6 +1197,7 @@
       "problemRole": "اذكر الدور المسموح له بالتسليم.",
       "problemRuleSubject": "قاعدة القرار {{n}}: الموضوع مطلوب.",
       "problemRuleTarget": "قاعدة القرار {{n}}: اختر أحد الفرق المدرجة أعلاه.",
+      "problemRuleTopN": "قاعدة القرار {{n}}: يتطلب التسليم المرتّب وجود VOTE ضمن أنواع القرار، ورقمًا من 1 إلى 10، و{decision.candidate} ضمن أول 100 حرف من الموضوع.",
       "problemRuleTypes": "قاعدة القرار {{n}}: اختر نوع قرار واحدًا على الأقل.",
       "problemSource": "يجب أن يكون المصدر المقبول {{n}} على الشكل agent:<id> أو group:<id> (معرّف دقيق بلا أحرف بدل).",
       "problemSourceTwice": "المصدر المقبول {{n}} مدرج مرتين.",
@@ -1204,7 +1210,8 @@
       "subjectTemplate": "الموضوع، مثل بحث الحساب: {decision.winner}",
       "targets": "الفرق التي يمكن لهذه المجموعة التسليم إليها",
       "teamPerDay": "على مستوى الفريق في اليوم",
-      "title": "التسليم بين الفرق"
+      "title": "التسليم بين الفرق",
+      "topN": "تسليم أعلى N خيارات تصويتًا (VOTE، 1-10؛ فارغ = الفائز فقط)"
     }
   },
   "feedback": {

@@ -15,7 +15,7 @@ When you receive an erasure request:
 ```bash
 # Via REST API
 curl -X DELETE https://your-eddi-instance/admin/gdpr/{userId} \
-  -H "Authorization: Bearer YOUR_ADMIN_TOKEN"
+  -H "Authorization: Bearer $ADMIN_TOKEN"
 ```
 
 The response carries a count for every store the cascade touches, plus whether
@@ -53,7 +53,7 @@ the cascade actually finished:
 > steps that did not run. Some of the user's data is still there: re-run the
 > erasure and do not report it to the data subject as done. A cascade in which
 > every step succeeded answers **200** with an empty `failedSteps`.
-> Besides the step names above, `failedSteps` can also name `clusterStop`, `erasureTombstone`, `asyncWriteDrain`, `asyncWriteConversations`, `asyncWritePending`, `autoVaultedSecrets`, `deadLetters`, `logBuffer` and a participant by its name (`alerts`, `personalSpaceResources`, `conversationRatings`, `toolQuotas`, `documentSpend`, `documentJobs`, `groupOutcomes`, ...). The dead-letter purge runs in single-node mode too, not only in a cluster.
+> Besides the step names above, `failedSteps` can also name `clusterStop`, `erasureTombstone`, `asyncWriteDrain`, `asyncWriteConversations`, `asyncWritePending`, `autoVaultedSecrets`, `deadLetters`, `logBuffer` and a participant by its name (`alerts`, `personalSpaceResources`, `configurationOwnership`, `conversationRatings`, `toolQuotas`, `documentSpend`, `documentJobs`, `libraryDocuments`, `libraryPendingBlobDeletes`, `groupOutcomes`, ...). The dead-letter purge runs in single-node mode too, not only in a cluster.
 >
 > The step names are `auditRewrite`, `inFlightConversations`, `runningGroupDiscussions`,
 > `userMemories`, `restrictionCache`, `conversationIdLookup`,
@@ -312,7 +312,8 @@ each of their conversations, and every node drains its asynchronous writers — 
     [email-integration.md](email-integration.md#personal-data)). While one cannot
     be deleted, the email ledger step keeps the rows that point at it. The reply
     copies themselves (`email_reply_recipients`) go with the ledger rows. All of it is
-    **permanently deleted**. Each reports under its own step name
+    **permanently deleted**, except the rows of [email send-outs](email-integration.md#personal-data), which are
+    kept with both addresses cleared so that the daily send cap and at-most-once sending hold. Each reports under its own step name
     (`userDirectory`, `workspaceNotifications`, `a2aTasks`, `emailLedger`, `emailSuppressions`, `emailIdentities`).
     The exception is the `groupOutcomes` participant: team outcome events describe a team's work, so
     they are **kept** and the principal that posted one is replaced by the ledger's pseudonym.
@@ -418,6 +419,28 @@ each of their conversations, and every node drains its asynchronous writers — 
     10,000; past that the section says `"truncated": true`. During a rolling upgrade a node of the
     previous release has no `configChanges` participant: re-run such an erasure once every node is
     upgraded. See [Configuration change history](config-change-history.md)
+
+    **Configuration ownership** (`configurationOwnership`) — **pseudonymized** the same way, by the
+    `configurationOwnership` participant, so that a configuration's descriptor does not undo what the
+    change log just did: on every configuration descriptor, current and historic versions and
+    soft-deleted ones alike, on MongoDB (`descriptors`, `descriptors.history`) and PostgreSQL
+    (`resources`, `resources_history`), the erased user as `ownerId`, as a personal space
+    (`spaceId` `user:<id>` becomes `user:<pseudonym>`), as the subject of a share and as the person
+    who granted one is replaced by the keyed pseudonym the change log uses, and `accessIndex` is
+    rebuilt from the result. The configuration stays, and so does everyone else's access to it:
+    administrators still read, edit and deploy it, a team resource stays in its team space, a shared
+    or published one stays shared or published. Only the erased user's own access ends. Rows are
+    rewritten in place, with no new version and no change-log row, and each only while it still
+    holds what the pass read. The pass looks the rows up again until a round rewrites nothing, so a
+    row written while it runs is rewritten when a later look-up sees it; after five rounds that still
+    found work the step fails (`configurationOwnership` in `failedSteps`) and the erasure is to be
+    re-run. The pass does not lock out other writers: **a descriptor written after its last look-up
+    keeps what that write carried, even when the erasure reports success.** That includes an edit,
+    rename, share or delete that started from a copy read before the rewrite and finished after that
+    look-up, which can put the name back on a current or a historic version, and a configuration
+    created for, or shared with, the erased user at that moment. Erase while the user can no longer
+    sign in and nobody is changing their configurations, or run the erasure again afterwards: a
+    repeat rewrites what it finds. The count is `additionalDeleted.configurationOwnership`.
 20. **Agent Health session outcomes** (`agentHealthOutcomes`) — **permanently deleted** by the
     `agentHealthOutcomes` participant: every session row whose user is the erased user. A row holds
     the conversation id, session number, agent and version, origin, times, counts, the session's
@@ -478,10 +501,40 @@ each of their conversations, and every node drains its asynchronous writers — 
     still running (no cluster broadcast is needed). After the cascade it cancels again, then deletes every
     job row the user acts as or requested — finished ones included — and returns their number. Jobs on
     the user's conversation files mostly go earlier: the cascade deletes the files, and with each file its
-    jobs. Nothing requests a job yet in this release. The export lists the user's jobs under `jobs` in the
+    jobs. It also deletes the user's daily page counts (`eddi.documents.processing.max-pages-per-user-per-day`),
+    which count in the same number. The jobs go first, then the counts, and a running job checks after each charge that its own job still exists, taking the charge back (it never creates a row) when it does not, so an in-flight run cannot bring an erased user's count back; for the moment between its charge and the refund a row can exist. The counts carry their day and the sweeper prunes those older than 7 days; a rollback to a release without this ledger leaves the `document_job_pages` rows unpruned and outside erasure until they are dropped by hand. Nothing requests a job yet in this release. The export lists the
+    user's daily page counts under `pagesProcessedPerDay`, and the user's jobs under `jobs` in the
     `documentJobs` section of `additionalData` — state, stages, pages done, cost, attempts, the reason a
     job ended and its timestamps, and the teams of jobs that act as the user — never a storage reference
     or an owner key; at most 1,000, past that the section says `"truncated": true`
+21. **The personal document library** (`libraryDocuments`) — **permanently deleted** by the
+    `libraryDocuments` participant, after the conversation cascade. A file saved to a user's library
+    belongs to the library, not to the conversation it was uploaded to, so the cascade does not reach it;
+    the participant finds the library by the owner key derived from the user id alone (no conversation
+    lookup) and deletes every document, soft-removed ones included, with its derived views (text
+    parts, images, slices), the grants that let conversations read it and the library's quota
+    reservations, and returns the number of documents. Each deletion is announced, which removes the
+    document's background jobs (not durably; `documentJobs` deletes the user's job records itself), its memory card (cards are user memories, so the memory erasure has
+    usually removed them already) and its cached structure. The participant has no in-flight work of its
+    own: document jobs are stopped by `documentJobs`. The export lists the user's documents, removed ones
+    included, under `documents` in the `libraryDocuments` section of `additionalData` — qualified name,
+    title, file name, type, size, pages, scope (`self` / `global`), saved, last opened, removed, retention —
+    with their derived views as `derivedViews`, one line per kind (`kind`, `count`, `totalBytes`):
+    **metadata only, never the bytes**, a storage reference, an owner key or an agent id; at most 1,000
+    documents, past that the section says `"truncated": true`. The documents themselves are downloaded
+    through the library, not through the export. A removed one cannot be downloaded (`404`) until it is
+    restored (`POST /documentlibrary/documents/{ref}/restore`), which is possible only while it is in the
+    removal grace period
+22. **Library bytes still pending in a blob backend** (`libraryPendingBlobDeletes`) — **a failed step
+    while any are pending**. When a blob backend cannot delete an object at once, the record is gone but a
+    tombstone remains, and the store's sweep retries the deletion (after other writes and deletes, and
+    hourly from the [`document-library-reaper`](scheduling.md#document-library-reaper)). This participant runs after
+    `libraryDocuments` and checks how many of the user's library objects still await deletion. If any
+    do, the step **fails**, exactly as the `attachments` step does for a conversation's pending blobs:
+    `failedSteps` names `libraryPendingBlobDeletes` and the erasure is **not** `complete`. It normally
+    also carries a notice saying the sweeper retries them; the notice is left out when the pending count
+    cannot be read at that moment. Re-run the erasure once the sweep has finished; it then
+    reports `0` and completes
 
 #### The erasure guarantee for asynchronously written data
 
@@ -521,7 +574,7 @@ How it holds:
    delete's to remove). A tombstone
    that cannot be written fails the step `erasureTombstone`. On MongoDB every read
    and write of these collections goes to the primary with majority read and write
-   concern, whatever the client's `nearest()` default: a lagging secondary must never
+   concern, named explicitly rather than left to the client default: a lagging secondary must never
    answer "not erased".
 2. **Guarded writes.** A writer asks before writing (`beforeWrite`) and does not store
    the row — an alert then fires without its value or excerpt — when the row's
@@ -812,7 +865,7 @@ bounded queue, rows with the plain user id that are deleted) through all of it.
 
 ```bash
 curl https://your-eddi-instance/admin/gdpr/{userId}/export \
-  -H "Authorization: Bearer YOUR_ADMIN_TOKEN" \
+  -H "Authorization: Bearer $ADMIN_TOKEN" \
   -o user-data.json
 ```
 
@@ -839,6 +892,10 @@ yet every category EDDI erases; what it leaves out is named in `omittedCategorie
   download API
 - Linked OAuth accounts (`connectionGrants`: tenant, connection, status, scopes and
   dates) — never token material
+- The personal document library (`libraryDocuments`: each document's name, title, file name, type,
+  size, pages, scope, saved / last opened / removed times and retention, with its derived views
+  summarised per kind; soft-removed documents included; capped at 1,000) — metadata only, never the
+  bytes, a storage reference or an owner key
 - Agent Health turn rows of the user's conversations (`agentHealthTurns`: conversation, step,
   agent and version, origin, time, cost, tokens, duration, outcome, LLM failure classes, tool and
   guardrail counts, actions; capped at 10,000)
@@ -951,17 +1008,51 @@ freeze their processing without deleting data:
 ```bash
 # Restrict processing
 curl -X POST https://your-eddi-instance/admin/gdpr/{userId}/restrict \
-  -H "Authorization: Bearer YOUR_ADMIN_TOKEN"
+  -H "Authorization: Bearer $ADMIN_TOKEN"
 
 # Check restriction status
 curl https://your-eddi-instance/admin/gdpr/{userId}/restrict \
-  -H "Authorization: Bearer YOUR_ADMIN_TOKEN"
+  -H "Authorization: Bearer $ADMIN_TOKEN"
 # Returns: true/false
 
 # Remove restriction
 curl -X DELETE https://your-eddi-instance/admin/gdpr/{userId}/restrict \
-  -H "Authorization: Bearer YOUR_ADMIN_TOKEN"
+  -H "Authorization: Bearer $ADMIN_TOKEN"
 ```
+
+### User ids that cannot be put in a URL path
+
+Since Quarkus 4.0.2.1 the HTTP layer answers `400` to a path that, after
+percent-decoding (also twice), holds a backslash, a NUL or a `.`/`..` segment, or
+that combines `%2F` with a matrix parameter, before any EDDI code runs, and there
+is no setting to turn that off. A stored user id such as an AD-style
+`DOMAIN\user` (`%5C`) therefore cannot be erased, exported or restricted through
+the `{userId}` routes above. Every operation has a twin that takes the id in a
+JSON **body**, which the path check never inspects. Same role (`eddi-admin`),
+same validation and the same `200`/`207` statuses and result bodies. Audit
+records differ for the two reads: the administrative-action ledger records only
+mutating methods, so the path routes' `GET` export and `GET` restriction status
+leave no record, while their body twins are `POST`s and do (method, path, actor
+and outcome, with the subject pseudonymised; never the body or the raw id). The
+three mutating operations are recorded on both routes, the same way:
+
+| Operation | Path route | Body route (`{"userId": "DOMAIN\\user"}`) |
+|---|---|---|
+| Erase (Art. 17) | `DELETE /admin/gdpr/{userId}` | `POST /admin/gdpr-subject/erase` |
+| Export (Art. 15/20) | `GET /admin/gdpr/{userId}/export` | `POST /admin/gdpr-subject/export` (a read: it changes nothing) |
+| Restrict (Art. 18) | `POST /admin/gdpr/{userId}/restrict` | `POST /admin/gdpr-subject/restrict` |
+| Lift the restriction | `DELETE /admin/gdpr/{userId}/restrict` | `POST /admin/gdpr-subject/unrestrict` |
+| Restriction status | `GET /admin/gdpr/{userId}/restrict` | `POST /admin/gdpr-subject/restriction` |
+
+```bash
+curl -X POST https://your-eddi-instance/admin/gdpr-subject/erase \
+  -H "Authorization: Bearer $ADMIN_TOKEN" -H "Content-Type: application/json" \
+  -d '{"userId": "DOMAIN\\user"}'
+```
+
+The Manager's GDPR page and the MCP large-export fallback message use the body
+routes automatically for such an id. The MCP tools already take the id as an
+argument and are unaffected.
 
 **What happens when restricted:**
 - New conversation creation is blocked → returns **403 Forbidden**

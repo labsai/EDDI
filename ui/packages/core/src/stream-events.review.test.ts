@@ -60,6 +60,7 @@ describe("SSEEventType", () => {
       stream_retracted: true,
       hitl_resume: true,
       approval_required: true,
+      attachment_progress: true,
       done: true,
       error: true,
     };

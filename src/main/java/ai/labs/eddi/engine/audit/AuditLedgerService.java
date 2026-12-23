@@ -141,6 +141,9 @@ public class AuditLedgerService implements UserErasureParticipant {
      */
     static final int MAX_TRACKED_CONVERSATIONS = 50_000;
 
+    /** Re-reads of a pre-warm seed when an eviction pass ran during the read. */
+    private static final int MAX_PREWARM_ATTEMPTS = 3;
+
     /**
      * Cap on how many chain positions are remembered as "consumed but never
      * persisted". Bounded so a permanently broken store cannot turn the attribution
@@ -214,7 +217,9 @@ public class AuditLedgerService implements UserErasureParticipant {
      * as this service always did.
      */
     private AuditKeyring keyring;
-    private final ConcurrentLinkedQueue<AuditEntry> queue = new ConcurrentLinkedQueue<>();
+    // package-private: the eviction ordering test moves an entry the way a flush
+    // does
+    final ConcurrentLinkedQueue<AuditEntry> queue = new ConcurrentLinkedQueue<>();
     /**
      * Tracks {@link #queue}'s length. {@link ConcurrentLinkedQueue#size()} is an
      * O(n) traversal, so it cannot be consulted on every submit to enforce the
@@ -229,6 +234,16 @@ public class AuditLedgerService implements UserErasureParticipant {
      */
     private final List<RejectedEntry> pendingDeadLetters = new ArrayList<>();
     private final ConcurrentHashMap<String, AtomicLong> conversationSequences = new ConcurrentHashMap<>();
+
+    /**
+     * Bumped (under the write lock) before every eviction pass that may drop
+     * counters. {@link #prewarmSequenceCounter} reads the store outside the lock,
+     * so a seed read before an eviction may be stale by the time it is installed:
+     * another submitter can have installed the counter, handed out and flushed
+     * position 0, and had the idle counter evicted in between. A seed is installed
+     * only if this value is unchanged since before the read.
+     */
+    private final AtomicLong evictionEpoch = new AtomicLong();
     /**
      * Chain positions that were handed out but never reached the store, keyed by
      * conversation. See {@link #undeliveredSequences(String)}.
@@ -249,7 +264,15 @@ public class AuditLedgerService implements UserErasureParticipant {
      * Those entries own chain positions that are in neither the queue nor the
      * store, so eviction has to treat their conversations as live.
      */
-    private volatile List<AuditEntry> inFlightBatch = List.of();
+    // package-private: see queue
+    volatile List<AuditEntry> inFlightBatch = List.of();
+
+    /** Test seam: runs once between the first and second eviction scan. */
+    volatile Runnable evictionScanHook;
+
+    boolean tracksSequenceFor(String conversationId) {
+        return conversationSequences.containsKey(conversationId);
+    }
     /**
      * Bumped once per completed {@link #flush()}. The only event that can change
      * whether a counter is evictable, so it is what
@@ -444,7 +467,11 @@ public class AuditLedgerService implements UserErasureParticipant {
             t.setDaemon(true);
             return t;
         });
-        flushExecutor.scheduleAtFixedRate(this::flush, flushIntervalSeconds, flushIntervalSeconds, TimeUnit.SECONDS);
+        // Guarded: a ScheduledExecutorService cancels every later run once one throws,
+        // so
+        // a single failure used to end audit writing until restart while the queue
+        // filled and every further entry was dropped (m01-1).
+        flushExecutor.scheduleAtFixedRate(this::flushGuarded, flushIntervalSeconds, flushIntervalSeconds, TimeUnit.SECONDS);
 
         LOGGER.infov("Audit Ledger initialized (flush every {0}s)", flushIntervalSeconds);
     }
@@ -514,7 +541,9 @@ public class AuditLedgerService implements UserErasureParticipant {
             // entries into a queue nothing will ever drain again, losing them with
             // neither a dead-letter record nor a dropped-counter increment.
             shuttingDown = true;
-            flush(); // Final flush
+            // Guarded: a throw here used to skip the executor shutdown and the
+            // dead-letter drain below, losing every queued entry without a record.
+            flushGuarded(); // Final flush
             flushExecutor.shutdown();
             try {
                 if (!flushExecutor.awaitTermination(5, TimeUnit.SECONDS)) {
@@ -529,7 +558,7 @@ public class AuditLedgerService implements UserErasureParticipant {
             // first. On a healthy store this persists it; on a failing one
             // shuttingDown makes flush() dead-letter it directly, and the drain then
             // finds nothing.
-            flush();
+            flushGuarded();
             // Anything submitted during THAT flush has no flush left — the executor
             // is down and the scheduled task will never run again — so the sink is
             // the only thing between it and silent loss.
@@ -803,10 +832,25 @@ public class AuditLedgerService implements UserErasureParticipant {
             }
             long generation = flushGeneration.get();
 
-            Set<String> retain = new HashSet<>(undelivered.keySet());
-            collectConversationIds(queue, retain);
+            // ORDER MATTERS. A failed flush moves its entries in this order: re-queue (or
+            // record in `undelivered`), THEN clear `inFlightBatch`; it does not take this
+            // lock. So read the in-flight batch FIRST: if it is still set, its
+            // conversations are retained; if it is already clear, the re-queue before the
+            // clear is visible to the scans that follow (volatile read), and the queue is
+            // read next, `undelivered` last. Scanning the queue first let an entry be
+            // re-queued after that scan and the batch cleared before this read, so a
+            // counter whose retry still owned its position was evicted and re-seeded from
+            // an empty store, duplicating the position.
+            Set<String> retain = new HashSet<>();
             collectConversationIds(inFlightBatch, retain);
+            Runnable hook = evictionScanHook;
+            if (hook != null) {
+                hook.run();
+            }
+            collectConversationIds(queue, retain);
+            retain.addAll(undelivered.keySet());
 
+            evictionEpoch.incrementAndGet();
             int before = conversationSequences.size();
             conversationSequences.keySet().removeIf(id -> !retain.contains(id));
             int evicted = before - conversationSequences.size();
@@ -921,9 +965,10 @@ public class AuditLedgerService implements UserErasureParticipant {
      * {@code ConcurrentHashMap} mapping function.
      * <p>
      * Two submitters racing here both compute the same seed and one insert wins, so
-     * the duplicate work is harmless. An eviction that drops the counter
-     * immediately afterwards is harmless too: nothing has been handed out yet, so
-     * the re-seed produces the same number.
+     * the duplicate work is harmless. An eviction that runs <em>between the read
+     * and the install</em> is not: the seed may predate a position another
+     * submitter handed out and flushed, so the install checks
+     * {@link #evictionEpoch} and re-reads when it moved.
      */
     private void prewarmSequenceCounter(String conversationId) {
         if (conversationId == null || conversationId.isBlank() || !auditStore.supportsSequence()) {
@@ -936,13 +981,45 @@ public class AuditLedgerService implements UserErasureParticipant {
             return;
         }
         try {
-            long seed = seedSequence(conversationId);
-            conversationSequences.computeIfAbsent(conversationId, id -> new AtomicLong(seed));
+            // The store read runs on no lock; the install runs under the read lock, which
+            // eviction's write lock excludes. If an eviction pass ran since before the
+            // read, the seed may predate a position another submitter handed out and had
+            // evicted, so it is read again. An absent counter with an unchanged epoch
+            // means nobody has allocated for this conversation since the read.
+            for (int attempt = 0; attempt < MAX_PREWARM_ATTEMPTS; attempt++) {
+                long epoch = evictionEpoch.get();
+                long seed = seedSequence(conversationId);
+                if (installSeedIfNoEviction(conversationId, epoch, seed)) {
+                    return;
+                }
+            }
+            // Left unseeded: nextSequence re-seeds under the read lock, where no eviction
+            // can interleave.
         } catch (Exception e) {
             // Left unseeded on purpose: nextSequence retries and, if that fails too,
             // records the entry as UNSEQUENCED rather than guessing a position.
             LOGGER.warnv("Could not pre-seed audit sequence for conversation {0}: {1}", sanitize(conversationId), e.getMessage());
         }
+    }
+
+    /**
+     * Installs {@code seed} as the conversation's counter, under the read lock that
+     * eviction's write lock excludes, unless an eviction pass ran since
+     * {@code epoch} was read. Returns whether the epoch was unchanged (the counter
+     * is then present, installed here or by a racing submitter).
+     */
+    private boolean installSeedIfNoEviction(String conversationId, long epoch, long seed) {
+        boolean unchanged;
+        sequenceLock.readLock().lock();
+        try {
+            unchanged = evictionEpoch.get() == epoch;
+            if (unchanged) {
+                conversationSequences.computeIfAbsent(conversationId, id -> new AtomicLong(seed));
+            }
+        } finally {
+            sequenceLock.readLock().unlock();
+        }
+        return unchanged;
     }
 
     /**
@@ -970,8 +1047,13 @@ public class AuditLedgerService implements UserErasureParticipant {
         // recorded unsequenced. The flag is cleared for this one read and restored.
         boolean interrupted = Thread.interrupted();
         try {
-            long max = auditStore.maxSequence(conversationId);
-            return max >= 0 ? max + 1 : auditStore.countByConversation(conversationId);
+            long max = auditStore.maxSequenceOrNoEntries(conversationId);
+            if (max >= 0) {
+                return max + 1;
+            }
+            // No row at all (a new conversation): the count could only say 0, so it
+            // is not read. Rows without a sequence still seed from the count.
+            return max == IAuditStore.NO_ENTRIES ? 0 : auditStore.countByConversation(conversationId);
         } finally {
             if (interrupted) {
                 Thread.currentThread().interrupt();
@@ -985,6 +1067,19 @@ public class AuditLedgerService implements UserErasureParticipant {
     // synchronized: the scheduled writer thread and the @PreDestroy final flush
     // can otherwise poll interleaved halves of the queue into two batches, and
     // `inFlightBatch` below would only describe one of them.
+    /**
+     * {@link #flush()} for the scheduler: whatever escapes it is logged, never
+     * thrown, because one throw would cancel every later scheduled run.
+     */
+    void flushGuarded() {
+        try {
+            flush();
+        } catch (Throwable t) {
+            LOGGER.errorf(t, "Audit flush failed (a scheduled run retries; at shutdown what is left goes to the dead-letter sink): %s",
+                    t.getMessage());
+        }
+    }
+
     synchronized void flush() {
         // Fresh records first: the held backlog does synchronous sink I/O, so it is
         // offered after this flush's entries, and only the entries held before this
@@ -1017,7 +1112,7 @@ public class AuditLedgerService implements UserErasureParticipant {
                 queueSize.decrementAndGet();
                 // Again at drain time: an entry queued before the erasure and flushed
                 // after the store-side pseudonymisation would otherwise land raw.
-                batch.add(pseudonymiseIfErased(entry, true));
+                batch.add(pseudonymiseOnDrain(entry));
             }
             inFlightBatch = batch;
         } finally {
@@ -1509,9 +1604,12 @@ public class AuditLedgerService implements UserErasureParticipant {
      * legacy key is declared for a signature in the form 6.7.0 and earlier wrote)
      * is {@link AuditVerificationStatus#AGENT_SIGNATURE_MISSING},
      * {@link AuditVerificationStatus#AGENT_KEY_REVOKED} or
-     * {@link AuditVerificationStatus#AGENT_KEY_UNAVAILABLE}. An unsigned entry is
-     * only looked at while {@code eddi.audit.agent-signing-enabled} is on: with it
-     * off, no entry is expected to carry a signature.
+     * {@link AuditVerificationStatus#AGENT_KEY_UNAVAILABLE}; one that verifies
+     * under a key the agent has superseded since, or one weaker than the minimum
+     * signature algorithm now in force, is
+     * {@link AuditVerificationStatus#AGENT_KEY_LEGACY}. An unsigned entry is only
+     * looked at while {@code eddi.audit.agent-signing-enabled} is on: with it off,
+     * no entry is expected to carry a signature.
      *
      * @param entry
      *            a stored entry, as read back from {@link IAuditStore}
@@ -1532,7 +1630,21 @@ public class AuditLedgerService implements UserErasureParticipant {
      */
     private AuditVerificationStatus withAgentSignature(AuditEntry entry, AuditVerificationStatus hmacStatus) {
         boolean hmacVerified = hmacStatus == AuditVerificationStatus.VALID || hmacStatus == AuditVerificationStatus.VALID_RECOVERED;
-        if (!hmacVerified || agentSigner == null || entry.agentSignature() == null && !agentSigningEnabled) {
+        // Before the entry is touched: a null entry has no verified HMAC and stays
+        // INVALID.
+        if (!hmacVerified || agentSigner == null) {
+            return hmacStatus;
+        }
+        // A signature an erasure dropped is checked like one the row still carries, so
+        // with new signing off too: that setting only stops new signatures.
+        Map<?, ?> marker = entry.agentSignature() == null ? retainedSignatureMarker(entry) : null;
+        if (marker != null) {
+            AuditVerificationStatus retained = retainedSignatureStatus(entry, marker);
+            if (retained != null) {
+                return retained;
+            }
+        }
+        if (entry.agentSignature() == null && !agentSigningEnabled) {
             return hmacStatus;
         }
         // The agent signature covers the HMAC, so it is only worth checking on an entry
@@ -1543,6 +1655,33 @@ public class AuditLedgerService implements UserErasureParticipant {
             case MISSING -> AuditVerificationStatus.AGENT_SIGNATURE_MISSING;
             case KEY_REVOKED -> AuditVerificationStatus.AGENT_KEY_REVOKED;
             case KEY_UNAVAILABLE -> AuditVerificationStatus.AGENT_KEY_UNAVAILABLE;
+            case KEY_LEGACY -> AuditVerificationStatus.AGENT_KEY_LEGACY;
+        };
+    }
+
+    /**
+     * The verdict of a redacted row from the signature its marker retained: the
+     * agent's signature over the HMAC the row had before the erasure, checked by
+     * the same rules as one still on the row. The marker alone proves nothing —
+     * whoever holds the audit HMAC key can write any marker — but that key does not
+     * make this signature.
+     *
+     * @return the verdict, or {@code null} when the retained signature is of a
+     *         current key, which vouches for nothing on the redacted row: an
+     *         erasure signs such a row afresh, so it is judged as the unsigned row
+     *         it is
+     */
+    private AuditVerificationStatus retainedSignatureStatus(AuditEntry entry, Map<?, ?> marker) {
+        if (!(marker.get(MARKER_ORIGINAL_HMAC) instanceof String originalHmac)
+                || !(marker.get(MARKER_ORIGINAL_AGENT_SIGNATURE) instanceof String signature)) {
+            return AuditVerificationStatus.AGENT_SIGNATURE_INVALID;
+        }
+        return switch (agentSigner.verify(entry.withHmac(originalHmac).withAgentSignature(signature))) {
+            case KEY_LEGACY -> AuditVerificationStatus.AGENT_KEY_LEGACY;
+            case INVALID -> AuditVerificationStatus.AGENT_SIGNATURE_INVALID;
+            case KEY_REVOKED -> AuditVerificationStatus.AGENT_KEY_REVOKED;
+            case KEY_UNAVAILABLE -> AuditVerificationStatus.AGENT_KEY_UNAVAILABLE;
+            case VALID, NOT_SIGNED, MISSING -> null;
         };
     }
 
@@ -1895,6 +2034,40 @@ public class AuditLedgerService implements UserErasureParticipant {
     }
 
     /**
+     * {@link #pseudonymiseIfErased} for the drain loop of {@link #flush}, where
+     * nothing may be thrown: the entries polled before this one are in neither the
+     * queue nor the store yet, so a throw there lost the whole batch in hand,
+     * unrecorded. Re-signing a redacted entry verifies it first, and that can throw
+     * (a signing agent's key cannot be read). Such an entry lands redacted and
+     * unsealed, with no verdict recorded — what the stored-row sweep does with a
+     * row it cannot verify — and is counted as kept unverified. Never raw: that
+     * would store an erased user's content.
+     * <p>
+     * Only here. A held dead letter that cannot be prepared stays held and is
+     * prepared again on the next flush ({@link #retryPendingDeadLetters}), which
+     * the throwing form is for.
+     */
+    AuditEntry pseudonymiseOnDrain(AuditEntry entry) {
+        try {
+            return pseudonymiseIfErased(entry, true);
+        } catch (RuntimeException e) {
+            if (!erasureApplies(entry)) {
+                // Not a failure of the rewrite: nothing here knows what to store instead.
+                throw e;
+            }
+            String key = erasureKey(entry.userId());
+            AuditEntry rewritten = entry.withUserId(pseudonymForErasure(key));
+            if (!redactContentOnErasure || isComplianceRecord(entry)) {
+                return rewritten;
+            }
+            LOGGER.warnf("Could not verify or re-sign a queued audit entry while redacting it for an erasure; it is stored redacted "
+                    + "and unsealed: %s", e.getMessage());
+            drainCountsFor(key).keptUnverified().incrementAndGet();
+            return rewritten.withPayload(redactionMarker(entry.hmac(), null), null, null, null);
+        }
+    }
+
+    /**
      * Whether an erasure applies to entries of {@code userId} right now: one
      * started on this node within {@link #ERASED_USER_REWRITE_WINDOW}, or announced
      * by another.
@@ -1938,9 +2111,13 @@ public class AuditLedgerService implements UserErasureParticipant {
         // stored row before it is re-signed, and the marker records the verdict that
         // was actually observed — never VALID on trust.
         AuditVerificationStatus before = entry.hmac() != null ? verifyHmac(entry, newRecoveryBudget()) : null;
-        AuditEntry redacted = rewritten.withPayload(redactionMarker(entry.hmac(), before), null, null, null);
         boolean verified = before == AuditVerificationStatus.VALID || before == AuditVerificationStatus.VALID_RECOVERED;
-        AuditEntry prepared = verified ? reseal(redacted) : redacted;
+        // Before the marker is built: it records what becomes of the agent signature,
+        // and it is part of what the new HMAC covers.
+        AuditVerificationStatus agentBefore = verified ? agentSignatureStatus(entry) : null;
+        AuditEntry prepared = verified
+                ? redactAndReseal(entry, rewritten, before, agentBefore)
+                : rewritten.withPayload(redactionMarker(entry.hmac(), before), null, null, null);
         DrainCounts counts = drainCountsFor(key);
         (verified ? counts.resealed() : counts.keptUnverified()).incrementAndGet();
         return prepared;
@@ -2119,10 +2296,13 @@ public class AuditLedgerService implements UserErasureParticipant {
                     }
                     AuditVerificationStatus before = verifyHmac(entry, budget);
                     boolean verified = before == AuditVerificationStatus.VALID || before == AuditVerificationStatus.VALID_RECOVERED;
-                    AuditEntry rewritten = entry.withUserId(target).withPayload(redactionMarker(entry.hmac(), before), null, null, null);
+                    AuditEntry rewritten;
                     if (verified && isSigningEnabled()) {
                         try {
-                            rewritten = reseal(rewritten);
+                            // Before the marker is built: it records what becomes of the agent
+                            // signature, and it is part of what the new HMAC covers.
+                            AuditVerificationStatus agentBefore = agentSignatureStatus(entry);
+                            rewritten = redactAndReseal(entry, entry.withUserId(target), before, agentBefore);
                         } catch (RuntimeException e) {
                             // Agent verification hit a store failure: leave the row untouched
                             // (count it failed) rather than rewrite it without its signature.
@@ -2132,6 +2312,8 @@ public class AuditLedgerService implements UserErasureParticipant {
                             stayInFilter++;
                             continue;
                         }
+                    } else {
+                        rewritten = entry.withUserId(target).withPayload(redactionMarker(entry.hmac(), before), null, null, null);
                     }
                     boolean replaced;
                     try {
@@ -2360,34 +2542,77 @@ public class AuditLedgerService implements UserErasureParticipant {
      * Nor does it sign a row whose old signature nothing could check
      * ({@link AuditVerificationStatus#AGENT_KEY_UNAVAILABLE}): any Base64 in the
      * plain form 6.7.0 and earlier wrote would otherwise become a genuine
-     * signature.
+     * signature. Nor does a superseded key sign the redacted row, whether or not
+     * its private half is still in the vault; a key that is only below the minimum
+     * algorithm does, as it signs new entries of a deployed version. Whenever the
+     * row ends up without the signature it had, {@link #redactAndReseal} records
+     * that signature in the marker.
+     *
+     * @param agentStatus
+     *            what {@link #agentSignatureStatus} found for the row before it was
+     *            redacted. Computed by the caller, once, because the marker it
+     *            builds first records it
      */
-    AuditEntry reseal(AuditEntry entry) {
+    AuditEntry reseal(AuditEntry entry, AuditVerificationStatus agentStatus) {
         AuditHmac.SigningKey signingKey = keyring != null ? keyring.signingKey() : null;
         if (signingKey == null) {
             return entry;
         }
         AuditEntry resealed = entry.withHmac(AuditHmac.computeHmac(entry, signingKey));
-        // A store failure while checking the old signature propagates: the signature
-        // may
-        // be the finding, it covers the old HMAC and cannot be restored onto the new
-        // one, so rewriting the row without it would erase that evidence for a
-        // transient
-        // outage. The row stays as it was and the erasure can be retried.
-        AuditVerificationStatus agentStatus = withAgentSignature(entry, AuditVerificationStatus.VALID);
         return switch (agentStatus) {
             case AGENT_SIGNATURE_INVALID, AGENT_SIGNATURE_MISSING -> resealed;
             // Nothing could check the old signature, so nothing shows the agent vouched
             // for the row: it is dropped, being over the old HMAC, and not made afresh.
             case AGENT_KEY_UNAVAILABLE -> resealed.withAgentSignature(null);
+            // A legacy key's signature did verify. A superseded key signs nothing new;
+            // a key that is only below the minimum algorithm signs on, as it does for
+            // new entries, so no verdict rests on a minimum that can be lowered again.
+            case AGENT_KEY_LEGACY -> agentSigner.involvesSupersededKey(entry)
+                    ? resealed.withAgentSignature(null)
+                    : signAsAgent(resealed.withAgentSignature(null));
             default -> signAsAgent(resealed.withAgentSignature(null));
         };
     }
 
     /**
+     * {@code renamed} with its content replaced by the redaction marker and
+     * re-signed. When that leaves it without the agent signature {@code original}
+     * carried, the marker records the signature itself, next to the HMAC it covers,
+     * so that verification can still check it.
+     */
+    private AuditEntry redactAndReseal(AuditEntry original, AuditEntry renamed, AuditVerificationStatus before,
+                                       AuditVerificationStatus agentBefore) {
+        AuditEntry resealed = reseal(renamed.withPayload(redactionMarker(original.hmac(), before), null, null, null), agentBefore);
+        AuditHmac.SigningKey signingKey = keyring != null ? keyring.signingKey() : null;
+        if (original.agentSignature() == null || resealed.agentSignature() != null || signingKey == null) {
+            return resealed;
+        }
+        Map<String, Object> marker = redactionMarker(original.hmac(), before);
+        recordDroppedSignature(marker, original.agentSignature(), agentBefore);
+        AuditEntry recorded = renamed.withPayload(marker, null, null, null).withAgentSignature(null);
+        return recorded.withHmac(AuditHmac.computeHmac(recorded, signingKey));
+    }
+
+    /**
+     * The agent-signature half of a verification, for a row whose HMAC verified:
+     * {@link AuditVerificationStatus#VALID} when the signature verifies or none is
+     * expected, otherwise the agent-signature status.
+     * <p>
+     * A store failure propagates: the signature may be the finding, it covers the
+     * old HMAC and cannot be restored onto the new one, so rewriting the row
+     * without it would erase that evidence for a transient outage. The row stays as
+     * it was and the erasure can be retried.
+     */
+    private AuditVerificationStatus agentSignatureStatus(AuditEntry entry) {
+        return withAgentSignature(entry, AuditVerificationStatus.VALID);
+    }
+
+    /**
      * The map that replaces a redacted entry's {@code input}. It names the HMAC the
      * row carried before, so an auditor holding an earlier copy of the row can
-     * match the two, and the verification result at the time of redaction.
+     * match the two, and the verification result at the time of redaction. The
+     * marker is inside the payload the new HMAC covers. When the reseal drops the
+     * row's agent signature, {@link #recordDroppedSignature} adds it.
      */
     private static Map<String, Object> redactionMarker(String originalHmac, AuditVerificationStatus before) {
         var details = new LinkedHashMap<String, Object>();
@@ -2395,7 +2620,7 @@ public class AuditLedgerService implements UserErasureParticipant {
         details.put("redactedAt", Instant.now().truncatedTo(AuditHmac.SIGNED_TIMESTAMP_PRECISION).toString());
         details.put("redactedFields", List.of("input", "output", "llmDetail", "toolCalls"));
         if (originalHmac != null) {
-            details.put("originalHmac", originalHmac);
+            details.put(MARKER_ORIGINAL_HMAC, originalHmac);
         }
         if (before != null) {
             details.put("integrityBeforeRedaction", before.name());
@@ -2404,6 +2629,54 @@ public class AuditLedgerService implements UserErasureParticipant {
         marker.put(REDACTION_MARKER_KEY, details);
         return marker;
     }
+
+    /**
+     * Adds to {@code marker} the agent signature the redaction drops, what its
+     * check found and why it is gone. The signature covers the HMAC the marker
+     * names, so it remains checkable; it carries no personal data.
+     */
+    @SuppressWarnings("unchecked")
+    static void recordDroppedSignature(Map<String, Object> marker, String signature, AuditVerificationStatus agentBefore) {
+        var details = (Map<String, Object>) marker.get(REDACTION_MARKER_KEY);
+        details.put(MARKER_AGENT_SIGNATURE_BEFORE, agentBefore.name());
+        details.put(MARKER_AGENT_SIGNATURE_DROPPED, agentSignatureDropReason(agentBefore));
+        details.put(MARKER_ORIGINAL_AGENT_SIGNATURE, signature);
+    }
+
+    /**
+     * Why {@link #reseal} left a redacted row without the agent signature it
+     * carried, which covered the HMAC the redaction replaced.
+     */
+    static String agentSignatureDropReason(AuditVerificationStatus agentBefore) {
+        if (agentBefore == AuditVerificationStatus.AGENT_KEY_LEGACY) {
+            return "It verified under a legacy key and no new signature was made: a superseded key signs nothing new.";
+        }
+        if (agentBefore == AuditVerificationStatus.AGENT_KEY_UNAVAILABLE) {
+            return "It could not be checked: the key that made it is no longer available.";
+        }
+        return "It covered the HMAC this redaction replaced, and no new signature could be made.";
+    }
+
+    /**
+     * The marker of a redacted row that records a dropped agent signature, or
+     * {@code null}.
+     */
+    private static Map<?, ?> retainedSignatureMarker(AuditEntry entry) {
+        return entry.input() != null && entry.input().get(REDACTION_MARKER_KEY) instanceof Map<?, ?> marker
+                && marker.containsKey(MARKER_ORIGINAL_AGENT_SIGNATURE) ? marker : null;
+    }
+
+    /** Marker field: the HMAC the row had before the redaction. */
+    static final String MARKER_ORIGINAL_HMAC = "originalHmac";
+
+    /** Marker field: what the agent-signature check found before redaction. */
+    static final String MARKER_AGENT_SIGNATURE_BEFORE = "agentSignatureBeforeRedaction";
+
+    /** Marker field: why the redaction dropped the agent signature. */
+    static final String MARKER_AGENT_SIGNATURE_DROPPED = "agentSignatureDropped";
+
+    /** Marker field: the dropped agent signature, over the original HMAC. */
+    static final String MARKER_ORIGINAL_AGENT_SIGNATURE = "originalAgentSignature";
 
     /** Whether an entry already carries the redaction marker. */
     public static boolean isRedacted(AuditEntry entry) {

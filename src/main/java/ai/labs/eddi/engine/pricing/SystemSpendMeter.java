@@ -7,6 +7,7 @@ package ai.labs.eddi.engine.pricing;
 import ai.labs.eddi.engine.documents.spend.DocumentSpendGate;
 import ai.labs.eddi.engine.internal.groups.GroupCostLedger;
 import ai.labs.eddi.configs.groups.model.GroupConversation;
+import ai.labs.eddi.engine.org.OrgQuotaKeys;
 import ai.labs.eddi.engine.tenancy.TenantQuotaService;
 import ai.labs.eddi.engine.tenancy.model.QuotaCheckResult;
 import ai.labs.eddi.modules.llm.pricing.ModelPriceResolver;
@@ -227,9 +228,20 @@ public class SystemSpendMeter {
             }
         }
         if (positive) {
-            chargeTenant(new Pending(owner.tenantId(), SpendEvent.Kind.DOCUMENT, owner.userId(), null, null, detail, usd, priced.unpricedCalls(),
+            // The key the gate admitted and will release against: an owner without an
+            // explicit
+            // tenant resolves to the bound org's key (OrgQuotaKeys), not the deployment
+            // default, and is resolved HERE so a carried charge keeps it on retry.
+            chargeTenant(new Pending(chargeTenantOf(owner), SpendEvent.Kind.DOCUMENT, owner.userId(), null, null, detail, usd, priced.unpricedCalls(),
                     asLong(usage, "inputTokens"), asLong(usage, "outputTokens")), "Document work " + sanitize(key));
         }
+    }
+
+    private String chargeTenantOf(SpendOwner owner) {
+        if (owner.tenantId() != null || tenantQuotaService == null) {
+            return owner.tenantId();
+        }
+        return OrgQuotaKeys.current(tenantQuotaService.getDefaultTenantId());
     }
 
     /**

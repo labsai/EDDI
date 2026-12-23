@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.integrations.email;
 
+import ai.labs.eddi.engine.org.OrgJobs;
 import ai.labs.eddi.configs.channels.model.EmailChannelSettings;
 import ai.labs.eddi.configs.channels.model.EmailControl;
 import ai.labs.eddi.engine.mail.SmimeCertificateCheck;
@@ -15,6 +16,8 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
 import java.time.Instant;
+import java.util.HashSet;
+import java.util.Set;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
@@ -52,6 +55,10 @@ public class EmailSmimeCertificateMonitor {
     @Scheduled(every = "${eddi.email.smime.check-interval:24h}", delayed = "2m", identity = "email-smime-certificate-check",
                concurrentExecution = Scheduled.ConcurrentExecution.SKIP)
     void scheduled() {
+        OrgJobs.run("job:EmailSmimeCertificateMonitor.scheduled", () -> scheduledBound());
+    }
+
+    private void scheduledBound() {
         check(Instant.now());
     }
 
@@ -69,11 +76,13 @@ public class EmailSmimeCertificateMonitor {
             LOGGER.warnf("S/MIME certificate check: the email integrations could not be listed: %s", e.getMessage());
             return 0;
         }
+        Set<String> signingIntegrations = new HashSet<>();
         for (EmailIntegration integration : integrations) {
             EmailChannelSettings settings = integration.settings();
             if (settings.smimeConnection() == null || settings.smimeSign() == EmailControl.SignMode.FALSE) {
                 continue;
             }
+            signingIntegrations.add(integration.id());
             checked++;
             String name = integration.configuration().getName();
             try {
@@ -95,6 +104,8 @@ public class EmailSmimeCertificateMonitor {
                 LOGGER.warnf("Email integration %s: the S/MIME certificate check failed: %s", sanitize(integration.id()), e.getMessage());
             }
         }
+        // An integration deleted, or that stopped signing, since the last scan.
+        metrics.retainCertificateDaysLeft(signingIntegrations);
         return checked;
     }
 }

@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.engine.events;
 
+import ai.labs.eddi.engine.org.OrgPropagation;
+
 /**
  * CDI event fired when a regular (1:1) conversation's pause for human approval
  * has been <b>durably committed</b> — the conversation is
@@ -25,6 +27,17 @@ package ai.labs.eddi.engine.events;
  *            the paused conversation
  * @param pauseId
  *            the pause's id ({@code HitlDecision.pauseIdOf(hitlPausedAt)})
+ * @param org
+ *            the org binding of the thread that fired the event. An async
+ *            observer runs on another thread, which the engine does not bind,
+ *            so an observer that reads org-scoped data runs its work through
+ *            {@link OrgPropagation.Captured#call}. A constructor without it
+ *            captures the binding current at construction, which is the firing
+ *            site.
  */
-public record HitlPauseCommittedEvent(String conversationId, String pauseId) {
+public record HitlPauseCommittedEvent(String conversationId, String pauseId, OrgPropagation.Captured org) {
+
+    public HitlPauseCommittedEvent(String conversationId, String pauseId) {
+        this(conversationId, pauseId, OrgPropagation.capture());
+    }
 }

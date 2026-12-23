@@ -247,6 +247,26 @@ class ConnectionResolverTest {
                     "it must not claim the request carried nothing; it may well have: " + error.getMessage());
         }
 
+        /**
+         * A-d3: the calling system did send the credential; the turn may not use it.
+         * Blaming the header sent the operator to debug the wrong system.
+         */
+        @Test
+        @DisplayName("a withheld turn's refusal names the withholding, not a missing header")
+        void namesTheWithholdingForAWithheldTurn() {
+            register(acmeConnection());
+            when(callerIdentityContext.current())
+                    .thenReturn(new CallerIdentity("tok", "alice", "https://eddi.example", Map.of("acme", "key-id:secret")).withoutCredentials());
+
+            var error = assertThrows(ConnectionException.class,
+                    () -> resolver(true).resolve("${connection:acme}", ACME_TARGET, null, SecretAccess.outsideAgentGrants("test")));
+
+            assertEquals(ConnectionException.Reason.NO_CALLER_CREDENTIAL, error.getReason());
+            assertTrue(error.getMessage().contains("withheld"), error.getMessage());
+            assertTrue(error.getMessage().contains("eddi.caller-identity.author-roles"), error.getMessage());
+            assertFalse(error.getMessage().contains("carried no credential"), error.getMessage());
+        }
+
         @Test
         @DisplayName("a credential for a different connection is not borrowed")
         void doesNotBorrowAnotherConnectionsCredential() {

@@ -28,6 +28,7 @@ import org.jboss.logging.Logger;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.Date;
@@ -100,6 +101,8 @@ public class MongoEmailMessageLedger implements IEmailMessageLedger {
     static final String F_REVIEW = "review";
     /** Inbound rows held for review: when they were held. */
     static final String F_HELD_AT = "heldAt";
+    /** SENDOUT rows: the authenticated sender who asked for the send. */
+    static final String F_REQUESTER = "requester";
 
     private static final Logger LOGGER = Logger.getLogger(MongoEmailMessageLedger.class);
 
@@ -120,7 +123,9 @@ public class MongoEmailMessageLedger implements IEmailMessageLedger {
             // Held mail (v3 phase C3): the held queue and the daily caps, by hold time
             new LateIndex(Indexes.compoundIndex(Indexes.ascending(F_INTEGRATION), Indexes.ascending(F_STATE), Indexes.ascending(F_CREATED)),
                     "idx_email_ledger_held"),
-            new LateIndex(Indexes.compoundIndex(Indexes.ascending(F_INTEGRATION), Indexes.ascending(F_HELD_AT)), "idx_email_ledger_held_at", true));
+            new LateIndex(Indexes.compoundIndex(Indexes.ascending(F_INTEGRATION), Indexes.ascending(F_HELD_AT)), "idx_email_ledger_held_at", true),
+            // Send-out (v3 phase C6): rows found by their requester for export and erasure
+            new LateIndex(Indexes.ascending(F_REQUESTER), "idx_email_ledger_requester", true));
 
     /**
      * @param sparse
@@ -589,6 +594,13 @@ public class MongoEmailMessageLedger implements IEmailMessageLedger {
     }
 
     @Override
+    public boolean hasSentOut(String integrationId, String recipient) {
+        return rows.find(Filters.and(Filters.eq(F_INTEGRATION, integrationId), Filters.eq(F_KIND, Kind.SENDOUT.name()),
+                Filters.eq(F_DIRECTION, Direction.OUT.name()), Filters.eq(F_STATE, State.SENT.name()), Filters.eq(F_RECIPIENT, recipient)))
+                .first() != null;
+    }
+
+    @Override
     public long countByConversationSince(String conversationId, Kind kind, Instant since) {
         return rows.countDocuments(Filters.and(Filters.eq(F_CONVERSATION, conversationId), Filters.eq(F_KIND, kind.name()),
                 Filters.gte(F_CREATED, Date.from(since)), Filters.ne(F_STATE, State.SUPPRESSED.name())));
@@ -606,23 +618,45 @@ public class MongoEmailMessageLedger implements IEmailMessageLedger {
     @Override
     public List<LedgerEntry> findByRecipient(String recipient) {
         List<LedgerEntry> result = new ArrayList<>();
-        for (Document document : rows.find(Filters.eq(F_RECIPIENT, recipient))) {
+        for (Document document : rows.find(Filters.or(Filters.eq(F_RECIPIENT, recipient), Filters.eq(F_REQUESTER, recipient)))) {
             result.add(toEntry(document));
         }
         return result;
     }
 
     @Override
+    public boolean hasErasedSendOut(String integrationId, String callDigest) {
+        return rows.find(Filters.and(Filters.eq(F_INTEGRATION, integrationId), Filters.eq(F_THREAD, "sendout"),
+                Filters.regex(F_IDEMPOTENCY, "^" + Pattern.quote(ERASED_SENDOUT_KEY + callDigest + ":")))).first() != null;
+    }
+
+    @Override
     public long deleteByRecipient(String recipient) {
+        Bson named = Filters.or(Filters.eq(F_RECIPIENT, recipient), Filters.eq(F_REQUESTER, recipient));
+        Bson sendOut = Filters.eq(F_KIND, Kind.SENDOUT.name());
+        // Send-out rows are stripped, never removed: see the interface.
+        long stripped = 0;
+        for (Document row : rows.find(Filters.and(named, sendOut))) {
+            String id = row.getString(F_ID);
+            // A pipeline update: the category is cut from the error stored at the moment
+            // of the write, so a completion after the read above is not overwritten.
+            Document category = new Document("$cond", Arrays.asList(new Document("$eq", List.of(new Document("$type", "$" + F_ERROR), "string")),
+                    new Document("$arrayElemAt", List.of(new Document("$split", List.of("$" + F_ERROR, ":")), 0)), null));
+            Document strip = new Document(F_RECIPIENT, null).append(F_REQUESTER, null).append(F_PROVIDER, null).append(F_ERROR, category)
+                    .append(F_CLAIM, new Document("$literal", ERASED_CLAIM))
+                    .append(F_IDEMPOTENCY, new Document("$literal", IEmailMessageLedger.erasedSendOutKey(row.getString(F_IDEMPOTENCY), id)));
+            stripped += rows.updateOne(Filters.and(named, Filters.eq(F_ID, id)), List.of(new Document("$set", strip))).getModifiedCount();
+        }
+        Bson removable = Filters.and(named, Filters.ne(F_KIND, Kind.SENDOUT.name()));
         List<String> rowIds = new ArrayList<>();
-        for (Document document : rows.find(Filters.eq(F_RECIPIENT, recipient)).projection(new Document(F_ID, 1))) {
+        for (Document document : rows.find(removable).projection(new Document(F_ID, 1))) {
             rowIds.add(document.getString(F_ID));
         }
         if (!rowIds.isEmpty()) {
             recipients.deleteMany(Filters.in(R_ROW, rowIds));
         }
         recipients.deleteMany(Filters.eq(R_ADDRESS, recipient));
-        return rows.deleteMany(Filters.eq(F_RECIPIENT, recipient)).getDeletedCount();
+        return stripped + rows.deleteMany(removable).getDeletedCount();
     }
 
     @Override
@@ -651,6 +685,7 @@ public class MongoEmailMessageLedger implements IEmailMessageLedger {
         }
         if (!query.includeMarkers()) {
             filters.add(Filters.ne(F_ERROR, MARKER_REASON));
+            filters.add(Filters.nor(Filters.and(Filters.eq(F_KIND, Kind.SELF_TEST.name()), Filters.eq(F_SOURCE, SELF_TEST_SLOT_SOURCE))));
         }
         if (query.after() != null) {
             Date at = Date.from(query.after().createdAt());
@@ -698,7 +733,8 @@ public class MongoEmailMessageLedger implements IEmailMessageLedger {
                 .append(F_THREAD, entry.threadKey())
                 .append(F_APPROVAL, IEmailMessageLedger.cap(entry.approvalState(), MAX_APPROVAL_STATE)).append(F_CONTENT_HASH, entry.contentHash())
                 .append(F_SIGNED, entry.signed()).append(F_AUTH_VERDICT, IEmailMessageLedger.cap(entry.authVerdict(), MAX_AUTH_VERDICT))
-                .append(F_REVIEW, IEmailMessageLedger.cap(entry.review(), MAX_REVIEW)).append(F_HELD_AT, date(entry.heldAt()));
+                .append(F_REVIEW, IEmailMessageLedger.cap(entry.review(), MAX_REVIEW)).append(F_HELD_AT, date(entry.heldAt()))
+                .append(F_REQUESTER, entry.requester());
     }
 
     static LedgerEntry toEntry(Document document) {
@@ -710,7 +746,7 @@ public class MongoEmailMessageLedger implements IEmailMessageLedger {
                 document.getString(F_CLAIM), document.getString(F_PROVIDER), document.getString(F_ERROR), instant(document.getDate(F_CREATED)),
                 instant(document.getDate(F_UPDATED)), instant(document.getDate(F_EXPIRES)), document.getString(F_THREAD),
                 document.getString(F_APPROVAL), document.getString(F_CONTENT_HASH), document.getBoolean(F_SIGNED), document.getString(F_AUTH_VERDICT),
-                document.getString(F_REVIEW), instant(document.getDate(F_HELD_AT)));
+                document.getString(F_REVIEW), instant(document.getDate(F_HELD_AT)), document.getString(F_REQUESTER));
     }
 
     private static Date date(Instant instant) {
