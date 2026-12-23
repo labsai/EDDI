@@ -16,6 +16,8 @@ The personal and the team document library had a REST API, agent tools and MCP t
 ### Design decisions
 
 - **The team is picked from a list, never typed.** The server accepts any group path from an administrator, so a mistyped one would open an empty library and look right.
+- **Every text on a team document names administrators too**, before and after saving, because they can read every team library. Moving one says that chats which already opened it can still read it.
+- **Teams are offered only where team libraries are on.** Workspaces can be enforced without them (the default), and `GET /workspaces` does not say which. The app asks for one team's listing and takes a 404 as off.
 - **The settings form is for administrators only**, because the server answers everyone else with 404. Editors get the documents.
 - **The form says that team retention is not applied yet.** It is stored, but this version has no job that deletes a team's documents. The package that adds the job (WP-5b.3) has to change `teamLibraries.retentionHint`.
 - **The workspaces API client moved to `@eddi/app-kit`**, because Workforce now needs the caller's teams. The Manager's module re-exports it.
