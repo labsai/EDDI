@@ -27,6 +27,7 @@ import ai.labs.eddi.engine.memory.ConversationStep;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.IData;
 import ai.labs.eddi.engine.memory.MemoryKeys;
+import ai.labs.eddi.engine.memory.RestrictedTaskErrors;
 import ai.labs.eddi.engine.memory.model.Data;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.engine.security.ExecutingChain;
@@ -651,8 +652,17 @@ public class LifecycleManager implements ILifecycleManager {
                 var eventSinkRef = conversationMemory.getEventSink();
                 if (eventSinkRef != null && !conversationMemory.isCancelled()) {
                     try {
-                        eventSinkRef.onTaskFailed(task.getId(), task.getType(),
-                                failDurationMs, LlmFailureClassifier.classify(e).cls().name(), clientFailureDigest(task, e, scrubberFor(e)));
+                        String failureClass = LlmFailureClassifier.classify(e).cls().name();
+                        RestrictedFailure restricted = restrictedFailure(e, scrubberFor(e));
+                        if (restricted == null) {
+                            eventSinkRef.onTaskFailed(task.getId(), task.getType(), failDurationMs, failureClass,
+                                    clientFailureDigest(task, e, scrubberFor(e)));
+                        } else {
+                            eventSinkRef.onTaskFailed(task.getId(), task.getType(), failDurationMs, failureClass,
+                                    RestrictedTaskErrors.digest(task.getId(), restricted.generic()),
+                                    new RestrictedTaskErrors.Failure(conversationMemory.getAgentId(),
+                                            RestrictedTaskErrors.digest(task.getId(), restricted.full())));
+                        }
                     } catch (Exception sseEx) {
                         LOGGER.warnf(sseEx, "SSE task_failed emission failed for conversation '%s', task '%s'",
                                 sanitize(conversationMemory.getConversationId()), errTaskId);
@@ -1263,7 +1273,7 @@ public class LifecycleManager implements ILifecycleManager {
      * credential {@code scrubber} applied to the summary.
      */
     static String clientFailureDigest(ILifecycleTask task, Throwable exception, UnaryOperator<String> scrubber) {
-        return String.format("Task '%s' failed: %s", task.getId(), summarizeException(exception, scrubber));
+        return RestrictedTaskErrors.digest(task.getId(), summarizeException(exception, scrubber));
     }
 
     /**
@@ -1303,7 +1313,12 @@ public class LifecycleManager implements ILifecycleManager {
 
     private String reportFailureToCallerUnguarded(ConversationStep step, ILifecycleTask task, int absoluteIndex, Exception exception) {
         UnaryOperator<String> scrubber = scrubberFor(exception);
-        String digestText = clientFailureDigest(task, exception, scrubber);
+        // A refusal that names a vault reference: the entry, which every caller of the
+        // conversation reads, gets a generic sentence; the full text is kept beside it
+        // for a caller who may read the agent's configuration, and goes to the log.
+        RestrictedFailure restricted = restrictedFailure(exception, scrubber);
+        String message = restricted == null ? summarizeException(exception, scrubber) : restricted.generic();
+        String digestText = RestrictedTaskErrors.digest(task.getId(), message);
         var errorOutput = new LinkedHashMap<String, Object>();
         errorOutput.put("type", "errorDigest");
         errorOutput.put("taskId", task.getId().name());
@@ -1316,15 +1331,66 @@ public class LifecycleManager implements ILifecycleManager {
         // The machine-readable half, for the caller's `error` object. The message is
         // the same redacted digest the text carries, never the raw exception.
         LlmFailure failure = LlmFailureClassifier.classify(exception);
-        TurnError turnError = TurnError.of(failure, summarizeException(exception, scrubber));
+        TurnError turnError = TurnError.of(failure, message);
         errorOutput.put(TurnError.KEY_CODE, turnError.code());
         errorOutput.put(TurnError.KEY_RETRYABLE, turnError.retryable());
         if (turnError.retryAfterMs() != null) {
             errorOutput.put(TurnError.KEY_RETRY_AFTER_MS, turnError.retryAfterMs());
         }
         errorOutput.put(TurnError.KEY_MESSAGE, turnError.message());
+        if (restricted != null) {
+            keepRestrictedText(step, RestrictedTaskErrors.digest(task.getId(), restricted.full()), restricted.full());
+        }
         step.addConversationOutputList(TASK_ERRORS, List.of(errorOutput));
         return digestText;
+    }
+
+    /** A failure a vault reference caused: what every caller reads, and why. */
+    private record RestrictedFailure(String generic, String full) {
+    }
+
+    /** The full text is for whoever repairs the configuration; it may be longer. */
+    private static final int MAX_RESTRICTED_TEXT_LENGTH = 1000;
+
+    /**
+     * {@code exception} as a {@link RestrictedFailure}, or {@code null} when its
+     * summary may go to every caller. Judged on the raw text:
+     * {@link #summarizeException} cuts everything between braces, the reference
+     * included, and so leaves neither a readable sentence for a chat user nor the
+     * reason for an administrator. The full text is still redacted; only the braces
+     * stay.
+     */
+    private static RestrictedFailure restrictedFailure(Throwable exception, UnaryOperator<String> scrubber) {
+        String raw;
+        try {
+            raw = scrubber.apply(describeFailure(exception));
+        } catch (StackOverflowError | RuntimeException failure) {
+            raw = exception.getClass().getSimpleName();
+        }
+        String generic = RestrictedTaskErrors.genericMessage(exception, raw);
+        if (generic == null) {
+            return null;
+        }
+        String full = SecretRedactionFilter.redact(FQCN_EXCEPTION.matcher(raw).replaceAll("")).trim();
+        return new RestrictedFailure(generic,
+                full.length() > MAX_RESTRICTED_TEXT_LENGTH ? full.substring(0, MAX_RESTRICTED_TEXT_LENGTH) + "..." : full);
+    }
+
+    /**
+     * Keeps the full text of the {@code taskErrors} entry about to be added, which
+     * itself says only that the configuration cannot run. See
+     * {@link RestrictedTaskErrors}.
+     */
+    private void keepRestrictedText(ConversationStep step, String fullText, String fullMessage) {
+        LOGGER.warnf("A vault reference stopped a task; its caller is told only that the configuration cannot run. %s", sanitize(fullText));
+        int entry = step.getConversationOutput().get(TASK_ERRORS) instanceof List<?> earlier ? earlier.size() : 0;
+        List<Map<String, Object>> kept = new ArrayList<>();
+        IData<List<Map<String, Object>>> existing = step.getLatestData(MemoryKeys.RESTRICTED_TASK_ERRORS);
+        if (existing != null && existing.getResult() != null) {
+            kept.addAll(existing.getResult());
+        }
+        kept.add(RestrictedTaskErrors.stored(entry, fullText, fullMessage));
+        step.set(MemoryKeys.RESTRICTED_TASK_ERRORS, kept);
     }
 
     /**

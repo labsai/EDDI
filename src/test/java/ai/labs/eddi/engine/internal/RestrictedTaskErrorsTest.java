@@ -1,0 +1,278 @@
+/*
+ * Copyright EDDI contributors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package ai.labs.eddi.engine.internal;
+
+import ai.labs.eddi.configs.descriptors.model.AccessLevel;
+import ai.labs.eddi.datastore.IResourceStore;
+import ai.labs.eddi.engine.api.IConversationService;
+import ai.labs.eddi.engine.api.IConversationService.ConversationResponseHandler;
+import ai.labs.eddi.engine.hitl.tools.IHitlToolJournalStore;
+import ai.labs.eddi.engine.lifecycle.ConversationEventSink;
+import ai.labs.eddi.engine.lifecycle.IComponentCache;
+import ai.labs.eddi.engine.lifecycle.ILifecycleTask;
+import ai.labs.eddi.engine.lifecycle.TaskId;
+import ai.labs.eddi.engine.lifecycle.exceptions.LifecycleException;
+import ai.labs.eddi.engine.lifecycle.internal.LifecycleManager;
+import ai.labs.eddi.engine.memory.ConversationMemory;
+import ai.labs.eddi.engine.memory.ConversationMemoryUtilities;
+import ai.labs.eddi.engine.memory.IConversationMemoryStore;
+import ai.labs.eddi.engine.memory.MemoryKeys;
+import ai.labs.eddi.engine.memory.RestrictedTaskErrors;
+import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
+import ai.labs.eddi.engine.memory.model.ConversationOutput;
+import ai.labs.eddi.engine.memory.model.ConversationState;
+import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
+import ai.labs.eddi.engine.model.InputData;
+import ai.labs.eddi.engine.security.ConversationAccessGuard;
+import ai.labs.eddi.engine.hitl.HitlAccessGuard;
+import ai.labs.eddi.engine.security.OwnershipValidator;
+import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
+import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard.UseCheck;
+import ai.labs.eddi.secrets.SecretResolver;
+import ai.labs.eddi.secrets.VaultHostAllowlist;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import io.quarkus.security.identity.SecurityIdentity;
+import jakarta.ws.rs.container.AsyncResponse;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
+
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+/**
+ * #1744: a task a vault reference stopped reported EDDI's own refusal,
+ * {@code ${vault:name}} included, to whoever chats with the agent. The
+ * conversation start already told such a caller a generic sentence only.
+ */
+@DisplayName("Task errors that name a vault reference: who reads what")
+class RestrictedTaskErrorsTest {
+
+    private static final String REFERENCE = "${vault:crm-key}";
+    private static final String AGENT = "aaaaaaaaaaaaaaaaaaaaaaaa";
+    private static final ObjectMapper MAPPER = new ObjectMapper().registerModule(new JavaTimeModule());
+
+    private IConversationService conversationService;
+    private SecurityIdentity identity;
+    private ResourceAccessGuard guard;
+    private RestAgentEngine engine;
+
+    @BeforeEach
+    void setUp() {
+        conversationService = mock(IConversationService.class);
+        identity = mock(SecurityIdentity.class);
+        guard = mock(ResourceAccessGuard.class);
+        when(guard.currentPrincipal()).thenReturn("ed");
+        when(guard.currentTeamSubjects()).thenReturn(List.of("team:crm"));
+        var ownershipValidator = mock(OwnershipValidator.class);
+        engine = new RestAgentEngine(conversationService, mock(IConversationMemoryStore.class), identity, ownershipValidator,
+                mock(ConversationAccessGuard.class), guard, mock(HitlAccessGuard.class), mock(IHitlToolJournalStore.class),
+                mock(AgentDisplayNameResolver.class), 30);
+    }
+
+    /** Runs a turn whose only task fails with {@code failure}. */
+    private static ConversationMemory failedTurn(Exception failure, ConversationEventSink sink) throws Exception {
+        var workflowId = mock(IResourceStore.IResourceId.class);
+        when(workflowId.getId()).thenReturn("bbbbbbbbbbbbbbbbbbbbbbbb");
+        when(workflowId.getVersion()).thenReturn(1);
+        var cache = mock(IComponentCache.class);
+        when(cache.getComponentMap(anyString())).thenReturn(new HashMap<>());
+        var task = mock(ILifecycleTask.class);
+        when(task.getId()).thenReturn(new TaskId("ai.labs.httpcalls"));
+        when(task.getType()).thenReturn("httpCalls");
+        doThrow(failure).when(task).execute(any(), any());
+        var manager = new LifecycleManager(cache, workflowId);
+        manager.addLifecycleTask(task);
+        var memory = new ConversationMemory("conv-1", AGENT, 1, "user-1");
+        memory.setConversationState(ConversationState.ERROR);
+        memory.setEventSink(sink);
+        assertThrows(LifecycleException.class, () -> manager.executeLifecycle(memory, null));
+        return memory;
+    }
+
+    private static Exception refusal(String kind) {
+        RuntimeException cause = switch (kind) {
+            case "missing" -> new SecretResolver.SecretMissingException("header uses " + REFERENCE + ", which does not exist");
+            case "notGranted" -> new SecretResolver.SecretNotGrantedException("Vault secret " + REFERENCE + " is not granted to agent " + AGENT);
+            case "changing" -> new SecretResolver.SecretChangingException("Vault secret " + REFERENCE + " is being changed");
+            case "misconfigured" -> new SecretResolver.MisconfiguredVaultReferenceException("header references " + REFERENCE);
+            case "host" -> new VaultHostAllowlist.HostRefusedException("call sends " + REFERENCE + " to evil.example");
+            // An api call rewraps the refusal and keeps only its message.
+            default -> new IllegalArgumentException("API call 'crm': header references " + REFERENCE);
+        };
+        return new LifecycleException("API call failed: " + cause.getMessage(), cause);
+    }
+
+    private static ConversationMemorySnapshot stored(ConversationMemory memory) {
+        return ConversationMemoryUtilities.convertConversationMemory(memory);
+    }
+
+    private static SimpleConversationMemorySnapshot simple(ConversationMemory memory, boolean detailed) {
+        return ConversationMemoryUtilities.convertSimpleConversationMemorySnapshot(stored(memory), detailed, false, List.of());
+    }
+
+    private void caller(boolean admin, boolean editor, UseCheck view) {
+        when(guard.isAdmin()).thenReturn(admin);
+        when(identity.hasRole("eddi-editor")).thenReturn(editor);
+        when(guard.checkPrincipalLevel(eq(AGENT), eq("ed"), eq(List.of("team:crm")), anyBoolean(), eq(AccessLevel.VIEW))).thenReturn(view);
+    }
+
+    private String said(SimpleConversationMemorySnapshot snapshot) throws Exception {
+        var response = mock(AsyncResponse.class);
+        var input = new InputData();
+        input.setInput("hi");
+        engine.sayWithinContext("conv-1", false, true, List.of(), input, response);
+        var handler = ArgumentCaptor.forClass(ConversationResponseHandler.class);
+        verify(conversationService).say(eq("conv-1"), any(), any(), any(), any(), anyBoolean(), handler.capture());
+        // As on the pipeline's thread: the request's identity is gone.
+        when(identity.hasRole(anyString())).thenThrow(new IllegalStateException("no request"));
+        when(guard.isAdmin()).thenThrow(new IllegalStateException("no request"));
+        handler.getValue().onComplete(snapshot);
+        var body = ArgumentCaptor.forClass(Object.class);
+        verify(response).resume(body.capture());
+        return MAPPER.writeValueAsString(body.getValue());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"missing", "notGranted", "changing", "misconfigured", "host", "rewrapped"})
+    @DisplayName("every projection of the turn withholds the reference, by default and detailed")
+    void projectionsAreGeneric(String kind) throws Exception {
+        var memory = failedTurn(refusal(kind), null);
+
+        for (boolean detailed : new boolean[]{false, true}) {
+            var snapshot = simple(memory, detailed);
+            String json = MAPPER.writeValueAsString(snapshot);
+            assertFalse(json.contains("crm-key"), json);
+            assertTrue(json.contains("Task 'eddi://ai.labs.httpcalls' failed: "), json);
+            assertNotNull(snapshot.getError());
+            assertFalse(snapshot.getError().message().contains("vault"), snapshot.getError().message());
+        }
+        String turnError = String.valueOf(ConversationService.turnErrorOf(memory));
+        assertFalse(turnError.contains("crm-key"), turnError);
+    }
+
+    @Test
+    @DisplayName("each refusal has its own sentence, and none claims that no conversation exists")
+    void sentences() {
+        assertEquals(RestrictedTaskErrors.GENERIC_MISCONFIGURED_MESSAGE, RestrictedTaskErrors.genericMessage(refusal("missing"), ""));
+        assertEquals(RestrictedTaskErrors.GENERIC_NOT_GRANTED_MESSAGE, RestrictedTaskErrors.genericMessage(refusal("notGranted"), ""));
+        assertEquals(RestrictedTaskErrors.GENERIC_CHANGING_MESSAGE, RestrictedTaskErrors.genericMessage(refusal("changing"), ""));
+        assertFalse(RestrictedTaskErrors.GENERIC_NOT_GRANTED_MESSAGE.contains("no conversation"));
+    }
+
+    @Test
+    @DisplayName("any other failure still tells every caller its reason")
+    void otherFailuresUnchanged() throws Exception {
+        var snapshot = simple(failedTurn(new LifecycleException("quota exceeded"), null), false);
+
+        assertEquals("Task 'eddi://ai.labs.httpcalls' failed: quota exceeded", snapshot.getError().message());
+        assertFalse(RestrictedTaskErrors.hasDetail(snapshot));
+    }
+
+    @Test
+    @DisplayName("say: a chat user reads the generic sentence, an administrator and a viewing editor the reference")
+    void sayByAudience() throws Exception {
+        var memory = failedTurn(refusal("notGranted"), null);
+        caller(true, false, UseCheck.DENIED);
+        String asAdmin = said(simple(memory, false));
+        assertTrue(asAdmin.contains(REFERENCE), asAdmin);
+        assertFalse(asAdmin.contains("restrictedTaskErrors"), asAdmin);
+
+        setUp();
+        caller(false, true, UseCheck.ALLOWED);
+        String asEditor = said(simple(memory, false));
+        assertTrue(asEditor.contains(REFERENCE), asEditor);
+
+        setUp();
+        caller(false, true, UseCheck.DENIED);
+        assertFalse(said(simple(memory, false)).contains("crm-key"));
+
+        setUp();
+        caller(false, false, UseCheck.ALLOWED);
+        assertFalse(said(simple(memory, false)).contains("crm-key"));
+    }
+
+    @Test
+    @DisplayName("reading the conversation follows the same rule, and revealing it changes neither the snapshot nor the memory")
+    void readByAudience() throws Exception {
+        var memory = failedTurn(refusal("misconfigured"), null);
+        var shared = simple(memory, false);
+        when(conversationService.readConversation(any(), any(), any(), any())).thenReturn(shared);
+
+        caller(true, false, UseCheck.DENIED);
+        var full = engine.readConversation("conv-1", false, false, List.of());
+        assertTrue(full.getError().message().contains(REFERENCE));
+        assertTrue(MAPPER.writeValueAsString(full.getConversationOutputs()).contains(REFERENCE));
+
+        caller(false, false, UseCheck.DENIED);
+        assertFalse(MAPPER.writeValueAsString(engine.readConversation("conv-1", false, false, List.of())).contains("crm-key"));
+        assertFalse(MAPPER.writeValueAsString(memory.getCurrentStep().getConversationOutput()).contains("crm-key"));
+    }
+
+    @Test
+    @DisplayName("the stream's task_failed event carries the generic sentence; the full one travels apart")
+    void streamEvent() throws Exception {
+        var sink = mock(ConversationEventSink.class);
+        failedTurn(refusal("host"), sink);
+
+        var generic = ArgumentCaptor.forClass(String.class);
+        var restricted = ArgumentCaptor.forClass(RestrictedTaskErrors.Failure.class);
+        verify(sink).onTaskFailed(any(), anyString(), anyLong(), anyString(), generic.capture(), restricted.capture());
+        assertFalse(generic.getValue().contains("crm-key"), generic.getValue());
+        assertTrue(restricted.getValue().summary().contains(REFERENCE));
+        assertEquals(AGENT, restricted.getValue().agentId());
+    }
+
+    @Test
+    @DisplayName("a turn stored before the rule, with the full text in the entry, is read generically")
+    void storedBeforeTheRule() throws Exception {
+        String text = "Task 'ai.labs.httpcalls' failed: header references " + REFERENCE;
+        var snapshot = new ConversationMemorySnapshot();
+        snapshot.setAgentId(AGENT);
+        snapshot.setConversationState(ConversationState.ERROR);
+        var output = new ConversationOutput();
+        output.put(MemoryKeys.TASK_ERRORS, List.of(Map.of("type", "errorDigest", "taskId", "ai.labs.httpcalls", "text", text)));
+        snapshot.getConversationOutputs().add(output);
+        snapshot.getConversationSteps().add(new ConversationMemorySnapshot.ConversationStepSnapshot());
+
+        var read = ConversationMemoryUtilities.convertSimpleConversationMemorySnapshot(snapshot, false, true, List.of());
+
+        assertFalse(MAPPER.writeValueAsString(read).contains("crm-key"));
+        assertEquals(text, RestrictedTaskErrors.reveal(read).getError().message());
+        assertFalse(MAPPER.writeValueAsString(RestrictedTaskErrors.withholdIn(snapshot.getConversationOutputs())).contains("crm-key"));
+        assertTrue(MAPPER.writeValueAsString(snapshot.getConversationOutputs()).contains("crm-key"), "the stored outputs are not changed");
+    }
+
+    @Test
+    @DisplayName("the raw document keeps the full text for an administrator and loses it when stripped")
+    void rawDocument() throws Exception {
+        var raw = stored(failedTurn(refusal("missing"), null));
+        assertTrue(MAPPER.writeValueAsString(raw).contains("crm-key"), "the full text is stored for whoever may read it");
+
+        RestrictedTaskErrors.strip(raw);
+
+        assertFalse(MAPPER.writeValueAsString(raw).contains("crm-key"));
+    }
+}

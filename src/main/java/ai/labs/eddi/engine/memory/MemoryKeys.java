@@ -437,6 +437,14 @@ public final class MemoryKeys {
     public static final MemoryKey<List<Map<String, Object>>> RERUN_FAILED_TASKS = MemoryKey.of("rerun:failedTasks");
 
     /**
+     * Step data with the full text of the {@link #TASK_ERRORS} entries whose
+     * caller-facing text is a generic sentence, because the failure names a vault
+     * reference: {@code [{entry, text, message}]}. Never part of a response; see
+     * {@link RestrictedTaskErrors}.
+     */
+    public static final MemoryKey<List<Map<String, Object>>> RESTRICTED_TASK_ERRORS = MemoryKey.of("taskErrors:restricted");
+
+    /**
      * Output key saying why a turn's model answer is not a plain complete answer:
      * {@code length} (cut off at the token limit), {@code content_filter} (filtered
      * by the provider) or {@code empty} (the model returned no text). Absent for a

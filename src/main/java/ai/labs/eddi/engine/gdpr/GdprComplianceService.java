@@ -45,6 +45,7 @@ import ai.labs.eddi.engine.runtime.IDatabaseLogs;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.memory.ConversationMemory;
 import ai.labs.eddi.engine.memory.ConversationMemoryUtilities;
+import ai.labs.eddi.engine.memory.RestrictedTaskErrors;
 import ai.labs.eddi.secrets.AutoVaultedSecrets;
 import ai.labs.eddi.engine.triggermanagement.IUserConversationStore;
 import ai.labs.eddi.engine.triggermanagement.model.UserConversation;
@@ -1549,7 +1550,7 @@ public class GdprComplianceService {
                             snapshot.getAgentId(),
                             snapshot.getAgentVersion(),
                             snapshot.getConversationState(),
-                            snapshot.getConversationOutputs(),
+                            RestrictedTaskErrors.withholdIn(snapshot.getConversationOutputs()),
                             descriptor != null ? descriptor.getTitle() : null,
                             descriptor != null && descriptor.isPinned()));
                 } else {

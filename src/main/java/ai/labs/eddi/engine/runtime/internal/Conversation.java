@@ -637,7 +637,7 @@ public class Conversation implements IConversation {
      * would record the old run's claim on the replacement turn.
      */
     private static final List<String> RERUN_CLEARED_STEP_KEYS = List.of(MemoryKeys.HEALTH_SELF_REPORTED_OUTCOME,
-            MemoryKeys.RERUN_FAILED_TASKS.key());
+            MemoryKeys.RERUN_FAILED_TASKS.key(), MemoryKeys.RESTRICTED_TASK_ERRORS.key());
 
     /**
      * Where the turn being rerun failed, per workflow id: the absolute index and

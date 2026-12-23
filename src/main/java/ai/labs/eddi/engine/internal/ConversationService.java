@@ -88,6 +88,7 @@ import ai.labs.eddi.modules.nlp.expressions.utilities.ExpressionLimits.Expressio
 import ai.labs.eddi.engine.model.TurnError;
 import ai.labs.eddi.engine.model.PendingApprovalSummary;
 import ai.labs.eddi.configs.shared.TurnDeadline;
+import ai.labs.eddi.engine.memory.RestrictedTaskErrors;
 import ai.labs.eddi.engine.runtime.IAgent;
 import ai.labs.eddi.secrets.sanitize.SecretRedactionFilter;
 import ai.labs.eddi.engine.runtime.IAgentFactory;
@@ -2311,6 +2312,12 @@ public class ConversationService implements IConversationService, UserErasurePar
                                      String errorType, String errorSummary) {
                 streamingHandler.onTaskFailed(taskId, taskType, durationMs, errorType, errorSummary);
             }
+
+            @Override
+            public void onTaskFailed(TaskId taskId, String taskType, long durationMs,
+                                     String errorType, String errorSummary, RestrictedTaskErrors.Failure restricted) {
+                streamingHandler.onTaskFailed(taskId, taskType, durationMs, errorType, errorSummary, restricted);
+            }
         };
     }
 
@@ -3536,6 +3543,12 @@ public class ConversationService implements IConversationService, UserErasurePar
         @Override
         public void onTaskFailed(TaskId taskId, String taskType, long durationMs, String errorType, String errorSummary) {
             delegate.onTaskFailed(taskId, taskType, durationMs, errorType, errorSummary);
+        }
+
+        @Override
+        public void onTaskFailed(TaskId taskId, String taskType, long durationMs, String errorType, String errorSummary,
+                                 RestrictedTaskErrors.Failure restricted) {
+            delegate.onTaskFailed(taskId, taskType, durationMs, errorType, errorSummary, restricted);
         }
 
         @Override

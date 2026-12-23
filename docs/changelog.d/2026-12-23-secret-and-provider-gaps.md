@@ -1,0 +1,28 @@
+## 🔒 fix(security): a failed turn tells a vault refusal by audience (2026-12-23)
+
+**Repo:** EDDI (`fix/secret-and-provider-gaps`), [#1744](https://github.com/labsai/EDDI/issues/1744)
+
+### What changed and why
+
+When a task failed because a `${vault:…}` reference does not exist, is not granted or may not go to that host,
+the turn's `taskErrors`, `error.message` and the stream's `task_failed` event carried EDDI's own refusal with
+everything between braces cut out (`Vault secret $(details omitted) is not resolved for agent 'a1': …`). A chat user
+still read the agent id, the destination host or the parameter name, and an administrator could not read which
+reference was meant. A conversation *start* already answers by audience; a turn now does too.
+
+- The stored `taskErrors` entry now holds a generic sentence, so every reader is safe by default: `say`, the
+  stream, a read of the stored conversation, `/v1`, A2A, the channels, MCP, group transcripts and data exports.
+- The full text is kept in the internal step datum `taskErrors:restricted`, which no projection returns. `say`,
+  resume, the stream, the conversation read, the conversation store and the MCP tools put it back for an
+  `eddi-admin`, or an `eddi-editor` with VIEW on the agent, the rule of `RestAgentEngine`. It is in the server log
+  either way.
+- Turns stored before this change are made generic when they are read.
+
+### Decisions
+
+- The caller is judged on the request thread and carried into the callbacks, because a turn finishes on another thread.
+- `/v1`, A2A, the channels and a data export always carry the generic sentence, for an administrator too: their
+  formats have no place for a per-reader answer.
+- A failure that names no vault reference is unchanged.
+
+**Files:** [`RestrictedTaskErrors.java`](../../src/main/java/ai/labs/eddi/engine/memory/RestrictedTaskErrors.java), [`ConfigurationDetailAudience.java`](../../src/main/java/ai/labs/eddi/engine/security/ConfigurationDetailAudience.java), [`LifecycleManager.java`](../../src/main/java/ai/labs/eddi/engine/lifecycle/internal/LifecycleManager.java), [`ConversationMemoryUtilities.java`](../../src/main/java/ai/labs/eddi/engine/memory/ConversationMemoryUtilities.java), [`RestAgentEngine.java`](../../src/main/java/ai/labs/eddi/engine/internal/RestAgentEngine.java), [`RestAgentEngineStreaming.java`](../../src/main/java/ai/labs/eddi/engine/internal/RestAgentEngineStreaming.java), [`RestConversationStore.java`](../../src/main/java/ai/labs/eddi/engine/memory/rest/RestConversationStore.java), [`McpConversationTools.java`](../../src/main/java/ai/labs/eddi/engine/mcp/McpConversationTools.java), [`GdprComplianceService.java`](../../src/main/java/ai/labs/eddi/engine/gdpr/GdprComplianceService.java), [`RestrictedTaskErrorsTest.java`](../../src/test/java/ai/labs/eddi/engine/internal/RestrictedTaskErrorsTest.java)
