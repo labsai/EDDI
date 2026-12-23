@@ -1,4 +1,4 @@
-import { useCallback, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { Bot, Download, FileText, Image as ImageIcon, Lock, RefreshCw, RotateCcw, Search, Trash2, Users } from "lucide-react";
@@ -56,7 +56,12 @@ export function LibraryBrowser({ team, teams, isAdmin, agentNames = NO_NAMES, em
   const [open, setOpen] = useState<LibraryDocument | null>(null);
   const [removing, setRemoving] = useState<LibraryDocument | null>(null);
   const [moving, setMoving] = useState<LibraryDocument | null>(null);
-  const [downloading, setDownloading] = useState<string | null>(null);
+  const [downloading, setDownloading] = useState<ReadonlySet<string>>(new Set());
+  /** The document a dialog is open on, read when a request finishes later. */
+  const inDialog = useRef<string | null>(null);
+  useEffect(() => {
+    inDialog.current = (open ?? moving ?? removing)?.ref ?? null;
+  }, [open, moving, removing]);
 
   const teamId = team?.id ?? null;
   const debounced = useDebounce(search, 300);
@@ -83,13 +88,17 @@ export function LibraryBrowser({ team, teams, isAdmin, agentNames = NO_NAMES, em
   const focusSearch = useCallback(() => requestAnimationFrame(() => searchRef.current?.focus()), []);
 
   const download = async (doc: LibraryDocument) => {
-    setDownloading(doc.ref);
+    setDownloading((pending) => new Set(pending).add(doc.ref));
     try {
       await downloadLibraryDocument(doc);
     } catch (err) {
       toast.error(libraryErrorText(t, err, "download", doc.team));
     } finally {
-      setDownloading(null);
+      setDownloading((pending) => {
+        const next = new Set(pending);
+        next.delete(doc.ref);
+        return next;
+      });
     }
   };
 
@@ -109,8 +118,10 @@ export function LibraryBrowser({ team, teams, isAdmin, agentNames = NO_NAMES, em
   const restoreDoc = (doc: LibraryDocument) => {
     restore.mutate(doc, {
       onSuccess: () => {
-        setOpen(null);
         toast.success(t("documentLibrary.restored", { title: doc.title }));
+        // Another document's dialog, opened meanwhile, keeps itself and the focus.
+        if (inDialog.current !== null && inDialog.current !== doc.ref) return;
+        setOpen(null);
         focusSearch();
       },
       onError: (err) => toast.error(libraryErrorText(t, err, "change", doc.team)),
@@ -220,7 +231,7 @@ export function LibraryBrowser({ team, teams, isAdmin, agentNames = NO_NAMES, em
               const reading = doc.processingState === "ready" || doc.processingState === "none" ? null : readingText(t, doc.processingState);
               const date = doc.removedAt ? doc.expiresAt : doc.savedAt;
               return (
-                <li key={doc.ref} className="flex items-center gap-3 px-3 py-3" data-testid="library-row">
+                <li key={doc.ref} className="flex items-center gap-3 px-3 py-3" data-testid={`library-row-${doc.ref}`}>
                   <span className="hidden h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground sm:flex">
                     {isImageMime(doc.mimeType) ? <ImageIcon className="h-4 w-4" aria-hidden="true" /> : <FileText className="h-4 w-4" aria-hidden="true" />}
                   </span>
@@ -274,7 +285,7 @@ export function LibraryBrowser({ team, teams, isAdmin, agentNames = NO_NAMES, em
                         variant="ghost"
                         size="icon"
                         onClick={() => void download(doc)}
-                        disabled={downloading === doc.ref}
+                        disabled={downloading.has(doc.ref)}
                         aria-label={t("documentLibrary.downloadNamed", { title: doc.title })}
                         title={t("documentLibrary.download")}
                         data-testid="library-download"
@@ -311,7 +322,7 @@ export function LibraryBrowser({ team, teams, isAdmin, agentNames = NO_NAMES, em
           agentName={agentNameOf(open)}
           isAdmin={isAdmin}
           hasTeams={teams.length > 0}
-          busy={downloading === open.ref || restore.isPending}
+          busy={downloading.has(open.ref) || restore.isPending}
           onClose={() => setOpen(null)}
           onDownload={() => void download(open)}
           onRemove={() => {
@@ -330,7 +341,11 @@ export function LibraryBrowser({ team, teams, isAdmin, agentNames = NO_NAMES, em
           doc={moving}
           teams={teams}
           isAdmin={isAdmin}
-          onClose={() => setMoving(null)}
+          onClose={() => {
+            setMoving(null);
+            // The button that opened it went with the details dialog.
+            focusSearch();
+          }}
           onMoved={() => {
             setMoving(null);
             focusSearch();

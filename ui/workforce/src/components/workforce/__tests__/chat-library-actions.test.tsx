@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import { toast } from "sonner";
 import { renderWithProviders, userEvent } from "@eddi/app-kit/test/test-utils";
@@ -7,7 +7,7 @@ import { server } from "@eddi/app-kit/test/mocks/server";
 import { resetDocumentLibraryMock } from "@eddi/app-kit/test/mocks/document-library-handlers";
 import { ChatMessage } from "@eddi/app-kit/components/chat/chat-message";
 import type { MessageAttachment } from "@eddi/app-kit/lib/api/chat";
-import { useLibraryDocuments } from "@eddi/app-kit/hooks/use-document-library";
+import { conversationFilesKey, useLibraryDocuments } from "@eddi/app-kit/hooks/use-document-library";
 import { AttachmentSaveAction, ChatFilesButton } from "@/components/workforce/chat-library-actions";
 
 vi.mock("sonner", () => ({
@@ -48,14 +48,13 @@ describe("saving a chat's file to the library", () => {
   });
 
   it("offers it under the sent file, saves it, and stops offering it", async () => {
-    const files = listing("attachment-1");
+    // The default mocks: a saved file leaves the chat's listing by itself.
     const user = userEvent.setup();
     bubble();
     await user.click(await screen.findByTestId("attachment-save"));
     const dialog = await screen.findByTestId("save-to-library-dialog");
-    expect(within(dialog).getByRole("radio", { name: "Only you, through the agent Support" })).toBeChecked();
-    await user.click(within(dialog).getByRole("radio", { name: "Only you, through all your agents" }));
-    files.clear();
+    expect(within(dialog).getByTestId("save-to-library-choice-self")).toBeChecked();
+    await user.click(within(dialog).getByTestId("save-to-library-choice-global"));
     await user.click(within(dialog).getByTestId("save-to-library-submit"));
     await waitFor(() => expect(screen.queryByTestId("save-to-library-dialog")).not.toBeInTheDocument());
     await waitFor(() => expect(screen.queryByTestId("attachment-save")).not.toBeInTheDocument());
@@ -114,7 +113,8 @@ describe("saving a chat's file to the library", () => {
     await user.click(await screen.findByTestId("attachment-save"));
     await waitFor(() => expect(asked).toBe(true));
     await new Promise((resolve) => setTimeout(resolve, 50));
-    expect(screen.getAllByRole("radio")).toHaveLength(2);
+    expect(screen.queryByTestId("save-to-library-choice-team:engineering")).not.toBeInTheDocument();
+    expect(screen.getByTestId("save-to-library-choice-global")).toBeInTheDocument();
   });
 
   it("does not offer it for a file the chat no longer lists", async () => {
@@ -144,11 +144,50 @@ describe("saving a chat's file to the library", () => {
     expect(await screen.findByTestId("save-to-library-error")).toHaveTextContent(sentence);
   });
 
+  it("keeps the open save form when reading the chat's files fails in the background", async () => {
+    listing("attachment-1");
+    const user = userEvent.setup();
+    const { queryClient } = renderWithProviders(<ChatFilesButton conversationId="c1" agentName="Support" />);
+    await user.click(screen.getByTestId("chat-files"));
+    await user.click(await screen.findByTestId("conversation-file-save"));
+    await user.clear(screen.getByTestId("save-to-library-title"));
+    await user.type(screen.getByTestId("save-to-library-title"), "My title");
+    server.use(http.get("*/conversations/:id/attachments", () => HttpResponse.json({}, { status: 500 })));
+    await act(() => queryClient.refetchQueries({ queryKey: conversationFilesKey("c1") }));
+    expect(queryClient.getQueryState(conversationFilesKey("c1"))?.status).toBe("error");
+    // The observers hear about it a tick later.
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    expect(screen.getByTestId("save-to-library-title")).toHaveValue("My title");
+    expect(screen.queryByTestId("conversation-files-error")).not.toBeInTheDocument();
+  });
+
+  it("cannot be dismissed while the save is pending", async () => {
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    server.use(
+      http.post("*/documentlibrary/documents", async () => {
+        await held;
+        return undefined;
+      }),
+    );
+    const user = userEvent.setup();
+    bubble();
+    await user.click(await screen.findByTestId("attachment-save"));
+    await user.click(await screen.findByTestId("save-to-library-submit"));
+    await waitFor(() => expect(screen.getByTestId("save-to-library-cancel")).toBeDisabled());
+    await user.keyboard("{Escape}");
+    await user.click(screen.getByTestId("save-to-library-dialog-overlay"));
+    expect(screen.getByTestId("save-to-library-dialog")).toBeInTheDocument();
+    release();
+    await waitFor(() => expect(screen.queryByTestId("save-to-library-dialog")).not.toBeInTheDocument());
+    expect(toast.success).toHaveBeenCalled();
+  });
+
   it("lists the files of the chat, for after a reload", async () => {
     listing("attachment-1");
     const user = userEvent.setup();
     renderWithProviders(<ChatFilesButton conversationId="c1" agentName="Support" />);
-    await user.click(screen.getByRole("button", { name: "Files in this chat" }));
-    expect(await screen.findByRole("button", { name: "Save “document.pdf” to the library" })).toBeInTheDocument();
+    await user.click(screen.getByTestId("chat-files"));
+    expect(await screen.findByTestId("conversation-file-save")).toBeInTheDocument();
   });
 });

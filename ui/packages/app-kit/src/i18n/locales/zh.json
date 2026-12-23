@@ -1342,6 +1342,8 @@
     "filterChats": "搜索您的聊天",
     "noChats": "您还没有聊天。开始一个聊天并在其中发送文件。",
     "noChatMatches": "没有匹配的聊天。",
+    "chatsPartial": "仅列出您最近的 {{n}} 个聊天，筛选也只在其中查找。",
+    "olderChats": "显示更早的聊天",
     "otherChat": "选择其他聊天",
     "filesOf": "“{{title}}”中的文件",
     "startChat": "开始新聊天以发送文件",

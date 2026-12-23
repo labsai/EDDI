@@ -23,7 +23,8 @@ export function ConversationFiles({ conversationId, agentName, initialTeam, onSa
   const [saving, setSaving] = useState<ConversationFile | null>(null);
 
   if (files.isLoading) return <Skeleton className="h-14 w-full" />;
-  if (files.isError) {
+  // A failed re-read keeps the list it had, and with it an open save form.
+  if (files.isError && !files.data) {
     return (
       <div role="alert" className="space-y-2 text-sm" data-testid="conversation-files-error">
         <p className="text-foreground">{t("documentLibrary.filesError")}</p>

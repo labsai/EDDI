@@ -10,7 +10,7 @@ import { ConversationFiles } from "@eddi/app-kit/components/library/conversation
 import { MetaLine } from "@eddi/app-kit/components/library/meta-line";
 import { getErrorMessage } from "@eddi/app-kit/lib/api-client";
 import { parseConversationUri } from "@eddi/app-kit/lib/api/conversations";
-import { useMyChatDescriptors } from "@/hooks/use-workforce-sessions";
+import { useMyChatPages } from "@/hooks/use-workforce-sessions";
 
 interface AddDocumentDialogProps {
   /** The team library the person is looking at, offered first. */
@@ -26,14 +26,15 @@ interface AddDocumentDialogProps {
 export function AddDocumentDialog({ initialTeam, agentNames, onClose }: AddDocumentDialogProps) {
   const { t, i18n } = useTranslation();
   const filterId = useId();
-  const chats = useMyChatDescriptors();
+  const chats = useMyChatPages();
   const [filter, setFilter] = useState("");
   const [chosen, setChosen] = useState<string | null>(null);
   const dateFormat = useMemo(() => new Intl.DateTimeFormat(i18n.language, { dateStyle: "medium" }), [i18n.language]);
 
   const rows = useMemo(
     () =>
-      (chats.data ?? []).map((c) => {
+      // A chat that moved between two reads can be on both pages.
+      [...new Map((chats.data?.pages.flat() ?? []).map((c) => [c.resource, c])).values()].map((c) => {
         const agent = agentNames.get(c.agentId) || c.agentName || null;
         const date = dateFormat.format(new Date(c.lastModifiedOn));
         return { id: parseConversationUri(c.resource), title: c.title?.trim() || agent || date, agent, date };
@@ -61,7 +62,7 @@ export function AddDocumentDialog({ initialTeam, agentNames, onClose }: AddDocum
           </>
         ) : chats.isLoading ? (
           <Skeleton className="h-40 w-full" />
-        ) : chats.isError ? (
+        ) : chats.isError && !chats.data ? (
           <p className="text-sm text-destructive" role="alert">
             {getErrorMessage(chats.error)}
           </p>
@@ -99,6 +100,27 @@ export function AddDocumentDialog({ initialTeam, agentNames, onClose }: AddDocum
               ))}
               {shown.length === 0 && <li className="px-3 py-3 text-sm text-muted-foreground">{t("documentLibrary.noChatMatches")}</li>}
             </ul>
+            {chats.hasNextPage && (
+              <div className="space-y-2">
+                <p className="text-xs text-muted-foreground" role="note" data-testid="add-document-partial">
+                  {t("documentLibrary.chatsPartial", { n: rows.length })}
+                </p>
+                {chats.isFetchNextPageError && (
+                  <p className="text-sm text-destructive" role="alert">
+                    {getErrorMessage(chats.error)}
+                  </p>
+                )}
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void chats.fetchNextPage()}
+                  disabled={chats.isFetchingNextPage}
+                  data-testid="add-document-older"
+                >
+                  {t("documentLibrary.olderChats")}
+                </Button>
+              </div>
+            )}
           </>
         )}
         <Link to="/workforce" className="text-sm text-primary underline-offset-4 hover:underline">

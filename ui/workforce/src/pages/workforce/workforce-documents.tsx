@@ -75,6 +75,7 @@ export function WorkforceDocuments() {
                   current ? "border-primary bg-primary/10 font-medium text-foreground" : "border-border text-muted-foreground hover:text-foreground",
                 )}
                 dir="auto"
+                data-testid={`library-space-${space.id || "mine"}`}
               >
                 {space.label}
               </button>

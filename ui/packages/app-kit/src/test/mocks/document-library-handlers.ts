@@ -98,10 +98,15 @@ const OPERATOR: TeamLibraryLimits = {
 
 const TEAMS = new Set(["team:engineering", "team:sales"]);
 let documents = seed();
+/** Files saved from a chat: the chat no longer lists them. */
+const savedFiles = new Set<string>();
+const fileKey = (conversationId: unknown, storageRef: string) => `${String(conversationId)}\n${storageRef}`;
+export const isSavedToLibrary = (conversationId: unknown, storageRef: string) => savedFiles.has(fileKey(conversationId, storageRef));
 let settings = new Map<string, TeamLibrarySettings>();
 
 export function resetDocumentLibraryMock() {
   documents = seed();
+  savedFiles.clear();
   settings = new Map();
 }
 
@@ -137,7 +142,8 @@ function settingsView(spaceId: string) {
 
 /** `:spaceId+` arrives as a list of path segments (a nested group has several). */
 function spaceOf(param: string | readonly string[] | undefined): string {
-  return (Array.isArray(param) ? param : [param ?? ""]).map((s: string) => decodeURIComponent(s)).join("/");
+  // MSW has already decoded each segment.
+  return (Array.isArray(param) ? param : [param ?? ""]).join("/");
 }
 
 export const documentLibraryHandlers = [
@@ -187,6 +193,7 @@ export const documentLibraryHandlers = [
       savedAt: at(0),
     };
     documents = [doc, ...documents];
+    savedFiles.add(fileKey(body.conversationId, body.storageRef));
     return HttpResponse.json(doc, { status: 201, headers: { Location: `/documentlibrary/documents/${doc.ref}` } });
   }),
 

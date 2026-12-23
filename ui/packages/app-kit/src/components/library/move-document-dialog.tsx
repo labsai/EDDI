@@ -45,6 +45,11 @@ export function MoveDocumentDialog({ doc, teams, isAdmin, onClose, onMoved }: Mo
 
   const from = teamLabel(doc.team ?? "");
 
+  // Closing does not stop the request, and would drop its success report.
+  const close = () => {
+    if (!move.isPending) onClose();
+  };
+
   const submit = () => {
     if (!target) return;
     setError(null);
@@ -61,7 +66,7 @@ export function MoveDocumentDialog({ doc, teams, isAdmin, onClose, onMoved }: Mo
   };
 
   return (
-    <AccessibleDialog open onClose={onClose} title={t("documentLibrary.moveTitle")} testId="library-move-dialog">
+    <AccessibleDialog open onClose={close} showClose={!move.isPending} title={t("documentLibrary.moveTitle")} testId="library-move-dialog">
       <form
         className="space-y-4 p-5"
         onSubmit={(e) => {
@@ -95,6 +100,7 @@ export function MoveDocumentDialog({ doc, teams, isAdmin, onClose, onMoved }: Mo
                   checked={target?.id === choice.id}
                   onChange={() => setTarget(choice)}
                   className="accent-primary"
+                  data-testid={`library-move-target-${choice.id}`}
                 />
                 <span className="min-w-0 break-words" dir="auto">
                   {choice.label}
@@ -114,10 +120,10 @@ export function MoveDocumentDialog({ doc, teams, isAdmin, onClose, onMoved }: Mo
           </p>
         )}
         <div className="flex justify-end gap-2">
-          <Button type="button" variant="outline" onClick={onClose}>
+          <Button type="button" variant="outline" onClick={close} disabled={move.isPending} data-testid="library-move-cancel">
             {t("common.cancel", "Cancel")}
           </Button>
-          <Button type="submit" disabled={!target || move.isPending}>
+          <Button type="submit" disabled={!target || move.isPending} data-testid="library-move-submit">
             {t("documentLibrary.moveSubmit")}
           </Button>
         </div>

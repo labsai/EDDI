@@ -40,6 +40,11 @@ export function SaveToLibraryDialog({ conversationId, file, agentName, initialTe
   ];
   const isTeam = destination !== "self" && destination !== "global";
 
+  // Closing does not stop the request, and would drop its success report.
+  const close = () => {
+    if (!add.isPending) onClose();
+  };
+
   const submit = () => {
     setError(null);
     add.mutate(
@@ -61,7 +66,7 @@ export function SaveToLibraryDialog({ conversationId, file, agentName, initialTe
   };
 
   return (
-    <AccessibleDialog open onClose={onClose} title={t("documentLibrary.saveTitle")} testId="save-to-library-dialog">
+    <AccessibleDialog open onClose={close} showClose={!add.isPending} title={t("documentLibrary.saveTitle")} testId="save-to-library-dialog">
       <form
         className="space-y-4 p-5"
         onSubmit={(e) => {
@@ -80,6 +85,7 @@ export function SaveToLibraryDialog({ conversationId, file, agentName, initialTe
             placeholder={file.fileName}
             onChange={(e) => setTitle(e.target.value)}
             dir="auto"
+            data-testid="save-to-library-title"
           />
         </div>
         <fieldset className="space-y-1">
@@ -92,6 +98,7 @@ export function SaveToLibraryDialog({ conversationId, file, agentName, initialTe
                 checked={destination === choice.id}
                 onChange={() => setDestination(choice.id)}
                 className="accent-primary"
+                data-testid={`save-to-library-choice-${choice.id}`}
               />
               <span className="min-w-0 break-words" dir="auto">
                 {choice.label}
@@ -106,7 +113,7 @@ export function SaveToLibraryDialog({ conversationId, file, agentName, initialTe
           </p>
         )}
         <div className="flex justify-end gap-2">
-          <Button type="button" variant="outline" onClick={onClose}>
+          <Button type="button" variant="outline" onClick={close} disabled={add.isPending} data-testid="save-to-library-cancel">
             {t("common.cancel", "Cancel")}
           </Button>
           <Button type="submit" disabled={add.isPending} data-testid="save-to-library-submit">

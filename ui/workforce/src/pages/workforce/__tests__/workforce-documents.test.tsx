@@ -32,7 +32,8 @@ function withTeams() {
   );
 }
 
-const row = async (title: string) => (await screen.findByText(title)).closest("li")!;
+const row = (ref: string) => screen.findByTestId(`library-row-${ref}`);
+const noRow = (ref: string) => expect(screen.queryByTestId(`library-row-${ref}`)).not.toBeInTheDocument();
 
 describe("Workforce: Documents", () => {
   beforeEach(() => {
@@ -42,23 +43,23 @@ describe("Workforce: Documents", () => {
 
   it("lists the person's documents and says who can see each", async () => {
     asUser();
-    const own = await row("Annual Report 2025");
+    const own = await row("lib-annual");
     await waitFor(() => expect(within(own).getByTestId("library-visibility")).toHaveTextContent(/^Only you, through the agent /));
-    expect(within(await row("Travel policy")).getByTestId("library-visibility")).toHaveTextContent("Only you, through all your agents");
-    expect(within(await row("Travel policy")).getByText("Being read")).toBeInTheDocument();
+    expect(within(await row("lib-travel")).getByTestId("library-visibility")).toHaveTextContent("Only you, through all your agents");
+    expect(within(await row("lib-travel")).getByText("Being read")).toBeInTheDocument();
     expect(screen.getByTestId("library-audience")).toHaveTextContent("Only you can see these documents.");
     // Workspaces are off in the default mock: no team is offered.
     expect(screen.queryByTestId("library-spaces")).not.toBeInTheDocument();
-    expect(screen.queryByText("Old draft")).not.toBeInTheDocument();
+    noRow("lib-old-draft");
   });
 
   it("filters by scope and by title", async () => {
     const user = userEvent.setup();
     asUser();
-    await row("Annual Report 2025");
+    await row("lib-annual");
     await user.selectOptions(screen.getByTestId("library-scope"), "global");
-    await waitFor(() => expect(screen.queryByText("Annual Report 2025")).not.toBeInTheDocument());
-    expect(await screen.findByText("Travel policy")).toBeInTheDocument();
+    await waitFor(() => noRow("lib-annual"));
+    expect(await row("lib-travel")).toBeInTheDocument();
     await user.type(screen.getByTestId("library-search"), "nothing like it");
     expect(await screen.findByText("No document matches.")).toBeInTheDocument();
   });
@@ -67,7 +68,7 @@ describe("Workforce: Documents", () => {
     withTeams();
     const user = userEvent.setup();
     asUser();
-    await user.click(await screen.findByText("Annual Report 2025"));
+    await user.click(within(await row("lib-annual")).getByTestId("library-open"));
     const dialog = await screen.findByTestId("library-document-dialog");
     // Not removed: the date is a retention that every opening extends, not a deletion.
     expect(within(dialog).getByText(/The time starts again whenever an agent opens it/)).toBeInTheDocument();
@@ -82,19 +83,19 @@ describe("Workforce: Documents", () => {
   it("removes a document after asking, and restores it from Removed", async () => {
     const user = userEvent.setup();
     asUser();
-    await user.click(within(await row("Travel policy")).getByTestId("library-remove"));
+    await user.click(within(await row("lib-travel")).getByTestId("library-remove"));
     expect(screen.getByText("Remove this document?")).toBeInTheDocument();
     await user.click(screen.getByTestId("alert-dialog-confirm"));
     await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Removed “Travel policy”"));
-    await waitFor(() => expect(screen.queryByText("Travel policy")).not.toBeInTheDocument());
+    await waitFor(() => noRow("lib-travel"));
 
     await user.click(screen.getByTestId("library-view-removed"));
-    const removed = await row("Travel policy");
+    const removed = await row("lib-travel");
     expect(removed).toHaveTextContent(/deleted for good on/);
-    expect(screen.queryByText("Annual Report 2025")).not.toBeInTheDocument();
+    noRow("lib-annual");
     await user.click(within(removed).getByTestId("library-restore"));
     await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Restored “Travel policy”"));
-    await waitFor(() => expect(screen.queryByText("Travel policy")).not.toBeInTheDocument());
+    await waitFor(() => noRow("lib-travel"));
   });
 
   it("downloads under the name the server gives", async () => {
@@ -106,7 +107,7 @@ describe("Workforce: Documents", () => {
       name = this.download;
     });
     asUser();
-    await user.click(within(await row("Annual Report 2025")).getByTestId("library-download"));
+    await user.click(within(await row("lib-annual")).getByTestId("library-download"));
     await waitFor(() => expect(name).toBe("Annual Report 2025"));
     click.mockRestore();
     vi.unstubAllGlobals();
@@ -116,8 +117,8 @@ describe("Workforce: Documents", () => {
     withTeams();
     const user = userEvent.setup();
     asUser();
-    await user.click(await screen.findByRole("button", { name: "engineering" }));
-    const doc = await row("Network diagram");
+    await user.click(await screen.findByTestId("library-space-team:engineering"));
+    const doc = await row("lib-diagram");
     expect(within(doc).getByTestId("library-visibility")).toHaveTextContent("Everyone in engineering and administrators");
     expect(doc).toHaveTextContent("added by Bob Builder");
     expect(screen.getByTestId("library-audience")).toHaveTextContent("Everyone in engineering and administrators can see and download these documents.");
@@ -128,28 +129,28 @@ describe("Workforce: Documents", () => {
     withTeams();
     const user = userEvent.setup();
     asUser("/workforce/documents?team=team%3Aengineering");
-    await user.click(within(await row("Network diagram")).getByTestId("library-remove"));
+    await user.click(within(await row("lib-diagram")).getByTestId("library-remove"));
     expect(screen.getByText(/Only the person who added it or an administrator/)).toBeInTheDocument();
     await user.click(screen.getByTestId("alert-dialog-confirm"));
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith(expect.stringMatching(/only the person who added the document/)));
-    expect(await screen.findByText("Network diagram")).toBeInTheDocument();
+    expect(await row("lib-diagram")).toBeInTheDocument();
   });
 
   it("moves a team document to another of the person's teams and says what changes", async () => {
     withTeams();
     const user = userEvent.setup();
     asUser("/workforce/documents?team=team%3Aengineering");
-    await user.click(await screen.findByText("Onboarding handbook"));
+    await user.click(within(await row("lib-handbook")).getByTestId("library-open"));
     await user.click(screen.getByTestId("library-move"));
     const dialog = await screen.findByTestId("library-move-dialog");
     // Only the teams the person is in, never the current one, and no search over all teams.
     expect(within(dialog).getAllByRole("radio")).toHaveLength(1);
     expect(within(dialog).queryByRole("searchbox")).not.toBeInTheDocument();
-    await user.click(within(dialog).getByRole("radio", { name: "sales" }));
+    await user.click(within(dialog).getByTestId("library-move-target-team:sales"));
     expect(within(dialog).getByTestId("library-move-effect")).toHaveTextContent("Everyone in sales and administrators will see it. engineering will no longer see it, but chats that already opened it can still read it.");
-    await user.click(within(dialog).getByRole("button", { name: "Move" }));
+    await user.click(within(dialog).getByTestId("library-move-submit"));
     await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Moved “Onboarding handbook” to sales"));
-    await waitFor(() => expect(screen.queryByText("Onboarding handbook")).not.toBeInTheDocument());
+    await waitFor(() => noRow("lib-handbook"));
   });
 
   it("offers no team while team libraries are off, though the person is in two", async () => {
@@ -163,10 +164,132 @@ describe("Workforce: Documents", () => {
       }),
     );
     asUser();
-    expect(await screen.findByText("Annual Report 2025")).toBeInTheDocument();
+    expect(await row("lib-annual")).toBeInTheDocument();
     await waitFor(() => expect(asked).toBe(true));
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(screen.queryByTestId("library-spaces")).not.toBeInTheDocument();
+  });
+
+  it("asks the next team when the first one refuses, before concluding libraries are off", async () => {
+    withTeams();
+    server.use(
+      http.get("*/documentlibrary/documents", ({ request }) => {
+        if (new URL(request.url).searchParams.get("team") !== "team:engineering") return undefined;
+        return HttpResponse.json({ error: "Not found", code: "NOT_FOUND" }, { status: 404 });
+      }),
+    );
+    asUser();
+    expect(await screen.findByTestId("library-space-team:sales")).toBeInTheDocument();
+  });
+
+  it("tracks each pending download on its own", async () => {
+    const user = userEvent.setup();
+    const releases = new Map<string, () => void>();
+    let requests = 0;
+    server.use(
+      http.get("*/documentlibrary/documents/:ref/content", async ({ params }) => {
+        requests++;
+        await new Promise<void>((resolve) => releases.set(String(params.ref), resolve));
+        return HttpResponse.json({ error: "x", code: "UNAVAILABLE" }, { status: 503 });
+      }),
+    );
+    asUser();
+    const first = within(await row("lib-annual")).getByTestId("library-download");
+    const second = within(await row("lib-travel")).getByTestId("library-download");
+    await user.click(first);
+    await user.click(second);
+    expect(first).toBeDisabled();
+    expect(second).toBeDisabled();
+    await waitFor(() => expect(releases.size).toBe(2));
+    releases.get("lib-travel")!();
+    await waitFor(() => expect(second).toBeEnabled());
+    expect(first).toBeDisabled();
+    expect(requests).toBe(2);
+    releases.get("lib-annual")!();
+    await waitFor(() => expect(first).toBeEnabled());
+  });
+
+  it("leaves another document's details open when a restore finishes", async () => {
+    const user = userEvent.setup();
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    server.use(
+      http.post("*/documentlibrary/documents/:ref/restore", async () => {
+        await held;
+        return undefined;
+      }),
+    );
+    asUser();
+    await user.click(within(await row("lib-travel")).getByTestId("library-remove"));
+    await user.click(screen.getByTestId("alert-dialog-confirm"));
+    await waitFor(() => noRow("lib-travel"));
+    await user.click(screen.getByTestId("library-view-removed"));
+    await user.click(within(await row("lib-travel")).getByTestId("library-restore"));
+    await user.click(within(await row("lib-old-draft")).getByTestId("library-open"));
+    await screen.findByTestId("library-document-dialog");
+    release();
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Restored “Travel policy”"));
+    expect(screen.getByTestId("library-document-dialog")).toBeInTheDocument();
+  });
+
+  it("returns focus to the search when the Move dialog is closed", async () => {
+    withTeams();
+    const user = userEvent.setup();
+    asUser("/workforce/documents?team=team%3Aengineering");
+    await user.click(within(await row("lib-handbook")).getByTestId("library-open"));
+    await user.click(screen.getByTestId("library-move"));
+    await screen.findByTestId("library-move-dialog");
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.getByTestId("library-search")).toHaveFocus());
+  });
+
+  it("cannot dismiss the Move dialog while the move is pending", async () => {
+    withTeams();
+    const user = userEvent.setup();
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    server.use(
+      http.put("*/documentlibrary/documents/:ref/space", async () => {
+        await held;
+        return undefined;
+      }),
+    );
+    asUser("/workforce/documents?team=team%3Aengineering");
+    await user.click(within(await row("lib-handbook")).getByTestId("library-open"));
+    await user.click(screen.getByTestId("library-move"));
+    await user.click(await screen.findByTestId("library-move-target-team:sales"));
+    await user.click(screen.getByTestId("library-move-submit"));
+    await waitFor(() => expect(screen.getByTestId("library-move-cancel")).toBeDisabled());
+    await user.keyboard("{Escape}");
+    expect(screen.getByTestId("library-move-dialog")).toBeInTheDocument();
+    release();
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Moved “Onboarding handbook” to sales"));
+    expect(screen.queryByTestId("library-move-dialog")).not.toBeInTheDocument();
+  });
+
+  it("reaches chats older than the newest 100 when adding a document", async () => {
+    const user = userEvent.setup();
+    const chat = (n: number) => ({
+      resource: `eddi://ai.labs.conversation/conversationstore/conversations/chat${n}?version=1`,
+      name: "",
+      title: `Chat number ${n}`,
+      agentId: "agent1",
+      createdOn: Date.now() - n * 1000,
+      lastModifiedOn: Date.now() - n * 1000,
+    });
+    server.use(
+      http.get("*/conversationstore/conversations", ({ request }) => {
+        const index = Number(new URL(request.url).searchParams.get("index"));
+        return HttpResponse.json(index === 0 ? Array.from({ length: 100 }, (_, i) => chat(i)) : index === 1 ? [chat(100)] : []);
+      }),
+    );
+    asUser();
+    await user.click(await screen.findByTestId("library-add"));
+    expect(await screen.findByTestId("add-document-partial")).toBeInTheDocument();
+    expect(screen.getAllByTestId("add-document-chat")).toHaveLength(100);
+    await user.click(screen.getByTestId("add-document-older"));
+    await waitFor(() => expect(screen.getAllByTestId("add-document-chat")).toHaveLength(101));
+    expect(screen.queryByTestId("add-document-partial")).not.toBeInTheDocument();
   });
 
   it("says why a team's documents cannot be opened", async () => {
@@ -194,8 +317,8 @@ describe("Workforce: Documents", () => {
     await user.click((await screen.findAllByTestId("add-document-chat"))[0]!);
     await user.click(await screen.findByTestId("conversation-file-save"));
     const dialog = await screen.findByTestId("save-to-library-dialog");
-    expect(within(dialog).getByRole("radio", { name: "Everyone in engineering and administrators" })).toBeChecked();
-    const title = within(dialog).getByLabelText("Title");
+    expect(within(dialog).getByTestId("save-to-library-choice-team:engineering")).toBeChecked();
+    const title = within(dialog).getByTestId("save-to-library-title");
     await user.clear(title);
     await user.type(title, "Quarterly plan");
     await user.click(within(dialog).getByTestId("save-to-library-submit"));

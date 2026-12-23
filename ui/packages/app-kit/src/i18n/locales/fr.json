@@ -1351,6 +1351,8 @@
     "filterChats": "Rechercher dans vos chats",
     "noChats": "Vous n'avez encore aucun chat. Démarrez-en un et envoyez-y un fichier.",
     "noChatMatches": "Aucun chat ne correspond.",
+    "chatsPartial": "Seuls vos {{n}} chats les plus récents sont affichés, et le filtre ne porte que sur ceux-ci.",
+    "olderChats": "Afficher les chats plus anciens",
     "otherChat": "Choisir un autre chat",
     "filesOf": "Fichiers de « {{title}} »",
     "startChat": "Démarrer un nouveau chat pour envoyer un fichier",

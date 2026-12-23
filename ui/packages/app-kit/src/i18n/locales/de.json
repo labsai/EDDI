@@ -1342,6 +1342,8 @@
     "filterChats": "Ihre Chats durchsuchen",
     "noChats": "Sie haben noch keine Chats. Starten Sie einen und senden Sie darin eine Datei.",
     "noChatMatches": "Kein Chat passt dazu.",
+    "chatsPartial": "Es werden nur Ihre {{n}} neuesten Chats angezeigt, und der Filter durchsucht nur diese.",
+    "olderChats": "Ältere Chats anzeigen",
     "otherChat": "Anderen Chat wählen",
     "filesOf": "Dateien in „{{title}}“",
     "startChat": "Neuen Chat starten, um eine Datei zu senden",

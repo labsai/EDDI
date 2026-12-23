@@ -1351,6 +1351,8 @@
     "filterChats": "Buscar en sus chats",
     "noChats": "Aún no tiene chats. Inicie uno y envíe un archivo en él.",
     "noChatMatches": "Ningún chat coincide.",
+    "chatsPartial": "Solo se muestran sus {{n}} chats más recientes, y el filtro busca únicamente en ellos.",
+    "olderChats": "Mostrar chats anteriores",
     "otherChat": "Elegir otro chat",
     "filesOf": "Archivos de «{{title}}»",
     "startChat": "Iniciar un chat nuevo para enviar un archivo",

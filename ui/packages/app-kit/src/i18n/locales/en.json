@@ -1342,6 +1342,8 @@
     "filterChats": "Search your chats",
     "noChats": "You have no chats yet. Start one and send a file in it.",
     "noChatMatches": "No chat matches.",
+    "chatsPartial": "Only your {{n}} most recent chats are listed, and the filter searches these only.",
+    "olderChats": "Show older chats",
     "otherChat": "Choose another chat",
     "filesOf": "Files in “{{title}}”",
     "startChat": "Start a new chat to send a file",

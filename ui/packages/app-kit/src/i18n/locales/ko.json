@@ -1342,6 +1342,8 @@
     "filterChats": "내 채팅 검색",
     "noChats": "아직 채팅이 없습니다. 채팅을 시작하고 파일을 보내세요.",
     "noChatMatches": "일치하는 채팅이 없습니다.",
+    "chatsPartial": "가장 최근 채팅 {{n}}개만 표시되며, 필터도 이 안에서만 검색합니다.",
+    "olderChats": "이전 채팅 보기",
     "otherChat": "다른 채팅 선택",
     "filesOf": "‘{{title}}’의 파일",
     "startChat": "새 채팅을 시작해 파일 보내기",

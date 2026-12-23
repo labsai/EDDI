@@ -11,6 +11,7 @@ import {
   listRemovedDocuments,
   moveLibraryDocument,
   teamLabel,
+  updateTeamLibrarySettings,
 } from "@eddi/app-kit/lib/api/document-library";
 
 describe("document library API", () => {
@@ -65,6 +66,12 @@ describe("document library API", () => {
   it("names the team it moves from in the query and the target in the body", async () => {
     const moved = await moveLibraryDocument("lib-handbook", "team:engineering", "team:sales");
     expect(moved).toMatchObject({ team: "team:sales", name: "team:sales/onboarding-handbook" });
+  });
+
+  it("answers the settings of a team whose id holds escapes, and takes them back", async () => {
+    const view = await getTeamLibrarySettings("team:eng/back%7Cend");
+    expect(view.settings.spaceId).toBe("team:eng/back%7Cend");
+    await expect(updateTeamLibrarySettings("team:eng/back%7Cend", view.settings)).resolves.toBeDefined();
   });
 
   it("addresses a nested group's settings with its slashes and its escapes", async () => {

@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { type QueryClient, useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   deleteConversation,
   getMyChatDescriptors,
@@ -61,6 +61,20 @@ export function useMyChatDescriptors() {
   return useQuery({
     queryKey: workforceKeys.chats,
     queryFn: () => getMyChatDescriptors(SIDEBAR_CHAT_LIMIT, 0),
+    staleTime: 15_000,
+  });
+}
+
+/**
+ * The same chats page by page, for a picker that must reach the old ones too.
+ * Keyed under the sidebar's list, so what refreshes that refreshes these.
+ */
+export function useMyChatPages() {
+  return useInfiniteQuery({
+    queryKey: [...workforceKeys.chats, "pages"],
+    queryFn: ({ pageParam }) => getMyChatDescriptors(SIDEBAR_CHAT_LIMIT, pageParam),
+    initialPageParam: 0,
+    getNextPageParam: (last, pages) => (last.length >= SIDEBAR_CHAT_LIMIT ? pages.length : undefined),
     staleTime: 15_000,
   });
 }
