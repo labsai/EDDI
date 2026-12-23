@@ -7,6 +7,7 @@ package ai.labs.eddi.datastore.postgres;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
 import ai.labs.eddi.engine.memory.IConversationCheckpointStore;
 import ai.labs.eddi.engine.memory.model.MemoryCheckpoint;
+import ai.labs.eddi.engine.org.OrgSql;
 import io.quarkus.arc.DefaultBean;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
@@ -65,9 +66,10 @@ public class PostgresConversationCheckpointStore implements IConversationCheckpo
         if (schemaInitialized)
             return;
         try {
-            PostgresSchema.runOnce(dataSourceInstance.get(), "PostgresConversationCheckpointStore", stmt -> {
+            PostgresSchema.runOnce(dataSourceInstance.get(), "PostgresConversationCheckpointStore", (conn, stmt) -> {
                 stmt.execute(CREATE_TABLE);
-                stmt.execute(CREATE_INDEX_CONV);
+                PostgresSchema.ensureIndex(conn, stmt, "conversation_checkpoints", CREATE_INDEX_CONV);
+                OrgSql.ensureOrgColumn(conn, "conversation_checkpoints");
             });
             schemaInitialized = true;
         } catch (SQLException e) {
@@ -80,8 +82,8 @@ public class PostgresConversationCheckpointStore implements IConversationCheckpo
         ensureSchema();
         String sql = """
                 INSERT INTO conversation_checkpoints
-                (checkpoint_id, conversation_id, parent_conversation_id, step_index, created_at, triggered_by, triggered_by_class, data)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?::jsonb)
+                (checkpoint_id, conversation_id, parent_conversation_id, step_index, created_at, triggered_by, triggered_by_class, data, org_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?)
                 """;
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, checkpoint.checkpointId());
@@ -92,6 +94,7 @@ public class PostgresConversationCheckpointStore implements IConversationCheckpo
             ps.setString(6, checkpoint.triggeredBy());
             ps.setString(7, checkpoint.triggeredByClass());
             ps.setString(8, jsonSerialization.serialize(checkpoint));
+            ps.setString(9, OrgSql.stampValue());
             ps.executeUpdate();
         } catch (IOException | SQLException e) {
             throw new RuntimeException("Failed to create checkpoint", e);
@@ -101,10 +104,11 @@ public class PostgresConversationCheckpointStore implements IConversationCheckpo
     @Override
     public List<MemoryCheckpoint> findByConversationId(String conversationId, int limit) {
         ensureSchema();
-        String sql = "SELECT data FROM conversation_checkpoints WHERE conversation_id = ? ORDER BY created_at DESC LIMIT ?";
+        OrgSql.Predicate org = OrgSql.predicate();
+        String sql = "SELECT data FROM conversation_checkpoints WHERE conversation_id = ?" + org.sql() + " ORDER BY created_at DESC LIMIT ?";
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, conversationId);
-            ps.setInt(2, limit);
+            ps.setInt(org.bind(ps, 2), limit);
             try (ResultSet rs = ps.executeQuery()) {
                 List<MemoryCheckpoint> results = new ArrayList<>();
                 while (rs.next()) {
@@ -120,9 +124,11 @@ public class PostgresConversationCheckpointStore implements IConversationCheckpo
     @Override
     public MemoryCheckpoint findById(String checkpointId) {
         ensureSchema();
-        String sql = "SELECT data FROM conversation_checkpoints WHERE checkpoint_id = ?";
+        OrgSql.Predicate org = OrgSql.predicate();
+        String sql = "SELECT data FROM conversation_checkpoints WHERE checkpoint_id = ?" + org.sql();
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, checkpointId);
+            org.bind(ps, 2);
             try (ResultSet rs = ps.executeQuery()) {
                 if (rs.next()) {
                     return jsonSerialization.deserialize(rs.getString("data"), MemoryCheckpoint.class);
@@ -137,9 +143,11 @@ public class PostgresConversationCheckpointStore implements IConversationCheckpo
     @Override
     public void deleteById(String checkpointId) {
         ensureSchema();
-        String sql = "DELETE FROM conversation_checkpoints WHERE checkpoint_id = ?";
+        OrgSql.Predicate org = OrgSql.predicate();
+        String sql = "DELETE FROM conversation_checkpoints WHERE checkpoint_id = ?" + org.sql();
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, checkpointId);
+            org.bind(ps, 2);
             ps.executeUpdate();
         } catch (SQLException e) {
             throw new RuntimeException("Failed to delete checkpoint", e);
@@ -150,20 +158,16 @@ public class PostgresConversationCheckpointStore implements IConversationCheckpo
     public int pruneOldest(String conversationId, int keepCount) {
         ensureSchema();
         // Delete all checkpoints except the keepCount newest ones
-        String sql = """
-                DELETE FROM conversation_checkpoints
-                WHERE conversation_id = ?
-                AND checkpoint_id NOT IN (
-                    SELECT checkpoint_id FROM conversation_checkpoints
-                    WHERE conversation_id = ?
-                    ORDER BY created_at DESC
-                    LIMIT ?
-                )
-                """;
+        OrgSql.Predicate org = OrgSql.predicate();
+        String sql = "DELETE FROM conversation_checkpoints WHERE conversation_id = ?" + org.sql()
+                + " AND checkpoint_id NOT IN (SELECT checkpoint_id FROM conversation_checkpoints WHERE conversation_id = ?" + org.sql()
+                + " ORDER BY created_at DESC LIMIT ?)";
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, conversationId);
-            ps.setString(2, conversationId);
-            ps.setInt(3, keepCount);
+            int index = org.bind(ps, 2);
+            ps.setString(index++, conversationId);
+            index = org.bind(ps, index);
+            ps.setInt(index, keepCount);
             int deleted = ps.executeUpdate();
             if (deleted > 0) {
                 LOGGER.debugf("Pruned %d checkpoints for conversation '%s' (keeping %d)", (Object) deleted, sanitize(conversationId), keepCount);
@@ -177,9 +181,11 @@ public class PostgresConversationCheckpointStore implements IConversationCheckpo
     @Override
     public long deleteByConversationId(String conversationId) {
         ensureSchema();
-        String sql = "DELETE FROM conversation_checkpoints WHERE conversation_id = ?";
+        OrgSql.Predicate org = OrgSql.predicate();
+        String sql = "DELETE FROM conversation_checkpoints WHERE conversation_id = ?" + org.sql();
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, conversationId);
+            org.bind(ps, 2);
             return ps.executeUpdate();
         } catch (SQLException e) {
             throw new RuntimeException("Failed to delete checkpoints by conversationId", e);

@@ -32,6 +32,7 @@ import ai.labs.eddi.engine.memory.model.PendingToolCallBatch.PendingToolCall;
 import ai.labs.eddi.engine.memory.MemoryKeys;
 import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.engine.model.Deployment;
+import ai.labs.eddi.engine.org.OrgId;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
@@ -1697,6 +1698,7 @@ class MongoConversationMemoryStoreTest {
             productionStore.storeConversationMemorySnapshot(replaced);
 
             var tree = nextTurn(c, 9, fenceToken);
+            tree.setOrgId(OrgId.DEFAULT.value()); // the store stamps it before it encodes
             var update = ConversationMemoryStoreTestAccess.treeAppendUpdate(
                     ConversationMemoryStoreTestAccess.encodeWithTailOnly(productionStore, tree, 9), fenceToken);
             assertEquals(1,
@@ -1830,6 +1832,7 @@ class MongoConversationMemoryStoreTest {
                 assertEquals(9 + turn, rawTurn.getPersistedStepCount(), "turn " + turn + " took the append path");
 
                 var treeTurn = reloadedTurn(productionStore, tree, turn, fenceToken);
+                treeTurn.setOrgId(OrgId.DEFAULT.value()); // the store stamps it before it encodes
                 int baseline = treeTurn.getPersistedStepCount();
                 var update = ConversationMemoryStoreTestAccess.treeAppendUpdate(
                         ConversationMemoryStoreTestAccess.encodeWithTailOnly(productionStore, treeTurn, baseline), fenceToken);

@@ -9,6 +9,8 @@ import ai.labs.eddi.configs.branding.IBrandingStore;
 import ai.labs.eddi.configs.branding.model.BrandAsset;
 import ai.labs.eddi.configs.branding.model.BrandAssetSlot;
 import ai.labs.eddi.configs.branding.model.BrandDocument;
+import ai.labs.eddi.engine.org.OrgCollisionException;
+import ai.labs.eddi.engine.org.OrgSql;
 import io.quarkus.arc.DefaultBean;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
@@ -78,9 +80,11 @@ public class PostgresBrandingStore implements IBrandingStore {
             return;
         }
         try {
-            PostgresSchema.runOnce(dataSourceInstance.get(), "PostgresBrandingStore", stmt -> {
+            PostgresSchema.runOnce(dataSourceInstance.get(), "PostgresBrandingStore", (conn, stmt) -> {
                 stmt.execute(CREATE_BRANDING);
                 stmt.execute(CREATE_ASSETS);
+                OrgSql.ensureOrgColumn(conn, "branding");
+                OrgSql.ensureOrgColumn(conn, "branding_assets");
             });
             schemaInitialized = true;
         } catch (SQLException e) {
@@ -91,9 +95,11 @@ public class PostgresBrandingStore implements IBrandingStore {
     @Override
     public Optional<BrandDocument> read() {
         ensureSchema();
+        OrgSql.Predicate org = OrgSql.predicate();
         try (Connection conn = dataSourceInstance.get().getConnection();
-                PreparedStatement ps = conn.prepareStatement("SELECT document FROM branding WHERE id = ?")) {
+                PreparedStatement ps = conn.prepareStatement("SELECT document FROM branding WHERE id = ?" + org.sql())) {
             ps.setString(1, BRAND_ID);
+            org.bind(ps, 2);
             try (ResultSet rs = ps.executeQuery()) {
                 return rs.next() ? Optional.of(BrandingJson.read(rs.getString(1))) : Optional.empty();
             }
@@ -105,9 +111,12 @@ public class PostgresBrandingStore implements IBrandingStore {
     @Override
     public boolean compareAndSet(long expectedRevision, BrandDocument next) {
         ensureSchema();
+        OrgSql.Predicate org = OrgSql.predicate();
+        // A first write that collides with another org's brand inserts nothing and
+        // reports a lost race, as it does for a concurrent first write in the same org.
         String sql = expectedRevision == 0
-                ? "INSERT INTO branding (id, revision, document) VALUES (?, ?, ?) ON CONFLICT (id) DO NOTHING"
-                : "UPDATE branding SET revision = ?, document = ? WHERE id = ? AND revision = ?";
+                ? "INSERT INTO branding (id, revision, document, org_id) VALUES (?, ?, ?, ?) ON CONFLICT (id) DO NOTHING"
+                : "UPDATE branding SET revision = ?, document = ? WHERE id = ? AND revision = ?" + org.sql();
         try (Connection conn = dataSourceInstance.get().getConnection();
                 PreparedStatement ps = conn.prepareStatement(sql)) {
             String json = BrandingJson.write(next);
@@ -115,11 +124,13 @@ public class PostgresBrandingStore implements IBrandingStore {
                 ps.setString(1, BRAND_ID);
                 ps.setLong(2, next.revision());
                 ps.setString(3, json);
+                ps.setString(4, OrgSql.stampValue());
             } else {
                 ps.setLong(1, next.revision());
                 ps.setString(2, json);
                 ps.setString(3, BRAND_ID);
                 ps.setLong(4, expectedRevision);
+                org.bind(ps, 5);
             }
             return ps.executeUpdate() == 1;
         } catch (SQLException e) {
@@ -130,9 +141,11 @@ public class PostgresBrandingStore implements IBrandingStore {
     @Override
     public Optional<BrandAsset> readAsset(BrandAssetSlot slot) {
         ensureSchema();
+        OrgSql.Predicate org = OrgSql.predicate();
         try (Connection conn = dataSourceInstance.get().getConnection();
-                PreparedStatement ps = conn.prepareStatement("SELECT hash, content_type, data FROM branding_assets WHERE slot = ?")) {
+                PreparedStatement ps = conn.prepareStatement("SELECT hash, content_type, data FROM branding_assets WHERE slot = ?" + org.sql())) {
             ps.setString(1, slot.id());
+            org.bind(ps, 2);
             try (ResultSet rs = ps.executeQuery()) {
                 if (!rs.next()) {
                     return Optional.empty();
@@ -147,18 +160,24 @@ public class PostgresBrandingStore implements IBrandingStore {
     @Override
     public void writeAsset(BrandAsset asset) {
         ensureSchema();
+        OrgSql.Predicate org = OrgSql.predicate();
         String sql = """
-                INSERT INTO branding_assets (slot, hash, content_type, data) VALUES (?, ?, ?, ?)
+                INSERT INTO branding_assets (slot, hash, content_type, data, org_id) VALUES (?, ?, ?, ?, ?)
                 ON CONFLICT (slot) DO UPDATE
                 SET hash = EXCLUDED.hash, content_type = EXCLUDED.content_type, data = EXCLUDED.data
-                """;
+                """ + org.conflictGuard("branding_assets");
         try (Connection conn = dataSourceInstance.get().getConnection();
                 PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, asset.slot().id());
             ps.setString(2, asset.hash());
             ps.setString(3, asset.contentType());
             ps.setBytes(4, asset.data());
-            ps.executeUpdate();
+            ps.setString(5, OrgSql.stampValue());
+            // Before the marker an upsert always writes its row. After it, zero rows means
+            // the slot's row is another org's: the conflict guard refused to overwrite it.
+            if (ps.executeUpdate() == 0 && org.active()) {
+                throw OrgCollisionException.refused("brand image " + asset.slot().id());
+            }
         } catch (SQLException e) {
             throw new IllegalStateException("Failed to store the brand image " + asset.slot().id(), e);
         }
@@ -167,9 +186,11 @@ public class PostgresBrandingStore implements IBrandingStore {
     @Override
     public void deleteAsset(BrandAssetSlot slot) {
         ensureSchema();
+        OrgSql.Predicate org = OrgSql.predicate();
         try (Connection conn = dataSourceInstance.get().getConnection();
-                PreparedStatement ps = conn.prepareStatement("DELETE FROM branding_assets WHERE slot = ?")) {
+                PreparedStatement ps = conn.prepareStatement("DELETE FROM branding_assets WHERE slot = ?" + org.sql())) {
             ps.setString(1, slot.id());
+            org.bind(ps, 2);
             ps.executeUpdate();
         } catch (SQLException e) {
             throw new IllegalStateException("Failed to delete the brand image " + slot.id(), e);

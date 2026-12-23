@@ -28,6 +28,7 @@ import ai.labs.eddi.configs.descriptors.model.AccessLevel;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.configs.properties.IUserMemoryStore;
 import ai.labs.eddi.datastore.IResourceFilter;
+import ai.labs.eddi.datastore.serialization.JsonMapperParityTest;
 import ai.labs.eddi.datastore.IResourceStore.ResourceModifiedException;
 import ai.labs.eddi.datastore.IResourceStore.ResourceNotFoundException;
 import ai.labs.eddi.datastore.IResourceStore.ResourceStoreException;
@@ -151,6 +152,20 @@ class RestConversationStoreTest {
             ConversationMemorySnapshot result = restConversationStore.readRawConversationLog("conv-1");
 
             assertEquals(ConversationState.READY, result.getConversationState());
+        }
+
+        @Test
+        @DisplayName("leaves the org out of the response: it is where the record is stored, not part of the log")
+        void leavesTheOrgOut() throws Exception {
+            var snapshot = new ConversationMemorySnapshot();
+            snapshot.setConversationState(ConversationState.READY);
+            snapshot.setOrgId("default");
+            when(conversationMemoryStore.loadConversationMemorySnapshot("conv-1")).thenReturn(snapshot);
+
+            var response = JsonMapperParityTest.restMapper().valueToTree(restConversationStore.readRawConversationLog("conv-1"));
+
+            assertTrue(response.has("conversationState"), response.toString());
+            assertFalse(response.has("orgId"), response.toString());
         }
 
         @Test

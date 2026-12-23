@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.connections.grants;
 
+import ai.labs.eddi.engine.org.OrgCollisionException;
+import ai.labs.eddi.engine.org.OrgSql;
 import static ai.labs.eddi.datastore.postgres.PostgresTimestamps.getUtc;
 import static ai.labs.eddi.datastore.postgres.PostgresTimestamps.setUtc;
 import static ai.labs.eddi.utils.RuntimeUtilities.checkNotNull;
@@ -138,13 +140,15 @@ public class PostgresConnectionGrantStore implements IConnectionGrantStore {
             return;
         }
         try {
+            // As for the name claims: the statements after the work add the columns every
+            // insert names, so the table is usable without DDL rights only with them.
             PostgresSchema.runOnceOrUseExisting(dataSourceInstance.get(), "PostgresConnectionGrantStore", "connection_grants",
-                    PostgresSchema.addedColumns(ADD_CREDENTIAL_BINDING_COLUMN), statement -> {
+                    (conn, statement) -> {
                         statement.execute(CREATE_TABLE);
-                        statement.execute(ADD_CREDENTIAL_BINDING_COLUMN);
                         statement.execute(CREATE_INDEX);
                         statement.execute(CREATE_PRINCIPAL_INDEX);
-                    });
+                        OrgSql.ensureOrgColumn(conn, "connection_grants", ADD_CREDENTIAL_BINDING_COLUMN);
+                    }, ADD_CREDENTIAL_BINDING_COLUMN, OrgSql.addColumnStatement("connection_grants"));
             schemaInitialized = true;
         } catch (SQLException e) {
             throw new IllegalStateException("Failed to create the connection_grants schema", e);
@@ -157,12 +161,15 @@ public class PostgresConnectionGrantStore implements IConnectionGrantStore {
             return Optional.empty();
         }
         createSchema();
+        OrgSql.Predicate org = OrgSql.predicate();
         String sql = "SELECT " + SELECT_COLUMNS
                 + " FROM connection_grants WHERE tenant_id = ? AND connection_name = ? AND principal = ?";
-        try (Connection connection = dataSourceInstance.get().getConnection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+        try (Connection connection = dataSourceInstance.get().getConnection();
+                PreparedStatement statement = connection.prepareStatement(sql + org.sql())) {
             statement.setString(1, tenantId);
             statement.setString(2, connectionName);
             statement.setString(3, principal);
+            org.bind(statement, 4);
             try (ResultSet rows = statement.executeQuery()) {
                 return rows.next() ? Optional.of(toGrant(rows)) : Optional.empty();
             }
@@ -175,12 +182,13 @@ public class PostgresConnectionGrantStore implements IConnectionGrantStore {
     public void upsert(ConnectionGrant grant) {
         requireStorable(grant.getPrincipal());
         createSchema();
+        OrgSql.Predicate org = OrgSql.predicate();
         String sql = """
                 INSERT INTO connection_grants (tenant_id, connection_name, principal, encrypted_access_token, access_token_iv,
                     encrypted_refresh_token, refresh_token_iv, dek_id, expires_at, scopes, status, created_at, updated_at, last_refresh_at,
-                    version, refresh_in_progress, refresh_lease_expires_at, credential_binding)
+                    version, refresh_in_progress, refresh_lease_expires_at, credential_binding, org_id)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, (CURRENT_TIMESTAMP AT TIME ZONE 'UTC'), (CURRENT_TIMESTAMP AT TIME ZONE 'UTC'),
-                    ?, 1, NULL, NULL, ?)
+                    ?, 1, NULL, NULL, ?, ?)
                 ON CONFLICT (tenant_id, connection_name, principal) DO UPDATE SET
                     encrypted_access_token = EXCLUDED.encrypted_access_token,
                     access_token_iv = EXCLUDED.access_token_iv,
@@ -196,7 +204,7 @@ public class PostgresConnectionGrantStore implements IConnectionGrantStore {
                     refresh_in_progress = NULL,
                     refresh_lease_expires_at = NULL,
                     credential_binding = EXCLUDED.credential_binding
-                """;
+                """ + org.conflictGuard("connection_grants");
         try (Connection connection = dataSourceInstance.get().getConnection(); PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setString(1, grant.getTenantId());
             statement.setString(2, grant.getConnectionName());
@@ -211,7 +219,13 @@ public class PostgresConnectionGrantStore implements IConnectionGrantStore {
             statement.setString(11, grant.statusName());
             setUtc(statement, 12, grant.getLastRefreshAt());
             statement.setString(13, grant.getCredentialBinding());
-            statement.executeUpdate();
+            statement.setString(14, OrgSql.stampValue());
+            // Before the marker an upsert always writes its row. After it, zero rows means
+            // the key is another org's: the conflict guard refused to overwrite it.
+            if (statement.executeUpdate() == 0 && org.active()) {
+                throw OrgCollisionException
+                        .refused("connection grant of connection " + grant.getConnectionName() + ", tenant " + grant.getTenantId());
+            }
         } catch (SQLException e) {
             throw new IllegalStateException("Failed to write connection grant", e);
         }
@@ -233,6 +247,7 @@ public class PostgresConnectionGrantStore implements IConnectionGrantStore {
             throw new IllegalArgumentException("A refresh lease must be positive, was " + lease);
         }
         createSchema();
+        OrgSql.Predicate org = OrgSql.predicate();
         // One statement, so the predicate and the write happen under one row lock.
         // A SELECT followed by an UPDATE lets two replicas both see the lease free.
         //
@@ -261,12 +276,14 @@ public class PostgresConnectionGrantStore implements IConnectionGrantStore {
                  WHERE tenant_id = ? AND connection_name = ? AND principal = ?
                    AND (refresh_in_progress IS NULL OR refresh_lease_expires_at < (CURRENT_TIMESTAMP AT TIME ZONE 'UTC'))
                 """;
-        try (Connection connection = dataSourceInstance.get().getConnection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+        try (Connection connection = dataSourceInstance.get().getConnection();
+                PreparedStatement statement = connection.prepareStatement(sql + org.sql())) {
             statement.setString(1, claimantId);
             statement.setLong(2, lease.toMillis());
             statement.setString(3, tenantId);
             statement.setString(4, connectionName);
             statement.setString(5, principal);
+            org.bind(statement, 6);
             return statement.executeUpdate() == 1;
         } catch (SQLException e) {
             throw new IllegalStateException("Failed to claim a refresh lease", e);
@@ -293,13 +310,16 @@ public class PostgresConnectionGrantStore implements IConnectionGrantStore {
                    SET refresh_lease_expires_at = (CURRENT_TIMESTAMP AT TIME ZONE 'UTC') + (? * INTERVAL '1 millisecond')
                  WHERE tenant_id = ? AND connection_name = ? AND principal = ? AND version = ? AND refresh_in_progress = ?
                 """;
-        try (Connection connection = dataSourceInstance.get().getConnection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+        OrgSql.Predicate org = OrgSql.predicate();
+        try (Connection connection = dataSourceInstance.get().getConnection();
+                PreparedStatement statement = connection.prepareStatement(sql + org.sql())) {
             statement.setLong(1, lease.toMillis());
             statement.setString(2, tenantId);
             statement.setString(3, connectionName);
             statement.setString(4, principal);
             statement.setLong(5, expectedVersion);
             statement.setString(6, claimantId);
+            org.bind(statement, 7);
             return statement.executeUpdate() == 1;
         } catch (SQLException e) {
             throw new IllegalStateException("Failed to renew a refresh lease", e);
@@ -364,6 +384,7 @@ public class PostgresConnectionGrantStore implements IConnectionGrantStore {
             return false;
         }
         createSchema();
+        OrgSql.Predicate org = OrgSql.predicate();
         String sql = """
                 UPDATE connection_grants
                    SET encrypted_access_token = ?, access_token_iv = ?, encrypted_refresh_token = ?, refresh_token_iv = ?,
@@ -373,7 +394,8 @@ public class PostgresConnectionGrantStore implements IConnectionGrantStore {
                  WHERE tenant_id = ? AND connection_name = ? AND principal = ? AND version = ?
                        %s
                 """.formatted(leaseSet.strip(), guard.strip());
-        try (Connection connection = dataSourceInstance.get().getConnection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+        try (Connection connection = dataSourceInstance.get().getConnection();
+                PreparedStatement statement = connection.prepareStatement(sql + org.sql())) {
             int i = 1;
             statement.setString(i++, grant.getEncryptedAccessToken());
             statement.setString(i++, grant.getAccessTokenIv());
@@ -388,7 +410,8 @@ public class PostgresConnectionGrantStore implements IConnectionGrantStore {
             statement.setString(i++, grant.getTenantId());
             statement.setString(i++, grant.getConnectionName());
             statement.setString(i++, grant.getPrincipal());
-            bindGuard.bind(statement, i);
+            i = bindGuard.bind(statement, i);
+            org.bind(statement, i);
             return statement.executeUpdate() == 1;
         } catch (SQLException e) {
             throw new IllegalStateException("Failed to complete a refresh", e);
@@ -401,15 +424,18 @@ public class PostgresConnectionGrantStore implements IConnectionGrantStore {
             return;
         }
         createSchema();
+        OrgSql.Predicate org = OrgSql.predicate();
         String sql = """
                 UPDATE connection_grants SET refresh_in_progress = NULL, refresh_lease_expires_at = NULL
                  WHERE tenant_id = ? AND connection_name = ? AND principal = ? AND refresh_in_progress = ?
                 """;
-        try (Connection connection = dataSourceInstance.get().getConnection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+        try (Connection connection = dataSourceInstance.get().getConnection();
+                PreparedStatement statement = connection.prepareStatement(sql + org.sql())) {
             statement.setString(1, tenantId);
             statement.setString(2, connectionName);
             statement.setString(3, principal);
             statement.setString(4, claimantId);
+            org.bind(statement, 5);
             statement.executeUpdate();
         } catch (SQLException e) {
             LOGGER.warnf(e, "Failed to release a refresh lease");
@@ -422,11 +448,14 @@ public class PostgresConnectionGrantStore implements IConnectionGrantStore {
             return false;
         }
         createSchema();
+        OrgSql.Predicate org = OrgSql.predicate();
         String sql = "DELETE FROM connection_grants WHERE tenant_id = ? AND connection_name = ? AND principal = ?";
-        try (Connection connection = dataSourceInstance.get().getConnection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+        try (Connection connection = dataSourceInstance.get().getConnection();
+                PreparedStatement statement = connection.prepareStatement(sql + org.sql())) {
             statement.setString(1, tenantId);
             statement.setString(2, connectionName);
             statement.setString(3, principal);
+            org.bind(statement, 4);
             return statement.executeUpdate() > 0;
         } catch (SQLException e) {
             throw new IllegalStateException("Failed to delete a connection grant", e);
@@ -442,12 +471,15 @@ public class PostgresConnectionGrantStore implements IConnectionGrantStore {
             return false;
         }
         createSchema();
+        OrgSql.Predicate org = OrgSql.predicate();
         String sql = "DELETE FROM connection_grants WHERE tenant_id = ? AND connection_name = ? AND principal = ? AND access_token_iv = ?";
-        try (Connection connection = dataSourceInstance.get().getConnection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+        try (Connection connection = dataSourceInstance.get().getConnection();
+                PreparedStatement statement = connection.prepareStatement(sql + org.sql())) {
             statement.setString(1, tenantId);
             statement.setString(2, connectionName);
             statement.setString(3, principal);
             statement.setString(4, accessTokenIv);
+            org.bind(statement, 5);
             return statement.executeUpdate() > 0;
         } catch (SQLException e) {
             throw new IllegalStateException("Failed to delete a connection grant", e);
@@ -468,13 +500,16 @@ public class PostgresConnectionGrantStore implements IConnectionGrantStore {
                  WHERE tenant_id = ? AND connection_name = ? AND principal = ? AND refresh_in_progress = ? AND version = ?
                    AND access_token_iv = ?
                 """;
-        try (Connection connection = dataSourceInstance.get().getConnection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+        OrgSql.Predicate org = OrgSql.predicate();
+        try (Connection connection = dataSourceInstance.get().getConnection();
+                PreparedStatement statement = connection.prepareStatement(sql + org.sql())) {
             statement.setString(1, tenantId);
             statement.setString(2, connectionName);
             statement.setString(3, principal);
             statement.setString(4, claimantId);
             statement.setLong(5, expectedVersion);
             statement.setString(6, accessTokenIv);
+            org.bind(statement, 7);
             return statement.executeUpdate() > 0;
         } catch (SQLException e) {
             throw new IllegalStateException("Failed to delete a connection grant", e);
@@ -484,10 +519,13 @@ public class PostgresConnectionGrantStore implements IConnectionGrantStore {
     @Override
     public int deleteByConnection(String tenantId, String connectionName) {
         createSchema();
+        OrgSql.Predicate org = OrgSql.predicate();
         String sql = "DELETE FROM connection_grants WHERE tenant_id = ? AND connection_name = ?";
-        try (Connection connection = dataSourceInstance.get().getConnection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+        try (Connection connection = dataSourceInstance.get().getConnection();
+                PreparedStatement statement = connection.prepareStatement(sql + org.sql())) {
             statement.setString(1, tenantId);
             statement.setString(2, connectionName);
+            org.bind(statement, 3);
             return statement.executeUpdate();
         } catch (SQLException e) {
             throw new IllegalStateException("Failed to delete connection grants", e);
@@ -500,11 +538,14 @@ public class PostgresConnectionGrantStore implements IConnectionGrantStore {
             return List.of();
         }
         createSchema();
+        OrgSql.Predicate org = OrgSql.predicate();
         String sql = "SELECT " + SELECT_COLUMNS + " FROM connection_grants WHERE tenant_id = ? AND principal = ?";
         var results = new ArrayList<ConnectionGrant>();
-        try (Connection connection = dataSourceInstance.get().getConnection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+        try (Connection connection = dataSourceInstance.get().getConnection();
+                PreparedStatement statement = connection.prepareStatement(sql + org.sql())) {
             statement.setString(1, tenantId);
             statement.setString(2, principal);
+            org.bind(statement, 3);
             try (ResultSet rows = statement.executeQuery()) {
                 while (rows.next()) {
                     results.add(toGrant(rows));
@@ -522,10 +563,13 @@ public class PostgresConnectionGrantStore implements IConnectionGrantStore {
             return List.of();
         }
         createSchema();
+        OrgSql.Predicate org = OrgSql.predicate();
         String sql = "SELECT " + SELECT_COLUMNS + " FROM connection_grants WHERE principal = ?";
         var results = new ArrayList<ConnectionGrant>();
-        try (Connection connection = dataSourceInstance.get().getConnection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+        try (Connection connection = dataSourceInstance.get().getConnection();
+                PreparedStatement statement = connection.prepareStatement(sql + org.sql())) {
             statement.setString(1, principal);
+            org.bind(statement, 2);
             try (ResultSet rows = statement.executeQuery()) {
                 while (rows.next()) {
                     results.add(toGrant(rows));
@@ -543,9 +587,12 @@ public class PostgresConnectionGrantStore implements IConnectionGrantStore {
             return 0;
         }
         createSchema();
+        OrgSql.Predicate org = OrgSql.predicate();
         String sql = "DELETE FROM connection_grants WHERE principal = ?";
-        try (Connection connection = dataSourceInstance.get().getConnection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+        try (Connection connection = dataSourceInstance.get().getConnection();
+                PreparedStatement statement = connection.prepareStatement(sql + org.sql())) {
             statement.setString(1, principal);
+            org.bind(statement, 2);
             return statement.executeUpdate();
         } catch (SQLException e) {
             throw new IllegalStateException("Failed to delete connection grants", e);
@@ -555,10 +602,13 @@ public class PostgresConnectionGrantStore implements IConnectionGrantStore {
     @Override
     public List<ConnectionGrant> findByTenant(String tenantId) {
         createSchema();
+        OrgSql.Predicate org = OrgSql.predicate();
         String sql = "SELECT " + SELECT_COLUMNS + " FROM connection_grants WHERE tenant_id = ?";
         var results = new ArrayList<ConnectionGrant>();
-        try (Connection connection = dataSourceInstance.get().getConnection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+        try (Connection connection = dataSourceInstance.get().getConnection();
+                PreparedStatement statement = connection.prepareStatement(sql + org.sql())) {
             statement.setString(1, tenantId);
+            org.bind(statement, 2);
             try (ResultSet rows = statement.executeQuery()) {
                 while (rows.next()) {
                     results.add(toGrant(rows));
@@ -576,6 +626,7 @@ public class PostgresConnectionGrantStore implements IConnectionGrantStore {
             return false;
         }
         createSchema();
+        OrgSql.Predicate org = OrgSql.predicate();
         // Neither version nor the lease columns appear in the SET clause: a re-seal
         // must be invisible to a refresh that is mid-flight, or it turns a rotation
         // into a lost token. credential_binding is written because it is tied to the
@@ -584,7 +635,8 @@ public class PostgresConnectionGrantStore implements IConnectionGrantStore {
         String sql = "UPDATE connection_grants SET encrypted_access_token = ?, access_token_iv = ?, encrypted_refresh_token = ?, "
                 + "refresh_token_iv = ?, dek_id = ?, credential_binding = ? WHERE tenant_id = ? AND connection_name = ? AND principal = ? "
                 + "AND version = ?";
-        try (Connection connection = dataSourceInstance.get().getConnection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+        try (Connection connection = dataSourceInstance.get().getConnection();
+                PreparedStatement statement = connection.prepareStatement(sql + org.sql())) {
             statement.setString(1, grant.getEncryptedAccessToken());
             statement.setString(2, grant.getAccessTokenIv());
             statement.setString(3, grant.getEncryptedRefreshToken());
@@ -595,6 +647,7 @@ public class PostgresConnectionGrantStore implements IConnectionGrantStore {
             statement.setString(8, grant.getConnectionName());
             statement.setString(9, grant.getPrincipal());
             statement.setLong(10, expectedVersion);
+            org.bind(statement, 11);
             return statement.executeUpdate() == 1;
         } catch (SQLException e) {
             throw new IllegalStateException("Failed to write re-sealed connection grant tokens", e);
@@ -604,10 +657,13 @@ public class PostgresConnectionGrantStore implements IConnectionGrantStore {
     @Override
     public long countByStatus(String tenantId, ConnectionGrant.Status status) {
         createSchema();
+        OrgSql.Predicate org = OrgSql.predicate();
         String sql = "SELECT COUNT(*) FROM connection_grants WHERE tenant_id = ? AND status = ?";
-        try (Connection connection = dataSourceInstance.get().getConnection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+        try (Connection connection = dataSourceInstance.get().getConnection();
+                PreparedStatement statement = connection.prepareStatement(sql + org.sql())) {
             statement.setString(1, tenantId);
             statement.setString(2, status.name());
+            org.bind(statement, 3);
             try (ResultSet rows = statement.executeQuery()) {
                 return rows.next() ? rows.getLong(1) : 0L;
             }
@@ -619,10 +675,13 @@ public class PostgresConnectionGrantStore implements IConnectionGrantStore {
     @Override
     public long countByConnection(String tenantId, String connectionName) {
         createSchema();
+        OrgSql.Predicate org = OrgSql.predicate();
         String sql = "SELECT COUNT(*) FROM connection_grants WHERE tenant_id = ? AND connection_name = ?";
-        try (Connection connection = dataSourceInstance.get().getConnection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+        try (Connection connection = dataSourceInstance.get().getConnection();
+                PreparedStatement statement = connection.prepareStatement(sql + org.sql())) {
             statement.setString(1, tenantId);
             statement.setString(2, connectionName);
+            org.bind(statement, 3);
             try (ResultSet rows = statement.executeQuery()) {
                 return rows.next() ? rows.getLong(1) : 0L;
             }

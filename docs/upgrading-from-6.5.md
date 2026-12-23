@@ -591,11 +591,71 @@ Two steps may need doing **before** a replica of this release serves traffic:
   ```
 
   first. Replicas of the previous release name their columns and are unaffected, so the column can be added while
-  they still serve traffic. A role that may run DDL adds it itself; MongoDB needs nothing.
+  they still serve traffic. A role that may run DDL adds it itself; MongoDB needs nothing. The same table and
+  `connection_name_claims` need more columns for such a role;
+  [the next section](#postgresql-16-tables-get-an-org_id-column-at-the-first-start) has all of them, this one included.
 - **Authorization-code grants without a refresh token have to be linked again.** Such a grant cannot be renewed
   under the current credential, so on its first use after the upgrade it is marked `REFRESH_FAILED`, even while its
   access token is still valid. The queries that list them, and the rest of the cutover, are in
   [Connections](connections.md#a-stored-token-belongs-to-the-credential-that-obtained-it).
+
+### PostgreSQL: 16 tables get an `org_id` column at the first start
+
+The groundwork for organizations adds `org_id TEXT NOT NULL DEFAULT 'default'` to 16 PostgreSQL tables. Each
+store adds it when it creates its schema, at start-up or on first use. The change rewrites nothing, existing rows
+read as the `default` org, and replicas of the previous release keep working beside it. MongoDB needs nothing.
+Two situations need a step **before the first replica of this release starts**:
+
+- **The database role EDDI runs as may not run DDL, or does not own the tables.** Only a table's owner can add a
+  column to it, and every insert of the new release names the column, so a store whose table lacks it refuses to
+  work. The error names the table, the missing columns and the statements to run. For a role without any DDL rights,
+  the connection grant and name-claim stores are the ones below that accept a table prepared by its owner. They need
+  every column added since 6.7.1, not only `org_id`:
+
+  ```sql
+  ALTER TABLE connection_grants ADD COLUMN IF NOT EXISTS credential_binding VARCHAR(128);
+  ALTER TABLE connection_grants ADD COLUMN IF NOT EXISTS org_id TEXT NOT NULL DEFAULT 'default';
+  ALTER TABLE connection_name_claims ADD COLUMN IF NOT EXISTS relied_on_connection_id VARCHAR(64);
+  ALTER TABLE connection_name_claims ADD COLUMN IF NOT EXISTS withdrawing_connection_id VARCHAR(64);
+  ALTER TABLE connection_name_claims ADD COLUMN IF NOT EXISTS reliants TEXT[];
+  ALTER TABLE connection_name_claims ADD COLUMN IF NOT EXISTS abandoned_connection_id VARCHAR(64);
+  ALTER TABLE connection_name_claims ADD COLUMN IF NOT EXISTS org_id TEXT NOT NULL DEFAULT 'default';
+  ```
+
+  A role that may create tables in the schema but does not own the existing ones needs the statements above, and
+  the column on the others as well. Leave out a table your database does not have yet; EDDI creates it complete.
+
+  ```sql
+  ALTER TABLE agent_triggers ADD COLUMN IF NOT EXISTS org_id TEXT NOT NULL DEFAULT 'default';
+  ALTER TABLE branding ADD COLUMN IF NOT EXISTS org_id TEXT NOT NULL DEFAULT 'default';
+  ALTER TABLE branding_assets ADD COLUMN IF NOT EXISTS org_id TEXT NOT NULL DEFAULT 'default';
+  ALTER TABLE connection_settings ADD COLUMN IF NOT EXISTS org_id TEXT NOT NULL DEFAULT 'default';
+  ALTER TABLE conversation_checkpoints ADD COLUMN IF NOT EXISTS org_id TEXT NOT NULL DEFAULT 'default';
+  ALTER TABLE conversation_memories ADD COLUMN IF NOT EXISTS org_id TEXT NOT NULL DEFAULT 'default';
+  ALTER TABLE conversation_ratings ADD COLUMN IF NOT EXISTS org_id TEXT NOT NULL DEFAULT 'default';
+  ALTER TABLE global_variables ADD COLUMN IF NOT EXISTS org_id TEXT NOT NULL DEFAULT 'default';
+  ALTER TABLE hitl_tool_execution_journal ADD COLUMN IF NOT EXISTS org_id TEXT NOT NULL DEFAULT 'default';
+  ALTER TABLE resources ADD COLUMN IF NOT EXISTS org_id TEXT NOT NULL DEFAULT 'default';
+  ALTER TABLE resources_history ADD COLUMN IF NOT EXISTS org_id TEXT NOT NULL DEFAULT 'default';
+  ALTER TABLE team_budget_months ADD COLUMN IF NOT EXISTS org_id TEXT NOT NULL DEFAULT 'default';
+  ALTER TABLE user_conversations ADD COLUMN IF NOT EXISTS org_id TEXT NOT NULL DEFAULT 'default';
+  ALTER TABLE workspace_settings ADD COLUMN IF NOT EXISTS org_id TEXT NOT NULL DEFAULT 'default';
+  ```
+
+  This block covers the column only. The indexes of `conversation_memories`, `conversation_checkpoints`,
+  `conversation_ratings`, `team_budget_months` and `user_conversations` only have to exist: a role that does not
+  own these tables starts with them. A missing one is logged with its `CREATE INDEX` statement and left out;
+  queries are slower until the owner creates it. The other DDL these stores run at start-up needs the same rights
+  as before.
+- **A long transaction holds the tables at that moment, `pg_dump` for example.** Adding the column takes a brief
+  exclusive lock. While EDDI waits for it, other queries on the table queue behind it. EDDI therefore waits at most
+  1 second at a time, pauses in between so that the queue drains, and gives up after 4 attempts (about 7 seconds
+  per table, whether one column is missing or several). Up to five replicas can start together while a table is locked; a further one may give up waiting for
+  the others first. The store then reports the failure and tries again on a later call; a store that creates its schema
+  during start-up fails the start. Do not run a long dump during the first start, or add the columns beforehand
+  with the statements above: when a table has all its columns, EDDI does not alter it. The `CREATE INDEX IF NOT EXISTS`
+  statements still run at every start, as in earlier releases. A dump does not block them, but a transaction that has
+  written to the table does, and they wait for it for up to 60 seconds.
 
 ### The image runs G1 with G1's own heap sizing: set the heap-free ratios as a pair
 
