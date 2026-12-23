@@ -1,3 +1,4 @@
-Knows a group's documentSplit task source (chapters merged to fit the team, the
-cost-estimate and HUMAN-owner refusals) and shareWithGroup with attachmentConfig;
-some group and HITL paragraphs are worded more tightly.
+Knows a group's documentSplit task source (chapters merged to fit the team, why a
+run is refused) and shareWithGroup with attachmentConfig and its hop limit; knows
+that addToTeamLibrary and A2A file sends always need a person's approval; some
+group and HITL paragraphs are worded more tightly.

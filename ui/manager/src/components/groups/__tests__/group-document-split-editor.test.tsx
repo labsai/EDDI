@@ -178,6 +178,16 @@ describe("GroupDocumentSplitSection", () => {
     expect(savedConfig().documentSplit).toBe(stored);
   });
 
+  it("brings edits back when a block stored as off is switched on, edited, off and on again", () => {
+    render(makeConfig({ documentSplit: { enabled: false, split: { strategy: "OUTLINE" } } }));
+    fireEvent.click(screen.getByTestId("split-enable"));
+    fireEvent.change(screen.getByTestId("split-maxUnitsPerMember"), { target: { value: "3" } });
+    fireEvent.click(screen.getByTestId("split-enable"));
+    fireEvent.click(screen.getByTestId("split-enable"));
+    save();
+    expect(savedConfig().documentSplit).toEqual({ enabled: true, split: { strategy: "OUTLINE" }, maxUnitsPerMember: 3 });
+  });
+
   it("offers no BID and no HIERARCHICAL, but keeps a stored one", () => {
     render(makeConfig({ documentSplit: { enabled: true, assign: "BID", merge: { strategy: "HIERARCHICAL" } } }));
     const assign = screen.getByTestId("split-assign") as HTMLSelectElement;
@@ -293,6 +303,16 @@ describe("GroupMemberSharingSection", () => {
     fireEvent.click(screen.getByTestId("sharing-enable"));
     save();
     expect(savedConfig().attachmentConfig).toBe(stored);
+  });
+
+  it("brings the typed cap back when a block stored as off is switched on, off and on again", () => {
+    render(makeConfig({ attachmentConfig: { allowMemberSharing: false } }));
+    fireEvent.click(screen.getByTestId("sharing-enable"));
+    fireEvent.change(screen.getByTestId("sharing-max"), { target: { value: "7" } });
+    fireEvent.click(screen.getByTestId("sharing-enable"));
+    fireEvent.click(screen.getByTestId("sharing-enable"));
+    save();
+    expect(savedConfig().attachmentConfig).toEqual({ allowMemberSharing: true, maxSharedPerDiscussion: 7 });
   });
 
   it("blocks a cap of 0", () => {

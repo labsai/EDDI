@@ -53,9 +53,11 @@ export function GroupDocumentSplitSection({
 
   // What switching off dropped, so switching back on brings back every key —
   // including those without a control, which the designer could not re-enter.
+  // It wins over `value`, which is the stored block again after switching off
+  // a block that was not enabled when loaded.
   const droppedRef = useRef<DocumentSplitConfig | null | undefined>(undefined);
   const toggle = (on: boolean) => {
-    if (on) onChange({ ...(value ?? droppedRef.current ?? {}), enabled: true });
+    if (on) onChange({ ...(droppedRef.current ?? value ?? {}), enabled: true });
     else {
       droppedRef.current = value;
       onChange(stored?.enabled === true ? undefined : stored);
@@ -353,7 +355,7 @@ export function GroupMemberSharingSection({
 
   const droppedRef = useRef<GroupAttachmentConfig | null | undefined>(undefined);
   const toggle = (on: boolean) => {
-    if (on) onChange({ ...(value ?? droppedRef.current ?? {}), allowMemberSharing: true });
+    if (on) onChange({ ...(droppedRef.current ?? value ?? {}), allowMemberSharing: true });
     else {
       droppedRef.current = value;
       onChange(stored?.allowMemberSharing === true ? undefined : stored);

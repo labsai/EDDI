@@ -787,21 +787,22 @@ const BODY_DOCUMENTS = `PDF documents (an LLM task's \`documents\` block):
   \`maxSharesPerTurn\` and \`maxDepth\` cap that. An unset key takes the
   deployment default \`eddi.documents.defaults.<path>\`.
 - A save refused with "… is not available in this version" names a key this
-  version does not ship yet (\`audio.*\`, \`embeddedFiles.*\`, …): remove
-  it. "… above the operator bound of N (eddi.documents.…)": lower the number,
-  or the administrator raises that property.
-- No tool carries a mandatory approval in this version.
+  version does not ship yet (\`embeddedFiles.*\`, …): remove it.
+  "… above the operator bound of N (eddi.documents.…)": lower the number, or
+  an administrator raises it.
+- addToTeamLibrary and A2A calls carrying a file always need a person's
+  approval (docs "hitl").
 - The manager edits it in the LLM task's "Documents (PDF)" section.
-  Documentation: the \`document-handover\` page.
+  Docs: the \`document-handover\` page.
 - A group's \`documentSplit\` (off unless \`enabled\` is true) files, at PLAN or
   EXECUTE, one task per chapter of the one stored PDF a discussion starts with;
-  extra chapters are merged to fit the team. "Document split refused" before
-  any model call: an estimate above \`protocol.maxCostPerDiscussion\`, or a
-  library PDF with a HUMAN member who is not its owner.
+  extra chapters are merged to fit the team. "Document split refused" says why:
+  an estimate above \`protocol.maxCostPerDiscussion\`, a library PDF with a HUMAN
+  member who is not its owner, or too small a team.
   \`attachmentConfig.allowMemberSharing\` plus the member agent's
   \`sharing.delegation\` give members shareWithGroup, which refuses any file a
-  HUMAN member does not own. BID, HIERARCHICAL: not yet. Group collaboration
-  settings; docs "group-conversations".`;
+  HUMAN member does not own; if the sharer's \`maxDepth\` is 1, the others can
+  then share nothing. Docs "group-conversations".`;
 
 const BODY_RATINGS = `Conversation ratings (feedback from the people chatting):
 - An agent version can ask the people chatting to rate conversations and
