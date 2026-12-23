@@ -108,7 +108,7 @@ import static org.mockito.Mockito.when;
  * convergence judge, a dissent round, the vote, the facilitator's briefing,
  * task-force execute, verify and bid prompts, a follow-up, a nested group's
  * question, and the records the engine keeps for every reader (negotiation
- * table, lessons). Real Ed25519 throughout: keys are provisioned through the
+ * table, lessons). Real signatures throughout: keys are provisioned through the
  * REST method, signing is switched on through an agent save, and the engines
  * run against a real {@link MemberTurnExecutor} whose conversation service
  * records what each agent is sent.

@@ -13,6 +13,18 @@ import {
   type EmailControlProblem,
   type EmailProblem,
 } from "./email-channel";
+import type { ApprovalConflict, ApprovalField } from "./channel-platform-config";
+
+/** "support – Approval before acting, Read-only tools; billing – …", with the labels of the approval fields. */
+export function approvalConflictList(conflicts: readonly ApprovalConflict[], t: TFunction): string {
+  const label: Record<ApprovalField, string> = {
+    approvalPolicy: t("emailChannel.approval.policyLabel", "Approval before acting"),
+    readOnlyTools: t("emailChannel.approval.readOnlyLabel", "Read-only tools"),
+    rejectedReply: t("emailChannel.approval.rejectedReplyLabel", "Reply when rejected"),
+    sendOutTarget: t("emailChannel.approval.sendOutTarget", "Send-out target (this agent gets sendMail)"),
+  };
+  return conflicts.map(({ name, fields }) => `${name} – ${fields.map((field) => label[field]).join(", ")}`).join("; ");
+}
 
 /** The translated sentence for one `emailControl` problem. */
 export function emailControlProblemMessage(problem: EmailControlProblem, t: TFunction): string {
@@ -156,6 +168,14 @@ export function emailProblemMessage(problem: EmailProblem, t: TFunction): string
       });
     case "maxRepliesPerThreadPerHour":
       return t("emailChannel.problem.maxRepliesPerThreadPerHour", "The reply limit must be a whole number from 1 to 1000.");
+    case "graphMoveRequired":
+      return t("emailChannel.problem.graphMoveRequired", "Microsoft Graph moves processed mail to a folder: choose one.");
+    case "mailboxInvalid":
+      return t("emailChannel.problem.mailboxInvalid", "Enter the mailbox's address or its Entra object id.");
+    case "canaryInvalid":
+      return t("emailChannel.problem.canaryInvalid", "Enter the canary mailbox's address or its Entra object id.");
+    case "canarySameMailbox":
+      return t("emailChannel.problem.canarySameMailbox", "The canary must be another mailbox: one the app must not be able to read.");
     case "replyAudienceNeedsAddressed":
       return t(
         "emailChannel.problem.replyAudienceNeedsAddressed",
@@ -249,6 +269,21 @@ export function channelWarningMessage(code: string, t: TFunction): string {
       return t(
         "emailChannel.warning.honorReplyTo",
         "Saved, but replies go to the Reply-To address, which DMARC does not authenticate: whoever can send authenticated mail from an allowed domain decides where the reply goes.",
+      );
+    case "email.graph-canary-readable":
+      return t(
+        "emailChannel.warning.graphCanaryReadable",
+        "Saved, but the app can read the canary mailbox: its mail permission is not limited to this mailbox. Remove any Entra Mail.* consent and scope the Exchange role to this mailbox; role changes take up to 2 hours to apply.",
+      );
+    case "email.graph-canary-unchecked":
+      return t(
+        "emailChannel.warning.graphCanaryUnchecked",
+        "Saved, but the canary mailbox could not be checked (it was not found, or Graph failed), so the mailbox scoping was not tested.",
+      );
+    case "email.graph-no-canary":
+      return t(
+        "emailChannel.warning.graphNoCanary",
+        "Saved. Name a canary mailbox to test that the app can read only this mailbox: without one, nothing checks the scoping.",
       );
     case "email.reply-audience-thread":
       return t(

@@ -32,6 +32,12 @@ The design and the decisions behind it are in
 - **Agent → Health** — the panel of one agent: status and reasons, the changes
   of the period, one card per section with trends, and the actions — compare
   versions, the health profile, owner report links and the JSON/CSV export.
+- **Agent → Conversation outcomes** — every field of the versioned
+  [`healthConfig`](agent-config-authoring.md#healthconfig--how-agent-health-judges-conversations):
+  what the agent's actions mean (with the actions that end most sessions offered
+  as one-click suggestions), the silence and self-report switches, the business
+  references and event types, and the inactivity windows. *Map outcomes* in the
+  Health panel leads there.
 
 ## How it is collected
 

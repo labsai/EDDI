@@ -103,6 +103,12 @@ export interface AlertRule {
   createdAt?: string | null;
   updatedBy?: string | null;
   updatedAt?: string | null;
+  /**
+   * Counts the saves; send back the one that was read. An update made from an
+   * older one is refused with 409 `RULE_MODIFIED`; without one the stored rule
+   * is replaced whatever it holds.
+   */
+  version?: number | null;
 }
 
 export interface RulePage {
@@ -198,6 +204,10 @@ function queryString(query: object, extra: Record<string, string | number | unde
 
 export function listAlertRules(agentId?: string, index = 0, limit = 50): Promise<RulePage> {
   return api.get<RulePage>(`/alerts/rules${queryString({ agentId }, { index, limit })}`);
+}
+
+export function getAlertRule(id: string): Promise<AlertRule> {
+  return api.get<AlertRule>(`/alerts/rules/${seg(id)}`);
 }
 
 export function createAlertRule(rule: AlertRule): Promise<AlertRule> {

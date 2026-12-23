@@ -15,11 +15,11 @@
 {{- if lt $preStop 0 }}
 {{- fail "eddi.preStopSleepSeconds must not be negative" }}
 {{- end }}
-{{- if and $drain (le $grace (add $drain 3 $preStop)) }}
-{{- fail (printf "eddi.terminationGracePeriodSeconds (%d) must exceed the shutdown drain (%d s) plus the readiness grace (3 s) and the preStop sleep (%d s): Kubernetes kills the pod at the end of the grace period, which starts with preStop, so a longer drain is cut short and its turns are abandoned mid-write." $grace $drain $preStop) }}
+{{- if and $drain (le $grace (add $drain 4 $preStop)) }}
+{{- fail (printf "eddi.terminationGracePeriodSeconds (%d) must exceed the shutdown drain (%d s) plus the readiness grace (3 s), the wait for open responses (1 s) and the preStop sleep (%d s): Kubernetes kills the pod at the end of the grace period, which starts with preStop, so a longer drain is cut short and its turns are abandoned mid-write." $grace $drain $preStop) }}
 {{- end }}
-{{- if and (not $drain) (le $grace (add 23 $preStop)) }}
-{{- fail (printf "eddi.terminationGracePeriodSeconds (%d) must exceed the preStop sleep (%d s) plus EDDI's default drain (20 s) and readiness grace (3 s)." $grace $preStop) }}
+{{- if and (not $drain) (le $grace (add 24 $preStop)) }}
+{{- fail (printf "eddi.terminationGracePeriodSeconds (%d) must exceed the preStop sleep (%d s) plus EDDI's default drain (20 s), readiness grace (3 s) and wait for open responses (1 s)." $grace $preStop) }}
 {{- end }}
 {{- $natsCa := include "eddi.natsCaSecret" . }}
 apiVersion: apps/v1

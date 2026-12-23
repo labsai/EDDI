@@ -528,6 +528,7 @@ function errorMessage(err: unknown): string {
 
 function toMessageAttachment(a: TurnAttachment): MessageAttachment {
   return {
+    storageRef: a.storageRef,
     fileName: a.fileName,
     ...(a.mimeType !== undefined ? { mimeType: a.mimeType } : {}),
     ...(a.sizeBytes !== undefined ? { sizeBytes: a.sizeBytes } : {}),

@@ -82,7 +82,8 @@ class MongoConnectionSettingsStoreTest {
         var options = ArgumentCaptor.forClass(ReplaceOptions.class);
         verify(collection).replaceOne(any(Bson.class), document.capture(), options.capture());
         assertTrue(options.getValue().isUpsert());
-        assertEquals(Set.of("_id", "enabled", "publicBaseUrl", "updatedAt", "updatedBy"), document.getValue().keySet());
+        assertEquals(Set.of("_id", "enabled", "publicBaseUrl", "updatedAt", "updatedBy", "orgId"), document.getValue().keySet());
+        assertEquals("default", document.getValue().get("orgId"), "stamped with the bound org");
         assertEquals("default", document.getValue().get("_id"));
         assertEquals(false, document.getValue().get("enabled"));
     }

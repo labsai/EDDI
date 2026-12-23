@@ -71,6 +71,8 @@ public final class EmailMetrics {
     public static final String THROTTLED = "throttled";
     public static final String BUDGET = "budget";
     public static final String TOO_LARGE = "too_large";
+    /** Listed, then deleted before it could be fetched. */
+    public static final String GONE = "gone";
     public static final String PARSE_ERROR = "parse_error";
     public static final String DEFERRED = "deferred";
     public static final String UNROUTABLE = "unroutable";

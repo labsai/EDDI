@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.engine.groups.budget;
 
+import ai.labs.eddi.engine.org.OrgCollisionException;
+import ai.labs.eddi.engine.org.OrgSql;
 import ai.labs.eddi.datastore.postgres.PostgresSanitizingDataSource;
 import ai.labs.eddi.datastore.postgres.PostgresSchema;
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -58,13 +60,14 @@ public class PostgresTeamBudgetStore implements ITeamBudgetStore {
             """;
     private static final String CREATE_EXPIRES_INDEX = "CREATE INDEX IF NOT EXISTS idx_team_budget_expires ON team_budget_months (expires_at_ms)";
 
+    /** The conflict guard goes between the SET and the RETURNING. */
     private static final String ADD_SPEND = """
-            INSERT INTO team_budget_months (group_id, month, spent_usd, expires_at_ms)
-            VALUES (?, ?, ?, ?)
+            INSERT INTO team_budget_months (group_id, month, spent_usd, expires_at_ms, org_id)
+            VALUES (?, ?, ?, ?, ?)
             ON CONFLICT (group_id, month)
             DO UPDATE SET spent_usd = team_budget_months.spent_usd + EXCLUDED.spent_usd
-            RETURNING spent_usd
             """;
+    private static final String RETURNING_SPENT = " RETURNING spent_usd";
     private static final String COLUMNS = "group_id, month, spent_usd, adjustment_usd, applied_transfer_ids, adjustments";
 
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -82,9 +85,10 @@ public class PostgresTeamBudgetStore implements ITeamBudgetStore {
             return;
         }
         try {
-            PostgresSchema.runOnce(dataSourceInstance.get(), "PostgresTeamBudgetStore", statement -> {
+            PostgresSchema.runOnce(dataSourceInstance.get(), "PostgresTeamBudgetStore", (conn, statement) -> {
                 statement.execute(CREATE_TABLE);
-                statement.execute(CREATE_EXPIRES_INDEX);
+                PostgresSchema.ensureIndex(conn, statement, TABLE, CREATE_EXPIRES_INDEX);
+                OrgSql.ensureOrgColumn(conn, TABLE);
             });
             schemaInitialized = true;
         } catch (SQLException e) {
@@ -95,13 +99,24 @@ public class PostgresTeamBudgetStore implements ITeamBudgetStore {
     @Override
     public double addSpend(String groupId, String month, double usd, Instant expiresAt) {
         createSchema();
-        try (Connection connection = dataSourceInstance.get().getConnection(); PreparedStatement statement = connection.prepareStatement(ADD_SPEND)) {
+        OrgSql.Predicate org = OrgSql.predicate();
+        try (Connection connection = dataSourceInstance.get().getConnection();
+                PreparedStatement statement = connection.prepareStatement(ADD_SPEND + org.conflictGuard(TABLE) + RETURNING_SPENT)) {
             statement.setString(1, groupId);
             statement.setString(2, month);
             statement.setDouble(3, usd);
             statement.setLong(4, expiresAt.toEpochMilli());
+            statement.setString(5, OrgSql.stampValue());
             try (ResultSet rows = statement.executeQuery()) {
-                return rows.next() ? rows.getDouble(1) : usd;
+                if (rows.next()) {
+                    return rows.getDouble(1);
+                }
+                // An insert or an update always returns the row. Only the conflict guard
+                // returns none: the month's row is another org's, and it was not charged.
+                if (org.active()) {
+                    throw OrgCollisionException.refused("spend of team budget " + groupId + " " + month);
+                }
+                return usd;
             }
         } catch (SQLException e) {
             throw new TeamBudgetAccountingUnavailableException("Could not record team spend", e);
@@ -111,11 +126,13 @@ public class PostgresTeamBudgetStore implements ITeamBudgetStore {
     @Override
     public Optional<TeamBudgetMonth> read(String groupId, String month) {
         createSchema();
+        OrgSql.Predicate org = OrgSql.predicate();
         try (Connection connection = dataSourceInstance.get().getConnection();
                 PreparedStatement statement = connection
-                        .prepareStatement("SELECT " + COLUMNS + " FROM team_budget_months WHERE group_id = ? AND month = ?")) {
+                        .prepareStatement("SELECT " + COLUMNS + " FROM team_budget_months WHERE group_id = ? AND month = ?" + org.sql())) {
             statement.setString(1, groupId);
             statement.setString(2, month);
+            org.bind(statement, 3);
             try (ResultSet rows = statement.executeQuery()) {
                 return rows.next() ? Optional.of(toMonth(rows)) : Optional.empty();
             }
@@ -130,11 +147,13 @@ public class PostgresTeamBudgetStore implements ITeamBudgetStore {
             return List.of();
         }
         createSchema();
+        OrgSql.Predicate org = OrgSql.predicate();
         try (Connection connection = dataSourceInstance.get().getConnection();
                 PreparedStatement statement = connection
-                        .prepareStatement("SELECT " + COLUMNS + " FROM team_budget_months WHERE month = ? AND group_id = ANY (?)")) {
+                        .prepareStatement("SELECT " + COLUMNS + " FROM team_budget_months WHERE month = ? AND group_id = ANY (?)" + org.sql())) {
             statement.setString(1, month);
             statement.setArray(2, connection.createArrayOf("varchar", groupIds.toArray()));
+            org.bind(statement, 3);
             List<TeamBudgetMonth> found = new ArrayList<>();
             try (ResultSet rows = statement.executeQuery()) {
                 while (rows.next()) {
@@ -150,11 +169,13 @@ public class PostgresTeamBudgetStore implements ITeamBudgetStore {
     @Override
     public List<TeamBudgetMonth> history(String groupId, int count) {
         createSchema();
+        OrgSql.Predicate org = OrgSql.predicate();
         try (Connection connection = dataSourceInstance.get().getConnection();
                 PreparedStatement statement = connection.prepareStatement(
-                        "SELECT " + COLUMNS + " FROM team_budget_months WHERE group_id = ? ORDER BY month DESC LIMIT ?")) {
+                        "SELECT " + COLUMNS + " FROM team_budget_months WHERE group_id = ?" + org.sql() + " ORDER BY month DESC LIMIT ?")) {
             statement.setString(1, groupId);
-            statement.setInt(2, Math.max(1, count));
+            int next = org.bind(statement, 2);
+            statement.setInt(next, Math.max(1, count));
             List<TeamBudgetMonth> found = new ArrayList<>();
             try (ResultSet rows = statement.executeQuery()) {
                 while (rows.next()) {
@@ -171,6 +192,7 @@ public class PostgresTeamBudgetStore implements ITeamBudgetStore {
     public AdjustOutcome applyAdjustment(String groupId, String month, double deltaUsd, double baseUsd, TeamBudgetMonth.Adjustment entry,
                                          String transferId, Instant expiresAt) {
         createSchema();
+        OrgSql.Predicate org = OrgSql.predicate();
         try (Connection connection = dataSourceInstance.get().getConnection()) {
             connection.setAutoCommit(false);
             try {
@@ -191,13 +213,14 @@ public class PostgresTeamBudgetStore implements ITeamBudgetStore {
                 }
                 try (PreparedStatement update = connection.prepareStatement(
                         "UPDATE team_budget_months SET adjustment_usd = adjustment_usd + ?, applied_transfer_ids = ?, adjustments = ? "
-                                + "WHERE group_id = ? AND month = ?")) {
+                                + "WHERE group_id = ? AND month = ?" + org.sql())) {
                     update.setDouble(1, deltaUsd);
                     update.setString(2, JSON.writeValueAsString(tail(transfers, MAX_TRANSFER_IDS)));
                     update.setString(3,
                             JSON.writeValueAsString(tail(history, MAX_ADJUSTMENTS).stream().map(PostgresTeamBudgetStore::toMap).toList()));
                     update.setString(4, groupId);
                     update.setString(5, month);
+                    org.bind(update, 6);
                     update.executeUpdate();
                 }
                 connection.commit();
@@ -215,6 +238,7 @@ public class PostgresTeamBudgetStore implements ITeamBudgetStore {
     public AdjustOutcome setAdjustment(String groupId, String month, double expectedAdjustmentUsd, double newAdjustmentUsd, double baseUsd,
                                        TeamBudgetMonth.Adjustment entry, Instant expiresAt) {
         createSchema();
+        OrgSql.Predicate org = OrgSql.predicate();
         try (Connection connection = dataSourceInstance.get().getConnection()) {
             connection.setAutoCommit(false);
             try {
@@ -230,12 +254,14 @@ public class PostgresTeamBudgetStore implements ITeamBudgetStore {
                 List<TeamBudgetMonth.Adjustment> history = new ArrayList<>(current.adjustments());
                 history.add(entry);
                 try (PreparedStatement update = connection
-                        .prepareStatement("UPDATE team_budget_months SET adjustment_usd = ?, adjustments = ? WHERE group_id = ? AND month = ?")) {
+                        .prepareStatement("UPDATE team_budget_months SET adjustment_usd = ?, adjustments = ? WHERE group_id = ? AND month = ?"
+                                + org.sql())) {
                     update.setDouble(1, newAdjustmentUsd);
                     update.setString(2,
                             JSON.writeValueAsString(tail(history, MAX_ADJUSTMENTS).stream().map(PostgresTeamBudgetStore::toMap).toList()));
                     update.setString(3, groupId);
                     update.setString(4, month);
+                    org.bind(update, 5);
                     update.executeUpdate();
                 }
                 connection.commit();
@@ -254,19 +280,28 @@ public class PostgresTeamBudgetStore implements ITeamBudgetStore {
      * UPDATE}) for the rest of the caller's transaction.
      */
     private static TeamBudgetMonth lockMonth(Connection connection, String groupId, String month, Instant expiresAt) throws SQLException {
-        try (PreparedStatement ensure = connection
-                .prepareStatement("INSERT INTO team_budget_months (group_id, month, expires_at_ms) VALUES (?, ?, ?) ON CONFLICT DO NOTHING")) {
+        OrgSql.Predicate org = OrgSql.predicate();
+        try (PreparedStatement ensure = connection.prepareStatement(
+                "INSERT INTO team_budget_months (group_id, month, expires_at_ms, org_id) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING")) {
             ensure.setString(1, groupId);
             ensure.setString(2, month);
             ensure.setLong(3, expiresAt.toEpochMilli());
+            ensure.setString(4, OrgSql.stampValue());
             ensure.executeUpdate();
         }
         try (PreparedStatement lock = connection
-                .prepareStatement("SELECT " + COLUMNS + " FROM team_budget_months WHERE group_id = ? AND month = ? FOR UPDATE")) {
+                .prepareStatement("SELECT " + COLUMNS + " FROM team_budget_months WHERE group_id = ? AND month = ?" + org.sql() + " FOR UPDATE")) {
             lock.setString(1, groupId);
             lock.setString(2, month);
+            org.bind(lock, 3);
             try (ResultSet rows = lock.executeQuery()) {
-                rows.next();
+                // The insert above made the row unless one was there. A missing row is then
+                // another org's, or the expiry sweep deleted it between the two statements:
+                // the two cannot be told apart here, so this is no security alarm, and the
+                // caller reports the accounting as unavailable.
+                if (!rows.next()) {
+                    throw new SQLException("The team budget " + groupId + " " + month + " could not be locked: no readable row");
+                }
                 return toMonth(rows);
             }
         }
@@ -276,6 +311,8 @@ public class PostgresTeamBudgetStore implements ITeamBudgetStore {
     public int deleteExpired(Instant now) {
         createSchema();
         try (Connection connection = dataSourceInstance.get().getConnection();
+                // org-scoped: a platform retention sweep: it deletes every org's months past
+                // their expiry, the same rule for all of them, and reads nothing back
                 PreparedStatement statement = connection.prepareStatement("DELETE FROM team_budget_months WHERE expires_at_ms < ?")) {
             statement.setLong(1, now.toEpochMilli());
             return statement.executeUpdate();

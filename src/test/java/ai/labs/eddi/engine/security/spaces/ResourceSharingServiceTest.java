@@ -5,6 +5,8 @@
 package ai.labs.eddi.engine.security.spaces;
 
 import ai.labs.eddi.configs.descriptors.ConfigResourceTypes;
+import ai.labs.eddi.configs.changes.ChangeKind;
+import ai.labs.eddi.configs.descriptors.DescriptorModifyStub;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.descriptors.model.AccessLevel;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
@@ -31,7 +33,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.UnaryOperator;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -44,6 +46,7 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -124,6 +127,8 @@ class ResourceSharingServiceTest {
             };
         });
 
+        DescriptorModifyStub.applyChanges(store);
+
         accessGuard = mock(ResourceAccessGuard.class);
         when(accessGuard.currentPrincipal()).thenReturn("alice");
         // Alice owns the agent and one child; the other child is only lent to her.
@@ -199,7 +204,7 @@ class ResourceSharingServiceTest {
         assertThrows(ForbiddenException.class, () -> asMallory.revoke(AGENT, Subjects.user("carol"), false));
         assertThrows(ForbiddenException.class, () -> asMallory.setVisibility(AGENT, ResourceVisibility.published, false));
         assertNull(grantFor(descriptors.get(AGENT), Subjects.user("mallory")));
-        verify(store, never()).setDescriptor(anyString(), anyInt(), any(), any());
+        verify(store, never()).modifyDescriptor(any(), any(), any(), any());
 
         // Alice owns the agent. She holds OWN on Bob's resource too, like everyone, but
         // her cascade leaves it as it was.
@@ -355,24 +360,50 @@ class ResourceSharingServiceTest {
     }
 
     /**
-     * A {@code PUT} that moves the descriptor from v1 to v2 between the read and
-     * the write leaves the grant in the history row of v1 - the live descriptor
-     * never carries it. That used to be reported as applied.
+     * A {@code PUT} moves the descriptor from v1 to v2 between the read and the
+     * write: the grant goes to v2, the version that is live.
      */
     @Test
-    @DisplayName("a share whose descriptor moved on while it was written is reported as skipped, not applied")
-    void shareOverAConcurrentVersionBumpIsSkipped() throws Exception {
-        var written = new AtomicBoolean();
-        doAnswer(i -> {
-            written.set(true);
-            return null;
-        }).when(store).setDescriptor(eq(AGENT), anyInt(), any(), any());
-        when(store.getCurrentResourceId(AGENT)).thenAnswer(i -> resourceId(AGENT, written.get() ? 2 : 1));
+    @DisplayName("a share follows a descriptor that moved on while it was written")
+    void shareOverAConcurrentVersionBumpReachesTheNewVersion() throws Exception {
+        when(store.getCurrentResourceId(AGENT)).thenReturn(resourceId(AGENT, 1), resourceId(AGENT, 1), resourceId(AGENT, 2));
+        doThrow(new IResourceStore.ResourceModifiedException("moved on")).when(store).modifyDescriptor(eq(AGENT), eq(1), any(), any());
 
         var result = service.share(AGENT, Subjects.user("carol"), AccessLevel.VIEW, false);
 
-        assertTrue(result.skippedIds().contains(AGENT));
-        assertFalse(result.updatedIds().contains(AGENT));
+        assertEquals(List.of(AGENT), result.updatedIds());
+        assertEquals(AccessLevel.VIEW, grantFor(descriptors.get(AGENT), Subjects.user("carol")));
+        verify(store).modifyDescriptor(eq(AGENT), eq(2), any(), eq(ChangeKind.SHARING));
+    }
+
+    @Test
+    @DisplayName("a share that never catches up with the descriptor is reported as skipped, not applied")
+    void shareThatNeverCatchesUpIsSkipped() throws Exception {
+        doThrow(new IResourceStore.ResourceModifiedException("moved on")).when(store).modifyDescriptor(any(), any(), any(), any());
+
+        var result = service.share(AGENT, Subjects.user("carol"), AccessLevel.VIEW, false);
+
+        assertEquals(List.of(AGENT), result.skippedIds());
+        assertTrue(result.updatedIds().isEmpty());
+    }
+
+    @Test
+    @DisplayName("ownership lost between the check and the write refuses the change")
+    void ownershipIsDecidedAgainOnTheRowWritten() throws Exception {
+        // The first read is Alice's descriptor; the row the write is applied to is
+        // already Bob's. Separate objects, so a check of the one read first would
+        // still pass and be seen here.
+        DocumentDescriptor stored = descriptor("bob");
+        doAnswer(call -> {
+            UnaryOperator<DocumentDescriptor> change = call.getArgument(2);
+            return change.apply(stored);
+        }).when(store).modifyDescriptor(eq(AGENT), eq(1), any(), any());
+
+        var result = service.share(AGENT, Subjects.user("carol"), AccessLevel.VIEW, false);
+
+        assertEquals(List.of(AGENT), result.skippedIds());
+        assertNull(grantFor(stored, Subjects.user("carol")));
+        assertNull(grantFor(descriptors.get(AGENT), Subjects.user("carol")));
     }
 
     private static IResourceStore.IResourceId resourceId(String id, int version) {
@@ -395,7 +426,7 @@ class ResourceSharingServiceTest {
         service.share(AGENT, Subjects.user("carol"), AccessLevel.VIEW, false);
 
         verify(accessGuard).stampModification(descriptors.get(AGENT));
-        verify(store).setDescriptor(eq(AGENT), anyInt(), eq(descriptors.get(AGENT)), any());
+        verify(store).modifyDescriptor(eq(AGENT), eq(1), any(), eq(ChangeKind.SHARING));
     }
 
     @Test
@@ -436,7 +467,7 @@ class ResourceSharingServiceTest {
         assertEquals(Set.of(AGENT, OWNED_CHILD), Set.copyOf(preview.updatedIds()));
         assertEquals(List.of(BORROWED_CHILD), preview.skippedIds(),
                 "the preview must name what the share will leave alone, or the dialog shows a promise the share breaks");
-        verify(store, never()).setDescriptor(anyString(), anyInt(), any(), any());
+        verify(store, never()).modifyDescriptor(any(), any(), any(), any());
     }
 
     @Test
@@ -450,7 +481,7 @@ class ResourceSharingServiceTest {
         service.moveToSpace(AGENT, Subjects.teamSpace("engineering"), true, true);
         service.transferOwnership(AGENT, "bob", null, true, true);
 
-        verify(store, never()).setDescriptor(anyString(), anyInt(), any(), any());
+        verify(store, never()).modifyDescriptor(any(), any(), any(), any());
     }
 
     @Test
@@ -473,7 +504,7 @@ class ResourceSharingServiceTest {
         when(accessGuard.callerSpaces()).thenReturn(CallerSpaces.of("alice", Set.of("/engineering")));
 
         assertThrows(ForbiddenException.class, () -> service.moveToSpace(AGENT, Subjects.teamSpace("finance"), true, false));
-        verify(store, never()).setDescriptor(anyString(), anyInt(), any(), any());
+        verify(store, never()).modifyDescriptor(any(), any(), any(), any());
     }
 
     @Test
@@ -486,7 +517,7 @@ class ResourceSharingServiceTest {
         for (String bad : List.of("group:engineering", "team:", "engineering", "team:/engineering/", "user:")) {
             assertThrows(IllegalArgumentException.class, () -> service.moveToSpace(AGENT, bad, true, false), bad);
         }
-        verify(store, never()).setDescriptor(anyString(), anyInt(), any(), any());
+        verify(store, never()).modifyDescriptor(any(), any(), any(), any());
 
         assertTrue(ResourceSharingService.isCanonicalSpace(Subjects.teamSpace("engineering/backend")));
         assertTrue(ResourceSharingService.isCanonicalSpace(Subjects.personalSpace("alice@example.com")));
@@ -525,7 +556,7 @@ class ResourceSharingServiceTest {
         when(accessGuard.isAdmin()).thenReturn(true);
         assertThrows(NotFoundException.class, () -> service.transferOwnership(CONVERSATION, "mallory", null, false));
 
-        verify(store, never()).setDescriptor(eq(CONVERSATION), anyInt(), any(), any());
+        verify(store, never()).modifyDescriptor(eq(CONVERSATION), any(), any(), any());
     }
 
     @Test
@@ -534,6 +565,6 @@ class ResourceSharingServiceTest {
         var result = service.share(AGENT, "user:bob", AccessLevel.VIEW, false);
 
         assertEquals(List.of(AGENT), result.updatedIds());
-        verify(store).setDescriptor(eq(AGENT), anyInt(), any(), any());
+        verify(store).modifyDescriptor(eq(AGENT), eq(1), any(), eq(ChangeKind.SHARING));
     }
 }

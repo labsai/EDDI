@@ -17,6 +17,7 @@ import ai.labs.eddi.engine.documents.library.team.TeamSpace;
 import ai.labs.eddi.engine.hitl.tools.ApprovedCallScope;
 import ai.labs.eddi.engine.hitl.tools.MandatoryApprovalAttribution;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
+import ai.labs.eddi.engine.memory.AttachmentContextExtractor.WithheldFiles;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.modules.llm.tools.TurnCounter;
 import dev.langchain4j.agent.tool.P;
@@ -124,7 +125,7 @@ public class LibraryTeamAddTool {
             return library.refuse(Reason.NOT_ADMITTED, "Not added: this agent cannot add to the library of '" + LibraryTools.echo(team)
                     + "' here. Teams it can add to: " + addableText() + ".").getMessage();
         }
-        if (!confirmedByUser()) {
+        if (!confirmedByUser(caller.conversationId(), caller.user().userId())) {
             return library.refuse(Reason.NOT_CONFIRMED, "Not added: adding to a team library needs the user's own confirmation, which "
                     + "this call does not carry. The user can add the file in the Manager.").getMessage();
         }
@@ -139,7 +140,14 @@ public class LibraryTeamAddTool {
         }
         changes.increment();
 
-        Set<String> withheld = AttachmentContextExtractor.withheldStorageRefsIncludingCurrentStep(memory);
+        WithheldFiles withheldFiles = AttachmentContextExtractor.withheldFiles(memory, store);
+        if (withheldFiles.unresolved()) {
+            // The root of a refused view is unknown, so no file is known to be clear of
+            // it: none is moved.
+            return library.refuse(Reason.UNAVAILABLE, "Not added: whether this file may be added could not be checked just now. Try again.")
+                    .getMessage();
+        }
+        Set<String> withheld = withheldFiles.refs();
         ConversationListing listing = ConversationListing.of(memory.getConversationId(), store, withheld,
                 AttachmentContextExtractor.recordedDerived(memory));
         LibrarySaveTool.Lookup lookup = LibrarySaveTool.lookup(library, file, listing, "Not added");
@@ -166,18 +174,19 @@ public class LibraryTeamAddTool {
 
     /**
      * Whether the call executing now carries the user's confirmation: a person
-     * approved it for this conversation, and that person was the conversation's
-     * user or an administrator acting for them.
+     * approved it for {@code conversationId}, and that person was the
+     * conversation's user {@code userId} or an administrator acting for them. The
+     * one consent rule of every path into a team library ({@code addToTeamLibrary},
+     * and the files of {@code handoff_to_team}).
      */
-    private boolean confirmedByUser() {
-        if (!ApprovedCallScope.isActiveFor(caller.conversationId())) {
+    public static boolean confirmedByUser(String conversationId, String userId) {
+        if (conversationId == null || userId == null || !ApprovedCallScope.isActiveFor(conversationId)) {
             return false;
         }
         Optional<MandatoryApprovalAttribution> attribution = ApprovedCallScope.attribution();
         if (attribution.isEmpty()) {
             return false;
         }
-        String userId = caller.user().userId();
         MandatoryApprovalAttribution a = attribution.get();
         return switch (a.actingAs()) {
             case USER -> userId.equals(a.approvedBy());

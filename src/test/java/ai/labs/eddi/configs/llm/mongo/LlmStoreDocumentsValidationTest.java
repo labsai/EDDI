@@ -37,7 +37,7 @@ import static org.mockito.Mockito.when;
 class LlmStoreDocumentsValidationTest {
 
     private static final String ID = "5f1c0f3a9d8e4b2a7c6d1e0f";
-    private static final String NOT_LIVE = "langchain.task[0].documents.sharing.handoff is not available in this version";
+    private static final String NOT_LIVE = "langchain.task[0].documents.embeddedFiles.mimeTypes is not available in this version";
 
     private LlmStore store;
     private IResourceStorage<LlmConfiguration> storage;
@@ -52,10 +52,10 @@ class LlmStoreDocumentsValidationTest {
     }
 
     private static LlmConfiguration withDelegation() {
-        var sharing = new DocumentsConfig.Sharing();
-        sharing.setHandoff(true);
+        var embedded = new DocumentsConfig.EmbeddedFiles();
+        embedded.setMimeTypes(List.of("application/xml"));
         var documents = new DocumentsConfig();
-        documents.setSharing(sharing);
+        documents.setEmbeddedFiles(embedded);
         var task = new LlmConfiguration.Task();
         task.setId("t1");
         task.setDocuments(documents);

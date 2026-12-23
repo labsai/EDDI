@@ -22,6 +22,7 @@ import ai.labs.eddi.configs.agents.AgentCascadeService;
 import ai.labs.eddi.configs.agents.CapabilityRegistryService;
 import ai.labs.eddi.configs.agents.AgentCascadeService;
 import ai.labs.eddi.configs.agents.crypto.AgentPublicKey;
+import ai.labs.eddi.configs.agents.crypto.SignatureAlgorithm;
 import ai.labs.eddi.configs.agents.AgentCascadeService;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.agents.AgentCascadeService;
@@ -1114,7 +1115,8 @@ class RestAgentStoreTest {
         @Test
         @DisplayName("updateAgent checks the legacy unversioned key when no versioned key exists")
         void updateAgent_checksTheLegacyKey() throws Exception {
-            String publicKey = signing.generateKey("default", "someone-else", 1).publicKeyB64();
+            // The legacy key is always Ed25519.
+            String publicKey = signing.generateKey("default", "someone-else", 1, SignatureAlgorithm.ED25519).publicKeyB64();
             var identity = new AgentConfiguration.AgentIdentity();
             identity.setPublicKey(publicKey);
 
@@ -1640,7 +1642,7 @@ class RestAgentStoreTest {
             store = new RestAgentStore(AgentStore, restWorkflowStore, documentDescriptorStore, jsonSchemaCreator, scheduleStore,
                     capabilityRegistryService, deploymentStore, mock(ResourceAccessGuard.class), signing, agentFactory, "default",
                     mock(AgentCascadeService.class), mock(VaultGrantService.class));
-            v1 = signing.generateKey("default", AGENT_ID, 1);
+            v1 = signing.generateKey("default", AGENT_ID, 1, SignatureAlgorithm.ED25519);
             v2 = signing.generateKey("default", AGENT_ID, 2);
             var identity = new AgentConfiguration.AgentIdentity();
             identity.setKeys(new ArrayList<>(List.of(AgentPublicKey.createCurrent(1, v1.publicKeyB64()), AgentPublicKey.createCurrent(2,

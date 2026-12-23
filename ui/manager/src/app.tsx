@@ -66,6 +66,7 @@ const VariablesPage = lazyPage(() => import("@/pages/variables"), "VariablesPage
 const AuditPage = lazyPage(() => import("@/pages/audit"), "AuditPage");
 const QuotasPage = lazyPage(() => import("@/pages/quotas"), "QuotasPage");
 const ModelPricesPage = lazyPage(() => import("@/pages/model-prices"), "ModelPricesPage");
+const TeamLibrariesPage = lazyPage(() => import("@/pages/team-libraries"), "TeamLibrariesPage");
 const WorkspacesPage = lazyPage(() => import("@/pages/workspaces"), "WorkspacesPage");
 const GdprPage = lazyPage(() => import("@/pages/gdpr"), "GdprPage");
 const BrandingPage = lazyPage(() => import("@/pages/branding"), "BrandingPage");
@@ -142,6 +143,7 @@ export function App() {
             <Route path="/manage/quotas" element={<QuotasPage />} />
             <Route path="/manage/model-prices" element={<ModelPricesPage />} />
             <Route path="/manage/workspaces" element={<WorkspacesPage />} />
+            <Route path="/manage/team-libraries" element={<TeamLibrariesPage />} />
             <Route path="/manage/gdpr" element={<GdprPage />} />
             <Route path="/manage/branding" element={<BrandingPage />} />
             <Route path="/manage/groups" element={<GroupsPage />} />

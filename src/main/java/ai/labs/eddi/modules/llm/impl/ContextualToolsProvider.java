@@ -465,11 +465,11 @@ class ContextualToolsProvider implements ToolSourceProvider {
         }
         String conversationId = memory.getConversationId();
         IAttachmentStore store = attachmentStore;
-        Set<String> withheld = AttachmentContextExtractor.withheldStorageRefs(memory, store);
-        // Built per listAttachments call: a part readDocumentUnit records later in
-        // this turn is listed too.
-        var tool = new ReadAttachmentTool(store, attachmentTextExtractor, conversationId, withheld,
-                () -> ConversationListing.of(conversationId, store, withheld, AttachmentContextExtractor.recordedDerived(memory)))
+        // Both asked per call: a part readDocumentUnit records later in this turn is
+        // listed too, and a store that could not say what is withheld is asked again.
+        var tool = new ReadAttachmentTool(store, attachmentTextExtractor, conversationId,
+                () -> AttachmentContextExtractor.withheldFiles(memory, store),
+                withheld -> ConversationListing.of(conversationId, store, withheld, AttachmentContextExtractor.recordedDerived(memory)))
                 .withFileHandOn(FileHandOn.of(memory, taskId));
         DocumentSettings settings = documentSettings != null ? documentSettings : DocumentSettings.none();
         tool.withLargeDocuments(settings.attachmentMaxSizeBytes(), hasDocumentTools(task, settings));

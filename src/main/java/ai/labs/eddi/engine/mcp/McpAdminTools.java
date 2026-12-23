@@ -12,6 +12,7 @@ import ai.labs.eddi.engine.org.OrgBound;
 import ai.labs.eddi.engine.triggermanagement.IRestAgentTriggerStore;
 import ai.labs.eddi.configs.agents.AgentCascadeService;
 import ai.labs.eddi.configs.agents.IRestAgentStore;
+import ai.labs.eddi.configs.agents.rest.RestAgentStore;
 import ai.labs.eddi.configs.agents.model.AgentCascadeRequest;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.descriptors.IRestDocumentDescriptorStore;
@@ -393,7 +394,9 @@ public class McpAdminTools {
     @McpAudited(refusalsOnly = true, target = 0)
     @Tool(name = "delete_agent", description = "Delete a agent. Optionally cascade-delete all referenced workflows and resources. "
             + "A deployed agent with open conversations is NOT deleted (the error says how many): set endAllActiveConversations=true "
-            + "to end them and delete it.")
+            + "to end them and delete it. Conversations waiting for a human approval (AWAITING_HUMAN) neither block the delete "
+            + "nor are ended by it. conversationsLeftOpen=true in the answer means the agent was deleted but some of its "
+            + "conversations could not be ended and are still open.")
     public String deleteAgent(@ToolArg(description = "Agent ID (required)") String agentId,
                               @ToolArg(description = "Version number (required)") Integer version,
                               @ToolArg(description = "Permanently delete? (default: false)", required = false,
@@ -413,8 +416,12 @@ public class McpAdminTools {
             if (response != null && response.getStatus() >= 300) {
                 return refusalJson(response);
             }
-            return resultJson("deleted",
+            var result = new LinkedHashMap<String, Object>(
                     Map.of("agentId", agentId, "version", ver, "permanent", isPermanent, "cascade", isCascade, "status", response.getStatus()));
+            if ("true".equals(response.getHeaderString(RestAgentStore.CONVERSATIONS_LEFT_OPEN_HEADER))) {
+                result.put("conversationsLeftOpen", true);
+            }
+            return resultJson("deleted", result);
         } catch (WebApplicationException e) {
             String refusal = inUseRefusal(e.getResponse());
             return refusal != null ? refusal : toolFailure(LOGGER, "delete_agent", "Failed to delete agent", e);
@@ -1480,7 +1487,10 @@ public class McpAdminTools {
             + "Or 'email': EDDI polls an IMAP mailbox and every new mail starts an agent turn. mode 'trigger' sends nothing back, "
             + "ever; mode 'conversation' replies in the thread over SMTP, to the DKIM/DMARC-authenticated From, or with honorReplyTo "
             + "true to the mail's single Reply-To instead (never an unauthenticated sender; Cc only with replyAudience thread). platformConfig: mode (required: trigger | conversation), transport 'imap' "
-            + "(required), connection (required: name of a BASIC app-password or OAUTH2_CLIENT_CREDENTIALS/XOAUTH2 connection whose "
+            + "or 'graph' (required; 'graph' reads and replies through Microsoft Graph instead of IMAP/SMTP: no host, port, smtpHost "
+            + "or smtpPort, a SERVICE OAUTH2_CLIENT_CREDENTIALS connection whose allowlist contains https://graph.microsoft.com, "
+            + "processedAction move:<folder> required, optional mailbox (UPN or object id) and canaryMailbox, a mailbox the app must "
+            + "not be able to read — see read_docs(\"email-providers\")). For 'imap': connection (required: name of a BASIC app-password or OAUTH2_CLIENT_CREDENTIALS/XOAUTH2 connection whose "
             + "baseUrlAllowlist contains imaps://<host>, and in conversation mode also smtp://<smtpHost>:587 or smtps://<smtpHost>), "
             + "host (required), port (993 | 143), address (required, unique per deployment; the From of replies), "
             + "folder (INBOX), processedAction (flag | move:<folder>), pollSeconds (60), requireAuthentication (true: only "
@@ -1505,7 +1515,7 @@ public class McpAdminTools {
             + "To before Cc), the address plus-tag, targets[].mentions (handles written as @handle in the sender's own text, never in "
             + "quotes or signatures; max 10 per target, unique), targets[].triggers as a subject word, then the default target. "
             + "targets[].allowedSenders (sender patterns) limits a target to matching authenticated senders on every path; others "
-            + "are refused blocked:target_not_allowed, never rerouted. targets[].consultable (names of other AGENT targets, max 10): "
+            + "are refused blocked:target_not_allowed, never rerouted; a send-out recipient's answer is exempt. targets[].consultable (names of other AGENT targets, max 10): "
             + "when an authenticated mail run by this target's agent also names one of them by address, plus-tag or mention, and "
             + "that target admits the sender, the agent may consult it with converse_with_agent (mail.consultRequested); it stays "
             + "the only voice in the thread, and the consulted agent runs memory-less and the email channel sends no reply from its conversation. "

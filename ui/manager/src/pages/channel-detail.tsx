@@ -38,6 +38,7 @@ import { accessForDetail } from "@/lib/access";
 import { useSpaces } from "@/hooks/use-spaces";
 import { useHasRole } from "@eddi/app-kit/hooks/use-auth";
 import { WebhookPlatformFields, WebhookSigningInstructions } from "@/components/channels/webhook-settings";
+import { webhookDeliveryProblems, webhookDeliveryProblemText } from "@/lib/webhook-channel";
 import { EmailPlatformFields, EmailSecurityNotes, EmailTargetRules } from "@/components/channels/email-settings";
 import { EmailMailLog } from "@/components/channels/email-mail-log";
 import { MailControlTab } from "@/components/channels/mail-control/mail-control-tab";
@@ -46,6 +47,8 @@ import {
   EMAIL_TARGET_RULE_FIELDS,
   emailConfigProblems,
   emailControlProblems,
+  emailRelayHost,
+  emailTransport,
   emailMode,
   emailTargetProblems,
   withEmailFixedKeys,
@@ -53,8 +56,8 @@ import {
 } from "@/lib/email-channel";
 import { EmailReplyReviewSection } from "@/components/channels/email-reply-review";
 import { EmailHeldMailFields } from "@/components/channels/email-held-settings";
-import { platformConfigForType, adoptStoredVersion, targetsBroughtBack, emptiesSenderAllowlist } from "@/lib/channel-platform-config";
-import { emailControlProblemMessage, emailProblemMessage, toastChannelWarnings } from "@/lib/email-channel-messages";
+import { platformConfigForType, adoptStoredVersion, adoptionConflicts, carriedBaseKeys, emptiesSenderAllowlist } from "@/lib/channel-platform-config";
+import { approvalConflictList, emailControlProblemMessage, emailProblemMessage, toastChannelWarnings } from "@/lib/email-channel-messages";
 import { EmailSelfTestPanel } from "@/components/channels/email-self-test";
 import {
   CHANNEL_TYPES, DEFAULT_EMAIL_APPROVAL_POLICY, withoutEmailApproval,
@@ -444,6 +447,9 @@ export function ChannelDetailPage() {
    * reseed.
    */
   const seededFor = useRef<string | null>(null);
+  // For the seed effect, which must not run again on a language change.
+  const tRef = useRef(t);
+  tRef.current = t;
   // The latest draft, readable after an await: a save compares it with what it sent.
   const draftRef = useRef<ChannelIntegrationConfiguration | null>(null);
   draftRef.current = draft;
@@ -493,26 +499,48 @@ export function ChannelDetailPage() {
         const base = JSON.parse(previous) as typeof config;
         const prev = draftRef.current;
         const oldBaseKeys = baseTargetKeys.current;
-        const broughtBack = prev ? targetsBroughtBack(prev, base, config) : [];
-        if (broughtBack.length > 0) {
-          toast.warning(
-            t("channelDetail.targetsBroughtBack", {
-              targets: broughtBack.join(", "),
-              defaultValue:
-                "The stored integration no longer has the target {{targets}}, but your unsaved routing still does: saving would bring it back. Check the targets before you save.",
-            }),
-          );
-        }
         const adopted = prev
           ? adoptStoredVersion(prev, base, config, { draftKeys: targetKeysRef.current, baseKeys: oldBaseKeys })
           : { ...config };
+        // Said, not decided: the merge keeps the stored approval and the draft's own routing.
+        const conflicts =
+          prev && JSON.stringify([prev.targets, prev.defaultTargetName]) !== JSON.stringify([base.targets, base.defaultTargetName])
+            ? adoptionConflicts(
+                prev.targets,
+                base.targets,
+                config.targets,
+                { draftKeys: targetKeysRef.current, baseKeys: oldBaseKeys },
+                (adopted.channelType ?? "email").toLowerCase() === "email",
+              )
+            : { removed: [], replaced: [] };
+        if (conflicts.removed.length > 0) {
+          toast.warning(
+            tRef.current("mailControl.targetsRemoved", {
+              targets: conflicts.removed.join(", "),
+              defaultValue:
+                "Removed, renamed or given another agent in the stored version, but still in your unsaved Settings: {{targets}}. Saving writes your version back; check them first.",
+            }),
+            { duration: 20_000, testId: "channel-adoption-removed" },
+          );
+        }
+        if (conflicts.replaced.length > 0) {
+          toast.warning(
+            tRef.current("mailControl.approvalReplaced", {
+              targets: approvalConflictList(conflicts.replaced, tRef.current),
+              defaultValue:
+                "An approval value stored meanwhile replaced the different one you had set in Settings for: {{targets}}. Check them in the Mail control tab.",
+            }),
+            { duration: 20_000, testId: "channel-adoption-replaced" },
+          );
+        }
         setDraft(adopted);
         setBaseline(JSON.stringify(config));
-        // The stored cards keep the key of the seeded card they are (same name, type and agent at the
-        // same place); the draft keeps its own keys unless its routing is the stored one.
-        const sameCard = (a: { name?: string; type?: string; targetId?: string } | undefined, b: { name?: string; type?: string; targetId?: string }) =>
-          !!a && a.name === b.name && a.type === b.type && a.targetId === b.targetId;
-        const newBaseKeys = config.targets.map((target, i) => (sameCard(base.targets[i], target) && oldBaseKeys[i] ? oldBaseKeys[i] : nextTargetKey()));
+        // The stored cards keep the key of the seeded card they are (same name, type and agent,
+        // wherever it stands now); the draft keeps its own keys unless its routing is the stored one.
+        const newBaseKeys = carriedBaseKeys(
+          base.targets, oldBaseKeys, config.targets, nextTargetKey,
+          prev ? { targets: prev.targets, keys: targetKeysRef.current } : undefined,
+        );
         if (JSON.stringify(adopted.targets) !== JSON.stringify(config.targets)) {
           // The draft keeps its own routing, so its cards keep their keys.
           baseTargetKeys.current = newBaseKeys;
@@ -532,7 +560,7 @@ export function ChannelDetailPage() {
       baseTargetKeys.current = seededKeys;
       setTargetKeys(seededKeys);
     }
-  }, [config, id, version, resolvedVersion, pendingSenderVersion, t]);
+  }, [config, id, version, resolvedVersion, pendingSenderVersion]);
 
   // The server matches channel types case-insensitively and stores what it was
   // given, so a REST-created "DISCORD" must still pick the Discord settings.
@@ -572,7 +600,8 @@ export function ChannelDetailPage() {
 
   const handleSave = async (confirmOpen = false) => {
     if (!draft || !id || pendingSenderVersion !== null) return;
-    if (mailControlDirty) {
+    // Switched to another type, the draft hides that tab and carries none of its settings.
+    if (mailControlDirty && isEmail) {
       toast.error(
         t(
           "mailControl.unappliedBlocksSave",
@@ -595,6 +624,11 @@ export function ChannelDetailPage() {
       );
       return;
     }
+    const deliveryProblem = isWebhook ? webhookDeliveryProblems(draft.platformConfig)[0] : undefined;
+    if (deliveryProblem) {
+      toast.error(webhookDeliveryProblemText(t, deliveryProblem));
+      return;
+    }
     // An email integration's rules are checked again by the backend; this only
     // spares the round trip. Its fixed keys are written whatever was loaded.
     let toSave = draft;
@@ -610,7 +644,7 @@ export function ChannelDetailPage() {
         toast.error(t("emailChannel.replyReview.internalDomainInvalid", "Enter a domain such as contoso.com, or *.contoso.com for its subdomains."));
         return;
       }
-      const controlProblems = emailControlProblems(draft.emailControl, draft.platformConfig?.smtpHost ?? "");
+      const controlProblems = emailControlProblems(draft.emailControl, emailRelayHost(draft.platformConfig));
       if (controlProblems.length > 0) {
         toast.error(emailControlProblemMessage(controlProblems[0]!, t));
         return;
@@ -626,7 +660,10 @@ export function ChannelDetailPage() {
       }
       // Emptying a non-empty allowlist opens the integration to every sender: the
       // backend refuses that save unless it is confirmed, so ask first.
-      if (!confirmOpen && emptiesSenderAllowlist(config?.platformConfig, toSave.platformConfig)) {
+      // Compared with the baseline, not `config`: that is undefined while the version the
+      // last save wrote loads, and the form can be saved again meanwhile.
+      const saved = baselineRef.current ? (JSON.parse(baselineRef.current) as ChannelIntegrationConfiguration) : config;
+      if (!confirmOpen && emptiesSenderAllowlist(saved?.platformConfig, toSave.platformConfig)) {
         setConfirmOpenSave(true);
         return;
       }
@@ -665,6 +702,8 @@ export function ChannelDetailPage() {
         // reseed that never comes.
         if (editedSinceSent) {
           seededFor.current = `${id}@${newVersion}`;
+          // No reseed will consume an earlier save's marker: a later visit to that version must not merge.
+          savedVersionKey.current = null;
         } else {
           savedVersionKey.current = `${id}@${newVersion}`;
         }
@@ -782,6 +821,7 @@ export function ChannelDetailPage() {
       </div>
     );
   }
+  const savedType = baseline ? (JSON.parse(baseline) as ChannelIntegrationConfiguration).channelType?.toLowerCase() : undefined;
   // Only a saved email integration has the Mail control tab: its sections read
   // and write the stored integration.
   const showTabs = isEmail && shown?.config.channelType?.toLowerCase() === "email" && !!id;
@@ -920,7 +960,7 @@ export function ChannelDetailPage() {
         <Button variant="ghost" size="icon" onClick={() => navigate("/manage/channels")} aria-label={t("common.back", "Back")}><ArrowLeft className="h-4 w-4 rtl:rotate-180" /></Button>
         <div className="min-w-0 flex-1 basis-48">
           <h1 className="text-xl font-bold tracking-tight truncate">{draft.name || t("channelDetail.untitledChannel", "Untitled Channel")}</h1>
-          <p className="text-xs text-muted-foreground">v{version} · {draft.channelType}</p>
+          <p className="text-xs text-muted-foreground" data-testid="channel-version">v{version} · {draft.channelType}</p>
         </div>
         <Button variant="outline" size="sm" className="text-destructive" onClick={() => setDeleteOpen(true)} data-testid="delete-channel-btn">
           <Trash2 className="h-4 w-4 me-1" /> {t("common.delete")}
@@ -943,7 +983,10 @@ export function ChannelDetailPage() {
               access: mailAccess,
               accessState: mailAccessState,
               onRetryAccess: () => void refetchDescriptors(),
-              disabled: isDirty || pendingSenderVersion !== null,
+              // Also while the version this page's own save wrote loads: a section would still
+              // write against the version before it and be refused as someone else's change.
+              disabled: isDirty || pendingSenderVersion !== null || shown.version !== version,
+              versionLoading: !isDirty && (shown.version !== version || (pendingSenderVersion === version && !config)),
               onChanged: (newVersion) => {
                 // This closure is from when the section applied; the page may show something else now.
                 // The generation also catches a trip to another version and back.
@@ -1001,13 +1044,18 @@ export function ChannelDetailPage() {
             platformConfig={draft.platformConfig}
             onChange={(platformConfig) => setDraft((prev) => prev ? { ...prev, platformConfig } : prev)}
             senderLists={
-              id && config?.channelType?.toLowerCase() === "email" ? (
+              // What was last stored (the baseline), not `config`: while a saved version loads the plain
+              // sender inputs must not stand in for the pointer, their text would be dropped when it
+              // arrives. That includes the first save of a channel just switched to email.
+              id && savedType === "email" ? (
                 // Sender lists, roles and send-out are applied on their own, in the Mail control tab.
                 <p className="text-xs text-muted-foreground sm:col-span-2" data-testid="email-mail-control-pointer">
                   {t("mailControl.pointer", "Sender lists, roles, approvals and send-out are in the Mail control tab.")}{" "}
-                  <button type="button" className="font-medium text-primary hover:underline" onClick={() => selectTab("mail-control", true)}>
-                    {t("mailControl.open", "Open Mail control")}
-                  </button>
+                  {showTabs && (
+                    <button type="button" className="font-medium text-primary hover:underline" onClick={() => selectTab("mail-control", true)}>
+                      {t("mailControl.open", "Open Mail control")}
+                    </button>
+                  )}
                 </p>
               ) : undefined
             }
@@ -1133,8 +1181,8 @@ export function ChannelDetailPage() {
         </section>
       )}
 
-      {/* Email: the sending-health self-test of the saved integration. */}
-      {isEmail && id && (
+      {/* Email: the sending-health self-test of the saved integration. It tests an SMTP relay, which Graph has not. */}
+      {isEmail && id && emailTransport(draft.platformConfig) !== "graph" && (
         <section className="rounded-xl border border-border/50 p-5 space-y-3" data-testid="email-self-test-section">
           <h2 className="text-sm font-semibold flex items-center gap-2"><ShieldCheck className="h-4 w-4 text-primary" />{t("emailChannel.selfTest.title", "Sending-health self-test")}</h2>
           <EmailSelfTestPanel

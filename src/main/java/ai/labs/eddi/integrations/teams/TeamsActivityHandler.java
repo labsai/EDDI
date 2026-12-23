@@ -79,6 +79,10 @@ public class TeamsActivityHandler {
     static final String WELCOME_TEXT = "Hi! I'm connected. Send me a message to get started.";
     static final String GROUP_NOT_SUPPORTED = "Group discussions are not available in Teams yet.";
     static final String DELIVERY_FAILED_TEXT = "⚠️ I have an answer but could not post it here. Please try again, or ask for a shorter reply.";
+    /**
+     * Posted when the connection broke during the post, so the answer may be there.
+     */
+    static final String DELIVERY_UNKNOWN_TEXT = "⚠️ The connection to Teams broke while I was posting the answer. If you don't see all of it above, please ask again.";
     static final String ERROR_TEXT = "⚠️ Sorry, I encountered an error processing your message. Please try again.";
     /**
      * Posted when a finished turn's only text renders blank, so the user is not
@@ -186,11 +190,15 @@ public class TeamsActivityHandler {
     record Activity(String type, String id, String serviceUrl, String conversationId, String conversationType, String tenantId,
             String fromId, String fromAadObjectId, String recipientId, boolean targeted, String text, JsonNode raw) {
 
-        /** The conversation without a channel thread's {@code ;messageid=} part. */
         String baseConversationId() {
-            int semicolon = conversationId.indexOf(';');
-            return semicolon < 0 ? conversationId : conversationId.substring(0, semicolon);
+            return TeamsActivityHandler.baseConversationId(conversationId);
         }
+    }
+
+    /** The conversation without a channel thread's {@code ;messageid=} part. */
+    static String baseConversationId(String conversationId) {
+        int semicolon = conversationId.indexOf(';');
+        return semicolon < 0 ? conversationId : conversationId.substring(0, semicolon);
     }
 
     /**
@@ -418,7 +426,7 @@ public class TeamsActivityHandler {
     private void converse(ChannelIntegrationConfiguration integration, Activity activity, String appId, String userId, String agentId,
                           String message)
             throws Exception {
-        String intent = "channel:teams:" + appId + ":" + activity.conversationId() + ":" + agentId;
+        String intent = TeamsHitlResumeObserver.intent(appId, activity.conversationId(), agentId);
         // One budget for the whole activity: a conversation that turns out to have
         // ended is replaced within it, not given a fresh one, so an answer can never
         // arrive later than eddi.teams.request-timeout-seconds after the start.
@@ -446,7 +454,7 @@ public class TeamsActivityHandler {
             LOGGER.warnf("[TEAMS] Could not deliver the answer for integration '%s': %s", sanitize(integration.getName()),
                     e.getMessage());
             try {
-                reply(integration, activity, DELIVERY_FAILED_TEXT);
+                reply(integration, activity, e.isOutcomeUnknown() ? DELIVERY_UNKNOWN_TEXT : DELIVERY_FAILED_TEXT);
             } catch (TeamsDeliveryException again) {
                 LOGGER.debugf("[TEAMS] The delivery-failure notice could not be posted either: %s", again.getMessage());
             }
@@ -476,7 +484,7 @@ public class TeamsActivityHandler {
             // A text template that rendered empty: the connector posts nothing for blank
             // text, so say that the turn finished rather than leave the user waiting.
             reply(integration, activity, hasText ? response : NO_TEXT_REPLY);
-        } else if (hasText && !response.startsWith("_")) {
+        } else if (hasText && !SlackHitlSupport.producedNoText(response)) {
             reply(integration, activity, response);
         }
         if (paused) {

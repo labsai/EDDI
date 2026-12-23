@@ -373,4 +373,19 @@ class DocumentJobServiceTest {
         return new LibraryEntry(ROOT, "t", "t", OwnerScope.USER, "space-tenant-1", null, USER, "f.pdf", "application/pdf", 10L, null, NOW, NOW,
                 removedAt, null);
     }
+
+    @Test
+    @DisplayName("any number of newer summary jobs does not hide the reading status or the index job")
+    void summaryJobsDoNotHideTheReadingJob() {
+        DocumentJob reading = service.request(request(ROOT, USER)).job();
+        for (int i = 0; i < 60; i++) {
+            store.create(DocumentJob.queued(OwnerScope.CONVERSATION, CONVERSATION, ROOT, List.of(Stage.OUTLINE, Stage.STRUCTURE, Stage.SUMMARY),
+                    "summary-" + i, ActingAs.NOBODY, null, NOW.plusSeconds(1 + i)));
+        }
+        DocumentProcessing processing = new DocumentProcessing(() -> service, () -> attachments, () -> 40);
+
+        assertEquals(DocumentProcessing.Phase.QUEUED, processing.status(ROOT).phase());
+        assertEquals(List.of(reading.id()),
+                service.statusOfRootWithout(ROOT, DocumentProcessing.NOT_READING).stream().map(DocumentJob::id).toList());
+    }
 }

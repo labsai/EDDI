@@ -24,6 +24,8 @@ import ai.labs.eddi.integrations.channels.ChannelConnectionCredentials;
 import ai.labs.eddi.integrations.email.EmailIntegrationDirectory.EmailIntegration;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger;
 import ai.labs.eddi.integrations.email.ledger.IEmailSuppressionStore;
+import ai.labs.eddi.integrations.email.transport.GraphMailTransport;
+import ai.labs.eddi.integrations.microsoft.graph.GraphClient;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
@@ -35,6 +37,7 @@ import org.jboss.logging.Logger;
 import java.net.URI;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
@@ -89,6 +92,13 @@ public class EmailChannelSupport {
      */
     @Inject
     Instance<GdprPseudonymizer> pseudonymizer;
+
+    /**
+     * The Graph transport, for a Graph integration's save-time read and canary
+     * check. Field-injected for the same reason as {@link #suppressions}.
+     */
+    @Inject
+    Instance<GraphMailTransport> graphTransport;
 
     /** S/MIME signing (v3 phase C2); field-injected like {@link #suppressions}. */
     @Inject
@@ -162,8 +172,9 @@ public class EmailChannelSupport {
      * the runtime refusal is the boundary either way.
      * <p>
      * The same holds for the connections: one the stored version already used the
-     * same way (the mailbox login to the same origins, the signing connection with
-     * signing on and through the same relay) is not checked for USE again, so an
+     * same way (the mailbox login for the same address to the same origins, the
+     * signing connection for the same address with signing on and through the same
+     * relay, and replies not newly switched on) is not checked for USE again, so an
      * editor without USE on it can still change the sender lists or the sender
      * roles, or allow a held mail's sender. A connection the save names anew, or
      * puts to a new use, is checked.
@@ -177,43 +188,14 @@ public class EmailChannelSupport {
         EmailChannelSettings settings = EmailChannelSettings.from(configuration);
         EmailChannelSettings before = previous == null ? null : EmailChannelSettings.from(previous);
         List<String> errors = new ArrayList<>();
-        try {
-            connector.resolve(settings.host(), settings.port(), SafeSocketConnector.Protocol.IMAP);
-        } catch (SocketPolicyException e) {
-            errors.add("platformConfig.host: " + e.getMessage());
-        }
-        // Conversation mode replies over SMTP; a trigger-mode integration with an
-        // smtpHost uses it for the self-test. Either way the relay and the login to it
-        // are checked here.
-        boolean replies = settings.replies() || settings.hasSmtp();
-        if (replies) {
-            // The reply relay is the author's choice exactly as the IMAP host is: the
-            // author policy, never the operator one the system mailer uses.
-            try {
-                connector.resolve(settings.smtpHost(), settings.smtpPort(), SafeSocketConnector.Protocol.SMTP);
-            } catch (SocketPolicyException e) {
-                errors.add("platformConfig.smtpHost: " + e.getMessage());
-            }
-        }
         // Naming a connection is using it, as for every connection-backed channel type:
         // checked first, with the one answer a missing and a forbidden connection
         // share, so no later error describes a connection this caller may not use.
         String loginRefusal = mailLoginKept(settings, before) ? null : useRefusal("platformConfig.connection", settings.connection());
-        if (loginRefusal != null) {
-            errors.add(loginRefusal);
-        } else if (connectionResolver == null || !connectionResolver.isResolvable()) {
-            errors.add("Connections are not available in this deployment, so platformConfig.connection cannot be checked.");
+        if (settings.usesGraph()) {
+            validateGraph(settings, loginRefusal, errors);
         } else {
-            List<String> origins = replies ? List.of(settings.imapOrigin(), settings.smtpOrigin()) : List.of(settings.imapOrigin());
-            for (String origin : origins) {
-                try {
-                    connectionResolver.get().requireMailLoginTarget("${connection:" + settings.connection() + "}", URI.create(origin));
-                } catch (ConnectionException e) {
-                    errors.add("platformConfig.connection: " + e.getMessage() + " The connection's baseUrlAllowlist must contain " + origin + ".");
-                } catch (IllegalArgumentException e) {
-                    errors.add("platformConfig.connection: " + e.getMessage());
-                }
-            }
+            validateImap(settings, loginRefusal, errors);
         }
         validateSmime(settings, before, errors);
         validateReviewExpiry(configuration, errors);
@@ -225,6 +207,7 @@ public class EmailChannelSupport {
             LOGGER.warn("Could not list email integrations to check address uniqueness", e);
             throw new ServiceUnavailableException("Could not verify that the mailbox address is unique. Please retry.");
         }
+        Set<String> mine = mailboxesOf(settings);
         // Not for a connection the caller may not use: the auth type of a forbidden
         // connection must not
         // show up as a duplicate-login error (it would tell a caller without USE that
@@ -234,10 +217,10 @@ public class EmailChannelSupport {
             if (other.id().equals(excludeId)) {
                 continue;
             }
-            if (settings.address() != null && settings.address().equals(other.settings().address())) {
+            if (!Collections.disjoint(mine, mailboxesOf(other.settings()))) {
                 // Not naming the other integration: no enumeration oracle.
-                errors.add("Another email integration already polls the address in platformConfig.address. A mailbox address is unique "
-                        + "per deployment, or every mail would be processed twice.");
+                errors.add("Another email integration already polls this mailbox (platformConfig.address, or a Graph integration's "
+                        + "platformConfig.mailbox). A mailbox is unique per deployment, or every mail would be processed twice.");
                 break;
             }
             if (passwordLogin && sameLogin(settings, other.settings())) {
@@ -285,23 +268,147 @@ public class EmailChannelSupport {
     }
 
     /**
+     * Graph: the connection is a SERVICE client-credentials connection allowed to
+     * reach the Graph origin, and its app can read the configured folder of the
+     * mailbox (one live read).
+     *
+     * @param loginRefusal
+     *            why the caller may not use the connection, or null; reported
+     *            alone, and then nothing is read with it
+     */
+    private void validateGraph(EmailChannelSettings settings, String loginRefusal, List<String> errors) {
+        if (loginRefusal != null) {
+            errors.add(loginRefusal);
+            return;
+        }
+        if (graphTransport == null || !graphTransport.isResolvable()) {
+            errors.add("The Graph mail transport is not available in this deployment.");
+            return;
+        }
+        if (connectionResolver == null || !connectionResolver.isResolvable()) {
+            errors.add("Connections are not available in this deployment, so platformConfig.connection cannot be checked.");
+            return;
+        }
+        GraphMailTransport transport = graphTransport.get();
+        URI origin = transport.graphOrigin();
+        try {
+            connectionResolver.get().requireServiceTarget("${connection:" + settings.connection() + "}", origin, GraphClient.SERVICE_AUTH_TYPES);
+        } catch (ConnectionException e) {
+            errors.add("platformConfig.connection: " + e.getMessage() + " A Graph mailbox needs a SERVICE-bound OAUTH2_CLIENT_CREDENTIALS "
+                    + "connection whose baseUrlAllowlist contains " + origin + ".");
+            return;
+        } catch (IllegalArgumentException e) {
+            errors.add("platformConfig.connection: " + e.getMessage());
+            return;
+        }
+        transport.checkReadable(settings).ifPresent(problem -> errors.add("platformConfig.mailbox: " + problem));
+    }
+
+    private void validateImap(EmailChannelSettings settings, String loginRefusal, List<String> errors) {
+        try {
+            connector.resolve(settings.host(), settings.port(), SafeSocketConnector.Protocol.IMAP);
+        } catch (SocketPolicyException e) {
+            errors.add("platformConfig.host: " + e.getMessage());
+        }
+        // Conversation mode replies over SMTP; a trigger-mode integration with an
+        // smtpHost uses it for the self-test. Either way the relay and the login to it
+        // are checked here.
+        boolean replies = settings.replies() || settings.hasSmtp();
+        if (replies) {
+            // The reply relay is the author's choice exactly as the IMAP host is: the
+            // author policy, never the operator one the system mailer uses.
+            try {
+                connector.resolve(settings.smtpHost(), settings.smtpPort(), SafeSocketConnector.Protocol.SMTP);
+            } catch (SocketPolicyException e) {
+                errors.add("platformConfig.smtpHost: " + e.getMessage());
+            }
+        }
+        if (loginRefusal != null) {
+            errors.add(loginRefusal);
+        } else if (connectionResolver == null || !connectionResolver.isResolvable()) {
+            errors.add("Connections are not available in this deployment, so platformConfig.connection cannot be checked.");
+        } else {
+            List<String> origins = replies ? List.of(settings.imapOrigin(), settings.smtpOrigin()) : List.of(settings.imapOrigin());
+            for (String origin : origins) {
+                try {
+                    connectionResolver.get().requireMailLoginTarget("${connection:" + settings.connection() + "}", URI.create(origin));
+                } catch (ConnectionException e) {
+                    errors.add("platformConfig.connection: " + e.getMessage() + " The connection's baseUrlAllowlist must contain " + origin + ".");
+                } catch (IllegalArgumentException e) {
+                    errors.add("platformConfig.connection: " + e.getMessage());
+                }
+            }
+        }
+    }
+
+    /**
+     * What an integration polls, as compared for uniqueness: its address, and for
+     * Graph also the mailbox it reads (an object id that aliases an address cannot
+     * be told apart without a lookup).
+     */
+    static Set<String> mailboxesOf(EmailChannelSettings settings) {
+        Set<String> mailboxes = new HashSet<>();
+        if (settings == null) {
+            return mailboxes;
+        }
+        if (settings.address() != null) {
+            mailboxes.add(AddressNormalizer.lowerCase(settings.address()));
+        }
+        if (settings.usesGraph() && settings.graphMailbox() != null) {
+            mailboxes.add(AddressNormalizer.lowerCase(settings.graphMailbox()));
+        }
+        return mailboxes;
+    }
+
+    /**
      * Whether {@code before} (the stored version, or null) already logged in with
-     * the connection {@code settings} names, to the same IMAP and SMTP origins.
+     * the connection {@code settings} names, for the same mailbox address and to
+     * the same IMAP and SMTP origins. The address counts for every auth type: an
+     * OAuth login opens the mailbox it names. A {@code BASIC} connection logs in as
+     * its own user name, but still sends as the address, and it may become an OAuth
+     * one after the save, so it is no exception. Switching replies on is a new use
+     * even when the SMTP relay was already named (for the self-test): the mailbox
+     * then starts sending what the agent writes. A Graph integration has no such
+     * origins: there the connection's app reads whatever mailbox the settings name,
+     * so the mailbox must be the same as well, and a canary mailbox (which the save
+     * reads with the connection) must not be new.
      */
     static boolean mailLoginKept(EmailChannelSettings settings, EmailChannelSettings before) {
-        return before != null && settings.connection() != null && settings.connection().equals(before.connection())
-                && Objects.equals(settings.imapOrigin(), before.imapOrigin()) && Objects.equals(settings.smtpOrigin(), before.smtpOrigin());
+        if (before == null || settings.connection() == null || !settings.connection().equals(before.connection())
+                || settings.usesGraph() != before.usesGraph() || !sendingKept(settings, before)) {
+            return false;
+        }
+        if (settings.usesGraph()) {
+            return sameMailbox(settings.graphMailbox(), before.graphMailbox())
+                    && (settings.canaryMailbox() == null || sameMailbox(settings.canaryMailbox(), before.canaryMailbox()));
+        }
+        return Objects.equals(settings.imapOrigin(), before.imapOrigin());
+    }
+
+    private static boolean sameMailbox(String one, String other) {
+        return one != null && other != null && AddressNormalizer.lowerCase(one).equals(AddressNormalizer.lowerCase(other));
     }
 
     /**
      * Whether {@code before} (the stored version, or null) already signed with the
-     * signing connection {@code settings} names, through the same relay. A
-     * connection stored while signing was off was never checked, so switching
-     * signing on is a new use.
+     * signing connection {@code settings} names, for the same mailbox address and
+     * through the same relay, with replies not newly switched on. A connection
+     * stored while signing was off was never checked, so switching signing on is a
+     * new use.
      */
     static boolean signingKept(EmailChannelSettings settings, EmailChannelSettings before) {
         return before != null && before.smimeSign() != EmailControl.SignMode.FALSE && settings.smimeConnection() != null
-                && settings.smimeConnection().equals(before.smimeConnection()) && Objects.equals(settings.smtpOrigin(), before.smtpOrigin());
+                && settings.smimeConnection().equals(before.smimeConnection()) && sendingKept(settings, before);
+    }
+
+    /**
+     * Whether {@code settings} sends as the same mailbox address (both are
+     * normalised, so another spelling is the same one) through the same relay, with
+     * replies not newly switched on.
+     */
+    private static boolean sendingKept(EmailChannelSettings settings, EmailChannelSettings before) {
+        return settings.address() != null && settings.address().equals(before.address()) && (before.replies() || !settings.replies())
+                && Objects.equals(settings.smtpOrigin(), before.smtpOrigin());
     }
 
     /**
@@ -434,12 +541,19 @@ public class EmailChannelSupport {
     /**
      * {@link #validateSmime(EmailChannelSettings, List)} for an update:
      * {@code before} holds the stored version's settings, or null. A signing
-     * connection it already signed with through the same relay is not checked for
-     * USE again ({@link #signingKept}).
+     * connection it already used the same way is not checked for USE again
+     * ({@link #signingKept}).
      */
     void validateSmime(EmailChannelSettings settings, EmailChannelSettings before, List<String> errors) {
         String connection = settings.smimeConnection();
         if (connection == null || settings.smimeSign() == EmailControl.SignMode.FALSE) {
+            return;
+        }
+        if (settings.usesGraph()) {
+            // A signing connection is bound to the SMTP relay's origin, and a Graph
+            // integration has no relay: refused here rather than told to set smtpHost.
+            errors.add("emailControl.smime: S/MIME signing is not available for transport 'graph' yet (a signing connection is bound to "
+                    + "an SMTP relay's origin). Remove emailControl.smime.connection, or use transport 'imap'.");
             return;
         }
         String refusal = signingKept(settings, before) ? null : useRefusal("emailControl.smime.connection", connection);
@@ -588,6 +702,21 @@ public class EmailChannelSupport {
         if (warnings.contains(EmailChannelSettings.WARNING_OPEN_TRIGGER)) {
             LOGGER.warnf("Email integration '%s' accepts unauthenticated mail from any sender: anyone on the internet can make its agent "
                     + "run. Set a senderAllowlist, or requireAuthentication: true.", sanitize(configuration.getName()));
+        }
+        if (settings.usesGraph() && settings.canaryMailbox() != null && graphTransport != null && graphTransport.isResolvable()) {
+            switch (graphTransport.get().checkCanary(settings)) {
+                case READABLE -> {
+                    warnings.add(EmailChannelSettings.WARNING_GRAPH_CANARY_READABLE);
+                    LOGGER.warnf("Email integration '%s': the app of connection '%s' can read the canary mailbox, so its mail permission is "
+                            + "not scoped to this mailbox. Remove any Entra Mail.* consent (it overrides Exchange RBAC for Applications) and "
+                            + "scope the Exchange role to the mailbox; role changes take up to 2 hours to apply.",
+                            sanitize(configuration.getName()), sanitize(settings.connection()));
+                }
+                case UNCHECKED -> warnings.add(EmailChannelSettings.WARNING_GRAPH_CANARY_UNCHECKED);
+                case REFUSED -> {
+                    // The scoping holds: nothing to say.
+                }
+            }
         }
         if (mailboxNotLinked(settings)) {
             warnings.add(EmailChannelSettings.WARNING_MAILBOX_NOT_LINKED);

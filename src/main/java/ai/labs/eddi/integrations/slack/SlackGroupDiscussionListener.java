@@ -11,6 +11,7 @@ import ai.labs.eddi.engine.api.IGroupConversationService.GroupDiscussionEventLis
 import ai.labs.eddi.engine.lifecycle.GroupConversationEventSink;
 import ai.labs.eddi.integrations.slack.hitl.ISlackApprovalRecordStore;
 import ai.labs.eddi.utils.LogSanitizer;
+import ai.labs.eddi.engine.org.OrgPropagation;
 import org.jboss.logging.Logger;
 
 import java.util.List;
@@ -18,6 +19,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -89,6 +92,8 @@ public class SlackGroupDiscussionListener implements GroupDiscussionEventListene
     private volatile String groupQuestion;
     private volatile String groupConversationId;
     private volatile boolean showApprovalContext = false;
+    private volatile SlackConfig slackConfig;
+    private volatile Executor cardExecutor = Runnable::run;
 
     /**
      * Context snapshot for an agent's participation — used for follow-up
@@ -148,6 +153,16 @@ public class SlackGroupDiscussionListener implements GroupDiscussionEventListene
         this.hitlApprovalChannel = hitlApprovalChannel;
         this.hitlApproverUserIds = hitlApproverUserIds;
         this.integrationName = integrationName;
+    }
+
+    /**
+     * How the approval card is posted: with this retry budget, on this executor.
+     * Without it the default number of attempts is made, with no wait between them,
+     * on the discussion's own thread.
+     */
+    void deliverApprovalCardsWith(SlackConfig slackConfig, Executor executor) {
+        this.slackConfig = slackConfig;
+        this.cardExecutor = executor;
     }
 
     /**
@@ -515,28 +530,17 @@ public class SlackGroupDiscussionListener implements GroupDiscussionEventListene
             // the buttons.
             boolean contextShown = SlackApprovalContextBlocks.insertBeforeActions(blocks, event.approvalContext(), showApprovalContext);
             String fallback = "Group discussion " + groupConversationId + " is awaiting human approval.";
-            try {
-                String postedTs;
-                if (contextShown) {
-                    // Conversation text on the card: no link or media preview of anything a member
-                    // wrote.
-                    postedTs = slackApi.postBlocksMessage(authToken, hitlApprovalChannel, null, blocks, fallback, false);
-                } else {
-                    postedTs = slackApi.postBlocksMessage(authToken, hitlApprovalChannel, null, blocks, fallback);
-                }
-                if (postedTs == null && recorded) {
-                    // A non-retryable API error: the card never reached Slack, so the slot must
-                    // not stay taken, or the notifier's own attempt for this pause is skipped.
-                    LOGGER.warnf("Slack rejected the group HITL approval notification for %s", LogSanitizer.sanitize(groupConversationId));
+            boolean holdsRecord = recorded;
+            deliverCard(() -> {
+                String postedTs = SlackApprovalCardPoster.post(slackApi, slackConfig, authToken, hitlApprovalChannel, blocks, fallback, contextShown,
+                        subject);
+                if (postedTs == null && holdsRecord) {
+                    // The card never reached Slack, so the slot must not stay taken, or a later
+                    // announcement of this pause is skipped.
+                    LOGGER.warnf("The group HITL approval notification for %s was not posted", LogSanitizer.sanitize(groupConversationId));
                     forgetRecord(subject, pauseEpoch);
                 }
-            } catch (SlackDeliveryException e) {
-                LOGGER.warnf("Failed to post group HITL approval notification for %s: %s",
-                        LogSanitizer.sanitize(groupConversationId), LogSanitizer.sanitize(e.getMessage()));
-                if (recorded) {
-                    forgetRecord(subject, pauseEpoch);
-                }
-            }
+            });
         } finally {
             // A HITL pause is TERMINAL for this listener's lifecycle: the discussion
             // suspends here and any resume runs through a DIFFERENT listener instance,
@@ -546,6 +550,20 @@ public class SlackGroupDiscussionListener implements GroupDiscussionEventListene
             // (leaking a virtual thread), and follow-up routing for the agents that
             // already spoke stays unregistered for that whole window.
             completionLatch.countDown();
+        }
+    }
+
+    /**
+     * Runs the post on the executor, so the retries' waits do not hold up the
+     * discussion's leg, which still has to release what it holds after this
+     * callback. The post keeps the discussion's org. At shutdown the executor takes
+     * nothing any more: the post is then made here.
+     */
+    private void deliverCard(Runnable post) {
+        try {
+            cardExecutor.execute(OrgPropagation.wrap(post));
+        } catch (RejectedExecutionException e) {
+            post.run();
         }
     }
 

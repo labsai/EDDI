@@ -31,6 +31,12 @@ public class InMemoryDocumentSpendStore implements IDocumentSpendStore {
     }
 
     @Override
+    public void removeCall(SubjectKind kind, String subject, long epochDay) {
+        buckets.computeIfPresent(new Key(kind, subject, epochDay),
+                (key, held) -> new DaySpend(kind, subject, epochDay, held.spentUsd(), Math.max(0L, held.calls() - 1L)));
+    }
+
+    @Override
     public double spent(SubjectKind kind, String subject, long epochDay) {
         DaySpend held = buckets.get(new Key(kind, subject, epochDay));
         return held == null ? 0.0 : held.spentUsd();

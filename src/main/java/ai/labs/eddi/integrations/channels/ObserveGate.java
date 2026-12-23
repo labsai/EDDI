@@ -357,7 +357,7 @@ public class ObserveGate {
                 if (mimeType == null || mimeType.isBlank()) {
                     continue;
                 }
-                String bare = mimeType.split(";")[0].trim().toLowerCase(Locale.ROOT);
+                String bare = mimeType.split(";", 2)[0].trim().toLowerCase(Locale.ROOT);
                 for (String configured : types) {
                     if (configured != null && bare.equals(configured.trim().toLowerCase(Locale.ROOT))) {
                         return true;

@@ -30,14 +30,18 @@ import ai.labs.eddi.engine.tenancy.rest.QuotaAccountingUnavailableExceptionMappe
 import ai.labs.eddi.engine.lifecycle.TaskId;
 import ai.labs.eddi.engine.lifecycle.ToolDisplay;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision;
+import ai.labs.eddi.engine.memory.RestrictedTaskErrors;
 import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.model.InputData;
 import ai.labs.eddi.engine.model.TurnError;
 import ai.labs.eddi.engine.security.ClientContextGuard;
+import ai.labs.eddi.engine.security.ConfigurationDetailAudience;
 import ai.labs.eddi.engine.security.ConversationAccessGuard;
+import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
 import io.vertx.ext.web.RoutingContext;
 import jakarta.enterprise.context.ApplicationScoped;
+import io.quarkus.security.identity.SecurityIdentity;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.BadRequestException;
 import jakarta.ws.rs.WebApplicationException;
@@ -271,6 +275,17 @@ public class RestAgentEngineStreaming implements IRestAgentEngineStreaming {
     ClientContextGuard clientContextGuard = ClientContextGuard.strict();
 
     /**
+     * With {@link #resourceAccessGuard}, decides who is told the full text of a
+     * failure that names a vault reference; nullable in unit tests, where nobody
+     * is.
+     */
+    @Inject
+    SecurityIdentity identity;
+
+    @Inject
+    ResourceAccessGuard resourceAccessGuard;
+
+    /**
      * Admits a streamed resume with the plain {@code /resume}'s checks; nullable in
      * unit tests that never resume.
      */
@@ -488,6 +503,8 @@ public class RestAgentEngineStreaming implements IRestAgentEngineStreaming {
      * answers a dropped resume with a typed error.
      */
     private StreamingResponseHandler turnHandler(SseStream stream, String safeConversationId, boolean resume, boolean retractable) {
+        // Captured on the request thread; the events are written on the pipeline's.
+        var audience = ConfigurationDetailAudience.of(identity, resourceAccessGuard);
         return new StreamingResponseHandler() {
             @Override
             public void onTurnStarted(String streamingClientDisconnect) {
@@ -680,7 +697,7 @@ public class RestAgentEngineStreaming implements IRestAgentEngineStreaming {
                                 HitlDecision.pauseIdOf(snapshot.getHitlPausedAt()), snapshot.getHitlPauseType(), callCount));
                     }
                     // Send the final snapshot as JSON
-                    stream.send("done", toJson(snapshot));
+                    stream.send("done", toJson(audience.render(snapshot)));
                 } finally {
                     stream.close(closeReason);
                 }
@@ -708,6 +725,12 @@ public class RestAgentEngineStreaming implements IRestAgentEngineStreaming {
                 } finally {
                     stream.close(SseChannel.CloseReason.FAILED);
                 }
+            }
+
+            @Override
+            public void onTaskFailed(TaskId taskId, String taskType, long durationMs,
+                                     String errorType, String errorSummary, RestrictedTaskErrors.Failure restricted) {
+                onTaskFailed(taskId, taskType, durationMs, errorType, audience.sees(restricted.agentId()) ? restricted.summary() : errorSummary);
             }
 
             @Override
@@ -1176,13 +1199,14 @@ public class RestAgentEngineStreaming implements IRestAgentEngineStreaming {
             message = "Conversation has ended";
         } else if (state == ConversationState.AWAITING_HUMAN) {
             code = "awaiting_approval";
-            message = "Conversation is awaiting human approval - your decision was not applied; decide again";
+            message = "Conversation is awaiting human approval - your decision was not applied, or only in part "
+                    + "(a call that already ran is not run again); decide again";
         } else if (state == ConversationState.IN_PROGRESS) {
             code = "conversation_busy";
-            message = "Conversation is processing another turn - your decision was not applied; retry shortly";
+            message = "Conversation is processing another turn - your decision was not fully applied; retry shortly";
         } else {
             code = "resume_dropped";
-            message = "The conversation changed while your decision was queued - it was not applied; reload the conversation";
+            message = "The conversation changed while your decision was queued - it was not fully applied; reload the conversation";
         }
         return typedError(message, code);
     }

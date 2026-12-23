@@ -126,11 +126,15 @@ public class LlmProviderAuthorPolicy {
      * {@code publisher} is Vertex's legacy spelling of {@code location};
      * {@code servingType} switches OCI between on-demand models and a dedicated
      * endpoint; Azure OpenAI's {@code deploymentName} selects the deployment, and
-     * with it the model, behind the endpoint.
+     * with it the model, behind the endpoint. {@code organizationId} selects the
+     * account billed. Custom headers and query parameters carry credentials and can
+     * name a billing project; custom parameters are merged into the request body,
+     * where they can replace the model.
      */
     private static final List<String> POINTING_HINTS = List.of("model", "region", "profile", "compartment", "project", "location",
-            "endpoint", "url", "credential", "path", "directory", "authtoken", "apikey", "accesskey", "secretkey", "servingmode",
-            "servingtype", "publisher", "deployment");
+            "endpoint", "url", "credential", "path", "directory", "authtoken", "accesstoken", "apikey", "accesskey", "secretkey",
+            "servingmode", "servingtype", "publisher", "deployment", "organization", "customheaders", "customqueryparams",
+            "customparameters");
 
     private static final ObjectMapper TREE_MAPPER = new ObjectMapper();
 
@@ -277,10 +281,43 @@ public class LlmProviderAuthorPolicy {
         private final Set<String> privileged = new TreeSet<>();
         /** Whether some array carries the same element id twice. */
         private boolean ambiguous;
+        /** The restricted chat providers, with the parameters that point them. */
+        private final List<ProviderPointing> chatPointing = new ArrayList<>();
+
+        void provider(String provider, Map<String, String> pointing, String path, boolean chat) {
+            privileged.add("provider|" + provider + "|" + encode(pointing) + AT + path);
+            if (chat) {
+                chatPointing.add(new ProviderPointing(provider, pointing));
+            }
+        }
 
         boolean isEmpty() {
             return privileged.isEmpty();
         }
+    }
+
+    /**
+     * What every refusal of a restricted provider pointed by an editor's variable
+     * says. A wrapper that quotes only the message (a cascade listing its failed
+     * steps) is recognised by it, so the text is told by audience there too.
+     */
+    public static final String STEERED = "is read from a global variable that is not reserved for administrators";
+
+    /**
+     * A restricted chat provider somewhere in a document, and the parameters that
+     * point it, as written.
+     */
+    public record ProviderPointing(String provider, Map<String, String> parameters) {
+    }
+
+    /**
+     * Every restricted chat provider {@code document} names, found by the scan the
+     * authoring check uses: a cascade step counts with the parameters it merges,
+     * and the models that inherit a restricted task's provider count too. Asks
+     * nobody's permission; for the startup check.
+     */
+    public List<ProviderPointing> restrictedChatPointing(Object document) {
+        return List.copyOf(facts(document).chatPointing);
     }
 
     Facts facts(Object document) {
@@ -449,7 +486,7 @@ public class LlmProviderAuthorPolicy {
             if (!restrictedProviders.contains(provider)) {
                 continue;
             }
-            facts.privileged.add("provider|" + provider + "|" + encode(pointing(effective)) + AT + stepPath);
+            facts.provider(provider, pointing(effective), stepPath, true);
         }
     }
 
@@ -473,8 +510,7 @@ public class LlmProviderAuthorPolicy {
         JsonNode summarizerModel = limits != null && limits.isObject() ? limits.get("summarizerModel") : null;
         if (summarizerModel != null && summarizerModel.isValueNode() && !summarizerModel.isNull()
                 && !summarizerModel.asText().isBlank()) {
-            facts.privileged.add("provider|" + provider + "|" + encode(Map.of("summarizerModel", summarizerModel.asText())) + AT + path
-                    + "/toolResponseLimits");
+            facts.provider(provider, Map.of("summarizerModel", summarizerModel.asText()), path + "/toolResponseLimits", true);
         }
         JsonNode summary = task.get("conversationSummary");
         if (summary != null && summary.isObject()) {
@@ -482,7 +518,7 @@ public class LlmProviderAuthorPolicy {
             boolean inherits = own == null || own.isNull() || (own.isValueNode() && own.asText().isBlank());
             Map<String, String> pointing = pointing(settingsOf(summary));
             if (inherits && !pointing.isEmpty()) {
-                facts.privileged.add("provider|" + provider + "|" + encode(pointing) + AT + path + "/conversationSummary");
+                facts.provider(provider, pointing, path + "/conversationSummary", true);
             }
         }
     }
@@ -502,11 +538,19 @@ public class LlmProviderAuthorPolicy {
         return object.toString();
     }
 
+    /**
+     * Whether a parameter of this name points a provider somewhere: its model,
+     * region, endpoint, profile, deployment or credential.
+     */
+    public static boolean isPointing(String parameter) {
+        String lower = parameter.toLowerCase(Locale.ROOT);
+        return POINTING_HINTS.stream().anyMatch(lower::contains);
+    }
+
     private static Map<String, String> pointing(Map<String, String> settings) {
         Map<String, String> pointing = new TreeMap<>();
         settings.forEach((key, value) -> {
-            String lower = key.toLowerCase(Locale.ROOT);
-            if (POINTING_HINTS.stream().anyMatch(lower::contains)) {
+            if (isPointing(key)) {
                 pointing.put(key, value);
             }
         });
@@ -559,7 +603,7 @@ public class LlmProviderAuthorPolicy {
             jlamaPaths(settings, path, facts);
         }
         if (isRestricted(node, provider)) {
-            facts.privileged.add("provider|" + provider + "|" + encode(pointing(settings)) + AT + path);
+            facts.provider(provider, pointing(settings), path, !isEmbedding(node, provider));
         }
     }
 
@@ -593,11 +637,13 @@ public class LlmProviderAuthorPolicy {
     }
 
     private boolean isRestricted(JsonNode node, String provider) {
+        return (isEmbedding(node, provider) ? restrictedEmbeddingProviders : restrictedProviders).contains(provider);
+    }
+
+    /** Whether {@code provider} is what this object embeds with. */
+    private static boolean isEmbedding(JsonNode node, String provider) {
         JsonNode embedding = node.get(EMBEDDING_PROVIDER_FIELD);
-        if (embedding != null && embedding.isTextual() && provider.equals(embedding.asText().trim().toLowerCase(Locale.ROOT))) {
-            return restrictedEmbeddingProviders.contains(provider);
-        }
-        return restrictedProviders.contains(provider);
+        return embedding != null && embedding.isTextual() && provider.equals(embedding.asText().trim().toLowerCase(Locale.ROOT));
     }
 
     /** The restricted or Jlama provider this object names, lower-cased, or null. */

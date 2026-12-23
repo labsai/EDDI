@@ -483,6 +483,10 @@ public class SchedulePollerService {
      * {@code metadata.turnOrigin} after that copy was read — a tainted retry,
      * enable or manual fire stamped it — fires tainted. It is only ever added,
      * never removed.
+     * <p>
+     * The email approval gate stored next to the taint follows the same rule: an
+     * edit that gated the schedule after that copy was read must hold for this fire
+     * already, or it would run without the approvals the edit asked for.
      */
     static void adoptClaimedState(ScheduleConfiguration schedule, ScheduleConfiguration claimed) {
         if (claimed == schedule) {
@@ -499,7 +503,8 @@ public class SchedulePollerService {
         schedule.setPersistentConversationId(claimed.getPersistentConversationId());
         schedule.setOccurrenceRunId(claimed.getOccurrenceRunId());
         schedule.setOccurrenceConversationId(claimed.getOccurrenceConversationId());
-        schedule.setMetadata(TurnOrigin.stampMetadata(schedule.getMetadata(), TurnOrigin.fromMetadata(claimed.getMetadata())));
+        schedule.setMetadata(EmailApprovalGate.withGateOf(claimed.getMetadata(),
+                TurnOrigin.stampMetadata(schedule.getMetadata(), TurnOrigin.fromMetadata(claimed.getMetadata()))));
     }
 
     /**

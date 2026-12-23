@@ -8,6 +8,7 @@ import { teamHandoffHandlers } from "./team-handoff-handlers";
 import { modelPriceHandlers } from "./model-prices-handlers";
 import { spendControlHandlers } from "./spend-control-handlers";
 import { teamBudgetHandlers } from "./team-budget-handlers";
+import { documentLibraryHandlers, isSavedToLibrary } from "./document-library-handlers";
 import { userEventHandlers } from "./user-event-handlers";
 import { MOCK_SUITE, buildMockRuns, buildRunningRun } from "./agent-test-fixtures";
 import { MOCK_CATALOG_AGENTS, MOCK_CATALOG_GROUPS } from "./catalog-fixtures";
@@ -1160,6 +1161,7 @@ export const handlers = [
   ...spendControlHandlers,
   // Per-team monthly budgets: /groupstore/groups/{id}/budget* and /administration/team-budgets*.
   ...teamBudgetHandlers,
+  ...documentLibraryHandlers,
   // The per-user event stream: GET /me/events (ready, then whatever pushMockUserEvent sends).
   ...userEventHandlers,
 
@@ -1737,7 +1739,7 @@ export const handlers = [
         validFromMs: Date.now(),
         validUntilMs: 0,
         revoked: false,
-        algorithm: query.get("algorithm") ?? "Ed25519",
+        algorithm: query.get("algorithm") ?? "ML-DSA-65",
       },
       {
         status: 200,
@@ -5956,15 +5958,17 @@ export const backupSyncHandlers = [
   }),
 
   http.get("*/conversations/:conversationId/attachments", ({ params }) => {
-    return HttpResponse.json([
-      {
-        storageRef: "attachment-1",
-        filename: "document.pdf",
-        mimeType: "application/pdf",
-        sizeBytes: 102400,
-        conversationId: params.conversationId,
-      },
-    ]);
+    return HttpResponse.json(
+      [
+        {
+          storageRef: "attachment-1",
+          filename: "document.pdf",
+          mimeType: "application/pdf",
+          sizeBytes: 102400,
+          conversationId: params.conversationId,
+        },
+      ].filter((file) => !isSavedToLibrary(params.conversationId, file.storageRef)),
+    );
   }),
 
   http.delete("*/conversations/:conversationId/attachments/:storageRef", ({ params }) => {

@@ -21,6 +21,8 @@ const CHANNEL_PLATFORM_KEYS: Record<string, readonly string[]> = {
     "inputTemplate",
     "eventTypeHeader",
     "eventTypePath",
+    "eventIdHeader",
+    "maxDeliveriesPerWindow",
   ],
   teams: ["appId", "tenantId", "connection", "allowedTenantIds", "conversationId", "hitlApprovalConversationId", "hitlApproverAadObjectIds"],
   discord: ["applicationId", "publicKey", "connection", "allowedGuildIds", "channelId", "commandName", "hitlApproverUserIds", "mode"],
@@ -91,6 +93,18 @@ export function emptiesSenderAllowlist(
 
 /** The fields of an email target the Mail control tab's approval section writes. */
 const APPROVAL_FIELDS = ["approvalPolicy", "readOnlyTools", "rejectedReply", "sendOutTarget"] as const;
+export type ApprovalField = (typeof APPROVAL_FIELDS)[number];
+
+/** A target and the approval fields of it a notice is about. */
+export interface ApprovalConflict {
+  name: string;
+  fields: ApprovalField[];
+}
+
+/** The approval fields in which two versions of a target differ. */
+export function changedApprovalFields(a: ChannelTarget, b: ChannelTarget | undefined): ApprovalField[] {
+  return APPROVAL_FIELDS.filter((field) => JSON.stringify(a[field]) !== JSON.stringify(b?.[field]));
+}
 
 /**
  * The user's targets with, for every target the store already holds (same name,
@@ -123,9 +137,17 @@ function withStoredApproval(draftTargets: unknown, baseTargets: unknown, storedT
       const baseIndex = key === undefined ? -1 : identity.baseKeys.indexOf(key);
       const seeded = baseIndex >= 0 && Array.isArray(baseTargets) ? (baseTargets as Row[])[baseIndex] : undefined;
       // Another agent on the same card is another subject: a policy stored for the old agent
-      // was not decided for the new one, so the card keeps what the user sees on it.
-      if (!seeded || seeded.type !== target.type || seeded.targetId !== target.targetId) return target;
-      return mergeApproval(target, seeded, find(storedTargets, seeded));
+      // was not decided for the new one, so the card keeps what the user sees on it. Who may
+      // reach the card is not the agent's: that list still follows the store.
+      if (!seeded) return target;
+      const renamed = sameChange(target, baseTargets as Row[], storedTargets as Row[]);
+      // Not certain to be this card: another target's policy may be looser, so the card keeps the
+      // one the user sees, and adoptionConflicts names it.
+      if (renamed && mayBeAnother(seeded, renamed, baseTargets as Row[], storedTargets as Row[])) return target;
+      if (renamed) return mergeApproval(target, seeded, renamed);
+      const own = find(storedTargets, seeded);
+      if (seeded.type !== target.type || seeded.targetId !== target.targetId) return mergeAllowedSenders(target, seeded, own);
+      return mergeApproval(target, seeded, own);
     }
     let base = find(baseTargets, target);
     let match = find(storedTargets, target);
@@ -141,6 +163,27 @@ function withStoredApproval(draftTargets: unknown, baseTargets: unknown, storedT
 }
 
 type ApprovalRow = Record<string, unknown>;
+
+/**
+ * The stored row a changed card is now, when both sides made the same rename or agent change: it
+ * has the card's current name, type and agent, and was not there at the seed (then it is another
+ * target, with its own policy). It goes before a row under the card's old name, which the store
+ * may have given to another target meanwhile: a save writes the row under the current name.
+ */
+function sameChange<R extends { name?: unknown; type?: unknown; targetId?: unknown }>(card: R, baseTargets: readonly R[], storedTargets: readonly R[]): R | undefined {
+  const isCard = (row: R) => row.name === card.name && row.type === card.type && row.targetId === card.targetId;
+  return baseTargets.some(isCard) ? undefined : storedTargets.find(isCard);
+}
+
+/**
+ * Whether the stored row `now` may be another target than the seeded one: that one is still stored
+ * under its old name, or another seeded target with the same agent or name is gone and could be it.
+ */
+function mayBeAnother<R extends { name?: unknown; type?: unknown; targetId?: unknown }>(seeded: R, now: R, baseTargets: readonly R[], storedTargets: readonly R[]): boolean {
+  const isStored = (row: R) => storedTargets.some((other) => other.name === row.name && other.type === row.type && other.targetId === row.targetId);
+  return isStored(seeded)
+    || baseTargets.some((row) => row !== seeded && row.type === now.type && (row.targetId === now.targetId || row.name === now.name) && !isStored(row));
+}
 
 /** Which draft card is which seeded target: the page's per-card keys, then and now. */
 export interface TargetIdentity {
@@ -160,24 +203,89 @@ function mergeApproval(target: ApprovalRow, base: ApprovalRow | undefined, match
     if (field in match) merged[field] = match[field];
     else delete merged[field];
   }
+  return mergeAllowedSenders(merged, base, match);
+}
+
+/**
+ * Who may reach a target is a restriction too: unless the user edited the list, what is stored
+ * now applies, or an entry someone revoked meanwhile would come back. No list and an empty one
+ * are the same rule.
+ */
+function mergeAllowedSenders(target: ApprovalRow, base: ApprovalRow | undefined, match: ApprovalRow | undefined): ApprovalRow {
+  if (!base || !match || JSON.stringify(target.allowedSenders ?? []) !== JSON.stringify(base.allowedSenders ?? [])) return target;
+  const merged: ApprovalRow = { ...target };
+  if (match.allowedSenders === undefined) delete merged.allowedSenders;
+  else merged.allowedSenders = match.allowedSenders;
   return merged;
 }
 
 /**
- * The names of targets the user's unsaved routing still holds although the newer
- * stored version no longer has them (removed, renamed or given another agent by
- * someone else). `adoptStoredVersion` keeps an edited routing whole, so saving it
- * would bring them back: the page says so.
+ * The keys of the newly stored cards: a card keeps the key of the seeded card it is (same
+ * name, type and agent), wherever it stands now, since a target removed before it shifts it.
+ * A card that both sides renamed or re-agented the same way is found through the draft (`sameChange`).
  */
-export function targetsBroughtBack<T extends object>(draft: T, base: T, stored: T): string[] {
-  type Routed = { targets?: ChannelTarget[]; defaultTargetName?: string };
-  const [mine, seeded, theirs] = [draft as Routed, base as Routed, stored as Routed];
-  const routing = (config: Routed) => JSON.stringify([config.targets, config.defaultTargetName]);
-  if (routing(mine) === routing(seeded)) return [];
-  const identity = (target: ChannelTarget) => JSON.stringify([target.name, target.type, target.targetId]);
-  const inStore = new Set((theirs.targets ?? []).map(identity));
-  const wasThere = new Set((seeded.targets ?? []).map(identity));
-  return (mine.targets ?? []).filter((target) => wasThere.has(identity(target)) && !inStore.has(identity(target))).map((target) => target.name);
+export function carriedBaseKeys(
+  baseTargets: readonly ChannelTarget[],
+  baseKeys: readonly string[],
+  storedTargets: readonly ChannelTarget[],
+  nextKey: () => string,
+  draft?: { targets: readonly ChannelTarget[]; keys: readonly string[] },
+): string[] {
+  const used = new Set<string>();
+  const take = (rows: readonly ChannelTarget[], keys: readonly string[], target: ChannelTarget): string | undefined => {
+    const key = keys.find((candidate, i) => {
+      const row = rows[i];
+      return !!row && !used.has(candidate) && baseKeys.includes(candidate) && row.name === target.name && row.type === target.type && row.targetId === target.targetId;
+    });
+    if (key !== undefined) used.add(key);
+    return key;
+  };
+  // Rows that were not there at the seed first: the draft's card is that row now, not the one that
+  // may stand under its old name.
+  const isIn = (rows: readonly ChannelTarget[], target: ChannelTarget) =>
+    rows.some((row) => row.name === target.name && row.type === target.type && row.targetId === target.targetId);
+  const changed = storedTargets.map((target) => (draft && !isIn(baseTargets, target) ? take(draft.targets, draft.keys, target) : undefined));
+  return storedTargets.map((target, i) => changed[i] ?? take(baseTargets, baseKeys, target) ?? nextKey());
+}
+
+/**
+ * What {@link adoptStoredVersion} decides without the editor seeing it, by target:
+ * `removed`, targets their edited routing keeps although the stored version removed, renamed
+ * or re-agented them (the next Save writes the draft's back), or whose stored counterpart may be
+ * another target with a different policy, and `replaced`, targets whose
+ * approval value they changed in Settings gave way to another one stored meanwhile (`email` drafts only: another
+ * type carries no approval).
+ */
+export function adoptionConflicts(
+  draftTargets: readonly ChannelTarget[],
+  baseTargets: readonly ChannelTarget[],
+  storedTargets: readonly ChannelTarget[],
+  identity: TargetIdentity,
+  email: boolean,
+): { removed: string[]; replaced: ApprovalConflict[] } {
+  const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+  const removed: string[] = [];
+  const replaced: ApprovalConflict[] = [];
+  draftTargets.forEach((target, index) => {
+    const key = identity.draftKeys[index];
+    const seeded = key === undefined ? undefined : baseTargets[identity.baseKeys.indexOf(key)];
+    if (!seeded) return;
+    const renamed = sameChange(target, baseTargets, storedTargets);
+    const now = renamed ?? storedTargets.find((row) => row.name === seeded.name && row.type === seeded.type && row.targetId === seeded.targetId);
+    if (!now) {
+      removed.push(target.name);
+      return;
+    }
+    if (renamed && mayBeAnother(seeded, renamed, baseTargets, storedTargets)) {
+      const differs = changedApprovalFields(target, renamed).length > 0 || !same(target.allowedSenders ?? [], renamed.allowedSenders ?? []);
+      if (email && differs) removed.push(target.name);
+      return;
+    }
+    if (!email || (!renamed && (seeded.type !== target.type || seeded.targetId !== target.targetId))) return;
+    const fields = APPROVAL_FIELDS.filter((field) => !same(target[field], seeded[field]) && !same(now[field], seeded[field]) && !same(target[field], now[field]));
+    if (fields.length > 0) replaced.push({ name: target.name, fields });
+  });
+  return { removed, replaced };
 }
 
 /**
@@ -267,8 +375,12 @@ export function adoptStoredVersion<
   // Over the union of both key sets: a key the user cleared on this page is in
   // the base but not in the draft, and must not come back from the store.
   const keys = new Set([...Object.keys(base.platformConfig), ...Object.keys(draft.platformConfig)]);
+  // The lists are applied on their own only for a stored email integration. A page seeded from
+  // another type offers them as plain inputs, so what was typed there is an edit like any other.
+  const baseType = (base as Record<string, unknown>).channelType;
+  const sendersAppliedApart = baseType == null || String(baseType).toLowerCase() === "email";
   for (const key of keys) {
-    if (SENDER_KEYS.includes(key)) continue;
+    if (sendersAppliedApart && SENDER_KEYS.includes(key)) continue;
     const mine = draft.platformConfig[key];
     if (same(mine, base.platformConfig[key])) continue;
     if (mine === undefined) delete platformConfig[key];

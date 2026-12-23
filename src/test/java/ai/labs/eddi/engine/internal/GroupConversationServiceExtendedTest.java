@@ -6,6 +6,7 @@ package ai.labs.eddi.engine.internal;
 import ai.labs.eddi.configs.agents.IAgentStore;
 
 import ai.labs.eddi.engine.security.CallerIdentityContext;
+import ai.labs.eddi.engine.security.EmailApprovalGate;
 import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.engine.security.TurnOriginTestSupport;
 import ai.labs.eddi.configs.groups.IAgentGroupStore;
@@ -219,6 +220,37 @@ class GroupConversationServiceExtendedTest {
             verify(conversationService, times(3)).startConversation(any(), any(), any(),
                     argThat(context -> TurnOrigin.EMAIL.equals(TurnOrigin.fromContext(context))));
             assertNull(TurnOrigin.current(), "the binding ends with the call");
+        }
+
+        /**
+         * A discussion a gated team cadence starts stores the gate with its first
+         * write, brings the taint the gate needs, and hands both to every member.
+         */
+        @Test
+        void discussionStartedUnderAnEmailGate_storesItAndGatesEveryMember() throws Exception {
+            setupStore(voteConfig(AgentGroupConfiguration.TiePolicy.NO_DECISION));
+            stubAgent("a1", "{\"vote\": \"Ship it\"}");
+            stubAgent("a2", "{\"vote\": \"Ship it\"}");
+            stubAgent("a3", "{\"vote\": \"Hold it\"}");
+            Map<String, Object> gate = EmailApprovalGate.failClosedCarried();
+            List<Object> created = new ArrayList<>();
+            when(conversationStore.create(any())).thenAnswer(inv -> {
+                GroupConversation stored = inv.getArgument(0);
+                created.add(stored.getEmailApprovalGate());
+                created.add(stored.getOrigin());
+                return "gc-1";
+            });
+
+            GroupConversation gc = EmailApprovalGate.callWithDiscussionGate(gate,
+                    () -> service.discuss(GROUP_ID, "Release?", USER_ID, 0, mock(GroupDiscussionEventListener.class)));
+
+            assertEquals(gate, gc.getEmailApprovalGate());
+            assertEquals(List.of(gate, TurnOrigin.EMAIL), created, "in the document from its first write");
+            Object expected = EmailApprovalGate.startContextValue(gate).getValue();
+            verify(conversationService, times(3)).startConversation(any(), any(), any(),
+                    argThat(context -> TurnOrigin.EMAIL.equals(TurnOrigin.fromContext(context))
+                            && context.get(EmailApprovalGate.CONTEXT_KEY) != null
+                            && expected.equals(context.get(EmailApprovalGate.CONTEXT_KEY).getValue())));
         }
 
         @Test

@@ -6,6 +6,7 @@ package ai.labs.eddi.engine.memory.model;
 
 import ai.labs.eddi.configs.properties.model.Property;
 import ai.labs.eddi.engine.model.Deployment;
+import ai.labs.eddi.engine.memory.RestrictedTaskErrors;
 import ai.labs.eddi.engine.model.TurnError;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonInclude;
@@ -21,7 +22,7 @@ import java.util.Map;
  * @author ginccc
  */
 
-public class SimpleConversationMemorySnapshot {
+public class SimpleConversationMemorySnapshot implements Cloneable {
     private String conversationId;
     private String agentId;
     private Integer agentVersion;
@@ -55,6 +56,13 @@ public class SimpleConversationMemorySnapshot {
      */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private TurnError error;
+    /**
+     * The full texts of task errors this snapshot shows generically. Never
+     * serialized: a surface that knows its caller may read them puts them back (see
+     * {@link RestrictedTaskErrors}).
+     */
+    @JsonIgnore
+    private List<RestrictedTaskErrors.Detail> restrictedTaskErrors;
     private Instant hitlPausedAt;
     /**
      * Task 13: HITL pause type ("TOOL_CALL" | "RULE" | null) carried onto the
@@ -230,6 +238,25 @@ public class SimpleConversationMemorySnapshot {
 
     public TurnError getError() {
         return error;
+    }
+
+    @JsonIgnore
+    public List<RestrictedTaskErrors.Detail> getRestrictedTaskErrors() {
+        return restrictedTaskErrors;
+    }
+
+    @JsonIgnore
+    public void setRestrictedTaskErrors(List<RestrictedTaskErrors.Detail> restrictedTaskErrors) {
+        this.restrictedTaskErrors = restrictedTaskErrors;
+    }
+
+    /** A copy sharing every field value with this snapshot. */
+    public SimpleConversationMemorySnapshot shallowCopy() {
+        try {
+            return (SimpleConversationMemorySnapshot) super.clone();
+        } catch (CloneNotSupportedException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     public void setError(TurnError error) {

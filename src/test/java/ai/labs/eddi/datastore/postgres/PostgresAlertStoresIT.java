@@ -14,12 +14,15 @@ import org.junit.jupiter.api.Test;
 
 import javax.sql.DataSource;
 import java.sql.Connection;
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.regex.Pattern;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -53,6 +56,17 @@ class PostgresAlertStoresIT extends PostgresTestBase implements AlertStoreContra
     @Override
     public IAlertEventStore eventStore() {
         return events;
+    }
+
+    @Override
+    public void removeRuleVersion(String ruleId) {
+        try (Connection conn = DATA_SOURCE.getConnection();
+                PreparedStatement ps = conn.prepareStatement("UPDATE alert_rules SET doc = doc - 'version' WHERE id = ?")) {
+            ps.setString(1, ruleId);
+            assertEquals(1, ps.executeUpdate());
+        } catch (SQLException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     /**

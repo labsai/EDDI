@@ -149,7 +149,7 @@ class DocumentModalityBridgeTest {
                         throw failure.get();
                     }
                     return "Welcome to the annual meeting.";
-                }, params -> {
+                }, (type, params) -> {
                     var out = new HashMap<>(params);
                     out.replaceAll((k, v) -> v.startsWith("${vars:") ? vars.getOrDefault(v.substring(7, v.length() - 1), v) : v);
                     return out;
