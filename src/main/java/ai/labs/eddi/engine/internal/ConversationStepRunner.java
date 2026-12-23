@@ -64,6 +64,7 @@ import java.util.function.UnaryOperator;
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 import static ai.labs.eddi.engine.memory.ConversationMemoryUtilities.convertConversationMemory;
 import static ai.labs.eddi.engine.memory.ConversationMemoryUtilities.convertConversationMemorySnapshot;
+import static ai.labs.eddi.engine.memory.ConversationMemoryUtilities.refreshContinuationWithdrawal;
 
 /**
  * Running one conversation turn (R3 step 2): dispatch the step onto the
@@ -639,6 +640,12 @@ class ConversationStepRunner {
                 }
                 return null;
             }
+        }
+
+        if (reloaded == null && persisted != null) {
+            // A cancel moves no revision, so this turn was not reloaded over one that
+            // landed while it was queued; what it decides must count as decided after it.
+            refreshContinuationWithdrawal(conversationMemory, persisted.withdrawal());
         }
 
         // A continuation withdrawn (cancel, end) while its turn was queued: its fire

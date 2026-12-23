@@ -1526,8 +1526,8 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
             return new StateAndRevision(null, null);
         }
         ensureSchema();
-        String sql = "SELECT conversation_state, COALESCE((data->>'_rev')::bigint, 0) AS rev, (data->>'_fence')::bigint AS fence "
-                + "FROM conversation_memories WHERE id = ?::uuid";
+        String sql = "SELECT conversation_state, COALESCE((data->>'_rev')::bigint, 0) AS rev, (data->>'_fence')::bigint AS fence, "
+                + "data->'continuationWithdrawal' AS withdrawal_json FROM conversation_memories WHERE id = ?::uuid";
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, conversationId);
             try (ResultSet rs = ps.executeQuery()) {
@@ -1537,10 +1537,11 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
                 // 0 is "never fenced" (what an unfenced row stores), as an absent _fence on
                 // MongoDB.
                 long fence = rs.getLong("fence");
-                return new StateAndRevision(ConversationState.valueOf(rs.getString("conversation_state")), rs.getLong("rev"),
-                        rs.wasNull() || fence <= 0 ? null : fence);
+                Long raised = rs.wasNull() || fence <= 0 ? null : fence;
+                return new StateAndRevision(ConversationState.valueOf(rs.getString("conversation_state")), rs.getLong("rev"), raised,
+                        readWithdrawal(rs.getString("withdrawal_json")));
             }
-        } catch (SQLException e) {
+        } catch (SQLException | IOException e) {
             throw new RuntimeException("Failed to get conversation state and revision", e);
         }
     }

@@ -11,6 +11,7 @@ import ai.labs.eddi.engine.memory.IConversationMemory.IConversationStep;
 import ai.labs.eddi.engine.memory.IConversationMemory.IConversationStepStack;
 import ai.labs.eddi.engine.memory.IConversationMemory.IWritableConversationStep;
 import ai.labs.eddi.utils.LogSanitizer;
+import ai.labs.eddi.engine.memory.model.ContinuationWithdrawal;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot.ConversationStepSnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot.WorkflowRunSnapshot;
@@ -1029,6 +1030,24 @@ public class ConversationMemoryUtilities {
      * draft, which the step's output shows anyway.
      */
     static final Set<String> REVISION_CANDIDATE_FROZEN_INPUT_FIELDS = Set.of("transcriptJson");
+
+    /**
+     * Brings a memory loaded when its turn was queued up to the withdrawal stored
+     * now that the turn starts. Without it a decision of this turn would carry the
+     * epoch from before a cancel that was meant for an earlier turn, and count as
+     * withdrawn by it. An older or missing stored value changes nothing.
+     */
+    public static void refreshContinuationWithdrawal(IConversationMemory memory, ContinuationWithdrawal stored) {
+        ContinuationWithdrawal loaded = memory.getContinuationWithdrawal();
+        if (stored == null || loaded != null && stored.version() <= loaded.version()) {
+            return;
+        }
+        memory.setContinuationWithdrawal(stored);
+        if (stored.covers(memory.getPendingContinuation())) {
+            // Loaded before the cancel removed it; the write would now pass for current.
+            memory.setPendingContinuation(null);
+        }
+    }
 
     /**
      * Second half of {@link #redactRawPendingToolCallsForRead}: replaces each kept

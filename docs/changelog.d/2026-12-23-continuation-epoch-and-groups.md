@@ -12,6 +12,8 @@ write and enable the schedule again; the job then carried on although the cancel
   (`{epoch, version, withdrawn}`) into the conversation document, in one atomic update with the removal of the record
   (`IConversationMemoryStore.withdrawContinuations`, MongoDB and PostgreSQL). Decisions and schedules carry the epoch
   their turn loaded; a lower one than the stored epoch is withdrawn.
+- **A turn takes the epoch over when it starts,** not when it was admitted, so a message that was queued while an
+  earlier turn was cancelled keeps the job it starts. A cancel that lands while the turn runs still outdates it.
 - **Every write keeps it.** The full replace, the replace guarded by the state and the append keep the stored
   withdrawal and leave out a pending decision it covers. The write itself succeeds: a cancel moves neither the revision
   nor the fence, so it never fails a turn in flight.

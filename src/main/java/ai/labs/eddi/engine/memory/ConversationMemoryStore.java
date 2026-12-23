@@ -1612,13 +1612,16 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
             return new StateAndRevision(null, null);
         }
         Document stored = conversationCollectionDocument.find(Filters.eq(OBJECT_ID, new ObjectId(conversationId)))
-                .projection(new Document(KEY_CONVERSATION_STATE, 1).append(KEY_REVISION, 1).append(KEY_FENCE, 1)).first();
+                .projection(new Document(KEY_CONVERSATION_STATE, 1).append(KEY_REVISION, 1).append(KEY_FENCE, 1)
+                        .append(KEY_CONTINUATION_WITHDRAWAL, 1))
+                .first();
         if (stored == null) {
             return new StateAndRevision(null, null);
         }
         Object state = stored.get(KEY_CONVERSATION_STATE);
         return new StateAndRevision(state != null ? ConversationState.valueOf(state.toString()) : null,
-                longOrUnversioned(stored.get(KEY_REVISION)), stored.get(KEY_FENCE) instanceof Number fence ? fence.longValue() : null);
+                longOrUnversioned(stored.get(KEY_REVISION)), stored.get(KEY_FENCE) instanceof Number fence ? fence.longValue() : null,
+                continuationWithdrawalOf(stored.get(KEY_CONTINUATION_WITHDRAWAL)));
     }
 
     @Override

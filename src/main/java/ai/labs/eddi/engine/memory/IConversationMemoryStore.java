@@ -431,11 +431,19 @@ public interface IConversationMemoryStore {
      *            the store does not report it — so a queued single-node turn writes
      *            with a fence raised over an abandoned write even when this node no
      *            longer remembers the raise
+     * @param withdrawal
+     *            as {@link #readContinuationWithdrawal}: a cancel moves no
+     *            revision, so a queued turn that is not reloaded takes it from here
      */
-    record StateAndRevision(ConversationState state, Long revision, Long fence) {
+    record StateAndRevision(ConversationState state, Long revision, Long fence, ContinuationWithdrawal withdrawal) {
         /** Without a fence, as a store that does not report one answers. */
         public StateAndRevision(ConversationState state, Long revision) {
-            this(state, revision, null);
+            this(state, revision, null, null);
+        }
+
+        /** Without a withdrawal. */
+        public StateAndRevision(ConversationState state, Long revision, Long fence) {
+            this(state, revision, fence, null);
         }
     }
 

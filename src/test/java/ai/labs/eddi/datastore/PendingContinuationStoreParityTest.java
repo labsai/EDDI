@@ -61,6 +61,7 @@ import java.util.stream.Stream;
 
 import static ai.labs.eddi.engine.memory.ConversationMemoryUtilities.convertConversationMemory;
 import static ai.labs.eddi.engine.memory.ConversationMemoryUtilities.convertConversationMemorySnapshot;
+import static ai.labs.eddi.engine.memory.ConversationMemoryUtilities.refreshContinuationWithdrawal;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -674,6 +675,41 @@ class PendingContinuationStoreParityTest extends MongoTestBase {
         assertNull(committed.getPendingContinuation(), backend + ": without the decision the cancel withdrew");
         assertFalse(continuationsOver(schedules, store).armIfDecided(id, turn, Environment.production), backend);
         assertEquals(0, schedules.countPendingSchedulesByName(ConversationContinuations.scheduleName(id)), backend + ": no row is left");
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("backends")
+    @DisplayName("a turn admitted before a cancel and started after it: its decision is stored and armed; a cancel after its start outdates it")
+    void turnQueuedAcrossACancel(String backend, Supplier<IConversationMemoryStore> conversationFactory,
+                                 Supplier<IScheduleStore> scheduleFactory)
+            throws Exception {
+        IConversationMemoryStore store = conversationFactory.get();
+        IScheduleStore schedules = scheduleFactory.get();
+        for (boolean cancelledAgain : new boolean[]{false, true}) {
+            String id = storeDecidingTurn(store);
+            assertNull(store.getStateAndRevision(id).withdrawal(), backend);
+            var queued = (ConversationMemory) convertConversationMemorySnapshot(store.loadConversationMemorySnapshot(id));
+            continuationsOver(schedules, store).disarm(id);
+
+            var atStart = store.getStateAndRevision(id);
+            assertEquals(queued.getRevision(), atStart.revision(), backend + ": nothing makes the turn reload");
+            assertEquals(store.readContinuationWithdrawal(id), atStart.withdrawal(), backend);
+            refreshContinuationWithdrawal(queued, atStart.withdrawal());
+            assertNull(queued.getPendingContinuation(), backend + ": the withdrawn decision it was loaded with is gone");
+            queued.setContinuationPolicy(POLICY);
+            queued.startNextStep();
+            queued.getCurrentStep().storeData(
+                    new Data<>(MemoryKeys.ACTIONS.key(), new ArrayList<>(List.of(IConversation.CONTINUE_CONVERSATION))));
+            continuations.decide(queued, Environment.production);
+            if (cancelledAgain) {
+                continuationsOver(schedules, store).disarm(id);
+            }
+            store.storeConversationMemorySnapshot(convertConversationMemory(queued));
+
+            PendingContinuation committed = store.loadConversationMemorySnapshot(id).getPendingContinuation();
+            assertEquals(cancelledAgain, committed == null, backend + ": stored unless cancelled while it ran");
+            assertEquals(!cancelledAgain, continuationsOver(schedules, store).armIfDecided(id, queued, Environment.production), backend);
+        }
     }
 
     @ParameterizedTest(name = "{0}")

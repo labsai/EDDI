@@ -248,7 +248,7 @@ reaches that node, or finds that it no longer holds the conversation.
 **What a cancel leaves behind.** Deleting the schedules and the record would leave nothing to say that the job was
 cancelled, so a cancel (and the end of a conversation) also writes a `continuationWithdrawal` into the conversation
 document, in the same update that removes the record. It holds an *epoch* that every cancel raises. A turn stamps its
-decision, and the schedule made from it, with the epoch it loaded; a decision or a schedule of a lower epoch than the
+decision, and the schedule made from it, with the epoch stored when it starts; a decision or a schedule of a lower epoch than the
 stored one is withdrawn, whoever holds a copy of it:
 
 - A write of the conversation that was loaded before the cancel goes through, without the withdrawn decision. The
@@ -260,7 +260,8 @@ stored one is withdrawn, whoever holds a copy of it:
   [When a continuation does not run](#when-a-continuation-does-not-run)). So a schedule that a failed delete left
   behind, or that two overlapping recoveries wrote after the cancel, runs nothing.
 
-A new message after the cancel starts a new epoch, and a job it starts continues as usual. A decision withdrawn on
+A message that runs after the cancel, also one that was already waiting in the queue, takes over the new epoch, and a
+job it starts continues as usual. A decision withdrawn on
 its own (a turn that lost its lease) and anything written before 6.8, which carries no epoch, is remembered by id
 instead, the latest 32 per conversation.
 

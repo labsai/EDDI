@@ -202,7 +202,11 @@ public interface IConversationMemory extends Serializable {
         return null;
     }
 
-    /** Set by the load of the stored conversation only. */
+    /**
+     * Set by the load of the stored conversation, and once more when a queued turn
+     * starts ({@link ConversationMemoryUtilities#refreshContinuationWithdrawal}) —
+     * never while a turn runs: a cancel landing then has to outdate its decision.
+     */
     default void setContinuationWithdrawal(ContinuationWithdrawal continuationWithdrawal) {
         // no-op by default
     }
