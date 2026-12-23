@@ -169,6 +169,20 @@ class OrgContextTest {
             assertEquals(List.of(OrgContext.OVERFLOW_TAG), recorder.fallbacks);
             assertEquals(OrgContext.MAX_FALLBACK_SITES, OrgContext.warnedSites().size());
         }
+
+        @Test
+        void aNewObserverIsToldTheCallSiteAfterAnEarlierOneFilledTheCap() {
+            for (int i = 0; i < OrgContext.MAX_FALLBACK_SITES; i++) {
+                OrgContext.warnedSites().add("filler#" + i);
+            }
+            Recorder recorder = new Recorder();
+            OrgContext.configure(OrgMode.SINGLE, recorder);
+
+            OrgContext.require();
+
+            assertTrue(recorder.fallbacks.getFirst().endsWith("#aNewObserverIsToldTheCallSiteAfterAnEarlierOneFilledTheCap"),
+                    recorder.fallbacks.toString());
+        }
     }
 
     @Nested

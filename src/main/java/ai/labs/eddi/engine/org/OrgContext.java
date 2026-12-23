@@ -299,8 +299,14 @@ public final class OrgContext {
         return observer;
     }
 
+    /**
+     * Once at startup, and in tests. The call sites are forgotten with the observer
+     * they were reported to: a new one would otherwise hear only of an overflow
+     * when an earlier one had filled the cap.
+     */
     static void configure(OrgMode newMode, OrgContextObserver newObserver) {
         mode = Objects.requireNonNull(newMode, "mode");
+        WARNED_SITES.clear();
         observer = newObserver == null ? OrgContextObserver.NONE : newObserver;
     }
 
