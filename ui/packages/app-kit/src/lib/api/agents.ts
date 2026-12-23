@@ -229,18 +229,45 @@ export interface MemoryGuardrails {
   maxValueLength?: number;
   maxWritesPerTurn?: number;
   allowedCategories?: string[];
+  /** What `rememberFact` may write; `defaultVisibility` is always allowed too. Default `["self"]`. */
+  allowedVisibilities?: string[];
+  /** Whether a global write may replace a global key another agent owns. Default false. */
+  allowGlobalKeyOverwrite?: boolean;
 }
 
 export interface DreamConfig {
   enabled?: boolean;
+  /** A note: the engine runs Dream from schedules and never reads this. */
   schedule?: string;
   detectContradictions?: boolean;
+  /** `keep_newest` (default), `mark_contested` or `supersede_older`. */
   contradictionResolution?: string;
+  /** Default false. */
+  citeSources?: boolean;
+  /** `fallback_to_previous` (default), `retry_once` or `keep`; ignored without `citeSources`. */
+  onValidationFailure?: string;
   pruneStaleAfterDays?: number;
   summarizeInteractions?: boolean;
   llmProvider?: string;
   llmModel?: string;
   maxCostPerRun?: number;
+  /** Unset: an upper bound is assumed for the budget. */
+  inputPricePer1M?: number;
+  outputPricePer1M?: number;
+  /** Default 5. */
+  summarizeMinEntries?: number;
+  /** Default 2; a save refuses less than 1. */
+  summarizeTargetEntries?: number;
+  /** `category` (default) or `all`. */
+  summarizeGroupBy?: string;
+  preserveAgentProvenance?: boolean;
+  crossAgentMaintenance?: boolean;
+  /** Model parameters (`apiKey`, `baseUrl`, …); nothing is inherited from an LLM task. */
+  parameters?: Record<string, string>;
+  /** Blank or null: the built-in instructions. */
+  summarizationPrompt?: string | null;
+  /** Deprecated; the backend returns and enforces it only where it was set. */
+  maxSummarizationCalls?: number;
 }
 
 // Wave 6 — Session Management

@@ -1,5 +1,8 @@
 import { useEffect, useId, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
+import { Plus, X } from "lucide-react";
+import { Button } from "@eddi/ui";
+import { isImeComposing } from "@eddi/app-kit/lib/ime";
 import { parseIsoDurationMs } from "@eddi/app-kit/lib/hitl-config";
 
 /** The control style shared by the agent-settings sections. */
@@ -281,6 +284,68 @@ export function CheckList({
       )}
       {hint && <SettingsHint id={`${id}-hint`}>{hint}</SettingsHint>}
     </fieldset>
+  );
+}
+
+/** Adds a name to a list on Enter, on the button and when the box loses focus. */
+export function AddBox({
+  label,
+  placeholder,
+  normalize = (s) => s,
+  onAdd,
+  testId,
+}: {
+  label: string;
+  placeholder: string;
+  normalize?: (text: string) => string;
+  onAdd: (name: string) => void;
+  testId: string;
+}) {
+  const { t } = useTranslation();
+  const [text, setText] = useState("");
+  function add() {
+    const name = normalize(text.trim());
+    if (name) onAdd(name);
+    setText("");
+  }
+  return (
+    <div className="flex gap-2">
+      <input
+        className={`${settingsFieldClass} font-mono`}
+        dir="ltr"
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key !== "Enter" || isImeComposing(e)) return;
+          e.preventDefault();
+          add();
+        }}
+        onBlur={add}
+        aria-label={label}
+        placeholder={placeholder}
+        data-testid={`${testId}-input`}
+      />
+      <Button type="button" size="sm" variant="outline" onClick={add} data-testid={`${testId}-add`}>
+        <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+        {t("common.add", "Add")}
+      </Button>
+    </div>
+  );
+}
+
+/** The cross that removes one entry of a list. */
+export function RemoveButton({ item, onClick, testId }: { item: string; onClick: () => void; testId: string }) {
+  const { t } = useTranslation();
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="shrink-0 rounded p-1 text-muted-foreground hover:text-destructive focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      aria-label={t("common.removeItem", { item, defaultValue: "Remove {{item}}" })}
+      data-testid={testId}
+    >
+      <X className="h-3.5 w-3.5" aria-hidden="true" />
+    </button>
   );
 }
 

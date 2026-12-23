@@ -378,6 +378,8 @@ export function AgentDetailPage() {
   const [healthInvalid, setHealthInvalid] = useState(false);
   /** Whether the Review and oversight section holds a value the backend would refuse (see `HitlOversightSection`). */
   const [oversightInvalid, setOversightInvalid] = useState(false);
+  /** Whether the User Memory section holds a value the backend would refuse (see `UserMemorySection`). */
+  const [memoryInvalid, setMemoryInvalid] = useState(false);
 
   /** Writes the draft as one new version. Resolves whether it landed. */
   const saveDraft = useCallback(async (): Promise<boolean> => {
@@ -441,6 +443,10 @@ export function AgentDetailPage() {
       toast.error(t("agentDetail.oversight.invalid", "Fix the highlighted fields in Review and oversight before saving."));
       return false;
     }
+    if (memoryInvalid) {
+      toast.error(t("agentDetail.memory.invalid", "Fix the highlighted fields in User Memory before saving."));
+      return false;
+    }
     // Only an unsavable HITL value was pending, and it was refused above.
     if (!draft) return true;
     const sent = draft;
@@ -493,6 +499,7 @@ export function AgentDetailPage() {
     ratingInvalid,
     healthInvalid,
     oversightInvalid,
+    memoryInvalid,
   ]);
 
   useEffect(() => {
@@ -1368,7 +1375,7 @@ export function AgentDetailPage() {
       <CapabilitiesSection agent={doc} onChange={editAgent} disabled={sectionsDisabled} modified={touched("capabilities")} />
 
       {/* User Memory */}
-      <UserMemorySection agent={doc} onChange={editAgent} disabled={sectionsDisabled} modified={touched("enableMemoryTools", "userMemoryConfig")} />
+      <UserMemorySection agent={doc} onChange={editAgent} disabled={sectionsDisabled} modified={touched("enableMemoryTools", "userMemoryConfig")} onValidityChange={setMemoryInvalid} />
 
       {/* Memory Policy */}
       <MemoryPolicySection agent={doc} onChange={editAgent} disabled={sectionsDisabled} modified={touched("memoryPolicy")} />

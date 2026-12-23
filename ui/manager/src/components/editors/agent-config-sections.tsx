@@ -55,6 +55,8 @@ import { EditorSection } from "@eddi/app-kit/components/editors/editor-section";
 import { ToolApprovalsEditor } from "./tool-approvals-editor";
 import { ApprovalContextEditor } from "@eddi/app-kit/components/editors/approval-context-editor";
 import { approvalContextHasErrors } from "@eddi/app-kit/lib/hitl-approval-context";
+import { DreamDetailFields, DreamScheduleNote, MemoryWriteAccessFields, OwnMemoryRules } from "./user-memory-fields";
+import { dreamTargetInvalid } from "@/lib/user-memory-config";
 import { SecretKeyPicker } from "@eddi/app-kit/components/shared/secret-key-picker";
 import { AlertDialog } from "@eddi/app-kit/components/ui/alert-dialog";
 import { Button } from "@eddi/ui";
@@ -977,15 +979,36 @@ export const UserMemorySection = memo(function UserMemorySection({
   onChange,
   disabled = false,
   modified = false,
-}: AgentSectionProps) {
+  onValidityChange,
+}: AgentSectionProps & {
+  /** Told whether the section holds a value the backend would refuse. */
+  onValidityChange?: (invalid: boolean) => void;
+}) {
   const { t } = useTranslation();
 
   const enabled = agent.enableMemoryTools ?? false;
   const cfg = agent.userMemoryConfig ?? {};
+  // Everything but the write guardrails applies as soon as the block is declared.
+  const declared = agent.userMemoryConfig != null;
+  // Switching the rules off and on again must not lose them.
+  const lastConfig = useRef(agent.userMemoryConfig);
+  if (declared) lastConfig.current = agent.userMemoryConfig;
   // Stored by an earlier version of this select ("most_relevant"), or by hand.
   const recallOrderUnknown = cfg.recallOrder != null && !MEMORY_RECALL_ORDERS.includes(cfg.recallOrder);
   const dream = cfg.dream ?? {};
   const guardrails = cfg.guardrails ?? {};
+  const invalid = dreamTargetInvalid(dream);
+  useEffect(() => {
+    onValidityChange?.(invalid);
+    return () => onValidityChange?.(false);
+  }, [invalid, onValidityChange]);
+
+  function setOwnRules(on: boolean) {
+    if (on) return patch({ userMemoryConfig: lastConfig.current ?? {} });
+    const next = { ...agent };
+    delete next.userMemoryConfig;
+    onChange(next);
+  }
 
   function patch(updates: Partial<Agent>) {
     onChange({ ...agent, ...updates });
@@ -1010,7 +1033,7 @@ export const UserMemorySection = memo(function UserMemorySection({
       accent="text-teal-500"
       variant="card"
       modified={modified}
-      defaultOpen={enabled}
+      defaultOpen={enabled || declared}
     >
       <div className="space-y-4" data-testid="user-memory-section">
         <p className="text-[10px] text-muted-foreground leading-relaxed">
@@ -1029,7 +1052,9 @@ export const UserMemorySection = memo(function UserMemorySection({
           {t("agentDetail.enableMemoryTools", "Enable Memory Tools")}
         </label>
 
-        {enabled && (
+        {!enabled && <OwnMemoryRules checked={declared} onChange={setOwnRules} disabled={disabled} />}
+
+        {(enabled || declared) && (
           <div className="space-y-4 rounded-lg border border-teal-500/20 bg-teal-500/5 p-4">
             {/* Core settings */}
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 *:min-w-0">
@@ -1131,7 +1156,8 @@ export const UserMemorySection = memo(function UserMemorySection({
               </div>
             </div>
 
-            {/* Guardrails */}
+            {/* Guardrails: only the memory tools enforce them */}
+            {enabled && (
             <div className="space-y-2 border-t border-teal-500/20 pt-3">
               <h4 className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
                 {t("agentDetail.guardrails", "Write Guardrails")}
@@ -1150,7 +1176,14 @@ export const UserMemorySection = memo(function UserMemorySection({
                   <DraftNumberInput disabled={disabled} value={guardrails.maxWritesPerTurn ?? 10} onCommit={(v) => patchGuardrails({ maxWritesPerTurn: v })} fallback={10} className="h-7 w-full rounded border border-input bg-background px-2 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring" />
                 </div>
               </div>
+              <MemoryWriteAccessFields
+                guardrails={guardrails}
+                defaultVisibility={cfg.defaultVisibility ?? "self"}
+                onChange={patchGuardrails}
+                disabled={disabled}
+              />
             </div>
+            )}
 
             {/* Dream Consolidation */}
             <div className="space-y-2 border-t border-teal-500/20 pt-3">
@@ -1169,7 +1202,8 @@ export const UserMemorySection = memo(function UserMemorySection({
                 {t("agentDetail.dreamDesc", "Background LLM job that resolves contradictions, prunes stale entries, and optionally summarizes interactions.")}
               </p>
 
-              {dream.enabled && (
+              {/* A refused value stays on screen: it still blocks the save. */}
+              {(dream.enabled || invalid) && (
                 <div className="space-y-3 ps-5">
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 *:min-w-0">
                     <div>
@@ -1182,7 +1216,7 @@ export const UserMemorySection = memo(function UserMemorySection({
                     </div>
                     <div>
                       <label className="mb-0.5 block text-[10px] text-muted-foreground">{t("agentDetail.dreamLlmModel", "LLM Model")}</label>
-                      <DraftInput disabled={disabled} type="text" value={dream.llmModel ?? "claude-sonnet-5-5"} onCommit={(v) => patchDream({ llmModel: v })} placeholder="claude-sonnet-5-5" className="h-7 w-full rounded border border-input bg-background px-2 text-xs text-foreground font-mono focus:outline-none focus:ring-1 focus:ring-ring" />
+                      <DraftInput disabled={disabled} type="text" value={dream.llmModel ?? "claude-sonnet-4-6"} onCommit={(v) => patchDream({ llmModel: v })} placeholder="claude-sonnet-4-6" className="h-7 w-full rounded border border-input bg-background px-2 text-xs text-foreground font-mono focus:outline-none focus:ring-1 focus:ring-ring" />
                     </div>
                   </div>
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 *:min-w-0">
@@ -1195,7 +1229,8 @@ export const UserMemorySection = memo(function UserMemorySection({
                       <DraftNumberInput disabled={disabled} value={dream.pruneStaleAfterDays ?? 90} onCommit={(v) => patchDream({ pruneStaleAfterDays: v })} fallback={90} className="h-7 w-full rounded border border-input bg-background px-2 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring" />
                     </div>
                   </div>
-                  <div className="flex gap-4">
+                  <DreamScheduleNote />
+                  <div className="flex flex-wrap gap-4">
                     <label className="inline-flex items-center gap-1.5 text-xs text-foreground">
                       <input disabled={disabled} type="checkbox" checked={dream.detectContradictions ?? true} onChange={(e) => patchDream({ detectContradictions: e.target.checked })} className="h-3.5 w-3.5 rounded border-input accent-primary" />
                       {t("agentDetail.detectContradictions", "Detect contradictions")}
@@ -1205,6 +1240,7 @@ export const UserMemorySection = memo(function UserMemorySection({
                       {t("agentDetail.summarizeInteractions", "Summarize interactions")}
                     </label>
                   </div>
+                  <DreamDetailFields dream={dream} onChange={patchDream} disabled={disabled} />
                 </div>
               )}
             </div>
