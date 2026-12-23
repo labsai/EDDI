@@ -709,6 +709,7 @@
       "errPercent": "{{min}} から 100 までの割合を入力してください。",
       "errDuration": "{{min}} から {{max}} までの整数のみ入力できます。",
       "errPattern": "ツールパターンではありません: {{detail}}",
+      "errNoPattern": "パターンを入力してください。例: すべてのツール呼び出しは *",
       "errTooMany": "最大 {{max}} 件です。",
       "errLabel": "理由を 1～{{max}} 文字で説明してください。",
       "errDuplicate": "別のルールがすでにこのパターンを使用しています。",

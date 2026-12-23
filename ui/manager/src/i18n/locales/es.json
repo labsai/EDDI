@@ -710,6 +710,7 @@
       "errPercent": "Un porcentaje de {{min}} a 100.",
       "errDuration": "Solo números enteros, de {{min}} a {{max}}.",
       "errPattern": "No es un patrón de herramienta: {{detail}}",
+      "errNoPattern": "Introduce un patrón, por ejemplo * para todas las llamadas a herramientas.",
       "errTooMany": "{{max}} entradas como máximo.",
       "errLabel": "Describe el motivo con entre 1 y {{max}} caracteres.",
       "errDuplicate": "Otra regla ya usa este patrón.",

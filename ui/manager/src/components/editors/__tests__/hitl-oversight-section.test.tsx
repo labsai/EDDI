@@ -235,4 +235,9 @@ describe("HitlOversightSection", () => {
     expect(screen.queryByTestId("hitl-audit-add-rule")).toBeNull();
     expect(screen.queryByTestId("hitl-audit-remove-0")).toBeNull();
   });
+
+  it("asks for a pattern in a rule that has none, instead of calling it a wrong one", () => {
+    renderWithProviders(<Harness initial={{ oversight: { sampledAudit: { rules: [{ match: "", rate: 0.1 }] } } }} />);
+    expect(screen.getByText("Enter a pattern, for example * for every tool call.")).toBeInTheDocument();
+  });
 });

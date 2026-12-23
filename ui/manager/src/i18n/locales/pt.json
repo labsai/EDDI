@@ -710,6 +710,7 @@
       "errPercent": "Uma porcentagem de {{min}} a 100.",
       "errDuration": "Somente números inteiros, de {{min}} a {{max}}.",
       "errPattern": "Não é um padrão de ferramenta: {{detail}}",
+      "errNoPattern": "Digite um padrão, por exemplo * para todas as chamadas de ferramentas.",
       "errTooMany": "No máximo {{max}} entradas.",
       "errLabel": "Descreva o motivo com 1 a {{max}} caracteres.",
       "errDuplicate": "Outra regra já usa este padrão.",

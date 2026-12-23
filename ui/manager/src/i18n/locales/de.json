@@ -709,6 +709,7 @@
       "errPercent": "Ein Prozentsatz von {{min}} bis 100.",
       "errDuration": "Nur ganze Zahlen, von {{min}} bis {{max}}.",
       "errPattern": "Kein Tool-Muster: {{detail}}",
+      "errNoPattern": "Gib ein Muster ein, zum Beispiel * für jeden Tool-Aufruf.",
       "errTooMany": "Höchstens {{max}} Einträge.",
       "errLabel": "Beschreiben Sie den Grund mit 1 bis {{max}} Zeichen.",
       "errDuplicate": "Eine andere Regel verwendet dieses Muster bereits.",

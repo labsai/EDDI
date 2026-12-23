@@ -739,6 +739,7 @@
       "errPercent": "A percentage from {{min}} to 100.",
       "errDuration": "Whole numbers only, from {{min}} to {{max}}.",
       "errPattern": "Not a tool pattern: {{detail}}",
+      "errNoPattern": "Enter a pattern, for example * for every tool call.",
       "errTooMany": "At most {{max}} entries.",
       "errLabel": "Describe the reason in 1 to {{max}} characters.",
       "errDuplicate": "Another rule already uses this pattern.",

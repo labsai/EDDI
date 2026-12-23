@@ -709,6 +709,7 @@
       "errPercent": "{{min}}에서 100 사이의 백분율을 입력하세요.",
       "errDuration": "{{min}}에서 {{max}} 사이의 정수만 입력하세요.",
       "errPattern": "도구 패턴이 아닙니다: {{detail}}",
+      "errNoPattern": "패턴을 입력하세요. 예: 모든 도구 호출은 *",
       "errTooMany": "최대 {{max}}개까지 가능합니다.",
       "errLabel": "사유를 1~{{max}}자로 설명하세요.",
       "errDuplicate": "다른 규칙에서 이미 이 패턴을 사용하고 있습니다.",

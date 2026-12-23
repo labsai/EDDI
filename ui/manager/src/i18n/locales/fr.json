@@ -710,6 +710,7 @@
       "errPercent": "Un pourcentage de {{min}} à 100.",
       "errDuration": "Nombres entiers uniquement, de {{min}} à {{max}}.",
       "errPattern": "Ce n'est pas un motif d'outil : {{detail}}",
+      "errNoPattern": "Saisissez un motif, par exemple * pour tous les appels d'outils.",
       "errTooMany": "{{max}} entrées au maximum.",
       "errLabel": "Décrivez le motif en 1 à {{max}} caractères.",
       "errDuplicate": "Une autre règle utilise déjà ce motif.",

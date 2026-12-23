@@ -15,7 +15,7 @@ Several fields of the agent document had no form in the Manager, so they could o
 
 - `lib/health-config.ts` mirrors `HealthConfigValidator`, including its list of names that look like personal data. A name typed into an add box and refused blocks the save, because a save would otherwise drop it without a word.
 - A newly added action has no outcome until one is chosen; a newly added event type starts as *Count only*, which decides nothing.
-- `review` and `oversight` share `hitlConfig` with the pause settings. Switching **Human-in-the-Loop** off used to delete the whole object; it now keeps these two.
+- `review` and `oversight` share `hitlConfig` with the pause settings. Switching **Human-in-the-Loop** off used to delete the whole object; it now keeps these two. The defaults the server adds to a stored `hitlConfig` (`timeoutPolicy`, `onRejection`) no longer count as pause settings next to them, or the switch would turn itself on for an agent that only has spot checks.
 - `lib/hitl-oversight-config.ts` mirrors `HitlReviewConfigValidation` and `OversightConfigValidation`. Shares are entered as percentages, durations as a number and a unit. Switching a block off and on again before saving restores it.
 - The Dream model field showed `claude-sonnet-5-5` as the default while the backend uses `claude-sonnet-4-6`; it now shows the backend's. `dream.schedule` is only a note to the engine, and the form says so.
 - Every section keeps fields it does not know.

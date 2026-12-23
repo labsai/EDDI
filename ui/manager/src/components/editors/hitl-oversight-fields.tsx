@@ -52,6 +52,8 @@ function problemText(t: TFunction, problem: HitlFieldProblem | undefined): strin
       });
     case "pattern":
       return t("agentDetail.oversight.errPattern", "Not a tool pattern: {{detail}}", { detail: problem.detail });
+    case "noPattern":
+      return t("agentDetail.oversight.errNoPattern", "Enter a pattern, for example * for every tool call.");
     case "tooMany":
       return t("agentDetail.oversight.errTooMany", "At most {{max}} entries.", { max: problem.max });
     case "label":

@@ -1,6 +1,6 @@
 ## ✨ feat(manager): the resource editors cover settings that were JSON-only (2026-12-23)
 
-**Repo:** EDDI (`feat/editor-gaps-ui`)
+**Repo:** EDDI (`feat/agent-settings-ui`)
 
 ### What changed and why
 
@@ -10,7 +10,7 @@ Several configuration fields could only be set in an editor's JSON tab. They now
 - **Knowledge bases**: a new Images section (what is stored per image, the caption model, its instructions and limits), the image switch with its confirmations on Files and Google Drive sources, run and day cost ceilings, the embedding price, the cost per image call, hidden text, and the document index flag. Until now `multimodal`, `settings.media` and `documentIndex` had no form at all. Save is blocked, with the reason, for the combinations `MultimodalSettings`, `MediaSourceSettings` and `DocumentIndexEligibility` refuse.
 - **MCP calls and property setters**: a switch that gives the agent the two resource tools (`exposeResources`), and one that lets callers set properties (`acceptClientProperties`), folded and with a warning while it is on.
 - **Webhook channels**: the header carrying the delivery id (`eventIdHeader`) and the most deliveries in 10 minutes (`maxDeliveriesPerWindow`), folded, with the server's checks before saving. Both keys are also kept or dropped correctly when the channel type changes.
-- **Group approvals**: whether approvers may edit the result, the longest edited text, and the approval category per phase (`hitlConfig.review`), folded in the group's approval settings, which the Workforce app shares.
+- **Group approvals**: whether approvers may edit the result, the longest edited text, and the approval category per phase (`hitlConfig.review`), folded in the approval settings on the Manager's group page. Workforce keeps the values but has no form for them.
 
 ### Design decisions
 

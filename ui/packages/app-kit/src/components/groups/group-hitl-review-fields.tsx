@@ -98,8 +98,9 @@ export function GroupHitlReviewFields({
             const invalid = category !== "" && !isValidApprovalCategory(category);
             return (
               <div key={phase}>
-                <div className="flex items-center gap-2">
-                  <label htmlFor={`${uid}-cat-${index}`} className="w-28 shrink-0 truncate text-xs text-foreground" title={phase}>
+                {/* Stacked: the panel this sits in is too narrow for both on one line. */}
+                <div className="space-y-0.5">
+                  <label htmlFor={`${uid}-cat-${index}`} className="block break-words text-xs text-foreground">
                     {phase}
                   </label>
                   <input

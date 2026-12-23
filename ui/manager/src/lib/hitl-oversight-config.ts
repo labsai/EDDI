@@ -77,7 +77,7 @@ export type HitlFieldProblem =
   | { code: "pattern"; detail: string }
   | { code: "tooMany"; max: number }
   | { code: "label"; max: number }
-  | { code: "duplicate" | "category" | "approvalCategory" | "reasonCode" | "noReasonCodes" | "unknownReason" | "noChannel" };
+  | { code: "noPattern" | "duplicate" | "category" | "approvalCategory" | "reasonCode" | "noReasonCodes" | "unknownReason" | "noChannel" };
 
 /** Problems by field path, e.g. `audit.rules.0.match` or `policy.defaults.window`. */
 export type HitlFieldProblems = Record<string, HitlFieldProblem>;
@@ -158,7 +158,8 @@ export function oversightProblems(oversight: OversightConfig | null | undefined,
     rules.forEach((rule, i) => {
       const match = rule.match ?? "";
       const detail = validateToolPattern(match);
-      if (detail) problems[`audit.rules.${i}.match`] = { code: "pattern", detail };
+      if (!match.trim()) problems[`audit.rules.${i}.match`] = { code: "noPattern" };
+      else if (detail) problems[`audit.rules.${i}.match`] = { code: "pattern", detail };
       else if (seen.has(match)) problems[`audit.rules.${i}.match`] = { code: "duplicate" };
       seen.add(match);
       if (rule.rate == null || !(rule.rate >= 0 && rule.rate <= 1)) problems[`audit.rules.${i}.rate`] = { code: "percent", min: 0 };
