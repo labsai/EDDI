@@ -691,7 +691,7 @@ public class ConversationContinuations {
             }
             if (withdrawnMeanwhile(conversationId, armOf(schedule))) {
                 // A cancel this turn was never told of — it reached another node — came
-                // before the row existed, or is deleting it by name right now. The fire
+                // before the row existed, or is deleting the rows right now. The fire
                 // would refuse the row all the same.
                 deleteQuietly(schedule.getId());
                 refuse(REASON_INTERRUPTED, conversationId, "the continuation was withdrawn while its turn ran");
@@ -1163,8 +1163,16 @@ public class ConversationContinuations {
     }
 
     /**
-     * Deletes every continuation schedule of the conversation — on end and cancel,
-     * so a stopped job does not start again. Never throws.
+     * Withdraws the conversation's continuations for a cancel: records the
+     * withdrawal, then deletes the schedules it withdrew, so a stopped job does not
+     * start again. A job started after the withdrawal was recorded (a user's turn
+     * that took the new epoch) keeps its schedule. Never throws.
+     * <p>
+     * Deleted by id: every row found before the withdrawal was recorded, whatever
+     * its state or age, and every row the stored withdrawal covers
+     * ({@link ContinuationWithdrawal#covers}), which catches one an arm of an older
+     * decision wrote meanwhile. A schedule id belongs to one decision, so this
+     * never reaches a later one.
      * <p>
      * A continuation that already ran stays behind as a disabled one-shot under the
      * same name ({@code markCompleted} disables a fired one-shot rather than
@@ -1174,13 +1182,24 @@ public class ConversationContinuations {
      *
      * @return how many pending continuations were withdrawn, or
      *         {@link #WITHDRAWAL_FAILED} when the stored outbox record could not be
-     *         removed — the rows are deleted all the same, but while the
+     *         removed — the rows found are deleted all the same, but while the
      *         conversation stays READY the recovery sweep could arm the decision
-     *         again, so a cancel must not report success — or when the delete by
-     *         name failed while a row that can still fire was counted, or the count
-     *         failed too
+     *         again, so a cancel must not report success — or when a row that can
+     *         still fire could not be deleted, or the rows could not be read
      */
     public int disarm(String conversationId) {
+        return disarm(conversationId, false);
+    }
+
+    /**
+     * {@link #disarm} for a conversation that has ended: it runs no more turns, so
+     * every continuation schedule under its name is deleted.
+     */
+    public int disarmEnded(String conversationId) {
+        return disarm(conversationId, true);
+    }
+
+    private int disarm(String conversationId, boolean ended) {
         if (conversationId == null || scheduleStore == null) {
             return 0;
         }
@@ -1189,6 +1208,12 @@ public class ConversationContinuations {
         var known = new KnownDecisions();
         Boolean fencedUnhandled = fenceWithdrawn(conversationId, known);
         boolean fenced = fencedUnhandled != null;
+        // Without a memory store there is no withdrawal to bound the delete by.
+        boolean byName = ended || memoryStore == null;
+        if (!byName && !fenced) {
+            // The fence stopped early: still list what was there before the withdrawal.
+            rememberRows(conversationId, known);
+        }
         // Then the withdrawal itself, in one write with the removal of the outbox
         // record. It outlives the rows deleted below: whatever arms, enables, claims or
         // re-stores the decision from here on finds that it was withdrawn.
@@ -1199,13 +1224,20 @@ public class ConversationContinuations {
         // deleted-row count, which includes spent one-shots. Null while unknown.
         Integer pending = null;
         try {
-            pending = scheduleStore.countPendingSchedulesByName(name);
-        } catch (Exception e) {
-            LOGGER.warnf("Could not count the pending continuation of conversation %s: %s", sanitize(conversationId), e.getMessage());
-        }
-        try {
-            int deleted = scheduleStore.deleteSchedulesByName(name);
-            int withdrawn = Math.min(pending != null ? pending : 0, deleted);
+            if (byName) {
+                try {
+                    pending = scheduleStore.countPendingSchedulesByName(name);
+                } catch (Exception e) {
+                    LOGGER.warnf("Could not count the pending continuation of conversation %s: %s", sanitize(conversationId), e.getMessage());
+                }
+            }
+            int withdrawn;
+            if (byName) {
+                int deleted = scheduleStore.deleteSchedulesByName(name);
+                withdrawn = Math.min(pending != null ? pending : 0, deleted);
+            } else {
+                withdrawn = deleteWithdrawn(conversationId, known.rows, recordCleared != null);
+            }
             if (recordCleared == null || !fenced) {
                 return WITHDRAWAL_FAILED;
             }
@@ -1238,11 +1270,72 @@ public class ConversationContinuations {
     }
 
     /**
+     * A cancel's delete: each row listed in {@code before} and, when the withdrawal
+     * was written, each row it covers.
+     *
+     * @return how many of the deleted rows could still have fired
+     * @throws IResourceStore.ResourceStoreException
+     *             when the rows cannot be read, or one that can still fire cannot
+     *             be deleted
+     */
+    private int deleteWithdrawn(String conversationId, Set<String> before, boolean recorded) throws IResourceStore.ResourceStoreException {
+        ContinuationWithdrawal withdrawal = null;
+        if (recorded) {
+            try {
+                withdrawal = memoryStore.readContinuationWithdrawal(conversationId);
+            } catch (Exception e) {
+                // The rows listed before are deleted all the same; a newer row of an older
+                // decision is refused by its fire.
+                LOGGER.warnf("Could not read what was withdrawn from conversation %s: %s", sanitize(conversationId), e.getMessage());
+            }
+        }
+        String name = scheduleName(conversationId);
+        int pending = 0;
+        int stuck = 0;
+        List<ScheduleConfiguration> rows;
+        int removed;
+        do {
+            removed = 0;
+            rows = scheduleStore.readSchedulesByName(name, FENCE_SCAN_LIMIT);
+            for (ScheduleConfiguration row : rows) {
+                if (!before.contains(row.getId()) && (withdrawal == null || !withdrawal.covers(armOf(row)))) {
+                    continue;
+                }
+                boolean canFire = row.isEnabled() || ScheduleConfiguration.DISABLED_BY_UNDEPLOY.equals(row.getDisabledReason());
+                try {
+                    scheduleStore.deleteSchedule(row.getId());
+                    removed++;
+                    pending += canFire ? 1 : 0;
+                } catch (Exception e) {
+                    LOGGER.warnf("Could not delete a continuation schedule of conversation %s: %s", sanitize(conversationId), e.getMessage());
+                    stuck += canFire ? 1 : 0;
+                }
+            }
+            // A full page may hide more rows; go on while it shrinks.
+        } while (removed > 0 && rows.size() >= FENCE_SCAN_LIMIT);
+        if (stuck > 0) {
+            throw new IResourceStore.ResourceStoreException(stuck + " continuation schedule(s) that can still fire were not deleted");
+        }
+        return pending;
+    }
+
+    /** Adds the ids of the rows the conversation has now. Never throws. */
+    private void rememberRows(String conversationId, KnownDecisions known) {
+        try {
+            for (ScheduleConfiguration row : scheduleStore.readSchedulesByName(scheduleName(conversationId), FENCE_SCAN_LIMIT)) {
+                known.rows.add(row.getId());
+            }
+        } catch (Exception e) {
+            LOGGER.warnf("Could not list the continuations of conversation %s: %s", sanitize(conversationId), e.getMessage());
+        }
+    }
+
+    /**
      * Withdraws one decision only — the one {@code decision} names — and never
      * anything else of the conversation: for a cancel of a turn whose node may no
      * longer hold the conversation, where another node may already have stored and
      * armed a newer decision under the conversation's name, which {@link #disarm}
-     * would delete. Never throws.
+     * would withdraw with the rest. Never throws.
      * <ol>
      * <li>The decision's row is taken first, as {@link #disarm} takes it: written
      * disabled for {@link #DISABLED_WITHDRAWN} if it does not exist, or moved there
@@ -1318,10 +1411,10 @@ public class ConversationContinuations {
      * that reason; then moves every other {@link #DISABLED_ARMING} row of the
      * conversation to it too (a recovery of an older decision a newer turn
      * replaced). Either way {@link #recover} can no longer enable them — its insert
-     * finds the id taken, its enable finds the reason changed — and the delete by
-     * name that follows removes them with the others. A row that is enabled already
-     * was armed before this fence; the delete takes it like any armed row. Retried
-     * like the other writes.
+     * finds the id taken, its enable finds the reason changed — and the delete that
+     * follows removes them with the others. A row that is enabled already was armed
+     * before this fence; the delete takes it like any armed row. Retried like the
+     * other writes.
      *
      * @param known
      *            receives what the withdrawal needs to cover the decisions found
@@ -1344,6 +1437,7 @@ public class ConversationContinuations {
                     var marker = schedule(conversationId, stored.agentId(), stored.userId(), pending.getEnvironment(), pending.getNumber(),
                             pending.getMaxContinuations(), pending.getInput(), pending.getDecisionId(),
                             recoveredBookedByAdmin(pending, stored.userId()), pending.getEpoch());
+                    known.rows.add(marker.getId());
                     marker.setEnabled(false);
                     marker.setNextFire(null);
                     marker.setDisabledReason(DISABLED_WITHDRAWN);
@@ -1357,6 +1451,7 @@ public class ConversationContinuations {
                 for (ScheduleConfiguration row : scheduleStore.readSchedulesByName(scheduleName(conversationId), FENCE_SCAN_LIMIT)) {
                     boolean arming = !row.isEnabled() && DISABLED_ARMING.equals(row.getDisabledReason());
                     Long epoch = armOf(row).epoch();
+                    known.rows.add(row.getId());
                     known.add(epoch);
                     if ((arming || row.isEnabled()) && epoch == null) {
                         known.withoutEpoch.add(row.getId());
@@ -1391,6 +1486,8 @@ public class ConversationContinuations {
          * them one by one.
          */
         private final Set<String> withoutEpoch = new LinkedHashSet<>();
+        /** Every row seen before the withdrawal was recorded. */
+        private final Set<String> rows = new LinkedHashSet<>();
         private long highestEpoch;
 
         private void add(Long epoch) {
@@ -1543,11 +1640,11 @@ public class ConversationContinuations {
      * never marked or removed in this one's name. Two sweeps write one row and both
      * keep it. A mark that misses — a turn or a cancel took the record after the
      * enable — leaves the enabled row in place: it is armed, like any armed
-     * continuation whose record a later turn takes. A cancel deletes it by name
-     * (the row existed before the cancel removed the record), and its fire decides
-     * the rest. It is never taken back here: that could not tell a cancel from an
-     * ordinary turn, and it deleted the retry of a row the poller had already
-     * claimed, and a row another sweep had already confirmed.</li>
+     * continuation whose record a later turn takes. A cancel deletes it (the row
+     * existed before the cancel removed the record), and its fire decides the rest.
+     * It is never taken back here: that could not tell a cancel from an ordinary
+     * turn, and it deleted the retry of a row the poller had already claimed, and a
+     * row another sweep had already confirmed.</li>
      * </ol>
      * The decision itself — {@code maxContinuations}, the cost ceiling, a group
      * member's turn — was taken by the turn and is not taken again; everything the
@@ -1681,7 +1778,7 @@ public class ConversationContinuations {
         if (!stillPending) {
             // Enabled, and then a turn or a cancel took the record before the mark. The
             // row is armed and stays, like any armed continuation whose record a later
-            // turn takes: a cancel's delete by name removes it (the row existed before
+            // turn takes: a cancel's delete removes it (the row existed before
             // the cancel cleared the record), and its fire decides the rest — a newer
             // decision, a duplicate, an ended or paused conversation. Taking it back here
             // could not tell those cases apart and lost the job: a row the poller had

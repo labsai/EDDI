@@ -10,8 +10,8 @@ import java.util.List;
  * What a conversation remembers about the self-continuations that were
  * withdrawn from it, stored at the top level of its document as
  * {@code continuationWithdrawal}. It outlives the schedule rows a cancel
- * deletes by name, so an arm, a recovery or a fire that started before the
- * cancel still finds that it lost.
+ * deletes, so an arm, a recovery or a fire that started before the cancel still
+ * finds that it lost.
  * <p>
  * Written only by the two withdrawals of {@code IConversationMemoryStore},
  * never by a turn: every other write keeps what is stored, and drops a

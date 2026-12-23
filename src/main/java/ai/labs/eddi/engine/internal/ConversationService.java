@@ -1648,7 +1648,7 @@ public class ConversationService implements IConversationService, UserErasurePar
         // An ended conversation runs no more turns: withdraw a pending continuation
         // (its fire would refuse an ENDED conversation anyway; this is the prompt
         // stop).
-        disarmContinuations(conversationId);
+        disarmContinuationsOfEnded(conversationId);
         if (previousState == ConversationState.AWAITING_HUMAN) {
             // G4: an end that terminates a pending approval is an oversight decision
             // too — audit it with the actor (EU AI Act; parity with cancel) so every
@@ -1723,7 +1723,7 @@ public class ConversationService implements IConversationService, UserErasurePar
             // before
             // this end may have deferred its own timeout delete.
             conversationHitlService.deleteHitlTimeoutSchedule(conversationId);
-            disarmContinuations(conversationId);
+            disarmContinuationsOfEnded(conversationId);
             // As endConversation: once ENDED is stored, its standalone sub-agents go with
             // it. A READY conversation has no turn whose completion would do it. Never on
             // the paths above that leave the conversation open.
@@ -2008,6 +2008,13 @@ public class ConversationService implements IConversationService, UserErasurePar
      */
     int disarmContinuations(String conversationId) {
         return conversationContinuations != null ? conversationContinuations.disarm(conversationId) : 0;
+    }
+
+    /** {@link #disarmContinuations} for a conversation that has ended. */
+    private void disarmContinuationsOfEnded(String conversationId) {
+        if (conversationContinuations != null) {
+            conversationContinuations.disarmEnded(conversationId);
+        }
     }
 
     /**

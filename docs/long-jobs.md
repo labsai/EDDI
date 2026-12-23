@@ -200,7 +200,9 @@ table above), not a withdrawal of a live job; one that has no descriptor yet kee
 in one conditional write. A cancel, before it removes the record, takes the schedule of the decision
 the record names — it writes it disabled as `continuation-withdrawn`, or moves a sweep's
 `continuation-arming` schedule to that reason — and moves every other `continuation-arming`
-schedule of the conversation to that reason too; then it deletes the conversation's schedules. So
+schedule of the conversation to that reason too; then it records the withdrawal (below) and deletes the schedules that
+were there before it, plus any the withdrawal covers. A job that a user message starts after the withdrawal keeps its
+schedule; the end of a conversation deletes all of them. So
 whichever comes first wins: a sweep that reads after the cancel never enables its schedule, and one
 that tries to enable after the cancel's fence finds the reason changed. A schedule that a failed
 delete or a stopped node leaves behind stays disabled and never fires; a sweep that stops before

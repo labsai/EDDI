@@ -18,6 +18,12 @@ write and enable the schedule again; the job then carried on although the cancel
   registered, and the cancel looks for a registered turn again once the withdrawal is written. Only a turn whose own
   continuation was withdrawn is stopped, and only on the node that takes the cancel.
 - **Not shown to readers.** The raw conversation log and the full approval status leave `continuationWithdrawal` out.
+- **A cancel deletes by id, not by name.** It deletes the schedules that were there before the withdrawal was
+  recorded, in any state and with or without an epoch, plus any the stored withdrawal covers. A queued message that
+  takes the new epoch and arms a job while the cancel is still deleting keeps that job's schedule, and it is not
+  counted as cancelled. The end of a conversation and a user's erasure still delete everything. No store change.
+  A schedule row that cannot be decoded is no longer removed by a cancel; it cannot fire, and the end of the
+  conversation removes it.
 - **Every write keeps it.** The full replace, the replace guarded by the state and the append keep the stored
   withdrawal and leave out a pending decision it covers. The write itself succeeds: a cancel moves neither the revision
   nor the fence, so it never fails a turn in flight.
