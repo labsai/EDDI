@@ -160,10 +160,68 @@ describe("RAG ingestion — while and after a run", () => {
     const time = formatUpcomingTime(resumeAfter);
     expect(time).not.toBe(new Date(resumeAfter).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
     const stopReason = screen.getByTestId("ingestion-source-0-run-run-3-stop-reason");
-    expect(stopReason).toHaveTextContent("Paused by the provider's rate limit");
+    expect(stopReason).toHaveTextContent("Paused by a rate limit");
     expect(stopReason).toHaveTextContent(time);
     expect(screen.getByTestId("ingestion-source-0-run-run-3-details")).toHaveTextContent("Waiting (rate limit)");
     expect(screen.queryByTestId("ingestion-source-0-run-run-3-error")).not.toBeInTheDocument();
+  });
+
+  it("shows a run a daily budget stopped as paused until the day is over, not failed", async () => {
+    const resumeAfter = "2026-10-15T00:00:00Z";
+    server.use(
+      http.get("*/ragstore/rags/:id/sources/:sourceId/runs", () =>
+        HttpResponse.json([
+          {
+            ...COMPLETED_RUN,
+            runId: "run-b",
+            documentsFailed: 0,
+            documentsTombstoned: 0,
+            documentsThrottled: 7,
+            stopReason: "BUDGET_EXHAUSTED",
+            resumeAfter,
+          },
+        ]),
+      ),
+    );
+    const user = userEvent.setup();
+    renderRagPage();
+    await openFirstSource(user);
+
+    const row = await screen.findByTestId("ingestion-source-0-run-run-b");
+    expect(row).toHaveTextContent("7 waiting");
+    expect(row).not.toHaveTextContent("failed");
+
+    await user.click(screen.getByTestId("ingestion-source-0-run-run-b-toggle"));
+    const stopReason = screen.getByTestId("ingestion-source-0-run-run-b-stop-reason");
+    expect(stopReason).toHaveTextContent("Paused at a budget that is spent until");
+    expect(stopReason).toHaveTextContent(formatUpcomingTime(resumeAfter));
+    expect(screen.getByTestId("ingestion-source-0-run-run-b-details")).toHaveTextContent("Waiting (budget)");
+    expect(screen.queryByTestId("ingestion-source-0-run-run-b-error")).not.toBeInTheDocument();
+  });
+
+  it("shows a run its own budget stopped as waiting for the next run", async () => {
+    server.use(
+      http.get("*/ragstore/rags/:id/sources/:sourceId/runs", () =>
+        HttpResponse.json([
+          {
+            ...COMPLETED_RUN,
+            runId: "run-r",
+            documentsFailed: 0,
+            documentsThrottled: 3,
+            stopReason: "BUDGET_EXHAUSTED",
+            resumeAfter: null,
+          },
+        ]),
+      ),
+    );
+    const user = userEvent.setup();
+    renderRagPage();
+    await openFirstSource(user);
+
+    await user.click(await screen.findByTestId("ingestion-source-0-run-run-r-toggle"));
+    expect(screen.getByTestId("ingestion-source-0-run-run-r-stop-reason")).toHaveTextContent(
+      "the rest waits for a later run",
+    );
   });
 
   it("says what the server answered when a run cannot start", async () => {

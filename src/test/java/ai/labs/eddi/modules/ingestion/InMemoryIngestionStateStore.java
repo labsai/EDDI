@@ -642,6 +642,16 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
     }
 
     @Override
+    public synchronized long countHeldDocuments(String sourceId, int limit) {
+        return documents.values().stream()
+                .filter(state -> state.sourceId().equals(sourceId) && !SWEEP_MARKER.equals(state.documentId()))
+                .map(this::withChain)
+                .filter(DocumentState::holdsAnything)
+                .limit(Math.max(1, limit))
+                .count();
+    }
+
+    @Override
     public synchronized void purgeSource(String sourceId) {
         documents.values().removeIf(state -> state.sourceId().equals(sourceId));
         runs.values().removeIf(run -> run.sourceId().equals(sourceId));
@@ -706,7 +716,8 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
                 run.stopReason() != null ? run.stopReason() : existing.stopReason(),
                 run.trigger() != null ? run.trigger() : existing.trigger(),
                 run.documentsThrottled(), run.resumeAfter(),
-                run.changeFeed() != null ? run.changeFeed() : existing.changeFeed(), run.changesSeen()));
+                run.changeFeed() != null ? run.changeFeed() : existing.changeFeed(), run.changesSeen(),
+                run.media()));
     }
 
     @Override
@@ -720,7 +731,8 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
                 progress.documentsUnchanged(), progress.documentsFailed(), progress.documentsTombstoned(),
                 progress.segmentsStored(), progress.costUsd(), existing.error(), progress.documentsSkipped(),
                 existing.stopReason(), progress.trigger() != null ? progress.trigger() : existing.trigger(),
-                progress.documentsThrottled(), existing.resumeAfter()));
+                progress.documentsThrottled(), existing.resumeAfter(), existing.changeFeed(), existing.changesSeen(),
+                progress.media()));
     }
 
     @Override
@@ -756,7 +768,9 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
         }
         runs.put(runId, new IngestionRun(run.runId(), run.sourceId(), run.status(), startedAt, run.finishedAt(),
                 run.documentsSeen(), run.documentsIngested(), run.documentsUnchanged(), run.documentsFailed(),
-                run.documentsTombstoned(), run.segmentsStored(), run.costUsd(), run.error()));
+                run.documentsTombstoned(), run.segmentsStored(), run.costUsd(), run.error(), run.documentsSkipped(),
+                run.stopReason(), run.trigger(), run.documentsThrottled(), run.resumeAfter(), run.changeFeed(),
+                run.changesSeen(), run.media()));
     }
 
     /**
@@ -784,7 +798,9 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
                         run.startedAt(), Instant.now(), run.documentsSeen(), run.documentsIngested(),
                         run.documentsUnchanged(), run.documentsFailed(), run.documentsTombstoned(),
                         run.segmentsStored(), run.costUsd(),
-                        "Run abandoned — no completion recorded before the stale threshold"));
+                        "Run abandoned — no completion recorded before the stale threshold",
+                        run.documentsSkipped(), run.stopReason(), run.trigger(), run.documentsThrottled(), run.resumeAfter(),
+                        run.changeFeed(), run.changesSeen(), run.media()));
                 reaped.add(run.runId());
             }
         }
@@ -1035,6 +1051,33 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
     }
 
     @Override
+    public synchronized int resumeDeferredWork(String sourceId, String runId, Instant deferredUntil, Instant now) {
+        int resumed = 0;
+        for (Work row : work.values()) {
+            if (row.sourceId.equals(sourceId) && row.state == WorkState.PENDING && deferredUntil.equals(row.notBefore)
+                    && owns(key(sourceId, row.documentId), runId)) {
+                row.notBefore = now;
+                resumed++;
+            }
+        }
+        return resumed;
+    }
+
+    @Override
+    public synchronized int deferDueWork(String sourceId, String runId, Instant notBefore) {
+        int deferred = 0;
+        for (Work row : work.values()) {
+            if (row.sourceId.equals(sourceId) && row.state == WorkState.PENDING && !DELETE_TOKEN.equals(row.token)
+                    && owns(key(sourceId, row.documentId), runId)
+                    && (row.notBefore == null || row.notBefore.isBefore(notBefore))) {
+                row.notBefore = notBefore;
+                deferred++;
+            }
+        }
+        return deferred;
+    }
+
+    @Override
     public synchronized boolean cancelQueuedDeletion(String sourceId, String documentId, String runId) {
         String documentKey = key(sourceId, documentId);
         Work row = work.get(documentKey);
@@ -1077,6 +1120,25 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
     }
 
     @Override
+    public synchronized boolean cancelWork(String sourceId, String documentId, String runId) {
+        String documentKey = key(sourceId, documentId);
+        Work row = work.get(documentKey);
+        boolean inherited = row != null && row.state == WorkState.CLAIMED && !runId.equals(row.claimedBy);
+        if (row == null || !owns(documentKey, runId)
+                || (row.state != WorkState.PENDING && row.state != WorkState.POISON && !inherited)) {
+            return false;
+        }
+        row.state = null;
+        row.payload = null;
+        row.notBefore = null;
+        row.attempts = 0;
+        row.lastError = null;
+        row.claimedBy = null;
+        row.claimUntil = null;
+        return true;
+    }
+
+    @Override
     public synchronized WorkCounts workCounts(String sourceId, Instant now) {
         long queued = 0;
         long waiting = 0;
@@ -1109,6 +1171,34 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
             }
         }
         return new WorkCounts(queued, waiting, inFlight, done, failed, next);
+    }
+
+    @Override
+    public synchronized boolean completeWorkPricedOut(String sourceId, String documentId, String claimer,
+                                                      long workVersion, long costMicros) {
+        Work row = held(sourceId, documentId, claimer, workVersion);
+        if (!completeWork(sourceId, documentId, claimer, workVersion)) {
+            return false;
+        }
+        row.lastError = IngestionWorkQueue.pricedOutNote(costMicros);
+        return true;
+    }
+
+    @Override
+    public synchronized int forgetPricedOut(String sourceId, String runId, long affordableMicros) {
+        String limit = IngestionWorkQueue.pricedOutNote(affordableMicros);
+        int forgotten = 0;
+        for (var entry : work.entrySet()) {
+            Work row = entry.getValue();
+            if (row.sourceId.equals(sourceId) && row.state == WorkState.DONE && owns(entry.getKey(), runId)
+                    && row.lastError != null && row.lastError.startsWith(IngestionWorkQueue.PRICED_OUT_PREFIX)
+                    && row.lastError.compareTo(limit) <= 0) {
+                row.token = "";
+                row.lastError = null;
+                forgotten++;
+            }
+        }
+        return forgotten;
     }
 
     @Override

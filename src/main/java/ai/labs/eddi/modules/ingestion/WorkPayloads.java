@@ -140,6 +140,19 @@ final class WorkPayloads {
     }
 
     /**
+     * As {@link #storedToken(WorkItem, String, int)}, with the key the item is
+     * compared under when that is not its bare version (a media file's version
+     * combined with the settings that shape its entries): a change to those
+     * settings queues the file again. It is kept as a further part, so
+     * {@link #itemToken} still returns the bare version a drained item is rebuilt
+     * with.
+     */
+    static String storedToken(WorkItem item, String comparedKey, String validatorHint, int segmentLimit) {
+        String base = storedToken(item, validatorHint, segmentLimit);
+        return comparedKey == null || comparedKey.equals(item.versionToken()) ? base : base + SEPARATOR + comparedKey;
+    }
+
+    /**
      * The item's own version token out of a stored one; rows from before the parts
      * were added hold it whole.
      */

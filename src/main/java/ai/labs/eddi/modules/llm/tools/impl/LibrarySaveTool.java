@@ -136,7 +136,7 @@ public class LibrarySaveTool {
         Set<String> withheld = AttachmentContextExtractor.withheldStorageRefsIncludingCurrentStep(memory);
         ConversationListing listing = ConversationListing.of(memory.getConversationId(), store, withheld,
                 AttachmentContextExtractor.recordedDerived(memory));
-        Lookup lookup = lookup(file, listing);
+        Lookup lookup = lookup(library, file, listing, "Not saved");
         if (lookup.refusal() != null) {
             return lookup.refusal();
         }
@@ -164,7 +164,7 @@ public class LibrarySaveTool {
     }
 
     /** A file the model named: its root entry, or a refusal for the model. */
-    private record Lookup(ConversationListing.Entry root, String refusal) {
+    public record Lookup(ConversationListing.Entry root, String refusal) {
     }
 
     /**
@@ -173,7 +173,7 @@ public class LibrarySaveTool {
      * recorded view names its root file. Anything else is "not found" — the same
      * answer whether the file exists elsewhere or nowhere.
      */
-    private Lookup lookup(String file, ConversationListing listing) {
+    public static Lookup lookup(DocumentLibraryService library, String file, ConversationListing listing, String refusedPrefix) {
         String name = SelectorText.parse(file, listing.displayNames()).name();
         Optional<ConversationListing.Entry> entry = Optional.empty();
         if (!name.isEmpty()) {
@@ -188,7 +188,7 @@ public class LibrarySaveTool {
                         numbers.add(String.valueOf(i + 1));
                     }
                 }
-                return new Lookup(null, "Not saved: '" + LibraryTools.echo(file) + "' is ambiguous; " + exact.size()
+                return new Lookup(null, refusedPrefix + ": '" + LibraryTools.echo(file) + "' is ambiguous; " + exact.size()
                         + " files have this name. Name one by its number (" + String.join(", ", numbers) + ").");
             }
             entry = !exact.isEmpty() ? Optional.of(exact.get(0)) : number(name, listing);
@@ -196,8 +196,10 @@ public class LibrarySaveTool {
         Optional<ConversationListing.Entry> root = entry
                 .flatMap(found -> found.derived() ? listing.entryForRoot(found.rootRef()) : Optional.of(found));
         if (root.isEmpty()) {
-            library.countRefusal(Reason.NOT_FOUND);
-            return new Lookup(null, "Not saved: no file named '" + LibraryTools.echo(file) + "' was found in this conversation. "
+            if (library != null) {
+                library.countRefusal(Reason.NOT_FOUND);
+            }
+            return new Lookup(null, refusedPrefix + ": no file named '" + LibraryTools.echo(file) + "' was found in this conversation. "
                     + "Call listAttachments to see what is available.");
         }
         return new Lookup(root.get(), null);

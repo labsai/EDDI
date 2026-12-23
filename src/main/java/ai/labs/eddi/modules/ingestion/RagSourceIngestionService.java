@@ -5,8 +5,10 @@
 package ai.labs.eddi.modules.ingestion;
 
 import ai.labs.eddi.configs.rag.IRagStore;
+import ai.labs.eddi.configs.rag.model.EmbeddingParameters;
 import ai.labs.eddi.configs.rag.model.IngestionSource;
 import ai.labs.eddi.configs.rag.model.KnowledgeBaseStorage;
+import ai.labs.eddi.configs.rag.model.MediaModality;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.org.OrgJobs;
@@ -55,6 +57,7 @@ import java.util.concurrent.Semaphore;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 
 /**
  * Runs a knowledge base's ingestion sources, on demand or on a cron, and keeps
@@ -137,6 +140,7 @@ public class RagSourceIngestionService {
         this.jsonSerialization = jsonSerialization;
         // Asked again by every run under its claim, for the store it acquired.
         pipeline.useRemovalGate(this::requireNoConflictAt);
+        pipeline.useMediaPolicy(this::currentMediaPermit);
     }
 
     /**
@@ -983,7 +987,7 @@ public class RagSourceIngestionService {
         if (!source.isEnabled()) {
             return IngestionReport.skipped(source.effectiveId(), "Source is disabled");
         }
-        String stopped = stoppedSince(ragConfigId, version, source);
+        String stopped = stoppedSince(ragConfigId, version, knowledgeBase, source);
         if (stopped != null) {
             return IngestionReport.skipped(source.effectiveId(), stopped);
         }
@@ -1015,6 +1019,45 @@ public class RagSourceIngestionService {
     }
 
     /**
+     * What the current version lets this source read as media. Throws when that
+     * version cannot be read.
+     */
+    private IngestionPipeline.MediaPermit currentMediaPermit(String ragConfigId, String sourceId) {
+        Optional<RagConfiguration> current = currentKnowledgeBase(ragConfigId);
+        IngestionSource now = current.map(knowledgeBase -> knowledgeBase.findSource(sourceId)).orElse(null);
+        if (now == null) {
+            return IngestionPipeline.MediaPermit.NONE;
+        }
+        return new IngestionPipeline.MediaPermit(
+                now.mediaModalities(current.get().getMultimodal(), pipeline.requiresPaidTierAck()),
+                now.settings().mediaOrDefault().maxMediaBytesOrDefault());
+    }
+
+    /**
+     * What an upload against {@code selected}, a version the editor chose, may
+     * store as media: what both it and the current version allow, under the smaller
+     * size limit. Nothing when the current version cannot be read.
+     */
+    public IngestionPipeline.MediaPermit admissibleMedia(String ragConfigId, RagConfiguration selected,
+                                                         IngestionSource source) {
+        Set<MediaModality> modalities = source.mediaModalities(selected.getMultimodal(), pipeline.requiresPaidTierAck());
+        if (modalities.isEmpty()) {
+            return IngestionPipeline.MediaPermit.NONE;
+        }
+        IngestionPipeline.MediaPermit current;
+        try {
+            current = currentMediaPermit(ragConfigId, source.effectiveId());
+        } catch (RuntimeException e) {
+            LOGGER.warnf(e, "Could not read the current media settings of knowledge base %s; no image is admitted",
+                    LogSanitizer.sanitize(ragConfigId));
+            return IngestionPipeline.MediaPermit.NONE;
+        }
+        return new IngestionPipeline.MediaPermit(
+                modalities.stream().filter(current.modalities()::contains).collect(Collectors.toSet()),
+                Math.min(source.settings().mediaOrDefault().maxMediaBytesOrDefault(), current.maxMediaBytes()));
+    }
+
+    /**
      * Why a schedule that names an older version must not fire, if a newer version
      * stopped it.
      *
@@ -1029,20 +1072,26 @@ public class RagSourceIngestionService {
      * widen it, and an old schedule whose source is still enabled and scheduled
      * runs as before.
      *
-     * @return the reason to skip, or {@code null} to run; also {@code null} when
-     *         the newest version cannot be read, so a store hiccup does not drop a
-     *         run
+     * @return the reason to skip, or {@code null} to run. When the newest version
+     *         cannot be read, only a schedule of the current version runs: an older
+     *         one would spend under ceilings that may since have been lowered, and
+     *         its next fire tries again
      */
-    private String stoppedSince(String ragConfigId, Integer version, IngestionSource scheduled) {
+    private String stoppedSince(String ragConfigId, Integer version, RagConfiguration scheduledKnowledgeBase,
+                                IngestionSource scheduled) {
         String sourceId = scheduled.effectiveId();
         Optional<RagConfiguration> current;
         try {
             current = currentKnowledgeBase(ragConfigId);
         } catch (RuntimeException e) {
+            boolean stale = !isCurrentVersion(ragConfigId, version);
             LOGGER.warnf(e, "Could not read the newest version of knowledge base %s before a scheduled run of source "
-                    + "'%s'; running the scheduled version", LogSanitizer.sanitize(ragConfigId),
-                    LogSanitizer.sanitize(sourceId));
-            return null;
+                    + "'%s'; %s", LogSanitizer.sanitize(ragConfigId), LogSanitizer.sanitize(sourceId),
+                    stale ? "the run is skipped" : "running the scheduled version, which is the current one");
+            return stale
+                    ? "The newest version of knowledge base " + ragConfigId + " could not be read; skipped, the next "
+                            + "scheduled fire tries again"
+                    : null;
         }
         if (current.isEmpty()) {
             return "Knowledge base " + ragConfigId + " no longer exists";
@@ -1069,6 +1118,14 @@ public class RagSourceIngestionService {
             return "Source reads something else in " + newest + " (scheduled version " + version
                     + "); the schedule is stale";
         }
+        // Media the newest version no longer lets this source read must not reach a
+        // provider through a schedule that still carries the old permission.
+        boolean paidTier = pipeline.requiresPaidTierAck();
+        if (!now.mediaModalities(current.get().getMultimodal(), paidTier)
+                .containsAll(scheduled.mediaModalities(scheduledKnowledgeBase.getMultimodal(), paidTier))) {
+            return "Source no longer reads all of its media in " + newest + " (scheduled version " + version
+                    + "); the schedule is stale";
+        }
         Long scheduledCap = scheduled.maxFileBytesOrNull();
         if (scheduledCap != null && !scheduledCap.equals(now.maxFileBytesOrNull())) {
             // The size cap is not scope, but a scheduled run under the old cap skips files
@@ -1078,7 +1135,88 @@ public class RagSourceIngestionService {
             return "Source has a different maxFileBytes in " + newest + " (scheduled version " + version
                     + "); the schedule is stale";
         }
+        adoptBudgetCeilings(scheduledKnowledgeBase, scheduled, current.get(), now);
         return null;
+    }
+
+    /**
+     * Whether {@code version} is known to be the current one; unknown counts as no.
+     */
+    private boolean isCurrentVersion(String ragConfigId, Integer version) {
+        try {
+            var current = ragStore.getCurrentResourceId(ragConfigId);
+            return current != null && Objects.equals(current.getVersion(), version == null ? 1 : version);
+        } catch (IResourceStore.ResourceNotFoundException | RuntimeException e) {
+            return false;
+        }
+    }
+
+    /**
+     * Makes a fire of a stale schedule spend under the newest version's ceilings.
+     * Skipping the fire instead would delay the deletions only its listing finds.
+     * The prices are the higher of the two versions': the fire embeds with the
+     * scheduled version's models, which the newest price may not be for, and a cost
+     * must not be understated. A Drive source takes the lower file limit of the
+     * two.
+     */
+    private static void adoptBudgetCeilings(RagConfiguration scheduledKnowledgeBase, IngestionSource scheduled,
+                                            RagConfiguration newestKnowledgeBase, IngestionSource newest) {
+        // Each version's price is read with its own knowledge base, before anything
+        // is overwritten.
+        Double own = IngestionBudgets.pricePerMillionTokens(scheduledKnowledgeBase, scheduled);
+        Double newer = IngestionBudgets.pricePerMillionTokens(newestKnowledgeBase, newest);
+        // An older version with no price of its own takes the newest one only for the
+        // same model; another model's price says nothing about it, and it stays
+        // unpriced, so that a run with a dollar ceiling is refused.
+        Double price = own != null
+                ? higher(own, newer)
+                : sameEmbeddingModel(scheduledKnowledgeBase, newestKnowledgeBase) ? newer : null;
+        double mediaPrice = Math.max(scheduled.settings().mediaCostPerItemUsdOrDefault(),
+                newest.settings().mediaCostPerItemUsdOrDefault());
+        if (scheduled.getSettings() == null) {
+            // settings() hands out a throwaway default when the block is absent.
+            scheduled.setSettings(new IngestionSource.IngestionSettings());
+        }
+        var settings = scheduled.getSettings();
+        settings.setMaxCostPerRunUsd(newest.settings().getMaxCostPerRunUsd());
+        settings.setMaxCostPerDayUsd(newest.settings().getMaxCostPerDayUsd());
+        settings.setCostPerMillionTokens(price);
+        settings.setMediaCostPerItemUsd(mediaPrice);
+        var drive = scheduled.getGoogleDrive();
+        if (drive != null && newest.getGoogleDrive() != null) {
+            // The newest unit ceiling was validated against the newest file limit; the
+            // lower of the two only needs fewer units.
+            drive.setMaxQuotaUnitsPerDay(newest.getGoogleDrive().getMaxQuotaUnitsPerDay());
+            drive.setMaxFiles(Math.min(drive.maxFilesOrDefault(), newest.getGoogleDrive().maxFilesOrDefault()));
+        }
+    }
+
+    private static Double higher(Double one, Double other) {
+        return other == null || one >= other ? one : other;
+    }
+
+    private static boolean sameEmbeddingModel(RagConfiguration one, RagConfiguration other) {
+        return embeddingProviderOf(one).equalsIgnoreCase(embeddingProviderOf(other))
+                && Objects.equals(effectiveModelOf(one), effectiveModelOf(other));
+    }
+
+    private static String embeddingProviderOf(RagConfiguration knowledgeBase) {
+        String provider = knowledgeBase.getEmbeddingProvider();
+        return provider == null ? "openai" : provider.trim();
+    }
+
+    /** The named model, or the one the factory builds when none is named. */
+    private static String effectiveModelOf(RagConfiguration knowledgeBase) {
+        if ("azure-openai".equalsIgnoreCase(embeddingProviderOf(knowledgeBase))) {
+            // Azure names its model by deployment; it takes no model parameter.
+            Map<String, String> parameters = knowledgeBase.getEmbeddingParameters();
+            String deployment = parameters == null ? null : parameters.get("deploymentName");
+            return deployment == null || deployment.isBlank() ? EmbeddingParameters.AZURE_DEFAULT_DEPLOYMENT : deployment;
+        }
+        String model = IngestionPipeline.embeddingModelName(knowledgeBase);
+        return model == null || model.isBlank()
+                ? EmbeddingParameters.defaultModel(embeddingProviderOf(knowledgeBase))
+                : model;
     }
 
     /**

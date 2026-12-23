@@ -1,5 +1,6 @@
 import { api, apiErrorFromResponse } from "@eddi/app-kit/lib/api-client";
 import { seg } from "@eddi/app-kit/lib/api/path-segment";
+import type { MediaCounts, MediaSourceSettings } from "@/lib/media-status";
 
 /**
  * Ingestion sources — where a knowledge base pulls its own documents from.
@@ -108,6 +109,11 @@ export interface GoogleDriveSource {
   changeFeed?: boolean;
   /** Days between full listings while the feed is healthy; absent means 30. */
   fullRelistEveryDays?: number;
+  /**
+   * Google Drive quota units the source may spend per UTC day (a listing 100, a
+   * download 200); absent means no ceiling.
+   */
+  maxQuotaUnitsPerDay?: number;
 }
 
 /**
@@ -144,8 +150,14 @@ export interface IngestionSettings {
   maxCostPerMonthUsd?: number;
   /** For sources that keep a change cursor: days between full listings (default 7). */
   fullResyncEveryDays?: number;
+  /** Dollar ceiling on one run's embedding, its continuations included; absent means none. A stop is never a failure. */
+  maxCostPerRunUsd?: number;
+  /** Dollar ceiling on the source's embedding per UTC calendar day (resets at midnight UTC), across the cluster; absent means none. */
+  maxCostPerDayUsd?: number;
   maxBytesPerPage?: number;
   timeBudgetMinutes?: number;
+  /** The source's opt-in to media (images); off when absent. */
+  media?: MediaSourceSettings;
 }
 
 export interface IngestionSource {
@@ -188,7 +200,7 @@ export interface IngestionRun {
   error?: string | null;
   /** Documents with no text worth embedding. Absent from servers older than this field. */
   documentsSkipped?: number;
-  /** The crawler's stop reason (`COMPLETED`, `PAGE_LIMIT`, `TIME_LIMIT`, …), once the run ended. */
+  /** The stop reason (`COMPLETED`, `PAGE_LIMIT`, `TIME_LIMIT`, `THROTTLED`, `BUDGET_EXHAUSTED`, …), once the run ended. */
   stopReason?: string | null;
   /** What started the run; absent on runs recorded before it was. */
   trigger?: "MANUAL" | "SCHEDULED" | "CONTINUATION" | null;
@@ -197,7 +209,12 @@ export interface IngestionRun {
    * stopped this one — neither failed nor removed. Absent from older servers.
    */
   documentsThrottled?: number;
-  /** When the provider said it takes calls again, on a run with stop reason `THROTTLED`. */
+  /**
+   * When the provider said it takes calls again, on a run with stop reason
+   * `THROTTLED`; when the daily budget's day is over, on a run with stop reason
+   * `BUDGET_EXHAUSTED` (absent for a run's own, a monthly or a tenant ceiling,
+   * even if the run also met a throttle).
+   */
   resumeAfter?: string | null;
   /**
    * What the run did with the source's change feed (Google Drive); absent for a
@@ -206,6 +223,8 @@ export interface IngestionRun {
   changeFeed?: IngestionChangeFeed | null;
   /** The change-feed entries the run read. */
   changesSeen?: number;
+  /** What the run did with media files; absent from older servers. */
+  media?: MediaCounts | null;
 }
 
 /**

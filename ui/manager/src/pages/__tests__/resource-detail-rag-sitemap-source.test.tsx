@@ -41,7 +41,7 @@ function renderRagPage(id = "res1") {
 
 async function openTheSource(user: ReturnType<typeof userEvent.setup>) {
   await waitFor(() => expect(screen.getByTestId("rag-editor")).toBeInTheDocument());
-  await user.click(screen.getByRole("button", { name: /ingestion sources/i }));
+  await user.click(screen.getByTestId("rag-sources-section-toggle"));
   await waitFor(() => expect(screen.getByTestId("ingestion-source-0")).toBeInTheDocument());
   await user.click(screen.getByTestId("ingestion-source-0-toggle"));
 }
@@ -119,6 +119,42 @@ describe("RAG sitemap source", () => {
     expect(input("ingestion-source-0-sitemap-urls").value).toBe("https://example.com/docs/sitemap.xml");
     // The website source's scope carries over.
     expect(input("ingestion-source-0-sitemap-path-prefix").value).toBe("/docs/");
+  });
+
+  it("keeps a website source's exclusions when it becomes a sitemap source", async () => {
+    const user = userEvent.setup();
+    renderRagPage();
+    await openTheSource(user);
+    await waitFor(() => expect(screen.getByTestId("ingestion-source-0-start-url")).toBeInTheDocument());
+    const excludes = screen.getByTestId("ingestion-source-0-exclude-patterns");
+    await user.clear(excludes);
+    await user.type(excludes, "/docs/archive/**");
+    fireEvent.blur(excludes);
+
+    await user.click(screen.getByTestId("ingestion-source-0-type-sitemap"));
+
+    await waitFor(() => expect(input("ingestion-source-0-max-urls").value).toBe("2000"));
+    expect(input("ingestion-source-0-exclude-patterns").value).toBe("/docs/archive/**");
+  });
+
+  it("gives a sitemap source switched to Website a web block, with what the two share", async () => {
+    server.use(
+      http.get("*/ragstore/rags/:id", ({ request }) => {
+        const url = new URL(request.url);
+        if (url.searchParams.get("includePreviousVersions")) return;
+        return HttpResponse.json(SITEMAP_SOURCE_CONFIG);
+      }),
+    );
+    const user = userEvent.setup();
+    renderRagPage();
+    await openTheSource(user);
+    await waitFor(() => expect(input("ingestion-source-0-max-urls").value).toBe("1500"));
+
+    await user.click(screen.getByTestId("ingestion-source-0-type-web"));
+
+    await waitFor(() => expect(input("ingestion-source-0-start-url").value).toBe(""));
+    expect(input("ingestion-source-0-exclude-patterns").value).toBe("/docs/archive/**");
+    expect(input("ingestion-source-0-max-depth").value).toBe("3");
   });
 
   it("saves a switched source with a sitemap block, which the server requires", async () => {

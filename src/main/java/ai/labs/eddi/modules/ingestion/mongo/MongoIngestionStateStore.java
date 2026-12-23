@@ -11,6 +11,7 @@ import org.jboss.logging.Logger;
 import ai.labs.eddi.modules.ingestion.IngestionStateStoreException;
 import com.mongodb.client.MongoCollection;
 import com.mongodb.client.MongoDatabase;
+import com.mongodb.client.model.CountOptions;
 import com.mongodb.client.model.Filters;
 import com.mongodb.client.model.FindOneAndUpdateOptions;
 import com.mongodb.client.model.ReturnDocument;
@@ -184,6 +185,12 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
     private static final String FIELD_RESUME_AFTER = "resumeAfter";
     private static final String FIELD_CHANGE_FEED = "changeFeed";
     private static final String FIELD_CHANGES_SEEN = "changesSeen";
+    private static final String FIELD_MEDIA_SEGMENTS = "mediaSegments";
+    private static final String FIELD_MEDIA_COMPANION_FAILED = "mediaCompanionFailed";
+    private static final String FIELD_MEDIA_SKIPPED = "mediaSkipped";
+    private static final String FIELD_MEDIA_CAPTIONS_PENDING = "mediaCaptionsPending";
+    private static final String FIELD_MEDIA_NATIVE_EMBEDS = "mediaNativeEmbeds";
+    private static final String FIELD_MEDIA_CAPTION_CALLS = "mediaCaptionCalls";
     /** On the source row: the change-feed cursor. */
     private static final String FIELD_CHANGE_CURSOR = "changeCursor";
     /** On a document row: the folder chain it was last listed under. */
@@ -1053,6 +1060,17 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
     }
 
     @Override
+    public long countHeldDocuments(String sourceId, int limit) {
+        // The condition is DocumentState.holdsAnything, applied before the limit.
+        return translating("count a source's documents", () -> documents.countDocuments(
+                Filters.and(Filters.eq(FIELD_SOURCE_ID, sourceId), Filters.ne(FIELD_DOCUMENT_ID, SWEEP_MARKER),
+                        Filters.or(Filters.ne(FIELD_TOMBSTONED, true),
+                                Filters.in(FIELD_WORK_STATE, WorkState.PENDING.name(), WorkState.CLAIMED.name(),
+                                        WorkState.POISON.name()))),
+                new CountOptions().limit(Math.max(1, limit))));
+    }
+
+    @Override
     public void purgeSource(String sourceId) {
         translating("purge a source", () -> {
             documents.deleteMany(Filters.eq(FIELD_SOURCE_ID, sourceId));
@@ -1154,8 +1172,16 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
         // A closed run moves no cursor: the source row's fence is released with it,
         // as PostgreSQL's fence (which reads the run's status) is by the update above.
         // By run id only — a later run that claimed the row has stamped its own.
-        translating("release a finished run's cursors", () -> sources.updateOne(
-                Filters.eq(FIELD_FENCING_RUN_ID, run.runId()), Updates.unset(FIELD_FENCING_RUN_ID)));
+        try {
+            translating("release a finished run's cursors", () -> sources.updateOne(
+                    Filters.eq(FIELD_FENCING_RUN_ID, run.runId()), Updates.unset(FIELD_FENCING_RUN_ID)));
+        } catch (RuntimeException e) {
+            // The run is closed; its claims are still released below. The leftover fence
+            // lets this closed run's cursor saves through until the next claim of the
+            // source overwrites it (takeOwnership), so it is a warning, not debug.
+            LOGGER.warnf(e, "Could not release the cursor fence of finished run %s; the next claim of the source "
+                    + "replaces it", LogSanitizer.sanitize(run.runId()));
+        }
         if (result.getMatchedCount() == 0) {
             // The run was reaped while it was still working. Its own result is
             // discarded — the reaper already declared it dead, and a second run may
@@ -1190,6 +1216,12 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
      */
     private static List<Bson> counterUpdates(IngestionRun run) {
         List<Bson> updates = new ArrayList<>(List.of(
+                Updates.set(FIELD_MEDIA_SEGMENTS, run.media().segments()),
+                Updates.set(FIELD_MEDIA_COMPANION_FAILED, run.media().companionFailed()),
+                Updates.set(FIELD_MEDIA_SKIPPED, run.media().skipped()),
+                Updates.set(FIELD_MEDIA_CAPTIONS_PENDING, run.media().captionsPending()),
+                Updates.set(FIELD_MEDIA_NATIVE_EMBEDS, run.media().nativeEmbeds()),
+                Updates.set(FIELD_MEDIA_CAPTION_CALLS, run.media().captionCalls()),
                 Updates.set(FIELD_DOCS_SEEN, run.documentsSeen()),
                 Updates.set(FIELD_DOCS_INGESTED, run.documentsIngested()),
                 Updates.set(FIELD_DOCS_UNCHANGED, run.documentsUnchanged()),
@@ -1487,6 +1519,34 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
     }
 
     @Override
+    public boolean completeWorkPricedOut(String sourceId, String documentId, String claimer, long workVersion,
+                                         long costMicros) {
+        return translating("complete a priced-out document", () -> documents.updateOne(
+                held(sourceId, documentId, claimer, workVersion),
+                Updates.combine(
+                        Updates.set(FIELD_WORK_STATE, WorkState.DONE.name()),
+                        Updates.set(FIELD_ATTEMPTS, 0),
+                        Updates.unset(FIELD_CLAIMED_BY),
+                        Updates.unset(FIELD_CLAIM_UNTIL),
+                        Updates.unset(FIELD_NOT_BEFORE),
+                        Updates.set(FIELD_LAST_ERROR, IngestionWorkQueue.pricedOutNote(costMicros)),
+                        Updates.unset(FIELD_WORK_PAYLOAD)))
+                .getMatchedCount() > 0);
+    }
+
+    @Override
+    public int forgetPricedOut(String sourceId, String runId, long affordableMicros) {
+        return translating("re-open priced-out documents", () -> (int) documents.updateMany(
+                Filters.and(Filters.eq(FIELD_SOURCE_ID, sourceId),
+                        Filters.eq(FIELD_FENCING_RUN_ID, runId),
+                        Filters.eq(FIELD_WORK_STATE, WorkState.DONE.name()),
+                        Filters.gte(FIELD_LAST_ERROR, IngestionWorkQueue.PRICED_OUT_PREFIX),
+                        Filters.lte(FIELD_LAST_ERROR, IngestionWorkQueue.pricedOutNote(affordableMicros))),
+                Updates.combine(Updates.set(FIELD_WORK_TOKEN, ""), Updates.unset(FIELD_LAST_ERROR)))
+                .getModifiedCount());
+    }
+
+    @Override
     public boolean deferWork(String sourceId, String documentId, String claimer, long workVersion,
                              Instant notBefore) {
         return translating("defer a queued document", () -> documents.updateOne(
@@ -1541,6 +1601,29 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
     }
 
     @Override
+    public int resumeDeferredWork(String sourceId, String runId, Instant deferredUntil, Instant now) {
+        return translating("resume deferred documents", () -> (int) documents.updateMany(
+                Filters.and(Filters.eq(FIELD_SOURCE_ID, sourceId), Filters.eq(FIELD_FENCING_RUN_ID, runId),
+                        Filters.eq(FIELD_WORK_STATE, WorkState.PENDING.name()),
+                        Filters.eq(FIELD_NOT_BEFORE, Date.from(deferredUntil))),
+                Updates.set(FIELD_NOT_BEFORE, Date.from(now)))
+                .getModifiedCount());
+    }
+
+    @Override
+    public int deferDueWork(String sourceId, String runId, Instant notBefore) {
+        Date until = Date.from(notBefore);
+        return translating("defer queued documents", () -> (int) documents.updateMany(
+                Filters.and(Filters.eq(FIELD_SOURCE_ID, sourceId), Filters.eq(FIELD_FENCING_RUN_ID, runId),
+                        Filters.eq(FIELD_WORK_STATE, WorkState.PENDING.name()),
+                        Filters.or(Filters.exists(FIELD_NOT_BEFORE, false), Filters.eq(FIELD_NOT_BEFORE, null),
+                                Filters.lt(FIELD_NOT_BEFORE, until)),
+                        Filters.ne(FIELD_WORK_TOKEN, DELETE_TOKEN)),
+                Updates.set(FIELD_NOT_BEFORE, until))
+                .getModifiedCount());
+    }
+
+    @Override
     public boolean cancelQueuedDeletion(String sourceId, String documentId, String runId) {
         return translating("withdraw a queued deletion", () -> documents.updateOne(
                 Filters.and(ownedDocument(sourceId, documentId, runId),
@@ -1575,6 +1658,28 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
                         Updates.unset(FIELD_CLAIMED_BY),
                         Updates.unset(FIELD_CLAIM_UNTIL)))
                 .getModifiedCount());
+    }
+
+    @Override
+    public boolean cancelWork(String sourceId, String documentId, String runId) {
+        return translating("withdraw the work of a deleted document", () -> documents.updateOne(
+                Filters.and(Filters.eq(FIELD_SOURCE_ID, sourceId),
+                        Filters.eq(FIELD_DOCUMENT_ID, documentId),
+                        Filters.eq(FIELD_FENCING_RUN_ID, runId),
+                        Filters.or(Filters.in(FIELD_WORK_STATE, WorkState.PENDING.name(), WorkState.POISON.name()),
+                                // Inherited from a closed run whose claim was never released:
+                                // the drain would take it over, so it is withdrawn too.
+                                Filters.and(Filters.eq(FIELD_WORK_STATE, WorkState.CLAIMED.name()),
+                                        Filters.ne(FIELD_CLAIMED_BY, runId)))),
+                Updates.combine(
+                        Updates.unset(FIELD_WORK_STATE),
+                        Updates.unset(FIELD_WORK_PAYLOAD),
+                        Updates.unset(FIELD_NOT_BEFORE),
+                        Updates.set(FIELD_ATTEMPTS, 0),
+                        Updates.unset(FIELD_LAST_ERROR),
+                        Updates.unset(FIELD_CLAIMED_BY),
+                        Updates.unset(FIELD_CLAIM_UNTIL)))
+                .getModifiedCount() > 0);
     }
 
     @Override
@@ -1821,7 +1926,11 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
                 intOrZero(document, FIELD_DOCS_THROTTLED),
                 toInstant(document.getDate(FIELD_RESUME_AFTER)),
                 document.getString(FIELD_CHANGE_FEED),
-                intOrZero(document, FIELD_CHANGES_SEEN));
+                intOrZero(document, FIELD_CHANGES_SEEN),
+                new MediaCounts(intOrZero(document, FIELD_MEDIA_SEGMENTS),
+                        intOrZero(document, FIELD_MEDIA_COMPANION_FAILED), intOrZero(document, FIELD_MEDIA_SKIPPED),
+                        intOrZero(document, FIELD_MEDIA_CAPTIONS_PENDING), intOrZero(document, FIELD_MEDIA_NATIVE_EMBEDS),
+                        intOrZero(document, FIELD_MEDIA_CAPTION_CALLS)));
     }
 
     private static int intOrZero(Document document, String field) {

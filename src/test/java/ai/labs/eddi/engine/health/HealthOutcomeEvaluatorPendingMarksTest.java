@@ -438,12 +438,16 @@ class HealthOutcomeEvaluatorPendingMarksTest {
 
     @Test
     @DisplayName("a shutdown keeps at most the deferred set's bound")
-    void keepIsBounded() {
+    void keepIsBounded() throws Exception {
         assertEquals(HealthOutcomeEvaluator.MAX_DEFERRED_RATINGS, HealthOutcomeEvaluator.MAX_PENDING_MARKS);
+        // This is about the bound, not the grace: give the write thread of a slow
+        // runner time to be scheduled.
+        evaluator.shutdownGrace(Duration.ofSeconds(5));
         deferWhileTheStoreIsDown(HealthOutcomeEvaluator.MAX_PENDING_MARKS + 5);
 
         evaluator.keepDeferredRatings();
 
+        assertTrue(evaluator.awaitDrained(Duration.ofSeconds(5)));
         assertEquals(HealthOutcomeEvaluator.MAX_PENDING_MARKS, kept().size());
     }
 

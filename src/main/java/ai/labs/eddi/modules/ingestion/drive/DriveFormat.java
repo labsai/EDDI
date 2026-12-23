@@ -34,7 +34,13 @@ enum DriveFormat {
     TEXT("text", List.of("text/plain"), ".txt", "text", null),
     MARKDOWN("markdown", List.of("text/markdown", "text/x-markdown"), ".md", "text", null),
     CSV("csv", List.of("text/csv"), ".csv", "spreadsheet", null),
-    HTML("html", List.of("text/html"), ".html", "html", null);
+    HTML("html", List.of("text/html"), ".html", "html", null),
+    /**
+     * An image. Not one of {@code mimeTypes}' formats: read only when the source's
+     * {@code settings.media} reads images, and an unsupported type otherwise.
+     */
+    IMAGE("image", List.of("image/png", "image/jpeg", "image/gif", "image/bmp", "image/tiff"),
+            null, "image", null);
     // @formatter:on
 
     static final String DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
@@ -78,6 +84,14 @@ enum DriveFormat {
     /** The name {@code googleDrive.mimeTypes} uses. */
     String key() {
         return key;
+    }
+
+    /**
+     * Media rather than a document: gated by {@code settings.media}, not
+     * {@code mimeTypes}.
+     */
+    boolean isMedia() {
+        return this == IMAGE;
     }
 
     /** A Google-native file, which is exported rather than downloaded. */

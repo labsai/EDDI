@@ -8,6 +8,7 @@ import ai.labs.eddi.configs.IRestVersionInfo;
 import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
 import ai.labs.eddi.configs.channels.model.EmailLogView;
 import ai.labs.eddi.configs.channels.model.EmailHeldMailView;
+import ai.labs.eddi.configs.channels.model.EmailPolicySummary;
 import ai.labs.eddi.configs.channels.model.EmailSelfTestResult;
 import ai.labs.eddi.configs.channels.model.EmailSenderLists;
 import ai.labs.eddi.configs.channels.model.EmailSendOut;
@@ -250,6 +251,18 @@ public interface IRestChannelIntegrationStore extends IRestVersionInfo {
             + "reason. 409 with the current roles when expectedVersion is not the current version; 400 for a policy that would "
             + "widen, a role without a policy, or an invalid pattern. Needs edit access.")
     Response updateEmailRoles(@PathParam("id") String id, EmailSenderRoles.UpdateRequest request);
+
+    @GET
+    @Path("/{id}/email-policy")
+    @Produces(MediaType.APPLICATION_JSON)
+    @Operation(description = "The policy of an email integration's current version in plain words, derived from its configuration "
+            + "(never stored, no model involved): {\"version\", \"mode\", \"emailControl\" (as stored), \"effective\" (requireAuthentication, "
+            + "the sender lists, what happens to mail from unknown and unauthenticated senders, whether roles apply, replyReview, sendOut "
+            + "with defaults applied), \"targets\": [{\"name\", \"type\", \"approvalPolicy\", \"readOnlyTools\", \"allowedSenders\", "
+            + "\"sendOutTarget\", \"defaultTarget\"}], \"summary\": {\"text\", \"statements\": [{\"code\", \"params\", \"text\"}]}}. "
+            + "Each statement has a stable code and its parameters, so a client can show it in its own language; text is English. "
+            + "Read-only. Needs view access.")
+    EmailPolicySummary.View readEmailPolicy(@PathParam("id") String id);
 
     @GET
     @Path("/{id}/email-send-out")

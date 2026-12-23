@@ -39,17 +39,27 @@ class DocumentsConfigValidatorUnknownValueTest {
                 refusal("{\"structure\":\"MAYBE\"}"));
     }
 
+    // Every library scope has shipped, so no production list key is partly
+    // available; the two list cases supply their own live set, with team not yet in
+    // it.
+    private static String scopesRefusal(String json) throws Exception {
+        DocumentsConfig config = MAPPER.readValue(json, DocumentsConfig.class);
+        return assertThrows(IllegalArgumentException.class, () -> DocumentsConfigValidator.validate(config, PATH,
+                Set.of("library.scopes=self", "library.scopes=global"), DocumentBounds.none())).getMessage();
+    }
+
     @Test
     @DisplayName("a list: the unknown element is named, and only the values available in this version are offered")
     void listOffersOnlyTheAvailableValues() throws Exception {
         assertEquals(PATH + ".library.scopes has unknown value 'world' (accepted in this version: global, self)",
-                refusal("{\"library\":{\"scopes\":[\"self\",\"world\"]}}"));
+                scopesRefusal("{\"library\":{\"scopes\":[\"self\",\"world\"]}}"));
     }
 
     @Test
     @DisplayName("a name the design knows but this version has not shipped is still 'not available'")
     void knownButUnshippedStaysNotAvailable() throws Exception {
-        assertEquals(PATH + ".library.scopes is not available in this version", refusal("{\"library\":{\"scopes\":[\"self\",\"team\"]}}"));
+        assertEquals(PATH + ".library.scopes is not available in this version",
+                scopesRefusal("{\"library\":{\"scopes\":[\"self\",\"team\"]}}"));
         // With only ON_DEMAND live, AUTO_EXPAND is a design name: not available, not
         // unknown.
         DocumentsConfig config = MAPPER.readValue("{\"structure\":\"AUTO_EXPAND\"}", DocumentsConfig.class);

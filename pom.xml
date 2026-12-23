@@ -1544,6 +1544,8 @@
                                     <useMissingFile>true</useMissingFile>
                                     <missingFile>${project.basedir}/src/license/THIRD-PARTY.properties
                                     </missingFile>
+                                    <!-- Off: it asks Central for third-party descriptors that do not exist (e.g. ch.obermuhlner:big-math) on every full build, and Central's HTTP 429 fails the build. -->
+                                    <useRepositoryMissingFiles>false</useRepositoryMissingFiles>
                                 </configuration>
                             </execution>
                             <!-- Download actual license text files for each dependency -->

@@ -11,6 +11,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.util.Collections;
 import java.util.List;
 import java.util.stream.IntStream;
 
@@ -156,6 +157,14 @@ class GoogleDriveSourceValidationTest {
     }
 
     @Test
+    @DisplayName("a null folder entry with a unit ceiling is a refusal, not a crash")
+    void nullFolderWithUnitCeiling() {
+        drive.setFolders(Collections.singletonList(null));
+        drive.setMaxQuotaUnitsPerDay(1_000_000L);
+        assertTrue(refusal().startsWith("googleDrive.folders"));
+    }
+
+    @Test
     @DisplayName("formats are the documented names only")
     void formats() {
         drive.setMimeTypes(List.of("google-docs", "pdf"));
@@ -177,6 +186,35 @@ class GoogleDriveSourceValidationTest {
         drive.setMaxFileBytes(null);
         drive.setExcludeNamePatterns(List.of(""));
         assertTrue(refusal().startsWith("googleDrive.excludeNamePatterns"));
+    }
+
+    @Test
+    @DisplayName("folders named by path count in what a listing costs, as folders named by id do")
+    void pathFoldersCountInTheListingEstimate() {
+        drive.setFolderIds(List.of());
+        drive.setFolders(List.of(IngestionSource.DriveFolder.ofPath("HR/Policies"),
+                IngestionSource.DriveFolder.ofPath("Legal")));
+
+        assertEquals(500, drive.estimatedListingUnits(), "the start token, two folders and two pages of files");
+    }
+
+    @Test
+    @DisplayName("the daily unit budget fits at least one download and at most Drive's whole day")
+    void dailyUnitBudgetIsBounded() {
+        drive.setMaxQuotaUnitsPerDay(199L);
+        assertTrue(refusal().startsWith("googleDrive.maxQuotaUnitsPerDay"), "a budget no download fits in");
+        drive.setMaxQuotaUnitsPerDay(GoogleDriveSource.MAX_QUOTA_UNITS_PER_DAY + 1);
+        assertTrue(refusal().startsWith("googleDrive.maxQuotaUnitsPerDay"));
+        drive.setMaxQuotaUnitsPerDay(200L);
+        assertTrue(refusal().contains("below what one full listing needs, at least 400 units"),
+                "the start token, the drive and two pages of 2,000 files: a ceiling below it never lists in full");
+        drive.setMaxQuotaUnitsPerDay(400L);
+        assertDoesNotThrow(source::validate);
+        drive.setMaxFiles(50_000);
+        assertTrue(refusal().contains("at least 5200 units"), "fifty pages more for 50,000 files");
+        drive.setMaxFiles(null);
+        drive.setMaxQuotaUnitsPerDay(null);
+        assertDoesNotThrow(source::validate, "unset: no daily ceiling");
     }
 
     @Test
@@ -202,10 +240,20 @@ class GoogleDriveSourceValidationTest {
         assertFalse(upload.sameTypeAs(web));
         web.setType(null);
         assertTrue(web.sameTypeAs(new IngestionSource()), "an absent type is web");
+    }
+
+    @Test
+    @DisplayName("a website and a sitemap source are one family: switching between them keeps what was ingested")
+    void webAndSitemapAreOneFamily() {
+        var web = new IngestionSource();
         var sitemap = new IngestionSource();
         sitemap.setType(IngestionSource.TYPE_SITEMAP);
-        assertTrue(web.sameTypeAs(sitemap), "web and sitemap share a lifecycle: switching keeps what was ingested");
+        assertTrue(web.sameTypeAs(sitemap));
         assertTrue(sitemap.sameTypeAs(web));
+        assertTrue(sitemap.sameScopeAs(web), "the scope test inherits the family");
+        assertFalse(sitemap.sameTypeAs(source), "a Drive folder is still a different source");
+        var upload = new IngestionSource();
+        upload.setType(IngestionSource.TYPE_UPLOAD);
         assertFalse(sitemap.sameTypeAs(upload));
     }
 }

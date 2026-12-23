@@ -117,8 +117,12 @@ public class DocumentExtractors {
             case "application/octet-stream" -> {
                 return textMimeType(fileName, content);
             }
-            default -> throw new UnreadableDocumentException(
-                    "Files of type " + detected + " hold no text to ingest.");
+            case "image/webp" -> throw new UnreadableDocumentException(
+                    "WebP images cannot be read by EDDI. Convert it to PNG or JPEG.");
+            default -> throw new UnreadableDocumentException(detected.startsWith("image/")
+                    ? "This is an image (" + detected + "). Images are indexed only on a source with media "
+                            + "enabled (settings.media)."
+                    : "Files of type " + detected + " hold no text to ingest.");
         }
     }
 

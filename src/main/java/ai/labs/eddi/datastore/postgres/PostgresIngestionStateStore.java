@@ -231,7 +231,14 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
             "ALTER TABLE rag_ingestion_sources ADD COLUMN IF NOT EXISTS change_cursor TEXT",
             "ALTER TABLE rag_ingestion_documents ADD COLUMN IF NOT EXISTS folder_chain TEXT",
             "ALTER TABLE rag_ingestion_runs ADD COLUMN IF NOT EXISTS change_feed VARCHAR(32)",
-            "ALTER TABLE rag_ingestion_runs ADD COLUMN IF NOT EXISTS changes_seen INTEGER NOT NULL DEFAULT 0"};
+            "ALTER TABLE rag_ingestion_runs ADD COLUMN IF NOT EXISTS changes_seen INTEGER NOT NULL DEFAULT 0",
+            // What a run did with media files.
+            "ALTER TABLE rag_ingestion_runs ADD COLUMN IF NOT EXISTS media_segments INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE rag_ingestion_runs ADD COLUMN IF NOT EXISTS media_companion_failed INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE rag_ingestion_runs ADD COLUMN IF NOT EXISTS media_skipped INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE rag_ingestion_runs ADD COLUMN IF NOT EXISTS media_captions_pending INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE rag_ingestion_runs ADD COLUMN IF NOT EXISTS media_native_embeds INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE rag_ingestion_runs ADD COLUMN IF NOT EXISTS media_caption_calls INTEGER NOT NULL DEFAULT 0"};
 
     /**
      * The claim's index: only rows with work to claim, by due time. Partial, so the
@@ -662,14 +669,17 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
             return false;
         }
         // Fenced in the statement itself, the insert included: the row is written only
-        // while the run is still the source's RUNNING one. The reaper fails a run in
-        // a single update, so from that moment this matches nothing.
+        // while the run is still the source's RUNNING one. The run row is taken FOR
+        // SHARE, as in recordStateGeneration: the reaper's update then waits for this
+        // insert, or this statement re-reads the row after the reap and matches
+        // nothing. A plain EXISTS would read the snapshot and let a reaped run's cursor
+        // land.
         String sql = """
                 INSERT INTO rag_ingestion_cursors
                     (source_id, partition_id, cursor_value, listing_started_at, updated_at)
-                SELECT ?, ?, ?, CAST(? AS TIMESTAMP), CAST(? AS TIMESTAMP)
-                 WHERE EXISTS (SELECT 1 FROM rag_ingestion_runs
-                                WHERE run_id = ? AND source_id = ? AND status = 'RUNNING')
+                SELECT ?::text, ?::text, ?::text, CAST(? AS TIMESTAMP), CAST(? AS TIMESTAMP)
+                  FROM rag_ingestion_runs
+                 WHERE run_id = ? AND source_id = ? AND status = 'RUNNING' FOR SHARE
                 ON CONFLICT (source_id, partition_id) DO UPDATE SET
                     cursor_value = EXCLUDED.cursor_value,
                     listing_started_at = EXCLUDED.listing_started_at,
@@ -1307,6 +1317,28 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
     }
 
     @Override
+    public long countHeldDocuments(String sourceId, int limit) {
+        // The condition is DocumentState.holdsAnything, applied before the limit.
+        String sql = """
+                SELECT COUNT(*) FROM (SELECT 1 FROM rag_ingestion_documents
+                                       WHERE source_id = ?
+                                         AND (NOT COALESCE(tombstoned, FALSE) OR work_state IN ('PENDING', 'CLAIMED', 'POISON'))
+                                         AND document_id <> ?
+                                       LIMIT ?) held
+                """;
+        try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, sourceId);
+            statement.setString(2, SWEEP_MARKER);
+            statement.setInt(3, Math.max(1, limit));
+            try (ResultSet resultSet = statement.executeQuery()) {
+                return resultSet.next() ? resultSet.getLong(1) : 0;
+            }
+        } catch (SQLException e) {
+            throw new IngestionStateStoreException("Failed to count ingestion documents", e);
+        }
+    }
+
+    @Override
     public void purgeSource(String sourceId) {
         try (Connection connection = connection()) {
             for (String sql : new String[]{
@@ -1408,7 +1440,9 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
                        segments_stored = ?, cost_usd = ?, error = ?, documents_skipped = ?,
                        stop_reason = COALESCE(?, stop_reason), run_trigger = COALESCE(?, run_trigger),
                        documents_throttled = ?, resume_after = ?,
-                       change_feed = COALESCE(?, change_feed), changes_seen = ?
+                       change_feed = COALESCE(?, change_feed), changes_seen = ?,
+                       media_segments = ?, media_companion_failed = ?, media_skipped = ?,
+                       media_captions_pending = ?, media_native_embeds = ?, media_caption_calls = ?
                  WHERE run_id = ? AND status = 'RUNNING'
                 """;
         try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
@@ -1429,7 +1463,13 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
             statement.setTimestamp(15, run.resumeAfter() == null ? null : Timestamp.from(run.resumeAfter()));
             statement.setString(16, run.changeFeed());
             statement.setInt(17, run.changesSeen());
-            statement.setString(18, run.runId());
+            statement.setInt(18, run.media().segments());
+            statement.setInt(19, run.media().companionFailed());
+            statement.setInt(20, run.media().skipped());
+            statement.setInt(21, run.media().captionsPending());
+            statement.setInt(22, run.media().nativeEmbeds());
+            statement.setInt(23, run.media().captionCalls());
+            statement.setString(24, run.runId());
             if (statement.executeUpdate() == 0) {
                 // Reaped while it was still working: the reaper already declared it
                 // dead and another run may have started since, so this result is
@@ -1465,7 +1505,9 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
                    SET documents_seen = ?, documents_ingested = ?, documents_unchanged = ?,
                        documents_failed = ?, documents_tombstoned = ?, documents_skipped = ?,
                        segments_stored = ?, cost_usd = ?, run_trigger = COALESCE(?, run_trigger),
-                       documents_throttled = ?
+                       documents_throttled = ?,
+                       media_segments = ?, media_companion_failed = ?, media_skipped = ?,
+                       media_captions_pending = ?, media_native_embeds = ?, media_caption_calls = ?
                  WHERE run_id = ? AND status = 'RUNNING'
                 """;
         try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
@@ -1479,7 +1521,13 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
             statement.setDouble(8, progress.costUsd());
             statement.setString(9, progress.trigger() == null ? null : progress.trigger().name());
             statement.setInt(10, progress.documentsThrottled());
-            statement.setString(11, progress.runId());
+            statement.setInt(11, progress.media().segments());
+            statement.setInt(12, progress.media().companionFailed());
+            statement.setInt(13, progress.media().skipped());
+            statement.setInt(14, progress.media().captionsPending());
+            statement.setInt(15, progress.media().nativeEmbeds());
+            statement.setInt(16, progress.media().captionCalls());
+            statement.setString(17, progress.runId());
             statement.executeUpdate();
         } catch (SQLException e) {
             throw new IngestionStateStoreException("Failed to report an ingestion run's progress", e);
@@ -1821,6 +1869,47 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
     }
 
     @Override
+    public boolean completeWorkPricedOut(String sourceId, String documentId, String claimer, long workVersion,
+                                         long costMicros) {
+        String sql = """
+                UPDATE rag_ingestion_documents
+                   SET work_state = 'DONE', claimed_by = NULL, claim_until = NULL, not_before = NULL,
+                       attempts = 0, last_error = ?, work_payload = NULL
+                 WHERE %s
+                """.formatted(HELD);
+        try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, IngestionWorkQueue.pricedOutNote(costMicros));
+            statement.setString(2, sourceId);
+            statement.setString(3, documentId);
+            statement.setString(4, claimer);
+            statement.setLong(5, workVersion);
+            return statement.executeUpdate() > 0;
+        } catch (SQLException e) {
+            throw new IngestionStateStoreException("Failed to complete a priced-out document", e);
+        }
+    }
+
+    @Override
+    public int forgetPricedOut(String sourceId, String runId, long affordableMicros) {
+        // COLLATE "C": the fixed-width cost is compared byte by byte.
+        String sql = """
+                UPDATE rag_ingestion_documents
+                   SET work_token = '', last_error = NULL
+                 WHERE source_id = ? AND fencing_run_id = ? AND work_state = 'DONE'
+                   AND last_error COLLATE "C" >= ? AND last_error COLLATE "C" <= ?
+                """;
+        try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, sourceId);
+            statement.setString(2, runId);
+            statement.setString(3, IngestionWorkQueue.PRICED_OUT_PREFIX);
+            statement.setString(4, IngestionWorkQueue.pricedOutNote(affordableMicros));
+            return statement.executeUpdate();
+        } catch (SQLException e) {
+            throw new IngestionStateStoreException("Failed to re-open priced-out documents", e);
+        }
+    }
+
+    @Override
     public boolean deferWork(String sourceId, String documentId, String claimer, long workVersion,
                              Instant notBefore) {
         String sql = """
@@ -1883,6 +1972,46 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
     }
 
     @Override
+    public int resumeDeferredWork(String sourceId, String runId, Instant deferredUntil, Instant now) {
+        String sql = """
+                UPDATE rag_ingestion_documents
+                   SET not_before = ?
+                 WHERE source_id = ? AND work_state = 'PENDING' AND not_before = ? AND fencing_run_id = ?
+                """;
+        try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setTimestamp(1, Timestamp.from(now));
+            statement.setString(2, sourceId);
+            statement.setTimestamp(3, Timestamp.from(deferredUntil));
+            statement.setString(4, runId);
+            return statement.executeUpdate();
+        } catch (SQLException e) {
+            throw new IngestionStateStoreException("Failed to resume deferred documents", e);
+        }
+    }
+
+    @Override
+    public int deferDueWork(String sourceId, String runId, Instant notBefore) {
+        String sql = """
+                UPDATE rag_ingestion_documents
+                   SET not_before = ?
+                 WHERE source_id = ? AND work_state = 'PENDING'
+                   AND (not_before IS NULL OR not_before < ?) AND work_token IS DISTINCT FROM ?
+                   AND fencing_run_id = ?
+                """;
+        try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            Timestamp until = Timestamp.from(notBefore);
+            statement.setTimestamp(1, until);
+            statement.setString(2, sourceId);
+            statement.setTimestamp(3, until);
+            statement.setString(4, DELETE_TOKEN);
+            statement.setString(5, runId);
+            return statement.executeUpdate();
+        } catch (SQLException e) {
+            throw new IngestionStateStoreException("Failed to defer queued documents", e);
+        }
+    }
+
+    @Override
     public boolean cancelQueuedDeletion(String sourceId, String documentId, String runId) {
         String sql = """
                 UPDATE rag_ingestion_documents
@@ -1919,6 +2048,29 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
             return statement.executeUpdate();
         } catch (SQLException e) {
             throw new IngestionStateStoreException("Failed to withdraw the work of unlisted documents", e);
+        }
+    }
+
+    @Override
+    public boolean cancelWork(String sourceId, String documentId, String runId) {
+        String sql = """
+                UPDATE rag_ingestion_documents
+                   SET work_state = NULL, work_payload = NULL, not_before = NULL, attempts = 0, last_error = NULL,
+                       claimed_by = NULL, claim_until = NULL
+                 WHERE source_id = ? AND document_id = ? AND fencing_run_id = ?
+                   AND (work_state IN ('PENDING', 'POISON')
+                        OR (work_state = 'CLAIMED' AND claimed_by IS DISTINCT FROM ?))
+                """;
+        try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, sourceId);
+            statement.setString(2, documentId);
+            statement.setString(3, runId);
+            // A claim inherited from a closed run that never released it: the drain
+            // would take it over, so it is withdrawn too.
+            statement.setString(4, runId);
+            return statement.executeUpdate() > 0;
+        } catch (SQLException e) {
+            throw new IngestionStateStoreException("Failed to withdraw the work of a deleted document", e);
         }
     }
 
@@ -2072,7 +2224,10 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
                 resultSet.getInt("documents_throttled"),
                 toInstant(resultSet.getTimestamp("resume_after")),
                 resultSet.getString("change_feed"),
-                resultSet.getInt("changes_seen"));
+                resultSet.getInt("changes_seen"),
+                new MediaCounts(resultSet.getInt("media_segments"), resultSet.getInt("media_companion_failed"),
+                        resultSet.getInt("media_skipped"), resultSet.getInt("media_captions_pending"),
+                        resultSet.getInt("media_native_embeds"), resultSet.getInt("media_caption_calls")));
     }
 
     private static Instant toInstant(Timestamp timestamp) {
