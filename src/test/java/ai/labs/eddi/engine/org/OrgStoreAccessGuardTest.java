@@ -111,6 +111,8 @@ class OrgStoreAccessGuardTest {
             // attachments, their documents and team libraries: with the attachment stores
             "GridFsBlobBackend", "PgChunksBlobBackend", "MongoDocumentJobStore", "PostgresDocumentJobStore", "MongoDocumentSpendStore",
             "PostgresDocumentSpendStore", "MongoTeamLibrarySettingsStore", "PostgresTeamLibrarySettingsStore",
+            // ingestion cost ceilings: with the ingestion state stores
+            "MongoIngestionBudgetStore", "PostgresIngestionBudgetStore",
             // audit checkpoints: with the audit ledger
             "MongoAuditCheckpointStore", "PostgresAuditCheckpointStore", "MongoAuditCheckpointPublicationStore",
             "PostgresAuditCheckpointPublicationStore",
