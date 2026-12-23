@@ -2280,6 +2280,23 @@
     "grantHostsConflictReload": "現在のホストからやり直す"
   },
   "audit": {
+    "checkpoints": {
+      "title": "署名付きチェックポイント",
+      "on": "オン",
+      "off": "オフ",
+      "loadError": "チェックポイントの状態を読み込めませんでした。",
+      "offHint": "新しいチェックポイントは書き込まれていません。チェックポイントがあれば、公開鍵を持つ誰もが、台帳のエントリが削除や差し替えをされていないことを証明できます。運用担当者が {{property}} で有効にします。",
+      "latest": "最新のチェックポイント: #{{number}}、{{time}}。対象エントリ数: {{entries}}。",
+      "none": "チェックポイントはまだ書き込まれていません。",
+      "interval": "間隔: {{interval}}。新しいエントリがあるとチェックポイントが書き込まれます。",
+      "notPublished": "未公開: チェックポイントはこの環境のデータベースにしか存在しないため、最新のものが削除されても気付けません。",
+      "sinkProblem": "{{time}} に公開に失敗しました: {{problem}}",
+      "sinkNothing": "まだ何も送信されていません",
+      "sinkBehind": "#{{number}} まで送信済み。最新は #{{newest}} です",
+      "sinkOk": "正常。#{{number}} を {{time}} に送信しました",
+      "sinkLog": "ログ",
+      "sinkWebhook": "Webhook"
+    },
     "title": "監査ログ",
     "description": "コンプライアンスとデバッグのための不変の監査台帳を参照。",
     "byConversation": "会話別",

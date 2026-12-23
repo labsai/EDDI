@@ -2280,6 +2280,23 @@
     "grantHostsConflictReload": "Von den aktuellen Hosts neu beginnen"
   },
   "audit": {
+    "checkpoints": {
+      "title": "Signierte Prüfpunkte",
+      "on": "Ein",
+      "off": "Aus",
+      "loadError": "Der Status der Prüfpunkte konnte nicht geladen werden.",
+      "offHint": "Es werden keine neuen Prüfpunkte geschrieben. Mit ihnen kann jeder, der den öffentlichen Schlüssel hat, nachweisen, dass keine Einträge entfernt oder ersetzt wurden. Ein Betreiber schaltet sie mit {{property}} ein.",
+      "latest": "Neuester Prüfpunkt: #{{number}}, {{time}}. Abgedeckte Einträge: {{entries}}.",
+      "none": "Es wurde noch kein Prüfpunkt geschrieben.",
+      "interval": "Intervall: {{interval}}. Ein Prüfpunkt wird geschrieben, wenn es neue Einträge gibt.",
+      "notPublished": "Nicht veröffentlicht: Die Prüfpunkte liegen nur in der Datenbank dieser Installation, das Löschen der neuesten würde also nicht auffallen.",
+      "sinkProblem": "Veröffentlichung fehlgeschlagen am {{time}}: {{problem}}",
+      "sinkNothing": "Noch nichts übermittelt",
+      "sinkBehind": "Übermittelt bis #{{number}}; der neueste ist #{{newest}}",
+      "sinkOk": "Funktioniert. #{{number}} übermittelt am {{time}}",
+      "sinkLog": "Protokoll",
+      "sinkWebhook": "Webhook"
+    },
     "title": "Prüfprotokoll",
     "description": "Durchsuchen Sie das unveränderliche Audit-Protokoll für Compliance und Debugging.",
     "byConversation": "Nach Gespräch",

@@ -2308,6 +2308,23 @@
     "grantHostsConflictReload": "Recomeçar a partir dos anfitriões atuais"
   },
   "audit": {
+    "checkpoints": {
+      "title": "Pontos de verificação assinados",
+      "on": "Ativado",
+      "off": "Desativado",
+      "loadError": "Não foi possível carregar o status dos pontos de verificação.",
+      "offHint": "Nenhum novo ponto de verificação é gravado. Com eles, qualquer pessoa com a chave pública pode provar que nenhuma entrada do registro foi removida ou substituída. Um operador os ativa com {{property}}.",
+      "latest": "Ponto de verificação mais recente: #{{number}}, {{time}}. Entradas cobertas: {{entries}}.",
+      "none": "Nenhum ponto de verificação foi gravado ainda.",
+      "interval": "Intervalo: {{interval}}. Um ponto de verificação é gravado quando há novas entradas.",
+      "notPublished": "Não publicados: os pontos de verificação existem apenas no banco de dados desta implantação, portanto a exclusão dos mais recentes passaria despercebida.",
+      "sinkProblem": "A publicação falhou em {{time}}: {{problem}}",
+      "sinkNothing": "Nada entregue ainda",
+      "sinkBehind": "Entregue até o #{{number}}; o mais recente é o #{{newest}}",
+      "sinkOk": "Funcionando. #{{number}} entregue em {{time}}",
+      "sinkLog": "Log",
+      "sinkWebhook": "Webhook"
+    },
     "title": "Registo de auditoria",
     "description": "Explore o registro de auditoria imutável para conformidade e depuração.",
     "byConversation": "Por conversa",

@@ -2280,6 +2280,23 @@
     "grantHostsConflictReload": "현재 호스트에서 다시 시작"
   },
   "audit": {
+    "checkpoints": {
+      "title": "서명된 체크포인트",
+      "on": "켜짐",
+      "off": "꺼짐",
+      "loadError": "체크포인트 상태를 불러올 수 없습니다.",
+      "offHint": "새 체크포인트가 기록되지 않습니다. 체크포인트가 있으면 공개 키를 가진 누구나 원장 항목이 삭제되거나 교체되지 않았음을 증명할 수 있습니다. 운영자가 {{property}}(으)로 켭니다.",
+      "latest": "최신 체크포인트: #{{number}}, {{time}}. 포함된 항목: {{entries}}.",
+      "none": "아직 기록된 체크포인트가 없습니다.",
+      "interval": "간격: {{interval}}. 새 항목이 있으면 체크포인트가 기록됩니다.",
+      "notPublished": "게시되지 않음: 체크포인트가 이 배포의 데이터베이스에만 있으므로 최신 체크포인트가 삭제되어도 알 수 없습니다.",
+      "sinkProblem": "{{time}}에 게시 실패: {{problem}}",
+      "sinkNothing": "아직 전달된 항목 없음",
+      "sinkBehind": "#{{number}}까지 전달됨. 최신은 #{{newest}}",
+      "sinkOk": "정상 작동 중. #{{number}} 전달 시각: {{time}}",
+      "sinkLog": "로그",
+      "sinkWebhook": "웹훅"
+    },
     "title": "감사 로그",
     "description": "규정 준수 및 디버깅을 위한 변경 불가 감사 원장을 탐색합니다.",
     "byConversation": "대화별",

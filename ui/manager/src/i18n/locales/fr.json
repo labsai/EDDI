@@ -2308,6 +2308,23 @@
     "grantHostsConflictReload": "Recommencer à partir des hôtes actuels"
   },
   "audit": {
+    "checkpoints": {
+      "title": "Points de contrôle signés",
+      "on": "Activé",
+      "off": "Désactivé",
+      "loadError": "L'état des points de contrôle n'a pas pu être chargé.",
+      "offHint": "Aucun nouveau point de contrôle n'est écrit. Grâce à eux, toute personne disposant de la clé publique peut prouver qu'aucune entrée du registre n'a été supprimée ou remplacée. Un opérateur les active avec {{property}}.",
+      "latest": "Dernier point de contrôle : #{{number}}, {{time}}. Entrées couvertes : {{entries}}.",
+      "none": "Aucun point de contrôle n'a encore été écrit.",
+      "interval": "Intervalle : {{interval}}. Un point de contrôle est écrit lorsqu'il y a de nouvelles entrées.",
+      "notPublished": "Non publiés : les points de contrôle n'existent que dans la base de données de ce déploiement, la suppression des plus récents passerait donc inaperçue.",
+      "sinkProblem": "Échec de la publication le {{time}} : {{problem}}",
+      "sinkNothing": "Rien n'a encore été transmis",
+      "sinkBehind": "Transmis jusqu'au #{{number}} ; le plus récent est le #{{newest}}",
+      "sinkOk": "Fonctionne. #{{number}} transmis le {{time}}",
+      "sinkLog": "Journal",
+      "sinkWebhook": "Webhook"
+    },
     "title": "Journal d’audit",
     "description": "Parcourir le registre d'audit immuable pour la conformité et le débogage.",
     "byConversation": "Par conversation",

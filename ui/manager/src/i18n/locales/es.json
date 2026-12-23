@@ -2308,6 +2308,23 @@
     "grantHostsConflictReload": "Empezar de nuevo desde los hosts actuales"
   },
   "audit": {
+    "checkpoints": {
+      "title": "Puntos de control firmados",
+      "on": "Activado",
+      "off": "Desactivado",
+      "loadError": "No se pudo cargar el estado de los puntos de control.",
+      "offHint": "No se escriben nuevos puntos de control. Con ellos, cualquiera que tenga la clave pública puede demostrar que no se eliminaron ni reemplazaron entradas del registro. Un operador los activa con {{property}}.",
+      "latest": "Último punto de control: #{{number}}, {{time}}. Entradas cubiertas: {{entries}}.",
+      "none": "Todavía no se ha escrito ningún punto de control.",
+      "interval": "Intervalo: {{interval}}. Se escribe un punto de control cuando hay entradas nuevas.",
+      "notPublished": "No publicados: los puntos de control solo existen en la base de datos de este despliegue, por lo que eliminar los más recientes pasaría desapercibido.",
+      "sinkProblem": "La publicación falló el {{time}}: {{problem}}",
+      "sinkNothing": "Todavía no se ha entregado nada",
+      "sinkBehind": "Entregado hasta el #{{number}}; el más reciente es el #{{newest}}",
+      "sinkOk": "Funciona. #{{number}} entregado el {{time}}",
+      "sinkLog": "Registro",
+      "sinkWebhook": "Webhook"
+    },
     "title": "Registro de auditoría",
     "description": "Explore el registro de auditoría inmutable para cumplimiento y depuración.",
     "byConversation": "Por conversación",

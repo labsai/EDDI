@@ -2280,6 +2280,23 @@
     "grantHostsConflictReload": "从当前主机重新开始"
   },
   "audit": {
+    "checkpoints": {
+      "title": "已签名的检查点",
+      "on": "已开启",
+      "off": "已关闭",
+      "loadError": "无法加载检查点状态。",
+      "offHint": "当前不会写入新的检查点。有了检查点，任何持有公钥的人都能证明账本条目未被删除或替换。运维人员可通过 {{property}} 将其开启。",
+      "latest": "最新检查点：#{{number}}，{{time}}。覆盖的条目数：{{entries}}。",
+      "none": "尚未写入任何检查点。",
+      "interval": "间隔：{{interval}}。有新条目时会写入一个检查点。",
+      "notPublished": "未发布：检查点仅存在于此部署的数据库中，因此删除最新的检查点不会被察觉。",
+      "sinkProblem": "{{time}} 发布失败：{{problem}}",
+      "sinkNothing": "尚未送达任何内容",
+      "sinkBehind": "已送达至 #{{number}}；最新为 #{{newest}}",
+      "sinkOk": "运行正常。#{{number}} 已于 {{time}} 送达",
+      "sinkLog": "日志",
+      "sinkWebhook": "Webhook"
+    },
     "title": "审计日志",
     "description": "浏览不可变审计账本，用于合规和调试。",
     "byConversation": "按会话",
