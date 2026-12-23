@@ -2833,7 +2833,7 @@
       "throttledCount": "{{waiting}} wartend",
       "stopThrottled": "Durch ein Ratenlimit der Quelle oder des Embedding-Anbieters pausiert. Die restliche Arbeit wird später nachgeholt und nichts gilt deshalb als fehlgeschlagen. Eine vollständige Auflistung hat trotzdem Dokumente entfernt, die für die eingestellte Zahl von Läufen fehlten oder außerhalb eines geänderten Bereichs liegen",
       "stopThrottledUntil": "Durch ein Ratenlimit pausiert — die Quelle oder der Embedding-Anbieter nimmt ab {{time}} wieder Anfragen an. Die restliche Arbeit wird später nachgeholt und nichts gilt deshalb als fehlgeschlagen. Eine vollständige Auflistung hat trotzdem Dokumente entfernt, die für die eingestellte Zahl von Läufen fehlten oder außerhalb eines geänderten Bereichs liegen",
-      "stopBudgetUntil": "Am Tagesbudget der Quelle pausiert — es ist bis {{time}} aufgebraucht. Der Rest wartet in der Warteschlange, und nichts gilt deshalb als fehlgeschlagen",
+      "stopBudgetUntil": "An einem Budget pausiert, das bis {{time}} aufgebraucht ist. Eingereihte Dokumente warten bis dahin; noch nicht aufgelistete Dokumente erfasst eine spätere Auflistung (nach Zeitplan oder über „Jetzt ausführen“). Nichts gilt deshalb als fehlgeschlagen",
       "hoursMinutes": "{{hours}} Std. {{minutes}} Min.",
       "minutesSeconds": "{{minutes}} Min. {{seconds}} Sek.",
       "seconds": "{{seconds}} Sek.",

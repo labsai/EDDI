@@ -511,13 +511,13 @@ function stopReasonText(t: TFunction, reason: string, resumeAfter?: string | nul
           );
     }
     case "BUDGET_EXHAUSTED": {
-      // A daily budget (or the tenant's, checked again later) names when it can resume; a
+      // A budget with a day's window names when it can resume; a
       // run's own or a monthly ceiling names nothing: the next run takes the rest, or next month.
       const resume = resumeAfter ? Date.parse(resumeAfter) : NaN;
       return Number.isFinite(resume)
         ? t(
             "ragEditor.runs.stopBudgetUntil",
-            "Paused at the source's daily budget — it is spent until {{time}}. The rest waits in the queue and nothing is failed for it",
+            "Paused at a budget that is spent until {{time}}. Queued documents wait until then; documents not listed yet are picked up by a later listing (the schedule, or Run now). Nothing is failed for it",
             { time: formatUpcomingTime(resume) },
           )
         : t(

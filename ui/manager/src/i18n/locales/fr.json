@@ -2861,7 +2861,7 @@
       "throttledCount": "{{waiting}} en attente",
       "stopThrottled": "Mis en pause par une limite de débit de la source ou du fournisseur d’embeddings. Le travail restant est repris plus tard et rien n'échoue pour autant. Un listage complet a tout de même supprimé les documents absents pendant le nombre d’exécutions configuré, ou hors d’un périmètre modifié",
       "stopThrottledUntil": "Mis en pause par une limite de débit — la source ou le fournisseur d’embeddings accepte à nouveau les requêtes à partir de {{time}}. Le travail restant est repris plus tard et rien n'échoue pour autant. Un listage complet a tout de même supprimé les documents absents pendant le nombre d’exécutions configuré, ou hors d’un périmètre modifié",
-      "stopBudgetUntil": "En pause au budget quotidien de la source — il est épuisé jusqu'à {{time}}. Le reste attend dans la file, et rien n'est compté en échec pour autant",
+      "stopBudgetUntil": "En pause à un budget épuisé jusqu'à {{time}}. Les documents en file attendent jusque-là ; ceux qui ne sont pas encore répertoriés seront repris par un parcours ultérieur (selon la planification ou avec « Exécuter »). Rien n'est compté en échec pour autant",
       "hoursMinutes": "{{hours}} h {{minutes}} min",
       "minutesSeconds": "{{minutes}} min {{seconds}} s",
       "seconds": "{{seconds}} s",

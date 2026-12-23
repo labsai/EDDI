@@ -693,12 +693,13 @@ const BODY_KNOWLEDGE_BASES_RUNS = `- To answer "did the documents actually land?
 - A run with \`stopReason: THROTTLED\` was paused by a rate limit (embedding
   provider or source): not a failure, what is queued waits for a later run
   (\`documentsThrottled\` may be 0), and \`resumeAfter\` is when calls are taken
-  again (say the date unless it is today). A \`trigger: CONTINUATION\` run drains
+  again. A \`trigger: CONTINUATION\` run drains
   queued work.
   A FAILED run with an \`insufficient_quota\` error is billing, not a throttle.
   See docs/rag.md, "The work table".
 - \`stopReason: BUDGET_EXHAUSTED\`: a cost or Drive-unit ceiling: not a
-  failure; resumes at \`resumeAfter\`, monthly next month (UTC), else later.`;
+  failure. \`resumeAfter\` (monthly: next UTC month) frees budget; only
+  queued work resumes itself.`;
 
 const BODY_KNOWLEDGE_BASES_FILES = `- For a source of type \`upload\`, you can also list the files it holds.`;
 

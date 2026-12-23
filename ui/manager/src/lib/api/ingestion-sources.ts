@@ -212,7 +212,8 @@ export interface IngestionRun {
   /**
    * When the provider said it takes calls again, on a run with stop reason
    * `THROTTLED`; when the daily budget's day is over, on a run with stop reason
-   * `BUDGET_EXHAUSTED` (absent for a run's own ceiling).
+   * `BUDGET_EXHAUSTED` (absent for a run's own, a monthly or a tenant ceiling,
+   * even if the run also met a throttle).
    */
   resumeAfter?: string | null;
   /**
