@@ -1793,7 +1793,7 @@
       "libraryScopes": "Wer sieht, was der Agent speichert",
       "libraryScopeSelf": "Der Benutzer, nur über diesen Agenten",
       "libraryScopeGlobal": "Der Benutzer, über alle seine Agenten",
-      "libraryScopeTeam": "Ein Team (der Benutzer bestätigt jedes Dokument)",
+      "libraryScopeTeam": "Ein Team und Administratoren (der Benutzer bestätigt jedes einzelne)",
       "libraryScopesHint": "Ist nichts angekreuzt, gilt der Deployment-Standard (nur dieser Agent, sofern nicht gesetzt).",
       "libraryTeams": "Teambibliotheken, die er nutzen darf",
       "libraryTeamsHint": "Nur für Benutzer, die im Team sind. Damit der Agent Dokumente hinzufügen kann, kreuzen Sie oben auch die Team-Option an.",

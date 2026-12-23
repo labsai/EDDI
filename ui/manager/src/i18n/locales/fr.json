@@ -1811,7 +1811,7 @@
       "libraryScopes": "Qui voit ce que l’agent enregistre",
       "libraryScopeSelf": "L’utilisateur, uniquement via cet agent",
       "libraryScopeGlobal": "L’utilisateur, via tous ses agents",
-      "libraryScopeTeam": "Une équipe (l’utilisateur confirme chaque document)",
+      "libraryScopeTeam": "Une équipe et les administrateurs (l'utilisateur confirme chacun)",
       "libraryScopesHint": "Si rien n’est coché, la valeur du déploiement s’applique (cet agent uniquement sauf réglage contraire).",
       "libraryTeams": "Bibliothèques d’équipe qu’il peut utiliser",
       "libraryTeamsHint": "Uniquement pour les utilisateurs membres de l’équipe. Pour que l’agent ajoute des documents, cochez aussi l’option équipe ci-dessus.",

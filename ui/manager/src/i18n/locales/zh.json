@@ -1793,7 +1793,7 @@
       "libraryScopes": "谁可以看到代理保存的内容",
       "libraryScopeSelf": "用户，仅通过此代理",
       "libraryScopeGlobal": "用户，通过其所有代理",
-      "libraryScopeTeam": "团队（每份文档均由用户确认）",
+      "libraryScopeTeam": "团队和管理员（由用户逐一确认）",
       "libraryScopesHint": "若均未勾选，则使用部署默认值（未设置时仅此代理）。",
       "libraryTeams": "可使用的团队文档库",
       "libraryTeamsHint": "仅适用于团队成员。要让代理添加文档，还需勾选上方的团队选项。",

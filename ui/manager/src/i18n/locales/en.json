@@ -1835,7 +1835,7 @@
       "libraryScopes": "Who can see what the agent saves",
       "libraryScopeSelf": "The user, through this agent only",
       "libraryScopeGlobal": "The user, through all their agents",
-      "libraryScopeTeam": "A team (the user confirms each one)",
+      "libraryScopeTeam": "A team and administrators (the user confirms each one)",
       "libraryScopesHint": "With nothing checked the deployment default applies (this agent only, unless set).",
       "libraryTeams": "Team libraries it may use",
       "libraryTeamsHint": "Only for users who are in the team. To let the agent add documents, also check the team option above.",

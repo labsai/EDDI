@@ -76,7 +76,7 @@ export function LlmLibraryFields({ documents, set, readOnly, errorFor, fieldErro
       : scope === "global"
         ? t("llmEditor.documents.libraryScopeGlobal", "The user, through all their agents")
         : scope === "team"
-          ? t("llmEditor.documents.libraryScopeTeam", "A team (the user confirms each one)")
+          ? t("llmEditor.documents.libraryScopeTeam", "A team and administrators (the user confirms each one)")
           : scope;
 
   const hint = (text: string) => <p className="text-[10px] text-muted-foreground">{text}</p>;
