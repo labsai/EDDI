@@ -539,7 +539,7 @@ def s3_nats(infra, ctx):
 
 def s4_rolling(infra, ctx):
     """Rolling restart of all three nodes under continuous load through the LB. As on Kubernetes,
-    a stopping node leaves the LB shortly after its SIGTERM, inside its readiness grace (3 s).
+    a stopping node leaves the LB shortly after it reports not ready, inside its readiness grace (3 s).
     A turn sent straight to the node in that grace has to be answered."""
     agent = ctx["llm"]
     convs = [start_conv(LB, agent) for _ in range(5)]
@@ -569,11 +569,16 @@ def s4_rolling(infra, ctx):
         for i in range(3):
             stopping = threading.Thread(target=sh, args=("docker", "stop", "-t", "70", infra.node(i)))
             stopping.start()
-            time.sleep(1)  # the LB still routes here: these turns are served in the grace
-            infra.lb_without(i)
-            in_grace.append(say(NODES[i], grace_convs[i], "[s4-grace] hello", timeout=30)[0])
-            stopping.join()
-            sh("docker", "start", infra.node(i))
+            try:
+                # The grace starts with the SIGTERM, which readiness shows: a turn sent before it would prove nothing.
+                if not wait_until(lambda: http(NODES[i], "GET", "/q/health/ready", timeout=5)[0] != 200, 30, 0.1):
+                    raise RuntimeError(f"node {i + 1} still reports ready 30 s after docker stop")
+                time.sleep(0.5)  # the LB still routes here: these turns are served in the grace
+                infra.lb_without(i)
+                in_grace.append(say(NODES[i], grace_convs[i], "[s4-grace] hello", timeout=30)[0])
+            finally:
+                stopping.join()
+                sh("docker", "start", infra.node(i))
             infra.node_ready(i)
             infra.lb_without()
             time.sleep(5)
