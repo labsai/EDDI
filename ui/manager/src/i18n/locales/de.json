@@ -781,6 +781,23 @@
       "parameterAdd": "Modelleinstellung hinzufügen",
       "parameterPlaceholder": "z. B. baseUrl"
     },
+    "turn": {
+      "title": "Antwortzeit und Verbindungsabbrüche",
+      "deadline": "Längste Zeit für eine Antwort (Sekunden)",
+      "noLimit": "Keine Grenze",
+      "deadlineHint": "Wiederholungen, Kaskadenstufen und API-Aufrufe teilen sich dann diese Zeit. So antwortet der Agent noch, notfalls mit seiner Ersatzantwort, bevor ein Aufrufer aufgibt. Ein Aufrufer kann nur weniger verlangen. Eine gestreamte Modellantwort wird bisher nicht abgebrochen.",
+      "warnNoLimit": "0 oder weniger bedeutet keine Grenze. Lassen Sie das Feld stattdessen leer.",
+      "warnCapped": "Mehr als {{max}} Sekunden gelten als {{max}} Sekunden.",
+      "warnReserve": "Lässt dem Modell keine Zeit: Die Reserve für die Ersatzantwort ist genauso lang.",
+      "disconnect": "Wenn jemand geht, während die Antwort gestreamt wird",
+      "disconnectDefault": "Standard der Installation",
+      "disconnectFinish": "Antwort fertigstellen, damit sie bei der Rückkehr da ist",
+      "disconnectCancel": "Abbrechen und Nachricht samt Antwort verwerfen",
+      "disconnectHint": "Die Installation bricht die Antwort ab, sofern Ihr Betreiber das nicht geändert hat. Fertigstellen kostet die ganze Antwort, auch wenn sie niemand liest.",
+      "advanced": "Erweitert",
+      "reserve": "Reserve für die Ersatzantwort (Sekunden)",
+      "reserveHint": "Teil der Zeit oben. Kein Modell- oder API-Aufruf darf sie verwenden. Höchstens {{max}} Sekunden."
+    },
     "recallMostAccessed": "Meistgenutzte zuerst",
     "visibilityGroup": "Gruppe",
     "storedValueUnknown": "{{value}} (kein bekannter Wert)",

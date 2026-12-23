@@ -811,6 +811,23 @@
       "parameterAdd": "Add a model setting",
       "parameterPlaceholder": "e.g. baseUrl"
     },
+    "turn": {
+      "title": "Response time and disconnects",
+      "deadline": "Longest time for one answer (seconds)",
+      "noLimit": "No limit",
+      "deadlineHint": "Retries, cascade steps and API calls then share this time, so the agent still answers, if need be with its fallback, before a caller gives up. A caller can only ask for less. A streamed model answer is not cut off yet.",
+      "warnNoLimit": "0 or less means no limit. Leave the field empty instead.",
+      "warnCapped": "Longer than {{max}} seconds is treated as {{max}} seconds.",
+      "warnReserve": "Leaves no time for the model: the reserve for the fallback answer is just as long.",
+      "disconnect": "When someone leaves while the answer is streaming",
+      "disconnectDefault": "Deployment default",
+      "disconnectFinish": "Finish the answer, so it is there when they return",
+      "disconnectCancel": "Stop and discard the message and the answer",
+      "disconnectHint": "The deployment stops the answer unless your operator changed that. Finishing costs the full answer even if nobody reads it.",
+      "advanced": "Advanced",
+      "reserve": "Kept back for the fallback answer (seconds)",
+      "reserveHint": "Part of the time above. No model or API call may use it. At most {{max}} seconds."
+    },
     "recallMostAccessed": "Most Accessed",
     "visibilityGroup": "group",
     "storedValueUnknown": "{{value}} (not a known value)",

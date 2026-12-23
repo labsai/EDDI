@@ -80,6 +80,8 @@ export function NumberField({
   value,
   onChange,
   percent = false,
+  factor = percent ? 100 : 1,
+  describedBy,
   placeholder,
   min,
   max,
@@ -94,6 +96,10 @@ export function NumberField({
   onChange: (value: number | undefined) => void;
   /** Shows a 0..1 share as a percentage. */
   percent?: boolean;
+  /** Shown value = stored value × this (0.001 shows milliseconds as seconds). */
+  factor?: number;
+  /** Ids of further text that describes the field. */
+  describedBy?: string;
   /** The default, in the unit shown. */
   placeholder?: string;
   min?: number;
@@ -104,7 +110,6 @@ export function NumberField({
   testId: string;
 }) {
   const id = useId();
-  const factor = percent ? 100 : 1;
   const shown = value == null || Number.isNaN(value) ? "" : String(scaled(value, factor));
   const [text, setText] = useState(shown);
   // Follow the draft when it changes underneath, but not for the number just typed ("2.50").
@@ -129,7 +134,7 @@ export function NumberField({
         }}
         disabled={disabled}
         aria-invalid={!!error}
-        aria-describedby={[error && `${id}-error`, hint && `${id}-hint`].filter(Boolean).join(" ") || undefined}
+        aria-describedby={[error && `${id}-error`, hint && `${id}-hint`, describedBy].filter(Boolean).join(" ") || undefined}
         data-testid={testId}
       />
       {error && (

@@ -781,6 +781,23 @@
       "parameterAdd": "添加模型设置",
       "parameterPlaceholder": "例如 baseUrl"
     },
+    "turn": {
+      "title": "响应时间与断开连接",
+      "deadline": "单次回答的最长时间（秒）",
+      "noLimit": "无限制",
+      "deadlineHint": "重试、级联步骤和 API 调用将共享这段时间，因此智能体会在调用方放弃之前作答，必要时使用后备回答。调用方只能要求更短的时间。流式模型回答目前不会被中断。",
+      "warnNoLimit": "0 或更小表示无限制。请改为将该字段留空。",
+      "warnCapped": "超过 {{max}} 秒按 {{max}} 秒处理。",
+      "warnReserve": "没有给模型留出时间：为后备回答预留的时间同样长。",
+      "disconnect": "当有人在回答流式输出时离开",
+      "disconnectDefault": "部署默认值",
+      "disconnectFinish": "完成回答，以便其返回时可以看到",
+      "disconnectCancel": "停止并丢弃消息和回答",
+      "disconnectHint": "除非运维人员更改过，否则部署会停止回答。完成回答会产生全部费用，即使没有人阅读。",
+      "advanced": "高级",
+      "reserve": "为后备回答预留（秒）",
+      "reserveHint": "属于上述时间的一部分。任何模型或 API 调用都不能使用它。最多 {{max}} 秒。"
+    },
     "recallMostAccessed": "最常访问优先",
     "visibilityGroup": "群组",
     "storedValueUnknown": "{{value}}（未知的值）",

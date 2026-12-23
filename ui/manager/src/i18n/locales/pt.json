@@ -782,6 +782,23 @@
       "parameterAdd": "Adicionar uma configuração do modelo",
       "parameterPlaceholder": "ex.: baseUrl"
     },
+    "turn": {
+      "title": "Tempo de resposta e desconexões",
+      "deadline": "Tempo máximo para uma resposta (segundos)",
+      "noLimit": "Sem limite",
+      "deadlineHint": "Novas tentativas, etapas da cascata e chamadas de API passam a dividir esse tempo, e o agente ainda responde, se preciso com a resposta alternativa, antes que o chamador desista. Um chamador só pode pedir menos. Uma resposta do modelo em streaming ainda não é interrompida.",
+      "warnNoLimit": "0 ou menos significa sem limite. Deixe o campo vazio.",
+      "warnCapped": "Mais de {{max}} segundos é tratado como {{max}} segundos.",
+      "warnReserve": "Não deixa tempo para o modelo: a reserva para a resposta alternativa é igualmente longa.",
+      "disconnect": "Quando alguém sai enquanto a resposta está sendo transmitida",
+      "disconnectDefault": "Padrão da implantação",
+      "disconnectFinish": "Concluir a resposta, para que esteja lá quando a pessoa voltar",
+      "disconnectCancel": "Parar e descartar a mensagem e a resposta",
+      "disconnectHint": "A implantação interrompe a resposta, a menos que seu operador tenha mudado isso. Concluir custa a resposta inteira, mesmo que ninguém a leia.",
+      "advanced": "Avançado",
+      "reserve": "Reservado para a resposta alternativa (segundos)",
+      "reserveHint": "Parte do tempo acima. Nenhuma chamada de modelo ou API pode usá-lo. No máximo {{max}} segundos."
+    },
     "recallMostAccessed": "Mais acedido",
     "visibilityGroup": "grupo",
     "storedValueUnknown": "{{value}} (valor desconhecido)",

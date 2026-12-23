@@ -6,6 +6,7 @@ import { ConversationReviewSection } from "@/components/editors/conversation-rev
 import { RatingConfigSection } from "@/components/editors/rating-config-section";
 import { HealthConfigSection } from "@/components/editors/health-config-section";
 import { HitlOversightSection } from "@/components/editors/hitl-oversight-section";
+import { TurnBehaviourSection } from "@/components/editors/turn-behaviour-section";
 import { AgentFeedbackStrip } from "@/components/feedback/agent-feedback-strip";
 import { isImeComposing } from "@eddi/app-kit/lib/ime";
 import { RequestAccessPanel } from "@/components/workspaces/request-access-panel";
@@ -836,6 +837,7 @@ export function AgentDetailPage() {
     touched("memoryPolicy"),
     touched("sessionManagement"),
     touched("maxCostPerConversationUsd"),
+    touched("turnDeadlineMs", "turnDeadlineReserveMs", "streamingClientDisconnect"),
     touched("maxContinuations", "continuationInput"),
     touched("conversationReview"),
     touched("ratingConfig"),
@@ -1422,6 +1424,14 @@ export function AgentDetailPage() {
 
       {/* Spend limits */}
       <LimitsSection key={`limits-${id}-${resolvedVersion}`} agent={doc} onChange={editAgent} disabled={sectionsDisabled} modified={touched("maxCostPerConversationUsd")} onValidityChange={setCeilingInvalid} />
+
+      {/* Turn deadline and what a disconnect does */}
+      <TurnBehaviourSection
+        agent={doc}
+        onChange={editAgent}
+        disabled={sectionsDisabled}
+        modified={touched("turnDeadlineMs", "turnDeadlineReserveMs", "streamingClientDisconnect")}
+      />
 
       {/* Self-continuation */}
       <ContinuationSection

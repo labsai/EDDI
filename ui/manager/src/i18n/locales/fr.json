@@ -782,6 +782,23 @@
       "parameterAdd": "Ajouter un réglage du modèle",
       "parameterPlaceholder": "p. ex. baseUrl"
     },
+    "turn": {
+      "title": "Temps de réponse et déconnexions",
+      "deadline": "Durée maximale d'une réponse (secondes)",
+      "noLimit": "Sans limite",
+      "deadlineHint": "Les nouvelles tentatives, les étapes de cascade et les appels d'API se partagent alors ce temps : l'agent répond encore, au besoin par sa réponse de repli, avant que l'appelant n'abandonne. Un appelant peut seulement demander moins. Une réponse du modèle en streaming n'est pas encore interrompue.",
+      "warnNoLimit": "0 ou moins signifie aucune limite. Laissez plutôt le champ vide.",
+      "warnCapped": "Au-delà de {{max}} secondes, la valeur est ramenée à {{max}} secondes.",
+      "warnReserve": "Ne laisse aucun temps au modèle : la réserve pour la réponse de repli est aussi longue.",
+      "disconnect": "Si la personne part pendant la diffusion de la réponse",
+      "disconnectDefault": "Valeur par défaut du déploiement",
+      "disconnectFinish": "Terminer la réponse, pour qu'elle soit là à son retour",
+      "disconnectCancel": "Arrêter et abandonner le message et la réponse",
+      "disconnectHint": "Le déploiement arrête la réponse, sauf si votre opérateur a modifié ce réglage. La terminer coûte la réponse entière, même si personne ne la lit.",
+      "advanced": "Avancé",
+      "reserve": "Temps réservé à la réponse de repli (secondes)",
+      "reserveHint": "Fait partie du temps ci-dessus. Aucun appel de modèle ou d'API ne peut l'utiliser. {{max}} secondes au maximum."
+    },
     "recallMostAccessed": "Plus consulté",
     "visibilityGroup": "Groupe",
     "storedValueUnknown": "{{value}} (valeur inconnue)",

@@ -105,6 +105,12 @@ export interface Agent {
    * Absent (or 0) = off. 0..10000. See docs/long-jobs.md.
    */
   maxContinuations?: number;
+  /** Wall-clock budget of one turn in ms. Absent or not positive: no limit; capped at 600000. */
+  turnDeadlineMs?: number;
+  /** Part of `turnDeadlineMs` kept for the fallback answer. Absent or negative: 1500; capped at 60000. */
+  turnDeadlineReserveMs?: number;
+  /** `cancel` or `finish`; absent follows `eddi.streaming.cancel-on-client-disconnect`. */
+  streamingClientDisconnect?: string;
   /**
    * The literal user input of every continuation turn — never a template.
    * Absent = empty input. At most 4096 characters.
