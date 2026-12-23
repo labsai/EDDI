@@ -39,6 +39,7 @@ import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.engine.model.Deployment.Environment;
 import ai.labs.eddi.engine.model.InputData;
 import ai.labs.eddi.engine.runtime.IAgentFactory;
+import ai.labs.eddi.engine.security.EmailApprovalGate;
 import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.engine.tenancy.QuotaRefusal;
 import ai.labs.eddi.utils.LogSanitizer;
@@ -506,6 +507,7 @@ public class MemberTurnExecutor {
         if (gc.getOrigin() != null) {
             context.put(TurnOrigin.CONTEXT_KEY, new Context(Context.ContextType.string, gc.getOrigin()));
         }
+        EmailApprovalGate.putGate(context, gc.getEmailApprovalGate());
         // Share discussion attachments with this member on its first turn: grant the
         // member conversation access to group-owned blobs and inject attachment_*.
         // Later phases rely on extraction-in-history and the readAttachment tool.
@@ -980,6 +982,8 @@ public class MemberTurnExecutor {
         if (gc.getOrigin() != null) {
             groupContext.put(TurnOrigin.CONTEXT_KEY, new Context(Context.ContextType.string, gc.getOrigin()));
         }
+        // And its email approval gate, so the start turn's calls are gated too.
+        EmailApprovalGate.putGate(groupContext, gc.getEmailApprovalGate());
         // A discussion an A2A peer's conversation delegated: its members are peer
         // conversations, so they get no document library.
         if (gc.isA2aPeer()) {
@@ -1041,6 +1045,21 @@ public class MemberTurnExecutor {
                                                      DiscussionPhase phase, TranscriptEntryType entryType,
                                                      String targetAgentId, String costKey,
                                                      GroupConversationService.MemberTurnCancellation cancellation) {
+        return tryResolveMemberToolPause(member, gc, convId, timeoutSeconds, phaseIdx, phase, entryType, targetAgentId, costKey, cancellation, 0);
+    }
+
+    /**
+     * As above, for a caller that stores the discussion for the last time right
+     * after: a resume that times out is asked to stop and gets up to
+     * {@code drainSeconds} to settle, so that its spend and the agents it created
+     * are booked before that write. 0 does not wait: a phase turn's discussion
+     * lives on and is written again.
+     */
+    TranscriptEntry tryResolveMemberToolPause(GroupMember member, GroupConversation gc, String convId,
+                                              int timeoutSeconds, int phaseIdx,
+                                              DiscussionPhase phase, TranscriptEntryType entryType,
+                                              String targetAgentId, String costKey,
+                                              GroupConversationService.MemberTurnCancellation cancellation, int drainSeconds) {
         LOGGER.infof("Member agent '%s' TOOL_CALL-paused during group discussion %s (phase %d) — "
                 + "auto-rejecting the gated tool call(s) (system:group) and resuming for a tool-less answer",
                 LogSanitizer.sanitize(member.agentId()), LogSanitizer.sanitize(gc.getId()), phaseIdx);
@@ -1119,6 +1138,9 @@ public class MemberTurnExecutor {
             }
             LOGGER.warnf("Graceful tool-pause resume did not complete within %ds for member '%s' (conv %s) — falling back to SKIP+cancel",
                     timeoutSeconds, member.agentId(), convId);
+            if (drainSeconds > 0) {
+                stopAndDrain(member, convId, resumeFuture, drainSeconds);
+            }
             return null;
         } catch (Exception e) {
             if (cancellation != null && cancellation.isCancelled()) {
@@ -1171,6 +1193,36 @@ public class MemberTurnExecutor {
 
         return signingGuard.sign(gc, new TranscriptEntry(member.agentId(), member.displayName(), response,
                 phaseIdx, phase.name(), entryType, Instant.now(), null, targetAgentId));
+    }
+
+    /** Asks a timed-out resume to stop and waits, bounded, for it to be booked. */
+    private void stopAndDrain(GroupMember member, String convId, CompletableFuture<SimpleConversationMemorySnapshot> resumeFuture,
+                              int drainSeconds) {
+        try {
+            conversationService.cancelConversation(convId, ControlSignal.CANCEL_GRACEFUL, "system:group");
+        } catch (Exception e) {
+            LOGGER.debugf("Could not cancel the timed-out resume of member %s: %s", LogSanitizer.sanitize(member.agentId()),
+                    LogSanitizer.sanitize(e.getMessage()));
+        }
+        try {
+            resumeFuture.get(drainSeconds, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (ExecutionException | TimeoutException e) {
+            LOGGER.debugf("The timed-out resume of member %s had not stopped when its discussion was stored",
+                    LogSanitizer.sanitize(member.agentId()));
+        }
+    }
+
+    /**
+     * Rejects the gated tool call a follow-up turn paused on; see
+     * {@link #tryResolveMemberToolPause}. The follow-up stores the discussion right
+     * after, so a resume that times out is drained first.
+     */
+    public TranscriptEntry rejectFollowUpToolPause(GroupMember member, GroupConversation gc, String convId, int timeoutSeconds,
+                                                   DiscussionPhase phase) {
+        return tryResolveMemberToolPause(member, gc, convId, timeoutSeconds, -1, phase, TranscriptEntryType.FOLLOW_UP, null,
+                member.agentId(), null, Math.max(1, Math.min(RETRY_DRAIN_SECONDS, timeoutSeconds)));
     }
 
     /**
@@ -1300,19 +1352,19 @@ public class MemberTurnExecutor {
             // gc.getId() names where the shared attachments' storageRefs came from: the
             // child accepts a reference only if this discussion can read it.
             // The child discussion is created on this thread, which runs no turn: the
-            // parent's taint is bound for it explicitly.
+            // parent's taint and its email approval gate are bound for it explicitly.
             int childTurns = claimedTurns != null ? claimedTurns : 0;
             // A GROUP member shares nothing itself, so every member's share counts.
             GroupAttachmentBinder.ShareHops hops = GroupAttachmentBinder.shareHops(gc, null);
             try {
                 subConversation = A2AConversations.callAsPeerDiscussion(gc.isA2aPeer(), () -> TurnOrigin.callWith(gc.getOrigin(),
-                        () -> hops == null
+                        () -> EmailApprovalGate.callWithDiscussionGate(gc.getEmailApprovalGate(), () -> hops == null
                                 ? groupConversationService.discussNested(subGroupId, input, gc.getUserId(), nextDepth, null,
                                         attachments, remainingBudget, gc.getId(), parentToken, claimedTurns)
                                 // The files this discussion was handed keep their hop state in its sub-groups.
                                 : groupConversationService.discussNested(subGroupId, input, gc.getUserId(), nextDepth, null,
                                         attachments, remainingBudget, gc.getId(), parentToken, claimedTurns,
-                                        hops.depth(), hops.max())));
+                                        hops.depth(), hops.max()))));
                 childTurns = subConversation.legTurnsUsed();
             } catch (GroupDepthExceededException | GroupMembersUnresolvableException
                     | GroupConversationService.NestedGroupNotFoundException e) {

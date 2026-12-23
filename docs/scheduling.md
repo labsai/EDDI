@@ -396,6 +396,8 @@ schedule is tainted) gets the fail-closed gate, and so does one such a request e
 no armed gate; a `persistent` schedule whose conversation does not record its gate moves to a
 new conversation under it. See
 [Email Integration → the approval gate of a target](email-integration.md#the-approval-gate-of-a-target).
+A team cadence a mail-tainted request adds or edits carries the same gate, and hands it to every
+discussion it starts: their members' tool calls and rule-driven calls do not run.
 
 ### Who Can See and Manage a Schedule
 

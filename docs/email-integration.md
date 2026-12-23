@@ -769,7 +769,7 @@ starts or continues is tainted too:
 | `POST /agents/{id}/start`, `POST /agents/{conversationId}` (and the streaming, `/v1` and A2A variants); MCP `chat_with_agent`, `create_conversation`, `talk_to_agent`, `chat_managed` | the conversation, for good |
 | `POST`/`PUT /schedulestore/schedules`; MCP `create_schedule` | the schedule (`metadata.turnOrigin`), so every fire runs tainted; an edit never removes a stored taint. The schedule also gets the fail-closed email approval gate (`metadata.emailApprovalGate`, see [the approval gate](#the-approval-gate-of-a-target)) |
 | `POST …/schedules/{id}/fire`, the dead-letter retry and dismissal, enabling a schedule; MCP `fire_schedule_now`, `retry_failed_schedule` | the fire, and the schedule itself (setting `metadata.turnOrigin` alone, so a concurrent edit is kept; only once the fire, retry or enable is allowed, so a refused one changes nothing); a fire also takes the taint of the stored row it claimed |
-| team cadences and lesson-consolidation schedules; MCP `create_team_cadence`, `schedule_lesson_consolidation` | the schedule, so its discussions start tainted |
+| team cadences and lesson-consolidation schedules; MCP `create_team_cadence`, `schedule_lesson_consolidation` | the schedule, so its discussions start tainted. A team cadence also gets the fail-closed email approval gate, which its discussions hand to every member (see [the approval gate](#the-approval-gate-of-a-target)); a lesson consolidation calls no tools and needs none |
 | `POST /groups/{id}/conversations` (and streaming); MCP `discuss_with_group`, `start_group_discussion` | the discussion and every member conversation |
 | a continuation or a follow-up of an existing discussion; MCP `continue_group_discussion`, `followup_with_member` | the discussion from then on, and every member turn, also of members an untainted round started |
 | agent test runs; MCP `run_agent_tests` | every test conversation of the run |
@@ -967,6 +967,24 @@ everything the one before it does.
   started before the gate was set) starts a new conversation under the gate on its next fire, without carrying the old
   one's properties. Under a sender role's tool ceiling `create_schedule` is refused outright (see
   [sender roles](#sender-roles)).
+- **A team cadence.** A cadence a mail-tainted request adds (`POST /groupstore/groups/{id}/workspace/cadences`, MCP
+  `create_team_cadence`) is stored with the same fail-closed gate, and so is an existing cadence whose schedule such a
+  request edits. Every discussion the cadence starts carries the gate (`emailApprovalGate` on the group conversation,
+  next to `origin`) and hands it to the start and to every turn of each member conversation, to follow-ups, to a leg
+  resumed after a pause and to the discussions of nested groups. A gate that cannot be read fails closed.
+  **In a group this means refused, not paused:** no person decides a member's tool call, so the group rejects it at once
+  and the member answers without the tool (one that asks for another gated tool instead is skipped, and a follow-up to
+  it fails); rule-driven calls are refused as anywhere else. A cadence added by mail
+  therefore runs as a discussion without tools. To let it work with tools, delete it and have a person add it again. An
+  action a phase runs on a result a person approved (`onApproved`) still runs.
+  **While servers are updated one by one,** a server from before this rule still fires such a cadence without the gate:
+  the stored gate is unknown to it. Switch cadences added by mail off until every server runs the new version, and before
+  going back to an older one. An older server also refuses to resume, continue or follow up a discussion the new version
+  has saved, gated or not, because it would drop what it does not know. Nothing is lost: a server on the new version
+  still serves it, so finish the upgrade, or keep one new server for those discussions.
+  **Cost of a follow-up that runs out of time:** the group waits a few seconds for the rejected call's turn to end. What
+  that turn spends after the wait is in the member conversation, but not in the discussion's cost or the team budget; the
+  server logs that the turn did not finish in time.
 
 ### Waiting before the agent runs
 
