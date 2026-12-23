@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  attachmentLimitsAreFor,
   attachmentSizeProblem,
   currentAttachmentLimits,
   DEFAULT_ATTACHMENT_LIMITS,
@@ -185,5 +186,60 @@ describe("watchDocument", () => {
     });
     expect(isBeingRead("queued")).toBe(true);
     expect(isBeingRead("ready")).toBe(false);
+  });
+});
+
+describe("another API server", () => {
+  it("forgets the old server's answer, and asks again", async () => {
+    attachmentLimitsAreFor("https://a.example");
+    await loadAttachmentLimits(async () => LARGE);
+    attachmentLimitsAreFor("https://a.example");
+    expect(currentAttachmentLimits().known).toBe(true);
+    attachmentLimitsAreFor("https://b.example");
+    expect(currentAttachmentLimits()).toEqual(DEFAULT_ATTACHMENT_LIMITS);
+    const fetcher = vi.fn(async () => LARGE);
+    await loadAttachmentLimits(fetcher);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a load under way for the same server", async () => {
+    attachmentLimitsAreFor("https://c.example");
+    let answer: (value: unknown) => void = () => {};
+    const first = loadAttachmentLimits(() => new Promise((resolve) => (answer = resolve)));
+    attachmentLimitsAreFor("https://c.example");
+    answer(LARGE);
+    expect((await first).known).toBe(true);
+  });
+
+  it("answers a caller still waiting on the old server with the new one's limits", async () => {
+    attachmentLimitsAreFor("https://d.example");
+    let answer: (value: unknown) => void = () => {};
+    let calls = 0;
+    const fetcher = () => {
+      calls += 1;
+      return calls === 1 ? new Promise((resolve) => (answer = resolve)) : Promise.resolve({ ...LARGE, maxPerTurn: 9 });
+    };
+    const waiting = loadAttachmentLimits(fetcher);
+    attachmentLimitsAreFor("https://e.example");
+    answer(LARGE);
+    expect((await waiting).maxPerTurn).toBe(9);
+  });
+});
+
+describe("a server that no longer has the limits route", () => {
+  it("drops the answer it gave before", async () => {
+    vi.useFakeTimers();
+    await loadAttachmentLimits(async () => LARGE);
+    vi.advanceTimersByTime(6 * 60_000);
+    await loadAttachmentLimits(() => Promise.reject(Object.assign(new Error("gone"), { status: 404 })));
+    expect(currentAttachmentLimits()).toEqual(DEFAULT_ATTACHMENT_LIMITS);
+  });
+});
+
+describe("the request body a server takes", () => {
+  it("reads it where the server reports it", () => {
+    expect(parseAttachmentLimits({ ...LARGE, maxJsonBodyBytes: 29 * MB })?.maxJsonBodyBytes).toBe(29 * MB);
+    expect(parseAttachmentLimits(LARGE)?.maxJsonBodyBytes).toBeUndefined();
+    expect(parseAttachmentLimits({ ...LARGE, maxJsonBodyBytes: 0 })?.maxJsonBodyBytes).toBeUndefined();
   });
 });

@@ -96,20 +96,20 @@ describe("adding a file by link", () => {
       }),
     );
     renderWithProviders(<ChatPanel />);
-    fireEvent.click(await screen.findByRole("button", { name: "Add PDF by link" }));
-    const field = screen.getByLabelText("Link to the file");
+    fireEvent.click(await screen.findByTestId("attach-link-btn"));
+    const field = await screen.findByTestId("attach-link-input");
     await waitFor(() => expect(field).toHaveFocus());
 
     fireEvent.change(field, { target: { value: "report.pdf" } });
     fireEvent.keyDown(field, { key: "Enter" });
-    expect(screen.getByRole("alert")).toHaveTextContent("Enter a full link");
+    expect(field).toHaveAttribute("aria-invalid", "true");
     expect(bodies).toHaveLength(0);
 
     fireEvent.change(field, { target: { value: "https://files.example/report.pdf" } });
     fireEvent.keyDown(field, { key: "Enter" });
     await waitFor(() => expect(bodies).toEqual([{ url: "https://files.example/report.pdf" }]));
     expect(screen.queryByTestId("attach-link-form")).not.toBeInTheDocument();
-    await screen.findByRole("button", { name: "Remove report.pdf" });
+    await screen.findByTestId("attachment-remove");
   });
 
   it("closes on Escape and returns the focus", async () => {
@@ -117,7 +117,7 @@ describe("adding a file by link", () => {
     renderWithProviders(<ChatPanel />);
     const button = await screen.findByTestId("attach-link-btn");
     fireEvent.click(button);
-    fireEvent.keyDown(screen.getByTestId("attach-link-input"), { key: "Escape" });
+    fireEvent.keyDown(await screen.findByTestId("attach-link-input"), { key: "Escape" });
     expect(screen.queryByTestId("attach-link-form")).not.toBeInTheDocument();
     expect(button).toHaveFocus();
   });
@@ -203,7 +203,7 @@ describe("chips", () => {
     const onRemove = vi.fn();
     renderWithProviders(<PendingAttachmentChip att={{ id: "1", file, status: "uploading", progress: 1 }} onRemove={onRemove} />);
     expect(screen.getByTestId("attachment-status")).toHaveTextContent("Storing on the server…");
-    fireEvent.click(screen.getByRole("button", { name: "Cancel report.pdf" }));
+    fireEvent.click(screen.getByTestId("attachment-cancel"));
     expect(onRemove).toHaveBeenCalledTimes(1);
   });
 
@@ -229,9 +229,9 @@ describe("chips", () => {
     },
   });
 
-  it("shows where the reading of a large document stands, instead of 'not sent'", () => {
+  it("shows where the reading of a large document stands, instead of 'not sent'", async () => {
     renderWithProviders(<MessageAttachments attachments={[toSentAttachment(ready("unavailable"))]} />);
-    expect(screen.getByTestId("document-reading")).toHaveTextContent("This server cannot read it");
+    expect(await screen.findByTestId("document-reading")).toHaveTextContent("This server cannot read it");
     expect(screen.queryByTestId("attachment-not-forwarded")).not.toBeInTheDocument();
   });
 
@@ -250,7 +250,7 @@ describe("chips", () => {
         }),
       );
       renderWithProviders(<MessageAttachments attachments={[toSentAttachment(ready("queued"))]} />);
-      const note = screen.getByTestId("document-reading");
+      const note = await screen.findByTestId("document-reading");
       expect(note).toHaveTextContent("Waiting to be read");
       await vi.advanceTimersByTimeAsync(3_500);
       await waitFor(() => expect(note).toHaveTextContent("Being read · 300 of 1200 pages"));
@@ -261,5 +261,23 @@ describe("chips", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("while the conversation is still being created", () => {
+  it("counts as uploading, so nothing can be sent without the file", async () => {
+    let created: (id: string) => void = () => {};
+    const ensure = () => new Promise<string>((resolve) => (created = resolve));
+    server.use(
+      http.post("*/conversations/conv9/attachments", () =>
+        HttpResponse.json({ storageRef: "r9", fileName: "a.txt", conversationId: "conv9" }, { status: 201 }),
+      ),
+    );
+    const { result } = renderHook(() => useAttachmentStaging(null, ensure));
+    act(() => void result.current.stageFiles([new File(["x"], "a.txt", { type: "text/plain" })]));
+    expect(result.current.isUploading).toBe(true);
+    await act(async () => created("conv9"));
+    await waitFor(() => expect(result.current.hasReadyAttachment).toBe(true));
+    expect(result.current.isUploading).toBe(false);
   });
 });

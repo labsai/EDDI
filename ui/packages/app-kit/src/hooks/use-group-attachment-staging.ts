@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
-import { currentAttachmentLimits } from "@eddi/core";
+import { currentAttachmentLimits, loadAttachmentLimits } from "@eddi/core";
+import { fetchAttachmentLimits } from "../lib/api/attachments";
 import { useAttachmentLimits } from "./use-attachment-limits";
 import {
   MAX_GROUP_ATTACHMENTS,
@@ -25,6 +26,12 @@ export interface PendingGroupAttachment extends GroupAttachmentRef {
   id: string;
   sizeBytes: number;
 }
+
+/** Room the server itself leaves for the rest of a request around inline files. */
+const ENVELOPE_BYTES = 1024 * 1024;
+
+/** What a file takes as base64 in a JSON body. */
+const encodedBytes = (size: number) => 4 * Math.ceil(size / 3);
 
 /**
  * Read a File as bare base64 — no `data:` prefix, which is what the backend's
@@ -141,6 +148,9 @@ export function useGroupAttachmentStaging(enabled: boolean): GroupAttachmentStag
         t("groups.attachmentLimit", "At most {{max}} attachments per discussion", {
           max: MAX_GROUP_ATTACHMENTS,
         });
+      // The server's limits decide what one request can carry; a pick may beat
+      // the answer.
+      if (!currentAttachmentLimits().known) await loadAttachmentLimits(fetchAttachmentLimits);
       const staged = stagedRef.current;
       const room = MAX_GROUP_ATTACHMENTS - staged.length;
       if (room <= 0) {
@@ -166,6 +176,11 @@ export function useGroupAttachmentStaging(enabled: boolean): GroupAttachmentStag
       // The per-file cap alone is not enough: this endpoint takes the bytes
       // inline, so fifty legal files still become one enormous base64 body.
       let stagedBytes = staged.reduce((sum, a) => sum + a.sizeBytes, 0);
+      // The server's own ceiling on the request, where it says: base64 is a
+      // third larger than the files.
+      const bodyLimit = currentAttachmentLimits().maxJsonBodyBytes;
+      const encodedBudget = bodyLimit ? bodyLimit - ENVELOPE_BYTES : Infinity;
+      let stagedEncoded = staged.reduce((sum, a) => sum + encodedBytes(a.sizeBytes), 0);
       // One message per selection, however many files miss out.
       let reportedBudget = false;
       for (const file of fresh) {
@@ -179,7 +194,7 @@ export function useGroupAttachmentStaging(enabled: boolean): GroupAttachmentStag
           );
           continue;
         }
-        if (stagedBytes + file.size > MAX_GROUP_ATTACHMENTS_TOTAL_BYTES) {
+        if (stagedBytes + file.size > MAX_GROUP_ATTACHMENTS_TOTAL_BYTES || stagedEncoded + encodedBytes(file.size) > encodedBudget) {
           // Skip THIS file and keep going: a later, smaller one may still fit
           // inside the remaining budget, and dropping it too would be arbitrary.
           if (!reportedBudget) {
@@ -201,6 +216,7 @@ export function useGroupAttachmentStaging(enabled: boolean): GroupAttachmentStag
             sizeBytes: file.size,
           });
           stagedBytes += file.size;
+          stagedEncoded += encodedBytes(file.size);
         } catch {
           toast.error(
             t("groups.attachmentReadFailed", "Could not read {{name}}", { name: file.name }),

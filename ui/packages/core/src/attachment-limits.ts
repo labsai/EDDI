@@ -20,6 +20,8 @@ export interface AttachmentLimits {
   largeMimeTypes: readonly string[];
   /** Whether a file can be added by link (`POST …/attachments/from-url`). */
   urlUploads: boolean;
+  /** Largest request body an endpoint taking files inline (base64 in JSON) accepts; absent where not reported. */
+  maxJsonBodyBytes?: number;
   /** False while these are the defaults rather than the server's answer. */
   known: boolean;
 }
@@ -52,6 +54,7 @@ export function parseAttachmentLimits(raw: unknown): AttachmentLimits | null {
       ? body.largeMimeTypes.filter((m): m is string => typeof m === "string")
       : [],
     urlUploads: body.urlUploads === true,
+    ...(size(body.maxJsonBodyBytes) ? { maxJsonBodyBytes: body.maxJsonBodyBytes as number } : {}),
     known: true,
   };
 }
@@ -64,6 +67,8 @@ let current = DEFAULT_ATTACHMENT_LIMITS;
 let nextLoadAt = 0;
 let inFlight: Promise<AttachmentLimits> | null = null;
 let generation = 0;
+/** The API base URL the answer belongs to, once a host has said. */
+let server: string | undefined;
 const listeners = new Set<() => void>();
 
 /** The limits as last reported, or the defaults. */
@@ -84,20 +89,35 @@ export function loadAttachmentLimits(fetcher: () => Promise<unknown>): Promise<A
   if (inFlight) return inFlight;
   if (Date.now() < nextLoadAt) return Promise.resolve(current);
   const mine = generation;
-  const load = fetcher()
-    .then(parseAttachmentLimits, () => null)
+  let routeGone = false;
+  const load: Promise<AttachmentLimits> = fetcher()
+    .then(parseAttachmentLimits, (error: unknown) => {
+      routeGone = (error as { status?: number } | null)?.status === 404;
+      return null;
+    })
     .then((loaded) => {
-      if (mine !== generation) return current;
+      // Forgotten meanwhile (another server): a caller still waiting gets that one's answer.
+      if (mine !== generation) return loadAttachmentLimits(fetcher);
       inFlight = null;
       nextLoadAt = Date.now() + (loaded ? FRESH_MS : RETRY_MS);
       if (loaded) {
         current = loaded;
+        listeners.forEach((listener) => listener());
+      } else if (routeGone && current.known) {
+        // Rolled back to a server without the route: what it used to allow no longer holds.
+        current = DEFAULT_ATTACHMENT_LIMITS;
         listeners.forEach((listener) => listener());
       }
       return current;
     });
   inFlight = load;
   return load;
+}
+
+/** Say which API server the page talks to now: another one's answer is forgotten. */
+export function attachmentLimitsAreFor(baseUrl: string): void {
+  if (server !== undefined && server !== baseUrl) resetAttachmentLimits();
+  server = baseUrl;
 }
 
 /** Forget what the server said (tests; another server). */

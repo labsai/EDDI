@@ -20,6 +20,7 @@ import { ChatProvider, useChatState } from "@/store/chat-store";
 import {
   uploadAttachment,
   deleteAttachment,
+  attachmentLimitsAreFor,
   fetchAttachmentLimits,
   resetAttachmentLimits,
   uploadAttachmentFromUrl,
@@ -891,5 +892,123 @@ describe("ChatInput — large files, links and the server's limits", () => {
     const chip = await screen.findByTestId("attachment-chip");
     await waitFor(() => expect(chip).toHaveTextContent("Waiting to be read"));
     expect(screen.queryByTestId("attachment-warn")).not.toBeInTheDocument();
+  });
+
+  /** Limits that answer only when the test says so. */
+  function heldLimits() {
+    let answer: (v: object) => void = () => {};
+    vi.mocked(fetchAttachmentLimits).mockReturnValue(new Promise((resolve) => (answer = resolve)) as never);
+    return (over: object = {}) => act(async () => answer({ ...LIMITS, ...over }));
+  }
+  const typeAndEnter = (text: string) => {
+    const input = screen.getByTestId("chat-input");
+    fireEvent.change(input, { target: { value: text } });
+    fireEvent.keyDown(input, { key: "Enter" });
+  };
+
+  it("does not send while a picked file still waits for the limits", async () => {
+    const answer = heldLimits();
+    const { onSend } = renderInput({ conversationId: "conv-1" });
+    pick(sized("scan.pdf", 25 * MB));
+    expect(screen.getByTestId("attachment-chip-uploading")).toHaveTextContent("scan.pdf");
+    typeAndEnter("see the file");
+    expect(onSend).not.toHaveBeenCalled();
+    expect(screen.getByTestId("chat-send")).toBeDisabled();
+
+    await answer();
+    await screen.findByTestId("attachment-chip");
+    typeAndEnter("see the file");
+    expect(onSend).toHaveBeenCalledWith("see the file", false);
+  });
+
+  it("lets the message go once a waiting file is cancelled, and never uploads it", async () => {
+    const answer = heldLimits();
+    const { onSend } = renderInput({ conversationId: "conv-1" });
+    pick(sized("scan.pdf", 25 * MB));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel scan.pdf" }));
+    typeAndEnter("without it");
+    expect(onSend).toHaveBeenCalledWith("without it", false);
+    await answer();
+    expect(uploadAttachment).not.toHaveBeenCalled();
+  });
+
+  it("drops a waiting file when another conversation is opened", async () => {
+    const answer = heldLimits();
+    const onSend = vi.fn();
+    const tree = (conversationId: string) => (
+      <ChatProvider>
+        <ChatInput onSend={onSend} conversationId={conversationId} />
+      </ChatProvider>
+    );
+    const { rerender } = render(tree("conv-1"));
+    pick(sized("scan.pdf", 25 * MB));
+    rerender(tree("conv-2"));
+    // Gone at once, although the server has not answered yet.
+    expect(screen.queryByTestId("attachment-chip-uploading")).not.toBeInTheDocument();
+    typeAndEnter("in the new one");
+    expect(onSend).toHaveBeenCalledWith("in the new one", false);
+    await answer();
+    expect(uploadAttachment).not.toHaveBeenCalled();
+  });
+
+  it("lets the message go once a waiting file is refused", async () => {
+    const answer = heldLimits();
+    const { onSend } = renderInput({ conversationId: "conv-1" });
+    pick(sized("film.mp4", 25 * MB, "video/mp4"));
+    await answer();
+    expect(screen.queryByTestId("attachment-chip-uploading")).not.toBeInTheDocument();
+    typeAndEnter("without it");
+    expect(onSend).toHaveBeenCalledWith("without it", false);
+  });
+
+  it("counts other picks made while one waits, and keeps to the cap", async () => {
+    const answer = heldLimits();
+    renderInput({ conversationId: "conv-1" });
+    pick(sized("a.pdf", 25 * MB), sized("b.pdf", 25 * MB), sized("c.pdf", 25 * MB));
+    pick(sized("d.pdf", 25 * MB), sized("e.pdf", 25 * MB), sized("f.pdf", 25 * MB));
+    await answer({ maxPerTurn: 4 });
+    await waitFor(() => expect(screen.getAllByTestId("attachment-chip")).toHaveLength(4));
+    expect(uploadAttachment).toHaveBeenCalledTimes(4);
+    // The earlier pick keeps its files.
+    expect(vi.mocked(uploadAttachment).mock.calls.map((c) => (c[1] as File).name)).toEqual(["a.pdf", "b.pdf", "c.pdf", "d.pdf"]);
+  });
+
+  it("counts a file that needed no wait against the one that waits", async () => {
+    const answer = heldLimits();
+    renderInput({ conversationId: "conv-1" });
+    pick(sized("big.pdf", 25 * MB), sized("bigger.pdf", 26 * MB));
+    pick(pdf("small.pdf"));
+    await answer({ maxPerTurn: 2 });
+    await waitFor(() => expect(screen.getAllByTestId("attachment-chip")).toHaveLength(2));
+    expect(uploadAttachment).toHaveBeenCalledTimes(2);
+  });
+
+  it("closes an open link form while a turn runs or the composer is disabled", async () => {
+    const onSend = vi.fn();
+    const tree = (disabled: boolean) => (
+      <ChatProvider>
+        <ChatInput onSend={onSend} conversationId="conv-1" disabled={disabled} />
+      </ChatProvider>
+    );
+    const { rerender } = render(tree(false));
+    fireEvent.click(await screen.findByTestId("attach-link-btn"));
+    await screen.findByTestId("attach-link-form");
+    rerender(tree(true));
+    expect(screen.queryByTestId("attach-link-form")).not.toBeInTheDocument();
+    rerender(tree(false));
+    expect(screen.queryByTestId("attach-link-form")).not.toBeInTheDocument();
+    expect(uploadAttachmentFromUrl).not.toHaveBeenCalled();
+  });
+
+  it("reads the limits again for another API server", async () => {
+    renderInput({ conversationId: "conv-1" });
+    await screen.findByTestId("attach-link-btn");
+    attachmentLimitsAreFor("https://a.example");
+    vi.mocked(fetchAttachmentLimits).mockClear();
+    vi.mocked(fetchAttachmentLimits).mockResolvedValue({ ...LIMITS, urlUploads: false });
+    act(() => attachmentLimitsAreFor("https://b.example"));
+    await waitFor(() => expect(fetchAttachmentLimits).toHaveBeenCalledTimes(1));
+    await act(async () => {});
+    expect(screen.queryByTestId("attach-link-btn")).not.toBeInTheDocument();
   });
 });

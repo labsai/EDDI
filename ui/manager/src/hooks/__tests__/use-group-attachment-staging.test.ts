@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { MAX_GROUP_ATTACHMENTS } from "@eddi/app-kit/lib/api/groups";
-import { DEFAULT_ATTACHMENT_LIMITS, loadAttachmentLimits } from "@eddi/core";
+import { DEFAULT_ATTACHMENT_LIMITS, loadAttachmentLimits, resetAttachmentLimits } from "@eddi/core";
 import { useGroupAttachmentStaging } from "@eddi/app-kit/hooks/use-group-attachment-staging";
 
 vi.mock("sonner", () => ({
@@ -45,6 +45,30 @@ describe("useGroupAttachmentStaging", () => {
       await result.current.addFiles([file("over.pdf", 101, "application/pdf"), file("fits.txt", 100)]);
     });
     await waitFor(() => expect(result.current.attachments.map((a) => a.fileName)).toEqual(["fits.txt"]));
+  });
+
+  it("holds all files together to the request body the server takes", async () => {
+    resetAttachmentLimits();
+    const MB = 1024 * 1024;
+    await loadAttachmentLimits(async () => ({ maxSizeBytes: 20 * MB, maxJsonBodyBytes: 29_010_604 }));
+    const { result } = renderHook(() => useGroupAttachmentStaging(true));
+    // Each passes the per-file limit and both pass the 32 MiB total, but not
+    // as base64 in one request.
+    await act(async () => {
+      await result.current.addFiles([file("a.pdf", 15 * MB), file("b.pdf", 15 * MB), file("c.pdf", 5 * MB)]);
+    });
+    await waitFor(() => expect(result.current.attachments.map((a) => a.fileName)).toEqual(["a.pdf", "c.pdf"]));
+  });
+
+  it("still takes one file at the limit under the server's defaults", async () => {
+    resetAttachmentLimits();
+    const MB = 1024 * 1024;
+    await loadAttachmentLimits(async () => ({ maxSizeBytes: 20 * MB, maxJsonBodyBytes: 29_010_604 }));
+    const { result } = renderHook(() => useGroupAttachmentStaging(true));
+    await act(async () => {
+      await result.current.addFiles([file("a.pdf", 20 * MB)]);
+    });
+    await waitFor(() => expect(result.current.attachments).toHaveLength(1));
   });
 
   it("does not let a rejected file consume the last free slot", async () => {

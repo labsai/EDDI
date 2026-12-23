@@ -209,7 +209,10 @@ export function useAttachmentStaging(
   const say = useConversationTranslate();
   const { urlUploads } = useAttachmentLimits(Boolean(conversationId || ensureConversation));
   const [pendingAttachments, setPendingAttachments] = useState<PendingAttachment[]>([]);
-  const isUploading = pendingAttachments.some((a) => a.status === "uploading");
+  // Picks still waiting for the conversation they upload into: no chip yet, but
+  // a send now would go without them.
+  const [waiting, setWaiting] = useState(0);
+  const isUploading = waiting > 0 || pendingAttachments.some((a) => a.status === "uploading");
   const hasReadyAttachment = pendingAttachments.some((a) => a.status === "ready");
 
   // Mirror the pending list in a ref so stageFiles can read a live count (for
@@ -407,38 +410,57 @@ export function useAttachmentStaging(
     [uploadEntry],
   );
 
+  /**
+   * Run `start` once there is a conversation to upload into. Until its chips are
+   * up (`start` adds them before it first awaits), this counts as uploading.
+   */
+  const whenTargeted = useCallback(
+    async (start: (targetId: string) => Promise<void> | undefined) => {
+      let upload: Promise<void> | undefined;
+      setWaiting((n) => n + 1);
+      try {
+        const targetId = await uploadTarget();
+        if (targetId) upload = start(targetId);
+      } finally {
+        setWaiting((n) => n - 1);
+      }
+      await upload;
+    },
+    [uploadTarget],
+  );
+
   const stageFiles = useCallback(
     async (files: File[]) => {
       if (!files.length) return;
-      const targetId = await uploadTarget();
-      if (!targetId) return;
+      await whenTargeted((targetId) => {
+        // Enforce the per-turn cap up front against the live count.
+        const accepted = files.slice(0, roomFor(files.length));
+        if (!accepted.length) return undefined;
 
-      // Enforce the per-turn cap up front against the live count.
-      const accepted = files.slice(0, roomFor(files.length));
-      if (!accepted.length) return;
-
-      // Build entries once — object URLs are created here, never inside a
-      // state updater (StrictMode double-invokes updaters and would orphan a
-      // blob URL).
-      const entries: PendingAttachment[] = accepted.map((file, i) => ({
-        id: `att-${Date.now()}-${i}-${Math.random().toString(36).slice(2)}`,
-        file,
-        previewUrl: isImageMime(file.type) ? URL.createObjectURL(file) : undefined,
-        status: "uploading",
-      }));
-      await uploadEntries(targetId, entries);
+        // Build entries once — object URLs are created here, never inside a
+        // state updater (StrictMode double-invokes updaters and would orphan a
+        // blob URL).
+        const entries: PendingAttachment[] = accepted.map((file, i) => ({
+          id: `att-${Date.now()}-${i}-${Math.random().toString(36).slice(2)}`,
+          file,
+          previewUrl: isImageMime(file.type) ? URL.createObjectURL(file) : undefined,
+          status: "uploading",
+        }));
+        return uploadEntries(targetId, entries);
+      });
     },
-    [uploadTarget, roomFor, uploadEntries],
+    [whenTargeted, roomFor, uploadEntries],
   );
 
   const stageUrl = useCallback(
     async (url: string) => {
-      const targetId = await uploadTarget();
-      if (!targetId || roomFor(1) < 1) return;
-      const id = `att-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-      await uploadEntries(targetId, [{ id, url: url.trim(), status: "uploading" }]);
+      await whenTargeted((targetId) => {
+        if (roomFor(1) < 1) return undefined;
+        const id = `att-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+        return uploadEntries(targetId, [{ id, url: url.trim(), status: "uploading" }]);
+      });
     },
-    [uploadTarget, roomFor, uploadEntries],
+    [whenTargeted, roomFor, uploadEntries],
   );
 
   const retryAttachment = useCallback(

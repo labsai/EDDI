@@ -86,6 +86,16 @@ function describeUploadFailure(err: unknown, fileName: string, t: Translate): st
   return t("conversation.attach.failed", { file: fileName });
 }
 
+/** A file to send, and how. */
+interface UploadItem {
+  name: string;
+  file?: File;
+  byLink?: boolean;
+  send: (to: string, options: { onProgress: (p: number) => void; signal: AbortSignal }) => Promise<AttachmentResult>;
+}
+
+type Reserved = UploadItem & { id: number; controller: AbortController };
+
 /** A file on its way to the server. */
 interface UploadInFlight {
   id: number;
@@ -304,21 +314,38 @@ export function Composer({
   useLayoutEffect(() => {
     currentConversationRef.current = conversationId;
   }, [conversationId, currentConversationRef]);
-  /** Cancels an upload by its id; `conversationId` is where the file is going. */
-  const uploadsRef = useRef(new Map<number, { conversationId: string; controller: AbortController }>());
+  /**
+   * Cancels an upload by its id; `conversationId` is where the file is going.
+   * `waiting` while a picked file is held until the server's limits are known.
+   */
+  const uploadsRef = useRef(
+    new Map<number, { conversationId: string; controller: AbortController; waiting?: boolean }>(),
+  );
+  /** Staged files, for a pick that resumes after a wait: its closure is stale by then. */
+  const stagedRef = useRef(pendingAttachments.length);
+  useLayoutEffect(() => {
+    stagedRef.current = pendingAttachments.length;
+  }, [pendingAttachments]);
   // A new conversation: nobody will send what is still going up to the old one.
   useLayoutEffect(() => {
-    for (const upload of uploadsRef.current.values()) {
-      if (upload.conversationId !== conversationId) upload.controller.abort();
+    for (const [id, upload] of uploadsRef.current) {
+      if (upload.conversationId === conversationId) continue;
+      upload.controller.abort();
+      // A file still waiting for the limits has no request whose end would drop its chip.
+      if (upload.waiting) {
+        uploadsRef.current.delete(id);
+        setUploading((prev) => prev.filter((u) => u.id !== id));
+      }
     }
   }, [conversationId]);
 
   /** What this server takes: its own answer, or the backend's defaults until it has one. */
   const limits = useSyncExternalStore(subscribeAttachmentLimits, currentAttachmentLimits, currentAttachmentLimits);
   const maxFiles = limits.maxPerTurn;
+  // `limits` too: they are forgotten, and asked for again, when the API server changes.
   useEffect(() => {
     if (attachments && conversationId) void loadAttachmentLimits(fetchAttachmentLimits);
-  }, [attachments, conversationId]);
+  }, [attachments, conversationId, limits]);
   const atCapacity = pendingAttachments.length + uploading.length >= maxFiles;
   const cannotAttach = !conversationId || atCapacity || isProcessing || !!disabled;
 
@@ -390,19 +417,27 @@ export function Composer({
     else attachBtnRef.current?.focus();
   }, [pendingAttachments]);
 
-  /** Upload into the open conversation, one placeholder chip each, and stage what arrives. */
+  /**
+   * One placeholder chip per file, at once: from here on Send waits for them,
+   * they count against the cap, and each can be cancelled.
+   */
+  const reserve = useCallback((to: string, items: UploadItem[], waiting = false): Reserved[] => {
+    const reserved = items.map((item) => ({ ...item, id: (uploadSeq.current += 1), controller: new AbortController() }));
+    reserved.forEach(({ id, controller }) => uploadsRef.current.set(id, { conversationId: to, controller, waiting }));
+    setUploading((prev) => [...prev, ...reserved.map(({ id, name, byLink }) => ({ id, name, byLink }))]);
+    return reserved;
+  }, []);
+
+  /** Give up a reservation: the file is refused, cancelled, or done. */
+  const release = useCallback((id: number) => {
+    uploadsRef.current.delete(id);
+    setUploading((prev) => prev.filter((u) => u.id !== id));
+  }, []);
+
+  /** Upload what is reserved into the open conversation and stage what arrives. */
   const startUploads = useCallback(
-    async (
-      items: {
-        name: string;
-        byLink?: boolean;
-        send: (to: string, options: { onProgress: (p: number) => void; signal: AbortSignal }) => Promise<AttachmentResult>;
-      }[],
-    ) => {
+    async (started: Reserved[]) => {
       if (!conversationId) return;
-      const started = items.map((item) => ({ ...item, id: (uploadSeq.current += 1), controller: new AbortController() }));
-      started.forEach(({ id, controller }) => uploadsRef.current.set(id, { conversationId, controller }));
-      setUploading((prev) => [...prev, ...started.map(({ id, name, byLink }) => ({ id, name, byLink }))]);
       await Promise.all(
         started.map(async ({ id, name, send, controller: { signal } }) => {
           try {
@@ -423,6 +458,8 @@ export function Composer({
             // entry when the next message is sent — embedding it in the message
             // text was silently ignored by the backend.
             dispatch({ type: "ADD_ATTACHMENT", attachment: result });
+            // Counted here too, for a pick that resumes before the next commit.
+            stagedRef.current += 1;
             announce(
               // A document that is read in the background reaches the agent that way.
               result.forwardableInline === false && !result.processingState
@@ -432,13 +469,12 @@ export function Composer({
           } catch (err) {
             if (!signal.aborted) notify(describeUploadFailure(err, name, t));
           } finally {
-            uploadsRef.current.delete(id);
-            setUploading((prev) => prev.filter((u) => u.id !== id));
+            release(id);
           }
         }),
       );
     },
-    [t, conversationId, currentConversationRef, dispatch, notify, announce],
+    [t, conversationId, currentConversationRef, dispatch, notify, announce, release],
   );
 
   const handleAttach = useCallback(
@@ -449,15 +485,29 @@ export function Composer({
       if (!picked.length || !conversationId) return;
 
       // A pick can beat the server's answer about its limits: only a file the
-      // defaults would refuse waits for it.
-      if (!currentAttachmentLimits().known && picked.some((f) => attachmentSizeProblem(f))) {
-        await loadAttachmentLimits(fetchAttachmentLimits);
-        if (currentConversationRef.current !== conversationId) return;
-      }
+      // defaults would refuse waits for it. Reserved first, so that nothing can
+      // be sent without it meanwhile.
+      const wait = !currentAttachmentLimits().known && picked.some((f) => attachmentSizeProblem(f));
+      const reserved = reserve(
+        conversationId,
+        picked.map((file) => ({ name: file.name, file, send: (to, options) => uploadAttachment(to, file, options) })),
+        wait,
+      );
+      if (wait) await loadAttachmentLimits(fetchAttachmentLimits);
+      // Cancelled meanwhile, or another conversation is open.
+      const live = reserved.filter(({ id, controller }) => {
+        const keep = !controller.signal.aborted && currentConversationRef.current === conversationId;
+        if (!keep) release(id);
+        return keep;
+      });
+      if (!live.length) return;
       const maxFiles = currentAttachmentLimits().maxPerTurn;
-      const fitting = picked.filter((file) => {
-        const problem = attachmentSizeProblem(file);
-        if (problem) notify(describeSizeProblem(problem, file.name, t));
+      const fitting = live.filter(({ id, file }) => {
+        const problem = attachmentSizeProblem(file!);
+        if (problem) {
+          notify(describeSizeProblem(problem, file!.name, t));
+          release(id);
+        }
         return !problem;
       });
       if (!fitting.length) return;
@@ -465,12 +515,18 @@ export function Composer({
       // Room is computed once for the whole batch. Checking one file at a time
       // would let a multi-file pick sail past the cap, and the backend drops
       // the excess server-side — so the UI must not pretend it was sent.
-      const room = maxFiles - pendingAttachments.length - uploading.length;
-      if (room <= 0) {
+      // Other picks count once they upload, or if they came before this one.
+      const others = [...uploadsRef.current].filter(
+        ([id, u]) => !u.controller.signal.aborted && (id < reserved[0]!.id || (!u.waiting && id > reserved[reserved.length - 1]!.id)),
+      ).length;
+      const room = Math.max(0, maxFiles - stagedRef.current - others);
+      fitting.slice(room).forEach(({ id }) => release(id));
+      if (!room) {
         notify(t("conversation.attach.maxFiles", { max: maxFiles }));
         return;
       }
       const accepted = fitting.slice(0, room);
+      accepted.forEach(({ id }) => (uploadsRef.current.get(id)!.waiting = false));
       if (accepted.length < fitting.length) {
         // Name the casualties: slice() keeps FileList order, which is
         // OS-determined, so "2 not attached" leaves the user guessing which.
@@ -484,17 +540,20 @@ export function Composer({
             }),
         );
       }
-      await startUploads(
-        accepted.map((file) => ({ name: file.name, send: (to, options) => uploadAttachment(to, file, options) })),
-      );
+      await startUploads(accepted);
     },
-    [t, conversationId, currentConversationRef, notify, startUploads, pendingAttachments.length, uploading.length],
+    [t, conversationId, currentConversationRef, notify, reserve, release, startUploads],
   );
 
   const closeLink = useCallback(() => {
     setLinkOpen(false);
     linkBtnRef.current?.focus();
   }, []);
+
+  // A turn under way or a disabled composer closes the field: nothing may be attached then.
+  useEffect(() => {
+    if (disabled || isProcessing) setLinkOpen(false);
+  }, [disabled, isProcessing]);
 
   const handleAddLink = useCallback(
     (url: string) => {
@@ -503,10 +562,12 @@ export function Composer({
         notify(t("conversation.attach.maxFiles", { max: maxFiles }));
         return;
       }
+      if (cannotAttach) return;
       closeLink();
-      void startUploads([{ name: fileNameOfUrl(url), byLink: true, send: (to) => uploadAttachmentFromUrl(to, url) }]);
+      const link: UploadItem = { name: fileNameOfUrl(url), byLink: true, send: (to) => uploadAttachmentFromUrl(to, url) };
+      void startUploads(reserve(conversationId!, [link]));
     },
-    [atCapacity, closeLink, maxFiles, notify, startUploads, t],
+    [atCapacity, cannotAttach, closeLink, conversationId, maxFiles, notify, reserve, startUploads, t],
   );
 
   const cancelUpload = useCallback(

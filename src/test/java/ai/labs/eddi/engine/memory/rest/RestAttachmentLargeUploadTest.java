@@ -592,7 +592,7 @@ class RestAttachmentLargeUploadTest {
         @Test
         @DisplayName("on: both sizes, the types and uploads by URL")
         void on() {
-            assertEquals(new RestAttachmentUpload.AttachmentLimits(MAX_UPLOAD_BYTES, 5, LARGE_MAX, List.of("application/pdf"), true),
+            assertEquals(new RestAttachmentUpload.AttachmentLimits(MAX_UPLOAD_BYTES, 5, LARGE_MAX, List.of("application/pdf"), true, 0),
                     endpoint.getAttachmentLimits());
         }
 
@@ -601,7 +601,7 @@ class RestAttachmentLargeUploadTest {
         void off() {
             RestAttachmentLargeUploadTest.this.on(0);
 
-            assertEquals(new RestAttachmentUpload.AttachmentLimits(MAX_UPLOAD_BYTES, 5, 0, List.of(), false),
+            assertEquals(new RestAttachmentUpload.AttachmentLimits(MAX_UPLOAD_BYTES, 5, 0, List.of(), false, 0),
                     endpoint.getAttachmentLimits());
         }
 
@@ -617,6 +617,15 @@ class RestAttachmentLargeUploadTest {
             assertEquals(0, limits.largeMaxSizeBytes());
             assertEquals(MAX_UPLOAD_BYTES, limits.maxSizeBytes());
             assertTrue(limits.urlUploads());
+        }
+
+        @Test
+        @DisplayName("the body an endpoint taking files inline accepts, as the guard enforces it")
+        void inlineBodyLimit() {
+            endpoint.bodyLimitGuard = mock(RequestBodyLimitGuard.class);
+            when(endpoint.bodyLimitGuard.effectiveLimit()).thenReturn(29_010_604L);
+
+            assertEquals(29_010_604L, endpoint.getAttachmentLimits().maxJsonBodyBytes());
         }
 
         @Test

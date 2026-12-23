@@ -195,9 +195,11 @@ public class RequestBodyLimitGuard {
 
     /**
      * The configured limit, or what the largest allowed attachment needs, whichever
-     * is more — but never more than the HTTP layer's ceiling lets through.
+     * is more — but never more than the HTTP layer's ceiling lets through. Also
+     * what the attachment limits endpoint reports for requests that carry their
+     * files inline.
      */
-    long effectiveLimit() {
+    public long effectiveLimit() {
         long wanted = Math.max(defaultMaxBodySize.asLongValue(), attachmentBodyBytes());
         return Math.min(wanted, ceiling());
     }

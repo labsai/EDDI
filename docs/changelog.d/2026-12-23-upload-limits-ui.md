@@ -6,12 +6,14 @@
 
 The UIs had 20 MB and five files per message built in. Large PDF uploads could therefore not be used from any of them, and a limit the operator had changed was ignored.
 
-- **`GET /conversations/attachment-limits`** (new, read-only) reports the ordinary limit, the large limit with its types, the files per message and whether files can be added by link. The sizes are capped by the HTTP body limit, so no client is told a size that ends in a bare `413`.
+- **`GET /conversations/attachment-limits`** (new, read-only) reports the ordinary limit, the large limit with its types, the files per message and whether files can be added by link, and the largest request body an endpoint taking files inline accepts. The sizes are capped by the HTTP body limit, so no client is told a size that ends in a bare `413`.
 - **Workforce, the Manager's chats (test chat, chat drawer, operator) and the chat widget** use these limits. Uploads from 256 KB show progress and can be cancelled in all of them, and failures (too large, wrong type, quota, `411`, `413`, `429`, `503`, a lost connection) are explained in all eleven languages instead of repeating the server's English sentence.
 - **"Add PDF by link"** beside the paperclip, where the server offers it. The server fetches the file.
 - **"Being read · 300 of 1200 pages"** on a large document's chip, before and after the message is sent.
 - **On a phone and in the chat drawers** the message field takes a line of its own where the link button is shown, instead of being squeezed between the buttons.
-- **Group discussions** use the server's ordinary file limit. Large files are not offered there, because that endpoint takes the bytes inline.
+- **Group discussions** use the server's ordinary file limit. Large files are not offered there, because that endpoint takes the bytes inline. All files together must also fit the request body as base64; before, files the pickers accepted could end in a bare `413` (two 15 MiB files under the defaults).
+- **Nothing is sent without a picked file:** Send waits while a file still waits for the server's limits or for the Operator's conversation to be created, and a group discussion cannot be submitted while files are being read. Such a file shows as a chip that can be cancelled. Files picked meanwhile count against the per-message cap.
+- **Limits follow the server:** the widget forgets them when `apiServer` changes, and a server that no longer has the endpoint gets the defaults again.
 
 With large uploads off, the pickers behave as before, apart from the cancel button and the clearer texts.
 

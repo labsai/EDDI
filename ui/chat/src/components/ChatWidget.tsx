@@ -33,6 +33,7 @@ import {
   fetchAgentProfile,
   defaultHttp,
   setBaseUrl,
+  attachmentLimitsAreFor,
   setAuthToken,
   parseRatingProfile,
   parseConversationControls,
@@ -334,7 +335,9 @@ export function ChatWidget({ demo }: { demo?: typeof DemoApi } = {}) {
 
   /* ─── Set base URL + auth on mount ──────────── */
   useEffect(() => {
-    setBaseUrl(sanitizeApiServer(apiServer) ?? state.config.apiBaseUrl ?? "");
+    const server = sanitizeApiServer(apiServer) ?? state.config.apiBaseUrl ?? "";
+    setBaseUrl(server);
+    attachmentLimitsAreFor(server);
     defaultHttp.setIdempotencyKeys(state.config.idempotencyKeys === true);
   }, [apiServer, state.config.apiBaseUrl, state.config.idempotencyKeys]);
 

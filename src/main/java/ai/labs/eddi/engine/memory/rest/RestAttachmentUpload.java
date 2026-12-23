@@ -248,9 +248,13 @@ public class RestAttachmentUpload {
      *            uploads are off
      * @param urlUploads
      *            whether {@code POST .../attachments/from-url} is available
+     * @param maxJsonBodyBytes
+     *            the largest request body an endpoint that takes files inline,
+     *            base64-encoded in JSON, accepts (a group discussion's start);
+     *            {@code 0} when unknown
      */
     public record AttachmentLimits(long maxSizeBytes, int maxPerTurn, long largeMaxSizeBytes, List<String> largeMimeTypes,
-            boolean urlUploads) {
+            boolean urlUploads, long maxJsonBodyBytes) {
     }
 
     @GET
@@ -261,14 +265,16 @@ public class RestAttachmentUpload {
                summary = "What may be attached to a conversation",
                description = "The upload limits of this server, the same for every conversation: the largest ordinary file, the "
                        + "files one message forwards (0: no cap), the largest file and the types of a large upload (0 and none when "
-                       + "large uploads are off) and whether a document can be attached by URL. Quotas are not included.")
+                       + "large uploads are off), whether a document can be attached by URL and the largest request body an endpoint "
+                       + "taking files inline accepts. Quotas are not included.")
     @APIResponse(responseCode = "200", description = "The limits.")
     public AttachmentLimits getAttachmentLimits() {
         long ordinary = reachable(maxUploadBytes, false);
         boolean largeOn = largeUploadsOn();
         long large = largeOn ? reachable(largeUploads.maxSizeBytes(), true) : 0;
         return new AttachmentLimits(ordinary, Math.max(0, maxPerTurn), large > ordinary ? large : 0,
-                largeOn ? largeUploads.mimeTypes() : List.of(), largeOn && urlFetcher != null);
+                largeOn ? largeUploads.mimeTypes() : List.of(), largeOn && urlFetcher != null,
+                bodyLimitGuard == null ? 0 : bodyLimitGuard.effectiveLimit());
     }
 
     private long reachable(long configuredBytes, boolean large) {
