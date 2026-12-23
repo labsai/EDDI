@@ -27,6 +27,7 @@ import ai.labs.eddi.engine.api.IRestDocs;
 import ai.labs.eddi.engine.api.IRestGroupConversation;
 import ai.labs.eddi.engine.api.IRestLogAdmin;
 import ai.labs.eddi.engine.audit.rest.IRestAuditStore;
+import ai.labs.eddi.engine.documents.library.rest.IRestDocumentLibrary;
 import ai.labs.eddi.engine.gdpr.IRestGdprAdmin;
 import ai.labs.eddi.engine.groups.budget.rest.IRestGroupBudget;
 import ai.labs.eddi.engine.groups.budget.rest.IRestTeamBudgets;
@@ -106,7 +107,7 @@ class McpRoleTierParityTest {
             McpAgentTestTools.class, McpRatingTools.class, McpAlertTools.class,
             McpPricingTools.class, McpTeamHandoffTools.class, McpOversightTools.class, McpTeamBudgetTools.class,
             McpSpendControlTools.class, McpTeamCadenceTools.class, McpVaultTools.class, McpVersionTools.class,
-            McpHealthTools.class, McpPromptSnippetTools.class};
+            McpHealthTools.class, McpPromptSnippetTools.class, McpDocumentLibraryTools.class};
 
     /**
      * The HITL tools: the REST HITL tier first (L5 — they used to carry no role
@@ -176,6 +177,13 @@ class McpRoleTierParityTest {
             "list_agent_health_sessions", "suggest_outcome_mappings", "read_agent_health_profile", "list_health_presets");
 
     /**
+     * The document library: REST's /documentlibrary tier (admin/editor/user), no
+     * eddi-viewer.
+     */
+    private static final Set<String> LIBRARY_TOOLS = Set.of("list_library_documents", "read_library_document", "search_library_document",
+            "add_library_document", "delete_library_document");
+
+    /**
      * Authoring: McpAdminTools minus schedules, config reads, group configuration,
      * and the authoring tools of the smaller classes. Listed explicitly, not as a
      * fall-through: a tool that is in no set has no expected tier, so a new tool
@@ -218,6 +226,7 @@ class McpRoleTierParityTest {
                 Map.entry(McpRoles.DOCS, DOCS_TOOLS), Map.entry(McpRoles.OVERSIGHT, OVERSIGHT_TOOLS),
                 Map.entry(McpRoles.HELD_MAIL, HELD_MAIL_TOOLS),
                 Map.entry(McpRoles.BUDGET_READ, BUDGET_READ_TOOLS), Map.entry(McpRoles.HEALTH_READ, HEALTH_READ_TOOLS),
+                Map.entry(McpRoles.LIBRARY, LIBRARY_TOOLS),
                 Map.entry(McpRoles.AUTHOR, AUTHOR_TOOLS))
                 .forEach(e -> record.merge(e.getKey(), e.getValue(), (a, b) -> {
                     Set<String> union = new TreeSet<>(a);
@@ -255,6 +264,9 @@ class McpRoleTierParityTest {
         }
         if (HEALTH_READ_TOOLS.contains(tool)) {
             return McpRoles.HEALTH_READ;
+        }
+        if (LIBRARY_TOOLS.contains(tool)) {
+            return McpRoles.LIBRARY;
         }
         if (AUTHOR_TOOLS.contains(tool)) {
             return McpRoles.AUTHOR;
@@ -575,6 +587,7 @@ class McpRoleTierParityTest {
         // suggest_outcome_mappings
         mirrors.put(IRestAgentHealth.class, McpRoles.HEALTH_READ);
         mirrors.put(IRestHealthPortfolio.class, McpRoles.HEALTH_READ); // list_agent_health
+        mirrors.put(IRestDocumentLibrary.class, McpRoles.LIBRARY); // *_library_document(s)
 
         for (var entry : mirrors.entrySet()) {
             assertEquals(restRoles(entry.getKey()), new HashSet<>(entry.getValue()), entry.getKey().getSimpleName());
