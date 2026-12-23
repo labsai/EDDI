@@ -17,7 +17,8 @@ email gate of its own, so the members' tool calls and rule-driven calls ran with
   `GroupLifecycleOps`), so the existing tool overlay and rule-call refusal apply to them unchanged.
 - **Follow-up pauses (`GroupLifecycleOps`, `GroupConversationService.rejectGatedFollowUpPause`).** A follow-up did not
   handle a member's approval pause: the pending text became the answer and the member stayed paused. In a gated
-  discussion the group now rejects the call as a phase turn does, and cancels a pause that yields no answer. Without a
+  discussion the group now rejects the call as a phase turn does, and cancels a pause that yields no answer; a blank
+  answer fails the follow-up, and a rejection that times out is stopped so its spend is still booked. Without a
   gate a follow-up behaves as before.
 - **Schema version 11.** The field is read again when a paused discussion resumes. An older node that re-saved the
   document would drop the gate, so it must refuse the document instead.

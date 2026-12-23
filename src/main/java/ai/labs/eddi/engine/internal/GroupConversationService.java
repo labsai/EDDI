@@ -3464,13 +3464,13 @@ public class GroupConversationService implements IGroupConversationService, User
         var member = new GroupMember(agentId, displayName, null, null);
         var phase = new DiscussionPhase("Follow-up", PhaseType.OPINION);
         if ("TOOL_CALL".equals(paused.getHitlPauseType())) {
-            TranscriptEntry answer = memberTurnExecutor.tryResolveMemberToolPause(member, gc, convId, timeoutSeconds, -1, phase,
-                    TranscriptEntryType.FOLLOW_UP, null);
+            TranscriptEntry answer = memberTurnExecutor.rejectFollowUpToolPause(member, gc, convId, timeoutSeconds, phase);
             // The resumed run spent on this discussion after the turn's own spend was
             // charged.
             chargeTeamBudget(gc);
             if (answer != null) {
-                return answer.outcome() == TurnOutcome.FAILED ? null : answer;
+                boolean answered = answer.outcome() != TurnOutcome.FAILED && answer.content() != null && !answer.content().isBlank();
+                return answered ? answer : null;
             }
         }
         memberTurnExecutor.handleMemberPause(member, gc, convId, -1, phase, null, null);

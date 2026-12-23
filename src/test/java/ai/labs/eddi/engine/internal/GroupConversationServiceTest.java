@@ -1073,6 +1073,17 @@ class GroupConversationServiceTest {
         }
 
         @Test
+        void followUp_ofAGatedDiscussion_blankAnswerAfterTheRejection_fails() throws Exception {
+            var gc = pausingFollowUp(true, "TOOL_CALL");
+            resumeEndsWith(answering(""));
+
+            assertThrows(IGroupConversationService.GroupExecutionException.class,
+                    () -> service.followUpWithMember("gc-1", "alice", "What now?"));
+
+            assertTrue(gc.getTranscript().isEmpty(), "a blank answer is not recorded");
+        }
+
+        @Test
         void followUp_ofAGatedDiscussion_rulePause_isCancelledNotResumed() throws Exception {
             pausingFollowUp(true, "RULE");
 

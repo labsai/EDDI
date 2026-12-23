@@ -1045,6 +1045,21 @@ public class MemberTurnExecutor {
                                                      DiscussionPhase phase, TranscriptEntryType entryType,
                                                      String targetAgentId, String costKey,
                                                      GroupConversationService.MemberTurnCancellation cancellation) {
+        return tryResolveMemberToolPause(member, gc, convId, timeoutSeconds, phaseIdx, phase, entryType, targetAgentId, costKey, cancellation, 0);
+    }
+
+    /**
+     * As above, for a caller that stores the discussion for the last time right
+     * after: a resume that times out is asked to stop and gets up to
+     * {@code drainSeconds} to settle, so that its spend and the agents it created
+     * are booked before that write. 0 does not wait: a phase turn's discussion
+     * lives on and is written again.
+     */
+    TranscriptEntry tryResolveMemberToolPause(GroupMember member, GroupConversation gc, String convId,
+                                              int timeoutSeconds, int phaseIdx,
+                                              DiscussionPhase phase, TranscriptEntryType entryType,
+                                              String targetAgentId, String costKey,
+                                              GroupConversationService.MemberTurnCancellation cancellation, int drainSeconds) {
         LOGGER.infof("Member agent '%s' TOOL_CALL-paused during group discussion %s (phase %d) — "
                 + "auto-rejecting the gated tool call(s) (system:group) and resuming for a tool-less answer",
                 LogSanitizer.sanitize(member.agentId()), LogSanitizer.sanitize(gc.getId()), phaseIdx);
@@ -1123,6 +1138,9 @@ public class MemberTurnExecutor {
             }
             LOGGER.warnf("Graceful tool-pause resume did not complete within %ds for member '%s' (conv %s) — falling back to SKIP+cancel",
                     timeoutSeconds, member.agentId(), convId);
+            if (drainSeconds > 0) {
+                stopAndDrain(member, convId, resumeFuture, drainSeconds);
+            }
             return null;
         } catch (Exception e) {
             if (cancellation != null && cancellation.isCancelled()) {
@@ -1175,6 +1193,36 @@ public class MemberTurnExecutor {
 
         return signingGuard.sign(gc, new TranscriptEntry(member.agentId(), member.displayName(), response,
                 phaseIdx, phase.name(), entryType, Instant.now(), null, targetAgentId));
+    }
+
+    /** Asks a timed-out resume to stop and waits, bounded, for it to be booked. */
+    private void stopAndDrain(GroupMember member, String convId, CompletableFuture<SimpleConversationMemorySnapshot> resumeFuture,
+                              int drainSeconds) {
+        try {
+            conversationService.cancelConversation(convId, ControlSignal.CANCEL_GRACEFUL, "system:group");
+        } catch (Exception e) {
+            LOGGER.debugf("Could not cancel the timed-out resume of member %s: %s", LogSanitizer.sanitize(member.agentId()),
+                    LogSanitizer.sanitize(e.getMessage()));
+        }
+        try {
+            resumeFuture.get(drainSeconds, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (ExecutionException | TimeoutException e) {
+            LOGGER.debugf("The timed-out resume of member %s had not stopped when its discussion was stored",
+                    LogSanitizer.sanitize(member.agentId()));
+        }
+    }
+
+    /**
+     * Rejects the gated tool call a follow-up turn paused on; see
+     * {@link #tryResolveMemberToolPause}. The follow-up stores the discussion right
+     * after, so a resume that times out is drained first.
+     */
+    public TranscriptEntry rejectFollowUpToolPause(GroupMember member, GroupConversation gc, String convId, int timeoutSeconds,
+                                                   DiscussionPhase phase) {
+        return tryResolveMemberToolPause(member, gc, convId, timeoutSeconds, -1, phase, TranscriptEntryType.FOLLOW_UP, null,
+                member.agentId(), null, Math.max(1, Math.min(RETRY_DRAIN_SECONDS, timeoutSeconds)));
     }
 
     /**

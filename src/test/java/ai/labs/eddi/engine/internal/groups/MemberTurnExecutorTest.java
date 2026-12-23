@@ -49,6 +49,8 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
@@ -1601,5 +1603,34 @@ class MemberTurnExecutorTest {
         assertEquals("report.pdf", part.getFileName());
         assertEquals("4-7", part.getMetadata().get(AttachmentSelector.META_PAGES));
         assertEquals("u2", part.getMetadata().get(AttachmentSelector.META_UNIT));
+    }
+
+    /**
+     * A follow-up stores its discussion right after the rejection: a resume that
+     * outlasts the wait is stopped, and what it spent is booked first.
+     */
+    @Test
+    void rejectFollowUpToolPause_timedOutResume_isStoppedAndItsSpendBooked() throws Exception {
+        var conversationService = Mockito.mock(IConversationService.class);
+        var handler = new ConversationResponseHandler[1];
+        Mockito.doAnswer(inv -> {
+            handler[0] = inv.getArgument(2);
+            return null;
+        }).when(conversationService).resumeConversation(anyString(), any(), any(), any(), any(), any());
+        var stopped = new SimpleConversationMemorySnapshot();
+        stopped.setConversationCost(0.25);
+        when(conversationService.cancelConversation(eq("conv-1"), any(), eq("system:group"))).thenAnswer(inv -> {
+            // The stop is cooperative: the run settles a little later, on its own thread.
+            CompletableFuture.delayedExecutor(300, TimeUnit.MILLISECONDS).execute(() -> handler[0].onComplete(stopped));
+            return null;
+        });
+        var executor = new MemberTurnExecutor(conversationService, Mockito.mock(IAgentFactory.class),
+                new GroupSigningGuard(null, null, "default"), new GroupContextBuilder(null), Mockito.mock(GroupConversationService.class),
+                new SimpleMeterRegistry().counter("test.member.pause.skipped"), 180, 2);
+        var gc = newGc();
+
+        assertNull(executor.rejectFollowUpToolPause(member(), gc, "conv-1", 1, phase(PhaseType.OPINION)));
+
+        assertEquals(0.25, gc.getMemberCosts().get(member().agentId()), 1e-9);
     }
 }
