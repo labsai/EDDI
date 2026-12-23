@@ -14,6 +14,7 @@ import ai.labs.eddi.engine.attachments.IAttachmentStore.OwnerRef;
 import ai.labs.eddi.engine.attachments.LibraryEntry;
 import ai.labs.eddi.engine.attachments.OwnerScope;
 import ai.labs.eddi.engine.documents.DocumentSettings;
+import ai.labs.eddi.engine.documents.index.DocumentIndexJobs;
 import ai.labs.eddi.engine.documents.job.DocumentJob;
 import ai.labs.eddi.engine.documents.job.DocumentJobService;
 import ai.labs.eddi.engine.documents.library.DocumentLibraryService;
@@ -967,7 +968,8 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
 
     /**
      * The newest background job's state, lower-cased; {@code none} without a job;
-     * {@code null} (left out) when the job store could not be read.
+     * {@code null} (left out) when the job store could not be read. An index job
+     * does not count: its failure is the index's, never the document's.
      */
     private String processingState(String rootRef) {
         if (jobs == null || !jobs.isResolvable()) {
@@ -975,10 +977,13 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
         }
         try {
             List<DocumentJob> found = jobs.get().statusOfRoot(rootRef);
-            if (found == null || found.isEmpty() || found.get(0) == null || found.get(0).state() == null) {
+            DocumentJob newest = found == null
+                    ? null
+                    : found.stream().filter(job -> job != null && !DocumentIndexJobs.isIndexJob(job)).findFirst().orElse(null);
+            if (newest == null || newest.state() == null) {
                 return "none";
             }
-            return found.get(0).state().name().toLowerCase(Locale.ROOT);
+            return newest.state().name().toLowerCase(Locale.ROOT);
         } catch (RuntimeException e) {
             LOGGER.debugf("Could not read the jobs of a library document: %s", e.getClass().getSimpleName());
             return null;

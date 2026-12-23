@@ -1,6 +1,6 @@
 ## feat(documents): INDEX stage, semantic searchDocument, chunk erasure and re-keying (2026-12-20)
 
-**Repo:** EDDI (`feat/doc-index-stage`, target branch `main`; stacked on `feat/doc-lexical-search` (WP-4.4b, #1738) until it merges; WP-4.4a (#1697) is merged, and this branch was rebased onto 4.4b after 4.4b was rebased onto `main`). Work package WP-6.2 of the PDF documents plan; the plan names the branch `feat/doc-semantic-search`.
+**Repo:** EDDI (`feat/doc-index-stage`, target branch `main`). Work package WP-6.2 of the PDF documents plan; the plan names the branch `feat/doc-semantic-search`.
 
 ### What changed and why
 
@@ -10,7 +10,7 @@ WP-6.1 made a RAG configuration flagged `documentIndex` the only place document 
 - **The index job.** The first `searchDocument` of a PDF, by a task with an index, asks for a document job with stages `OUTLINE`, `STRUCTURE`, `INDEX` (`DocumentIndexing.request`, acting as the conversation's user) and answers lexically meanwhile. Its `configHash` is the reading job's hash plus the index (`;index-v1:rag=<id>[@<version>]`) and a digest of the owner it was requested for (`DocumentIndexJobs`).
 - **`IndexStage`** (`engine/documents/job`). It reads the stored `TEXT_PART`s and builds one prepared segment per page, carrying `page` and `kind` as metadata. For each window it:
   - re-reads the index and checks it is still eligible;
-  - re-reads the root's owner (`ownerOf(root)`) and refuses if it is no longer the job's;
+  - re-reads the root's owner (`ownerOf(root)`) and refuses if it is no longer the job's, or not the one the job was requested for (a queued job moves with its root);
   - admits the window's estimated embedding cost through `DocumentSpendGate` — after admitting the whole document's estimate once before the first window. A daily ceiling postpones the job; once a window has been embedded, that postponement counts as an attempt (`max-attempts`), so a document that always outruns the ceiling ends FAILED instead of re-spending it every day. A tenant budget refuses;
   - heartbeats, then asks `Context.mayPublish()` (the run still holds its claim, the root its owner), as every other stage does before it writes; the final replacement asks too;
   - appends the window with `RagIngestionService.appendPrepared` under one ingestion id per claim;
@@ -23,15 +23,15 @@ WP-6.1 made a RAG configuration flagged `documentIndex` the only place document 
 - **`DocumentIndexLifecycleListener`.**
   - `AttachmentRootDeleted` → `deleteByDocumentId` in every document index (`DocumentIndexDirectory.cached()`, plus any index the root's own jobs name). It runs at `@Priority(APPLICATION)`, before the job listener deletes those jobs.
   - `AttachmentOwnerChanged` → the same delete, then a new index job for the new owner.
-  - A busy delete is retried in the background (5 × 30 s).
-- **`DocumentIndexGdprParticipant`** (`documentIndexChunks`, both SPIs). In every document index it deletes every chunk under the user's personal `doclib|<ownerKey>` (`RagIngestionService.deleteByOwner`). The step fails if an index cannot be listed or swept. The export is `null`.
-- **A latent unboxing bug fixed in `DocumentTools`.** `coverage`/`coversAll` computed the last page with a conditional expression that mixed `int` and `Integer`, which unboxed a null page count. The lexical path always had a count, so it never fired there; a semantic answer for a document whose page count is unknown did. Both methods now go through `lastPage(…)`, and a rendering failure no longer reads as a failed semantic search.
-- **`DocumentProcessing.job()`** ignores jobs with an `INDEX` stage, so a failed index never makes `describeDocument` or the card say the document failed.
+  - Whatever could not be deleted — a busy document, a failing store, indexes that could not be listed or read — is retried in the background (5 × 30 s); one unreadable index does not keep the others from being cleaned.
+  - The scheduled retention, the purge of removed documents and the library erasure (WP-5a.4), a team add and a move into a team's library (WP-5b.2) all announce these two events. `LibraryStoreContract` now proves on MongoDB and PostgreSQL that the chunks go with each of them. A soft removal announces nothing: the store hides the document from every conversation, so it is not searched, and its chunks go with the purge.
+- **`DocumentIndexGdprParticipant`** (`documentIndexChunks`, both SPIs). In every document index it deletes every chunk under the user's personal `doclib|<ownerKey>` (`RagIngestionService.deleteByOwner`). It runs after `libraryDocuments`, so it also catches what that step's deletes left. The step fails if an index cannot be listed or swept. The export is `null`.
+- **`DocumentProcessing.job()`** ignores jobs with an `INDEX` stage, so a failed index never makes `describeDocument` or the card say the document failed. `processingState` of `GET /documentlibrary/documents` ignores them too.
 - **Docs:**
   - `docs/rag.md`: the new section "Indexing and semantic search";
   - `docs/document-handover.md`: `searchDocument`, semantic;
   - `docs/langchain.md`: `index.rag`;
-  - `docs/gdpr-compliance.md`: item 22;
+  - `docs/gdpr-compliance.md`: item 23;
   - `docs/metrics.md` and `docs/configuration-reference.md`.
 
 ### Design decisions
@@ -48,7 +48,7 @@ WP-6.1 made a RAG configuration flagged `documentIndex` the only place document 
 
 - `RagIngestionService` gained `appendPrepared`, `finalizePrepared`, `discardPrepared`, `deleteByOwner` and `searchPrepared`. The plan's file list did not name it for 6.2; see the second and third design decisions above for why.
 - New, not in the file list: `DocumentIndexJobs` (hash and stages), `DocumentIndexing` (availability and request), `DocumentIndexDirectory` (the document indexes, listed from the RAG descriptors), and the change to `DocumentProcessing.job()`.
-- **A promoted document is not re-indexed in this version.** A background job cannot read a library document (`readingConversation` refuses it), so after a promotion the chunks are deleted, no job is requested (`DocumentIndexing.requestFor` returns `null` for a non-conversation owner), and search stays lexical, saying so.
+- **A library document is not re-indexed in this version.** A background job cannot read one (`readingConversation` refuses it), so after a save to a personal or team library, or a move between libraries, the chunks are deleted, no job is requested (`DocumentIndexing.requestFor` returns `null` for a non-conversation owner), and search stays lexical, saying so.
 - Captions and summaries are not indexed: they are not in the stored text yet. Summaries depend on WP-4b.2.
 - Indexing is requested by `searchDocument` only — not on upload, and not by `large.processOnUpload`.
 

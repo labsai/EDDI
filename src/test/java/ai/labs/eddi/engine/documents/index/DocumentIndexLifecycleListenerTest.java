@@ -8,6 +8,7 @@ import ai.labs.eddi.configs.rag.model.KnowledgeBaseStorage;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.engine.attachments.AttachmentOwnerChanged;
 import ai.labs.eddi.engine.attachments.AttachmentRootDeleted;
+import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.OwnerScope;
 import ai.labs.eddi.engine.caching.CacheFactory;
 import ai.labs.eddi.engine.documents.index.DocumentIndexDirectory.Index;
@@ -17,6 +18,7 @@ import ai.labs.eddi.engine.documents.job.DocumentJob.ActingAs;
 import ai.labs.eddi.engine.documents.job.DocumentJob.Progress;
 import ai.labs.eddi.engine.documents.job.IDocumentJobStore;
 import ai.labs.eddi.engine.documents.library.LibraryIdentity;
+import ai.labs.eddi.engine.documents.library.gdpr.LibraryDocumentsGdprParticipant;
 import ai.labs.eddi.modules.ingestion.IngestionPipeline;
 import ai.labs.eddi.modules.llm.impl.EmbeddingModelFactory;
 import ai.labs.eddi.modules.llm.impl.EmbeddingStoreFactory;
@@ -133,6 +135,35 @@ class DocumentIndexLifecycleListenerTest {
         }
 
         @Test
+        @DisplayName("an index that cannot be read does not keep the chunks in another, and is tried again")
+        void unreadableIndexDoesNotStopTheOthers() {
+            RagConfiguration a = config();
+            RagConfiguration b = config();
+            when(directory.cached()).thenReturn(List.of(new Index(INDEX_A, a)));
+            when(directory.read(INDEX_B)).thenThrow(new IllegalStateException("store down")).thenReturn(new Index(INDEX_B, b));
+            when(jobs.findByRoot(eq(ROOT), anyInt())).thenReturn(List.of(indexJob(INDEX_B, CONV)));
+            when(ingestion.deleteByDocumentId(anyString(), any(), anyString())).thenReturn(DeleteOutcome.DELETED);
+
+            listener.onRootDeleted(new AttachmentRootDeleted(ROOT, OwnerScope.TEAM, "t.engineering", "user-1"));
+
+            verify(ingestion, times(1)).deleteByDocumentId(INDEX_A, a, ROOT);
+            verify(ingestion, times(1)).deleteByDocumentId(INDEX_B, b, ROOT);
+        }
+
+        @Test
+        @DisplayName("a listing that fails is tried again: the chunks go once the indexes can be listed")
+        void failedListingIsRetried() {
+            RagConfiguration a = config();
+            when(directory.cached()).thenThrow(new IllegalStateException("store down")).thenReturn(List.of(new Index(INDEX_A, a)));
+            when(jobs.findByRoot(eq(ROOT), anyInt())).thenReturn(List.of());
+            when(ingestion.deleteByDocumentId(INDEX_A, a, ROOT)).thenReturn(DeleteOutcome.DELETED);
+
+            listener.onRootDeleted(new AttachmentRootDeleted(ROOT, OwnerScope.USER, "tenant-x", "user-1"));
+
+            verify(ingestion).deleteByDocumentId(INDEX_A, a, ROOT);
+        }
+
+        @Test
         @DisplayName("an observer never throws, even when the index listing fails")
         void neverThrows() {
             when(directory.cached()).thenThrow(new IllegalStateException("store down"));
@@ -218,7 +249,10 @@ class DocumentIndexLifecycleListenerTest {
             var ingestion = mock(RagIngestionService.class);
             when(ingestion.deleteByOwner(anyString(), any(), anyString())).thenReturn(DeleteOutcome.DELETED);
 
-            assertEquals(1L, new DocumentIndexGdprParticipant(directory, ingestion).erase("user-1"));
+            var participant = new DocumentIndexGdprParticipant(directory, ingestion);
+            assertTrue(participant.order() > new LibraryDocumentsGdprParticipant((IAttachmentStore) null).order(),
+                    "after the library was deleted, so the sweep catches what that left");
+            assertEquals(1L, participant.erase("user-1"));
             verify(ingestion).deleteByOwner(INDEX_A, index, LibraryIdentity.ownerKeyOf("user-1"));
         }
     }

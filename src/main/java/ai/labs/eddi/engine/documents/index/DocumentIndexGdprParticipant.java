@@ -67,6 +67,15 @@ public class DocumentIndexGdprParticipant implements IGdprParticipant, UserErasu
         return NAME;
     }
 
+    /**
+     * After {@code LibraryDocumentsGdprParticipant} (order 0): the sweep then also
+     * removes what the deletion of a library document could not remove at once.
+     */
+    @Override
+    public int order() {
+        return 10;
+    }
+
     @Override
     public int stopInFlightWork(String userId) {
         return 0;

@@ -163,6 +163,20 @@ class IndexStageTest {
     }
 
     @Test
+    @DisplayName("a job moved to the root's new owner, but requested for the old one, embeds nothing")
+    void movedJobRefuses() {
+        store.owner(BOOK, new OwnerRef(OwnerScope.TEAM, "t.engineering", USER));
+        // What rekeyOwner leaves: the new owner's key, the old owner's hash.
+        DocumentJob moved = DocumentJob.queued(OwnerScope.TEAM, "t.engineering", BOOK, DocumentIndexJobs.STAGES, job(CONV).configHash(),
+                new ActingAs(USER, List.of(), null), USER, Instant.now()).withId("job-1");
+        var context = new FakeContext(moved, store, Integer.MAX_VALUE);
+        context.reader = CONV;
+
+        assertThrows(Refused.class, () -> stage.run(context));
+        assertTrue(chunks().isEmpty());
+    }
+
+    @Test
     @DisplayName("an index that is no longer eligible fails the stage before anything is written")
     void ineligibleIndexRefuses() {
         config.setDocumentIndex(false);
@@ -283,6 +297,8 @@ class IndexStageTest {
         private int beats;
         private int publishes = Integer.MAX_VALUE;
         private boolean stopped;
+        /** Who reads the root; {@code null}: the job's owner. */
+        private String reader;
         private Progress progress = new Progress(2, List.of(), 3, 3, 0.0);
 
         FakeContext(DocumentJob job, IAttachmentStore store, int beats) {
@@ -339,7 +355,7 @@ class IndexStageTest {
 
         @Override
         public String readingConversation() {
-            return job.ownerKey();
+            return reader != null ? reader : job.ownerKey();
         }
 
         @Override

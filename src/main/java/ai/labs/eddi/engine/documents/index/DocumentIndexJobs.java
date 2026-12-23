@@ -90,6 +90,14 @@ public final class DocumentIndexJobs {
         }
     }
 
+    /**
+     * Whether an index job's hash was computed for this owner: false for a job that
+     * was moved to the root's new owner ({@code IDocumentJobStore.rekeyOwner}).
+     */
+    public static boolean requestedFor(String configHash, String ownerKey) {
+        return configHash != null && configHash.endsWith(OWNER_MARKER + ownerDigest(ownerKey));
+    }
+
     /** Whether {@code job} builds a semantic index. */
     public static boolean isIndexJob(DocumentJob job) {
         return job != null && job.stages().contains(Stage.INDEX);

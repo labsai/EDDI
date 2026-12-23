@@ -537,11 +537,13 @@ each of their conversations, and every node drains its asynchronous writers — 
     reports `0` and completes
 23. **Document index chunks** (`documentIndexChunks`) — **permanently deleted**. The chunks of a
     document in a document index ([rag.md](rag.md#indexing-and-semantic-search)) go with the document:
-    when a file is deleted — by the cascade, with the user's conversations — its chunks are deleted from
-    every document index by the file's reference, whatever owner they were written under. The
-    `documentIndexChunks` participant is the safety net: in every RAG configuration flagged
-    `documentIndex` it deletes every chunk whose `sourceKey` is the user's personal
-    `doclib|<ownerKey>` (personal-library documents, and anything a missed delete left), and returns the
+    when a file is deleted — by the cascade, with the user's conversations, or by `libraryDocuments` — its
+    chunks are deleted from every document index by the file's reference, whatever owner they were written
+    under. A delete an index refuses at that moment is retried in the background a few times and logged as
+    an error if it never succeeds; it does not fail the step that deleted the file. The
+    `documentIndexChunks` participant runs after `libraryDocuments` and is the safety net for the personal
+    library: in every RAG configuration flagged `documentIndex` it deletes every chunk whose `sourceKey` is
+    the user's personal `doclib|<ownerKey>`, whatever a missed delete left there, and returns the
     number of indexes it swept (a vector store does not count what a delete removed). An index that cannot
     be listed or swept fails the step rather than reporting an erasure that did not happen. Retained team
     documents keep their chunks. Index jobs are document jobs, which `documentJobs` stops first. The

@@ -204,12 +204,16 @@ public class IndexStage implements DocumentJobStage {
     }
 
     /**
-     * The root's owner key now, which must still be the job's: a root that changed
-     * owner is indexed by a job requested for its new owner.
+     * The root's owner key now, which must still be the job's, and the one the job
+     * was requested for: a root that changed owner is indexed by a job requested
+     * for its new owner. A queued job is moved with its root and then has the new
+     * owner's key, but keeps the old owner's digest; what it wrote would be paid
+     * for and never searched.
      */
     private static String currentOwner(IAttachmentStore store, String root, String conversation, DocumentJob job) throws Exception {
         OwnerRef owner = store.ownerOf(root, conversation);
-        if (owner == null || owner.ownerKey() == null || !owner.ownerKey().equals(job.ownerKey())) {
+        if (owner == null || owner.ownerKey() == null || !owner.ownerKey().equals(job.ownerKey())
+                || !DocumentIndexJobs.requestedFor(job.configHash(), owner.ownerKey())) {
             throw new Refused("The document changed owner; it is indexed again for its new owner.");
         }
         return owner.ownerKey();

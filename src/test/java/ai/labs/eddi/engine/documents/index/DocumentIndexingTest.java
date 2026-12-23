@@ -7,6 +7,7 @@ package ai.labs.eddi.engine.documents.index;
 import ai.labs.eddi.configs.rag.model.KnowledgeBaseStorage;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
+import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentNotFoundException;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.OwnerRef;
 import ai.labs.eddi.engine.attachments.OwnerScope;
 import ai.labs.eddi.engine.documents.index.DocumentIndexEligibility.Reference;
@@ -20,6 +21,8 @@ import ai.labs.eddi.engine.documents.job.DocumentJobService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.ArgumentCaptor;
 
 import java.time.Instant;
@@ -82,18 +85,34 @@ class DocumentIndexingTest {
         assertEquals(OWNER_CONV, availability.ownerKey(), "a grantee searches under the root owner's key, never its own conversation's");
     }
 
-    @Test
-    @DisplayName("after a promotion the moved READY job no longer counts: search is lexical until a job for the new owner is ready")
-    void movedJobDoesNotCount() throws Exception {
+    @ParameterizedTest
+    @EnumSource(value = OwnerScope.class, names = {"USER", "TEAM"})
+    @DisplayName("after a promotion or a team move the moved READY job no longer counts: search is lexical until a job for the new owner is ready")
+    void movedJobDoesNotCount(OwnerScope library) throws Exception {
         // the job listener moved the job to the new owner; its hash still names the old
         // one
-        when(store.ownerOf(ROOT, CONV)).thenReturn(new OwnerRef(OwnerScope.USER, "tenant-x", "owner"));
+        when(store.ownerOf(ROOT, CONV)).thenReturn(new OwnerRef(library, "tenant-x", "owner"));
         when(jobs.statusOfRoot(ROOT)).thenReturn(List.of(indexJob("tenant-x", OWNER_CONV, DocumentJob.State.READY)));
 
         Availability availability = indexing.availability(ROOT, CONV, INDEX);
 
         assertEquals(State.UNAVAILABLE, availability.state());
         assertTrue(availability.sentence().contains("library"), availability.sentence());
+    }
+
+    @Test
+    @DisplayName("a soft-removed document is never searched semantically, even with a READY index job for its owner")
+    void removedDocumentIsNotReady() throws Exception {
+        when(store.ownerOf(ROOT, CONV)).thenReturn(new OwnerRef(OwnerScope.USER, "tenant-x", "owner"));
+        when(jobs.statusOfRoot(ROOT)).thenReturn(List.of(indexJob("tenant-x", "tenant-x", DocumentJob.State.READY)));
+        assertEquals(State.READY, indexing.availability(ROOT, CONV, INDEX).state(), "before the removal");
+
+        // What both stores answer while a library document is removed.
+        when(store.ownerOf(ROOT, CONV)).thenThrow(new AttachmentNotFoundException("Attachment not found"));
+
+        assertEquals(State.UNAVAILABLE, indexing.availability(ROOT, CONV, INDEX).state());
+        assertEquals(State.UNAVAILABLE, indexing.request(ROOT, CONV, "user-1", INDEX).state());
+        verify(jobs, never()).request(any());
     }
 
     @Test

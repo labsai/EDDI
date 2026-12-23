@@ -731,7 +731,9 @@ below.
 - use a vector store that filters and deletes by metadata: `pgvector`, `elasticsearch`, `qdrant`,
   `chroma`, `in-memory` (lost on restart; for development), or `mongodb-atlas` **with an explicit
   `collectionName`** whose vector index declares `metadata.kbId`, `metadata.sourceKey` and
-  `metadata.documentId` as filter fields — an Atlas default collection is refused,
+  `metadata.documentId` as filter fields — an Atlas default collection is refused. Declare
+  `metadata.page` too: a search of named pages (`report.pdf#p40-80`) filters by it, and without it
+  such a search fails in the index and is answered lexically,
 - have no ingestion `sources`, and refuse `POST /ragstore/rags/{id}/ingest` (`400`): an index holds document chunks only.
 
 **Refused, in every direction:**
@@ -783,11 +785,15 @@ supplies the query string and nothing else. Pages named with the file (`report.p
 query itself (`page` between the two), so better pages elsewhere cannot crowd the range out.
 
 **Owner changes and deletion.** When a root is deleted, its chunks are deleted by `documentId` from every
-document index (retried in the background if the document is busy). When a root changes owner (promoted to
-a personal library), its chunks are deleted the same way and the index is asked for again for the new
-owner; until that job is ready, search is lexical and says so. In this version a background job cannot read
-a library document, so a promoted document is not re-indexed and its search stays lexical. A GDPR erasure
-sweeps every document index for chunks under the user's personal `doclib|<ownerKey>`
+document index (retried in the background, a few times, if the document is busy or an index cannot be
+reached). That covers a library document too, however it goes: its retention ran out, the purge after its
+grace period, or an erasure. When a root changes owner (saved to a personal library, added to a team's, or
+moved between libraries), its chunks are deleted the same way, so no search under the previous owner's key
+finds them, and the index is asked for again for the new owner; until that job is ready, search is lexical
+and says so. In this version a background job cannot read a library document, so a library document is not
+re-indexed and its search stays lexical. Removing a document from a library deletes no chunks — it can be
+restored — but while it is removed no conversation can read or search it. A GDPR erasure sweeps every
+document index for chunks under the user's personal `doclib|<ownerKey>`
 ([gdpr-compliance.md](gdpr-compliance.md)).
 
 ## Ingestion Sources
