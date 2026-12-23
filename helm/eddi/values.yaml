@@ -389,7 +389,7 @@ eddi:
       # be above 20971520 (eddi.attachments.max-size-bytes), or EDDI refuses to
       # start and says so. The chart then also raises EDDI's HTTP body limit to
       # this plus 1 MiB when its own 60 MB is too small, and with the ingress-nginx
-      # defaults the Ingress's (proxy-body-size, 1 MB otherwise). Any other proxy
+      # defaults the Ingress's to match (proxy-body-size, 1 MB otherwise). Any other proxy
       # in front of EDDI needs the same. Needs EDDI 6.8.0+ on every replica.
       maxSizeBytes: ""
       # Bytes one user's attachments may take; large files count here. Empty: 1 GiB.

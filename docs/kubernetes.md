@@ -589,7 +589,7 @@ eddi:
 
 | Value | What it does |
 | --- | --- |
-| `eddi.attachments.large.maxSizeBytes` | The switch, in bytes: `EDDI_ATTACHMENTS_LARGE_MAX_SIZE_BYTES`. Above 59 MiB it also raises `QUARKUS_HTTP_LIMITS_MAX_BODY_SIZE` to this plus 1 MiB; EDDI's 60M stands otherwise. With `ingress.className: nginx` and `ingress.nginxDefaults` the Ingress gets the same number as `proxy-body-size`, unless you set that annotation yourself. Any other proxy or gateway in front needs the same limit |
+| `eddi.attachments.large.maxSizeBytes` | The switch, in bytes: `EDDI_ATTACHMENTS_LARGE_MAX_SIZE_BYTES`. Above 59 MiB it also raises `QUARKUS_HTTP_LIMITS_MAX_BODY_SIZE` to this plus 1 MiB; EDDI's 60M stands otherwise. With `ingress.className: nginx` and `ingress.nginxDefaults` the Ingress gets EDDI's body limit as `proxy-body-size` (ingress-nginx's own is 1 MB), unless you set that annotation yourself. Any other proxy or gateway in front needs the same limit |
 | `eddi.attachments.large.maxTotalBytesPerUser` | The per-user byte quota (1 GiB when empty), which large files count against |
 | `eddi.attachments.large.workDir.maxBytes` | The most one pod's work directory may hold (4 GiB when empty). Never less than one large file |
 | `eddi.attachments.large.workDir.volume` | A Kubernetes volume source for the work directory, mounted at `/opt/eddi/documents`. Empty: the directory is in the pod's `/tmp` |

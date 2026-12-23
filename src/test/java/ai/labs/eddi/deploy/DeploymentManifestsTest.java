@@ -3645,8 +3645,9 @@ class DeploymentManifestsTest {
                 assertTrue(Pattern.compile("\\{\\{- with include \"eddi\\.wholeBytes\" [^\\n]*}}\\s+" + setting + ": \\{\\{ \\. \\| quote }}")
                         .matcher(configMap).find(), setting + " must render only when its value is set");
             }
-            assertGuarded(stripGoComments(read(HELM_TEMPLATES.resolve("ingress.yaml"))), "{{- with include \"eddi.largeUploadBodyBytes\" . }}",
-                    "\\{\\{- \\$_ := set \\$annotations \"nginx\\.ingress\\.kubernetes\\.io/proxy-body-size\" \\. }}");
+            assertGuarded(stripGoComments(read(HELM_TEMPLATES.resolve("ingress.yaml"))), "{{- if include \"eddi.largeUploadBytes\" . }}",
+                    "\\{\\{- \\$_ := set \\$annotations \"nginx\\.ingress\\.kubernetes\\.io/proxy-body-size\" "
+                            + "\\(include \"eddi\\.largeUploadBodyBytes\" \\. \\| default \"" + 60L * 1024 * 1024 + "\"\\) }}");
         }
 
         /** {@code body} (a regex) must follow {@code guard} directly. */
