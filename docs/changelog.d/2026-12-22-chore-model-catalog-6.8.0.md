@@ -28,8 +28,9 @@ documentation. No provider call was made: everything here follows what the vendo
 
 **Also changed**
 
-- The Gemini 3.8 and 3.6 Flash reference prices are those in force through 2026-12-31. Google doubles them on
-  2027-01-01; each entry's note carries the new figures.
+- The Gemini 3.8 and 3.6 Flash reference prices are those from 2027-01-01, twice the rates in force until then. The
+  catalog has no effective date and an adopted price does not change by itself, so the December rates would have
+  counted half the real cost against budgets from January on. The entries' notes name both.
 - `glm-5.4` with thinking disabled is now `rejected` (Z.ai answers it with an error), and MiniMax-M3 and M3.1-Flash,
   like M4, ignore `temperature`.
 - Parameter rules cover the new models, and `docs/llm-parameters.md` and the Manager's copy were regenerated.
