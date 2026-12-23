@@ -11,7 +11,7 @@
       "to": "to {{team}}",
       "filed": "On their backlog",
       "review": "Waiting for their review",
-      "duplicate": "Already with them",
+      "duplicate": "Nothing new filed: the other team already has an item with this subject",
       "notAccepted": "Not accepted: that team takes no work from this one",
       "loop": "Not handed over: it would go round in a circle",
       "capped": "Not handed over: limit for this discussion reached",

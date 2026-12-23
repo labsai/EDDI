@@ -1,10 +1,11 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, afterEach } from "vitest";
 import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { renderPage } from "@eddi/app-kit/test/test-utils";
 import { server } from "@eddi/app-kit/test/mocks/server";
 import { GroupWorkspacePage } from "@/pages/group-workspace";
+import i18n from "@/i18n/config";
 
 function renderWorkspacePage() {
   return renderPage("/manage/groups/g1/workspace", <GroupWorkspacePage />, "/manage/groups/:id/workspace");
@@ -64,10 +65,28 @@ describe("GroupWorkspacePage — runs set aside", () => {
     renderWorkspacePage();
     const panel = await screen.findByTestId("workspace-parked-runs");
     expect(panel).toHaveTextContent("Tasks: Audit onboarding, gone");
-    expect(screen.getByRole("link", { name: "Open discussion" })).toHaveAttribute(
+    expect(screen.getByTestId("parked-run-open")).toHaveAttribute(
       "href",
       expect.stringMatching(/^\/manage\/groups\/g1\?.*conversation=gc-9$/),
     );
+  });
+});
+
+describe("GroupWorkspacePage — a paused run's claim time", () => {
+  afterEach(async () => {
+    await i18n.changeLanguage("en");
+  });
+
+  it("is written in the app's language, not the browser's", async () => {
+    const claimedAt = "2026-06-01T12:00:00Z";
+    server.use(
+      http.get("*/groupstore/groups/:groupId/workspace", () =>
+        HttpResponse.json({ ...workspace(), parkedRuns: [{ discussionId: "gc-9", claimedAt, pulledTaskIds: [] }] }),
+      ),
+    );
+    await i18n.changeLanguage("de");
+    renderWorkspacePage();
+    expect(await screen.findByTestId("workspace-parked-runs")).toHaveTextContent(new Date(claimedAt).toLocaleString("de"));
   });
 });
 

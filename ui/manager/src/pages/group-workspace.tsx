@@ -330,12 +330,13 @@ export function GroupWorkspacePage() {
                 <Link
                   to={`/manage/groups/${groupId}?${versionParam}conversation=${encodeURIComponent(run.discussionId)}`}
                   className="font-medium text-primary hover:underline"
+                  data-testid="parked-run-open"
                 >
                   {t("groupWorkspace.parkedRuns.open", "Open discussion")}
                 </Link>
                 {run.claimedAt && (
                   <span className="text-muted-foreground">
-                    {t("groupWorkspace.parkedRuns.since", "since {{date}}", { date: new Date(run.claimedAt).toLocaleString() })}
+                    {t("groupWorkspace.parkedRuns.since", "since {{date}}", { date: new Date(run.claimedAt).toLocaleString(i18n.language) })}
                   </span>
                 )}
                 {run.pulledTaskIds.length > 0 && (

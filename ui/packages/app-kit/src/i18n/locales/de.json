@@ -587,6 +587,7 @@
       "summaryValue": "{{perMove}}/Beitrag, {{ledger}} insgesamt, {{rendered}} gelesen pro Beitrag"
     },
     "groupTargets": {
+      "incomplete": "Nicht alle Teams sind aufgeführt. Geben Sie die ID eines fehlenden Teams ein.",
       "choose": "Team auswählen…",
       "team": "Team",
       "title": "Diskussion eines anderen Teams starten",

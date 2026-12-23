@@ -1275,9 +1275,9 @@ function WorkforceBoard() {
                   )}
                   <DiscussionInsights
                     conversation={selectedConversation}
-                    retroRecorded={isStreaming ? streamState.retroRecorded : undefined}
-                    artifactUpdates={isStreaming ? streamState.artifactUpdates : undefined}
-                    teamHandoffs={isStreaming ? streamState.teamHandoffs : undefined}
+                    retroRecorded={streamingCurrentView ? streamState.retroRecorded : undefined}
+                    artifactUpdates={streamingCurrentView ? streamState.artifactUpdates : undefined}
+                    teamHandoffs={streamingCurrentView ? streamState.teamHandoffs : undefined}
                   />
                 </>
               }
@@ -1334,9 +1334,9 @@ function WorkforceBoard() {
                       )}
                       <DiscussionInsights
                         conversation={selectedConversation}
-                        retroRecorded={isStreaming ? streamState.retroRecorded : undefined}
-                        artifactUpdates={isStreaming ? streamState.artifactUpdates : undefined}
-                        teamHandoffs={isStreaming ? streamState.teamHandoffs : undefined}
+                        retroRecorded={streamingCurrentView ? streamState.retroRecorded : undefined}
+                        artifactUpdates={streamingCurrentView ? streamState.artifactUpdates : undefined}
+                        teamHandoffs={streamingCurrentView ? streamState.teamHandoffs : undefined}
                       />
                     </>
                   }

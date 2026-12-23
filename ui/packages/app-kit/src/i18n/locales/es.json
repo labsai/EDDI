@@ -590,6 +590,7 @@
       "summaryValue": "{{perMove}}/turno, {{ledger}} en total, {{rendered}} leídas por turno"
     },
     "groupTargets": {
+      "incomplete": "No aparecen todos los equipos. Escriba el id de un equipo que falte.",
       "choose": "Elija un equipo…",
       "team": "Equipo",
       "title": "Iniciar el debate de otro equipo",

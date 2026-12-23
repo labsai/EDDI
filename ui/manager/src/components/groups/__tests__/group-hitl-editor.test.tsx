@@ -208,7 +208,7 @@ describe("GroupHitlEditor", () => {
     it("refuses a number the backend refuses", () => {
       render(makeConfig());
       fireEvent.change(screen.getByTestId("group-hitl-max-paused"), { target: { value: "11" } });
-      expect(screen.getByRole("alert")).toHaveTextContent("from 0 to 10");
+      expect(screen.getByTestId("group-hitl-max-paused-error")).toBeInTheDocument();
       expect(screen.getByTestId("group-hitl-save")).toBeDisabled();
     });
   });

@@ -11,7 +11,7 @@
       "to": "à {{team}}",
       "filed": "Dans leur backlog",
       "review": "En attente de leur vérification",
-      "duplicate": "Déjà chez eux",
+      "duplicate": "Rien de nouveau enregistré : l’autre équipe a déjà un élément avec ce sujet",
       "notAccepted": "Non accepté : cette équipe ne prend pas de travail venant d'ici",
       "loop": "Non transmis : cela tournerait en rond",
       "capped": "Non transmis : limite de cette discussion atteinte",

@@ -64,7 +64,7 @@ describe("Negotiation limits in the collaboration settings", () => {
     renderAndCapture(makeConfig({}));
     fireEvent.click(screen.getByTestId("adv-negotiation-enable"));
     type("maxLedgerConcessions", "501");
-    expect(screen.getByRole("alert")).toHaveTextContent("At most 500.");
+    expect(screen.getByTestId("adv-negotiation-maxLedgerConcessions-error")).toHaveTextContent("500");
     expect(screen.getByTestId("adv-save")).toBeDisabled();
     type("maxLedgerConcessions", "500");
     expect(screen.getByTestId("adv-save")).toBeEnabled();

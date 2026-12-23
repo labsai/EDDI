@@ -587,6 +587,7 @@
       "summaryValue": "차례당 {{perMove}}건, 전체 {{ledger}}건, 차례당 {{rendered}}건 읽기"
     },
     "groupTargets": {
+      "incomplete": "모든 팀이 표시되지는 않습니다. 목록에 없는 팀의 ID를 입력하세요.",
       "choose": "팀 선택…",
       "team": "팀",
       "title": "다른 팀의 토론 시작",

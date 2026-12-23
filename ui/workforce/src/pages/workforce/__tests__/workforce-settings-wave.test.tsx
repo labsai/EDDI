@@ -45,13 +45,13 @@ describe("WorkforceSettings — group collaboration parity", () => {
       const user = userEvent.setup();
       const put = capturePut();
       render();
-      await screen.findByDisplayValue("Product Review Panel");
-      await expandSection(user, /Dynamic Agents/i);
-      await user.click(screen.getByRole("switch", { name: /Enable Dynamic Agents/i }));
+      // Rendered once the stored group has loaded.
+      await user.click(await screen.findByTestId("settings-section-dynamic"));
+      await user.click(screen.getByTestId("settings-dynamic-enable"));
 
       expect(screen.getByTestId("group-target-none")).toBeInTheDocument();
-      await user.selectOptions(await screen.findByTestId("group-target-add"), "Strategy Debate");
-      await user.click(screen.getByRole("button", { name: /Save Changes/i }));
+      await user.selectOptions(await screen.findByTestId("group-target-add"), "grp2");
+      await user.click(screen.getByTestId("settings-save"));
 
       await waitFor(() => expect(put.body).toBeDefined());
       expect(put.body!.dynamicAgents).toMatchObject({

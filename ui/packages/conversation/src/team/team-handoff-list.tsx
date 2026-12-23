@@ -4,7 +4,8 @@ import { Badge } from "@eddi/ui";
 import { Send } from "lucide-react";
 import type { FiledHandoff } from "@eddi/core/groups";
 
-const HANDED_OVER = new Set(["FILED", "QUEUED_FOR_REVIEW", "DUPLICATE"]);
+/** Outcomes with something of this discussion's now at the other team. `DUPLICATE` is not one: nothing was filed. */
+const HANDED_OVER = new Set(["FILED", "QUEUED_FOR_REVIEW"]);
 
 /** What became of one handoff, in words; an outcome this version does not know is shown as sent. */
 function outcomeText(t: TFunction, outcome: string): string {
@@ -14,7 +15,10 @@ function outcomeText(t: TFunction, outcome: string): string {
     case "QUEUED_FOR_REVIEW":
       return t("groups.teamHandoffs.review", "Waiting for their review");
     case "DUPLICATE":
-      return t("groups.teamHandoffs.duplicate", "Already with them");
+      return t(
+        "groups.teamHandoffs.duplicate",
+        "Nothing new filed: the other team already has an item with this subject",
+      );
     case "NOT_ACCEPTED":
       return t("groups.teamHandoffs.notAccepted", "Not accepted: that team takes no work from this one");
     case "LOOP":
@@ -92,6 +96,8 @@ export function TeamHandoffList({ handoffs }: { handoffs: readonly FiledHandoff[
             <Badge
               variant={HANDED_OVER.has(h.outcome) ? "success" : "secondary"}
               className="ms-auto whitespace-normal px-1.5 py-0 text-[10px]"
+              data-testid={`team-handoff-outcome-${i}`}
+              data-received={HANDED_OVER.has(h.outcome)}
             >
               {outcomeText(t, h.outcome)}
             </Badge>

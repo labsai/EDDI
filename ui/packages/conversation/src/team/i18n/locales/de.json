@@ -11,7 +11,7 @@
       "to": "an {{team}}",
       "filed": "In deren Backlog",
       "review": "Wartet auf deren Prüfung",
-      "duplicate": "Liegt dort bereits",
+      "duplicate": "Nichts Neues angelegt: Das andere Team hat bereits einen Eintrag mit diesem Betreff",
       "notAccepted": "Nicht angenommen: Dieses Team nimmt keine Arbeit von hier an",
       "loop": "Nicht übergeben: Es würde im Kreis laufen",
       "capped": "Nicht übergeben: Grenze für diese Diskussion erreicht",

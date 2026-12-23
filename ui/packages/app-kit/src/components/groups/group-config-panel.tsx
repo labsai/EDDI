@@ -989,7 +989,7 @@ function GroupTargetsRow({ ids }: { ids: string[] }) {
     <InfoRow
       testId="group-summary-group-targets"
       label={t("groups.groupTargets.summary", "May start teams")}
-      value={ids.map((id) => data?.find((g) => g.id === id)?.name ?? id).join(", ")}
+      value={ids.map((id) => data?.teams.find((g) => g.id === id)?.name ?? id).join(", ")}
     />
   );
 }

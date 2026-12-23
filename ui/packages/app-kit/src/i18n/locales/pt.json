@@ -590,6 +590,7 @@
       "summaryValue": "{{perMove}}/vez, {{ledger}} no total, {{rendered}} lidas por vez"
     },
     "groupTargets": {
+      "incomplete": "Nem todas as equipas estão listadas. Introduza o id de uma equipa em falta.",
       "choose": "Escolher uma equipa…",
       "team": "Equipa",
       "title": "Iniciar a discussão de outra equipa",

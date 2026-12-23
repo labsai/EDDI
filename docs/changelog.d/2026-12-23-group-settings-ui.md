@@ -10,4 +10,11 @@
 - **Retry a failed chapter on another member** (`documentSplit.retryOnOtherMember`): a checkbox in the document-split panel. On is the backend default, so only "off" is stored.
 - **Discussion views** (Manager and Workforce, through `DiscussionInsights` in `@eddi/conversation`): they now show that a member of another team started the discussion, the tasks it handed to other teams with their outcome (one row per rank for a `topN` rule, refusals with the reason, live through the `team_handoff` event that the UI ignored before), the files members shared with the members who received them (the engine's own helper conversations, such as the dissent check, are left out), and how many concessions a full ledger did not record.
 
+**Review follow-ups**
+
+- A handoff refused as a duplicate is no longer shown like work the other team received: nothing was filed, the other item only has the same subject.
+- Workforce shows a running discussion's live handoffs, retro and artifact updates only while that discussion is on screen.
+- A team list cut off at its page cap (more than 2,000 teams) says so and takes a typed id too, for the handoff target and for the teams members may start.
+- The claim time of a paused run follows the app's language.
+
 **What the API does not return, so the views cannot show it:** which team started a delegated discussion, and the name of a file a member shared (files are numbered).

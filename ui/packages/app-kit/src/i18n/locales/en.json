@@ -590,6 +590,7 @@
       "summaryValue": "{{perMove}}/turn, {{ledger}} in total, {{rendered}} read per turn"
     },
     "groupTargets": {
+      "incomplete": "Not every team is listed. Type the id of a team that is missing.",
       "choose": "Choose a team…",
       "team": "Team",
       "title": "Start another team's discussion",

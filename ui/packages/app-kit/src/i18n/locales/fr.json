@@ -590,6 +590,7 @@
       "summaryValue": "{{perMove}}/tour, {{ledger}} au total, {{rendered}} lues par tour"
     },
     "groupTargets": {
+      "incomplete": "Toutes les équipes ne sont pas listées. Saisissez l’identifiant d’une équipe manquante.",
       "choose": "Choisir une équipe…",
       "team": "Équipe",
       "title": "Lancer la discussion d'une autre équipe",

@@ -587,6 +587,7 @@
       "summaryValue": "每次发言 {{perMove}} 条，总共 {{ledger}} 条，每次读取 {{rendered}} 条"
     },
     "groupTargets": {
+      "incomplete": "列表未显示所有团队。请输入缺少的团队的 ID。",
       "choose": "选择团队…",
       "team": "团队",
       "title": "发起其他团队的讨论",

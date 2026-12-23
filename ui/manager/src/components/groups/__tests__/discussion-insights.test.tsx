@@ -118,6 +118,19 @@ describe("DiscussionInsights", () => {
     expect(screen.getByTestId("team-handoff-2")).toHaveTextContent("Not handed over: that team's list is full");
   });
 
+  // A duplicate refusal files nothing: the other item only has the same subject.
+  it("marks a duplicate neutrally, not like work the other team received", () => {
+    const row = { targetAlias: "desk", targetGroupId: "g2", subject: "Acme" };
+    renderWithProviders(
+      <DiscussionInsights
+        conversation={conversation({ handoffState: { filed: [{ ...row, handoffId: "h1", outcome: "FILED" }] } })}
+        teamHandoffs={[{ ...row, handoffId: null, outcome: "DUPLICATE", mode: "AUTO", trigger: "TOOL" }]}
+      />,
+    );
+    expect(screen.getByTestId("team-handoff-outcome-0")).toHaveAttribute("data-received", "true");
+    expect(screen.getByTestId("team-handoff-outcome-1")).toHaveAttribute("data-received", "false");
+  });
+
   it("shows a live handoff once, also when the stored discussion already has it", () => {
     const filed = { handoffId: "h1", targetAlias: "desk", targetGroupId: "g2", outcome: "FILED", subject: "Acme" };
     renderWithProviders(

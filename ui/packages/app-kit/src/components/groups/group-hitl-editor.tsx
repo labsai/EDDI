@@ -342,7 +342,7 @@ export function GroupHitlEditor({
           />
         </div>
         {cadenceInvalid && (
-          <p role="alert" className="text-[10px] text-destructive">
+          <p role="alert" className="text-[10px] text-destructive" data-testid="group-hitl-max-paused-error">
             {t("groups.hitlCadence.pausedRange", "A whole number from 0 to {{max}}.", { max: MAX_PAUSED_CADENCE_RUNS })}
           </p>
         )}

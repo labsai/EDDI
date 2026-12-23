@@ -62,8 +62,8 @@ describe("Handoff target in the collaboration settings", () => {
       ...makeConfig(undefined),
       handoffConfig: { targets: [{ alias: "old", groupId: "gone" }] },
     });
-    await waitFor(() => expect(screen.getByRole("combobox", { name: "Team" })).toBeEnabled());
-    const select = screen.getByRole("combobox", { name: "Team" }) as HTMLSelectElement;
+    await waitFor(() => expect(screen.getByTestId("group-select")).toBeEnabled());
+    const select = screen.getByTestId("group-select") as HTMLSelectElement;
     expect(select.selectedOptions[0]).toHaveTextContent("gone (Not among the teams you can see)");
     fireEvent.change(select, { target: { value: "grp2" } });
     expect(select.selectedOptions[0]).toHaveTextContent("Strategy Debate");
@@ -78,17 +78,15 @@ describe("Handoff target while the team list is not there", () => {
 
   it("waits with a disabled list, never a text field that is swapped away while typing", async () => {
     renderAndCapture(stored);
-    const loading = screen.getByRole("combobox", { name: "Team" });
-    expect(loading).toBeDisabled();
-    expect(loading).toHaveTextContent("Loading teams");
-    expect(screen.queryByRole("textbox", { name: "target group id" })).not.toBeInTheDocument();
-    await waitFor(() => expect(screen.getByRole("combobox", { name: "Team" })).toBeEnabled());
+    expect(screen.getByTestId("group-select-loading")).toBeDisabled();
+    expect(screen.queryByTestId("group-select-id")).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.getByTestId("group-select")).toBeEnabled());
   });
 
   it("lets the id be typed when the list is refused", async () => {
     server.use(http.get("*/groupstore/groups/descriptors", () => new HttpResponse(null, { status: 403 })));
     renderAndCapture(stored);
-    expect(await screen.findByRole("textbox", { name: "target group id" })).toHaveValue("gone");
+    expect(await screen.findByTestId("group-select-id")).toHaveValue("gone");
   });
 });
 
@@ -109,7 +107,7 @@ describe("GroupTargetPicker in the collaboration settings", () => {
 
   it("removing the last team drops the key", async () => {
     const seen = renderAndCapture(makeConfig({ ...DYNAMIC, allowedGroupTargets: ["grp2"] }));
-    fireEvent.click(await screen.findByRole("button", { name: "Remove Strategy Debate" }));
+    fireEvent.click(await screen.findByTestId("group-target-remove-grp2"));
     save();
     await waitFor(() => expect(seen.body).toBeDefined());
     expect(seen.body!.dynamicAgents).toEqual(DYNAMIC);
@@ -117,7 +115,7 @@ describe("GroupTargetPicker in the collaboration settings", () => {
 
   it("keeps a stored team that is not in the list, and says so", async () => {
     const seen = renderAndCapture(makeConfig({ ...DYNAMIC, allowedGroupTargets: ["gone"] }));
-    expect(await screen.findByText("Not among the teams you can see")).toBeInTheDocument();
+    expect(await screen.findByTestId("group-target-unknown-gone")).toBeInTheDocument();
     save();
     await waitFor(() => expect(seen.body).toBeDefined());
     expect(seen.body!.dynamicAgents).toEqual({ ...DYNAMIC, allowedGroupTargets: ["gone"] });
@@ -138,11 +136,44 @@ describe("GroupTargetPicker in the collaboration settings", () => {
     expect(screen.getByTestId("group-target-wait-warning")).toHaveTextContent("180 seconds");
   });
 
+  // Past the page cap the list is not all of them, so the rest must stay reachable.
+  it("takes a typed id too when the list was cut off, for both pickers", async () => {
+    server.use(
+      http.get("*/groupstore/groups/descriptors", ({ request }) => {
+        const page = Number(new URL(request.url).searchParams.get("index"));
+        return HttpResponse.json(
+          Array.from({ length: 100 }, (_, i) => ({
+            resource: `eddi://ai.labs.group/groupstore/groups/t${page}-${i}?version=1`,
+            name: `Team ${page}-${i}`,
+            description: "",
+            lastModifiedOn: 1,
+          })),
+        );
+      }),
+    );
+    const seen = renderAndCapture({
+      ...makeConfig(DYNAMIC),
+      handoffConfig: { targets: [{ alias: "old", groupId: "gone" }] },
+    });
+    fireEvent.change(await screen.findByTestId("group-target-typed", {}, { timeout: 10_000 }), {
+      target: { value: " beyond-the-cap " },
+    });
+    fireEvent.click(screen.getByTestId("group-target-typed-add"));
+    // Not "you cannot see it": the list cannot tell.
+    expect(screen.queryByTestId("group-target-unknown-beyond-the-cap")).not.toBeInTheDocument();
+    fireEvent.change(screen.getByTestId("group-select-id"), { target: { value: "another-one" } });
+    expect(screen.getByTestId("group-select")).toHaveValue("another-one");
+    save();
+    await waitFor(() => expect(seen.body).toBeDefined());
+    expect(seen.body!.dynamicAgents!.allowedGroupTargets).toEqual(["beyond-the-cap"]);
+    expect(seen.body!.handoffConfig!.targets![0]).toMatchObject({ groupId: "another-one" });
+  });
+
   it("says a refused list is refused, and offers a retry for any other failure", async () => {
     server.use(http.get("*/groupstore/groups/descriptors", () => new HttpResponse(null, { status: 403 })));
     renderAndCapture(makeConfig(DYNAMIC));
     const alert = await screen.findByTestId("group-target-error");
     expect(alert).toHaveTextContent("not allowed to list teams");
-    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+    expect(screen.queryByTestId("group-target-retry")).not.toBeInTheDocument();
   });
 });

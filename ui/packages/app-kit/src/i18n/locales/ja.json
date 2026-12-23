@@ -587,6 +587,7 @@
       "summaryValue": "発言ごとに {{perMove}} 件、合計 {{ledger}} 件、読み込み {{rendered}} 件"
     },
     "groupTargets": {
+      "incomplete": "すべてのチームは表示されていません。表示されていないチームの ID を入力してください。",
       "choose": "チームを選択…",
       "team": "チーム",
       "title": "他のチームの議論を開始する",

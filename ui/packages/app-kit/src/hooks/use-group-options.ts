@@ -8,6 +8,12 @@ export interface GroupOption {
   name: string;
 }
 
+export interface GroupOptionList {
+  teams: GroupOption[];
+  /** The page cap was reached with teams still coming: an id may have to be typed. */
+  incomplete: boolean;
+}
+
 const PAGE_SIZE = 100;
 /** A stop for a server that never ends its pages; 2,000 descriptors is far past any picker. */
 const MAX_PAGES = 20;
@@ -18,18 +24,25 @@ const MAX_PAGES = 20;
  * shows a name does not need. Pages end as in `allGroupsNextPage`: at an empty
  * page or at one that repeats what was already read.
  */
-export async function getGroupOptions(): Promise<GroupOption[]> {
+export async function getGroupOptions(): Promise<GroupOptionList> {
   const all: GroupDescriptor[] = [];
   const seen = new Set<string>();
-  for (let page = 0; page < MAX_PAGES; page++) {
+  let incomplete = false;
+  // One page past the cap, to tell a list that ends there from a longer one.
+  for (let page = 0; page <= MAX_PAGES; page++) {
     const fresh = (await getGroupDescriptors(PAGE_SIZE, page)).filter((d) => !seen.has(d.resource));
     if (fresh.length === 0) break;
+    if (page === MAX_PAGES) {
+      incomplete = true;
+      break;
+    }
     for (const d of fresh) seen.add(d.resource);
     all.push(...fresh);
   }
-  return groupGroupsByName(all)
+  const teams = groupGroupsByName(all)
     .map((g) => ({ id: g.id, name: g.name?.trim() || g.id }))
     .sort((a, b) => a.name.localeCompare(b.name));
+  return { teams, incomplete };
 }
 
 /** The key sits below `["groups"]`, so saving or deleting a team refreshes the list. */

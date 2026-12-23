@@ -11,7 +11,7 @@
       "to": "a {{team}}",
       "filed": "En su backlog",
       "review": "Pendiente de su revisión",
-      "duplicate": "Ya lo tienen",
+      "duplicate": "No se registró nada nuevo: el otro equipo ya tiene un elemento con este asunto",
       "notAccepted": "No aceptado: ese equipo no toma trabajo de este",
       "loop": "No entregado: daría vueltas en círculo",
       "capped": "No entregado: límite de este debate alcanzado",

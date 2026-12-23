@@ -1447,7 +1447,7 @@ function WorkforceSettings() {
           SECTION 5: Dynamic Agents
           ═══════════════════════════════════════════════════════════ */}
       <section className="mb-10" aria-labelledby="section-dynamic">
-        <button
+        <button data-testid="settings-section-dynamic"
           type="button"
           onClick={() => toggleSection("dynamic")}
           className="w-full text-start rounded-lg transition-colors hover:bg-muted/50"
@@ -1472,6 +1472,7 @@ function WorkforceSettings() {
               </div>
               <button type="button" role="switch" aria-checked={dynamicAgents.enabled}
                 aria-label={t("Workforce.settings.dynamicEnable", "Enable Dynamic Agents")}
+                data-testid="settings-dynamic-enable"
                 onClick={() => setDynamicAgents((p) => ({ ...p, enabled: !p.enabled }))}
                 className={cn("relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring", dynamicAgents.enabled ? "bg-primary" : "bg-muted")}>
                 <span className={cn("pointer-events-none block h-5 w-5 rounded-full bg-background shadow-lg ring-0 transition-transform", dynamicAgents.enabled ? "translate-x-5 rtl:-translate-x-5" : "translate-x-0")} />
@@ -1827,6 +1828,7 @@ function WorkforceSettings() {
             // still re-checks and toasts — this only stops the click from looking
             // like it might work.
             disabled={!isDirty || isUpdatePending || costCeilingInvalid}
+            data-testid="settings-save"
           >
             {isUpdatePending
               ? t("Workforce.settings.saving", "Saving…")

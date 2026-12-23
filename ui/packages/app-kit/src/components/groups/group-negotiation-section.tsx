@@ -98,7 +98,7 @@ export function GroupNegotiationSection({
                   </span>
                 </div>
                 {problem && (
-                  <p id={`${id}-error`} role="alert" className="text-[10px] text-destructive">
+                  <p id={`${id}-error`} role="alert" className="text-[10px] text-destructive" data-testid={`adv-negotiation-${key}-error`}>
                     {problem === "atMost"
                       ? t("groups.negotiationConfig.atMost", "At most {{max}}.", { max })
                       : t("groups.negotiationConfig.atLeast", "At least 1, or leave it empty for the default.")}
