@@ -2,6 +2,7 @@ import { useId } from "react";
 import { useTranslation } from "react-i18next";
 import { Plus, Trash2 } from "lucide-react";
 import { Button } from "@eddi/ui";
+import { GroupSelect } from "./group-target-picker";
 import {
   HANDOFF_DECISION_KINDS,
   HANDOFF_MAX_INBOX_CEILING,
@@ -21,6 +22,8 @@ import {
 } from "../../lib/api/team-handoffs";
 
 interface HandoffConfigSectionProps {
+  /** The group being edited, so it is not offered as its own target. */
+  selfGroupId?: string;
   /** `null`/absent = the group neither sends nor receives. */
   value: GroupHandoffConfig | null | undefined;
   onChange: (next: GroupHandoffConfig | null) => void;
@@ -74,7 +77,7 @@ const inputCls =
  * show (the per-turn and per-discussion caps) ride through on the spread, so a
  * save never loses an operator-tuned number.
  */
-export function HandoffConfigSection({ value, onChange }: HandoffConfigSectionProps) {
+export function HandoffConfigSection({ value, onChange, selfGroupId }: HandoffConfigSectionProps) {
   const { t } = useTranslation();
   const uid = useId();
   const enabled = !!value;
@@ -123,11 +126,10 @@ export function HandoffConfigSection({ value, onChange }: HandoffConfigSectionPr
                   aria-label={t("teamHandoff.config.aliasPlaceholder", "alias")}
                   className={inputCls}
                 />
-                <input
+                <GroupSelect
                   value={target.groupId}
-                  onChange={(e) => setTargets(targets.map((x, j) => (j === i ? { ...x, groupId: e.target.value } : x)))}
-                  placeholder={t("teamHandoff.config.groupIdPlaceholder", "target group id")}
-                  aria-label={t("teamHandoff.config.groupIdPlaceholder", "target group id")}
+                  onChange={(id) => setTargets(targets.map((x, j) => (j === i ? { ...x, groupId: id } : x)))}
+                  selfGroupId={selfGroupId}
                   className={inputCls}
                 />
                 <Button

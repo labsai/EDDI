@@ -4,6 +4,34 @@
     "showLess": "Show less"
   },
   "groups": {
+    "delegatedNotice": "A member of another team started this discussion. Its answer goes back to that member.",
+    "negotiationNotRecorded": "Not recorded because the ledger was full: {{n}}",
+    "teamHandoffs": {
+      "title": "Handed to other teams",
+      "live": "just now",
+      "to": "to {{team}}",
+      "filed": "On their backlog",
+      "review": "Waiting for their review",
+      "duplicate": "Already with them",
+      "notAccepted": "Not accepted: that team takes no work from this one",
+      "loop": "Not handed over: it would go round in a circle",
+      "capped": "Not handed over: limit for this discussion reached",
+      "dayCapped": "Not handed over: today's limit reached",
+      "full": "Not handed over: that team's list is full",
+      "declined": "Not handed over: that team declined it recently",
+      "invalid": "Not handed over: the text was empty or too long",
+      "refused": "Not handed over: refused by a check",
+      "unavailable": "Not handed over: a technical problem"
+    },
+    "filesShared": {
+      "title": "Files members shared",
+      "file": "File {{n}}",
+      "pages": "pages {{pages}}",
+      "by": "shared by {{name}}",
+      "unknownMember": "a member",
+      "received": "Received by {{names}}",
+      "waiting": "No other member has received it yet"
+    },
     "item": "item",
     "items": "items",
     "decisionWinner": "Winner: {{winner}}",

@@ -4,6 +4,34 @@
     "showLess": "Show Less"
   },
   "groups": {
+    "delegatedNotice": "Un membre d'une autre équipe a lancé cette discussion. La réponse lui est renvoyée.",
+    "negotiationNotRecorded": "Non inscrites parce que le registre était plein : {{n}}",
+    "teamHandoffs": {
+      "title": "Confié à d'autres équipes",
+      "live": "à l'instant",
+      "to": "à {{team}}",
+      "filed": "Dans leur backlog",
+      "review": "En attente de leur vérification",
+      "duplicate": "Déjà chez eux",
+      "notAccepted": "Non accepté : cette équipe ne prend pas de travail venant d'ici",
+      "loop": "Non transmis : cela tournerait en rond",
+      "capped": "Non transmis : limite de cette discussion atteinte",
+      "dayCapped": "Non transmis : limite du jour atteinte",
+      "full": "Non transmis : la liste de cette équipe est pleine",
+      "declined": "Non transmis : cette équipe l'a refusé récemment",
+      "invalid": "Non transmis : le texte était vide ou trop long",
+      "refused": "Non transmis : refusé par un contrôle",
+      "unavailable": "Non transmis : problème technique"
+    },
+    "filesShared": {
+      "title": "Fichiers partagés par les membres",
+      "file": "Fichier {{n}}",
+      "pages": "pages {{pages}}",
+      "by": "partagé par {{name}}",
+      "unknownMember": "un membre",
+      "received": "Reçu par {{names}}",
+      "waiting": "Aucun autre membre ne l'a encore reçu"
+    },
     "item": "élément",
     "items": "éléments",
     "decisionWinner": "Vainqueur : {{winner}}",

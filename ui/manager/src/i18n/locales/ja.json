@@ -4893,6 +4893,13 @@
     }
   },
   "groupWorkspace": {
+    "parkedRuns": {
+      "title": "脇に置かれ、人の判断を待っている実行",
+      "hint": "その間も新しい実行は始まります。これらの実行は、誰かが判断するまでタスクを保持します。",
+      "since": "{{date}} から",
+      "tasks": "タスク：{{names}}",
+      "open": "議論を開く"
+    },
     "addCadence": "ケイデンスを追加",
     "addTask": "タスクを追加",
     "backToGroup": "グループに戻る",

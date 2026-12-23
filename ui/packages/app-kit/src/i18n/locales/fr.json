@@ -531,6 +531,8 @@
       "summaryValue": "{{perMove}}/tour, {{ledger}} au total, {{rendered}} lues par tour"
     },
     "groupTargets": {
+      "choose": "Choisir une équipe…",
+      "team": "Équipe",
       "title": "Lancer la discussion d'une autre équipe",
       "hint": "Les membres peuvent transmettre une question à l'une de ces équipes. Elle en discute sur son propre budget et renvoie sa réponse.",
       "needs": "Chaque agent membre doit aussi avoir ses outils intégrés activés, dont delegate_to_group, et la personne de la conversation doit avoir le droit d'utiliser l'autre équipe.",

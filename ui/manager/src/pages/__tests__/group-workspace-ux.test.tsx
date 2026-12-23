@@ -51,6 +51,26 @@ describe("GroupWorkspacePage — form clarity", () => {
   });
 });
 
+describe("GroupWorkspacePage — runs set aside", () => {
+  it("links each paused run to its discussion and names the tasks it holds", async () => {
+    server.use(
+      http.get("*/groupstore/groups/:groupId/workspace", () =>
+        HttpResponse.json({
+          ...workspace(),
+          parkedRuns: [{ discussionId: "gc-9", claimedAt: "2026-06-01T00:00:00Z", pulledTaskIds: ["t1", "gone"] }],
+        }),
+      ),
+    );
+    renderWorkspacePage();
+    const panel = await screen.findByTestId("workspace-parked-runs");
+    expect(panel).toHaveTextContent("Tasks: Audit onboarding, gone");
+    expect(screen.getByRole("link", { name: "Open discussion" })).toHaveAttribute(
+      "href",
+      expect.stringMatching(/^\/manage\/groups\/g1\?.*conversation=gc-9$/),
+    );
+  });
+});
+
 describe("GroupWorkspacePage — cadence time zone", () => {
   it("defaults to the viewer's own zone and sends the chosen one", async () => {
     let posted: { timeZone?: string } | null = null;

@@ -531,6 +531,8 @@
       "summaryValue": "{{perMove}}/turno, {{ledger}} en total, {{rendered}} leídas por turno"
     },
     "groupTargets": {
+      "choose": "Elija un equipo…",
+      "team": "Equipo",
       "title": "Iniciar el debate de otro equipo",
       "hint": "Los miembros pueden pasar una pregunta a uno de estos equipos. Ese equipo la debate con su propio presupuesto y devuelve su respuesta.",
       "needs": "Además, cada agente miembro necesita tener activadas las herramientas integradas, entre ellas delegate_to_group, y la persona de la conversación debe poder usar el otro equipo.",

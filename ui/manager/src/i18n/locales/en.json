@@ -4893,6 +4893,13 @@
     }
   },
   "groupWorkspace": {
+    "parkedRuns": {
+      "title": "Runs set aside, waiting for a person",
+      "hint": "New runs start in the meantime. Each of these keeps its tasks until somebody decides.",
+      "since": "since {{date}}",
+      "tasks": "Tasks: {{names}}",
+      "open": "Open discussion"
+    },
     "taskAdded": "Task added to the backlog",
     "cadenceAdded": "Cadence added",
     "backToGroup": "Back to group",

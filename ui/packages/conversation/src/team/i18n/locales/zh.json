@@ -4,6 +4,34 @@
     "showLess": "Show Less"
   },
   "groups": {
+    "delegatedNotice": "此讨论由另一个团队的成员发起，答案会返回给该成员。",
+    "negotiationNotRecorded": "因台账已满而未记录：{{n}}",
+    "teamHandoffs": {
+      "title": "移交给其他团队",
+      "live": "刚刚",
+      "to": "交给 {{team}}",
+      "filed": "已在对方待办列表中",
+      "review": "等待对方审核",
+      "duplicate": "对方已经有了",
+      "notAccepted": "未接受：该团队不接收来自本团队的工作",
+      "loop": "未移交：会形成循环",
+      "capped": "未移交：已达到本次讨论的上限",
+      "dayCapped": "未移交：已达到今日上限",
+      "full": "未移交：该团队的列表已满",
+      "declined": "未移交：该团队最近拒绝过",
+      "invalid": "未移交：文本为空或过长",
+      "refused": "未移交：被检查拒绝",
+      "unavailable": "未移交：技术问题"
+    },
+    "filesShared": {
+      "title": "成员共享的文件",
+      "file": "文件 {{n}}",
+      "pages": "第 {{pages}} 页",
+      "by": "由 {{name}} 共享",
+      "unknownMember": "一位成员",
+      "received": "已收到：{{names}}",
+      "waiting": "还没有其他成员收到"
+    },
     "item": "项目",
     "items": "项目",
     "decisionWinner": "胜方：{{winner}}",

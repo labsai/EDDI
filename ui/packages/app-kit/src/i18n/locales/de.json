@@ -528,6 +528,8 @@
       "summaryValue": "{{perMove}}/Beitrag, {{ledger}} insgesamt, {{rendered}} gelesen pro Beitrag"
     },
     "groupTargets": {
+      "choose": "Team auswählen…",
+      "team": "Team",
       "title": "Diskussion eines anderen Teams starten",
       "hint": "Mitglieder dürfen eine Frage an eines dieser Teams weitergeben. Dieses Team diskutiert sie mit seinem eigenen Budget und schickt seine Antwort zurück.",
       "needs": "Bei jedem Mitglieds-Agenten müssen außerdem die eingebauten Tools eingeschaltet sein, darunter delegate_to_group, und die Person in der Konversation muss das andere Team verwenden dürfen.",

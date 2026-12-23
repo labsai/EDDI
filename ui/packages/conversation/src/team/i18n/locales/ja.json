@@ -4,6 +4,34 @@
     "showLess": "Show Less"
   },
   "groups": {
+    "delegatedNotice": "この議論は別のチームのメンバーが開始しました。回答はそのメンバーに返されます。",
+    "negotiationNotRecorded": "台帳が満杯で記録されなかった件数：{{n}}",
+    "teamHandoffs": {
+      "title": "他のチームへの引き渡し",
+      "live": "たった今",
+      "to": "{{team}} へ",
+      "filed": "相手のバックログに登録済み",
+      "review": "相手の確認待ち",
+      "duplicate": "すでに相手側にあります",
+      "notAccepted": "受け付けられません：相手チームはこのチームからの作業を受け取りません",
+      "loop": "引き渡しなし：循環してしまいます",
+      "capped": "引き渡しなし：この議論の上限に達しました",
+      "dayCapped": "引き渡しなし：本日の上限に達しました",
+      "full": "引き渡しなし：相手チームのリストが満杯です",
+      "declined": "引き渡しなし：相手チームが最近断りました",
+      "invalid": "引き渡しなし：テキストが空か長すぎます",
+      "refused": "引き渡しなし：チェックで拒否されました",
+      "unavailable": "引き渡しなし：技術的な問題"
+    },
+    "filesShared": {
+      "title": "メンバーが共有したファイル",
+      "file": "ファイル {{n}}",
+      "pages": "{{pages}} ページ",
+      "by": "共有者：{{name}}",
+      "unknownMember": "メンバー",
+      "received": "受け取ったメンバー：{{names}}",
+      "waiting": "まだ他のメンバーは受け取っていません"
+    },
     "item": "アイテム",
     "items": "アイテム",
     "decisionWinner": "勝者: {{winner}}",

@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useParams, useSearchParams } from "react-router-dom";
+import { Link, useParams, useSearchParams } from "react-router-dom";
 import {
   SquareKanban, ClipboardList, Plus, Trash2, RefreshCw, Users, DollarSign, CheckCircle2, Clock,
 } from "lucide-react";
@@ -307,6 +307,47 @@ export function GroupWorkspacePage() {
           <RefreshCw className="h-4 w-4 animate-spin" aria-hidden="true" />
           {t("groupWorkspace.cadenceRunning", "A cadence-run discussion is currently in progress.")}
         </div>
+      )}
+
+      {(workspace.parkedRuns?.length ?? 0) > 0 && (
+        <section className="rounded-lg border border-warn-500/30 bg-warn-500/5 p-3" data-testid="workspace-parked-runs">
+          <h3 className="flex items-center gap-2 text-sm font-semibold text-foreground">
+            <Clock className="h-4 w-4 text-warn-600 dark:text-warn-400" aria-hidden="true" />
+            {t("groupWorkspace.parkedRuns.title", "Runs set aside, waiting for a person")}
+          </h3>
+          <p className="mt-0.5 text-xs text-muted-foreground">
+            {t(
+              "groupWorkspace.parkedRuns.hint",
+              "New runs start in the meantime. Each of these keeps its tasks until somebody decides.",
+            )}
+          </p>
+          <ul className="mt-2 space-y-1.5">
+            {workspace.parkedRuns!.map((run) => (
+              <li key={run.discussionId} className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs">
+                <Link
+                  to={`/manage/groups/${groupId}${versionQuery ? `${versionQuery}&` : "?"}conversation=${encodeURIComponent(run.discussionId)}`}
+                  className="font-medium text-primary hover:underline"
+                >
+                  {t("groupWorkspace.parkedRuns.open", "Open discussion")}
+                </Link>
+                {run.claimedAt && (
+                  <span className="text-muted-foreground">
+                    {t("groupWorkspace.parkedRuns.since", "since {{date}}", { date: new Date(run.claimedAt).toLocaleString() })}
+                  </span>
+                )}
+                {run.pulledTaskIds.length > 0 && (
+                  <span className="min-w-0 break-words text-foreground">
+                    {t("groupWorkspace.parkedRuns.tasks", "Tasks: {{names}}", {
+                      names: run.pulledTaskIds
+                        .map((id) => workspace.backlog.tasks.find((task) => task.id === id)?.subject ?? id)
+                        .join(", "),
+                    })}
+                  </span>
+                )}
+              </li>
+            ))}
+          </ul>
+        </section>
       )}
 
       {/* Metrics */}

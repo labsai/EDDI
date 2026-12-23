@@ -528,6 +528,8 @@
       "summaryValue": "每次发言 {{perMove}} 条，总共 {{ledger}} 条，每次读取 {{rendered}} 条"
     },
     "groupTargets": {
+      "choose": "选择团队…",
+      "team": "团队",
       "title": "发起其他团队的讨论",
       "hint": "成员可以把问题交给下列团队之一。该团队用自己的预算进行讨论，并把答案发回来。",
       "needs": "每个成员智能体还需要开启内置工具（包括 delegate_to_group），并且对话中的用户必须有权使用另一个团队。",

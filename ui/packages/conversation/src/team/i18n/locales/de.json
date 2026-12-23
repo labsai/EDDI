@@ -4,6 +4,34 @@
     "showLess": "Show Less"
   },
   "groups": {
+    "delegatedNotice": "Ein Mitglied eines anderen Teams hat diese Diskussion gestartet. Die Antwort geht an dieses Mitglied zurück.",
+    "negotiationNotRecorded": "Nicht festgehalten, weil das Protokoll voll war: {{n}}",
+    "teamHandoffs": {
+      "title": "An andere Teams übergeben",
+      "live": "gerade eben",
+      "to": "an {{team}}",
+      "filed": "In deren Backlog",
+      "review": "Wartet auf deren Prüfung",
+      "duplicate": "Liegt dort bereits",
+      "notAccepted": "Nicht angenommen: Dieses Team nimmt keine Arbeit von hier an",
+      "loop": "Nicht übergeben: Es würde im Kreis laufen",
+      "capped": "Nicht übergeben: Grenze für diese Diskussion erreicht",
+      "dayCapped": "Nicht übergeben: heutige Grenze erreicht",
+      "full": "Nicht übergeben: Die Liste dieses Teams ist voll",
+      "declined": "Nicht übergeben: Dieses Team hat es kürzlich abgelehnt",
+      "invalid": "Nicht übergeben: Der Text war leer oder zu lang",
+      "refused": "Nicht übergeben: von einer Prüfung abgelehnt",
+      "unavailable": "Nicht übergeben: technisches Problem"
+    },
+    "filesShared": {
+      "title": "Von Mitgliedern geteilte Dateien",
+      "file": "Datei {{n}}",
+      "pages": "Seiten {{pages}}",
+      "by": "geteilt von {{name}}",
+      "unknownMember": "einem Mitglied",
+      "received": "Erhalten von {{names}}",
+      "waiting": "Noch kein anderes Mitglied hat sie erhalten"
+    },
     "item": "Element",
     "items": "Elemente",
     "decisionWinner": "Sieger: {{winner}}",

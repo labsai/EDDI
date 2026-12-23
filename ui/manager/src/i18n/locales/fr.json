@@ -4938,6 +4938,13 @@
     }
   },
   "groupWorkspace": {
+    "parkedRuns": {
+      "title": "Exécutions mises de côté, en attente d'une personne",
+      "hint": "De nouvelles exécutions démarrent entre-temps. Chacune de celles-ci garde ses tâches jusqu'à ce que quelqu'un décide.",
+      "since": "depuis {{date}}",
+      "tasks": "Tâches : {{names}}",
+      "open": "Ouvrir la discussion"
+    },
     "addCadence": "Ajouter une cadence",
     "addTask": "Ajouter une tâche",
     "backToGroup": "Retour au groupe",

@@ -2705,6 +2705,9 @@ own turn, which the calling group bounds with `protocol.agentTimeoutSeconds` (18
 default): keep `delegationTimeoutSeconds` below it, or the member's turn ends before
 the tool can answer.
 
+The discussion views of the Manager and Workforce mark such a discussion as started by a member of another team
+(`delegated: true`); the record does not say which team.
+
 A delegated discussion runs one level deep, so it is a nested discussion for user events: a pause for approval or human input emits no event to the user and cannot be continued or followed up as a nested child; the tool's PAUSED answer is the only signal, and a person must act on it through the group conversation itself.
 
 **Files.** When the agent's [`documents.sharing.delegation`](langchain.md#handing-files-to-a-delegated-agent)

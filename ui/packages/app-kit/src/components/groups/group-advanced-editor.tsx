@@ -770,7 +770,7 @@ export function GroupAdvancedEditor({
       </section>
 
       {/* ---- cross-team handoff ---- */}
-      <HandoffConfigSection value={handoffConfig} onChange={setHandoffConfig} />
+      <HandoffConfigSection value={handoffConfig} onChange={setHandoffConfig} selfGroupId={groupId} />
 
       {/* ---- actions ---- */}
       <div className="flex justify-end gap-2 border-t border-border pt-2.5">

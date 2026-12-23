@@ -6,6 +6,59 @@ import { isApiError } from "../../lib/api-client";
 import { MAX_ALLOWED_GROUP_TARGETS } from "../../lib/group-targets";
 
 /**
+ * One team by name. A stored id outside the list stays selectable and is marked;
+ * where the list cannot be read (loading, refused, failed) the id can still be typed.
+ */
+export function GroupSelect({
+  value,
+  onChange,
+  selfGroupId,
+  className,
+}: {
+  value: string;
+  onChange: (groupId: string) => void;
+  /** Never offered: a team cannot hand work to itself. */
+  selfGroupId?: string;
+  className?: string;
+}) {
+  const { t } = useTranslation();
+  const { data: options } = useGroupOptions();
+  if (!options) {
+    return (
+      <input
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder={t("teamHandoff.config.groupIdPlaceholder", "target group id")}
+        aria-label={t("teamHandoff.config.groupIdPlaceholder", "target group id")}
+        className={className}
+      />
+    );
+  }
+  const offered = options.filter((o) => o.id !== selfGroupId || o.id === value);
+  const names = offered.map((o) => o.name);
+  return (
+    <select
+      value={value}
+      onChange={(e) => onChange(e.target.value)}
+      aria-label={t("groups.groupTargets.team", "Team")}
+      className={className}
+    >
+      <option value="">{t("groups.groupTargets.choose", "Choose a team…")}</option>
+      {value && !offered.some((o) => o.id === value) && (
+        <option value={value}>
+          {value} ({t("groups.groupTargets.unknown", "Not among the teams you can see")})
+        </option>
+      )}
+      {offered.map((o) => (
+        <option key={o.id} value={o.id}>
+          {names.filter((n) => n === o.name).length > 1 ? `${o.name} (${o.id})` : o.name}
+        </option>
+      ))}
+    </select>
+  );
+}
+
+/**
  * The teams a group's members may start a discussion with
  * (`dynamicAgents.allowedGroupTargets`, the `delegate_to_group` tool), picked
  * from the teams the caller can list.

@@ -531,6 +531,8 @@
       "summaryValue": "{{perMove}}/turn, {{ledger}} in total, {{rendered}} read per turn"
     },
     "groupTargets": {
+      "choose": "Choose a team…",
+      "team": "Team",
       "title": "Start another team's discussion",
       "hint": "Members may pass a question to one of these teams. That team discusses it on its own budget and sends its answer back.",
       "needs": "Each member agent also needs built-in tools switched on, with delegate_to_group among them, and the person in the conversation must be allowed to use the other team.",

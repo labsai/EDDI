@@ -531,6 +531,8 @@
       "summaryValue": "{{perMove}}/vez, {{ledger}} no total, {{rendered}} lidas por vez"
     },
     "groupTargets": {
+      "choose": "Escolher uma equipa…",
+      "team": "Equipa",
       "title": "Iniciar a discussão de outra equipa",
       "hint": "Os membros podem passar uma pergunta a uma destas equipas. Essa equipa discute-a com o seu próprio orçamento e devolve a resposta.",
       "needs": "Cada agente membro também precisa de ter as ferramentas integradas ativadas, incluindo delegate_to_group, e a pessoa da conversa tem de poder usar a outra equipa.",

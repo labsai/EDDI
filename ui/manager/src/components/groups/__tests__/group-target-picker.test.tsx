@@ -56,6 +56,22 @@ function renderAndCapture(config: AgentGroupConfiguration) {
 }
 const save = () => fireEvent.click(screen.getByTestId("adv-save"));
 
+describe("Handoff target in the collaboration settings", () => {
+  it("is chosen by name; a stored team outside the list stays and is marked", async () => {
+    const seen = renderAndCapture({
+      ...makeConfig(undefined),
+      handoffConfig: { targets: [{ alias: "old", groupId: "gone" }] },
+    });
+    const select = (await screen.findByRole("combobox", { name: "Team" })) as HTMLSelectElement;
+    expect(select.selectedOptions[0]).toHaveTextContent("gone (Not among the teams you can see)");
+    fireEvent.change(select, { target: { value: "grp2" } });
+    expect(select.selectedOptions[0]).toHaveTextContent("Strategy Debate");
+    save();
+    await waitFor(() => expect(seen.body).toBeDefined());
+    expect(seen.body!.handoffConfig!.targets![0]).toMatchObject({ alias: "old", groupId: "grp2" });
+  });
+});
+
 describe("GroupTargetPicker in the collaboration settings", () => {
   it("offers real teams by name, never the team itself, and saves the id beside the other keys", async () => {
     const seen = renderAndCapture(makeConfig(DYNAMIC));
