@@ -204,12 +204,15 @@ export function AgentDetailPage() {
   // while the descriptors are loading (`access` offers nothing until then).
   const readOnly = !access.canEdit;
 
+  /** The version unsaved edits were made on: the page stays on it while they are open. */
+  const [heldVersion, setHeldVersion] = useState<number | undefined>(undefined);
+
   // Follow the latest version once the list is in. Until then the version is
   // 0, "not known yet": every query keyed on it waits, so the page neither
   // shows nor deploys another version in the meantime. Falling back to v1
   // here put v1 on screen, deployable and editable, until the list arrived, and
   // an edit made then was saved over the latest version as a v1-based draft.
-  const resolvedVersion = version ?? (versions ? (versions[0]?.version ?? 1) : 0);
+  const resolvedVersion = version ?? heldVersion ?? (versions ? (versions[0]?.version ?? 1) : 0);
 
   const {
     data: agent,
@@ -348,6 +351,19 @@ export function AgentDetailPage() {
   const isDirty = isAgentDraftDirty(draft, agent) || hitlNotifyInvalid || healthPending;
   const changedFields = useMemo(() => changedAgentFields(draft, agent), [draft, agent]);
   const isSaving = updateAgentMutation.isPending;
+  // While there are unsaved edits, a refetch bringing a version somebody else
+  // saved must not move the page onto it: the draft is the whole old document,
+  // and saving it there would undo their change without a 409. Held, the save
+  // is refused, and the edits are then re-applied on the newer version (which
+  // is why `rebaseFrom` releases the hold).
+  useEffect(() => {
+    setHeldVersion(isDirty && version === undefined && !rebaseFrom ? resolvedVersion : undefined);
+  }, [isDirty, version, rebaseFrom, resolvedVersion]);
+  // A draft that no longer changes anything (undone by hand) is dropped: kept,
+  // it would turn into an edit of whichever version the page showed next.
+  useEffect(() => {
+    if (draft && agent && !configPending && !isSaving && !rebaseFrom && !isAgentDraftDirty(draft, agent)) setDraft(null);
+  }, [draft, agent, configPending, isSaving, rebaseFrom]);
   /**
    * A key generate or revoke in flight. It writes a new version the page then
    * follows, so an edit made meanwhile would build a draft on the version
