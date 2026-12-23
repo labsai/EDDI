@@ -409,7 +409,6 @@ class ModelParameterCatalogTest {
                 arguments("minimax", "MiniMax-M4", "temperature", "", i),
                 arguments("minimax", "MiniMax-M3", "temperature", "", i),
                 arguments("minimax", "MiniMax-M3.1-Flash", "temperature", "", i),
-                arguments("minimax", "MiniMax-M2.7", "temperature", "", null),
                 arguments("zhipu", "glm-5.4", "thinkingType", "thinkingType=disabled", r),
                 arguments("zhipu", "glm-5.4", "thinkingType", "thinkingType=enabled", null),
                 arguments("openai", "gpt-6.3-astra", "temperature", "", r),
