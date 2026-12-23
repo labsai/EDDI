@@ -18,10 +18,13 @@ email gate of its own, so the members' tool calls and rule-driven calls ran with
 - **Follow-up pauses (`GroupLifecycleOps`, `GroupConversationService.rejectGatedFollowUpPause`).** A follow-up did not
   handle a member's approval pause: the pending text became the answer and the member stayed paused. In a gated
   discussion the group now rejects the call as a phase turn does, and cancels a pause that yields no answer; a blank
-  answer fails the follow-up, and a rejection that times out is stopped so its spend is still booked. Without a
-  gate a follow-up behaves as before.
+  answer fails the follow-up, and a rejection that times out is stopped, so that its spend is booked unless it ends
+  later still. Without a gate a follow-up behaves as before.
 - **Schema version 11.** The field is read again when a paused discussion resumes. An older node that re-saved the
   document would drop the gate, so it must refuse the document instead.
+- **Claim of a schedule (`SchedulePollerService.adoptClaimedState`).** A fire took the mail taint from the row it claimed
+  but not the gate stored next to it, so a manual fire that had read the cadence just before an edit gated it ran without
+  the gate. It takes both now.
 - Docs: `docs/email-integration.md`, `docs/scheduling.md`, `docs/group-conversations.md`.
 - Platform Operator: no change. Its prompt sends email approval questions to the `email-integration` page, which now
   covers this. The `integrations/claude-plugin/` skills do not describe the gate.

@@ -967,7 +967,9 @@ everything the one before it does.
   action a phase runs on a result a person approved (`onApproved`) still runs.
   **While servers are updated one by one,** a server from before this rule still fires such a cadence without the gate:
   the stored gate is unknown to it. Switch cadences added by mail off until every server runs the new version, and before
-  going back to an older one.
+  going back to an older one. An older server also refuses to resume, continue or follow up a discussion the new version
+  has saved, gated or not, because it would drop what it does not know. Nothing is lost: a server on the new version
+  still serves it, so finish the upgrade, or keep one new server for those discussions.
   **Cost of a follow-up that runs out of time:** the group waits a few seconds for the rejected call's turn to end. What
   that turn spends after the wait is in the member conversation, but not in the discussion's cost or the team budget; the
   server logs that the turn did not finish in time.

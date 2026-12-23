@@ -548,6 +548,21 @@ public final class EmailApprovalGate {
     }
 
     /**
+     * {@code metadata} with the gate {@code source} carries, as a new map. Only
+     * ever adds or replaces a gate: a {@code source} without one leaves
+     * {@code metadata} as it is.
+     */
+    public static Map<String, Object> withGateOf(Map<String, Object> source, Map<String, Object> metadata) {
+        Object gate = source == null ? null : source.get(SCHEDULE_METADATA_KEY);
+        if (gate == null) {
+            return metadata;
+        }
+        Map<String, Object> gated = metadata == null ? new LinkedHashMap<>() : new LinkedHashMap<>(metadata);
+        gated.put(SCHEDULE_METADATA_KEY, gate);
+        return gated;
+    }
+
+    /**
      * The gate of the group discussion being created on this thread, in its sticky
      * form; set only while {@link #callWithDiscussionGate} runs.
      */
