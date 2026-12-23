@@ -288,6 +288,7 @@
     "deleteReload": "Recharger la version actuelle",
     "deleteOpenConversations": "Non supprimé : l'agent est déployé et a {{n}} conversation(s) active(s). Le supprimer y met fin ; les conversations en attente d'une approbation humaine ne sont pas touchées. Cette action est irréversible.",
     "deleteOpenConversationsNoCount": "Non supprimé : l'agent est déployé et a des conversations actives. Le supprimer y met fin ; les conversations en attente d'une approbation humaine ne sont pas touchées. Cette action est irréversible.",
+    "deletedConversationsLeftOpen": "L'agent a été supprimé, mais certaines de ses conversations n'ont pas pu être terminées. Terminez-les avec l'API : listez-les avec GET /conversationstore/conversations/active/{{id}} et envoyez cette liste à POST /conversationstore/conversations/end. Retirez les entrées à l'état AWAITING_HUMAN pour qu'elles continuent d'attendre l'approbation.",
     "deleteEndConversationsConfirm": "Terminer les conversations et supprimer"
   },
   "agentDetail": {
@@ -6826,6 +6827,9 @@
     "replyRatings": "Réponses évaluées : {{n}} (affichées à leurs étapes ci-dessous)"
   },
   "alerts": {
+    "outdated": "Cette règle a été modifiée par quelqu'un d'autre pendant que vous l'éditiez ; votre version n'a donc pas été enregistrée. Charger la règle actuelle remplace vos modifications ici.",
+    "loadCurrent": "Charger la règle actuelle",
+    "reloadFailed": "La règle actuelle n'a pas pu être chargée. Elle a peut-être été supprimée.",
     "acknowledge": "Acquitter",
     "acknowledgeAll": "Tout acquitter ici",
     "acknowledgeFailed": "L'alerte n'a pas pu être acquittée.",

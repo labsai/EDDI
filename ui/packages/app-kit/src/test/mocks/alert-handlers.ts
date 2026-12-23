@@ -8,7 +8,8 @@ import { MASKED_URL_SUFFIX, type AlertEvent, type AlertRule, type DeliveryTarget
  * Follows the backend closely enough for the Alerts page: the inbox filters on
  * agent, source and acknowledged; acknowledging records a caller; a retry puts
  * failed deliveries back to pending; a rule without a name answers 400
- * `INVALID_RULE`; a test send of a target whose channel is
+ * `INVALID_RULE`; an update from an older `version` answers 409
+ * `RULE_MODIFIED`; a test send of a target whose channel is
  * {@link FAILING_CHANNEL} reports a failure.
  */
 
@@ -45,6 +46,7 @@ function storedRuleFixtures(): AlertRule[] {
       throttle: { windowMinutes: 60, maxPerWindow: 10 },
       digest: "HOURLY",
       createdBy: "admin",
+      version: 1,
     },
     {
       id: "rule-errors",
@@ -57,6 +59,7 @@ function storedRuleFixtures(): AlertRule[] {
       throttle: { windowMinutes: 60, maxPerWindow: 10 },
       digest: "DAILY",
       createdBy: "admin",
+      version: 1,
     },
   ];
 }
@@ -243,9 +246,16 @@ export const alertHandlers = [
     if (refused) return refused;
     const rule = withStoredUrls(body, null);
     if (rule instanceof Response) return rule;
-    const stored = { ...rule, id: `rule-new-${nextId++}`, createdBy: "admin", createdAt: new Date().toISOString() };
+    const stored = { ...rule, id: `rule-new-${nextId++}`, createdBy: "admin", createdAt: new Date().toISOString(), version: 1 };
     rules = [stored, ...rules];
     return HttpResponse.json(readForm(stored), { status: 201 });
+  }),
+
+  http.get("*/alerts/rules/:ruleId", ({ params }) => {
+    const rule = rules.find((r) => r.id === params.ruleId);
+    return rule
+      ? HttpResponse.json(readForm(rule))
+      : HttpResponse.json({ error: "RULE_NOT_FOUND", message: "Alert rule not found" }, { status: 404 });
   }),
 
   http.put("*/alerts/rules/:ruleId", async ({ params, request }) => {
@@ -254,9 +264,16 @@ export const alertHandlers = [
     if (refused) return refused;
     const index = rules.findIndex((r) => r.id === params.ruleId);
     if (index < 0) return HttpResponse.json({ error: "RULE_NOT_FOUND", message: "Alert rule not found" }, { status: 404 });
+    const storedVersion = rules[index]?.version ?? 0;
+    if (body.version != null && body.version !== storedVersion) {
+      return HttpResponse.json(
+        { error: "RULE_MODIFIED", message: `This alert rule was changed since it was read (it is at version ${storedVersion} now) and was not saved.` },
+        { status: 409 },
+      );
+    }
     const rule = withStoredUrls(body, rules[index] ?? null);
     if (rule instanceof Response) return rule;
-    rules[index] = { ...rule, id: String(params.ruleId) };
+    rules[index] = { ...rule, id: String(params.ruleId), version: storedVersion + 1 };
     return HttpResponse.json(readForm(rules[index]));
   }),
 

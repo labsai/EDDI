@@ -429,6 +429,58 @@ public class AgentSigningService {
     }
 
     /**
+     * {@link #discardKey} for a key that may have to come back: the private half
+     * this removed from the vault, for {@link #restoreKey}. Held in memory only.
+     *
+     * @return empty when the vault holds no such key
+     * @throws AgentSigningException
+     *             when the key cannot be read; nothing is removed then
+     */
+    Optional<WithdrawnKey> withdrawKey(String tenantId, String agentId, int keyVersion) throws AgentSigningException {
+        if (keyVersion < 0) {
+            return Optional.empty();
+        }
+        var reference = new SecretReference(tenantId, keyVersion > 0 ? vaultKeyNameVersioned(agentId, keyVersion) : vaultKeyName(agentId));
+        String privateKeyB64;
+        try {
+            privateKeyB64 = secretProvider.resolve(reference);
+        } catch (ISecretProvider.SecretNotFoundException e) {
+            return Optional.empty();
+        } catch (ISecretProvider.SecretProviderException | RuntimeException e) {
+            throw new AgentSigningException("Could not read signing key v" + keyVersion + " before deleting it: " + e.getMessage(), e);
+        }
+        discardKey(tenantId, agentId, keyVersion);
+        return Optional.of(new WithdrawnKey(reference, agentId, keyVersion, privateKeyB64));
+    }
+
+    /**
+     * Puts a key back that {@link #withdrawKey} removed. An entry stored under its
+     * name meanwhile is left alone.
+     *
+     * @throws AgentSigningException
+     *             when the vault does not take it: the key is lost
+     */
+    void restoreKey(WithdrawnKey key) throws AgentSigningException {
+        try {
+            secretProvider.storeIfAbsent(key.reference(), key.privateKeyB64(),
+                    "signing key v" + key.keyVersion() + " of agent " + key.agentId(), List.of(key.agentId()));
+        } catch (ISecretProvider.SecretProviderException | RuntimeException e) {
+            throw new AgentSigningException("Could not store signing key v" + key.keyVersion() + " again: " + e.getMessage(), e);
+        } finally {
+            // A signature attempted meanwhile made this node remember "no key".
+            keyCache.invalidate(cacheKeyFor(key.reference().tenantId(), key.agentId(), key.keyVersion()));
+        }
+    }
+
+    /** A private half taken out of the vault. Never logged: see toString. */
+    record WithdrawnKey(SecretReference reference, String agentId, int keyVersion, String privateKeyB64) {
+        @Override
+        public String toString() {
+            return "WithdrawnKey[agentId=" + agentId + ", keyVersion=" + keyVersion + "]";
+        }
+    }
+
+    /**
      * Whether {@code publicKeyB64} is a Base64 X.509 Ed25519 public key — the form
      * the legacy {@code identity.publicKey} must have, and one of the forms
      * {@code identity.keys[].publicKeyB64} may have

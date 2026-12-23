@@ -24,6 +24,7 @@ import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.engine.exception.ErrorResponses;
 import ai.labs.eddi.engine.health.HealthAgentCleanup;
 import ai.labs.eddi.engine.hitl.oversight.AgentCallOversightGuard;
+import ai.labs.eddi.engine.cluster.TransientDeployments;
 import ai.labs.eddi.engine.model.Deployment;
 import ai.labs.eddi.engine.health.HealthConfigValidator;
 import ai.labs.eddi.engine.health.HealthRefDeclarations;
@@ -32,6 +33,7 @@ import ai.labs.eddi.engine.org.OrgBound;
 import ai.labs.eddi.engine.ratings.RatingConfigValidator;
 import ai.labs.eddi.engine.runtime.IAgent;
 import ai.labs.eddi.engine.runtime.IAgentFactory;
+import ai.labs.eddi.engine.runtime.internal.IDeploymentListener;
 import ai.labs.eddi.configs.descriptors.model.AccessLevel;
 import ai.labs.eddi.engine.security.LlmProviderAuthorPolicy;
 import ai.labs.eddi.engine.security.spaces.DescriptorAccess;
@@ -114,6 +116,9 @@ public class RestAgentStore implements IRestAgentStore {
     /** Response header of save-time warnings, as the channel store answers them. */
     static final String WARNINGS_HEADER = "X-Eddi-Warnings";
 
+    /** On a delete that could not end every conversation it was asked to end. */
+    public static final String CONVERSATIONS_LEFT_OPEN_HEADER = "X-Conversations-Left-Open";
+
     /**
      * The save-time check of {@code healthConfig.externalRefs} against the agent's
      * property setters — a warning only. Field-injected and null-checked: tests
@@ -188,6 +193,16 @@ public class RestAgentStore implements IRestAgentStore {
      */
     @Inject
     Instance<HealthAgentCleanup> healthCleanup;
+
+    /**
+     * Gives the key cleanup built in the constructor what the container would have
+     * field-injected into it: without it a supersession ignores the cluster's
+     * records and the deployments still queued here.
+     */
+    @Inject
+    void retiredKeySources(TransientDeployments transientDeployments, IDeploymentListener deploymentListener) {
+        retiredSigningKeys.useRuntimeSources(transientDeployments, deploymentListener);
+    }
 
     @Inject
     public RestAgentStore(IAgentStore agentStore, IRestWorkflowStore restWorkflowStore, IDocumentDescriptorStore documentDescriptorStore,
@@ -724,11 +739,12 @@ public class RestAgentStore implements IRestAgentStore {
 
         // 409 while a deployed version has active conversations, as undeploy does —
         // unless endAllActiveConversations=true. Only counted here: nothing is ended
-        // until every check below that can still refuse the delete has passed.
-        ResourceInUseGuard.OpenConversations toEnd = inUseGuard == null
-                ? null
-                : inUseGuard.requireNoOpenConversations(id, liveDeployments.stream().map(DeploymentInfo::getAgentVersion).distinct().toList(),
-                        Boolean.TRUE.equals(endAllActiveConversations));
+        // until the agent is deleted.
+        boolean endConversations = Boolean.TRUE.equals(endAllActiveConversations);
+        if (inUseGuard != null) {
+            inUseGuard.requireNoOpenConversations(id, liveDeployments.stream().map(DeploymentInfo::getAgentVersion).distinct().toList(),
+                    endConversations);
+        }
 
         // DECIDED before the delete, EXECUTED after it — the same split, and for the
         // same reason, as RestWorkflowStore.deleteWorkflow.
@@ -749,18 +765,35 @@ public class RestAgentStore implements IRestAgentStore {
         // still exists.
         List<IResourceId> cascadeTargets = cascade && isCurrentVersion(id, version) ? planCascade(id, version) : null;
 
-        if (toEnd != null && !toEnd.isEmpty()) {
-            // Ending users' conversations cannot be undone, so it waits for the last
-            // check that can still refuse: the store's own version check. Run it now —
-            // a stale version (409) or one with no live version on a soft delete
-            // (404) is refused before a single conversation is ended. Not after the
-            // delete: ending a conversation checks EDIT on its agent, which a deleted
-            // agent no longer answers.
-            requireDeletableVersion(id, version, Boolean.TRUE.equals(permanent));
-            inUseGuard.endOpenConversations(id, toEnd);
-        }
-
         Response response = restVersionInfo.delete(id, version, permanent);
+
+        // Ending users' conversations cannot be undone, so it comes after the one step
+        // that can still refuse: the version-checked delete above. Ended before it, an
+        // update of the agent committing in between left the delete answering 409 with
+        // the conversations gone. From here on no version can be added, so the versions
+        // are fixed; one deployed since the check above is found by looking again.
+        if (endConversations && inUseGuard != null) {
+            LiveDeployments now = withDeploymentsMadeSince(id, liveDeployments);
+            liveDeployments = now.deployments();
+            boolean mayBeLeftOpen = !now.complete();
+            if (mayBeLeftOpen) {
+                // Unlike before the delete, no reason to refuse: the agent is gone. But a
+                // version nobody saw may have conversations nobody will end.
+                log.errorf("Agent %s was deleted, but its deployments could not be listed again: open conversations of a version"
+                        + " deployed while the delete ran are not ended", sanitize(id));
+            }
+            try {
+                inUseGuard.endOpenConversations(id, liveDeployments.stream().map(DeploymentInfo::getAgentVersion).distinct().toList());
+            } catch (RuntimeException e) {
+                // The agent is gone: its deployments, schedules and records must still go,
+                // and the caller is told what is left.
+                log.errorf(e, "Agent %s was deleted, but not all of its open conversations could be ended", sanitize(id));
+                mayBeLeftOpen = true;
+            }
+            if (mayBeLeftOpen) {
+                response = Response.fromResponse(response).header(CONVERSATIONS_LEFT_OPEN_HEADER, "true").build();
+            }
+        }
 
         // After the delete, which throws on a stale or unknown version: a refused
         // delete must leave a running Agent running.
@@ -883,6 +916,23 @@ public class RestAgentStore implements IRestAgentStore {
         }
 
         return response;
+    }
+
+    /**
+     * {@code known} and every deployment of {@code id} made since it was read. One
+     * that cannot be listed now is no reason to fail, the agent is deleted already;
+     * the result then says it is not complete.
+     */
+    private LiveDeployments withDeploymentsMadeSince(String id, List<DeploymentInfo> known) {
+        List<DeploymentInfo> all = new ArrayList<>(known);
+        LiveDeployments current = liveDeploymentsOf(id);
+        for (DeploymentInfo now : current.deployments()) {
+            if (known.stream().noneMatch(seen -> seen.getEnvironment() == now.getEnvironment()
+                    && Objects.equals(seen.getAgentVersion(), now.getAgentVersion()))) {
+                all.add(now);
+            }
+        }
+        return new LiveDeployments(all, current.complete());
     }
 
     /**
@@ -1187,18 +1237,6 @@ public class RestAgentStore implements IRestAgentStore {
             throw RestUtilities.createConflictException(resourceURI, current);
         }
         return true;
-    }
-
-    /**
-     * The refusals the store delete would answer with, answered up front: 409 for a
-     * version that is not the live one, 404 for a soft delete of an agent with no
-     * live version. A permanent delete of an already soft-deleted agent is allowed,
-     * as {@code RestVersionInfo.delete} allows it.
-     */
-    private void requireDeletableVersion(String id, Integer version, boolean permanent) {
-        if (!isCurrentVersion(id, version) && !permanent) {
-            throw new NotFoundException("Agent " + sanitize(id) + " has no live version to delete");
-        }
     }
 
     @Override

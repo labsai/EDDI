@@ -189,7 +189,13 @@ each of their conversations, and every node drains its asynchronous writers — 
    that restarts during the hour (or was not running when the cluster stop went
    out) has no mark, so a log entry it writes for that user afterward reaches the
    database with the raw id. Re-run the erasure if a replica restarted within the
-   hour; the persisted-log sweep (step 13) pseudonymises what reached the database.
+   hour.
+   A write of log entries that is already on its way to the database is waited for
+   up to 8 seconds. When it takes longer (a stalled connection), the entries held
+   in memory are rewritten all the same and the step fails: `logBuffer` appears in
+   `failedSteps`, or `clusterStop` when it was another replica. The entries of
+   that write may still be stored with the raw id, so re-run the erasure once the
+   database answers again; the persisted-log sweep (step 13) pseudonymises what reached the database.
    Every replica lists its stop steps (`stopSteps`, a failed one included and
    reported as an error) in its `gdpr-stop` reply; a reply that lacks one of the erasing node's steps — a replica of an
    older release, which has no `logBuffer` step — fails `clusterStop`, even when it
@@ -434,12 +440,17 @@ each of their conversations, and every node drains its asynchronous writers — 
     holds what the pass read. The pass looks the rows up again until a round rewrites nothing, so a
     row written while it runs is rewritten when a later look-up sees it; after five rounds that still
     found work the step fails (`configurationOwnership` in `failedSteps`) and the erasure is to be
-    re-run. The pass does not lock out other writers: **a descriptor written after its last look-up
-    keeps what that write carried, even when the erasure reports success.** That includes an edit,
-    rename, share or delete that started from a copy read before the rewrite and finished after that
-    look-up, which can put the name back on a current or a historic version, and a configuration
-    created for, or shared with, the erased user at that moment. Erase while the user can no longer
-    sign in and nobody is changing their configurations, or run the erasure again afterwards: a
+    re-run. Every other write of a descriptor (an edit, a rename, a share, a revoke, a delete) is
+    likewise stored only on top of the row it read, and is worked out again when that row has
+    changed, so one that started from a copy read before the rewrite cannot put the name back, on a
+    current or a historic version. One exception, on MongoDB only: a save of a new version writes
+    the archive copy of the old one and the new current row without a transaction. If the erasure
+    rewrote the row in between, the save replaces the outdated copy with a second write; a server
+    that dies, or a database error, before that write leaves the name in the historic version. Run
+    the erasure again: it rewrites historic versions too. What the pass cannot rule out is a **new** reference: a
+    configuration created for, or newly shared with, the erased user after its last look-up keeps the
+    name even when the erasure reports success. Erase while the user can no longer sign in, or run
+    the erasure again afterwards: a
     repeat rewrites what it finds. The count is `additionalDeleted.configurationOwnership`.
 20. **Agent Health session outcomes** (`agentHealthOutcomes`) — **permanently deleted** by the
     `agentHealthOutcomes` participant: every session row whose user is the erased user. A row holds

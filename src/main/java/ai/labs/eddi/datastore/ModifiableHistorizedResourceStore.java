@@ -7,6 +7,7 @@ package ai.labs.eddi.datastore;
 import ai.labs.eddi.utils.RuntimeUtilities;
 
 import java.io.IOException;
+import java.util.function.UnaryOperator;
 
 /**
  * Extended version of {@link HistorizedResourceStore} that supports in-place
@@ -72,6 +73,122 @@ public class ModifiableHistorizedResourceStore<T> extends HistorizedResourceStor
         } catch (IOException e) {
             throw new IResourceStore.ResourceStoreException(e.getLocalizedMessage(), e);
         }
+    }
+
+    /** How often a conditional write reads the row again before it gives up. */
+    static final int MAX_CONDITIONAL_WRITE_ATTEMPTS = 10;
+
+    /**
+     * Reads version {@code version}, applies {@code change} to it and writes the
+     * result in place, only while the stored row is still the one that was read; on
+     * a mismatch the row is read again and {@code change} applied to what is stored
+     * now. So a change made meanwhile, to the version's content or by moving it
+     * into history, is never written over.
+     *
+     * @param change
+     *            called once per attempt, each time with a fresh copy, under this
+     *            store's lock on the id: it must only compute. {@code null} writes
+     *            nothing
+     * @param currentOnly
+     *            refuse a version that is not the current one, instead of rewriting
+     *            its history row
+     * @return what was written, or {@code null} when {@code change} declined
+     * @throws IResourceStore.ResourceModifiedException
+     *             with {@code currentOnly}, when {@code version} is history
+     * @throws IResourceStore.ResourceNotFoundException
+     *             if the version does not exist, or the resource was deleted
+     * @throws IResourceStore.ResourceStoreException
+     *             also when the row kept changing for
+     *             {@value #MAX_CONDITIONAL_WRITE_ATTEMPTS} attempts
+     */
+    public T modify(String id, Integer version, UnaryOperator<T> change, boolean currentOnly)
+            throws IResourceStore.ResourceStoreException, IResourceStore.ResourceNotFoundException, IResourceStore.ResourceModifiedException {
+        RuntimeUtilities.checkNotNull(id, "id");
+        RuntimeUtilities.checkNotNull(version, "version");
+        RuntimeUtilities.checkNotNull(change, "change");
+
+        var lock = lockFor(id);
+        lock.lock();
+        try {
+            for (int attempt = 0; attempt < MAX_CONDITIONAL_WRITE_ATTEMPTS; attempt++) {
+                IResourceStorage.IResource<T> current = resourceStorage.read(id, version);
+                if (current == null && currentOnly) {
+                    checkIfFoundAndLatest(id, version, null);
+                }
+                IResourceStorage.IHistoryResource<T> history = current == null ? readLiveHistory(id, version) : null;
+                T written = change.apply((current != null ? current : history).getData());
+                if (written == null) {
+                    return null;
+                }
+                IResourceStorage.IResource<T> replacement = resourceStorage.newResource(id, version, written);
+                boolean landed = current != null
+                        ? resourceStorage.replaceIfUnchanged(replacement, current)
+                        : resourceStorage.replaceHistoryIfUnchanged(resourceStorage.newHistoryResourceFor(replacement, false), history);
+                if (landed) {
+                    return written;
+                }
+            }
+            throw keptChanging(id, version);
+        } catch (IOException e) {
+            throw new IResourceStore.ResourceStoreException(e.getLocalizedMessage(), e);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /**
+     * As {@link #update(String, Integer, Object)}, with the new version computed
+     * from the row it supersedes: {@code change} gets that row's content and
+     * returns the successor's, and the write lands only while the row is unchanged
+     * (read again and recomputed otherwise). An in-place rewrite of the current
+     * version is therefore never undone by the next one, nor missing from the
+     * archived predecessor.
+     *
+     * @param change
+     *            as for {@link #modify}, except that it may not decline
+     */
+    public Integer update(String id, Integer version, UnaryOperator<T> change)
+            throws IResourceStore.ResourceStoreException, IResourceStore.ResourceNotFoundException, IResourceStore.ResourceModifiedException {
+        RuntimeUtilities.checkNotNull(id, "id");
+        RuntimeUtilities.checkNotNull(version, "version");
+        RuntimeUtilities.checkNotNull(change, "change");
+
+        var lock = lockFor(id);
+        lock.lock();
+        try {
+            for (int attempt = 0; attempt < MAX_CONDITIONAL_WRITE_ATTEMPTS; attempt++) {
+                IResourceStorage.IResource<T> current = resourceStorage.read(id, version);
+                checkIfFoundAndLatest(id, version, current);
+                int newVersion = version + 1;
+                T successor = change.apply(current.getData());
+                RuntimeUtilities.checkNotNull(successor, "content");
+                if (resourceStorage.storeHistoryAndUpdateIfUnchanged(resourceStorage.newResource(id, newVersion, successor), current)) {
+                    return newVersion;
+                }
+            }
+            throw keptChanging(id, version);
+        } catch (IOException e) {
+            throw new IResourceStore.ResourceStoreException(e.getLocalizedMessage(), e);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    private IResourceStorage.IHistoryResource<T> readLiveHistory(String id, Integer version) throws IResourceStore.ResourceNotFoundException {
+        IResourceStorage.IHistoryResource<T> latest = resourceStorage.readHistoryLatest(id);
+        if (latest == null || latest.isDeleted() || version > latest.getVersion()) {
+            throw createResourceNotFoundException(id, version);
+        }
+        IResourceStorage.IHistoryResource<T> history = resourceStorage.readHistory(id, version);
+        if (history == null || history.isDeleted()) {
+            throw createResourceNotFoundException(id, version);
+        }
+        return history;
+    }
+
+    private static IResourceStore.ResourceStoreException keptChanging(String id, Integer version) {
+        return new IResourceStore.ResourceStoreException(
+                "Resource kept changing while it was written, nothing was written. Try again. (id=%s, version=%s)".formatted(id, version));
     }
 
     public IResourceStore.IResourceId create(final String id, final Integer version, T content) throws IResourceStore.ResourceStoreException {

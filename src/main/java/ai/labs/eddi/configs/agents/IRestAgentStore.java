@@ -392,9 +392,10 @@ public interface IRestAgentStore extends IRestVersionInfo {
                     + "X-Cascade-Skipped; that header is not propagated onto this response.")
             @QueryParam("cascade") @DefaultValue("false") Boolean cascade,
             @Parameter(name = "endAllActiveConversations", description = "If true, end the active conversations of the agent's "
-                    + "deployed versions (end reason agent-deleted) and delete it. They are ended only after every check that "
-                    + "can still refuse the delete has passed. Conversations paused for a human approval are neither counted "
-                    + "nor ended. If false (default), a deployed agent with active conversations is refused with 409 and "
+                    + "deployed versions (end reason agent-deleted) and delete it. They are ended once the agent is "
+                    + "deleted, so a refused delete ends none; if some could not be ended the delete still succeeds and the "
+                    + "response carries X-Conversations-Left-Open: true. Conversations paused for a human approval are neither "
+                    + "counted nor ended. If false (default), a deployed agent with active conversations is refused with 409 and "
                     + "code AGENT_HAS_OPEN_CONVERSATIONS.")
             @QueryParam("endAllActiveConversations") @DefaultValue("false") Boolean endAllActiveConversations);
     // @formatter:on
