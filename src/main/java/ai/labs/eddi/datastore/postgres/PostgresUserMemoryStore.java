@@ -146,6 +146,9 @@ public class PostgresUserMemoryStore implements IUserMemoryStore {
     /** Appended to a recall's visibility query: memory cards are loaded apart. */
     static final String NOT_A_DOCUMENT_CARD = " AND category <> '" + UserMemoryWriteRules.DOCUMENT_CATEGORY + "'";
 
+    /** Leaves out the rows whose ids are bound as one array. */
+    private static final String NOT_YET_RECALLED = " AND id <> ALL (?)";
+
     private static final String ORDER_BY_ACCESS_COUNT = " ORDER BY access_count DESC";
     private static final String ORDER_BY_RECENCY = " ORDER BY updated_at DESC";
 
@@ -713,7 +716,9 @@ public class PostgresUserMemoryStore implements IUserMemoryStore {
      * The reserved recency slice stops {@code most_accessed} from being
      * self-reinforcing: without it only entries already inside the window ever get
      * incremented, so a freshly written entry (count 0) could never climb in once
-     * the window is full. Mirrors
+     * the window is full. The recency query leaves out what the access query
+     * already recalled (see {@code collectInto}), so an entry that tops both
+     * rankings does not cost the window a slot. Mirrors
      * {@code MongoUserMemoryStore.mostAccessedWithRecencyReservation}.
      */
     private List<UserMemoryEntry> mostAccessedWithRecencyReservation(Connection conn, String visibilityQuery, String userId, String agentId,
@@ -748,8 +753,9 @@ public class PostgresUserMemoryStore implements IUserMemoryStore {
     }
 
     /**
-     * Drains one sorted query into {@code ordered}, de-duplicating against
-     * {@code seen} (keyed by row id).
+     * Drains one sorted query into {@code ordered}, leaving out the rows already in
+     * {@code seen} (keyed by row id). They are left out in the query, so the
+     * {@code LIMIT} counts only rows that are added.
      *
      * @param limit
      *            {@code < 0} means "no limit" — the {@code LIMIT} clause is left
@@ -765,7 +771,7 @@ public class PostgresUserMemoryStore implements IUserMemoryStore {
         if (limit == 0) {
             return;
         }
-        String sql = visibilityQuery + orderBy + (limit > 0 ? " LIMIT ?" : "");
+        String sql = visibilityQuery + (seen.isEmpty() ? "" : NOT_YET_RECALLED) + orderBy + (limit > 0 ? " LIMIT ?" : "");
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             int paramIndex = 1;
             ps.setString(paramIndex++, userId);
@@ -790,6 +796,9 @@ public class PostgresUserMemoryStore implements IUserMemoryStore {
                 for (String gid : groupIds) {
                     ps.setString(paramIndex++, gid);
                 }
+            }
+            if (!seen.isEmpty()) {
+                ps.setArray(paramIndex++, conn.createArrayOf("varchar", seen.toArray(new String[0])));
             }
             if (limit > 0) {
                 ps.setInt(paramIndex, limit);

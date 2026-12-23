@@ -35,6 +35,10 @@ import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.nio.file.attribute.UserPrincipal;
 import java.time.Duration;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.Objects;
+import java.util.List;
+import java.util.Arrays;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.locks.Condition;
@@ -103,6 +107,7 @@ public class DocumentWorkDir {
     private final ReentrantLock budgetLock = new ReentrantLock();
     private final Condition released = budgetLock.newCondition();
     private long usedBytes;
+    private final List<Stranded> strandedFiles = new CopyOnWriteArrayList<>();
 
     private Path directory;
     private FileChannel lockChannel;
@@ -435,6 +440,7 @@ public class DocumentWorkDir {
             throw new BudgetExceeded("This file needs " + megabytes(bytes) + " MB of working disk space, more than "
                     + "the " + megabytes(maxBytes) + " MB this server allows (eddi.attachments.large.work-dir-max-bytes).");
         }
+        strandedFiles.removeIf(Stranded::delete);
         long nanos = wait == null || wait.isNegative() ? 0 : wait.toNanos();
         budgetLock.lockInterruptibly();
         try {
@@ -459,6 +465,38 @@ public class DocumentWorkDir {
             released.signalAll();
         } finally {
             budgetLock.unlock();
+        }
+    }
+
+    /**
+     * Deletes {@code files} and releases {@code reservation} once they are all
+     * gone. While one cannot be deleted its bytes are still on the disk, so the
+     * reservation stays, and every later {@link #reserve} tries again.
+     */
+    public void releaseAfterDeleting(Reservation reservation, Path... files) {
+        Stranded stranded = new Stranded(reservation, Arrays.stream(files).filter(Objects::nonNull).toList());
+        if (!stranded.delete()) {
+            strandedFiles.add(stranded);
+        }
+    }
+
+    /** A reservation whose files could not be deleted yet. */
+    private record Stranded(Reservation reservation, List<Path> files) {
+
+        boolean delete() {
+            boolean gone = true;
+            for (Path file : files) {
+                try {
+                    Files.deleteIfExists(file);
+                } catch (IOException e) {
+                    LOGGER.warnf("Could not delete %s; its disk budget stays reserved: %s", file, e.getMessage());
+                    gone = false;
+                }
+            }
+            if (gone && reservation != null) {
+                reservation.close();
+            }
+            return gone;
         }
     }
 

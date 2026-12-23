@@ -134,7 +134,9 @@ public interface IngestionWorkQueue {
      * over pending ingest work re-arms the row rather than passing for equal work,
      * and the reverse. A complete listing does not withdraw it
      * ({@link #cancelUnlistedWork}): a document the listing did not see is exactly
-     * one whose deletion must still happen.
+     * one whose deletion must still happen. Two deletions are equal work only with
+     * equal payloads: a real one replaces a queued media withdrawal, which is
+     * dropped when media is read again.
      */
     String DELETE_TOKEN = "!delete";
 

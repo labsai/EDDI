@@ -27,7 +27,7 @@ Set `structure` to `ON_DEMAND` in the LLM task's `documents` block ([langchain.m
 | `split.maxUnits` | `60` | Most leaf units one file is cut into; beyond it, the last ones are merged |
 | `large.thresholdPages` | operator value, 80 | A PDF with more pages than this (when its page count is known) is a **large document** for this agent: it reaches the model as a [card](#large-documents-cards-and-status), not whole. A designer may only lower it (`eddi.documents.large.threshold-pages` is the bound and the default) |
 | `large.thresholdBytes` | operator value, 10485760 | The same, by size (`eddi.documents.large.threshold-bytes`) |
-| `large.processOnUpload` | `false` | `true`: the turn that first sends a large document's card asks for its background reading. `false`: the document tools ask for it on first use |
+| `large.processOnUpload` | `false` | `true`: the turn that first sends a large document's card asks for its background reading — and so does the upload of a file above `eddi.attachments.max-size-bytes` ([large uploads](attachments-guide.md#large-uploads)), when any LLM task of the conversation's agent has the document tools and this flag. `false`: the document tools ask for it on first use |
 | `large.onReady` | `NOTE` | `NOTE`: once the background reading finishes, the next turn tells the model so in one line. `NONE`: it does not. `CONTINUE` is refused at save: it needs an engine path that does not exist yet |
 | `sharing.delegation` | `false` | Whether `converse_with_agent` may hand files — and units — to the agent it talks to ([Handing files to a delegated agent](langchain.md#handing-files-to-a-delegated-agent)) |
 
@@ -546,7 +546,7 @@ Tools: describeDocument("manual.pdf") shows its chapters (units) with their page
 
 ## Background jobs for large documents
 
-A large document is read by a **background job** rather than inside a turn: a durable record that is both the queue and the authority for the job's state, claimed by the `document-job-sweeper` ([scheduling.md](scheduling.md#document-job-sweeper)). It is requested by the [card](#large-documents-cards-and-status) (with `large.processOnUpload`) or by the document tools on first use.
+A large document is read by a **background job** rather than inside a turn: a durable record that is both the queue and the authority for the job's state, claimed by the `document-job-sweeper` ([scheduling.md](scheduling.md#document-job-sweeper)). It is requested by a [large upload](attachments-guide.md#large-uploads) or the [card](#large-documents-cards-and-status) (with `large.processOnUpload`), or by the document tools on first use.
 
 | Stage | What it stores | Cost |
 |---|---|---|

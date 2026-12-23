@@ -2998,7 +2998,7 @@
       "media": "Medien",
       "mediaCounts": "{{segments}} Bilder indexiert, {{companionFailed}} ohne Beschreibung, {{skipped}} übersprungen",
       "mediaCallsLabel": "Medienaufrufe",
-      "mediaCalls": "{{nativeEmbeds}} Bild-Embeddings und {{captionCalls}} Beschreibungsaufrufe, nicht in den geschätzten Kosten; {{captionsPending}} Beschreibungen stehen für den nächsten Lauf aus",
+      "mediaCalls": "{{nativeEmbeds}} Bild-Embeddings und {{captionCalls}} Beschreibungsaufrufe; {{captionsPending}} Beschreibungen stehen für den nächsten Lauf aus",
       "feedStarted": "Die ganze Quelle wurde aufgelistet, und ihre Änderungen werden ab einem Zeitpunkt vor der Auflistung gelesen",
       "feedNotStarted": "Die gesamte Quelle wurde aufgelistet, aber es konnte kein Ausgangspunkt zum Lesen ihrer Änderungen festgelegt werden; der nächste Lauf versucht es erneut",
       "feedApplied": "Nur die Änderungen seit dem letzten Lauf gelesen ({{changes}} im Feed); nichts wurde aufgelistet",
