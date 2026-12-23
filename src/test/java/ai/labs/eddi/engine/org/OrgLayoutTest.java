@@ -6,6 +6,7 @@ package ai.labs.eddi.engine.org;
 
 import io.quarkus.runtime.StartupEvent;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
@@ -20,6 +21,8 @@ import static org.mockito.Mockito.when;
 
 class OrgLayoutTest {
 
+    // Before as well: an earlier class in the same fork may have published one.
+    @BeforeEach
     @AfterEach
     void reset() {
         OrgContext.configure(OrgMode.SINGLE, OrgContextObserver.NONE);
