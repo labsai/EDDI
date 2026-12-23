@@ -1,0 +1,32 @@
+## fix(continuation): a cancelled job no longer comes back (2026-12-23)
+
+**Repo:** EDDI (`fix/continuation-epoch-and-groups`)
+
+Closes #1580. A cancel deleted the job's schedules and its outbox record and left nothing that said so. A write that
+re-stored a copy of the conversation loaded before the cancel put the record back, and an overlapping recovery could
+write and enable the schedule again; the job then carried on although the cancel had answered `CANCELLED`.
+
+### What changed and why
+
+- **The withdrawal is stored.** A cancel, or the end of a conversation, writes `continuationWithdrawal`
+  (`{epoch, version, withdrawn}`) into the conversation document, in one atomic update with the removal of the record
+  (`IConversationMemoryStore.withdrawContinuations`, MongoDB and PostgreSQL). Decisions and schedules carry the epoch
+  their turn loaded; a lower one than the stored epoch is withdrawn.
+- **Every write keeps it.** The full replace, the replace guarded by the state and the append keep the stored
+  withdrawal and leave out a pending decision it covers. The write itself succeeds: a cancel moves neither the revision
+  nor the fence, so it never fails a turn in flight.
+- **It is asked at every step to a run:** after the turn's own arm, before and after the recovery sweep enables a
+  schedule, at fire time, and once more when the queued turn is about to start. Refused fires count as
+  `eddi_continuation_refused_total{reason="withdrawn"}`.
+- **Single decisions and older data by id.** A decision withdrawn alone (a turn that lost its lease), and records and
+  schedules written before this change, carry no usable epoch; the latest 32 such ids are remembered per conversation.
+
+### Design decisions
+
+- An epoch plus a bounded list of ids, rather than either alone: the epoch covers any number of decisions, including
+  ones the cancel never saw, but cannot name one decision or a schedule written before it existed.
+- The epoch is at least the wall clock, so it keeps growing after a node that does not know the field dropped it.
+- **Rolling update:** an older node fires without asking and may drop the field when it writes. The protection is
+  complete once every node runs this version. Nothing has to be migrated; jobs already armed run on.
+
+See [Long jobs](../long-jobs.md#crash-recovery).

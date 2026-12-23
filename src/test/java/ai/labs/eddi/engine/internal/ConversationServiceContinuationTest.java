@@ -23,6 +23,8 @@ import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.IConversationMemoryStore;
 import ai.labs.eddi.engine.memory.MemoryKeys;
 import ai.labs.eddi.engine.memory.descriptor.IConversationDescriptorStore;
+import ai.labs.eddi.engine.memory.model.ContinuationArm;
+import ai.labs.eddi.engine.memory.model.ContinuationWithdrawal;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot.ConversationStepSnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot.ResultSnapshot;
@@ -391,6 +393,32 @@ class ConversationServiceContinuationTest {
         }
 
         @Test
+        @DisplayName("withdrawn while it was queued — on another node, which moves no revision — it does not run and stores nothing")
+        void withdrawnWhileQueued() throws Exception {
+            var input = continuationInput(1);
+            input.setContinuationArm(new ContinuationArm(5L, "schedule-1", "decision-1"));
+            say(input);
+            doReturn(new ContinuationWithdrawal(6, 1, List.of())).when(conversationMemoryStore).readContinuationWithdrawal(CONVERSATION_ID);
+            runQueuedTurns(1);
+
+            verify(conversation, never()).say(anyString(), any());
+            verify(conversationMemoryStore, never()).storeConversationMemorySnapshot(any());
+        }
+
+        @Test
+        @DisplayName("a withdrawal of an earlier decision does not stop it")
+        void earlierWithdrawalDoesNotStopIt() throws Exception {
+            var input = continuationInput(1);
+            input.setContinuationArm(new ContinuationArm(6L, "schedule-1", "decision-1"));
+            doReturn(new ContinuationWithdrawal(6, 1, List.of("decision-0"))).when(conversationMemoryStore)
+                    .readContinuationWithdrawal(CONVERSATION_ID);
+            say(input);
+            runQueuedTurns(1);
+
+            verify(conversation).say(anyString(), any());
+        }
+
+        @Test
         @DisplayName("a failed continuation turn is not marked: its retry runs it again")
         void failedNotMarked() throws Exception {
             outcomeState = ConversationState.ERROR;
@@ -422,12 +450,12 @@ class ConversationServiceContinuationTest {
                     conversationService.conversationContinuations);
             var metadata = ConversationContinuations.metadata(CONVERSATION_ID, 1, 3);
 
-            assertEquals(FireStatus.COMPLETED.name(), handler.fire(metadata, USER_ID, "go on", Duration.ofSeconds(5)).status());
+            assertEquals(FireStatus.COMPLETED.name(), handler.fire(metadata, "schedule-1", USER_ID, "go on", Duration.ofSeconds(5)).status());
             // What the store now holds is what the first turn committed.
             doReturn(persistedSnapshot()).when(conversationMemoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
             // A fresh node: nothing in memory to remember the first fire by.
             conversationService.turnIdempotency = new TurnIdempotencyService(600, 30, new SimpleMeterRegistry(), now::get);
-            assertEquals(FireStatus.COMPLETED.name(), handler.fire(metadata, USER_ID, "go on", Duration.ofSeconds(5)).status());
+            assertEquals(FireStatus.COMPLETED.name(), handler.fire(metadata, "schedule-1", USER_ID, "go on", Duration.ofSeconds(5)).status());
 
             verify(conversation, times(1)).say(anyString(), any());
         }

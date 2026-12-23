@@ -139,6 +139,7 @@ public class ConversationMemoryUtilities {
         // derived from the current step, never carried blindly: a later turn that did
         // not continue clears it by being written.
         snapshot.setPendingContinuation(ConversationContinuations.pendingOf(conversationMemory));
+        snapshot.setContinuationWithdrawal(conversationMemory.getContinuationWithdrawal());
         return snapshot;
     }
 
@@ -210,6 +211,7 @@ public class ConversationMemoryUtilities {
         conversationMemory.setHitlApprovalContext(snapshot.getHitlApprovalContext());
         conversationMemory.setHitlPlanHash(snapshot.getHitlPlanHash());
         conversationMemory.setPendingContinuation(snapshot.getPendingContinuation());
+        conversationMemory.setContinuationWithdrawal(snapshot.getContinuationWithdrawal());
         conversationMemory.getConversationProperties().putAll(snapshot.getConversationProperties());
         conversationMemory.setPendingLongTermWrites(snapshot.getPendingLongTermWrites());
         conversationMemory.setPendingLongTermWritesSince(snapshot.getPendingLongTermWritesSince());

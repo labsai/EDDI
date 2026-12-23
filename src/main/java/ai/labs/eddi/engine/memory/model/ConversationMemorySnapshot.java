@@ -201,6 +201,12 @@ public class ConversationMemorySnapshot {
      * decide to continue; derived from that step on every write.
      */
     private PendingContinuation pendingContinuation;
+    /**
+     * The continuations withdrawn from this conversation, as loaded. Written only
+     * by the stores' withdrawals; a turn's write keeps the stored value. Absent
+     * until the first withdrawal.
+     */
+    private ContinuationWithdrawal continuationWithdrawal;
     private String hitlPausedWorkflowId;
     private int hitlPausedAbsoluteTaskIndex = -1;
     private Instant hitlPausedAt;
@@ -719,6 +725,14 @@ public class ConversationMemorySnapshot {
 
     public void setPendingContinuation(PendingContinuation pendingContinuation) {
         this.pendingContinuation = pendingContinuation;
+    }
+
+    public ContinuationWithdrawal getContinuationWithdrawal() {
+        return continuationWithdrawal;
+    }
+
+    public void setContinuationWithdrawal(ContinuationWithdrawal continuationWithdrawal) {
+        this.continuationWithdrawal = continuationWithdrawal;
     }
 
     public String getHitlPausedWorkflowId() {

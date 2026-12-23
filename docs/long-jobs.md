@@ -204,9 +204,9 @@ schedule of the conversation to that reason too; then it deletes the conversatio
 whichever comes first wins: a sweep that reads after the cancel never enables its schedule, and one
 that tries to enable after the cancel's fence finds the reason changed. A schedule that a failed
 delete or a stopped node leaves behind stays disabled and never fires; a sweep that stops before
-its enable leaves a disabled schedule the next sweep enables. Only a continuation that was already
+its enable leaves a disabled schedule the next sweep enables. A continuation that was already
 enabled before the cancel's fence can still be claimed by the poller before the cancel's delete
-reaches it, as for any armed continuation. You may see either reason in the schedule list for a
+reaches it; its fire then finds the withdrawal described below, unless its turn had already started. You may see either reason in the schedule list for a
 moment. A schedule the sweep takes back itself — the record moved on before it could enable it —
 is moved to a third reason, `continuation-abandoned`, before it is deleted: not
 `continuation-withdrawn`, which an older continuation waiting behind that decision reads as a
@@ -245,7 +245,28 @@ may still be running there and store its decision after the withdrawal. The canc
 confirm either outcome: it withdraws what it can and answers `500`, safe to repeat — the repeat
 reaches that node, or finds that it no longer holds the conversation.
 
-**Known limit.** The cancel removes the record without moving the conversation's revision, so a write that re-stores a copy loaded before the cancel (the carry-over of a schedule fire's new conversation, or the re-store that clears a turn's owed long-term markers) can put the withdrawn record back, and the sweep may then arm it. A second, narrower window has a related cause — once the schedules are deleted by name, nothing records the withdrawal: when two recoveries of one decision overlap (a sweep still running after its leader lease passed to another node) and a cancel completes between the first one's check and its enable, the first can enable a row the second inserted after the cancel, under the same schedule id. That continuation then runs once after the cancel answered `CANCELLED`, and the job carries on as if it had not been cancelled; cancel it again. Both are tracked in [#1580](https://github.com/labsai/EDDI/issues/1580), whose per-conversation epoch closes both.
+**What a cancel leaves behind.** Deleting the schedules and the record would leave nothing to say that the job was
+cancelled, so a cancel (and the end of a conversation) also writes a `continuationWithdrawal` into the conversation
+document, in the same update that removes the record. It holds an *epoch* that every cancel raises. A turn stamps its
+decision, and the schedule made from it, with the epoch it loaded; a decision or a schedule of a lower epoch than the
+stored one is withdrawn, whoever holds a copy of it:
+
+- A write of the conversation that was loaded before the cancel goes through, without the withdrawn decision. The
+  cancel moves no revision, so it never makes a turn in flight fail; that turn is stored, and only its continuation
+  is not.
+- The turn that armed a schedule, and the recovery sweep, read the withdrawal again after writing the schedule and
+  take it back. A schedule may therefore be enabled for a moment after a cancel.
+- The fire asks once more before it queues the turn, and the turn asks when it is about to start (`withdrawn` under
+  [When a continuation does not run](#when-a-continuation-does-not-run)). So a schedule that a failed delete left
+  behind, or that two overlapping recoveries wrote after the cancel, runs nothing.
+
+A new message after the cancel starts a new epoch, and a job it starts continues as usual. A decision withdrawn on
+its own (a turn that lost its lease) and anything written before 6.8, which carries no epoch, is remembered by id
+instead, the latest 32 per conversation.
+
+During a **rolling update** a node that is not updated yet does not know the withdrawal: it fires a schedule without
+asking, and when it writes the conversation it can drop the field, so the protection is complete only once every node
+runs the new version. Nothing has to be migrated, and a job armed before the update runs on.
 
 **What the sweep does not decide again.** `maxContinuations`, the cost ceiling and the group-member
 rule were applied by the turn that decided; the sweep arms what it decided. Everything the fire
@@ -366,6 +387,7 @@ recorded leaves a claim that another node steals. Two guards make a re-delivery 
 | is paused for a human (`AWAITING_HUMAN`) | Not run (`awaiting_human`). A turn resumed from the pause may ask to continue again. |
 | was deleted or its user erased (GDPR) | Not run (`gone`). The schedule carries the owner's `userId`, so an erasure deletes it with the user's other schedules. |
 | is restricted (GDPR Art. 18) | Not run (`restricted`). |
+| was withdrawn | A cancel or the end of the conversation withdrew this continuation, and its schedule is still there or was already claimed (see "What a cancel leaves behind" under [Crash recovery](#crash-recovery)). It runs nothing; metric reason `withdrawn` |
 | decided again since the schedule was armed | The stored `pendingContinuation` names a different decision than the schedule. Once the newer decision is confirmed armed — the recovery sweep marked its record handled, or, with the sweep off, past the bound below its schedule exists — the older one is not run (`superseded`) and the newer one carries the job on. Until then the older one is *deferred*: the fire is recorded `SKIPPED`, counted in `eddi_continuation_deferred_total`, and the schedule fires again 30 seconds later with no failure counted. If a later turn removes the newer decision without arming it (a user message after a node died between that decision's commit and its arm), the older one finds no newer decision and runs. The wait is bounded by the newer decision's age: `eddi.continuation.recovery.grace-period` plus two `eddi.continuation.recovery.interval`s (3 minutes by default), the grace period alone with the sweep off. Past it the older one runs if the newer decision was never armed: it has no schedule, or only a recovery's unfinished `continuation-arming` row, or one a recovery took back unarmed (`continuation-abandoned`). Otherwise, with the sweep off, it is `superseded`, because nothing but a cancel takes an armed schedule back. With the sweep on, an enabled schedule whose record is not marked handled keeps the older one waiting at any age, until the sweep confirms it; the wait ends when the sweep marks the record (its next pass does), when the newer schedule fires (the older one is then a `duplicate`), or when a turn removes the newer record (the older one then runs, and whichever of the two fires second is a `duplicate`). A newer schedule the poller dead-lettered retires the older one at any age, inside the bound too: it was armed and will not fire again. While the PostgreSQL sweep index is still being built the sweep marks nothing, so the wait lasts until the newer schedule fires. A cancel wins throughout: it deletes the waiting schedule, and a fire that finds the newer decision's schedule withdrawn by a cancel (`continuation-withdrawn`) is `superseded` at once; an ended or paused conversation stops it as usual. A newer turn that decided nothing (a user message between two continuations) leaves the armed continuation to run. The check reads the stored record from the primary (a replica that has not applied the newer decision yet cannot hide it) before the turn is queued, so a newer decision committed in the moment between that read and the turn starting is not caught by it. |
 | belongs to an undeployed agent | Never run on it. Undeploy disables the agent's schedules, this one included, and a redeploy re-enables it; a fire in between fails (`undeployed`) and is retried, then dead-lettered. |
 | is a group member's private conversation | A member's turn cannot continue itself (`group_member`): the group orchestrates its members' turns. |

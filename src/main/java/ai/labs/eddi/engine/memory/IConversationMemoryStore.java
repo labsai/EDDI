@@ -9,6 +9,7 @@ import ai.labs.eddi.engine.memory.model.ConversationActivitySummary;
 import ai.labs.eddi.engine.memory.model.ConversationGenerationCandidate;
 import ai.labs.eddi.engine.memory.model.ConversationListingSummary;
 import ai.labs.eddi.engine.memory.model.GenerationUpgradeOutcome;
+import ai.labs.eddi.engine.memory.model.ContinuationWithdrawal;
 import ai.labs.eddi.engine.memory.model.PendingContinuation;
 import ai.labs.eddi.engine.memory.model.PendingContinuationCandidate;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
@@ -833,11 +834,14 @@ public interface IConversationMemoryStore {
 
     /**
      * Removes the conversation's {@link PendingContinuation} with a narrow field
-     * update that moves neither the revision nor the fence.
+     * update that moves neither the revision nor the fence. The recovery sweep's
+     * own clear: it leaves no trace, so a copy of the conversation loaded before it
+     * can put the record back. A cancel or an end uses
+     * {@link #withdrawContinuations} instead.
      *
      * @param expectedNumber
      *            remove it only while it names this continuation; {@code null}
-     *            removes whatever is there (end, cancel)
+     *            removes whatever is there
      * @param expectedDecisionId
      *            with {@code expectedNumber}: remove it only while it names this
      *            decision ({@code null} matches a record without one); ignored when
@@ -849,6 +853,52 @@ public interface IConversationMemoryStore {
      */
     boolean clearPendingContinuation(String conversationId, Integer expectedNumber, String expectedDecisionId)
             throws IResourceStore.ResourceStoreException;
+
+    /**
+     * Withdraws every continuation of the conversation decided so far — a cancel or
+     * an end. In one atomic update that moves neither the revision nor the fence (a
+     * turn in flight must still store): raises the conversation's
+     * {@link ContinuationWithdrawal#epoch()} and version, remembers the ids given
+     * and the decision id of a stored record that carries no epoch, and removes the
+     * record. Done even when there is no record: a schedule may be armed whose
+     * record a later turn took.
+     * <p>
+     * Every other write of the conversation keeps what this stores, and drops a
+     * pending continuation it covers — also one loaded before the withdrawal.
+     *
+     * @param epochAtLeast
+     *            the lowest epoch to store; it is raised by at least one either way
+     * @param scheduleIds
+     *            schedules of the conversation that carry no epoch
+     * @return whether a record was removed that was still unhandled
+     * @throws IResourceStore.ResourceStoreException
+     *             on persistence failures
+     */
+    boolean withdrawContinuations(String conversationId, long epochAtLeast, Collection<String> scheduleIds)
+            throws IResourceStore.ResourceStoreException;
+
+    /**
+     * Withdraws one decision and nothing else: remembers its id (the schedule id
+     * for a decision without one) and removes the record while it names the
+     * decision. The epoch stays, so a newer decision is untouched. Otherwise like
+     * {@link #withdrawContinuations}.
+     *
+     * @return whether the record named the decision and was still unhandled
+     * @throws IResourceStore.ResourceStoreException
+     *             on persistence failures
+     */
+    boolean withdrawContinuation(String conversationId, int number, String decisionId, String scheduleId)
+            throws IResourceStore.ResourceStoreException;
+
+    /**
+     * What was withdrawn from the conversation, read from the primary — what an
+     * arm, a recovery and a queued continuation turn check before they go on.
+     *
+     * @return {@code null} when nothing ever was (or the conversation is gone)
+     * @throws IResourceStore.ResourceStoreException
+     *             on persistence failures
+     */
+    ContinuationWithdrawal readContinuationWithdrawal(String conversationId) throws IResourceStore.ResourceStoreException;
 
     // === GDPR ===
 

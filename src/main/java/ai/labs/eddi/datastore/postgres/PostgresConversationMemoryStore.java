@@ -21,6 +21,7 @@ import ai.labs.eddi.engine.lifecycle.exceptions.ConversationPauseException;
 import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.engine.model.Deployment;
 import ai.labs.eddi.engine.memory.model.ConversationState;
+import ai.labs.eddi.engine.memory.model.ContinuationWithdrawal;
 import ai.labs.eddi.engine.memory.model.PendingContinuation;
 import ai.labs.eddi.engine.memory.model.PendingContinuationCandidate;
 import ai.labs.eddi.engine.memory.model.PendingToolCallBatch;
@@ -47,6 +48,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -372,6 +374,7 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
                     if (fenceToken != null) {
                         ps.setLong(i++, fenceToken);
                     }
+                    i = bindPendingContinuation(ps, i, snapshot);
                     ps.setString(i++, conversationId);
                     ps.setLong(i++, expectedRevision);
                     ps.setString(i++, snapshot.getConversationState().name());
@@ -469,6 +472,7 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
                 if (fenceToken != null) {
                     ps.setLong(i++, fenceToken);
                 }
+                i = bindPendingContinuation(ps, i, snapshot);
                 ps.setString(i++, conversationId);
                 ps.setString(i++, expectedState.name());
                 ps.setLong(i++, expectedRevision);
@@ -571,7 +575,7 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
         String sql = """
                 UPDATE conversation_memories
                 SET AGENT_ID = ?, AGENT_VERSION = ?, conversation_state = ?,
-                    data = ((?::jsonb) - 'conversationSteps' - 'conversationOutputs' - '_fence')
+                    data = (((?::jsonb) - 'conversationSteps' - 'conversationOutputs' - '_fence' - 'continuationWithdrawal')
                            || jsonb_build_object(
                                 '_rev', COALESCE((data->>'_rev')::bigint, 0) + 1,
                                 '_histRev', COALESCE((data->>'_histRev')::bigint, 0),
@@ -579,11 +583,12 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
                                     COALESCE(data->'conversationSteps', '[]'::jsonb) || ?::jsonb,
                                 'conversationOutputs',
                                     COALESCE(data->'conversationOutputs', '[]'::jsonb) || ?::jsonb)
-                           || """ + fenceValue + " || " + STORED_A2A_PEER_MARK + """
+                           || """ + fenceValue + " || " + STORED_A2A_PEER_MARK + " || " + KEPT_CONTINUATION_WITHDRAWAL + ") - "
+                + WITHDRAWN_CONTINUATION_KEY + """
 
-                WHERE id = ?::uuid AND COALESCE((data->>'_rev')::bigint, 0) = ?
-                  AND COALESCE((data->>'_histRev')::bigint, 0) <= ?
-                  AND conversation_state NOT IN ('ENDED', 'AWAITING_HUMAN', 'IN_PROGRESS')""";
+                        WHERE id = ?::uuid AND COALESCE((data->>'_rev')::bigint, 0) = ?
+                          AND COALESCE((data->>'_histRev')::bigint, 0) <= ?
+                          AND conversation_state NOT IN ('ENDED', 'AWAITING_HUMAN', 'IN_PROGRESS')""";
         if (fenceToken != null) {
             sql = sql + FENCE_CLAUSE;
         }
@@ -602,6 +607,7 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
                     if (fenceToken != null) {
                         ps.setLong(i++, fenceToken);
                     }
+                    i = bindPendingContinuation(ps, i, snapshot);
                     ps.setString(i++, conversationId);
                     ps.setLong(i++, attemptRevision);
                     ps.setLong(i++, loadedRevision);
@@ -686,7 +692,8 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
      * parameter, then the token when {@code fenceToken} is set.
      */
     private static String fencedData(Long fenceToken) {
-        return "((?::jsonb) - '_fence') || " + fenceValue(fenceToken) + " || " + STORED_A2A_PEER_MARK;
+        return "(((?::jsonb) - '_fence' - 'continuationWithdrawal') || " + fenceValue(fenceToken) + " || " + STORED_A2A_PEER_MARK + " || "
+                + KEPT_CONTINUATION_WITHDRAWAL + ") - " + WITHDRAWN_CONTINUATION_KEY;
     }
 
     /**
@@ -695,6 +702,33 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
      */
     private static final String STORED_A2A_PEER_MARK = "CASE WHEN data->'a2aPeer' = 'true'::jsonb THEN '{\"a2aPeer\":true}'::jsonb "
             + "ELSE '{}'::jsonb END";
+
+    /**
+     * The stored {@link ContinuationWithdrawal}, carried over every write: the
+     * body's was loaded with the turn, and a cancel may have landed since.
+     */
+    private static final String KEPT_CONTINUATION_WITHDRAWAL = "(CASE WHEN data->'continuationWithdrawal' IS NOT NULL "
+            + "THEN jsonb_build_object('continuationWithdrawal', data->'continuationWithdrawal') ELSE '{}'::jsonb END)";
+
+    /**
+     * The key a write removes from its own body: {@code pendingContinuation} when
+     * the stored withdrawal covers it, none ({@code ''}) otherwise —
+     * {@link ContinuationWithdrawal#covers}, evaluated on the row being updated.
+     * Takes the three parameters of {@link #bindPendingContinuation}.
+     */
+    private static final String WITHDRAWN_CONTINUATION_KEY = "(CASE WHEN COALESCE(?::bigint < "
+            + "(data->'continuationWithdrawal'->>'epoch')::bigint, FALSE) OR (?::text IS NOT NULL "
+            + "AND COALESCE(data->'continuationWithdrawal'->'withdrawn' @> to_jsonb(?::text), FALSE)) "
+            + "THEN 'pendingContinuation' ELSE '' END)";
+
+    private static int bindPendingContinuation(PreparedStatement ps, int index, ConversationMemorySnapshot snapshot) throws SQLException {
+        PendingContinuation pending = snapshot.getPendingContinuation();
+        int i = index;
+        ps.setObject(i++, pending != null ? pending.getEpoch() : null, Types.BIGINT);
+        ps.setString(i++, pending != null ? pending.getDecisionId() : null);
+        ps.setString(i++, pending != null ? pending.getDecisionId() : null);
+        return i;
+    }
 
     /** States a say turn's append must never be applied over. */
     private static final Set<String> NON_APPENDABLE_STATES = Set.of(ENDED.name(),
@@ -1946,6 +1980,109 @@ public class PostgresConversationMemoryStore implements IConversationMemoryStore
         } catch (SQLException e) {
             throw new IResourceStore.ResourceStoreException("Failed to clear the pending continuation", e);
         }
+    }
+
+    @Override
+    public boolean withdrawContinuations(String conversationId, long epochAtLeast, Collection<String> scheduleIds)
+            throws IResourceStore.ResourceStoreException {
+        return withdraw(conversationId, null, null, epochAtLeast, scheduleIds);
+    }
+
+    @Override
+    public boolean withdrawContinuation(String conversationId, int number, String decisionId, String scheduleId)
+            throws IResourceStore.ResourceStoreException {
+        return withdraw(conversationId, number, decisionId, 0, List.of(decisionId != null ? decisionId : scheduleId));
+    }
+
+    /**
+     * Records a withdrawal and removes the record it withdrew, on the locked row.
+     * Neither {@code _rev} nor {@code _fence} moves, so a turn in flight still
+     * stores.
+     *
+     * @param number
+     *            the one decision withdrawn, with {@code decisionId}; {@code null}
+     *            for all of them, which also raises the epoch
+     */
+    private boolean withdraw(String conversationId, Integer number, String decisionId, long epochAtLeast, Collection<String> ids)
+            throws IResourceStore.ResourceStoreException {
+        if (!PostgresIds.isStorableId(conversationId)) {
+            return false;
+        }
+        ensureSchema();
+        String read = "SELECT data->'pendingContinuation' AS pending_json, data->'continuationWithdrawal' AS withdrawal_json, "
+                + PENDING_CONTINUATION_UNHANDLED + " AS unhandled FROM conversation_memories WHERE id = ?::uuid FOR UPDATE";
+        String write = "UPDATE conversation_memories SET data = (data - ?::text) || jsonb_build_object('continuationWithdrawal', ?::jsonb) "
+                + "WHERE id = ?::uuid";
+        try (Connection conn = dataSourceInstance.get().getConnection()) {
+            boolean autoCommit = conn.getAutoCommit();
+            conn.setAutoCommit(false);
+            try {
+                PendingContinuation pending;
+                ContinuationWithdrawal stored;
+                boolean unhandled;
+                try (PreparedStatement ps = conn.prepareStatement(read)) {
+                    ps.setString(1, conversationId);
+                    try (ResultSet rs = ps.executeQuery()) {
+                        if (!rs.next()) {
+                            conn.rollback();
+                            return false;
+                        }
+                        pending = readPendingContinuation(conversationId, rs.getString("pending_json"));
+                        stored = readWithdrawal(rs.getString("withdrawal_json"));
+                        unhandled = rs.getBoolean("unhandled");
+                    }
+                }
+                boolean removes = number == null
+                        || pending != null && number.equals(pending.getNumber()) && Objects.equals(decisionId, pending.getDecisionId());
+                List<String> withdrawn = new ArrayList<>(stored != null && stored.withdrawn() != null ? stored.withdrawn() : List.of());
+                if (number == null && pending != null && pending.getEpoch() == null && pending.getDecisionId() != null) {
+                    // A record without an epoch can only be recognised by its name later on.
+                    withdrawn.add(pending.getDecisionId());
+                }
+                withdrawn.addAll(ids);
+                long epoch = stored != null ? stored.epoch() : 0;
+                var next = new ContinuationWithdrawal(number == null ? Math.max(epoch + 1, epochAtLeast) : epoch,
+                        Math.max((stored != null ? stored.version() : 0) + 1, System.currentTimeMillis()),
+                        withdrawn.subList(Math.max(0, withdrawn.size() - ContinuationWithdrawal.MAX_WITHDRAWN), withdrawn.size()));
+                try (PreparedStatement ps = conn.prepareStatement(write)) {
+                    ps.setString(1, removes ? "pendingContinuation" : "");
+                    ps.setString(2, PostgresText.json(jsonSerialization.serialize(next)));
+                    ps.setString(3, conversationId);
+                    ps.executeUpdate();
+                }
+                conn.commit();
+                return removes && unhandled;
+            } catch (SQLException | IOException | RuntimeException e) {
+                conn.rollback();
+                throw e;
+            } finally {
+                conn.setAutoCommit(autoCommit);
+            }
+        } catch (SQLException | IOException e) {
+            throw new IResourceStore.ResourceStoreException("Failed to withdraw the continuations", e);
+        }
+    }
+
+    @Override
+    public ContinuationWithdrawal readContinuationWithdrawal(String conversationId) throws IResourceStore.ResourceStoreException {
+        if (!PostgresIds.isStorableId(conversationId)) {
+            return null;
+        }
+        ensureSchema();
+        try (Connection conn = dataSourceInstance.get().getConnection();
+                PreparedStatement ps = conn.prepareStatement(
+                        "SELECT data->'continuationWithdrawal' AS withdrawal_json FROM conversation_memories WHERE id = ?::uuid")) {
+            ps.setString(1, conversationId);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? readWithdrawal(rs.getString("withdrawal_json")) : null;
+            }
+        } catch (SQLException | IOException e) {
+            throw new IResourceStore.ResourceStoreException("Failed to read the withdrawn continuations", e);
+        }
+    }
+
+    private ContinuationWithdrawal readWithdrawal(String json) throws IOException {
+        return json != null ? jsonSerialization.deserialize(json, ContinuationWithdrawal.class) : null;
     }
 
     private static Integer intOrNull(String value) {

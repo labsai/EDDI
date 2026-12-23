@@ -9,6 +9,8 @@ import ai.labs.eddi.datastore.mongo.codec.JacksonProvider;
 import ai.labs.eddi.datastore.postgres.PostgresConversationMemoryStore;
 import ai.labs.eddi.datastore.postgres.PostgresScheduleStore;
 import ai.labs.eddi.datastore.postgres.PostgresTestBase;
+import ai.labs.eddi.engine.api.IConversationService;
+import ai.labs.eddi.engine.continuation.ContinuationFireHandler;
 import ai.labs.eddi.engine.continuation.ContinuationPolicy;
 import ai.labs.eddi.engine.continuation.ConversationContinuations;
 import ai.labs.eddi.engine.lifecycle.IConversation;
@@ -17,6 +19,7 @@ import ai.labs.eddi.engine.memory.ConversationMemoryStore;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.IConversationMemoryStore;
 import ai.labs.eddi.engine.memory.MemoryKeys;
+import ai.labs.eddi.engine.memory.model.ContinuationWithdrawal;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.memory.model.Data;
@@ -34,8 +37,10 @@ import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import de.undercouch.bson4jackson.BsonFactory;
 import de.undercouch.bson4jackson.BsonParser;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import org.bson.Document;
 import org.bson.codecs.RawBsonDocumentCodec;
 import org.bson.codecs.configuration.CodecRegistries;
+import org.bson.types.ObjectId;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -65,9 +70,11 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
 
 /**
@@ -563,6 +570,272 @@ class PendingContinuationStoreParityTest extends MongoTestBase {
         assertEquals(ConversationContinuations.Recovery.RECOVERED, continuations.recover(again), backend);
         assertTrue(fireable(schedules, rowId), backend + ": the recovered continuation is due");
         assertNull(candidate(memoryStore, id), backend + ": and its record handled");
+    }
+
+    // --- what a cancel leaves behind (#1580)
+
+    private static final String CONVERSATION_MESSAGE = "the schedule's own message";
+
+    private ConversationContinuations continuationsOver(IScheduleStore schedules, IConversationMemoryStore memoryStore) {
+        return new ConversationContinuations(schedules, memoryStore, new SimpleMeterRegistry());
+    }
+
+    /**
+     * Fires the row through the production handler, as the executor does with a
+     * claimed one.
+     *
+     * @return whether the fire got as far as starting a turn
+     */
+    private boolean fireStartsATurn(IConversationMemoryStore memoryStore, IScheduleStore schedules, ScheduleConfiguration row) throws Exception {
+        IConversationService service = mock(IConversationService.class);
+        var handler = new ContinuationFireHandler(service, memoryStore, continuationsOver(schedules, memoryStore));
+        var started = new boolean[1];
+        doAnswer(inv -> started[0] = true).when(service).say(any(), any(), any(), any(), any(), anyBoolean(), any());
+        handler.fire(row.getMetadata(), row.getId(), row.getUserId(), CONVERSATION_MESSAGE, Duration.ofMillis(100));
+        return started[0];
+    }
+
+    /**
+     * Commits a turn that decides to continue, and returns it as the node still
+     * holds it.
+     */
+    private ConversationMemory decidingTurnInFlight(IConversationMemoryStore store, String conversationId) throws Exception {
+        var memory = (ConversationMemory) convertConversationMemorySnapshot(store.loadConversationMemorySnapshot(conversationId));
+        memory.setContinuationPolicy(POLICY);
+        memory.startNextStep();
+        memory.getCurrentStep().storeData(new Data<>(MemoryKeys.ACTIONS.key(), new ArrayList<>(List.of(IConversation.CONTINUE_CONVERSATION))));
+        continuations.decide(memory, Environment.production);
+        assertNotNull(memory.getPendingContinuation());
+        return memory;
+    }
+
+    /** The document as a node that does not know the field would leave it. */
+    private static void dropWithdrawal(String backend, String conversationId) throws Exception {
+        if ("mongo".equals(backend)) {
+            getDatabase().getCollection("conversationmemories").updateOne(new Document("_id", new ObjectId(conversationId)),
+                    new Document("$unset", new Document("continuationWithdrawal", "")));
+            return;
+        }
+        try (Connection conn = PostgresTestBase.createDataSourceInstance().get().getConnection();
+                PreparedStatement update = conn
+                        .prepareStatement("UPDATE conversation_memories SET data = data - 'continuationWithdrawal' WHERE id = ?::uuid")) {
+            update.setString(1, conversationId);
+            assertEquals(1, update.executeUpdate());
+        }
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("backends")
+    @DisplayName("a full write of a copy loaded before the cancel succeeds, and does not bring the withdrawn decision back")
+    void staleFullWriteKeepsTheWithdrawal(String backend, Supplier<IConversationMemoryStore> conversationFactory,
+                                          Supplier<IScheduleStore> scheduleFactory)
+            throws Exception {
+        IConversationMemoryStore store = conversationFactory.get();
+        String id = storeDecidingTurn(store);
+        ConversationMemorySnapshot staleIfState = store.loadConversationMemorySnapshot(id);
+        ConversationMemorySnapshot staleFull = store.loadConversationMemorySnapshot(id);
+        assertNotNull(staleFull.getPendingContinuation());
+        Long revision = store.getRevision(id);
+
+        assertEquals(1, continuationsOver(scheduleFactory.get(), store).disarm(id), backend);
+        assertEquals(revision, store.getRevision(id), backend + ": a cancel moves no revision, so a turn in flight still commits");
+        ContinuationWithdrawal withdrawn = store.readContinuationWithdrawal(id);
+        assertNotNull(withdrawn, backend);
+
+        assertTrue(store.storeConversationMemorySnapshotIfState(staleIfState, ConversationState.READY), backend + ": the write goes through");
+        assertNull(stored(store, id), backend + ": without the withdrawn decision");
+        assertEquals(withdrawn, store.readContinuationWithdrawal(id), backend + ": and the withdrawal stays");
+
+        String other = storeDecidingTurn(store);
+        ConversationMemorySnapshot full = store.loadConversationMemorySnapshot(other);
+        assertEquals(1, continuationsOver(scheduleFactory.get(), store).disarm(other), backend);
+        store.storeConversationMemorySnapshot(full);
+        assertNull(stored(store, other), backend + ": the same for the replace guarded by the revision");
+        assertNotNull(store.readContinuationWithdrawal(other), backend);
+        assertEquals(withdrawn, store.loadConversationMemorySnapshot(id).getContinuationWithdrawal(), backend + ": the loader reads it too");
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("backends")
+    @DisplayName("a cancel on another node during a turn: the turn commits, its decision does not, and its arm leaves no row")
+    void cancelDuringATurnOnAnotherNode(String backend, Supplier<IConversationMemoryStore> conversationFactory,
+                                        Supplier<IScheduleStore> scheduleFactory)
+            throws Exception {
+        IConversationMemoryStore store = conversationFactory.get();
+        IScheduleStore schedules = scheduleFactory.get();
+        String id = storeDecidingTurn(store);
+        ConversationMemory turn = decidingTurnInFlight(store, id);
+
+        continuationsOver(schedules, store).disarm(id);
+        store.storeConversationMemorySnapshot(convertConversationMemory(turn));
+
+        ConversationMemorySnapshot committed = store.loadConversationMemorySnapshot(id);
+        assertEquals(2, committed.getConversationSteps().size(), backend + ": the turn is stored");
+        assertNull(committed.getPendingContinuation(), backend + ": without the decision the cancel withdrew");
+        assertFalse(continuationsOver(schedules, store).armIfDecided(id, turn, Environment.production), backend);
+        assertEquals(0, schedules.countPendingSchedulesByName(ConversationContinuations.scheduleName(id)), backend + ": no row is left");
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("backends")
+    @DisplayName("a decision taken after the cancel is stored, recovered and fired")
+    void decisionAfterTheCancelRuns(String backend, Supplier<IConversationMemoryStore> conversationFactory,
+                                    Supplier<IScheduleStore> scheduleFactory)
+            throws Exception {
+        IConversationMemoryStore store = conversationFactory.get();
+        IScheduleStore schedules = scheduleFactory.get();
+        String id = storeDecidingTurn(store);
+        continuationsOver(schedules, store).disarm(id);
+
+        storeNextTurn(store, id, true);
+        PendingContinuation next = stored(store, id);
+        assertNotNull(next, backend + ": the new decision is not covered by the old cancel");
+        assertEquals(store.readContinuationWithdrawal(id).epoch(), next.getEpoch(), backend);
+        PendingContinuationCandidate candidate = awaitCandidate(store, id);
+        assertNotNull(candidate, backend);
+        assertEquals(ConversationContinuations.Recovery.RECOVERED, continuationsOver(schedules, store).recover(candidate), backend);
+        ScheduleConfiguration row = schedules.readSchedule(ConversationContinuations.scheduleId(id, 1, next.getDecisionId()));
+        assertTrue(fireStartsATurn(store, schedules, row), backend + ": and its fire runs");
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("backends")
+    @DisplayName("a row that outlived the cancel, because its delete failed, is refused at fire time")
+    void survivingRowIsRefusedAtFireTime(String backend, Supplier<IConversationMemoryStore> conversationFactory,
+                                         Supplier<IScheduleStore> scheduleFactory)
+            throws Exception {
+        IConversationMemoryStore store = conversationFactory.get();
+        IScheduleStore schedules = spy(scheduleFactory.get());
+        doThrow(new IResourceStore.ResourceStoreException("down")).when(schedules).deleteSchedulesByName(anyString());
+        String id = storeDecidingTurn(store);
+        assertEquals(ConversationContinuations.Recovery.RECOVERED, continuationsOver(schedules, store).recover(awaitCandidate(store, id)));
+        ScheduleConfiguration row = schedules
+                .readSchedule(ConversationContinuations.scheduleId(id, 1, stored(store, id).getDecisionId()));
+
+        assertEquals(ConversationContinuations.WITHDRAWAL_FAILED, continuationsOver(schedules, store).disarm(id), backend);
+
+        assertTrue(schedules.readSchedule(row.getId()).isEnabled(), backend + ": the row is still there and enabled");
+        assertFalse(fireStartsATurn(store, schedules, row), backend + ": but its fire starts no turn");
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("backends")
+    @DisplayName("two recoveries and a cancel in between: the row the second one wrote after the cancel's delete does not run")
+    void rowWrittenAfterTheCancelIsTakenBack(String backend, Supplier<IConversationMemoryStore> conversationFactory,
+                                             Supplier<IScheduleStore> scheduleFactory)
+            throws Exception {
+        IConversationMemoryStore store = conversationFactory.get();
+        IScheduleStore real = scheduleFactory.get();
+        String id = storeDecidingTurn(store);
+        PendingContinuationCandidate candidate = awaitCandidate(store, id);
+        assertNotNull(candidate, backend);
+        String rowId = ConversationContinuations.scheduleId(id, 1, candidate.pending().getDecisionId());
+        IScheduleStore racing = spy(real);
+        doThrow(new IResourceStore.ResourceStoreException("down")).when(racing).deleteSchedule(anyString());
+        doAnswer(inv -> {
+            // Just before this recovery enables its row: the cancel runs in full, its
+            // delete
+            // included, and a second recovery that read the record earlier writes the row
+            // anew.
+            ScheduleConfiguration arming = real.readSchedule(rowId);
+            continuationsOver(real, store).disarm(id);
+            assertTrue(real.createScheduleIfAbsent(arming), "the cancel deleted the row");
+            return inv.callRealMethod();
+        }).when(racing).transitionDisabledSchedule(rowId, ConversationContinuations.DISABLED_ARMING, null);
+
+        assertEquals(ConversationContinuations.Recovery.SUPERSEDED, continuationsOver(racing, store).recover(candidate), backend);
+
+        // Taking it back failed too, so the row stands enabled: the fire has the last
+        // word.
+        assertTrue(real.readSchedule(rowId).isEnabled(), backend);
+        assertFalse(fireStartsATurn(store, real, real.readSchedule(rowId)), backend + ": a withdrawn continuation never runs");
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("backends")
+    @DisplayName("a record and a row written before the epoch existed run as before, until a cancel names them")
+    void recordsWithoutAnEpoch(String backend, Supplier<IConversationMemoryStore> conversationFactory,
+                               Supplier<IScheduleStore> scheduleFactory)
+            throws Exception {
+        IConversationMemoryStore store = conversationFactory.get();
+        IScheduleStore schedules = spy(scheduleFactory.get());
+        String id = storeDecidingTurn(store);
+        // An earlier cancel of this conversation does not reach decisions it cannot
+        // name.
+        continuationsOver(schedules, store).disarm(id);
+        ConversationMemory turn = decidingTurnInFlight(store, id);
+        turn.getPendingContinuation().setEpoch(null);
+        store.storeConversationMemorySnapshot(convertConversationMemory(turn));
+        PendingContinuation old = stored(store, id);
+        assertNotNull(old, backend);
+        assertNull(old.getEpoch(), backend);
+        // As 6.7 armed: a random id and neither a decision nor an epoch in the
+        // metadata.
+        ScheduleConfiguration row = schedule(UUID.randomUUID().toString(), id);
+        assertTrue(schedules.createScheduleIfAbsent(row));
+        assertTrue(fireStartsATurn(store, schedules, row), backend + ": not withdrawn, so it runs");
+        ConversationMemorySnapshot stale = store.loadConversationMemorySnapshot(id);
+
+        doThrow(new IResourceStore.ResourceStoreException("down")).when(schedules).deleteSchedulesByName(anyString());
+        continuationsOver(schedules, store).disarm(id);
+
+        assertFalse(fireStartsATurn(store, schedules, row), backend + ": the cancel named the row");
+        assertTrue(store.storeConversationMemorySnapshotIfState(stale, ConversationState.READY), backend);
+        assertNull(stored(store, id), backend + ": and the decision, which a stale write does not bring back");
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("backends")
+    @DisplayName("an older node dropped the withdrawal from the document: the next cancel still covers a decision of a higher epoch")
+    void epochGrowsAfterTheFieldWasDropped(String backend, Supplier<IConversationMemoryStore> conversationFactory,
+                                           Supplier<IScheduleStore> scheduleFactory)
+            throws Exception {
+        IConversationMemoryStore store = conversationFactory.get();
+        IScheduleStore schedules = scheduleFactory.get();
+        String id = storeDecidingTurn(store);
+        long ahead = System.currentTimeMillis() + 3_600_000L;
+        store.withdrawContinuations(id, ahead, List.of());
+        storeNextTurn(store, id, true);
+        assertEquals(ahead, stored(store, id).getEpoch(), backend);
+        dropWithdrawal(backend, id);
+        assertNull(store.readContinuationWithdrawal(id), backend);
+        ConversationMemorySnapshot stale = store.loadConversationMemorySnapshot(id);
+
+        assertEquals(1, continuationsOver(schedules, store).disarm(id), backend);
+
+        assertTrue(store.readContinuationWithdrawal(id).epoch() > ahead, backend);
+        assertTrue(store.storeConversationMemorySnapshotIfState(stale, ConversationState.READY));
+        assertNull(stored(store, id), backend);
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("conversationStores")
+    @DisplayName("withdrawing one decision leaves a newer one and the epoch alone, and remembers only the latest")
+    void singleDecisionWithdrawal(String backend, Supplier<IConversationMemoryStore> factory) throws Exception {
+        IConversationMemoryStore store = factory.get();
+        String id = storeDecidingTurn(store);
+        ConversationMemorySnapshot stale = store.loadConversationMemorySnapshot(id);
+        String first = stored(store, id).getDecisionId();
+
+        assertFalse(store.withdrawContinuation(id, 1, "$another", "row"), backend + ": the record names another decision");
+        assertNotNull(stored(store, id), backend);
+        assertEquals(0, store.readContinuationWithdrawal(id).epoch(), backend + ": the epoch stays");
+        assertEquals(List.of("$another"), store.readContinuationWithdrawal(id).withdrawn(), backend);
+        assertTrue(store.withdrawContinuation(id, 1, first, "row"), backend);
+        assertNull(stored(store, id), backend);
+        assertTrue(store.storeConversationMemorySnapshotIfState(stale, ConversationState.READY), backend);
+        assertNull(stored(store, id), backend + ": a stale write does not bring it back");
+
+        for (int i = 0; i < ContinuationWithdrawal.MAX_WITHDRAWN + 8; i++) {
+            store.withdrawContinuation(id, 1, null, "row-" + i);
+        }
+        List<String> latest = store.readContinuationWithdrawal(id).withdrawn();
+        assertEquals(ContinuationWithdrawal.MAX_WITHDRAWN, latest.size(), backend + ": bounded");
+        assertEquals("row-" + (ContinuationWithdrawal.MAX_WITHDRAWN + 7), latest.getLast(), backend);
+        assertFalse(latest.contains(first), backend);
+
+        assertFalse(store.withdrawContinuations("not-an-id", 1, List.of()), backend);
+        assertNull(store.readContinuationWithdrawal("not-an-id"), backend);
     }
 
     private static ScheduleConfiguration schedule(String id, String conversationId) {

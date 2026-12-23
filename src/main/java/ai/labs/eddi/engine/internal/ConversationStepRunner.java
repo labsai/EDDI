@@ -641,6 +641,18 @@ class ConversationStepRunner {
             }
         }
 
+        // A continuation withdrawn (cancel, end) while its turn was queued: its fire
+        // checked before that, and the withdrawal moves no revision, so nothing above
+        // sees it.
+        if (conversationMemory.isContinuationWithdrawn()) {
+            conversationService.contextLogger.setLoggingContext(loggingContext);
+            LOGGER.infof("Skipping queued continuation of conversation %s: it was withdrawn", sanitize(conversationId));
+            if (skipNotifier != null) {
+                skipNotifier.accept(conversationMemory);
+            }
+            return null;
+        }
+
         // Zombie-pause guard: the state loaded WITH the snapshot at request
         // time — on a backend whose snapshot state diverged from the CAS'd
         // state column, this can still claim AWAITING_HUMAN even though the
