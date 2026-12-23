@@ -965,6 +965,12 @@ everything the one before it does.
   it fails); rule-driven calls are refused as anywhere else. A cadence added by mail
   therefore runs as a discussion without tools. To let it work with tools, delete it and have a person add it again. An
   action a phase runs on a result a person approved (`onApproved`) still runs.
+  **While servers are updated one by one,** a server from before this rule still fires such a cadence without the gate:
+  the stored gate is unknown to it. Switch cadences added by mail off until every server runs the new version, and before
+  going back to an older one.
+  **Cost of a follow-up that runs out of time:** the group waits a few seconds for the rejected call's turn to end. What
+  that turn spends after the wait is in the member conversation, but not in the discussion's cost or the team budget; the
+  server logs that the turn did not finish in time.
 
 ### Waiting before the agent runs
 

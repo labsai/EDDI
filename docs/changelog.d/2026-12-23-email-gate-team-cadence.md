@@ -33,6 +33,10 @@ email gate of its own, so the members' tool calls and rule-driven calls ran with
   again themselves.
 - **The gate is in every turn's context, not only the start's.** A turn that names its gate never inherits the wait of
   `everyTurn`, which would skip every member of the discussion.
+- **An older server ignores the stored gate.** Nothing in the new version can stop it, so `docs/email-integration.md` says
+  to switch cadences added by mail off during a rolling update or a rollback.
+- **Late spend of a timed-out follow-up stays out of the discussion's cost**, as for any member turn that outlives its
+  timeout. The wait is bounded, the timeout is logged, and the docs say it.
 - **Lesson consolidation gets no gate.** It makes one summarisation call and has no tools.
 - **Approved-result actions (`onApproved`) are not refused.** They run only after a person approved that very result.
 
