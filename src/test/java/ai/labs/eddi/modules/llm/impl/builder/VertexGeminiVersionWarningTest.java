@@ -41,7 +41,7 @@ class VertexGeminiVersionWarningTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"gemini-3-pro", "gemini-3.5-flash", "gemini-3.8-flash", "GEMINI-3-PRO",
-            "gemini-4-flash", "gemini-10-pro", " gemini-3.8-flash ",
+            "gemini-4-flash", "gemini-10-pro", "gemini-helium", "publishers/google/models/gemini-helium", " gemini-3.8-flash ",
             "publishers/google/models/gemini-3-pro",
             "projects/my-project/locations/us-central1/publishers/google/models/gemini-3.5-flash"})
     @DisplayName("classifies Gemini 3 and later, bare or fully qualified, including a two-digit major version")

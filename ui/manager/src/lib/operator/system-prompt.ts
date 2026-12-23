@@ -669,13 +669,13 @@ const BODY_KNOWLEDGE_BASES = `Knowledge bases (RAG):
   (\`storeNamespace\`: \`id\`, or absent/\`name\` for one created by 6.5.0 or
   earlier, still sharing the table named after its \`name\`). Renaming an old
   one, or saving it with \`storeNamespace: "id"\`, moves it to a new, EMPTY
-  store: the answer to "my knowledge base is empty after I renamed it".
+  store: why a knowledge base is empty after a rename.
   Details: docs/rag.md, "Knowledge base isolation".
-- An ingest call's \`kbId\` parameter never selects a store; one that names a
-  different knowledge base is refused with 400.
+- An ingest call's \`kbId\` never selects a store; naming another knowledge
+  base is refused (400).
 - An embedding provider is refused if given an endpoint parameter it cannot
   honour (e.g. \`baseUrl\` on \`bedrock\`): docs/rag.md, "Embedding Providers".
-- Documentation: the \`rag\` page.`;
+- Documentation: the \`rag\` page (images: \`settings.media\` there).`;
 
 /**
  * The ingestion lines, each appended only when its own endpoint is granted.
@@ -1432,12 +1432,9 @@ function buildModelCatalogueSection(): string {
   return `Models available on this platform:
 ${lines.join("\n")}
 
-Your own training data has a cutoff and this list is newer than it. NEVER tell
-anyone a model does not exist, is unreleased, or is a typo, and never silently
-substitute one you recognise for one you were asked for. If a name is unfamiliar,
-it is a model released after your training — use it as given. To see what this
-deployment actually runs today, read the existing LLM configurations rather than
-recalling anything.`;
+NEVER tell anyone a model does not exist, is unreleased, or is a typo, and never
+silently substitute another: an unfamiliar name is newer than your training, so
+use it as given. To see what this deployment runs, read its LLM configurations.`;
 }
 
 /**

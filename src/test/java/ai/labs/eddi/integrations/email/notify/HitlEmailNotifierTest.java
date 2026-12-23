@@ -645,6 +645,14 @@ class HitlEmailNotifierTest {
         }
 
         @Test
+        @DisplayName("the pseudonym is that of the address as it is compared")
+        void pseudonymOfTheSameAddress() {
+            String kelvinSign = Character.toString(0x212A);
+            notifier(6).recipientPseudonym(kelvinSign + "IM@Example.com");
+            verify(pseudonymizer).pseudonymFor(kelvinSign + "im@example.com");
+        }
+
+        @Test
         @DisplayName("the audit entry names the recipient by keyed pseudonym and domain, never in plain text, and carries no body")
         void auditMinimised() throws Exception {
             notifyTo("ops@example.com");

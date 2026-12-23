@@ -161,9 +161,9 @@ public final class OpenAiCompatibleEndpoint {
     }
 
     /**
-     * {@code parameters} with the capability flags passed through {@code resolver},
-     * for an {@code openai-compatible} type only; any other type gets the map back
-     * unchanged.
+     * {@code parameters} with the capability flags of an {@code openai-compatible}
+     * type, or the {@code modelName} of any other type, passed through
+     * {@code resolver}. A map without a reference in them comes back unchanged.
      * <p>
      * Task parameters reach the request-building code after the template engine
      * ({@code {...}} is rendered) but before {@code ChatModelRegistry} resolves
@@ -173,11 +173,11 @@ public final class OpenAiCompatibleEndpoint {
      * {@code false}.
      */
     public static Map<String, String> withResolvedFlags(String type, Map<String, String> parameters, UnaryOperator<String> resolver) {
-        if (!isType(type) || parameters == null || resolver == null) {
+        if (parameters == null || resolver == null) {
             return parameters;
         }
         Map<String, String> resolved = null;
-        for (String key : CAPABILITY_KEYS) {
+        for (String key : isType(type) ? CAPABILITY_KEYS : Set.of(KEY_MODEL_NAME)) {
             String raw = parameters.get(key);
             if (raw == null || !raw.contains("${")) {
                 continue;

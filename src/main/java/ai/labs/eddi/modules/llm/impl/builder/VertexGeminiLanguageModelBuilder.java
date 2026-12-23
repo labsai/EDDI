@@ -132,9 +132,10 @@ public class VertexGeminiLanguageModelBuilder implements ILanguageModelBuilder {
      * form ({@code publishers/google/models/gemini-3-pro},
      * {@code projects/.../models/gemini-3-pro}). Two or more leading digits also
      * match, so a future {@code gemini-10-*} is not read as version 1.
+     * {@code gemini-helium} is a Gemini 4 model whose id carries no version.
      */
     private static final Pattern GEMINI_3_OR_LATER = Pattern
-            .compile("(?i)^(?:.*/)?gemini-(?:[3-9]|\\d{2,})(?:[.\\-][^/]*)?$");
+            .compile("(?i)^(?:.*/)?gemini-(?:[3-9]|\\d{2,}|helium)(?:[.\\-][^/]*)?$");
 
     /**
      * Whether {@code modelId} names Gemini 3.x or later — the models that cannot

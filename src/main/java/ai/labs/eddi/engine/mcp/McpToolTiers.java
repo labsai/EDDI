@@ -172,6 +172,11 @@ final class McpToolTiers {
                 "list_agent_health_sessions", "suggest_outcome_mappings", "read_agent_health_profile",
                 "list_health_presets");
 
+        // The document library (McpDocumentLibraryTools): the REST /documentlibrary
+        // tier. Whose library and which team are checked per call, by the same code
+        put(tiers, McpRoles.LIBRARY, "list_library_documents", "read_library_document", "search_library_document",
+                "add_library_document", "delete_library_document");
+
         return Collections.unmodifiableMap(tiers);
     }
 
