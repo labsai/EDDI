@@ -392,6 +392,21 @@ public class ErasureGuard {
         }
     }
 
+    /**
+     * Whether a permanent delete of the conversation has begun (it has a
+     * conversation tombstone that has not expired). For a synchronous writer of
+     * conversation data: the tombstone is written before anything is deleted, so a
+     * writer that asks <em>after</em> it committed either sees it, or committed
+     * before the delete scanned, and the delete removes the data.
+     *
+     * @throws RuntimeException
+     *             when the tombstones cannot be read
+     */
+    public boolean isConversationErased(String conversationId) {
+        Objects.requireNonNull(conversationId, "conversationId");
+        return erased(null, conversationId, null);
+    }
+
     // ------------------------------------------------------------ erasure side
 
     /**

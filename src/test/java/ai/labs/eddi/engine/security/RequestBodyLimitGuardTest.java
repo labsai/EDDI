@@ -13,6 +13,7 @@ import io.vertx.core.http.HttpVersion;
 import io.quarkus.vertx.http.runtime.filters.Filters;
 import io.vertx.ext.web.RoutingContext;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
@@ -307,5 +308,130 @@ class RequestBodyLimitGuardTest {
         guard().handle(context);
 
         verify(context).next();
+    }
+
+    /**
+     * WP-4.5: the multipart attachment route's size carve-out, active only while
+     * large uploads are on; unsized bodies stay refused (plan decision P19).
+     */
+    @Nested
+    @DisplayName("large attachment uploads")
+    class LargeAttachmentUploads {
+
+        private static final String UPLOAD = "/conversations/0123456789abcdef01234567/attachments";
+
+        private RequestBodyLimitGuard largeGuard(long largeMaxBytes) {
+            RequestBodyLimitGuard guard = guard();
+            guard.globalMaxBodySize = new MemorySize(BigInteger.valueOf(600 * MB));
+            guard.largeUploadMaxBytes = largeMaxBytes;
+            return guard;
+        }
+
+        @Test
+        @DisplayName("off, sized: a body above the ordinary limit is refused with 413, as on main")
+        void offSizedIsRefused() {
+            RoutingContext context = request("POST", UPLOAD, 100 * MB);
+
+            largeGuard(0).handle(context);
+
+            verify(context.response()).setStatusCode(413);
+            verify(context, never()).next();
+        }
+
+        @Test
+        @DisplayName("off: the large framing allowance does not apply either, even where it would exceed the ordinary limit")
+        void offAddsNoFramingAllowance() {
+            RequestBodyLimitGuard guard = largeGuard(0);
+            guard.defaultMaxBodySize = new MemorySize(BigInteger.valueOf(512 * 1024));
+            guard.attachmentMaxBytes = 0;
+            RoutingContext context = request("POST", UPLOAD, 800L * 1024);
+
+            guard.handle(context);
+
+            verify(context.response()).setStatusCode(413);
+            verify(context, never()).next();
+        }
+
+        @Test
+        @DisplayName("off, unsized: a chunked body is refused with 411, as on main")
+        void offUnsizedIsRefused() {
+            RoutingContext context = request("POST", UPLOAD, null, "chunked", HttpVersion.HTTP_1_1, false);
+
+            largeGuard(0).handle(context);
+
+            verify(context.response()).setStatusCode(411);
+            verify(context, never()).next();
+        }
+
+        @Test
+        @DisplayName("on, sized: a body up to the large limit plus the multipart framing passes")
+        void onSizedPasses() {
+            RoutingContext context = request("POST", UPLOAD, 500 * MB + 512 * 1024);
+
+            largeGuard(500 * MB).handle(context);
+
+            verify(context).next();
+            verify(context.response(), never()).setStatusCode(anyInt());
+        }
+
+        @Test
+        @DisplayName("on, sized: a body above the large limit plus 1 MB is refused with 413")
+        void onSizedAboveTheLargeLimitIsRefused() {
+            RoutingContext context = request("POST", UPLOAD, 501 * MB + 1);
+
+            largeGuard(500 * MB).handle(context);
+
+            verify(context.response()).setStatusCode(413);
+            verify(context, never()).next();
+        }
+
+        @Test
+        @DisplayName("on, unsized: a chunked body is still refused with 411 — the reservation needs a length")
+        void onUnsizedIsRefused() {
+            RoutingContext context = request("POST", UPLOAD, null, "chunked", HttpVersion.HTTP_1_1, false);
+
+            largeGuard(500 * MB).handle(context);
+
+            verify(context.response()).setStatusCode(411);
+            verify(context, never()).next();
+        }
+
+        @Test
+        @DisplayName("on: from-url, other attachment paths and other methods keep the ordinary limit")
+        void onlyThePostToTheUploadRouteIsCarvedOut() {
+            RequestBodyLimitGuard guard = largeGuard(500 * MB);
+            for (RoutingContext context : new RoutingContext[]{request("POST", UPLOAD + "/from-url", 100 * MB),
+                    request("PUT", UPLOAD, 100 * MB), request("POST", UPLOAD + "/abc/structure", 100 * MB),
+                    request("POST", "/agentstore/agents", 100 * MB)}) {
+                guard.handle(context);
+                verify(context.response()).setStatusCode(413);
+                verify(context, never()).next();
+            }
+        }
+
+        @Test
+        @DisplayName("on: never above the HTTP layer's ceiling")
+        void neverAboveTheCeiling() {
+            RequestBodyLimitGuard guard = largeGuard(500 * MB);
+            guard.globalMaxBodySize = new MemorySize(BigInteger.valueOf(60 * MB));
+
+            assertEquals(60 * MB, guard.largeUploadLimit());
+        }
+
+        @Test
+        @DisplayName("a large limit the HTTP ceiling cannot carry is reported, naming both settings")
+        void reportsACeilingConflict() {
+            RequestBodyLimitGuard guard = largeGuard(500 * MB);
+            guard.globalMaxBodySize = new MemorySize(BigInteger.valueOf(60 * MB));
+
+            String conflict = guard.largeUploadCeilingConflict();
+
+            assertNotNull(conflict);
+            assertTrue(conflict.contains("eddi.attachments.large.max-size-bytes"), conflict);
+            assertTrue(conflict.contains("quarkus.http.limits.max-body-size"), conflict);
+            assertTrue(conflict.contains("501M"), conflict);
+            assertNull(largeGuard(500 * MB).largeUploadCeilingConflict(), "600 MB carries 501 MB");
+            assertNull(largeGuard(0).largeUploadCeilingConflict(), "off: nothing to report");
+        }
     }
 }

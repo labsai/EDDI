@@ -159,9 +159,51 @@ Content-Type: multipart/form-data
 | --- | --- | --- |
 | `GET` | `` | List the conversation's attachments |
 | `GET` | `/{storageRef}` | Download one blob |
+| `POST` | `/from-url` | Fetch a document from an `http`/`https` URL and store it ([Large uploads](#large-uploads)) |
 | `GET` | `/{storageRef}/structure` | A PDF's background-processing state and, once stored, its outline and units ([Large documents: cards](#large-documents-cards)) |
 | `DELETE` | `/{storageRef}` | Delete one blob |
 | `DELETE` | `` | Delete all of the conversation's attachments |
+
+### Large uploads
+
+Off by default. With `eddi.attachments.large.max-size-bytes` above `eddi.attachments.max-size-bytes` (the switch; `0` is off, and a positive value at or below the ordinary limit fails startup with the reason), a PDF larger than the ordinary limit can be uploaded up to the large limit, by multipart or by URL:
+
+- **Streamed, never in memory.** The file goes from the HTTP layer's temporary file straight into the [blob backend](#storage-backends), with its SHA-256 computed on the way. It is judged by its first bytes, not by its name or declared type: only the types in `eddi.attachments.large.mime-types` (`application/pdf`) are accepted, and a declared type must be one of them too. A refused file is not stored and reserves nothing.
+- **Quota.** A large file is exempt from the per-conversation byte quota and counts against its user's byte quota (`eddi.attachments.max-total-bytes-per-user`, 1 GiB by default) and the conversation's file count. The quota is reserved before the first byte is stored, so parallel uploads cannot overshoot it; any failure gives the reservation back and leaves no partial file. A conversation without a known user cannot take a large upload (`400`).
+- **Processing.** A large file can only be read through background processing ([cards and status](#large-documents-cards)). When an LLM task of the conversation's agent has the document tools and `documents.large.processOnUpload: true`, processing is requested as soon as the upload is stored; otherwise the first turn or tool that needs it starts it. The upload's answer then carries `processingState` (`not_started`, `queued`, …) and `processingMessage`.
+- **Chunked uploads are refused.** The quota reservation needs the file's length before the first byte, so a multipart body without a `Content-Length` (`Transfer-Encoding: chunked`) is refused with `411` on this route, as everywhere else. Browsers and the common HTTP clients send the length for a file part.
+
+**By URL.** `POST /conversations/{conversationId}/attachments/from-url` with `{"url": "https://…", "fileName": "report.pdf"}` (`fileName` optional: the last segment of the URL's path) fetches the file on the server and stores it as an upload — under the large path above `eddi.attachments.max-size-bytes`, the ordinary one below it, PDFs only either way. Only `http` and `https`; the URL and every redirect hop are checked by the server's strict SSRF policy (no private, loopback, link-local or cloud-metadata address — see [security.md](security.md#ssrf-protection--urlvalidationutils)); the body is capped at the large limit and written to the [work directory](#large-documents-how-they-are-read), whose disk budget it reserves first; the response's `Content-Type` is ignored; the URL is logged without its query. Each user may have `eddi.attachments.large.max-concurrent-url-fetches-per-user` (1) fetches running at once on an instance — a second one answers `429` (`URL_UPLOAD_BUSY`); a full work directory answers `503`. A fetch may take `eddi.attachments.large.url-fetch-timeout-seconds` (150 s) per hop and four times that for the body. With large uploads off the route answers `404` (`URL_UPLOAD_DISABLED`). The quota is checked when the downloaded file is stored, so a download over the user's remaining quota is fetched and then refused.
+
+| Answer | When |
+| --- | --- |
+| `400 ATTACHMENT_TOO_LARGE` | Above `eddi.attachments.large.max-size-bytes` (or above `eddi.attachments.max-size-bytes` with large uploads off) |
+| `400 ATTACHMENT_TYPE_NOT_ALLOWED` | A large or fetched file whose first bytes are not an allowed type |
+| `400 ATTACHMENT_REJECTED` | A quota (`"quota": "user"`), a content check, or no user on the conversation |
+| `400 URL_UPLOAD_REFUSED` | A URL that is not `http`/`https`, a refused address or redirect, a status other than `200`, a body over the cap, a timeout |
+| `404 URL_UPLOAD_DISABLED` | `from-url` with large uploads off |
+| `404 CONVERSATION_NOT_FOUND` | The conversation was deleted while the file was being fetched or stored (a permanent delete that begins during an upload, multipart too, removes the file again) |
+| `503 ATTACHMENT_UPLOAD_FAILED` | Whether the conversation is being deleted could not be read after storing; the file is removed again |
+| `411` | A chunked body |
+| `429 URL_UPLOAD_BUSY` / `503 URL_UPLOAD_BUSY` | The user's fetch limit / the work directory's disk budget |
+
+**Raise these together** when you switch large uploads on, or uploads die before EDDI can say why:
+
+| Setting | To at least | Why |
+| --- | --- | --- |
+| `eddi.attachments.large.max-size-bytes` | The largest file you accept, above `eddi.attachments.max-size-bytes` | The switch |
+| `quarkus.http.limits.max-body-size` (60M) | The large limit plus 1 MB | The HTTP layer refuses a larger body with a bare `413` first; a WARN at startup names both settings when it is too small. `RequestBodyLimitGuard` raises the attachment route's own limit to the large limit plus 1 MB of multipart framing, for `POST` on that route only |
+| `eddi.attachments.max-total-bytes-per-user` (1 GiB) | A few large files | Large files count here |
+| `eddi.attachments.large.work-dir-max-bytes` (4 GiB) and the disk behind `eddi.attachments.large.work-dir` | Several large files, never less than one | Downloads by URL and processing copy files here; a WARN at startup says so when it is below the large limit |
+| The disk behind `quarkus.http.body.uploads-directory` | The large limit × concurrent uploads | The HTTP layer spools every multipart body there **before** EDDI sees it — and before the conversation's owner is checked — outside the work directory's budget. In Kubernetes, size the pod's ephemeral storage for it |
+
+```properties
+eddi.attachments.large.max-size-bytes=536870912
+quarkus.http.limits.max-body-size=513M
+eddi.attachments.max-total-bytes-per-user=4294967296
+```
+
+Every node of a cluster must run this release or later before large uploads are switched on: an older node reads a file in a blob backend as empty.
 
 An unknown `storageRef` answers `404` (`ATTACHMENT_NOT_FOUND`), and so does a blob the conversation may not access — with the identical body, so a caller cannot use the endpoint to learn whether someone else's reference exists, and no response names the owning conversation. The same holds inside a conversation: a `storageRef` that cannot be read is noted in `attachments:errors` and told to the model with one fixed reason ("it does not exist or is not part of this conversation").
 
@@ -197,7 +239,7 @@ The declared type is checked against the file's content. Images and PDFs must ca
 
 The per-user quotas count every blob owned by the conversation's **owner**, across all of their conversations — an admin uploading into a user's conversation fills that user's quota. A group discussion's inline files count too: they are stored under the discussion's owner (before this, they were stored without one, so no per-user quota counted them). Blobs stored before the owner was recorded on them (earlier releases) do not count towards it. Both are on by default (they used to be off, so one user could fill the store alone); set either to `0` to disable it.
 
-Quotas are enforced atomically: the usage is counted and the blob stored under one lock per scope — a transaction-scoped advisory lock on PostgreSQL (`hashtextextended`, so PostgreSQL 11 or newer), a lease document in `attachments.quota_locks` on MongoDB — so concurrent uploads cannot each see room and together overshoot the limit. A write that runs too long to hold that lock (a large upload, a background job — none exists yet) instead holds a **quota reservation**, which counts toward the same quotas until its file is stored, it is given back, or it expires by the database's clock (at most 24 hours); deleting the conversation deletes its reservations. Reservations live in `attachment_reservations` (a table on PostgreSQL, a collection with a TTL index on MongoDB). Every write takes its locks in one order — conversation, then user, then team, then the uploaded file — so no two can wait on each other. A refusal is a `400` with `"code": "ATTACHMENT_REJECTED"` and `"quota": "conversation"` or `"user"`, counted on `eddi_attachments_quota_rejected_total{scope}`.
+Quotas are enforced atomically: the usage is counted and the blob stored under one lock per scope — a transaction-scoped advisory lock on PostgreSQL (`hashtextextended`, so PostgreSQL 11 or newer), a lease document in `attachments.quota_locks` on MongoDB — so concurrent uploads cannot each see room and together overshoot the limit. A write that runs too long to hold that lock (a [large upload](#large-uploads), a background job's output) instead holds a **quota reservation**, which counts toward the same quotas until its file is stored, it is given back, or it expires by the database's clock (at most 24 hours); deleting the conversation deletes its reservations. Reservations live in `attachment_reservations` (a table on PostgreSQL, a collection with a TTL index on MongoDB). Every write takes its locks in one order — conversation, then user, then team, then the uploaded file — so no two can wait on each other. A refusal is a `400` with `"code": "ATTACHMENT_REJECTED"` and `"quota": "conversation"` or `"user"`, counted on `eddi_attachments_quota_rejected_total{scope}`.
 
 | Response Code | Meaning |
 |---|---|
@@ -505,9 +547,9 @@ Each attachment store is a **metadata layer** (owner, grants, quotas, lineage, a
 
 `eddi.attachments.blob.backend` picks one (`auto`, the default, takes the database's own). A backend that cannot run on the configured database fails startup with the reason; `s3` and `pg-largeobject` are planned and refused as not available in this version. Every file records the backend its bytes went to, so changing the setting affects new files only. Keys in a backend are random and carry no user, team or file name.
 
-**Nothing stores large files yet.** The streaming store is in place, and large uploads are switched on by a later release; until then every file is at most `eddi.attachments.max-size-bytes` and is stored inline exactly as before.
+**Large files arrive only through [large uploads](#large-uploads)**, which are off by default; until they are switched on every file is at most `eddi.attachments.max-size-bytes` and is stored inline exactly as before.
 
-What the stores guarantee once large files arrive:
+What the stores guarantee for large files:
 
 - **Reading.** `IAttachmentStore.load` returns a file's bytes as one array only up to `eddi.attachments.max-size-bytes`; above it, it refuses with `AttachmentTooLargeForMemoryException` — judged on the file's size, so an inline file above a limit lowered later is refused too. Larger files are read as a stream (`open`, `openRange` for a byte range) or copied to a file of the store's naming in a work directory (`materialize`). A file whose bytes the backend cannot deliver is a store error, never "not found". Asking for a PDF's structure (`DocumentStructureService`) builds it from the whole file in memory, so a PDF above the guard whose structure was never stored is refused as unreadable ("too large to read its structure"), not as "not found"; a structure already cached or stored is still served.
 - **Writing.** A streamed upload holds its quota with a [quota reservation](#path-c-file-upload) taken before the first byte, so the write holds no lock while it streams. The declared type is judged on the first 8 KiB, the SHA-256 is computed while the bytes stream, and a stream longer or shorter than declared is refused. Any failure leaves no file and no bytes behind, with one exception: when the store cannot tell whether the file's record was written (a write whose reply was lost, or a delete that failed), the bytes are left to the tombstone sweep, which deletes them only if no file names them, so a file that was recorded stays whole and readable.
@@ -537,7 +579,7 @@ A whole stored PDF is sent as a **card** instead of the file when it is larger t
 
 ## Large documents: how they are read
 
-A PDF larger than `eddi.attachments.max-size-bytes` is never read into memory. It is copied to disk, and PDFBox reads that file **one window of pages at a time**. This is the machinery that later releases use to process large documents in the background. **Nothing uses it yet**: large uploads are switched on by a later release.
+A PDF larger than `eddi.attachments.max-size-bytes` is never read into memory. It is copied to disk, and PDFBox reads that file **one window of pages at a time**. This is the machinery the background processing of large documents uses; large files arrive through [large uploads](#large-uploads).
 
 - **Work directory.** The file is copied to `eddi.attachments.large.work-dir` (by default `eddi-documents` under `java.io.tmpdir`). Each instance works only in its own subdirectory, `node-<eddi.cluster.node-id>`, and holds a lock on it while it runs, so several instances can share one volume. At startup an instance empties its own subdirectory and nobody else's. A second process that finds the lock taken (two instances with the same node id) uses a per-start subdirectory instead and deletes nothing. Directories and copied files are owner-only (`0700`, `0600`) where the file system supports permissions. A subdirectory that is a link, belongs to another user or is writable by others is refused rather than swept.
 - **Disk budget.** Bytes are reserved before the first one is copied. The reservation covers the file plus the reader's scratch space and is released when the copy is deleted. `eddi.attachments.large.work-dir-max-bytes` (4 GiB) is the most one instance's directory may hold. A read waits for space, and a file that could never fit is refused with that limit named. Size the volume for at least this much; in Kubernetes that is the pod's ephemeral storage.

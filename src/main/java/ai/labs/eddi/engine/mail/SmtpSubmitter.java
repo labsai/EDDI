@@ -173,14 +173,14 @@ public final class SmtpSubmitter {
         for (int depth = 0; current != null && depth < 20; depth++) {
             if (current instanceof SMTPAddressFailedException address && address.getReturnCode() >= 500 && address.getReturnCode() < 600
                     && address.getAddress() != null && address.getAddress().getAddress() != null) {
-                rejected.add(address.getAddress().getAddress().toLowerCase(Locale.ROOT));
+                rejected.add(AddressNormalizer.lowerCase(address.getAddress().getAddress()));
             }
             current = current instanceof MessagingException messaging ? messaging.getNextException() : null;
         }
         if (e instanceof SendFailedException failed && failed.getInvalidAddresses() != null) {
             for (Address address : failed.getInvalidAddresses()) {
                 if (address instanceof InternetAddress internet && internet.getAddress() != null) {
-                    rejected.add(internet.getAddress().toLowerCase(Locale.ROOT));
+                    rejected.add(AddressNormalizer.lowerCase(internet.getAddress()));
                 }
             }
         }

@@ -12,6 +12,7 @@ import ai.labs.eddi.configs.channels.model.EmailSenderLists;
 import ai.labs.eddi.configs.channels.model.EmailSenderRoles;
 import ai.labs.eddi.configs.channels.rest.RestChannelIntegrationStore;
 import ai.labs.eddi.configs.connections.IConnectionStore;
+import ai.labs.eddi.configs.connections.model.AuthType;
 import ai.labs.eddi.configs.connections.model.Binding;
 import ai.labs.eddi.connections.ConnectionException;
 import ai.labs.eddi.connections.ConnectionResolver;
@@ -58,6 +59,8 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -396,6 +399,77 @@ class EmailChannelSupportTest {
         }
 
         @Test
+        @DisplayName("another mailbox address on the same connection needs USE, whatever the auth type; the same address does not")
+        void changedAddressNeedsUse() throws Exception {
+            var access = denyEveryConnection();
+            for (AuthType authType : List.of(AuthType.OAUTH2_CLIENT_CREDENTIALS, AuthType.OAUTH2_AUTHORIZATION_CODE, AuthType.BASIC)) {
+                when(resolver.authTypeOf("${connection:mailbox}")).thenReturn(Optional.of(authType));
+                for (var stored : List.of(conversation(), EmailInboundProcessorTest.integration(Map.of()))) {
+                    var moved = EmailInboundProcessorTest.integration(stored.getPlatformConfig());
+                    withPlatformConfig(moved, "address", "ceo@contoso.com");
+                    var error = assertThrows(BadRequestException.class, () -> support.validateAgainstDeployment(moved, "int-1", stored),
+                            authType.name());
+                    assertTrue(error.getMessage().contains("platformConfig.connection: no usable connection 'mailbox'"), error.getMessage());
+                }
+            }
+            verify(resolver, never()).requireMailLoginTarget(anyString(), any());
+
+            clearInvocations(access);
+            var respelled = withPlatformConfig(conversation(), "address", "Invoices@Contoso.com");
+            withPlatformConfig(respelled, "senderAllowlist", "*@partner.com");
+            assertDoesNotThrow(() -> support.validateAgainstDeployment(respelled, "int-1", conversation()),
+                    "the login uses the normalised address, so another spelling is the same mailbox");
+            verify(access, never()).requireUseAccess(anyString(), anyString());
+
+            doNothing().when(access).requireUseAccess("m1", "connection");
+            var allowed = withPlatformConfig(conversation(), "address", "orders@contoso.com");
+            assertDoesNotThrow(() -> support.validateAgainstDeployment(allowed, "int-1", conversation()), "a caller with USE may move it");
+            verify(access).requireUseAccess("m1", "connection");
+        }
+
+        @Test
+        @DisplayName("another mailbox address needs USE on the signing connection too, before its certificate is looked at")
+        void changedAddressNeedsUseOfTheSigningConnection() throws Exception {
+            certificate("invoices@contoso.com");
+            var connections = mock(IConnectionStore.class);
+            when(connections.idOfName(anyString(), eq("mailbox"))).thenReturn("m1");
+            when(connections.idOfName(anyString(), eq("cert"))).thenReturn("c1");
+            var access = mock(ResourceAccessGuard.class);
+            doThrow(new ForbiddenException()).when(access).requireUseAccess("c1", "connection");
+            caller(connections, access);
+
+            for (var sign : List.of(EmailControl.SignMode.TRUE, EmailControl.SignMode.REQUIRED)) {
+                var moved = withPlatformConfig(signed(sign), "address", "orders@contoso.com");
+                var error = assertThrows(BadRequestException.class, () -> support.validateAgainstDeployment(moved, "int-1", signed(sign)),
+                        sign.name());
+                assertTrue(error.getMessage().contains("emailControl.smime.connection: no usable connection 'cert'"), error.getMessage());
+                assertFalse(error.getMessage().contains("platformConfig.connection"), error.getMessage());
+            }
+            verify(resolver, never()).requireSmimeSigningTarget(anyString(), any());
+            verify(resolver, never()).resolveSmimeSigning(anyString(), any(), any());
+        }
+
+        @Test
+        @DisplayName("switching replies on through a relay the integration already named needs USE; switching them off does not")
+        void repliesSwitchedOnNeedUse() throws Exception {
+            var access = denyEveryConnection();
+            var trigger = EmailInboundProcessorTest.integration(Map.of("smtpHost", "smtp.contoso.com"));
+
+            var error = assertThrows(BadRequestException.class, () -> support.validateAgainstDeployment(conversation(), "int-1", trigger));
+            assertTrue(error.getMessage().contains("platformConfig.connection: no usable connection 'mailbox'"), error.getMessage());
+
+            // The signing connection signs those replies: it is checked as well.
+            var signedTrigger = withPlatformConfig(signed(EmailControl.SignMode.TRUE), "mode", "trigger");
+            var signing = assertThrows(BadRequestException.class,
+                    () -> support.validateAgainstDeployment(signed(EmailControl.SignMode.TRUE), "int-1", signedTrigger));
+            assertTrue(signing.getMessage().contains("emailControl.smime.connection: no usable connection 'cert'"), signing.getMessage());
+
+            clearInvocations(access);
+            assertDoesNotThrow(() -> support.validateAgainstDeployment(trigger, "int-1", conversation()));
+            verify(access, never()).requireUseAccess(anyString(), anyString());
+        }
+
+        @Test
         @DisplayName("when the USE check is unavailable, a changed connection is refused and a kept one is not")
         @SuppressWarnings("unchecked")
         void useCheckUnavailable() {
@@ -565,6 +639,22 @@ class EmailChannelSupportTest {
 
         assertTrue(lines.stream().anyMatch(line -> line.message().contains("gdpr-erased:k1:keyed-token")), "names the pseudonym: " + lines);
         assertNoAddress(lines, "alice@example.com");
+    }
+
+    @Test
+    @DisplayName("the pseudonym is that of the address as it is compared")
+    @SuppressWarnings("unchecked")
+    void clearSuppressionPseudonymOfTheSameAddress() {
+        String kelvinSign = Character.toString(0x212A);
+        GdprPseudonymizer pseudonymizer = mock(GdprPseudonymizer.class);
+        Instance<GdprPseudonymizer> pseudonymizers = mock(Instance.class);
+        when(pseudonymizers.isResolvable()).thenReturn(true);
+        when(pseudonymizers.get()).thenReturn(pseudonymizer);
+        support.pseudonymizer = pseudonymizers;
+
+        support.clearSuppression("int-1", kelvinSign + "IM@Example.com");
+
+        verify(pseudonymizer).pseudonymFor(kelvinSign + "im@example.com");
     }
 
     @Test

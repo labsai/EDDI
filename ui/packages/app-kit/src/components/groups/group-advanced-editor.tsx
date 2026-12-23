@@ -9,6 +9,8 @@ import { useAgentDescriptors, groupAgentsByName } from "../../hooks/use-agents";
 import { LLM_PROVIDERS } from "../../lib/api/agent-setup";
 import { ProviderSelect } from "../shared/provider-select";
 import { HandoffConfigSection } from "./handoff-config-section";
+import { GroupDocumentSplitSection, GroupMemberSharingSection } from "./group-document-split-editor";
+import { documentSplitProblems, memberSharingProblems } from "../../lib/group-document-split";
 import { handoffProblems, type GroupHandoffConfig } from "../../lib/api/team-handoffs";
 import { offeredWithoutBaseUrl } from "../../lib/model-suggestions";
 import {
@@ -154,6 +156,15 @@ export function GroupAdvancedEditor({
     config.taskListConfig?.assignmentMode ?? "ROLE",
   );
 
+  // --- document split (WP-3.5) and member file sharing (WP-3.4) ---
+  // Held as the stored objects and replaced only by an edit, so a save of
+  // another field writes these blocks back exactly as they were loaded.
+  const [documentSplit, setDocumentSplit] = useState(config.documentSplit);
+  const [attachmentConfig, setAttachmentConfig] = useState(config.attachmentConfig);
+  // The split runs at a PLAN or EXECUTE phase, which only TASK_FORCE and CUSTOM
+  // groups have; elsewhere the panel shows only to let a stored block be removed.
+  const showDocumentSplit = isTaskForce || config.style === "CUSTOM" || config.documentSplit != null;
+
   const toggleMove = (move: FacilitatorMove) =>
     setAllowedMoves((prev) => {
       const next = new Set(prev);
@@ -198,7 +209,9 @@ export function GroupAdvancedEditor({
     midPhaseMovesUnreachable ||
     noMoveSelected ||
     tooManyMoves ||
-    handoffProblems(handoffConfig).length > 0;
+    handoffProblems(handoffConfig).length > 0 ||
+    documentSplitProblems(documentSplit, config).length > 0 ||
+    memberSharingProblems(attachmentConfig).length > 0;
 
   const save = () => {
     if (blocked) return;
@@ -276,6 +289,16 @@ export function GroupAdvancedEditor({
           ? { ...config.taskListConfig, assignmentMode }
           : config.taskListConfig,
     };
+    // Only an edit changes these blocks; an untouched one stays the stored value
+    // (null included), so the saved document is byte-identical for it.
+    if (documentSplit !== config.documentSplit) {
+      if (documentSplit == null) delete next.documentSplit;
+      else next.documentSplit = documentSplit;
+    }
+    if (attachmentConfig !== config.attachmentConfig) {
+      if (attachmentConfig == null) delete next.attachmentConfig;
+      else next.attachmentConfig = attachmentConfig;
+    }
 
     update.mutate(
       { id: groupId, version: groupVersion, config: next },
@@ -671,6 +694,23 @@ export function GroupAdvancedEditor({
           </p>
         </section>
       )}
+
+      {/* ---- document split (WP-3.5) ---- */}
+      {showDocumentSplit && (
+        <GroupDocumentSplitSection
+          value={documentSplit}
+          stored={config.documentSplit}
+          onChange={setDocumentSplit}
+          config={config}
+        />
+      )}
+
+      {/* ---- members sharing files (WP-3.4) ---- */}
+      <GroupMemberSharingSection
+        value={attachmentConfig}
+        stored={config.attachmentConfig}
+        onChange={setAttachmentConfig}
+      />
 
       {/* ---- cross-team handoff ---- */}
       <HandoffConfigSection value={handoffConfig} onChange={setHandoffConfig} />

@@ -18,7 +18,10 @@ public class MailParseException extends Exception {
     public enum Reason {
         /** The raw message is over {@link MailLimits#maxRawBytes()}. */
         TOO_LARGE,
-        /** The header block is over {@link MailLimits#maxHeaderBytes()}. */
+        /**
+         * The message's header block, or a part's, is over
+         * {@link MailLimits#maxHeaderBytes()}.
+         */
         HEADERS_TOO_LARGE,
         /** Multiparts nest deeper than {@link MailLimits#maxMimeDepth()}. */
         TOO_DEEP,

@@ -653,6 +653,14 @@ every key was Ed25519. Existing keys keep signing and verifying, and nothing is 
   and its group transcripts reach MongoDB's 16 MB document limit sooner. See
   [Agent Signing → Storage](agent-signing.md#storage).
 
+### Slack integrations that share a token or a signing secret
+
+Saving a Slack integration whose `botToken` or `signingSecret` reference (or `teamId`) another Slack integration already
+uses now needs edit access to that other integration; for a new or changed reference that the `channels` connector of a
+deployed agent uses, it needs edit access to that agent. Stored integrations keep running, and administrators are not affected: if a save
+is refused with `400`, have the other integration or the agent shared with you for editing, or let an administrator save it
+([Slack user identity](slack-integration.md#slack-user-identity)).
+
 ### Slack: replies between people, and the declared workspace
 
 - **Unmentioned thread replies.** With `message.channels` subscribed, the bot answers a reply without

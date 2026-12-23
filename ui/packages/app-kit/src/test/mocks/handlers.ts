@@ -3503,6 +3503,16 @@ export const handlers = [
         maxRounds: 1,
         phases: null,
         protocol: { agentTimeoutSeconds: 120, onAgentFailure: "RETRY", maxRetries: 3, onMemberUnavailable: "SKIP" },
+        // WP-3.5: a chapter fan-out over the audit report, with a key the
+        // Manager's panel does not render (`split`) that must survive a save.
+        documentSplit: {
+          enabled: true,
+          split: { strategy: "OUTLINE" },
+          perUnitInstruction: "Review '{unit.title}' (pages {unit.pages}) of {document.name} for findings.",
+          maxUnitsPerMember: 4,
+          merge: { strategy: "CONCATENATE" },
+        },
+        attachmentConfig: { allowMemberSharing: true, maxSharedPerDiscussion: 10 },
       },
       grp7: {
         name: "Customer Feedback Analysis",
