@@ -107,6 +107,12 @@ public interface LibraryStoreContract {
     /** Sets a library root's last access, as the reaper would find it. */
     void setLastAccessed(String storageRef, Instant when);
 
+    /**
+     * The uploader stored on {@code storageRef} itself, a view's included:
+     * {@code ownerOf} answers with the root's.
+     */
+    String storedUploader(String storageRef);
+
     /** Writes a live quota reservation row directly. */
     void seedReservation(String ownerKey, String conversationId);
 
@@ -989,6 +995,7 @@ public interface LibraryStoreContract {
                 new LibraryMeta("Handbook", "handbook", null, null, LIB_USER, LIB_USER));
         String view = textView(root, "u1", "its view", ORIGIN).storageRef();
         store().softRemove(LIB_TEAM_KEY, teamDocument("removed", "removed", LIB_TEAM_KEY, LIB_USER, null), Instant.now());
+        assertEquals(LIB_USER, storedUploader(view), "a view is stored with its uploader");
         String approved = teamDocument("theirs", "theirs", LIB_TEAM_KEY, "user-other",
                 new LibraryMeta("Theirs", "theirs", null, null, LIB_USER, "user-other"));
         String mine = upload(ORIGIN, "mine").storageRef();
@@ -1004,7 +1011,7 @@ public interface LibraryStoreContract {
             assertFalse(entry.toString().contains(LIB_USER), entry.toString());
         }
         for (String ref : List.of(root, view, approved)) {
-            assertNull(store().ownerOf(ref, ORIGIN).ownerUserId(), "the uploader is cleared, on the views too");
+            assertNull(storedUploader(ref), "the uploader is cleared, on the views too");
         }
         LibraryEntry others = store().getLibraryEntry(LIB_TEAM_KEY, approved).orElseThrow();
         assertEquals("user-other", others.contributedBy(), "somebody else's contribution stays theirs");
@@ -1030,7 +1037,7 @@ public interface LibraryStoreContract {
         store().pseudonymizeTeamReferences(LIB_USER, "gdpr-erased:k1:6aba", true);
         store().deleteLibraryDocument(LIB_TEAM_KEY, deleted);
 
-        assertNull(store().ownerOf(textView(kept, "u1", "late", ORIGIN).storageRef(), ORIGIN).ownerUserId());
+        assertNull(storedUploader(textView(kept, "u1", "late", ORIGIN).storageRef()));
         assertThrows(AttachmentStoreException.class, () -> textView(deleted, "u1", "late", ORIGIN));
     }
 

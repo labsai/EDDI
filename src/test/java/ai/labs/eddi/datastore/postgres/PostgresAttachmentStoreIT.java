@@ -179,6 +179,20 @@ class PostgresAttachmentStoreIT extends PostgresTestBase
     }
 
     @Override
+    public String storedUploader(String storageRef) {
+        try (Connection conn = DATA_SOURCE.getConnection();
+                PreparedStatement ps = conn.prepareStatement("SELECT user_id FROM attachments WHERE storage_ref = ?")) {
+            ps.setString(1, storageRef);
+            try (ResultSet rs = ps.executeQuery()) {
+                assertTrue(rs.next(), "no row " + storageRef);
+                return rs.getString(1);
+            }
+        } catch (SQLException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    @Override
     public void setLastAccessed(String storageRef, Instant when) {
         try (Connection conn = DATA_SOURCE.getConnection();
                 PreparedStatement ps = conn.prepareStatement("UPDATE attachments SET last_accessed_at = ? WHERE storage_ref = ?")) {
