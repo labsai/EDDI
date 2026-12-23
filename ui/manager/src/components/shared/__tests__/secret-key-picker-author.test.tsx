@@ -121,6 +121,21 @@ describe("SecretKeyPicker — for an editor", () => {
     expect(await screen.findByTestId("secret-key-picker-keys-unavailable")).toHaveTextContent(/set up the vault/i);
   });
 
+  it("retries a server error, then says that loading failed", async () => {
+    let calls = 0;
+    server.use(
+      http.get("*/secretstore/keys", () => {
+        calls++;
+        return new HttpResponse(null, { status: 500 });
+      }),
+    );
+    renderPicker();
+    expect(await screen.findByTestId("secret-key-picker-keys-unavailable", {}, { timeout: 8000 })).toHaveTextContent(
+      /could not be loaded/i,
+    );
+    expect(calls).toBeGreaterThan(0);
+  }, 10_000);
+
   it("keeps the dropdown when a later refresh fails", async () => {
     const client = new QueryClient();
     render(

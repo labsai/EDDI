@@ -940,7 +940,7 @@ All endpoints in this table are under the base path `/secretstore/secrets` and r
 - With [workspaces](workspaces.md) enforced, a non-administrator gets neither the locked keys nor the ones agent setup named after an agent (`setup.<agent>.….apiKey`).
 - Never listed: secrets that users typed into a conversation, agents' private signing keys, and a space's own secrets, which its members see on the space endpoints.
 - `incomplete` is `true` when keys may exist that are not in the answer. A client must not call such a key missing.
-- `AGENT_NOT_GRANTED` appears only while `eddi.vault.grant-enforcement` is `enforce`. In the other modes a grant refuses nobody.
+- `AGENT_NOT_GRANTED` appears only while `eddi.vault.grant-enforcement` is `enforce`. In the other modes a grant does not stop an agent from deploying or running. Group-level models and agent-test secrets check it in every mode.
 - The state is advice for the person choosing a key, not a control. A reference typed by hand is still checked at deploy time and whenever it is resolved, by the rules above.
 
 ### Response Examples

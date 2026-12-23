@@ -91,7 +91,7 @@ public class RestSecretKeys implements IRestSecretKeys {
 
     private State state(SecretMetadata metadata, String forAgent) {
         List<String> allowedAgents = metadata.allowedAgents();
-        // Under warn and off a grant refuses nobody, so it is no reason to lock a key.
+        // Under warn and off a grant stops no agent, so it is no reason to lock a key.
         if (grantsEnforced && !SecretMetadata.grantsAllAgents(allowedAgents) && (forAgent == null || !allowedAgents.contains(forAgent))) {
             return State.AGENT_NOT_GRANTED;
         }
