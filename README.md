@@ -367,7 +367,7 @@ Everything here is off until an agent configures it.
 - **Authentication:** OAuth 2.0 with Keycloak, role-based access, and enforced token audience.
 - **Workspaces and sharing:** opt-in per-user and per-team spaces with `USE`, `VIEW`, `EDIT` and `OWN` shares.
 - **Restricted templates:** runtime templates run in a locked-down engine, and fetched data is never rendered as a template.
-- **Agent signing:** optionally, a [signing key](docs/agent-signing.md) per agent, Ed25519 or post-quantum ML-DSA, that signs its messages and audit entries.
+- **Agent signing:** optionally, a [signing key](docs/agent-signing.md) per agent (post-quantum ML-DSA-65 by default) that signs its messages and audit entries.
 
 ### 📋 Compliance
 

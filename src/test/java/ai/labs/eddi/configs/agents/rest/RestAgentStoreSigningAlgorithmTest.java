@@ -233,12 +233,23 @@ class RestAgentStoreSigningAlgorithmTest {
         }
 
         @Test
-        @DisplayName("an absent or empty algorithm is the default, Ed25519")
-        void theDefaultIsEd25519() throws Exception {
+        @DisplayName("an absent or empty algorithm is the default, ML-DSA-65")
+        void theDefaultIsMlDsa65() throws Exception {
             var key = (AgentPublicKey) store.createSigningKey(AGENT_ID, 1, null).getEntity();
 
-            assertEquals("Ed25519", key.algorithm());
-            assertEquals(SignatureAlgorithm.ED25519, SignatureAlgorithm.ofPublicKey(key.publicKeyB64()));
+            assertEquals("ML-DSA-65", key.algorithm());
+            assertEquals(SignatureAlgorithm.ML_DSA_65, SignatureAlgorithm.ofPublicKey(key.publicKeyB64()));
+        }
+
+        @Test
+        @DisplayName("an explicit Ed25519 is still Ed25519, and the default moves such an agent to ML-DSA-65")
+        void ed25519IsStillAChoice() throws Exception {
+            var chosen = (AgentPublicKey) store.createSigningKey(AGENT_ID, 1, "Ed25519").getEntity();
+            assertEquals(SignatureAlgorithm.ED25519, SignatureAlgorithm.ofPublicKey(chosen.publicKeyB64()));
+
+            storedKeys(chosen);
+            var next = (AgentPublicKey) store.createSigningKey(AGENT_ID, 1, null).getEntity();
+            assertEquals(SignatureAlgorithm.ML_DSA_65, SignatureAlgorithm.ofPublicKey(next.publicKeyB64()));
         }
 
         /** An empty query parameter reaches a resource method as null or as "". */
@@ -247,12 +258,12 @@ class RestAgentStoreSigningAlgorithmTest {
         void aBlankAlgorithmIsTheDefault() throws Exception {
             var key = (AgentPublicKey) store.createSigningKey(AGENT_ID, 1, " ").getEntity();
 
-            assertEquals(SignatureAlgorithm.ED25519, SignatureAlgorithm.ofPublicKey(key.publicKeyB64()));
+            assertEquals(SignatureAlgorithm.ML_DSA_65, SignatureAlgorithm.ofPublicKey(key.publicKeyB64()));
         }
 
         /**
-         * Never a silent Ed25519: the caller asked for something, and the weakest
-         * algorithm in its place would be a downgrade nobody chose.
+         * Never a silent default: the caller asked for something, and another algorithm
+         * in its place would be a choice nobody made.
          */
         @ParameterizedTest
         @ValueSource(strings = {"ML-DSA", "ML-DSA-44", "mldsa65", "RSA", "none"})
@@ -285,7 +296,7 @@ class RestAgentStoreSigningAlgorithmTest {
         @Test
         @DisplayName("refuses a key weaker than the agent's newest key")
         void refusesAKeyWeakerThanTheNewest() throws Exception {
-            storedKeys(key(1, SignatureAlgorithm.ML_DSA_65));
+            storedKeys(key(1, SignatureAlgorithm.ML_DSA_87));
 
             var e = assertThrows(BadRequestException.class, () -> store.createSigningKey(AGENT_ID, 1, "Ed25519"));
             assertTrue(e.getMessage().contains("newest key"), e.getMessage());
