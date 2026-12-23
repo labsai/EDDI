@@ -53,6 +53,12 @@ public class WorkspaceHandoffs {
     public static final int MAX_LINEAGE = 8;
     /** Most team library documents one handoff carries (WP-7.4). */
     public static final int MAX_DOCUMENTS = 10;
+    /**
+     * Longest team path whose documents a handoff carries. With
+     * {@value #MAX_DOCUMENTS} names at this length and a full slug each, the list
+     * still fits a task description with room to spare, so it is never cut.
+     */
+    public static final int MAX_DOCUMENT_TEAM_PATH = 200;
 
     /** Who filed: a standalone agent or a group. */
     public enum SourceKind {

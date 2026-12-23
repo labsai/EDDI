@@ -148,9 +148,14 @@ class TeamHandoffAttachmentsTest {
     }
 
     TeamHandoffFiles files() {
+        return files(5);
+    }
+
+    TeamHandoffFiles files(int maxFiles) {
         Caller caller = new Caller(LibraryIdentity.verifiedUser(memory, false).orElseThrow(), AGENT, CONV);
         return new TeamHandoffFiles(memory, store, library, caller, Map.of(TARGET, ENG),
-                Map.of(OTHER, "that team's group is not filed in a team space."), 5, TurnCounter.onStep(memory, "documents:library:changes"), 10,
+                Map.of(OTHER, "that team's group is not filed in a team space."), maxFiles, TurnCounter.onStep(memory, "documents:library:changes"),
+                10,
                 authority());
     }
 
@@ -387,6 +392,13 @@ class TeamHandoffAttachmentsTest {
         assertTrue(unreadable.startsWith("Nothing was handed off: 'attachments' must be a list of file names"), unreadable);
         assertEquals(0, workspace(TARGET).getBacklog().size());
         assertEquals(OwnerScope.CONVERSATION, ownerScope());
+    }
+
+    @Test
+    @DisplayName("a file named twice counts once against the limit")
+    void namedTwiceCountsOnce() throws Exception {
+        String result = approvedRun(tool(files(1)), call("eng", "X", "[\"handbook.pdf\",\"handbook.pdf\"]"), byUser());
+        assertTrue(result.startsWith("Handed off as \"X\""), result);
     }
 
     @Test

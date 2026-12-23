@@ -308,6 +308,17 @@ class TeamHandoffFilesProviderTest {
         }
 
         @Test
+        @DisplayName("a team path so long that the document list could not stay whole in a task takes no files")
+        void longTeamPath() {
+            String path = "team:" + "a".repeat(201);
+            env.spaces.put(ENG_GROUP, path);
+            env.identity = identity("alice", path);
+            TeamHandoffFiles files = bind(memory, task(true, List.of(path), List.of("self", "team")));
+            assertTrue(files.spaceFor(target("eng")).isEmpty());
+            assertTrue(files.refusalFor(target("eng")).contains("too long"), files.refusalFor(target("eng")));
+        }
+
+        @Test
         @DisplayName("refused everywhere: libraries off, library or promote off, a self-asserted user; null with sharing.handoff off")
         void refusedEverywhere() {
             assertNull(bind(memory, task(false, List.of(TEAM), List.of("self", "team"))));
@@ -431,7 +442,7 @@ class TeamHandoffFilesProviderTest {
                 var result = new ToolApprovalGate().classify(List.of(call("eng", "[\"handbook.pdf\"]")), contribution.toolSources(), Map.of(),
                         cfg, ClearedToolCalls.none(), provider.mandatoryApprovals(c));
                 assertEquals(List.of(TeamHandoffTool.TOOL_NAME), result.gated().stream().map(ToolExecutionRequest::name).toList(),
-                        String.valueOf(cfg));
+                        cfg == null ? "no approvals config" : "exempt=" + cfg.getExempt());
                 assertEquals(ApproverRule.CONVERSATION_USER, result.mandatoryOf(result.gated().get(0)).approver());
             }
         }

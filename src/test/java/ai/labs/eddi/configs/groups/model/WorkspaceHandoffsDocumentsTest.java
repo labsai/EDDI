@@ -10,6 +10,7 @@ import ai.labs.eddi.configs.groups.model.WorkspaceHandoffs.Intake;
 import ai.labs.eddi.configs.groups.model.WorkspaceHandoffs.SourceKind;
 import ai.labs.eddi.configs.groups.model.WorkspaceHandoffs.Trigger;
 import ai.labs.eddi.datastore.serialization.JsonSerialization;
+import ai.labs.eddi.engine.attachments.LibraryMeta;
 import ai.labs.eddi.datastore.serialization.SerializationCustomizer;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.DisplayName;
@@ -83,6 +84,19 @@ class WorkspaceHandoffsDocumentsTest {
         String old = json.serialize(handoffs).replaceAll(",\"documents\":\\[[^\\]]*\\]", "");
         assertFalse(old.contains("documents"), old);
         assertEquals(List.of(), json.deserialize(old, WorkspaceHandoffs.class).originOf("task-1").documents());
+    }
+
+    @Test
+    @DisplayName("the longest list a handoff can produce stays whole in a task")
+    void longestListStaysWhole() {
+        String path = "a".repeat(WorkspaceHandoffs.MAX_DOCUMENT_TEAM_PATH);
+        List<HandoffDocument> longest = new ArrayList<>();
+        for (int i = 0; i < WorkspaceHandoffs.MAX_DOCUMENTS; i++) {
+            longest.add(new HandoffDocument("team:" + path + "/" + "s".repeat(LibraryMeta.MAX_SLUG_CHARS - 1) + i, null));
+        }
+        String text = WorkspaceHandoffs.withDocuments("x".repeat(SharedTaskList.MAX_AGENT_TASK_DESCRIPTION_LENGTH), longest);
+        assertTrue(text.endsWith("\n- " + longest.get(longest.size() - 1).name()), "the last document is named whole");
+        assertTrue(text.startsWith("xxx"), "and there is room left for the description");
     }
 
     @Test

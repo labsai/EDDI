@@ -5,6 +5,7 @@
 package ai.labs.eddi.modules.llm.impl;
 
 import ai.labs.eddi.configs.groups.model.HandoffPolicies.HandoffTarget;
+import ai.labs.eddi.configs.groups.model.WorkspaceHandoffs;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.documents.EffectiveDocumentsConfig;
@@ -145,6 +146,12 @@ final class HandoffFileSupport {
                 continue;
             }
             TeamSpace team = space.get();
+            if (team.path().length() > WorkspaceHandoffs.MAX_DOCUMENT_TEAM_PATH) {
+                // The task names each document by team path and slug, and that list is never
+                // cut.
+                refusals.put(target.groupId(), "that team's path is too long for the names of its documents to fit a task.");
+                continue;
+            }
             if (turn.find(team.spaceId()).filter(TeamLibraryTurn.Team::addable).isPresent()) {
                 eligible.put(target.groupId(), team);
             } else {

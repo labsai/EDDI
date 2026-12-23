@@ -28,10 +28,12 @@ import org.jboss.logging.Logger;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
@@ -237,7 +239,8 @@ public final class TeamHandoffFiles {
         if (caller == null) {
             return new Prepared(List.of(), Map.of(), refusedEverywhere);
         }
-        if (names.size() > maxFiles) {
+        Set<String> distinct = new LinkedHashSet<>(names);
+        if (distinct.size() > maxFiles) {
             return new Prepared(List.of(), Map.of(), "At most " + maxFiles + " file(s) can go with one handoff.");
         }
         WithheldFiles withheld = AttachmentContextExtractor.withheldFiles(memory, store);
@@ -249,7 +252,7 @@ public final class TeamHandoffFiles {
                 AttachmentContextExtractor.recordedDerived(memory));
         Map<String, ConversationListing.Entry> roots = new LinkedHashMap<>();
         Map<String, String> notFound = new LinkedHashMap<>();
-        for (String name : names) {
+        for (String name : distinct) {
             LibrarySaveTool.Lookup lookup = LibrarySaveTool.lookup(counting, name, listing, "Not attached");
             if (lookup.refusal() != null) {
                 notFound.put(LibraryTools.echo(name), lookup.refusal());
