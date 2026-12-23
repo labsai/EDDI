@@ -1,0 +1,5 @@
+# Lines of the default operator instructions that revision note 2026-12-22-ingestion-media-followup added. Generated; see history.txt.
+081a9a23
+31d16d32
+5ad16b34
+7df87b6e

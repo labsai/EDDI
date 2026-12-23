@@ -7,6 +7,7 @@ package ai.labs.eddi.integrations.email;
 import ai.labs.eddi.engine.audit.AuditLedgerService;
 import ai.labs.eddi.engine.audit.model.AuditEntry;
 import ai.labs.eddi.engine.gdpr.GdprPseudonymizer;
+import ai.labs.eddi.engine.mail.AddressNormalizer;
 import ai.labs.eddi.utils.LogSanitizer;
 import io.quarkus.security.identity.SecurityIdentity;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -18,7 +19,6 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.regex.Matcher;
@@ -229,7 +229,7 @@ public class EmailSenderListAudit {
             int at = address.lastIndexOf('@');
             return at > 0 ? "?@" + address.substring(at + 1) : "?";
         }
-        return pseudonymizer.get().pseudonymFor(address.toLowerCase(Locale.ROOT));
+        return pseudonymizer.get().pseudonymFor(AddressNormalizer.lowerCase(address));
     }
 
     private String actor() {

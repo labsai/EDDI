@@ -2902,7 +2902,7 @@
       "media": "Media",
       "mediaCounts": "{{segments}} images indexed, {{companionFailed}} without a caption, {{skipped}} skipped",
       "mediaCallsLabel": "Media calls",
-      "mediaCalls": "{{nativeEmbeds}} image embeddings and {{captionCalls}} caption calls, not in the cost estimate; {{captionsPending}} captions owed to the next run",
+      "mediaCalls": "{{nativeEmbeds}} image embeddings and {{captionCalls}} caption calls; {{captionsPending}} captions owed to the next run",
       "feedStarted": "Listed the whole source, and started reading its changes from before the listing",
       "feedNotStarted": "Listed the whole source, but could not take a starting point for reading its changes; the next run tries again",
       "feedApplied": "Read only what changed since the last run ({{changes}} in the feed); nothing was listed",

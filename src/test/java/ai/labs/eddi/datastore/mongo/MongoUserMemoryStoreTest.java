@@ -442,6 +442,29 @@ class MongoUserMemoryStoreTest extends MongoTestBase {
         }
 
         @Test
+        @DisplayName("most_accessed — entries that are both most accessed and most recent do not shorten the window")
+        void mostAccessedRefillsTheRecencySlotsWhenBothRankingsOverlap() throws IResourceStore.ResourceStoreException {
+            // entry_0 and entry_1 top both rankings; of the rest, entry_11 and entry_10
+            // are the most recent and the least accessed.
+            for (int i = 0; i < 12; i++) {
+                int second = i < 2 ? 59 - i : 10 + i;
+                insertRawEntry("user-1", "entry_" + i, "agent-1", 100 - i, "2026-01-01T00:00:" + second + "Z");
+            }
+
+            var recalled = store.getVisibleEntries("user-1", "agent-1", null, "most_accessed", 10);
+
+            // 8 by access count, then the 2 most recent of the OTHERS
+            assertEquals(List.of("entry_0", "entry_1", "entry_2", "entry_3", "entry_4", "entry_5", "entry_6", "entry_7", "entry_11", "entry_10"),
+                    recalled.stream().map(UserMemoryEntry::key).toList());
+            assertEquals(101, rawAccessCount("user-1", "entry_0"), "an entry in both rankings is counted once");
+            assertEquals(90, rawAccessCount("user-1", "entry_11"), "an entry that refilled the window is counted");
+            assertEquals(92, rawAccessCount("user-1", "entry_8"), "an entry that was NOT recalled must not be incremented");
+
+            assertEquals(12, store.getVisibleEntries("user-1", "agent-1", null, "most_accessed", 50).size(), "a window larger than the store");
+            assertEquals(12, store.getVisibleEntries("user-1", "agent-1", null, "most_accessed", 0).size(), "no limit");
+        }
+
+        @Test
         @DisplayName("G5 — accessCount is indexed so most_accessed is not an in-memory top-k")
         void accessCountIsIndexed() {
             // The @BeforeEach drop removes the indexes too, so build a fresh store —

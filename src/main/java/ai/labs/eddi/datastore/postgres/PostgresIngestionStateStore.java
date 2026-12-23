@@ -1661,7 +1661,9 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
         // due now, with its attempts and error reset. The run stamp counts as
         // seeing it; the content hash and the tombstone are not touched. Equal work
         // is the same token, pending, claimed or poisoned — or done for a document
-        // never ingested (a file with no text), which nothing would change.
+        // never ingested (a file with no text), which nothing would change. Every
+        // deletion has one token, so for those the payload must match too: it tells a
+        // real deletion from a media withdrawal it must replace.
         // COALESCE because a row that never had work must not compare as NULL and
         // so match nothing.
         String rearm = """
@@ -1672,7 +1674,8 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
                  WHERE source_id = ? AND document_id = ? AND fencing_run_id = ?
                    AND NOT ((COALESCE(work_state, '') IN ('PENDING', 'CLAIMED', 'POISON')
                              OR (COALESCE(work_state, '') = 'DONE' AND last_ingested_at IS NULL))
-                            AND work_token IS NOT DISTINCT FROM ?)
+                            AND work_token IS NOT DISTINCT FROM ?
+                            AND (work_token IS DISTINCT FROM ? OR work_payload IS NOT DISTINCT FROM ?))
                 """;
         String stamp = """
                 UPDATE rag_ingestion_documents SET last_run_id = ?, folder_chain = COALESCE(?, folder_chain)
@@ -1707,6 +1710,8 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
                     statement.setString(7, request.documentId());
                     statement.setString(8, runId);
                     statement.setString(9, request.versionToken());
+                    statement.setString(10, DELETE_TOKEN);
+                    statement.setString(11, request.payload());
                     statement.addBatch();
                 }
                 int[] counts = statement.executeBatch();

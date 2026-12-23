@@ -2819,7 +2819,7 @@
       "media": "미디어",
       "mediaCounts": "색인된 이미지: {{segments}}, 설명 없음: {{companionFailed}}, 건너뜀: {{skipped}}",
       "mediaCallsLabel": "미디어 호출",
-      "mediaCalls": "이미지 임베딩: {{nativeEmbeds}}, 설명 호출: {{captionCalls}} (예상 비용에 포함되지 않음), 다음 실행으로 미룬 설명: {{captionsPending}}",
+      "mediaCalls": "이미지 임베딩: {{nativeEmbeds}}, 설명 호출: {{captionCalls}}, 다음 실행으로 미룬 설명: {{captionsPending}}",
       "feedStarted": "소스 전체를 나열하고, 나열 이전 시점부터 변경 사항을 읽기 시작했습니다",
       "feedNotStarted": "전체 소스를 나열했지만 변경 사항을 읽을 시작 지점을 가져오지 못했습니다. 다음 실행에서 다시 시도합니다",
       "feedApplied": "마지막 실행 이후 변경된 것만 읽었습니다(피드에 {{changes}}개). 아무것도 나열하지 않았습니다",
