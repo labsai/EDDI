@@ -10,7 +10,7 @@ import { ConversationFiles } from "@eddi/app-kit/components/library/conversation
 import { MetaLine } from "@eddi/app-kit/components/library/meta-line";
 import { getErrorMessage } from "@eddi/app-kit/lib/api-client";
 import { parseConversationUri } from "@eddi/app-kit/lib/api/conversations";
-import { useMyChatPages } from "@/hooks/use-workforce-sessions";
+import { SIDEBAR_CHAT_LIMIT, useMyChatPages } from "@/hooks/use-workforce-sessions";
 
 interface AddDocumentDialogProps {
   /** The team library the person is looking at, offered first. */
@@ -44,6 +44,9 @@ export function AddDocumentDialog({ initialTeam, agentNames, onClose }: AddDocum
   const needle = filter.trim().toLowerCase();
   const shown = needle ? rows.filter((r) => `${r.title} ${r.agent ?? ""}`.toLowerCase().includes(needle)) : rows;
   const chat = rows.find((r) => r.id === chosen) ?? null;
+  // Not `hasNextPage`: at the deepest page the server serves, the list still ends early.
+  const pages = chats.data?.pages ?? [];
+  const partial = (pages[pages.length - 1]?.length ?? 0) >= SIDEBAR_CHAT_LIMIT;
 
   return (
     <AccessibleDialog open onClose={onClose} title={t("documentLibrary.add")} maxWidth="max-w-lg" testId="add-document-dialog">
@@ -100,7 +103,7 @@ export function AddDocumentDialog({ initialTeam, agentNames, onClose }: AddDocum
               ))}
               {shown.length === 0 && <li className="px-3 py-3 text-sm text-muted-foreground">{t("documentLibrary.noChatMatches")}</li>}
             </ul>
-            {chats.hasNextPage && (
+            {partial && (
               <div className="space-y-2">
                 <p className="text-xs text-muted-foreground" role="note" data-testid="add-document-partial">
                   {t("documentLibrary.chatsPartial", { n: rows.length })}
@@ -110,15 +113,17 @@ export function AddDocumentDialog({ initialTeam, agentNames, onClose }: AddDocum
                     {getErrorMessage(chats.error)}
                   </p>
                 )}
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => void chats.fetchNextPage()}
-                  disabled={chats.isFetchingNextPage}
-                  data-testid="add-document-older"
-                >
-                  {t("documentLibrary.olderChats")}
-                </Button>
+                {chats.hasNextPage && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => void chats.fetchNextPage()}
+                    disabled={chats.isFetchingNextPage}
+                    data-testid="add-document-older"
+                  >
+                    {t("documentLibrary.olderChats")}
+                  </Button>
+                )}
               </div>
             )}
           </>

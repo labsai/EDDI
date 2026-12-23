@@ -40,6 +40,8 @@ import { useEnrichedGroupDescriptors } from "@eddi/app-kit/hooks/use-groups";
 
 /** How many chats the sidebar reads (the backend clamps a page at 100). */
 export const SIDEBAR_CHAT_LIMIT = 100;
+/** The backend refuses a page that starts deeper than this (`index * limit`). */
+const MAX_CHAT_OFFSET = 10_000;
 /** How many teams' sessions it reads, and how many sessions per team. */
 export const SIDEBAR_TEAM_LIMIT = 20;
 export const SIDEBAR_SESSIONS_PER_TEAM = 10;
@@ -74,7 +76,8 @@ export function useMyChatPages() {
     queryKey: [...workforceKeys.chats, "pages"],
     queryFn: ({ pageParam }) => getMyChatDescriptors(SIDEBAR_CHAT_LIMIT, pageParam),
     initialPageParam: 0,
-    getNextPageParam: (last, pages) => (last.length >= SIDEBAR_CHAT_LIMIT ? pages.length : undefined),
+    getNextPageParam: (last, pages) =>
+      last.length >= SIDEBAR_CHAT_LIMIT && pages.length * SIDEBAR_CHAT_LIMIT <= MAX_CHAT_OFFSET ? pages.length : undefined,
     staleTime: 15_000,
   });
 }

@@ -1,10 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import { toast } from "sonner";
 import { renderAs, renderWithProviders, userEvent } from "@eddi/app-kit/test/test-utils";
 import { server } from "@eddi/app-kit/test/mocks/server";
 import { resetDocumentLibraryMock } from "@eddi/app-kit/test/mocks/document-library-handlers";
+import { workforceKeys } from "@eddi/app-kit/lib/query-keys";
 import { WorkforceDocuments } from "@/pages/workforce/workforce-documents";
 
 vi.mock("sonner", () => ({
@@ -290,6 +291,35 @@ describe("Workforce: Documents", () => {
     await user.click(screen.getByTestId("add-document-older"));
     await waitFor(() => expect(screen.getAllByTestId("add-document-chat")).toHaveLength(101));
     expect(screen.queryByTestId("add-document-partial")).not.toBeInTheDocument();
+  });
+
+  it("offers no page the server refuses, and still says the list ends early", async () => {
+    const user = userEvent.setup();
+    const page = Array.from({ length: 100 }, (_, n) => ({
+      resource: `eddi://ai.labs.conversation/conversationstore/conversations/chat${n}?version=1`,
+      name: "",
+      title: `Chat number ${n}`,
+      agentId: "agent1",
+      createdOn: Date.now(),
+      lastModifiedOn: Date.now(),
+    }));
+    server.use(http.get("*/conversationstore/conversations", () => HttpResponse.json(page)));
+    const { queryClient } = asUser();
+    await user.click(await screen.findByTestId("library-add"));
+    expect(await screen.findByTestId("add-document-older")).toBeInTheDocument();
+    const load = (pages: number) =>
+      act(() => {
+        queryClient.setQueryData([...workforceKeys.chats, "pages"], {
+          pages: Array.from({ length: pages }, () => page),
+          pageParams: Array.from({ length: pages }, (_, n) => n),
+        });
+      });
+    // index 100 starts at 10,000, the deepest the server serves; index 101 is refused.
+    load(100);
+    await waitFor(() => expect(screen.getByTestId("add-document-older")).toBeInTheDocument());
+    load(101);
+    await waitFor(() => expect(screen.queryByTestId("add-document-older")).not.toBeInTheDocument());
+    expect(screen.getByTestId("add-document-partial")).toBeInTheDocument();
   });
 
   it("says why a team's documents cannot be opened", async () => {
