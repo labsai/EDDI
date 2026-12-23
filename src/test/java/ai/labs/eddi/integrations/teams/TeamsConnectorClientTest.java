@@ -17,13 +17,20 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
+import java.io.IOException;
+import java.net.ConnectException;
+import java.net.SocketException;
 import java.net.URI;
+import java.net.UnknownHostException;
+import java.net.http.HttpConnectTimeoutException;
+import java.net.http.HttpTimeoutException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -108,6 +115,38 @@ class TeamsConnectorClientTest {
         }
         assertEquals(1, sleeps.size());
         assertTrue(sleeps.get(0) <= 1_001);
+    }
+
+    @Test
+    @DisplayName("a connection lost after the request may have left is not retried: Teams may have posted the message")
+    void lostConnectionIsNotRetried() throws Exception {
+        for (IOException lost : List.of(new IOException("Connection reset"), new HttpTimeoutException("request timed out"),
+                new IOException("send failed", new SocketException("Broken pipe")))) {
+            reset(http);
+            when(http.send(any(OutboundRequest.class), any(BodyMode.class))).thenThrow(lost);
+            var failure = assertThrows(TeamsDeliveryException.class, () -> client.sendText(integration, SERVICE_URL, "a:1", null, "hi"));
+            assertTrue(failure.isOutcomeUnknown());
+            verify(http, times(1)).send(any(), any());
+        }
+        assertEquals(List.of(), sleeps);
+    }
+
+    @Test
+    @DisplayName("a connection that was never made is retried like a busy service")
+    void refusedConnectionIsRetried() throws Exception {
+        when(http.send(any(OutboundRequest.class), any(BodyMode.class)))
+                .thenThrow(new ConnectException("refused"))
+                .thenThrow(new HttpConnectTimeoutException("connect timed out"))
+                .thenThrow(new IOException("send failed", new UnknownHostException("smba")))
+                .thenReturn(new OutboundResponse<>(200, "", Map.of(), URI.create(SERVICE_URL), List.of(), "{}", false));
+        client.sendText(integration, SERVICE_URL, "a:1", null, "hi");
+        verify(http, times(4)).send(any(), any());
+
+        reset(http);
+        when(http.send(any(OutboundRequest.class), any(BodyMode.class))).thenThrow(new ConnectException("refused"));
+        var failure = assertThrows(TeamsDeliveryException.class, () -> client.sendText(integration, SERVICE_URL, "a:2", null, "hi"));
+        assertFalse(failure.isOutcomeUnknown(), "nothing was sent");
+        verify(http, times(4)).send(any(), any());
     }
 
     @Test

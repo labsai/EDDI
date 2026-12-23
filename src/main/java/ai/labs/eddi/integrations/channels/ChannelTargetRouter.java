@@ -13,6 +13,7 @@ import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
 import ai.labs.eddi.configs.channels.model.ChannelTarget;
 import ai.labs.eddi.configs.channels.model.WebhookChannelSettings;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
+import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.serialization.IDescriptorStore;
 import ai.labs.eddi.engine.api.IDeploymentStatusReader;
@@ -36,9 +37,14 @@ import java.time.Duration;
 import java.util.*;
 import java.util.Locale;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiPredicate;
+import java.util.function.LongSupplier;
+import java.util.function.Predicate;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 import static ai.labs.eddi.utils.RestUtilities.extractResourceId;
@@ -68,6 +74,19 @@ public class ChannelTargetRouter {
 
     private static final Logger LOGGER = Logger.getLogger(ChannelTargetRouter.class);
     private static final long REFRESH_INTERVAL_MS = 60_000; // 1 minute
+    /**
+     * How soon a refresh that could not read everything is tried again. Doubles
+     * with every such refresh in a row, up to {@link #REFRESH_INTERVAL_MS}: a store
+     * that is down is not asked again by every inbound message, and one document
+     * that stays unreadable ends up at the ordinary pace.
+     */
+    static final long RETRY_INCOMPLETE_MS = 5_000;
+    /**
+     * How long an integration or legacy connector that cannot be read stays in use
+     * as it was last read. Past it, it is dropped: while the read fails nothing
+     * tells whether it was deleted or changed meanwhile.
+     */
+    static final long KEEP_UNREAD_MS = 15 * 60_000;
     private static final String CHANNEL_TYPE_SLACK = "slack";
     private static final String CHANNEL_TYPE_WEBHOOK = "webhook";
     private static final String KEY_BOT_TOKEN = "botToken";
@@ -142,8 +161,86 @@ public class ChannelTargetRouter {
     /** Legacy channelId → LegacyTarget for backward compat. */
     private volatile Map<String, LegacyTarget> legacyMap = Map.of();
 
+    /**
+     * How long a request waits for a load while nothing was ever read. Slack and
+     * Discord take an answer within three seconds, and the request still has its
+     * own work to do.
+     */
+    private static final long FIRST_LOAD_WAIT_MS = 2_000;
+
     private volatile long lastRefreshTime = 0;
-    private final AtomicBoolean refreshInProgress = new AtomicBoolean(false);
+    /** The refresh that runs now, for the requests that wait for the first one. */
+    private final AtomicReference<CountDownLatch> refreshInProgress = new AtomicReference<>();
+    /**
+     * Whether the integrations were ever read: until then there is nothing to
+     * serve.
+     */
+    private volatile boolean integrationsRead;
+    /** Package-private for tests. */
+    long firstLoadWaitMs = FIRST_LOAD_WAIT_MS;
+    /** Refreshes in a row that could not read everything, see {@link #stamp}. */
+    private int incompleteRefreshes;
+    /** The clock of the refresh. Package-private for tests. */
+    LongSupplier clock = System::currentTimeMillis;
+
+    /**
+     * What the last refresh read, by integration id and by agent id: what the next
+     * one falls back to for a document it cannot read. Written by the refresh only,
+     * of which one runs at a time.
+     */
+    private volatile Map<String, LoadedIntegration> loadedIntegrations = Collections.emptyMap();
+    private volatile Map<String, LoadedLegacyAgent> loadedLegacyAgents = Collections.emptyMap();
+    /**
+     * The integrations saved or deleted on this node since a refresh last started,
+     * each with a marker of the latest change. What was read of them before is
+     * known to be out of date, so the next refresh does not fall back to it.
+     */
+    private final Map<String, Object> changedIntegrations = new ConcurrentHashMap<>();
+
+    /**
+     * One channel integration as it was read.
+     *
+     * @param key
+     *            {@code id:version}, for the warnings
+     * @param stored
+     *            the store's document, its vault references unresolved
+     * @param resolved
+     *            the router's own copy of it, credentials resolved
+     * @param routingKeys
+     *            the {@code type:key} entries it is indexed under
+     * @param secretGeneration
+     *            {@link #secretGeneration} its credentials were resolved at
+     * @param readAt
+     *            when the document was read
+     */
+    private record LoadedIntegration(String id, String key, ChannelIntegrationConfiguration stored, ChannelIntegrationConfiguration resolved,
+            List<String> routingKeys, long secretGeneration, long readAt) {
+        @Override
+        public String toString() {
+            return "LoadedIntegration[" + key + "]"; // resolved holds credentials
+        }
+    }
+
+    /** The legacy Slack connectors of one deployed agent, as they were read. */
+    private record LoadedLegacyAgent(String agentId, Integer agentVersion, List<ChannelConnector> connectors,
+            Map<String, LegacyTarget> targets, long secretGeneration, long readAt) {
+        @Override
+        public String toString() {
+            return "LoadedLegacyAgent[" + agentId + "]"; // targets hold credentials
+        }
+    }
+
+    /**
+     * What one half of a refresh found: the entries read now, those kept from
+     * before because they could not be read, and whether everything was read.
+     */
+    private record Loaded<T>(Map<String, T> read, Map<String, T> kept, boolean complete) {
+        Map<String, T> all() {
+            var all = new LinkedHashMap<>(kept);
+            all.putAll(read);
+            return all;
+        }
+    }
 
     /**
      * Counts invalidations, so a refresh can tell whether one landed while it was
@@ -151,6 +248,12 @@ public class ChannelTargetRouter {
      * {@link #refreshIfNeeded}.
      */
     private final AtomicLong invalidationGeneration = new AtomicLong();
+    /**
+     * Counts vault changes. An entry kept from an earlier refresh is used as it is
+     * only while no secret changed since its credentials were resolved: a rotated
+     * or revoked one must not live on in it.
+     */
+    private final AtomicLong secretGeneration = new AtomicLong();
 
     /**
      * Shortest webhook signing secret the router will hand to the verifier: a floor
@@ -731,6 +834,33 @@ public class ChannelTargetRouter {
         if (!CHANNEL_TYPE_SLACK.equals(normalizedType)) {
             return false;
         }
+        return anyLegacySlackConnector((agentId, config) -> platformChannelId.equals(config.get("channelId")));
+    }
+
+    /**
+     * The deployed agents with a legacy Slack connector whose settings, as stored,
+     * match {@code settings}. Read live, like {@link #isServedByLegacyConnector}
+     * and for the same reason.
+     *
+     * @throws IllegalStateException
+     *             when the deployments or a deployed agent cannot be read
+     */
+    public Set<String> agentsWithLegacySlackConnector(Predicate<Map<String, String>> settings) {
+        var agentIds = new LinkedHashSet<String>();
+        anyLegacySlackConnector((agentId, config) -> {
+            if (settings.test(config)) {
+                agentIds.add(agentId);
+            }
+            return false; // go on with the other agents
+        });
+        return agentIds;
+    }
+
+    /**
+     * Whether {@code test} accepts a legacy Slack connector (agent id, settings) of
+     * a deployed agent; it is asked for one after the other until it does.
+     */
+    private boolean anyLegacySlackConnector(BiPredicate<String, Map<String, String>> test) {
         List<AgentDeploymentStatus> statuses;
         try {
             statuses = agentAdmin.readAllDeploymentStatuses(Deployment.Environment.production);
@@ -754,7 +884,7 @@ public class ChannelTargetRouter {
                     if (connector != null && connector.getType() != null
                             && connector.getType().toString().equalsIgnoreCase(CHANNEL_TYPE_SLACK)
                             && connector.getConfig() != null
-                            && platformChannelId.equals(connector.getConfig().get("channelId"))) {
+                            && test.test(status.getAgentId(), connector.getConfig())) {
                         return true;
                     }
                 }
@@ -1390,8 +1520,7 @@ public class ChannelTargetRouter {
         if (integration != null) {
             String token = integration.getPlatformConfig() == null ? null : integration.getPlatformConfig().get("botToken");
             if (token != null && !token.isBlank()) {
-                return integration.getTargets() != null && integration.getTargets().stream()
-                        .anyMatch(t -> t != null && t.getType() == ChannelTarget.TargetType.AGENT && agentId.equals(t.getTargetId()));
+                return targetsAgent(integration, agentId);
             }
         }
         if (CHANNEL_TYPE_SLACK.equals(normalizedType)) {
@@ -1399,6 +1528,14 @@ public class ChannelTargetRouter {
             return legacy != null && legacy.botToken() != null && agentId.equals(legacy.agentId());
         }
         return false;
+    }
+
+    /**
+     * Whether {@code integration} has an agent target pointing at {@code agentId}.
+     */
+    public static boolean targetsAgent(ChannelIntegrationConfiguration integration, String agentId) {
+        return agentId != null && integration.getTargets() != null && integration.getTargets().stream()
+                .anyMatch(t -> t != null && t.getType() == ChannelTarget.TargetType.AGENT && agentId.equals(t.getTargetId()));
     }
 
     /**
@@ -1527,6 +1664,7 @@ public class ChannelTargetRouter {
     @PostConstruct
     void registerSecretInvalidation() {
         secretResolver.registerInvalidationListener(reference -> {
+            secretGeneration.incrementAndGet();
             markStale();
             weakWebhookSecretWarned.clear();
             unusableCredentialWarned.clear();
@@ -1541,8 +1679,14 @@ public class ChannelTargetRouter {
      * {@link #REFRESH_INTERVAL_MS} poll: an approval card paused a few seconds
      * after the save went to the old channel, or was not posted at all. Other nodes
      * of a cluster still pick the change up at their next refresh.
+     * <p>
+     * What was read of it before is not kept either when that lookup cannot read
+     * the store: this node knows that it no longer holds.
      */
     void onIntegrationsChanged(@Observes ChannelIntegrationsChanged event) {
+        if (event != null && event.id() != null) {
+            changedIntegrations.put(event.id(), new Object());
+        }
         markStale();
         LOGGER.debugf("Channel integration cache marked stale after a change to integration %s",
                 event == null ? null : sanitize(event.id()));
@@ -1560,11 +1704,14 @@ public class ChannelTargetRouter {
     }
 
     private void refreshIfNeeded() {
-        long now = System.currentTimeMillis();
+        long now = clock.getAsLong();
         if (now - lastRefreshTime < REFRESH_INTERVAL_MS) {
             return;
         }
-        if (!refreshInProgress.compareAndSet(false, true)) {
+        var finished = new CountDownLatch(1);
+        CountDownLatch running = refreshInProgress.compareAndExchange(null, finished);
+        if (running != null) {
+            awaitFirstLoad(running);
             return;
         }
         // Read BEFORE the store reads below. An invalidation that arrives while
@@ -1574,156 +1721,120 @@ public class ChannelTargetRouter {
         // credential for a full interval, which is exactly the window the
         // invalidation listener exists to close.
         long generationAtStart = invalidationGeneration.get();
+        boolean complete = false;
         try {
-            refreshInternal();
-            synchronized (cacheStateLock) {
-                if (invalidationGeneration.get() == generationAtStart) {
-                    lastRefreshTime = now;
-                }
-            }
+            complete = refreshInternal();
         } catch (Exception e) {
             LOGGER.warn("Failed to refresh channel target router", e);
-            // Stamped even when an invalidation raced, unlike the success path: the
-            // maps are stale either way, and a store that just failed will fail
-            // again on the next inbound message. Retrying it per webhook trades a
-            // stale cache for a hot loop against a store that is already down.
-            lastRefreshTime = now;
         } finally {
-            refreshInProgress.set(false);
+            stamp(generationAtStart, now, complete);
+            refreshInProgress.set(null);
+            finished.countDown();
         }
     }
 
-    private void refreshInternal() {
+    /**
+     * Lets a request that arrives during the first load wait for it, since it would
+     * be refused as unknown otherwise. Once the integrations were read, a refresh
+     * keeps nobody waiting: the previous maps answer.
+     * <p>
+     * The wait ends with that one load, also when it fails, and after
+     * {@link #firstLoadWaitMs}; the request is then answered from what is there.
+     * The router holds no lock while it waits.
+     */
+    private void awaitFirstLoad(CountDownLatch running) {
+        if (integrationsRead) {
+            return;
+        }
+        try {
+            if (!running.await(firstLoadWaitMs, TimeUnit.MILLISECONDS)) {
+                LOGGER.warnf("The first load of the channel integrations takes longer than %d ms - a request is answered without them",
+                        firstLoadWaitMs);
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    /**
+     * Records that a refresh ran. One that read everything counts from its start;
+     * one that did not is due again after {@link #RETRY_INCOMPLETE_MS}, counted
+     * from its end, since a store that is down may take long to say so. A refresh
+     * an invalidation overtook is not recorded at all and leaves the maps stale:
+     * the next lookup refreshes again. That is one more refresh per invalidation,
+     * not one per message.
+     */
+    private void stamp(long generationAtStart, long startedAt, boolean complete) {
+        synchronized (cacheStateLock) {
+            if (invalidationGeneration.get() != generationAtStart) {
+                return;
+            }
+            if (complete) {
+                incompleteRefreshes = 0;
+                lastRefreshTime = startedAt;
+                return;
+            }
+            long retryIn = Math.min(REFRESH_INTERVAL_MS, RETRY_INCOMPLETE_MS << Math.min(incompleteRefreshes, 10));
+            incompleteRefreshes++;
+            lastRefreshTime = clock.getAsLong() - REFRESH_INTERVAL_MS + retryIn;
+        }
+    }
+
+    /**
+     * Reads the integrations and the legacy connectors and swaps the maps.
+     * <p>
+     * The two halves are independent, and so is every document: what cannot be read
+     * keeps its previous entry ({@link #KEEP_UNREAD_MS} at most), what was read is
+     * applied. A failure in one place therefore neither empties the maps nor keeps
+     * an integration alive that another, successful read shows as deleted or
+     * replaced: an entry is kept only while the listing, if it could be read, names
+     * the version the entry was read from.
+     *
+     * @return whether everything was read
+     */
+    private boolean refreshInternal() {
+        forgetChangedIntegrations();
+        long now = clock.getAsLong();
+        long secrets = secretGeneration.get();
         var newIntegrationMap = new HashMap<String, ChannelIntegrationConfiguration>();
         var newResourceIds = new IdentityHashMap<ChannelIntegrationConfiguration, String>();
         var newSigningSecretsByType = new HashMap<String, Set<String>>();
-        var coveredChannelKeys = new HashSet<String>();
 
-        // 1. Load new-style ChannelIntegrationConfigurations
-        try {
-            // Touch the registry outside the per-document catch: a registry that refuses
-            // to construct (a duplicate or malformed type id) must surface as the WARN
-            // below, not as one DEBUG "Skipping channel config" per document.
-            channelTypes.ids();
-            var descriptors = descriptorStore.readDescriptors("ai.labs.channel",
-                    "", 0, IDescriptorStore.NO_LIMIT, false);
-            for (var descriptor : descriptors) {
-                try {
-                    var resId = extractResourceId(descriptor.getResource());
-                    var config = channelStore.read(resId.getId(),
-                            resId.getVersion());
-                    if (config != null && config.getChannelType() != null) {
-
-                        // Deep-copy before resolving secrets so the store's
-                        // cached instance keeps vault references intact.
-                        // The keys come from the type's descriptor: channelId for Slack,
-                        // the resource id for a webhook (POST /integrations/webhook/{id},
-                        // unique by construction), an application key for a channel-less
-                        // integration of a type that declares one, none for email.
-                        var typeDescriptor = channelTypes.find(config.getChannelType());
-                        boolean connectionBacked = typeDescriptor.isPresent() && typeDescriptor.get().connectionBacked();
-                        var copy = deepCopyConfig(config);
-                        String integrationKey = resId.getId() + ":" + resId.getVersion();
-                        if (connectionBacked) {
-                            // Holds no secret: its credential is resolved per send from the
-                            // connection it names. Nothing is resolved from the vault, and keys
-                            // outside the type's allow-list are dropped BEFORE the routing keys
-                            // are read — save validation refuses them, but a direct store write
-                            // never ran it, and an undeclared key must not route either.
-                            keepAllowedKeysOnly(integrationKey, typeDescriptor.get(), copy);
-                        }
-                        List<String> routingKeys = channelTypes.routingKeys(config.getChannelType(), resId.getId(),
-                                copy.getPlatformConfig());
-                        if (!routingKeys.isEmpty()) {
-                            if (!connectionBacked) {
-                                resolvePlatformSecrets(integrationKey, copy);
-                                if (CHANNEL_TYPE_WEBHOOK.equalsIgnoreCase(config.getChannelType())) {
-                                    vetWebhookSigningSecret(integrationKey, config, copy);
-                                }
-                                dropUnresolvedCredentials(integrationKey, copy);
-                            }
-                            String typePrefix = copy.getChannelType().toLowerCase(Locale.ROOT) + ":";
-                            for (String routingKey : routingKeys) {
-                                if (routingKey == null || routingKey.isBlank()) {
-                                    continue;
-                                }
-                                String key = typePrefix + routingKey;
-                                newIntegrationMap.put(key, copy);
-                                newResourceIds.put(copy, resId.getId());
-                                coveredChannelKeys.add(key); // type:key — scoped to prevent cross-type suppression
-                            }
-
-                            // Collect signing secrets per channel type
-                            String ss = copy.getPlatformConfig().get("signingSecret");
-                            if (ss != null && !ss.isBlank()) {
-                                String type = copy.getChannelType().toLowerCase(Locale.ROOT);
-                                newSigningSecretsByType
-                                        .computeIfAbsent(type, k -> new HashSet<>())
-                                        .add(ss);
-                            }
-                        }
-                    }
-                } catch (Exception e) {
-                    LOGGER.debug("Skipping channel config", e);
-                }
+        // 1. New-style ChannelIntegrationConfigurations
+        Loaded<LoadedIntegration> integrations = loadIntegrations(now, secrets);
+        for (LoadedIntegration integration : integrations.read().values()) {
+            integration.routingKeys().forEach(key -> newIntegrationMap.put(key, integration.resolved()));
+            newResourceIds.put(integration.resolved(), integration.id());
+            poolSigningSecret(newSigningSecretsByType, integration.resolved().getChannelType(),
+                    integration.resolved().getPlatformConfig().get(KEY_SIGNING_SECRET));
+        }
+        for (LoadedIntegration integration : integrations.kept().values()) {
+            // A key that an integration read just now claims is that one's.
+            boolean indexed = false;
+            for (String key : integration.routingKeys()) {
+                indexed |= newIntegrationMap.putIfAbsent(key, integration.resolved()) == null;
             }
-        } catch (Exception e) {
-            LOGGER.warn("Failed to load channel integration configs", e);
+            if (indexed) {
+                newResourceIds.put(integration.resolved(), integration.id());
+                poolSigningSecret(newSigningSecretsByType, integration.resolved().getChannelType(),
+                        integration.resolved().getPlatformConfig().get(KEY_SIGNING_SECRET));
+            }
         }
 
-        // 2. Load legacy ChannelConnector entries (backward compat)
+        // 2. Legacy ChannelConnector entries (backward compat). Strict rule: a channel
+        // a new-style config covers skips them (scoped by type — only a new-style Slack
+        // config suppresses a legacy Slack connector).
+        Loaded<LoadedLegacyAgent> legacyAgents = loadLegacyAgents(now, secrets, newIntegrationMap.keySet());
         var newLegacyMap = new HashMap<String, LegacyTarget>();
-        try {
-            List<AgentDeploymentStatus> statuses = agentAdmin.readAllDeploymentStatuses(
-                    Deployment.Environment.production);
-            for (AgentDeploymentStatus status : statuses) {
-                if (status.getDescriptor() == null || status.getDescriptor().isDeleted()) {
-                    continue;
-                }
-                String agentId = status.getAgentId();
-                try {
-                    AgentConfiguration agentConfig = agentStore.read(
-                            agentId, status.getAgentVersion());
-                    if (agentConfig != null && agentConfig.getChannels() != null) {
-                        for (ChannelConnector connector : agentConfig.getChannels()) {
-                            if (connector.getType() != null
-                                    && connector.getType().toString()
-                                            .equalsIgnoreCase(CHANNEL_TYPE_SLACK)
-                                    && connector.getConfig() != null) {
-
-                                String chId = connector.getConfig().get("channelId");
-
-                                // Strict rule: new-style config wins, skip legacy
-                                // (scoped by type — only a new-style Slack config suppresses a legacy Slack
-                                // connector)
-                                String coveredKey = CHANNEL_TYPE_SLACK + ":" + chId;
-                                if (chId != null && !coveredChannelKeys.contains(coveredKey)) {
-                                    String legacyKey = "legacy:" + agentId + ":" + chId;
-                                    String bt = usableCredential(legacyKey, KEY_BOT_TOKEN,
-                                            connector.getConfig().get(KEY_BOT_TOKEN));
-                                    String ss = usableCredential(legacyKey, KEY_SIGNING_SECRET,
-                                            connector.getConfig().get(KEY_SIGNING_SECRET));
-                                    String gid = connector.getConfig().get("groupId");
-                                    newLegacyMap.put(chId,
-                                            new LegacyTarget(agentId, bt, ss,
-                                                    gid != null && !gid.isBlank() ? gid : null));
-                                    if (ss != null && !ss.isBlank()) {
-                                        newSigningSecretsByType
-                                                .computeIfAbsent(CHANNEL_TYPE_SLACK, k -> new HashSet<>())
-                                                .add(ss);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                } catch (Exception e) {
-                    LOGGER.debugf(e, "Skipping agent %s for legacy channel scan",
-                            agentId);
-                }
+        legacyAgents.read().values().forEach(agent -> agent.targets().forEach((channelId, target) -> {
+            newLegacyMap.put(channelId, target);
+            poolSigningSecret(newSigningSecretsByType, CHANNEL_TYPE_SLACK, target.signingSecret());
+        }));
+        legacyAgents.kept().values().forEach(agent -> agent.targets().forEach((channelId, target) -> {
+            if (!newIntegrationMap.containsKey(CHANNEL_TYPE_SLACK + ":" + channelId) && newLegacyMap.putIfAbsent(channelId, target) == null) {
+                poolSigningSecret(newSigningSecretsByType, CHANNEL_TYPE_SLACK, target.signingSecret());
             }
-        } catch (Exception e) {
-            LOGGER.warn("Failed to scan legacy ChannelConnectors", e);
-        }
+        }));
 
         // Swap cached references — each volatile write is individually atomic,
         // but the three writes are NOT mutually atomic. A concurrent reader may
@@ -1735,12 +1846,254 @@ public class ChannelTargetRouter {
         legacyMap = Map.copyOf(newLegacyMap);
         // Freeze each per-type set, then freeze the outer map
         var frozenSecrets = new HashMap<String, Set<String>>();
-        newSigningSecretsByType.forEach((type, secrets) -> frozenSecrets.put(type, Set.copyOf(secrets)));
+        newSigningSecretsByType.forEach((type, values) -> frozenSecrets.put(type, Set.copyOf(values)));
         signingSecretsByType = Map.copyOf(frozenSecrets);
+        integrationsRead |= integrations.complete() || !integrations.all().isEmpty();
+        loadedIntegrations = integrations.all();
+        loadedLegacyAgents = legacyAgents.all();
 
         int totalSecrets = frozenSecrets.values().stream().mapToInt(Set::size).sum();
         LOGGER.debugf("Channel target router refreshed: %d integrations, %d legacy, %d signing secrets across %d channel types",
                 newIntegrationMap.size(), newLegacyMap.size(), totalSecrets, frozenSecrets.size());
+        return integrations.complete() && legacyAgents.complete();
+    }
+
+    /**
+     * Drops what earlier refreshes read of the integrations changed on this node
+     * since. A change that arrives while this refresh reads stays noted for the
+     * next one, which the invalidation makes due at once.
+     */
+    private void forgetChangedIntegrations() {
+        Map<String, Object> changed = Map.copyOf(changedIntegrations);
+        if (changed.isEmpty()) {
+            return;
+        }
+        var stillValid = new LinkedHashMap<>(loadedIntegrations);
+        stillValid.keySet().removeAll(changed.keySet());
+        loadedIntegrations = stillValid;
+        changed.forEach(changedIntegrations::remove);
+    }
+
+    private static void poolSigningSecret(Map<String, Set<String>> secretsByType, String channelType, String signingSecret) {
+        if (signingSecret != null && !signingSecret.isBlank()) {
+            secretsByType.computeIfAbsent(channelType.toLowerCase(Locale.ROOT), k -> new HashSet<>()).add(signingSecret);
+        }
+    }
+
+    /**
+     * Every stored integration that routes anything. One that is no longer listed,
+     * or whose document is gone, is neither read nor kept.
+     */
+    private Loaded<LoadedIntegration> loadIntegrations(long now, long secrets) {
+        Map<String, LoadedIntegration> previous = loadedIntegrations;
+        var read = new LinkedHashMap<String, LoadedIntegration>();
+        var kept = new LinkedHashMap<String, LoadedIntegration>();
+        List<DocumentDescriptor> descriptors;
+        try {
+            // Touch the registry outside the per-document catch: a registry that refuses
+            // to construct (a duplicate or malformed type id) must surface as the WARN
+            // below, not as one unreadable document per integration.
+            channelTypes.ids();
+            descriptors = descriptorStore.readDescriptors("ai.labs.channel",
+                    "", 0, IDescriptorStore.NO_LIMIT, false);
+        } catch (Exception e) {
+            previous.values().forEach(integration -> keep(integration, now, secrets, kept));
+            LOGGER.warnf(e, "Failed to load channel integration configs - %d of %d stay in use as last read", kept.size(), previous.size());
+            return new Loaded<>(read, kept, false);
+        }
+        var unread = new ArrayList<String>();
+        var replaced = new ArrayList<String>();
+        Exception firstFailure = null;
+        for (var descriptor : descriptors) {
+            String id = null;
+            String key = null;
+            try {
+                var resId = extractResourceId(descriptor.getResource());
+                id = resId.getId();
+                key = id + ":" + resId.getVersion();
+                var config = channelStore.read(id, resId.getVersion());
+                LoadedIntegration loaded = config == null ? null : load(id, key, config, now, secrets);
+                if (loaded != null) {
+                    read.put(id, loaded);
+                }
+            } catch (IResourceStore.ResourceNotFoundException gone) {
+                LOGGER.debugf("Channel integration %s is listed but no longer stored", sanitize(id));
+            } catch (Exception e) {
+                firstFailure = firstFailure != null ? firstFailure : e;
+                LoadedIntegration before = id == null ? null : previous.get(id);
+                if (before != null && !before.key().equals(key)) {
+                    replaced.add(sanitize(key));
+                } else {
+                    unread.add(sanitize(key));
+                    keep(before, now, secrets, kept);
+                }
+            }
+        }
+        if (!unread.isEmpty()) {
+            LOGGER.warnf("Could not read channel integration(s) %s - %d of them stay in use as last read, the others are not served: %s", unread,
+                    kept.size(), sanitize(String.valueOf(firstFailure)));
+        }
+        if (!replaced.isEmpty()) {
+            LOGGER.warnf("A newer version of channel integration(s) %s exists and could not be read - the version in use until now is no longer "
+                    + "served: %s", replaced, sanitize(String.valueOf(firstFailure)));
+        }
+        return new Loaded<>(read, kept, unread.isEmpty() && replaced.isEmpty());
+    }
+
+    /**
+     * Adds an entry of an earlier refresh to {@code kept}, unless there is none or
+     * it is older than {@link #KEEP_UNREAD_MS}. After a vault change its
+     * credentials are resolved again: a rotated or revoked secret must not stay in
+     * use because an unrelated read failed.
+     */
+    private void keep(LoadedIntegration previous, long now, long secrets, Map<String, LoadedIntegration> kept) {
+        if (previous == null || now - previous.readAt() > KEEP_UNREAD_MS) {
+            return;
+        }
+        if (previous.secretGeneration() == secrets) {
+            kept.put(previous.id(), previous);
+            return;
+        }
+        try {
+            LoadedIntegration again = load(previous.id(), previous.key(), previous.stored(), previous.readAt(), secrets);
+            if (again != null) {
+                kept.put(previous.id(), again);
+            }
+        } catch (RuntimeException e) {
+            LOGGER.warnf(e, "Channel integration %s could not be resolved again after a vault change - it is not served", sanitize(previous.key()));
+        }
+    }
+
+    /**
+     * The router's copy of one stored integration, with its routing keys, or
+     * {@code null} when it routes nothing.
+     */
+    private LoadedIntegration load(String id, String integrationKey, ChannelIntegrationConfiguration config, long readAt, long secrets) {
+        if (config.getChannelType() == null) {
+            return null;
+        }
+        // Deep-copy before resolving secrets so the store's
+        // cached instance keeps vault references intact.
+        // The keys come from the type's descriptor: channelId for Slack,
+        // the resource id for a webhook (POST /integrations/webhook/{id},
+        // unique by construction), an application key for a channel-less
+        // integration of a type that declares one, none for email.
+        var typeDescriptor = channelTypes.find(config.getChannelType());
+        boolean connectionBacked = typeDescriptor.isPresent() && typeDescriptor.get().connectionBacked();
+        var copy = deepCopyConfig(config);
+        if (connectionBacked) {
+            // Holds no secret: its credential is resolved per send from the
+            // connection it names. Nothing is resolved from the vault, and keys
+            // outside the type's allow-list are dropped BEFORE the routing keys
+            // are read — save validation refuses them, but a direct store write
+            // never ran it, and an undeclared key must not route either.
+            keepAllowedKeysOnly(integrationKey, typeDescriptor.get(), copy);
+        }
+        List<String> routingKeys = channelTypes.routingKeys(config.getChannelType(), id, copy.getPlatformConfig());
+        if (routingKeys.isEmpty()) {
+            return null;
+        }
+        if (!connectionBacked) {
+            resolvePlatformSecrets(integrationKey, copy);
+            if (CHANNEL_TYPE_WEBHOOK.equalsIgnoreCase(config.getChannelType())) {
+                vetWebhookSigningSecret(integrationKey, config, copy);
+            }
+            dropUnresolvedCredentials(integrationKey, copy);
+        }
+        // type:key — scoped to prevent cross-type suppression
+        String typePrefix = copy.getChannelType().toLowerCase(Locale.ROOT) + ":";
+        List<String> keys = routingKeys.stream().filter(key -> key != null && !key.isBlank()).map(key -> typePrefix + key).toList();
+        return new LoadedIntegration(id, integrationKey, config, copy, keys, secrets, readAt);
+    }
+
+    /**
+     * The legacy Slack connectors of every deployed agent, for the channels no
+     * integration covers.
+     */
+    private Loaded<LoadedLegacyAgent> loadLegacyAgents(long now, long secrets, Set<String> coveredChannelKeys) {
+        Map<String, LoadedLegacyAgent> previous = loadedLegacyAgents;
+        var read = new LinkedHashMap<String, LoadedLegacyAgent>();
+        var kept = new LinkedHashMap<String, LoadedLegacyAgent>();
+        List<AgentDeploymentStatus> statuses;
+        try {
+            statuses = agentAdmin.readAllDeploymentStatuses(
+                    Deployment.Environment.production);
+        } catch (Exception e) {
+            previous.values().forEach(agent -> keepLegacy(agent, now, secrets, coveredChannelKeys, kept));
+            LOGGER.warnf(e, "Failed to scan legacy ChannelConnectors - those of %d agent(s) stay in use as last read", kept.size());
+            return new Loaded<>(read, kept, false);
+        }
+        var unread = new ArrayList<String>();
+        var replaced = new ArrayList<String>();
+        Exception firstFailure = null;
+        for (AgentDeploymentStatus status : statuses) {
+            if (status.getDescriptor() == null || status.getDescriptor().isDeleted()) {
+                continue;
+            }
+            String agentId = status.getAgentId();
+            try {
+                AgentConfiguration agentConfig = agentStore.read(
+                        agentId, status.getAgentVersion());
+                if (agentConfig != null && agentConfig.getChannels() != null) {
+                    List<ChannelConnector> connectors = agentConfig.getChannels();
+                    var targets = legacyTargets(agentId, connectors, coveredChannelKeys);
+                    read.put(agentId, new LoadedLegacyAgent(agentId, status.getAgentVersion(), connectors, targets, secrets, now));
+                }
+            } catch (IResourceStore.ResourceNotFoundException gone) {
+                LOGGER.debugf("Deployed agent %s is no longer stored", sanitize(agentId)); // it routes nothing
+            } catch (Exception e) {
+                firstFailure = firstFailure != null ? firstFailure : e;
+                LoadedLegacyAgent before = previous.get(agentId);
+                if (before != null && !Objects.equals(before.agentVersion(), status.getAgentVersion())) {
+                    replaced.add(sanitize(agentId + ":" + status.getAgentVersion()));
+                } else {
+                    unread.add(sanitize(agentId));
+                    keepLegacy(before, now, secrets, coveredChannelKeys, kept);
+                }
+            }
+        }
+        if (!unread.isEmpty()) {
+            LOGGER.warnf("Could not read deployed agent(s) %s for the legacy channel scan - the connectors of %d stay in use as last read: %s",
+                    unread, kept.size(), sanitize(String.valueOf(firstFailure)));
+        }
+        if (!replaced.isEmpty()) {
+            LOGGER.warnf("Another version of agent(s) %s is deployed now and could not be read for the legacy channel scan - the connectors of the "
+                    + "version read before are no longer served: %s", replaced, sanitize(String.valueOf(firstFailure)));
+        }
+        return new Loaded<>(read, kept, unread.isEmpty() && replaced.isEmpty());
+    }
+
+    /** {@link #keep} for the legacy connectors of one agent. */
+    private void keepLegacy(LoadedLegacyAgent previous, long now, long secrets, Set<String> coveredChannelKeys,
+                            Map<String, LoadedLegacyAgent> kept) {
+        if (previous == null || now - previous.readAt() > KEEP_UNREAD_MS) {
+            return;
+        }
+        kept.put(previous.agentId(), previous.secretGeneration() == secrets
+                ? previous
+                : new LoadedLegacyAgent(previous.agentId(), previous.agentVersion(), previous.connectors(),
+                        legacyTargets(previous.agentId(), previous.connectors(), coveredChannelKeys), secrets, previous.readAt()));
+    }
+
+    /** Channel id → target of an agent's legacy Slack connectors. */
+    private Map<String, LegacyTarget> legacyTargets(String agentId, List<ChannelConnector> connectors, Set<String> coveredChannelKeys) {
+        var targets = new HashMap<String, LegacyTarget>();
+        for (ChannelConnector connector : connectors) {
+            if (connector.getType() == null || !connector.getType().toString().equalsIgnoreCase(CHANNEL_TYPE_SLACK)
+                    || connector.getConfig() == null) {
+                continue;
+            }
+            String chId = connector.getConfig().get("channelId");
+            if (chId == null || coveredChannelKeys.contains(CHANNEL_TYPE_SLACK + ":" + chId)) {
+                continue;
+            }
+            String legacyKey = "legacy:" + agentId + ":" + chId;
+            String bt = usableCredential(legacyKey, KEY_BOT_TOKEN, connector.getConfig().get(KEY_BOT_TOKEN));
+            String ss = usableCredential(legacyKey, KEY_SIGNING_SECRET, connector.getConfig().get(KEY_SIGNING_SECRET));
+            String gid = connector.getConfig().get("groupId");
+            targets.put(chId, new LegacyTarget(agentId, bt, ss, gid != null && !gid.isBlank() ? gid : null));
+        }
+        return targets;
     }
 
     /**

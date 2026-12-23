@@ -13,13 +13,13 @@ import ai.labs.eddi.configs.groups.IGroupConversationStore.GroupConversationGone
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.api.IGroupConversationService;
-import ai.labs.eddi.engine.api.IGroupConversationService.GroupDiscussionException;
 import ai.labs.eddi.engine.internal.GroupApprovalRequest;
 import ai.labs.eddi.engine.hitl.tools.MandatoryApprovalRefusedException;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision.HitlVerdict;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationState;
+import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
 import ai.labs.eddi.engine.org.OrgPropagation;
 import ai.labs.eddi.integrations.channels.ChannelTargetRouter;
 import ai.labs.eddi.integrations.channels.hitl.ChatHitlNotices;
@@ -36,6 +36,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -533,20 +534,18 @@ public class SlackInteractivityHandler {
 
     private void resolveConversationDecision(String conversationId, HitlDecision decision, String slackUserId, String auth,
                                              String approvalChannelId, String messageTs, SlackApprovalRecord card) {
-        HitlVerdict verdict = decision.getVerdict();
+        var accepted = new AcceptedDecision(conversationId, decision, slackUserId, auth, approvalChannelId, messageTs, card);
         try {
-            conversationService.resumeConversation(conversationId, decision, null);
-            finalizeMessage(auth, approvalChannelId, messageTs, verdict, slackUserId, resolutionDetail(decision), card);
+            conversationService.resumeConversation(conversationId, decision, accepted);
+            accepted.showOnCard();
         } catch (IConversationService.PlanMismatchException e) {
             // The plan this card was posted for is not the pending one. Nothing ran and
             // the pause is untouched. The card's buttons can never succeed again (they
             // carry the old plan), so the card says so instead of staying clickable.
             LOGGER.warnf("Slack HITL decision for %s refused: the card's plan is not the pending one", sanitize(conversationId));
             finalizePlanChanged(auth, approvalChannelId, messageTs);
-        } catch (IllegalStateException e) {
-            // Already decided / timed out / not paused, or the pause changed after
-            // the check above (PauseMismatchException) — idempotent. Do NOT
-            // error-spam; reflect the resolved state on the original message.
+        } catch (IConversationService.PauseMismatchException e) {
+            // The pause changed after the check above: this card's pause is over.
             LOGGER.debugf("HITL conversation %s already resolved: %s",
                     sanitize(conversationId), e.getMessage());
             finalizeAlreadyResolved(auth, approvalChannelId, messageTs);
@@ -566,9 +565,130 @@ public class SlackInteractivityHandler {
                     sanitize(conversationId), e.getMessage());
             finalizeAlreadyResolved(auth, approvalChannelId, messageTs);
         } catch (Exception e) {
-            LOGGER.warnf("Failed to resume conversation %s from Slack: %s",
-                    sanitize(conversationId), e.getMessage());
-            // Leave the message intact so a reviewer can retry.
+            // A plain IllegalStateException is both "not paused any more" and "agent not
+            // deployed", where the engine put the pause back: the pause tells them apart.
+            reportFailedResume("conversation " + conversationId, conversationPause(conversationId), decision.getPauseId(), e, slackUserId,
+                    auth, approvalChannelId, messageTs);
+        }
+    }
+
+    /**
+     * What a click says when its resume failed. A pause that is over was decided
+     * elsewhere or timed out: the card shows that, without error spam (a
+     * double-click ends here). One that still waits, or cannot be read, was not
+     * decided by this click: the card keeps its buttons and its record, so the same
+     * click can be made again, and the approver is told in the card's thread.
+     */
+    private void reportFailedResume(String subject, ChatHitlNotices.PauseState pause, String pauseId, Exception failure, String slackUserId,
+                                    String auth, String channelId, String messageTs) {
+        if (pause.readable() && !isPausedOn(pause, pauseId)) {
+            LOGGER.debugf("HITL %s already resolved: %s", sanitize(subject), failure.getMessage());
+            finalizeAlreadyResolved(auth, channelId, messageTs);
+            return;
+        }
+        LOGGER.warnf("Slack HITL decision for %s was not applied; %s: %s", sanitize(subject),
+                pause.readable() ? "the request still waits" : "whether the request still waits could not be read", failure.getMessage());
+        postInCardThread(auth, channelId, messageTs, NOT_APPLIED_TEXT.formatted(slackUserId));
+    }
+
+    private static boolean isPausedOn(ChatHitlNotices.PauseState pause, String pauseId) {
+        return pause.paused() && Objects.equals(pauseId, HitlDecision.pauseIdOf(pause.pausedAt()));
+    }
+
+    /**
+     * A decision the engine accepted. It accepts one before the resume runs, and
+     * can still drop it: in a cluster the resume cannot always raise its fence, and
+     * a queued one can be discarded. The pause is then put back, and only
+     * {@link #onSkipped} hears of it; the call has long returned, and the card says
+     * "Approved by". The card is then corrected, whichever of the two is written
+     * first. A resume that did run is answered by {@link SlackHitlResumeObserver},
+     * so {@link #onComplete} does nothing.
+     */
+    private final class AcceptedDecision implements IConversationService.ConversationResponseHandler {
+
+        private final String conversationId;
+        private final HitlDecision decision;
+        private final String slackUserId;
+        private final String auth;
+        private final String channelId;
+        private final String messageTs;
+        private final SlackApprovalRecord card;
+        /** Guarded by this: a correction must not be overwritten by the decision. */
+        private boolean dropped;
+
+        AcceptedDecision(String conversationId, HitlDecision decision, String slackUserId, String auth, String channelId, String messageTs,
+                SlackApprovalRecord card) {
+            this.conversationId = conversationId;
+            this.decision = decision;
+            this.slackUserId = slackUserId;
+            this.auth = auth;
+            this.channelId = channelId;
+            this.messageTs = messageTs;
+            this.card = card;
+        }
+
+        synchronized void showOnCard() {
+            if (!dropped) {
+                finalizeMessage(auth, channelId, messageTs, decision.getVerdict(), slackUserId, resolutionDetail(decision), card);
+            }
+        }
+
+        @Override
+        public void onComplete(SimpleConversationMemorySnapshot snapshot) {
+            // delivered by the resume observer
+        }
+
+        @Override
+        public void onSkipped(SimpleConversationMemorySnapshot snapshot) {
+            // Not on the engine's thread: it calls this while it settles the resume.
+            try {
+                executorService.submit(OrgPropagation.wrap((Runnable) this::correctCard));
+            } catch (RuntimeException e) {
+                LOGGER.warnf("Could not schedule the correction of the Slack approval card for %s: %s", sanitize(conversationId),
+                        e.getMessage());
+            }
+        }
+
+        private synchronized void correctCard() {
+            dropped = true;
+            boolean over = pauseIsOver(conversationId, decision.getPauseId());
+            LOGGER.warnf("The resume of %s decided in Slack was dropped before it ran; the request %s", sanitize(conversationId),
+                    over ? "is over" : "still waits");
+            if (!over && card != null) {
+                // The card has lost its buttons: without its record, the next message in
+                // the paused thread posts a new one.
+                forgetCardOnly(card);
+            }
+            String text = over ? ALREADY_RESOLVED_TEXT : DROPPED_TEXT.formatted(slackUserId);
+            if (!replaceCard(auth, channelId, messageTs, text)) {
+                // The card may still say "Approved by": say it next to the card instead.
+                postInCardThread(auth, channelId, messageTs, text);
+            }
+        }
+    }
+
+    /**
+     * Whether the pause a dropped decision was made for is over: the conversation
+     * was cancelled, ended, deleted or has paused again. {@code IN_PROGRESS} does
+     * not say so: a resume that lost its cluster lease is reported before its pause
+     * is put back.
+     */
+    private boolean pauseIsOver(String conversationId, String pauseId) {
+        try {
+            ConversationMemorySnapshot snapshot = conversationService.getConversationMemorySnapshot(conversationId);
+            if (snapshot == null) {
+                return true;
+            }
+            if (snapshot.getConversationState() == ConversationState.IN_PROGRESS) {
+                return false;
+            }
+            return snapshot.getConversationState() != ConversationState.AWAITING_HUMAN
+                    || !Objects.equals(pauseId, HitlDecision.pauseIdOf(snapshot.getHitlPausedAt()));
+        } catch (IResourceStore.ResourceNotFoundException e) {
+            return true;
+        } catch (Exception e) {
+            LOGGER.warnf("Could not read conversation %s after its resume was dropped: %s", sanitize(conversationId), e.getMessage());
+            return false;
         }
     }
 
@@ -584,23 +704,20 @@ public class SlackInteractivityHandler {
             LOGGER.warnf("Slack HITL decision for group %s refused: the card's plan is not the pending one",
                     sanitize(groupConversationId));
             finalizePlanChanged(auth, approvalChannelId, messageTs);
-        } catch (IllegalStateException
-                | GroupDiscussionException
-                | IResourceStore.ResourceModifiedException
+        } catch (IGroupConversationService.GroupPauseMismatchException
                 | IResourceStore.ResourceNotFoundException
                 | GroupConversationGoneException e) {
-            // Already resolved / not awaiting / CAS lost / gone — idempotent.
-            // resumeDiscussion signals a non-paused group with a (checked)
-            // GroupDiscussionException, a concurrent race with
-            // ResourceModifiedException, and a deleted group with the unchecked
-            // GroupConversationGoneException. A double-click must NOT warn-spam or
-            // leave live buttons — reflect the resolved state instead.
+            // The pause this card was posted for is over, or the discussion is gone.
             LOGGER.debugf("HITL group %s already resolved/gone: %s",
                     sanitize(groupConversationId), e.getMessage());
             finalizeAlreadyResolved(auth, approvalChannelId, messageTs);
         } catch (Exception e) {
-            LOGGER.warnf("Failed to resume group discussion %s from Slack: %s",
-                    sanitize(groupConversationId), e.getMessage());
+            // resumeDiscussion signals a non-paused group with a (checked)
+            // GroupDiscussionException and a concurrent race with
+            // ResourceModifiedException, but also refuses a discussion that still waits
+            // (stored by a newer version, a failed submit): the pause tells them apart.
+            reportFailedResume("group " + groupConversationId, groupPause(groupConversationId), pauseId, e, slackUserId, auth,
+                    approvalChannelId, messageTs);
         }
     }
 
@@ -611,23 +728,26 @@ public class SlackInteractivityHandler {
      * gone reads as not paused (idempotent "already resolved").
      */
     private ChatHitlNotices.PauseState currentPause(SlackHitlSupport.ActionValue value) {
-        if (value.isGroup()) {
-            String groupConversationId = value.groupConversationId();
-            try {
-                GroupConversation gc = groupConversationService.readGroupConversation(groupConversationId);
-                if (gc == null || gc.getState() != GroupConversationState.AWAITING_APPROVAL) {
-                    return ChatHitlNotices.PauseState.NOT_PAUSED;
-                }
-                return ChatHitlNotices.PauseState.pausedSince(gc.getPausedAt());
-            } catch (IResourceStore.ResourceNotFoundException | GroupConversationGoneException e) {
+        return value.isGroup() ? groupPause(value.groupConversationId()) : conversationPause(value.subject());
+    }
+
+    private ChatHitlNotices.PauseState groupPause(String groupConversationId) {
+        try {
+            GroupConversation gc = groupConversationService.readGroupConversation(groupConversationId);
+            if (gc == null || gc.getState() != GroupConversationState.AWAITING_APPROVAL) {
                 return ChatHitlNotices.PauseState.NOT_PAUSED;
-            } catch (Exception e) {
-                LOGGER.warnf("Could not read group discussion %s for a Slack HITL decision: %s",
-                        sanitize(groupConversationId), e.getMessage());
-                return ChatHitlNotices.PauseState.UNREADABLE;
             }
+            return ChatHitlNotices.PauseState.pausedSince(gc.getPausedAt());
+        } catch (IResourceStore.ResourceNotFoundException | GroupConversationGoneException e) {
+            return ChatHitlNotices.PauseState.NOT_PAUSED;
+        } catch (Exception e) {
+            LOGGER.warnf("Could not read group discussion %s for a Slack HITL decision: %s",
+                    sanitize(groupConversationId), e.getMessage());
+            return ChatHitlNotices.PauseState.UNREADABLE;
         }
-        String conversationId = value.subject();
+    }
+
+    private ChatHitlNotices.PauseState conversationPause(String conversationId) {
         try {
             ConversationMemorySnapshot snapshot = conversationService.getConversationMemorySnapshot(conversationId);
             if (snapshot == null || snapshot.getConversationState() != ConversationState.AWAITING_HUMAN) {
@@ -782,16 +902,62 @@ public class SlackInteractivityHandler {
         }
     }
 
-    private void finalizeAlreadyResolved(String auth, String channelId, String messageTs) {
-        if (auth == null || messageTs == null) {
-            return;
-        }
-        String text = "☑️ This request has already been resolved.";
+    /**
+     * Drops this card's record and no other: a card posted for the same pause
+     * meanwhile keeps its own.
+     */
+    private void forgetCardOnly(SlackApprovalRecord card) {
         try {
-            slackApi.updateMessage(auth, channelId, messageTs, text,
-                    SlackHitlSupport.buildResolvedBlocks(text));
+            approvalRecords.deleteCard(card.integrationName(), card.subject(), card.pauseEpoch(), card.cardId());
+        } catch (RuntimeException e) {
+            // a stale record only suppresses the next card for this pause
+            LOGGER.warnf("Could not drop the record of the Slack approval card for %s: %s", sanitize(card.subject()), e.getMessage());
+        }
+    }
+
+    /** Text of a card whose pause is over. */
+    private static final String ALREADY_RESOLVED_TEXT = "☑️ This request has already been resolved.";
+
+    /**
+     * Posted under a card whose click could not be applied. The card keeps its
+     * buttons.
+     */
+    static final String NOT_APPLIED_TEXT = "⚠️ <@%s>, your decision was not applied: EDDI could not resume this request. "
+            + "Unless it has been decided elsewhere, it is still waiting. Use the buttons again, or decide it in the Manager.";
+
+    /**
+     * Replaces "Approved by" on a card whose accepted decision was dropped before
+     * it ran.
+     */
+    static final String DROPPED_TEXT = "⚠️ Not applied: EDDI could not carry out the decision of <@%s>, so the request may still be "
+            + "waiting. Decide it in the Manager. If the conversation runs in a Slack thread, its user can also write there again to get "
+            + "a new card.";
+
+    private void finalizeAlreadyResolved(String auth, String channelId, String messageTs) {
+        replaceCard(auth, channelId, messageTs, ALREADY_RESOLVED_TEXT);
+    }
+
+    /** @return whether the card now shows {@code text} instead of its buttons */
+    private boolean replaceCard(String auth, String channelId, String messageTs, String text) {
+        if (auth == null || messageTs == null) {
+            return false;
+        }
+        try {
+            return slackApi.updateMessage(auth, channelId, messageTs, text, SlackHitlSupport.buildResolvedBlocks(text));
         } catch (SlackDeliveryException e) {
             LOGGER.warnf("Failed to update resolved HITL message %s: %s", sanitize(messageTs), e.getMessage());
+            return false;
+        }
+    }
+
+    private void postInCardThread(String auth, String channelId, String messageTs, String text) {
+        if (auth == null || channelId == null || channelId.isBlank()) {
+            return;
+        }
+        try {
+            slackApi.postMessage(auth, channelId, messageTs, text);
+        } catch (SlackDeliveryException e) {
+            LOGGER.warnf("Could not tell the approver that a decision was not applied: %s", e.getMessage());
         }
     }
 
