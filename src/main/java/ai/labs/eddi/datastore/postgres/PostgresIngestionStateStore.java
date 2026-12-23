@@ -1317,6 +1317,26 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
     }
 
     @Override
+    public long countHeldDocuments(String sourceId, int limit) {
+        // The condition is DocumentState.holdsAnything, applied before the limit.
+        String sql = """
+                SELECT COUNT(*) FROM (SELECT 1 FROM rag_ingestion_documents
+                                       WHERE source_id = ?
+                                         AND (NOT COALESCE(tombstoned, FALSE) OR work_state IN ('PENDING', 'CLAIMED', 'POISON'))
+                                       LIMIT ?) held
+                """;
+        try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, sourceId);
+            statement.setInt(2, Math.max(1, limit));
+            try (ResultSet resultSet = statement.executeQuery()) {
+                return resultSet.next() ? resultSet.getLong(1) : 0;
+            }
+        } catch (SQLException e) {
+            throw new IngestionStateStoreException("Failed to count ingestion documents", e);
+        }
+    }
+
+    @Override
     public void purgeSource(String sourceId) {
         try (Connection connection = connection()) {
             for (String sql : new String[]{
@@ -1950,12 +1970,13 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
     }
 
     @Override
-    public int deferDueWork(String sourceId, Instant notBefore) {
+    public int deferDueWork(String sourceId, String runId, Instant notBefore) {
         String sql = """
                 UPDATE rag_ingestion_documents
                    SET not_before = ?
                  WHERE source_id = ? AND work_state = 'PENDING'
                    AND (not_before IS NULL OR not_before < ?) AND work_token IS DISTINCT FROM ?
+                   AND fencing_run_id = ?
                 """;
         try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
             Timestamp until = Timestamp.from(notBefore);
@@ -1963,6 +1984,7 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
             statement.setString(2, sourceId);
             statement.setTimestamp(3, until);
             statement.setString(4, DELETE_TOKEN);
+            statement.setString(5, runId);
             return statement.executeUpdate();
         } catch (SQLException e) {
             throw new IngestionStateStoreException("Failed to defer queued documents", e);

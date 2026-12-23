@@ -55,6 +55,8 @@ class PostgresIngestionBudgetStoreTest extends PostgresTestBase implements Inges
                     + "expires_at TIMESTAMP NOT NULL)");
             statement.execute("INSERT INTO rag_ingestion_budgets VALUES ('legacy', 700, '2099-01-01 00:00:00')");
         }
+        // Schema creation runs once per JVM and database: forget that it did.
+        PostgresSchema.resetForTests();
         try {
             PostgresIngestionBudgetStore migrated = new PostgresIngestionBudgetStore(createDataSourceInstance());
             migrated.ensureSchema();
@@ -73,7 +75,39 @@ class PostgresIngestionBudgetStoreTest extends PostgresTestBase implements Inges
             try (Connection connection = dataSource.getConnection(); Statement statement = connection.createStatement()) {
                 statement.execute("DROP TABLE IF EXISTS rag_ingestion_budgets");
             }
+            PostgresSchema.resetForTests();
             new PostgresIngestionBudgetStore(createDataSourceInstance()).ensureSchema();
+        }
+    }
+
+    @Test
+    @DisplayName("a zoneless table of the same name in another schema does not get the store's table rewritten")
+    void anotherSchemasTableIsNotMigrated() throws Exception {
+        try (Connection connection = dataSource.getConnection(); Statement statement = connection.createStatement()) {
+            statement.execute("CREATE SCHEMA IF NOT EXISTS elsewhere");
+            statement.execute("CREATE TABLE elsewhere.rag_ingestion_budgets (budget_key TEXT, expires_at TIMESTAMP)");
+        }
+        try {
+            long before = tableFile();
+            PostgresSchema.resetForTests();
+
+            new PostgresIngestionBudgetStore(createDataSourceInstance()).ensureSchema();
+
+            assertEquals(before, tableFile(), "an ALTER COLUMN TYPE rewrites the table");
+        } finally {
+            try (Connection connection = dataSource.getConnection(); Statement statement = connection.createStatement()) {
+                statement.execute("DROP SCHEMA elsewhere CASCADE");
+            }
+        }
+    }
+
+    private static long tableFile() throws Exception {
+        try (Connection connection = dataSource.getConnection();
+                Statement statement = connection.createStatement();
+                ResultSet rows = statement.executeQuery(
+                        "SELECT pg_relation_filenode('rag_ingestion_budgets'::regclass)")) {
+            assertTrue(rows.next());
+            return rows.getLong(1);
         }
     }
 

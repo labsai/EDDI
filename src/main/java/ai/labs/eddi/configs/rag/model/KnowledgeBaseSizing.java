@@ -174,8 +174,9 @@ public final class KnowledgeBaseSizing {
                     ? OptionalInt.empty()
                     : OptionalInt.of(source.getSitemap().maxUrlsOrDefault());
         }
-        if (source.getWeb() != null && source.getWeb().getMaxPages() != null) {
-            return OptionalInt.of(source.getWeb().getMaxPages());
+        if (source.getWeb() != null) {
+            Integer maxPages = source.getWeb().getMaxPages();
+            return OptionalInt.of(maxPages == null ? IngestionSource.WebSource.DEFAULT_MAX_PAGES : maxPages);
         }
         return OptionalInt.empty();
     }
@@ -222,6 +223,11 @@ public final class KnowledgeBaseSizing {
         // A provider that ignores the parameter makes its model's native size.
         if (explicit != null && !explicit.isBlank() && PROVIDERS_HONORING_DIMENSIONS.contains(provider)) {
             return literalInt(explicit, -1);
+        }
+        // Azure builds from its deployment name, which says nothing about the model
+        // behind it: only an explicit size is known.
+        if ("azure-openai".equals(provider)) {
+            return OptionalInt.empty();
         }
         String model = EmbeddingParameters.modelName(params, EmbeddingParameters.defaultModel(provider));
         Integer nativeSize = model == null ? null : NATIVE_DIMENSIONS.get(model.trim());

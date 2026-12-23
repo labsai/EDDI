@@ -54,7 +54,7 @@ public class IngestionBudgets {
     static final long MICROS_PER_USD = 1_000_000L;
 
     /** How long a run chain's counter is kept. */
-    static final Duration RUN_CHAIN_RETENTION = Duration.ofDays(30);
+    static final Duration RUN_CHAIN_RETENTION = Duration.ofDays(45);
 
     static final String USD = "usd";
     static final String DRIVE_UNITS = "driveUnits";

@@ -70,6 +70,22 @@ windows that were still missing, as part of the same mechanism rather than besid
 - A scheduled fire of a stale schedule runs under the newest version's run, day and unit ceilings and
   their price.
 - `folders: [null]` with a unit ceiling is a 400, not a 500.
+- A retired page a crawl meets again after a dollar stop stays retired until it is embedded. Seeing it
+  used to lift the tombstone, and its old validator then made the server answer 304 for ever.
+- A failing Drive unit ledger, or a run history that cannot be read for the run chain, ends the run
+  and counts no attempt against a document.
+- The bulk deferral after a budget stop is fenced on the run, on all stores: a superseded run moves
+  nothing.
+- A run chain's counter is kept 45 days after its last reservation, so a chain a monthly ceiling
+  stopped still has it when the month turns.
+- The budget table's migration asks about the table the `ALTER` would change (`to_regclass`), and its
+  creation runs through `PostgresSchema.runOnce`.
+- Sizing counts a crawl with no `maxPages` as 200, judges `azure-openai` by explicit `dimensions` only,
+  and counts held documents in the store, so retired rows no longer hide an oversized knowledge base.
+- The lower bound for `maxQuotaUnitsPerDay` counts folders named by path.
+- A stale schedule takes the higher of the two versions' prices and the lower `maxFiles`.
+- A run a ceiling stopped reports a budget's window end or no `resumeAfter`, not a throttle's time.
+  The run history and the operator no longer say that all remaining work is queued.
 
 ### Differences from the first version of this phase
 

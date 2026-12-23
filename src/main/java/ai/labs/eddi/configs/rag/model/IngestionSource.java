@@ -381,6 +381,9 @@ public class IngestionSource {
     /** Crawl configuration for a {@link #TYPE_WEB} source. */
     public static class WebSource {
 
+        /** The pages a crawl ingests per run when no {@code maxPages} is set. */
+        public static final int DEFAULT_MAX_PAGES = 200;
+
         /**
          * Cap on configured sitemaps — the same ceiling the crawler applies to the
          * sitemaps it reads per run, indexes included.
@@ -400,7 +403,7 @@ public class IngestionSource {
 
         private String pathPrefix = "/";
         private Integer maxDepth = 3;
-        private Integer maxPages = 200;
+        private Integer maxPages = DEFAULT_MAX_PAGES;
         private List<String> excludePatterns = new ArrayList<>();
 
         /**
@@ -1010,9 +1013,20 @@ public class IngestionSource {
          * per thousand files. Subfolders cost more, unknowable before listing.
          */
         public long estimatedListingUnits() {
-            long pages = 1 + rootFolderIds().size()
+            long pages = 1 + configuredFolderCount()
                     + ((long) maxFilesOrDefault() + FILES_PER_LIST_PAGE - 1) / FILES_PER_LIST_PAGE;
             return pages * LIST_CALL_UNITS;
+        }
+
+        /**
+         * The folders a listing starts from: those named by id, the drive's root when
+         * none is configured, and those named by path, which a run resolves to ids.
+         */
+        private int configuredFolderCount() {
+            long paths = folders.stream().filter(folder -> folder.getPath() != null && !folder.getPath().isBlank())
+                    .count();
+            boolean rootOnly = !hasConfiguredFolders();
+            return rootOnly ? 1 : (int) (rootFolderIds().size() + paths);
         }
 
         /**
@@ -1073,7 +1087,7 @@ public class IngestionSource {
                 throw new IllegalArgumentException(prefix + ".maxQuotaUnitsPerDay of ingestion source '" + sourceName
                         + "' (" + maxQuotaUnitsPerDay + ") is below what one full listing needs, at least "
                         + estimatedListingUnits() + " units for " + maxFilesOrDefault() + " files and "
-                        + rootFolderIds().size() + " folder(s) — before a single download. Raise it, or lower maxFiles");
+                        + configuredFolderCount() + " folder(s) — before a single download. Raise it, or lower maxFiles");
             }
             if (excludeFolders.size() > MAX_EXCLUDE_FOLDERS) {
                 throw new IllegalArgumentException(prefix + ".excludeFolders of ingestion source '" + sourceName

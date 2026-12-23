@@ -863,6 +863,69 @@ class RagSourceIngestionServiceTest {
             assertEquals(0.25, effective.getMediaCostPerItemUsd(), "the price of a media call goes with it too");
         }
 
+        private IngestionSource firedSource(IngestionSource scheduled, IngestionSource newest) throws Exception {
+            when(ragStore.read(KB_ID, 1)).thenReturn(knowledgeBase(scheduled));
+            newestVersionIs(knowledgeBase(newest));
+            var ran = ArgumentCaptor.forClass(IngestionSource.class);
+            when(pipeline.run(anyString(), any(), any(), eq(Mode.INGEST), anyString(), any()))
+                    .thenReturn(IngestionReport.skipped(SOURCE_ID, "stub"));
+            service.processScheduledFire(KB_ID, 1, SOURCE_ID);
+            verify(pipeline, timeout(5_000)).run(eq(KB_ID), any(RagConfiguration.class), ran.capture(), eq(Mode.INGEST),
+                    anyString(), any());
+            return ran.getValue();
+        }
+
+        private IngestionSource priced(Double perMillion, double perMediaCall) {
+            var source = source("0 2 * * *");
+            var settings = new IngestionSource.IngestionSettings();
+            settings.setCostPerMillionTokens(perMillion);
+            settings.setMediaCostPerItemUsd(perMediaCall);
+            source.setSettings(settings);
+            return source;
+        }
+
+        @Test
+        @DisplayName("a stale fire keeps the older version's price where the newest is lower or absent")
+        void aStaleFireNeverUnderstatesThePrice() throws Exception {
+            var cheaper = firedSource(priced(1.0, 0.05), priced(0.01, 0.01)).settings();
+
+            assertEquals(1.0, cheaper.getCostPerMillionTokens(), "it embeds with the older model");
+            assertEquals(0.05, cheaper.getMediaCostPerItemUsd());
+        }
+
+        @Test
+        @DisplayName("a stale fire whose newest version names no price keeps the older one")
+        void aStaleFireKeepsItsPriceWhenTheNewestHasNone() throws Exception {
+            assertEquals(1.0, firedSource(priced(1.0, 0.05), priced(null, 0.05)).settings().getCostPerMillionTokens());
+        }
+
+        @Test
+        @DisplayName("a stale fire lists no more files than its schedule named, and no more than the newest allows")
+        void aStaleFireNeverRaisesTheFileLimit() throws Exception {
+            var scheduled = driveSource("folderA", "0 2 * * *");
+            scheduled.getGoogleDrive().setMaxFiles(100);
+            var newest = driveSource("folderA", "0 2 * * *");
+            newest.getGoogleDrive().setMaxFiles(1_000);
+            newest.getGoogleDrive().setMaxQuotaUnitsPerDay(1_000L);
+
+            var fired = firedSource(scheduled, newest);
+
+            assertEquals(100, fired.getGoogleDrive().getMaxFiles());
+            assertEquals(1_000L, fired.getGoogleDrive().getMaxQuotaUnitsPerDay());
+            fired.validate();
+        }
+
+        @Test
+        @DisplayName("a stale fire takes a lower file limit from the newest version, with or without a unit ceiling")
+        void aStaleFireTakesALowerFileLimit() throws Exception {
+            var scheduled = driveSource("folderA", "0 2 * * *");
+            scheduled.getGoogleDrive().setMaxFiles(1_000);
+            var newest = driveSource("folderA", "0 2 * * *");
+            newest.getGoogleDrive().setMaxFiles(100);
+
+            assertEquals(100, firedSource(scheduled, newest).getGoogleDrive().getMaxFiles());
+        }
+
         private void newestVersionIs(RagConfiguration newest) throws Exception {
             var currentVersion = mock(IResourceStore.IResourceId.class);
             when(currentVersion.getVersion()).thenReturn(2);

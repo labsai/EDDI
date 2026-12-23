@@ -331,11 +331,12 @@ public interface IngestionWorkQueue {
      * {@code notBefore}, attempts unchanged — a budget stop: nothing more can be
      * spent before then, so nothing is due before then. Queued deletions
      * ({@link #DELETE_TOKEN}) cost nothing and stay due. Rows due later keep their
-     * time; claimed and poisoned rows are untouched.
+     * time; claimed and poisoned rows are untouched. Fenced on {@code runId}: a run
+     * that no longer owns the source moves nothing.
      *
      * @return how many rows were deferred
      */
-    int deferDueWork(String sourceId, Instant notBefore);
+    int deferDueWork(String sourceId, String runId, Instant notBefore);
 
     /**
      * Withdraws the pending and poisoned work of every document this run's complete

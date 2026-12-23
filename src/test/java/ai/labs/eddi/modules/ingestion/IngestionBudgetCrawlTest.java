@@ -389,6 +389,33 @@ class IngestionBudgetCrawlTest {
         assertTrue(embeddingStore.segmentsOf(GONE).isEmpty(), "swept once everything has been embedded again");
     }
 
+    @Test
+    @DisplayName("a retired page that returns after the stop stays retired until it is embedded")
+    void aReturningPageKeepsItsTombstoneUntilEmbedded() {
+        var source = source(1);
+        FakeSite with = new FakeSite()
+                .page(HUB, page("hub one", GONE))
+                .pageWithValidators(GONE, page("gone one"), "\"g1\"", null);
+        double cost = run(with, source).costUsd();
+        run(new FakeSite().page(HUB, page("hub two")), source);
+        assertTrue(embeddingStore.segmentsOf(GONE).isEmpty());
+        spend(Ceiling.MONTH, source, cost);
+        FakeSite back = new FakeSite()
+                .page(HUB, page("hub one", GONE))
+                .conditional(GONE, page("gone one"), "\"g1\"");
+
+        run(back, source);
+
+        assertTrue(tombstoned(GONE), "nothing was embedded, so the row is still a retired one");
+        fund(source);
+        run(back, source);
+        assertTrue(holds(GONE, "gone one"));
+    }
+
+    private boolean tombstoned(String documentId) {
+        return stateStore.lookup(sourceKey(), documentId).orElseThrow().tombstoned();
+    }
+
     private static String sourceKey() {
         return IngestionPipeline.stateKeyForSourceId(KB, "src-1");
     }

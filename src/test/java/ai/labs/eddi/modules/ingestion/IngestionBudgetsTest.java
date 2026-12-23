@@ -18,6 +18,7 @@ import ai.labs.eddi.engine.tenancy.TenantQuotaService;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -181,5 +182,24 @@ class IngestionBudgetsTest {
         assertEquals(SpendEvent.Kind.INGESTION, events.get(0).kind());
         assertEquals("rag:kb-1:src-1", events.get(0).detail());
         assertEquals(0.25, events.get(0).usd(), 1e-12);
+    }
+
+    @Test
+    @DisplayName("a run chain's counter outlives the longest wait for it to resume: a monthly stop's 31 days")
+    void aRunChainOutlivesAMonthlyStop() {
+        var expiries = new ArrayList<Instant>();
+        var budgets = IngestionBudgets.local(new InMemoryIngestionBudgetStore() {
+            @Override
+            public boolean reserve(String budgetKey, long amount, long limit, Instant expiresAt) {
+                expiries.add(expiresAt);
+                return super.reserve(budgetKey, amount, limit, expiresAt);
+            }
+        });
+        Instant firstOfMonth = Instant.parse("2026-12-01T00:00:00Z");
+
+        budgets.reserveRunUsd("source", "chain", 0.5, 1.0, firstOfMonth);
+
+        Instant resumes = Instant.parse("2027-01-01T00:00:00Z").plus(Duration.ofDays(7));
+        assertTrue(expiries.get(0).isAfter(resumes), String.valueOf(expiries));
     }
 }

@@ -1129,17 +1129,26 @@ public class RagSourceIngestionService {
             return "Source has a different maxFileBytes in " + newest + " (scheduled version " + version
                     + "); the schedule is stale";
         }
-        adoptBudgetCeilings(scheduled, now);
+        adoptBudgetCeilings(scheduledKnowledgeBase, scheduled, current.get(), now);
         return null;
     }
 
     /**
      * Makes a fire of a stale schedule spend under the newest version's ceilings.
      * Skipping the fire instead would delay the deletions only its listing finds.
-     * The price goes with them, and with a Drive unit ceiling the file limit it was
-     * validated against.
+     * The prices are the higher of the two versions': the fire embeds with the
+     * scheduled version's models, which the newest price may not be for, and a cost
+     * must not be understated. A Drive source takes the lower file limit of the
+     * two.
      */
-    private static void adoptBudgetCeilings(IngestionSource scheduled, IngestionSource newest) {
+    private static void adoptBudgetCeilings(RagConfiguration scheduledKnowledgeBase, IngestionSource scheduled,
+                                            RagConfiguration newestKnowledgeBase, IngestionSource newest) {
+        // Each version's price is read with its own knowledge base, before anything
+        // is overwritten.
+        Double price = higher(IngestionBudgets.pricePerMillionTokens(scheduledKnowledgeBase, scheduled),
+                IngestionBudgets.pricePerMillionTokens(newestKnowledgeBase, newest));
+        double mediaPrice = Math.max(scheduled.settings().mediaCostPerItemUsdOrDefault(),
+                newest.settings().mediaCostPerItemUsdOrDefault());
         if (scheduled.getSettings() == null) {
             // settings() hands out a throwaway default when the block is absent.
             scheduled.setSettings(new IngestionSource.IngestionSettings());
@@ -1147,15 +1156,22 @@ public class RagSourceIngestionService {
         var settings = scheduled.getSettings();
         settings.setMaxCostPerRunUsd(newest.settings().getMaxCostPerRunUsd());
         settings.setMaxCostPerDayUsd(newest.settings().getMaxCostPerDayUsd());
-        settings.setCostPerMillionTokens(newest.settings().getCostPerMillionTokens());
-        settings.setMediaCostPerItemUsd(newest.settings().getMediaCostPerItemUsd());
+        settings.setCostPerMillionTokens(price);
+        settings.setMediaCostPerItemUsd(mediaPrice);
         var drive = scheduled.getGoogleDrive();
         if (drive != null && newest.getGoogleDrive() != null) {
+            // The newest unit ceiling was validated against the newest file limit; the
+            // lower of the two only needs fewer units.
             drive.setMaxQuotaUnitsPerDay(newest.getGoogleDrive().getMaxQuotaUnitsPerDay());
-            if (drive.getMaxQuotaUnitsPerDay() != null) {
-                drive.setMaxFiles(newest.getGoogleDrive().getMaxFiles());
-            }
+            drive.setMaxFiles(Math.min(drive.maxFilesOrDefault(), newest.getGoogleDrive().maxFilesOrDefault()));
         }
+    }
+
+    private static Double higher(Double one, Double other) {
+        if (one == null) {
+            return other;
+        }
+        return other == null || one >= other ? one : other;
     }
 
     /**

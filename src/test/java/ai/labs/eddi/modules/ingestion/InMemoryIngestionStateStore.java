@@ -642,6 +642,16 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
     }
 
     @Override
+    public synchronized long countHeldDocuments(String sourceId, int limit) {
+        return documents.values().stream()
+                .filter(state -> state.sourceId().equals(sourceId))
+                .map(this::withChain)
+                .filter(DocumentState::holdsAnything)
+                .limit(Math.max(1, limit))
+                .count();
+    }
+
+    @Override
     public synchronized void purgeSource(String sourceId) {
         documents.values().removeIf(state -> state.sourceId().equals(sourceId));
         runs.values().removeIf(run -> run.sourceId().equals(sourceId));
@@ -1041,10 +1051,11 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
     }
 
     @Override
-    public synchronized int deferDueWork(String sourceId, Instant notBefore) {
+    public synchronized int deferDueWork(String sourceId, String runId, Instant notBefore) {
         int deferred = 0;
         for (Work row : work.values()) {
             if (row.sourceId.equals(sourceId) && row.state == WorkState.PENDING && !DELETE_TOKEN.equals(row.token)
+                    && owns(key(sourceId, row.documentId), runId)
                     && (row.notBefore == null || row.notBefore.isBefore(notBefore))) {
                 row.notBefore = notBefore;
                 deferred++;

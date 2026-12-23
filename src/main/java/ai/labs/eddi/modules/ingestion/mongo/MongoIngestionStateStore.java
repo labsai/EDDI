@@ -11,6 +11,7 @@ import org.jboss.logging.Logger;
 import ai.labs.eddi.modules.ingestion.IngestionStateStoreException;
 import com.mongodb.client.MongoCollection;
 import com.mongodb.client.MongoDatabase;
+import com.mongodb.client.model.CountOptions;
 import com.mongodb.client.model.Filters;
 import com.mongodb.client.model.FindOneAndUpdateOptions;
 import com.mongodb.client.model.ReturnDocument;
@@ -1059,6 +1060,17 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
     }
 
     @Override
+    public long countHeldDocuments(String sourceId, int limit) {
+        // The condition is DocumentState.holdsAnything, applied before the limit.
+        return translating("count a source's documents", () -> documents.countDocuments(
+                Filters.and(Filters.eq(FIELD_SOURCE_ID, sourceId),
+                        Filters.or(Filters.ne(FIELD_TOMBSTONED, true),
+                                Filters.in(FIELD_WORK_STATE, WorkState.PENDING.name(), WorkState.CLAIMED.name(),
+                                        WorkState.POISON.name()))),
+                new CountOptions().limit(Math.max(1, limit))));
+    }
+
+    @Override
     public void purgeSource(String sourceId) {
         translating("purge a source", () -> {
             documents.deleteMany(Filters.eq(FIELD_SOURCE_ID, sourceId));
@@ -1589,10 +1601,10 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
     }
 
     @Override
-    public int deferDueWork(String sourceId, Instant notBefore) {
+    public int deferDueWork(String sourceId, String runId, Instant notBefore) {
         Date until = Date.from(notBefore);
         return translating("defer queued documents", () -> (int) documents.updateMany(
-                Filters.and(Filters.eq(FIELD_SOURCE_ID, sourceId),
+                Filters.and(Filters.eq(FIELD_SOURCE_ID, sourceId), Filters.eq(FIELD_FENCING_RUN_ID, runId),
                         Filters.eq(FIELD_WORK_STATE, WorkState.PENDING.name()),
                         Filters.or(Filters.exists(FIELD_NOT_BEFORE, false), Filters.eq(FIELD_NOT_BEFORE, null),
                                 Filters.lt(FIELD_NOT_BEFORE, until)),

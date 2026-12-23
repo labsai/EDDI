@@ -1934,11 +1934,11 @@ explanation.
   disabled the source, cleared its `cron`, removed it, no longer lets it read all of its media, or
   changed what a Google Drive source lists (connection, drive, folders, formats, excluded names), the
   fire is skipped and the server log says why. A fire that does run spends under the newest version's
-  `maxCostPerRunUsd`, `maxCostPerDayUsd`, `costPerMillionTokens`, `mediaCostPerItemUsd` and Drive
-  `maxQuotaUnitsPerDay` (with its `maxFiles`, which that ceiling was checked against). Nothing else of
-  the newest version is applied, so it can stop a fire or change what one may spend, never widen what
-  it reads; if it cannot be read, the scheduled
-  version runs as before.
+  `maxCostPerRunUsd`, `maxCostPerDayUsd` and Drive `maxQuotaUnitsPerDay`. It embeds with the models
+  of the version it was made for, so of the two versions' prices (per million tokens, and
+  `mediaCostPerItemUsd`) it takes the higher one, and of their Drive `maxFiles` the lower one. Nothing
+  else of the newest version is applied, so it can stop a fire or change what one may spend, never
+  widen what it reads; if it cannot be read, the scheduled version runs as before.
 - **A citation rewrite by a superseded run.** The rewrite matches the fingerprint the run read, so it
   changes nothing only while the chunks carry a different one. If the newer run left the citation as it
   was, or a later rename brought back the title the older run had read, the chunks carry that
@@ -2357,6 +2357,8 @@ monthly cost budget are described with the settings above; three more are off un
     scheduled run or **Run now** starts a new chain with a new ceiling and takes the rest. A cron is not
     held for it: each fire is meant to spend up to one run's ceiling, and its listing finds unchanged
     documents unchanged. For a hard cap over time, set `maxCostPerDayUsd`.
+  - A run a ceiling stopped never reports a rate limit's time as `resumeAfter`: it names a budget's
+    window end or nothing.
   - **Monthly and tenant ceilings:** no `resumeAfter`; the next run takes the rest, and stops embedding
     again at the first document while the ceiling is still reached. A source with work still queued is woken
     at the start of the next UTC month.
@@ -2364,7 +2366,8 @@ monthly cost budget are described with the settings above; three more are off un
   failed instead, with its price in the server log, as a document over `maxSegmentsPerRun` is.
 - **A Drive unit ceiling must fit a full listing.** A listing starts over on every run, so a
   `maxQuotaUnitsPerDay` below what one needs would never complete. It is refused on save below a lower
-  bound — 100 units for the change feed's start token, one per configured folder, and one per thousand
+  bound — 100 units for the change feed's start token, one per configured folder (named by id or by
+  path), and one per thousand
   of `maxFiles` — with the estimate in the message. Subfolders cost more, so leave room; like
   `timeBudgetMinutes`, a ceiling that is too tight shows as runs that stop before they finish. Drive's
   per-call costs (100 units for a listing or metadata read, 200 for a download or export) and its
@@ -3110,7 +3113,7 @@ store, naming the index, until you `DROP INDEX` it and build again.
 ### Sizing for large sources
 
 A knowledge base is *large* when it may take in more than **20,000 documents**: one source's limit
-per run (a crawl's `maxPages`, a Drive or upload source's `maxFiles`), all its sources' limits added
+per run (a crawl's `maxPages`, 200 when unset, a Drive or upload source's `maxFiles`), all its sources' limits added
 up, or — checked when a run starts — the documents it already holds or has queued, a backfill under
 way or a corpus a change feed has grown past any one run's limit. Three store configurations are
 **refused** for it, with a 400 naming the cause when the knowledge base is saved, and as a failed run
@@ -3131,7 +3134,9 @@ Gemini's default, the documented native size of a common model — `text-embeddi
 `text-embedding-ada-002` 1,536, `text-embedding-3-large` 3,072, `nomic-embed-text` and
 `text-embedding-005` 768, `mistral-embed`, `embed-english-v3.0` and `amazon.titan-embed-text-v2:0`
 1,024 — and an explicit pgvector `dimension` or its default. So `text-embedding-3-large` without
-`dimensions` on a default pgvector table is refused. A size written as a template is not guessed at,
+`dimensions` on a default pgvector table is refused. `azure-openai` builds from its
+`deploymentName`, which does not say which model is behind it, so only an explicit `dimensions` counts
+there. A size written as a template is not guessed at,
 nor is the size of a model not listed. Choose the size
 **before the first run** — changing it later means re-embedding into a new table:
 

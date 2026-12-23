@@ -640,6 +640,14 @@ public interface IIngestionStateStore extends IngestionWorkQueue {
     List<DocumentState> listDocuments(String sourceId, int limit);
 
     /**
+     * How many of a source's documents still hold anything
+     * ({@link DocumentState#holdsAnything}), counted no further than {@code limit}.
+     * Tombstoned rows with nothing queued are not counted and do not use up the
+     * limit.
+     */
+    long countHeldDocuments(String sourceId, int limit);
+
+    /**
      * Forgets a source entirely — documents, runs, its
      * {@linkplain #storeFingerprint store fingerprint} and its {@linkplain #cursors
      * cursors}. Used when the source is deleted or a full re-ingest is requested;

@@ -670,7 +670,7 @@ public interface IngestionWorkQueueContract {
         store().deferWork(WORK_SOURCE, "doc-due", run, version(claims, "doc-due"), start);
         store().deferWork(WORK_SOURCE, "doc-gone", run, version(claims, "doc-gone"), start);
 
-        assertEquals(2, store().deferDueWork(WORK_SOURCE, windowEnd), "the due document and the failed one");
+        assertEquals(2, store().deferDueWork(WORK_SOURCE, run, windowEnd), "the due document and the failed one");
 
         assertEquals(List.of("doc-gone"),
                 claimAll(WORK_SOURCE, run, windowEnd.minusSeconds(1)).stream().map(WorkClaim::documentId).toList(),
@@ -684,6 +684,22 @@ public interface IngestionWorkQueueContract {
                 .orElseThrow().attempts(), "a deferral is not an attempt: the failure's count is kept");
         assertEquals(1, claimAll(WORK_OTHER_SOURCE, store().activeRun(WORK_OTHER_SOURCE).orElseThrow().runId(),
                 start).size(), "another source's work is its own");
+    }
+
+    @Test
+    @DisplayName("a run that no longer owns the source defers nothing")
+    default void aSupersededRunDefersNothing() {
+        String old = openRun(WORK_SOURCE);
+        Instant start = now();
+        store().enqueueWork(WORK_SOURCE, old, request("doc-due", "v1"), start);
+        store().finishRun(new IIngestionStateStore.IngestionRun(old, WORK_SOURCE,
+                IIngestionStateStore.IngestionRun.Status.COMPLETED, null, start, 0, 0, 0, 0, 0, 0, 0.0, null, 0, null,
+                IIngestionStateStore.IngestionRun.Trigger.MANUAL, 0, null));
+        String next = openRun(WORK_SOURCE);
+
+        assertEquals(0, store().deferDueWork(WORK_SOURCE, old, start.plus(Duration.ofHours(6))));
+
+        assertEquals(1, claimAll(WORK_SOURCE, next, start).size(), "the work is still due");
     }
 
     @Test

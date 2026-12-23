@@ -62,6 +62,7 @@ import java.util.Set;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -789,6 +790,31 @@ class MultimodalIngestionPipelineTest {
 
         private void secondImage() throws Exception {
             drive.file("img2", "scooter.png", "image/png", FOLDER, ImageSegmenterTest.image(40, 30, "png"));
+        }
+
+        @Test
+        @DisplayName("a unit ledger that fails at a download ends the run and counts no attempt against the file")
+        void aFailingUnitLedgerIsNotTheFilesFailure() {
+            ledger(new InMemoryIngestionBudgetStore() {
+                @Override
+                public boolean reserve(String budgetKey, long amount, long limit, Instant expiresAt) {
+                    if (amount == 200) {
+                        throw new IllegalStateException("ledger down");
+                    }
+                    return super.reserve(budgetKey, amount, limit, expiresAt);
+                }
+            });
+            source.getGoogleDrive().setMaxQuotaUnitsPerDay(1_000_000L);
+
+            IngestionReport report = run();
+
+            assertEquals(IngestionReport.Outcome.FAILED, report.outcome(), String.valueOf(report));
+            assertEquals(0, report.documentsFailed(), String.valueOf(report));
+            String sourceKey = IngestionPipeline.stateKey(KB_RESOURCE_ID, source);
+            var claims = stateStore.claimWork(sourceKey, stateStore.startRun(sourceKey).orElseThrow(), 10,
+                    Instant.now().plusSeconds(86_400), Instant.now().plusSeconds(90_000));
+            assertFalse(claims.isEmpty());
+            assertTrue(claims.stream().allMatch(claim -> claim.attempts() == 0), String.valueOf(claims));
         }
 
         @Test

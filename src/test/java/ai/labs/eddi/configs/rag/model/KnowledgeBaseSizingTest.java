@@ -180,4 +180,24 @@ class KnowledgeBaseSizingTest {
                 drive(50_000))), "a model whose size is not documented is not guessed at");
         assertNull(KnowledgeBaseSizing.findProblem(kb("qdrant", Map.of(), "gemini", Map.of(), drive(50_000))));
     }
+
+    @Test
+    @DisplayName("a crawl with no page limit set counts the crawler's default")
+    void anUnsetPageLimitCounts() {
+        IngestionSource unset = crawl(1);
+        unset.getWeb().setMaxPages(null);
+        var config = kb("in-memory", null, "openai", null, drive(19_900));
+        config.setSources(List.of(drive(19_900), unset));
+
+        assertTrue(refusal(config).contains("20100"));
+    }
+
+    @Test
+    @DisplayName("Azure builds from its deployment name: a model name says nothing about the output size")
+    void azureIsJudgedByExplicitDimensionsOnly() {
+        assertNull(KnowledgeBaseSizing.findProblem(kb("pgvector", null, "azure-openai",
+                Map.of("modelName", "text-embedding-3-large", "deploymentName", "small"), drive(50_000))));
+        assertNotNull(KnowledgeBaseSizing.findProblem(kb("pgvector", null, "azure-openai",
+                Map.of("dimensions", "768"), drive(50_000))));
+    }
 }

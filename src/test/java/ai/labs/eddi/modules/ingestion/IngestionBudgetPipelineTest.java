@@ -64,6 +64,7 @@ import java.util.Map;
 import java.util.OptionalLong;
 import java.util.Optional;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -71,7 +72,9 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 import static org.mockito.ArgumentMatchers.anyDouble;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
@@ -172,6 +175,10 @@ class IngestionBudgetPipelineTest {
          * does.
          */
         boolean reportedAsThrottle;
+        /** The listing carries its documents, as a crawl does. */
+        boolean prefetched;
+        /** The source throttles once it has listed everything. */
+        boolean throttleAfterListing;
 
         @Override
         public void verifyAccess(SourceContext context, Partition partition) throws SourceException {
@@ -209,8 +216,19 @@ class IngestionBudgetPipelineTest {
                     return new DiscoveryResult(StopReason.CANCELLED, Coverage.PARTIAL, null, "stopped", null);
                 }
                 first = false;
-                context.accept(WorkItem.upsert(entry.getKey(), entry.getValue(), context.partition(), Map.of(),
-                        new WorkItem.Citation("T", "doc:" + entry.getKey(), null)));
+                if (prefetched) {
+                    context.accept(WorkItem.prefetched(new SourceDocument(entry.getKey(),
+                            new Content.Text(bodies.getOrDefault(entry.getKey(), "Body " + entry.getKey())),
+                            entry.getValue(), null, false,
+                            Map.of(SourceMetadataKeys.TITLE, "T", SourceMetadataKeys.CITATION_URL, "doc:" + entry.getKey())),
+                            context.partition()));
+                } else {
+                    context.accept(WorkItem.upsert(entry.getKey(), entry.getValue(), context.partition(), Map.of(),
+                            new WorkItem.Citation("T", "doc:" + entry.getKey(), null)));
+                }
+            }
+            if (throttleAfterListing) {
+                context.reportSourceThrottled(new SourceError.Throttled("slow down", Duration.ofMinutes(10)));
             }
             deleted.forEach(id -> context.accept(WorkItem.delete(id, context.partition())));
             afterListing.run();
@@ -299,6 +317,43 @@ class IngestionBudgetPipelineTest {
 
     private IngestionRun lastRun() {
         return stateStore.listRuns(sourceKey(), 1).get(0);
+    }
+
+    @Test
+    @DisplayName("a run history that cannot be read for the run chain counts no attempt against a document")
+    void aFailingChainLookupIsNotTheDocumentsFailure() {
+        list("a", "b");
+        throttleCall = 1;
+        run(source(1.0, null));
+        throttleCall = 0;
+        clock = clock.plus(Duration.ofHours(1));
+        var real = stateStore;
+        stateStore = spy(real);
+        doThrow(new IngestionStateStoreException("history down", null)).when(stateStore).listRuns(sourceKey(), 200);
+
+        IngestionReport report = pipeline().run(KB, knowledgeBase(), source(1.0, null), Mode.INGEST, null,
+                IngestionRun.Trigger.CONTINUATION);
+
+        assertEquals(IngestionReport.Outcome.FAILED, report.outcome());
+        // A year on: the throttle's deferral is measured on the wall clock.
+        Instant due = clock.plus(Duration.ofDays(365));
+        var claims = real.claimWork(sourceKey(), real.startRun(sourceKey()).orElseThrow(), 10, due, due.plusSeconds(60));
+        assertEquals(2, claims.size());
+        assertTrue(claims.stream().allMatch(claim -> claim.attempts() == 0), String.valueOf(claims));
+    }
+
+    @Test
+    @DisplayName("a run stopped at its own ceiling reports no resume time, also when the source throttled too")
+    void aRunCeilingStopReportsNoThrottleTime() {
+        list("a", "b", "c");
+        listing.prefetched = true;
+        listing.throttleAfterListing = true;
+
+        IngestionReport report = run(source(PER_DOCUMENT * 1.5, null));
+
+        assertEquals(WebCrawler.StopReason.BUDGET_EXHAUSTED, report.stopReason());
+        assertNull(report.resumeAfter());
+        assertNull(lastRun().resumeAfter());
     }
 
     // === the run's own ceiling ===
@@ -602,8 +657,10 @@ class IngestionBudgetPipelineTest {
 
         assertEquals(IngestionReport.Outcome.FAILED, report.outcome());
         assertTrue(embedded.isEmpty());
-        assertTrue(stateStore.claimWork(sourceKey(), stateStore.startRun(sourceKey()).orElseThrow(), 10, clock,
-                clock.plusSeconds(60)).stream().allMatch(claim -> claim.attempts() == 0));
+        var claims = stateStore.claimWork(sourceKey(), stateStore.startRun(sourceKey()).orElseThrow(), 10, clock,
+                clock.plusSeconds(60));
+        assertEquals(Set.of("a", "b"), claims.stream().map(claim -> claim.documentId()).collect(Collectors.toSet()));
+        assertTrue(claims.stream().allMatch(claim -> claim.attempts() == 0));
         assertEquals(0, counts().failed());
     }
 

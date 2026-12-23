@@ -15,7 +15,6 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.sql.Statement;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.time.Duration;
@@ -55,9 +54,11 @@ public class PostgresIngestionBudgetStore implements IIngestionBudgetStore {
     private static final String MIGRATE_EXPIRES_AT = """
             DO $$
             BEGIN
-                IF EXISTS (SELECT 1 FROM information_schema.columns
-                           WHERE table_name = 'rag_ingestion_budgets' AND column_name = 'expires_at'
-                             AND data_type = 'timestamp without time zone') THEN
+                -- to_regclass resolves the name as the ALTER below does, through the
+                -- search path: a namesake in another schema is not this table.
+                IF EXISTS (SELECT 1 FROM pg_attribute
+                           WHERE attrelid = to_regclass('rag_ingestion_budgets') AND attname = 'expires_at'
+                             AND atttypid = 'timestamp without time zone'::regtype) THEN
                     ALTER TABLE rag_ingestion_budgets
                         ALTER COLUMN expires_at TYPE TIMESTAMPTZ USING expires_at AT TIME ZONE 'UTC';
                 END IF;
@@ -106,14 +107,12 @@ public class PostgresIngestionBudgetStore implements IIngestionBudgetStore {
         createSchema();
     }
 
-    private synchronized void createSchema() {
-        if (schemaInitialized) {
-            return;
-        }
-        try (Connection connection = dataSourceInstance.get().getConnection();
-                Statement statement = connection.createStatement()) {
-            statement.execute(CREATE_TABLE);
-            statement.execute(MIGRATE_EXPIRES_AT);
+    private void createSchema() {
+        try {
+            PostgresSchema.runOnce(dataSourceInstance.get(), TABLE, statement -> {
+                statement.execute(CREATE_TABLE);
+                statement.execute(MIGRATE_EXPIRES_AT);
+            });
             schemaInitialized = true;
         } catch (SQLException e) {
             throw new IllegalStateException("Failed to create the " + TABLE + " table", e);

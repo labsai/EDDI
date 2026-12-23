@@ -6,6 +6,7 @@ package ai.labs.eddi.modules.ingestion.drive;
 
 import ai.labs.eddi.connections.model.ConnectionReference;
 import ai.labs.eddi.modules.ingestion.IngestionBudgets;
+import ai.labs.eddi.modules.ingestion.IngestionStateStoreException;
 import ai.labs.eddi.modules.ingestion.connector.SourceContext;
 import ai.labs.eddi.modules.llm.impl.ProviderCooldowns;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -112,7 +113,15 @@ public class DriveQuota {
             // Refused at the run's start, which the pipeline does: never reached in a run.
             return Optional.empty();
         }
-        if (budgets.reserveDriveUnits(context.sourceKey(), units, limit, now)) {
+        boolean fits;
+        try {
+            fits = budgets.reserveDriveUnits(context.sourceKey(), units, limit, now);
+        } catch (RuntimeException e) {
+            // The ledger's failure, not the file's: of the kind that ends the run and
+            // counts no attempt against a document.
+            throw new IngestionStateStoreException("Failed to charge the Drive unit budget", e);
+        }
+        if (fits) {
             return Optional.empty();
         }
         return Optional.of(Duration.between(now, IngestionBudgets.dayEnd(now)));

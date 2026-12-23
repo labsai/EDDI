@@ -805,9 +805,8 @@ public class IngestionPipeline {
         long stored = 0;
         try {
             for (String key : keys) {
-                stored += stateStore.listDocuments(key, threshold + 1).stream()
-                        // Ingested or queued: a backfill's queue is what is about to be stored.
-                        .filter(DocumentState::holdsAnything).count();
+                // Ingested or queued: a backfill's queue is what is about to be stored.
+                stored += stateStore.countHeldDocuments(key, threshold + 1);
                 if (stored > threshold) {
                     return KnowledgeBaseSizing.findProblemAtSize(knowledgeBase, stored);
                 }
@@ -2812,7 +2811,7 @@ public class IngestionPipeline {
             return;
         }
         try {
-            stateStore.deferDueWork(sourceKey, collector.budgetResumeAfter);
+            stateStore.deferDueWork(sourceKey, collector.runId, collector.budgetResumeAfter);
         } catch (RuntimeException e) {
             LOGGER.warnf(e, "Could not defer the queued documents of source '%s' to the end of its budget window",
                     LogSanitizer.sanitize(collector.source.getName()));
@@ -4059,12 +4058,10 @@ public class IngestionPipeline {
                     }
                     reservations.add(reserved.get());
                 }
-            } catch (IngestionStateStoreException e) {
-                releaseReservations();
-                throw e;
             } catch (RuntimeException e) {
-                // A ledger that fails leaves no reservation behind, and fails the run like
-                // any state store failure: no attempt is counted against the document.
+                // The ledger, or the run history the chain id is read from: either way the
+                // run ends, leaves no reservation behind and counts no attempt against the
+                // document.
                 releaseReservations();
                 throw new LedgerUnavailableException(e);
             }
@@ -4369,7 +4366,11 @@ public class IngestionPipeline {
                 listingPastBudget = true;
                 readPastBudget++;
             }
-            if (known && listed) {
+            // Seeing a retired page again lifts its tombstone, and the page holds
+            // nothing until it has been embedded: it stays retired until then.
+            boolean retired = known && listed
+                    && stateStore.lookup(sourceKey, documentId).map(DocumentState::tombstoned).orElse(false);
+            if (known && listed && !retired) {
                 // The listing read it: it is there, so its misses start over. Its version
                 // and validators stay those of the chunks it has.
                 stateStore.recordSeen(sourceKey, documentId, runId);
@@ -6813,13 +6814,13 @@ public class IngestionPipeline {
         }
 
         /**
-         * When the documents left over can go again: the budget window's end when a
-         * budget stopped the run, otherwise the provider's resume time.
+         * When the documents left over can go again. A budget stop reports its window's
+         * end, and nothing for a ceiling without one — never the time a throttle named,
+         * which says nothing about the budget. Any other run reports the provider's
+         * resume time.
          */
         private Instant reportedResumeAfter() {
-            // The stop the run reports: a budget stop's window end (none for a run's own
-            // ceiling), otherwise the provider's resume time.
-            return costCeiling != null && budgetResumeAfter != null ? budgetResumeAfter : resumeAfter;
+            return costCeiling != null ? budgetResumeAfter : resumeAfter;
         }
     }
 

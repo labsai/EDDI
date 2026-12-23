@@ -189,6 +189,16 @@ class GoogleDriveSourceValidationTest {
     }
 
     @Test
+    @DisplayName("folders named by path count in what a listing costs, as folders named by id do")
+    void pathFoldersCountInTheListingEstimate() {
+        drive.setFolderIds(List.of());
+        drive.setFolders(List.of(IngestionSource.DriveFolder.ofPath("HR/Policies"),
+                IngestionSource.DriveFolder.ofPath("Legal")));
+
+        assertEquals(500, drive.estimatedListingUnits(), "the start token, two folders and two pages of files");
+    }
+
+    @Test
     @DisplayName("the daily unit budget fits at least one download and at most Drive's whole day")
     void dailyUnitBudgetIsBounded() {
         drive.setMaxQuotaUnitsPerDay(199L);
