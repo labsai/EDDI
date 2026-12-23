@@ -22,6 +22,7 @@ import ai.labs.eddi.engine.audit.model.AuditEntry;
 import ai.labs.eddi.engine.gdpr.GdprPseudonymizer;
 import ai.labs.eddi.engine.mail.MailAddress;
 import ai.labs.eddi.engine.mail.MailAuthentication;
+import ai.labs.eddi.engine.mail.MailLimits;
 import ai.labs.eddi.engine.mail.MimeMessageParser;
 import ai.labs.eddi.engine.mail.SenderAuthenticator;
 import ai.labs.eddi.engine.mail.SignedHeaders;
@@ -582,6 +583,23 @@ class EmailInboundProcessorTest {
         }
 
         @Test
+        @DisplayName("the configured limit on plain text holds for the mail")
+        @SuppressWarnings("unchecked")
+        void configuredPlainTextLimit() throws Exception {
+            processor.maxPlainCharacters = 10;
+            processor.process(context(Map.of()), EmailTestMail.mail().body("Please find the invoice attached.").polled(1), Instant.now());
+
+            Map<String, Object> mailMap = (Map<String, Object>) inputs.get(0).getContext().get("mail").getValue();
+            assertEquals(List.of("text_truncated"), mailMap.get("anomalies"));
+
+            processor.maxPlainCharacters = MailLimits.DEFAULT_MAX_PLAIN_CHARACTERS;
+            processor.process(context(Map.of()), EmailTestMail.mail().body("Please find the invoice attached.").polled(2), Instant.now());
+
+            mailMap = (Map<String, Object>) inputs.get(1).getContext().get("mail").getValue();
+            assertEquals(List.of(), mailMap.get("anomalies"));
+        }
+
+        @Test
         @DisplayName("headers the signature does not cover neither route nor reach the agent")
         void uncoveredHeadersIgnored() throws Exception {
             verdict = passCovering("d3", "from", "date", "message-id");
@@ -646,6 +664,21 @@ class EmailInboundProcessorTest {
             assertEquals("gdpr-erased:k1:alice", entry.getValue().output().get("senderPseudonym"), "the keyed pseudonym HITL notifications use");
             assertFalse(entry.getValue().output().containsKey("senderHash"), "no unkeyed hash a list of candidate addresses could confirm");
             assertFalse(entry.getValue().output().toString().contains("alice@"), "no address in the write-once audit ledger");
+        }
+
+        @Test
+        @DisplayName("the pseudonym in the audit is that of the address as it is compared")
+        void refusalPseudonymOfTheSameAddress() {
+            String kelvinSign = Character.toString(0x212A);
+            AuditLedgerService audit = mock(AuditLedgerService.class);
+            when(audit.isEnabled()).thenReturn(true);
+            when(audits.isResolvable()).thenReturn(true);
+            when(audits.get()).thenReturn(audit);
+
+            processor.process(context(Map.of("senderAllowlist", "*@other.com")), EmailTestMail.mail().from(kelvinSign + "IM@Supplier.com").polled(1),
+                    Instant.now());
+
+            verify(pseudonymizer).pseudonymFor(kelvinSign + "im@supplier.com");
         }
 
         @Test

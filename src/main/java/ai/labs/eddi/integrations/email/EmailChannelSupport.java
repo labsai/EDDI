@@ -40,7 +40,6 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
@@ -173,8 +172,9 @@ public class EmailChannelSupport {
      * the runtime refusal is the boundary either way.
      * <p>
      * The same holds for the connections: one the stored version already used the
-     * same way (the mailbox login to the same origins, the signing connection with
-     * signing on and through the same relay) is not checked for USE again, so an
+     * same way (the mailbox login for the same address to the same origins, the
+     * signing connection for the same address with signing on and through the same
+     * relay, and replies not newly switched on) is not checked for USE again, so an
      * editor without USE on it can still change the sender lists or the sender
      * roles, or allow a held mail's sender. A connection the save names anew, or
      * puts to a new use, is checked.
@@ -352,49 +352,63 @@ public class EmailChannelSupport {
             return mailboxes;
         }
         if (settings.address() != null) {
-            mailboxes.add(settings.address().toLowerCase(Locale.ROOT));
+            mailboxes.add(AddressNormalizer.lowerCase(settings.address()));
         }
         if (settings.usesGraph() && settings.graphMailbox() != null) {
-            mailboxes.add(settings.graphMailbox().toLowerCase(Locale.ROOT));
+            mailboxes.add(AddressNormalizer.lowerCase(settings.graphMailbox()));
         }
         return mailboxes;
     }
 
     /**
      * Whether {@code before} (the stored version, or null) already logged in with
-     * the connection {@code settings} names, to the same IMAP and SMTP origins. A
-     * Graph integration has no such origins: there the connection's app reads
-     * whatever mailbox the settings name, so the mailbox and the address it sends
-     * as must be the same, a canary mailbox (which the save reads with the
-     * connection) must not be new, and replies must not be switched on: that starts
-     * sending as the mailbox, which over IMAP would name a new SMTP origin.
+     * the connection {@code settings} names, for the same mailbox address and to
+     * the same IMAP and SMTP origins. The address counts for every auth type: an
+     * OAuth login opens the mailbox it names. A {@code BASIC} connection logs in as
+     * its own user name, but still sends as the address, and it may become an OAuth
+     * one after the save, so it is no exception. Switching replies on is a new use
+     * even when the SMTP relay was already named (for the self-test): the mailbox
+     * then starts sending what the agent writes. A Graph integration has no such
+     * origins: there the connection's app reads whatever mailbox the settings name,
+     * so the mailbox must be the same as well, and a canary mailbox (which the save
+     * reads with the connection) must not be new.
      */
     static boolean mailLoginKept(EmailChannelSettings settings, EmailChannelSettings before) {
         if (before == null || settings.connection() == null || !settings.connection().equals(before.connection())
-                || settings.usesGraph() != before.usesGraph()) {
+                || settings.usesGraph() != before.usesGraph() || !sendingKept(settings, before)) {
             return false;
         }
         if (settings.usesGraph()) {
             return sameMailbox(settings.graphMailbox(), before.graphMailbox())
-                    && sameMailbox(settings.address(), before.address()) && (before.replies() || !settings.replies())
                     && (settings.canaryMailbox() == null || sameMailbox(settings.canaryMailbox(), before.canaryMailbox()));
         }
-        return Objects.equals(settings.imapOrigin(), before.imapOrigin()) && Objects.equals(settings.smtpOrigin(), before.smtpOrigin());
+        return Objects.equals(settings.imapOrigin(), before.imapOrigin());
     }
 
     private static boolean sameMailbox(String one, String other) {
-        return one != null && one.equalsIgnoreCase(other);
+        return one != null && other != null && AddressNormalizer.lowerCase(one).equals(AddressNormalizer.lowerCase(other));
     }
 
     /**
      * Whether {@code before} (the stored version, or null) already signed with the
-     * signing connection {@code settings} names, through the same relay. A
-     * connection stored while signing was off was never checked, so switching
-     * signing on is a new use.
+     * signing connection {@code settings} names, for the same mailbox address and
+     * through the same relay, with replies not newly switched on. A connection
+     * stored while signing was off was never checked, so switching signing on is a
+     * new use.
      */
     static boolean signingKept(EmailChannelSettings settings, EmailChannelSettings before) {
         return before != null && before.smimeSign() != EmailControl.SignMode.FALSE && settings.smimeConnection() != null
-                && settings.smimeConnection().equals(before.smimeConnection()) && Objects.equals(settings.smtpOrigin(), before.smtpOrigin());
+                && settings.smimeConnection().equals(before.smimeConnection()) && sendingKept(settings, before);
+    }
+
+    /**
+     * Whether {@code settings} sends as the same mailbox address (both are
+     * normalised, so another spelling is the same one) through the same relay, with
+     * replies not newly switched on.
+     */
+    private static boolean sendingKept(EmailChannelSettings settings, EmailChannelSettings before) {
+        return settings.address() != null && settings.address().equals(before.address()) && (before.replies() || !settings.replies())
+                && Objects.equals(settings.smtpOrigin(), before.smtpOrigin());
     }
 
     /**
@@ -527,8 +541,8 @@ public class EmailChannelSupport {
     /**
      * {@link #validateSmime(EmailChannelSettings, List)} for an update:
      * {@code before} holds the stored version's settings, or null. A signing
-     * connection it already signed with through the same relay is not checked for
-     * USE again ({@link #signingKept}).
+     * connection it already used the same way is not checked for USE again
+     * ({@link #signingKept}).
      */
     void validateSmime(EmailChannelSettings settings, EmailChannelSettings before, List<String> errors) {
         String connection = settings.smimeConnection();
@@ -894,7 +908,7 @@ public class EmailChannelSupport {
         if (pseudonymizer == null || !pseudonymizer.isResolvable()) {
             return "an address";
         }
-        return pseudonymizer.get().pseudonymFor(normalized.toLowerCase(Locale.ROOT));
+        return pseudonymizer.get().pseudonymFor(AddressNormalizer.lowerCase(normalized));
     }
 
     private IEmailSuppressionStore requireSuppressions() {

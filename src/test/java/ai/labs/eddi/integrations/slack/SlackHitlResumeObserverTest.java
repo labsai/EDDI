@@ -41,6 +41,7 @@ class SlackHitlResumeObserverTest {
     void setUp() {
         userConversationStore = mock(IUserConversationStore.class);
         router = mock(ChannelTargetRouter.class);
+        when(router.channelTargetsAgent("slack", "C123", "agent-1")).thenReturn(true);
         slackApi = mock(SlackWebApiClient.class);
         observer = new SlackHitlResumeObserver(userConversationStore, router, slackApi);
     }
@@ -153,6 +154,23 @@ class SlackHitlResumeObserverTest {
 
         verify(slackApi).postMessage(eq("Bearer xoxb-token"), eq("C123"), eq("1700.0001"),
                 contains("Order placed."));
+    }
+
+    @Test
+    void onResumeCompleted_agentNoLongerATargetOfTheChannel_postsTheOutcomeWithoutTheAnswer() throws Exception {
+        var mapping = new UserConversation("channel:slack:C123:agent-1:1700.0001", "slack:T1:U1",
+                Deployment.Environment.production, "agent-1", "conv-1");
+        when(userConversationStore.readUserConversationByConversationId("conv-1")).thenReturn(mapping);
+        when(router.getBotToken("slack", "C123")).thenReturn("xoxb-token");
+        when(router.channelTargetsAgent("slack", "C123", "agent-1")).thenReturn(false);
+
+        observer.onResumeCompleted(new HitlResumeCompletedEvent(
+                "conv-1", HitlVerdict.APPROVED, "slack:U9", snapshotWithText("Order placed.")));
+
+        ArgumentCaptor<String> text = ArgumentCaptor.forClass(String.class);
+        verify(slackApi).postMessage(eq("Bearer xoxb-token"), eq("C123"), eq("1700.0001"), text.capture());
+        assertTrue(text.getValue().contains("Approved"), text.getValue());
+        assertFalse(text.getValue().contains("Order placed."), text.getValue());
     }
 
     // ─── Direct messages: a DM's channel id belongs to no integration ───

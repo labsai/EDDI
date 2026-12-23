@@ -634,6 +634,14 @@ path, where the missing agent is refused, and, after `eddi.schedule.max-retries`
   `audit-checkpoints` without being the server's row blocks creation: EDDI logs a warning and writes no
   checkpoints until you rename or delete it.
 
+### Slack integrations that share a token or a signing secret
+
+Saving a Slack integration whose `botToken` or `signingSecret` reference (or `teamId`) another Slack integration already
+uses now needs edit access to that other integration; for a new or changed reference that the `channels` connector of a
+deployed agent uses, it needs edit access to that agent. Stored integrations keep running, and administrators are not affected: if a save
+is refused with `400`, have the other integration or the agent shared with you for editing, or let an administrator save it
+([Slack user identity](slack-integration.md#slack-user-identity)).
+
 ### Slack: replies between people, and the declared workspace
 
 - **Unmentioned thread replies.** With `message.channels` subscribed, the bot answers a reply without

@@ -313,7 +313,10 @@ class PostgresUserMemoryStoreUnitTest {
 
         // 10 entries, 1/5th reserved => 8 access slots + 2 recency slots
         verify(accessPs).setInt(3, 8);
-        verify(recencyPs).setInt(3, 2);
+        // the ids already recalled are bound before the limit
+        assertTrue(preparedSql.get(1).contains("AND id <> ALL (?)"), preparedSql.get(1));
+        verify(recencyPs).setArray(3, idArray);
+        verify(recencyPs).setInt(4, 2);
 
         // one set-based increment covering BOTH recalled entries — never a per-row
         // batch
@@ -321,7 +324,8 @@ class PostgresUserMemoryStoreUnitTest {
         verify(updatePs, never()).addBatch();
         verify(updatePs, never()).executeBatch();
         ArgumentCaptor<Object[]> incrementedIds = ArgumentCaptor.forClass(Object[].class);
-        verify(connection).createArrayOf(eq("varchar"), incrementedIds.capture());
+        // first the ids the recency query leaves out, then the incremented ones
+        verify(connection, times(2)).createArrayOf(eq("varchar"), incrementedIds.capture());
         assertArrayEquals(new Object[]{"established", "brand-new"}, incrementedIds.getValue(),
                 "the entry recalled through the reserved recency slot must be counted as accessed too");
     }
@@ -355,7 +359,8 @@ class PostgresUserMemoryStoreUnitTest {
 
         assertEquals(List.of("shared"), entries.stream().map(UserMemoryEntry::id).toList());
         ArgumentCaptor<Object[]> incrementedIds = ArgumentCaptor.forClass(Object[].class);
-        verify(connection).createArrayOf(eq("varchar"), incrementedIds.capture());
+        // first the ids the recency query leaves out, then the incremented ones
+        verify(connection, times(2)).createArrayOf(eq("varchar"), incrementedIds.capture());
         assertArrayEquals(new Object[]{"shared"}, incrementedIds.getValue(),
                 "a row appearing in both passes must be incremented once, not twice");
     }
@@ -374,7 +379,8 @@ class PostgresUserMemoryStoreUnitTest {
         // then — the recalled ids are incremented by ONE set-based statement
         assertEquals(1, entries.size());
         ArgumentCaptor<Object[]> incrementedIds = ArgumentCaptor.forClass(Object[].class);
-        verify(connection).createArrayOf(eq("varchar"), incrementedIds.capture());
+        // first the ids the recency query leaves out, then the incremented ones
+        verify(connection, times(2)).createArrayOf(eq("varchar"), incrementedIds.capture());
         assertArrayEquals(new Object[]{"entry-1"}, incrementedIds.getValue());
         verify(update, times(1)).executeUpdate();
     }
@@ -398,7 +404,7 @@ class PostgresUserMemoryStoreUnitTest {
         assertEquals(List.of("popular", "brand-new"), entries.stream().map(UserMemoryEntry::id).toList());
         // 50 entries → 40 by access count, 10 reserved for recency.
         verify(byAccessCount).setInt(3, 40);
-        verify(byRecency).setInt(3, 10);
+        verify(byRecency).setInt(4, 10);
     }
 
     /**
@@ -415,7 +421,8 @@ class PostgresUserMemoryStoreUnitTest {
 
         assertEquals(1, entries.size());
         ArgumentCaptor<Object[]> incrementedIds = ArgumentCaptor.forClass(Object[].class);
-        verify(connection).createArrayOf(eq("varchar"), incrementedIds.capture());
+        // first the ids the recency query leaves out, then the incremented ones
+        verify(connection, times(2)).createArrayOf(eq("varchar"), incrementedIds.capture());
         assertArrayEquals(new Object[]{"entry-1"}, incrementedIds.getValue(),
                 "a row appearing in both passes must be incremented once, not twice");
         verify(update, times(1)).executeUpdate();

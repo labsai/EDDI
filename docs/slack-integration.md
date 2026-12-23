@@ -197,7 +197,8 @@ ChannelIntegrationConfiguration
   └─ platformConfig.signingSecret: "${vault:slack-signing-secret}"
         │
         ▼
-ChannelTargetRouter (60s cache refresh; a save on this replica refreshes it at once)
+ChannelTargetRouter (60s cache refresh; a save on this replica refreshes it at once;
+  │                   a failed read keeps the last one for up to 15 minutes)
   ├─ SecretResolver resolves vault references
   ├─ channelType:channelId → resolved config + targets
   └─ allSigningSecrets set (for webhook verification)
@@ -276,21 +277,26 @@ With `message.channels` subscribed, Slack sends EDDI **every** message of the ch
 |---|---|
 | A message that mentions the bot (`@EDDI`, at the start or anywhere in the text) | Yes — through the `app_mention` event |
 | An unmentioned top-level channel message | **No** (unless an [observer](#observe-mode-passive-watching) is configured for the channel) |
-| An unmentioned reply in a thread the bot **takes part in** | Yes |
+| An unmentioned reply in a thread the bot **takes part in** | Yes — in a group discussion's thread only for the person who started the discussion (below) |
 | An unmentioned reply in a thread the bot does not take part in (a thread between people) | **No** — nothing is sent to the model; counted in `eddi_slack_thread_replies_ignored_total` |
 | A direct message | Yes |
 
 The bot **takes part in a thread** when it was mentioned in it, or has answered in it (including an observer's answer). EDDI knows this from the thread's target lock (24 hours, shared across nodes in a cluster) and from the replying user's own conversation mapping for the thread, which is stored in the database. A restart of a single node clears the locks, so afterwards a thread revives for the people who had already talked to the bot in it (their mapping is found and the lock is restored); someone who had not must mention the bot once. An observer's turn counts only once the bot has actually spoken: the observer records the thread's conversation before its turn runs, so until Slack accepts its answer (or somebody mentions the bot in the thread) that record is marked as a silent observer's and makes nobody's reply count. An observer turn that times out, fails or is refused by Slack therefore leaves the thread to its people.
 
-An unmentioned reply in a thread whose target is a **group** continues the discussion that was started in that thread (with the reply as the next round's question) instead of starting a new one. The thread's discussion is remembered for 24 hours, like the thread lock, and shared across nodes in a cluster (in the `CHANNEL` bucket, with the locks). A discussion that cannot take a follow-up at that moment — still running, waiting for an approval, closed, deleted or held by its team budget — gets a short notice in the thread and nothing else; mention the bot to start a new discussion. A mention in the thread always starts a new one, and a thread whose discussion is no longer remembered starts a new one as before.
+An unmentioned reply in a thread whose target is a **group** continues the discussion that was started in that thread (with the reply as the next round's question) instead of starting a new one — **when the person who started the discussion writes it**. Every further round runs the member agents under that person's identity, with their long-term memory and at their cost, so a reply by anyone else is ignored: it is not added to the discussion, starts none and gets no answer in Slack (a notice would answer every comment two colleagues make to each other in the thread); the log has a line for it. To ask the group something themselves, a colleague mentions the bot in the thread. That starts their own discussion, which is the thread's discussion from then on: they continue it without a mention, and the first person mentions the bot again to start another. The starter is recognised by their EDDI user id, so if the integration's `teamId` is added or changed while a thread is alive, its starter also has to mention the bot once.
 
-A reply under a **group discussion's agent message** (expanded mode) is a follow-up to that agent. The node that ran the discussion holds its context for **two hours**, in memory. On that node, within that time, anyone's reply there is answered as a follow-up. Elsewhere — another node of a cluster, after the two hours, after a restart — only a person who has already followed up in that thread is answered: their follow-up conversation is stored in the database and is continued with the same agent. Anyone else's unmentioned reply there is ignored, like any reply in a thread the bot takes no part in.
+A thread keeps the agent or group it started with only while the channel still offers it. When an admin removes that target from the integration (or replaces the legacy connector's agent), the next message in the thread is routed like a new one — to the target its trigger word names, else to the channel's default target — and the thread stays with that one. Renaming a target or changing its triggers does not affect running threads: a target is recognised by its type and id. In a thread of a **direct message**, whose lock is matched with the targets of the app that signed the message, a reply is ignored instead (the log says so); a new message in the DM gets that app's default target. A follow-up under a group discussion's agent message (below) is not affected: its agent is a member of the group, not a target of the channel. When a turn that waits for an approval is decided after its agent was removed from the channel, the channel gets the outcome without the agent's answer (Discord and Teams do the same); a direct message still gets both.
+
+The thread's discussion is remembered for 24 hours, like the thread lock, and shared across nodes in a cluster (in the `CHANNEL` bucket, with the locks). Both periods start again with every reply that continues the discussion; an ignored reply extends neither. A discussion that cannot take a follow-up at that moment — still running, waiting for an approval, closed, deleted or held by its team budget — gets a short notice in the thread and nothing else; mention the bot to start a new discussion. A mention in the thread always starts a new one, and a thread whose discussion is no longer remembered starts a new one as before.
+
+A reply under a **group discussion's agent message** (expanded mode) is a follow-up to that agent. The node that ran the discussion holds its context for **two hours**, in memory. On that node, within that time, anyone's reply there is answered as a follow-up, in a conversation of their own with that agent — it runs as the person who writes, not as the one who started the discussion. Elsewhere — another node of a cluster, after the two hours, after a restart — only a person who has already followed up in that thread is answered: their follow-up conversation is stored in the database and is continued with the same agent. Anyone else's unmentioned reply there is ignored, like any reply in a thread the bot takes no part in.
 
 What an unmentioned thread reply costs EDDI, per reply:
 
 | Reply | Work |
 |---|---|
 | In a thread the bot takes part in | One thread-lock read (a KV read in a cluster), then the turn |
+| In a group discussion's thread, by someone who did not start it | One thread-lock read, one read of the thread's discussion and one database read of its record — no model call |
 | Ignored, the first time for this person in this thread | One thread-lock read, a memory lookup, and one database read per target of the channel's integration (for a channel only a legacy connector serves, its one target) plus one for a group follow-up — two per target for a Slack user id that may still own a mapping written before user ids were namespaced (the raw id is looked up too, so such a thread still revives) |
 | Ignored again, by the same person in the same thread within 5 minutes | One thread-lock read and a memory lookup — no database read |
 
@@ -324,7 +330,7 @@ Use colon-delimited trigger keywords to route to specific targets:
 @EDDI architect: Review this design              → routes to "architect" target
 ```
 
-Triggers are case-insensitive. The text after the colon becomes the message sent to the target agent/group. Messages without a trigger keyword route to the default target.
+Triggers are case-insensitive. The text after the colon becomes the message sent to the target agent/group. Messages without a trigger keyword route to the default target. A trigger with nothing after it (`@EDDI architect:`) asks nothing: it is answered with the list of targets, and no agent or group runs.
 
 Type `@EDDI help` to see available trigger keywords for the channel.
 
@@ -552,9 +558,7 @@ holder could otherwise put any `team_id` in the payload and reach another
 workspace's users. An event whose `team_id` (or `event.team`) disagrees with the
 declared `teamId` is rejected with HTTP 403.
 
-The declaration itself is checked too: whoever saves the integration types the
-`teamId` and chooses the signing secret, so without a check an editor could declare
-another integration's workspace and act as its users. EDDI asks Slack
+The declaration itself is checked too. EDDI asks Slack
 (`auth.test` with the integration's bot token) which workspace the token belongs
 to, and honours the declared `teamId` only when the two agree. Otherwise the event
 is rejected with HTTP 403 (and a WARN naming the declared workspace). The answer is
@@ -562,12 +566,14 @@ cached per token for an hour, a refusal for five minutes. If Slack cannot be rea
 the event is answered 503, and Slack delivers it again. `teamId` must look like a
 Slack workspace id (`T` and upper-case letters or digits).
 
-The bot token is a vault reference the editor writes, and a reference is just a
-name, so the check alone would accept another integration's token reference. A
-save is therefore refused (400) when it declares a `teamId` or uses a `botToken`
-vault reference that another Slack integration already declares or uses, unless
-the saver may edit that other integration. A team running several channel
-integrations of one Slack app edits all of them and is not affected; an
+A save is refused (400) when it declares a `teamId`, or uses a `botToken` or
+`signingSecret` vault reference, that another Slack integration already declares or
+uses, unless the saver may edit that other integration. The same holds for a
+`botToken` or `signingSecret` reference that the legacy `channels` connector of a
+deployed agent uses: it needs edit access to that agent, except in an integration
+that is already stored with the reference. Every spelling of a reference counts as
+the same one (`${vault:x}`, `${eddivault:x}`, `${vault:default/x}`). A team running several
+channel integrations of one Slack app edits all of them and is not affected; an
 administrator never is. An integration that declares no
 `teamId` gets team-less ids (`slack:<user_id>`) for its users, in owned channels
 and DMs alike. Team-less ids never equal a `slack:<team_id>:<user_id>`, but every
@@ -600,14 +606,19 @@ group's) current pause. An older card of the same conversation cannot approve a
 newer pause, and a button without a card id — a card posted before this
 binding — is refused. The button value is `<integration>|<subject>|<cardId>`, so an
 integration name may not contain `|` (refused on save; an integration stored
-earlier with one gets approval cards without buttons until it is renamed). See
+earlier with one gets approval cards without buttons until it is renamed). A card
+Slack does not accept — the bot was never invited to `hitlApprovalChannel`, for
+example — is logged with the id of the waiting conversation and leaves no record,
+so once that is fixed the next message its user writes in the paused thread posts
+the card. A click whose decision could not be applied while the request still waits
+says so instead of "already resolved" or "Approved". See
 [HITL → Slack Integration](hitl.md#slack-integration).
 
 ### Retry Logic
 
-The text messages the **event handler** posts — answers, notices, the help text — use **exponential backoff** (3 attempts by default, waiting 500 ms and then 1 s between them; `eddi.slack.api-max-retries` and `eddi.slack.api-retry-base-ms`). Those two settings apply to nothing else: the other posts (listed below) make one attempt, so raising them does not recover, for example, the outcome of an approval that Slack refused. Failed messages are logged but don't crash the event handler.
+The text messages the **event handler** posts — answers, notices, the help text — use **exponential backoff** (3 attempts by default, waiting 500 ms and then 1 s between them; `eddi.slack.api-max-retries` and `eddi.slack.api-retry-base-ms`). Apart from the approval cards, those two settings apply to nothing else: the other posts (listed below) make one attempt, so raising them does not recover, for example, the outcome of an approval that Slack refused. Failed messages are logged but don't crash the event handler.
 
-When Slack rate-limits a message the event handler posts (an answer, a notice, the help text — HTTP 429), EDDI waits for the `Retry-After` Slack names before the next attempt instead of its own shorter backoff — at most 30 seconds, so a worker is never parked for long; a longer request is waited out for 30 seconds and tried again. A `Retry-After` that is not a number of seconds is ignored. Approval cards, the messages of a group discussion and the outcome of a resumed approval are posted once and not retried after a 429.
+When Slack rate-limits a message the event handler posts (an answer, a notice, the help text — HTTP 429), EDDI waits for the `Retry-After` Slack names before the next attempt instead of its own shorter backoff — at most 30 seconds, so a worker is never parked for long; a longer request is waited out for 30 seconds and tried again. A `Retry-After` that is not a number of seconds is ignored. The approval cards — of a pause in a Slack thread, of a group discussion, and of the [pause notifier](hitl.md#slack-cards-for-pauses-started-anywhere) — are retried in the same way, except after a connection that was lost once the request may have left: Slack may already have the card. The other messages of a group discussion and the outcome of a resumed approval are posted once and not retried after a 429.
 
 ### Slow answers
 
@@ -637,9 +648,13 @@ Active group discussion contexts use EDDI's `ICache` infrastructure with **TTL-b
 
 ### Thread Safety
 
-- `ChannelTargetRouter` uses volatile reference swaps with an `AtomicBoolean` refresh gate — no thundering herd on cache expiry
+- `ChannelTargetRouter` uses volatile reference swaps with a compare-and-set refresh gate — one thread refreshes, the others are served from the previous read, so there is no thundering herd on cache expiry. Only before the first read has succeeded there is nothing to serve from: requests that arrive during that read wait for it, for at most 2 seconds
 - Event processing runs on virtual threads — non-blocking, scales to thousands of concurrent events
 - The `CountDownLatch` in `SlackGroupDiscussionListener` signals completion cleanly without polling
+
+### When the Database Does Not Answer
+
+The router reads the integrations and the legacy `ChannelConnector` entries separately, and every document on its own. What cannot be read **stays as it was last read**, for at most 15 minutes; what was read is applied, so a deleted integration disappears even while another document is unreadable. Only the current version is kept: when the listing names a newer version that cannot be read, or the integration was saved or deleted on this instance, the version read before is not used any more and the channel is unknown until the new one can be read. In the first case the log says that a newer version exists. A refresh that could not read everything is repeated after 5 seconds, then after 10, 20, 40 and 60, and logs one WARN naming the integrations (or agents) it could not read. After the 15 minutes (counted from the last successful read of that document) the channel is unknown until a read succeeds: Slack events are refused with `403`, as they are when an instance starts without its database. A vault change still takes effect during such an outage: the credentials of a kept integration are resolved again.
 
 ### Cluster Considerations
 
@@ -653,7 +668,7 @@ Run several replicas in cluster mode (`eddi.messaging.type=nats`, see [Clusterin
 
 3. **Group Discussion Affinity**: A group discussion runs on the replica that received the trigger, and `SlackGroupDiscussionListener` streams from there directly to the Slack API. Follow-up context is cached on that replica, so an unmentioned reply under an agent's message that reaches a different replica is handled as described in [When the bot answers](#when-the-bot-answers): a person who has already followed up in that thread has a stored follow-up conversation, which is continued with the same agent; anyone else's first unmentioned reply there is ignored (that replica holds no group listener, no thread lock and no mapping for them) and they must mention the bot. Routing follow-ups to the discussion's replica is not implemented.
 
-4. **Integration edits**: a channel integration saved on one replica is served there at once; the others pick it up within their 60-second integration-cache refresh (there is no cross-replica invalidation), so for up to a minute two replicas can route with different settings.
+4. **Integration edits**: a channel integration saved on one replica is served there at once; the others pick it up within their 60-second integration-cache refresh (there is no cross-replica invalidation), so for up to a minute two replicas can route with different settings. That bound needs the other replica to read the database: while it cannot, it keeps serving what it last read, a removed target or a deleted integration included, for up to 15 minutes after that read (see [When the Database Does Not Answer](#when-the-database-does-not-answer)).
 
 5. **When NATS is unreachable**: deduplication degrades to the replica's own cache, so a Slack retry that lands on another replica may be answered twice; the rest keeps working as described in [Clustering](clustering.md).
 
@@ -695,7 +710,7 @@ Run several replicas in cluster mode (`eddi.messaging.type=nats`, see [Clusterin
 | `channelType` | ✅ | Must be `"slack"` |
 | `platformConfig.channelId` | ✅ | Slack channel ID (e.g., `C0123ABCDEF`). One integration per channel across the deployment: a second one is refused with 400, and a save whose check cannot read the stored integrations is refused with 503 — retry it |
 | `platformConfig.botToken` | ✅ | Bot User OAuth Token. Use vault reference. |
-| `platformConfig.signingSecret` | ✅ | Slack Signing Secret. Use vault reference. |
+| `platformConfig.signingSecret` | ✅ | Slack Signing Secret. Use vault reference. Sharing one with another integration needs edit access to that integration ([why](#slack-user-identity)). |
 | `platformConfig.teamId` | ❌ (recommended) | Slack workspace id (`T…`). The only source of the workspace in user ids; events claiming another workspace are rejected. Honoured only when the bot token belongs to it (checked with `auth.test`). Without it, users get team-less ids — see [Slack User Identity](#slack-user-identity). |
 | `defaultTargetName` | ✅ | Name of the target used when no trigger keyword matches |
 | `targets[].name` | ✅ | Target name (must match `defaultTargetName` for the default) |
@@ -849,7 +864,7 @@ Every channel integration follows the same layered pattern:
 | **Never catch-and-swallow in the API client** | The retry wrapper in the handler needs to see failures. Throw for retryable, return null for non-retryable. |
 | **Always use TTL caches, not just size-based** | Size-based caches keep stale entries indefinitely in low-traffic systems. Use `ICacheFactory.getCache(name, Duration)`. |
 | **Use Jackson, not string manipulation** | Manual JSON escaping misses control characters. Manual JSON parsing is fragile. Jackson handles both correctly. |
-| **Gate cache refresh with AtomicBoolean** | Under load, many threads hit the refresh simultaneously. CAS-gate ensures only one thread refreshes. |
+| **Gate cache refresh with compare-and-set** | Under load, many threads hit the refresh simultaneously. The CAS gate ensures only one thread refreshes. |
 | **Use CountDownLatch, not polling** | Polling wastes CPU and has latency. CountDownLatch signals instantly. |
 | **Fire-and-forget in listeners** | A failed Slack post should not crash the entire multi-agent discussion. Wrap in try/catch. |
 | **Structured exhaustion logs** | After retry exhaustion, log enough context (channel, thread, text length, error) for operator recovery. |

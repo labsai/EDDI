@@ -206,6 +206,8 @@ class EmailChannelSupportGraphTest {
         callerMayNotUseTheConnection();
         ChannelIntegrationConfiguration stored = integration(Map.of("mailbox", "shared@example.com"));
         refusedForUse(integration(Map.of("mailbox", "ceo@example.com")), stored);
+        // U+017F upper-cases to S, but it is another letter and another mailbox.
+        refusedForUse(integration(Map.of("mailbox", "\u017Fhared@example.com")), stored);
         // The address is what it sends as.
         refusedForUse(integration(Map.of("mailbox", "shared@example.com", "address", "ceo@example.com")), stored);
         // Without a mailbox the address is the one read.

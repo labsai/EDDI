@@ -68,7 +68,7 @@ describe("RunHistory media calls", () => {
     );
     await userEvent.click(screen.getByTestId("h-run-r2-toggle"));
     expect(screen.getByTestId("h-run-r2-media-calls")).toHaveTextContent(
-      "1 image embeddings and 1 caption calls, not in the cost estimate; 1 captions owed to the next run",
+      "1 image embeddings and 1 caption calls; 1 captions owed to the next run",
     );
   });
 });

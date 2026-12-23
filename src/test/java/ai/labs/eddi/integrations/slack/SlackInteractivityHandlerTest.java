@@ -15,6 +15,7 @@ import ai.labs.eddi.engine.internal.GroupApprovalRequest;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationState;
+import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
 import ai.labs.eddi.integrations.channels.ChannelTargetRouter;
 import ai.labs.eddi.integrations.slack.hitl.ISlackApprovalRecordStore;
 import ai.labs.eddi.integrations.slack.hitl.ISlackApprovalRecordStore.SlackApprovalRecord;
@@ -30,6 +31,9 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
@@ -46,6 +50,8 @@ class SlackInteractivityHandlerTest {
     private static final String INT_NAME = "acme-int";
     private static final Instant PAUSED_AT = Instant.parse("2026-09-01T10:00:00Z");
     private static final String GROUP_SUBJECT = SlackHitlSupport.GROUP_VALUE_PREFIX + "gc-7";
+    /** The message ts every payload's card has. */
+    private static final String CARD_TS = "1700000000.000100";
 
     private ChannelTargetRouter router;
     private IConversationService conversationService;
@@ -83,25 +89,52 @@ class SlackInteractivityHandlerTest {
     }
 
     private void conversationPausedAt(String conversationId, Instant pausedAt) {
-        var snapshot = new ConversationMemorySnapshot();
-        snapshot.setConversationState(ConversationState.AWAITING_HUMAN);
-        snapshot.setHitlPausedAt(pausedAt);
         try {
-            when(conversationService.getConversationMemorySnapshot(conversationId)).thenReturn(snapshot);
+            when(conversationService.getConversationMemorySnapshot(conversationId))
+                    .thenReturn(conversationSnapshot(ConversationState.AWAITING_HUMAN, pausedAt));
         } catch (Exception e) {
             throw new AssertionError(e);
         }
     }
 
+    /**
+     * Another approver's decision lands between this click's pause check and its
+     * resume.
+     */
+    private void conversationResumedAfterTheCheck(String conversationId) throws Exception {
+        when(conversationService.getConversationMemorySnapshot(conversationId))
+                .thenReturn(conversationSnapshot(ConversationState.AWAITING_HUMAN, PAUSED_AT),
+                        conversationSnapshot(ConversationState.IN_PROGRESS, null));
+    }
+
+    private static ConversationMemorySnapshot conversationSnapshot(ConversationState state, Instant pausedAt) {
+        var snapshot = new ConversationMemorySnapshot();
+        snapshot.setConversationState(state);
+        snapshot.setHitlPausedAt(pausedAt);
+        return snapshot;
+    }
+
     private void groupPausedAt(String groupConversationId, Instant pausedAt) {
-        var gc = new GroupConversation();
-        gc.setState(GroupConversationState.AWAITING_APPROVAL);
-        gc.setPausedAt(pausedAt);
         try {
-            when(groupConversationService.readGroupConversation(groupConversationId)).thenReturn(gc);
+            when(groupConversationService.readGroupConversation(groupConversationId))
+                    .thenReturn(groupConversation(GroupConversationState.AWAITING_APPROVAL, pausedAt));
         } catch (Exception e) {
             throw new AssertionError(e);
         }
+    }
+
+    /** As {@link #conversationResumedAfterTheCheck}, for a group. */
+    private void groupResumedAfterTheCheck(String groupConversationId) throws Exception {
+        when(groupConversationService.readGroupConversation(groupConversationId))
+                .thenReturn(groupConversation(GroupConversationState.AWAITING_APPROVAL, PAUSED_AT),
+                        groupConversation(GroupConversationState.IN_PROGRESS, null));
+    }
+
+    private static GroupConversation groupConversation(GroupConversationState state, Instant pausedAt) {
+        var gc = new GroupConversation();
+        gc.setState(state);
+        gc.setPausedAt(pausedAt);
+        return gc;
     }
 
     private ChannelIntegrationConfiguration integrationWith(String name, String approverIds, String signingSecret) {
@@ -220,7 +253,7 @@ class SlackInteractivityHandlerTest {
         handler.handlePayload(approvePayload("U_APPROVER", value("conv-1")));
 
         ArgumentCaptor<HitlDecision> captor = ArgumentCaptor.forClass(HitlDecision.class);
-        verify(conversationService).resumeConversation(eq("conv-1"), captor.capture(), isNull());
+        verify(conversationService).resumeConversation(eq("conv-1"), captor.capture(), notNull());
         HitlDecision decision = captor.getValue();
         assertEquals(HitlDecision.HitlVerdict.APPROVED, decision.getVerdict());
         assertEquals("slack:U_APPROVER", decision.getDecidedBy());
@@ -236,7 +269,7 @@ class SlackInteractivityHandlerTest {
         handler.handlePayload(rejectPayload("U_APPROVER", value("conv-1")));
 
         ArgumentCaptor<HitlDecision> captor = ArgumentCaptor.forClass(HitlDecision.class);
-        verify(conversationService).resumeConversation(eq("conv-1"), captor.capture(), isNull());
+        verify(conversationService).resumeConversation(eq("conv-1"), captor.capture(), notNull());
         assertEquals(HitlDecision.HitlVerdict.REJECTED, captor.getValue().getVerdict());
     }
 
@@ -282,7 +315,7 @@ class SlackInteractivityHandlerTest {
 
         handler.handlePayload(approvePayloadFromTeam("U_APPROVER", "T1", value("conv-1")));
 
-        verify(conversationService).resumeConversation(eq("conv-1"), any(), isNull());
+        verify(conversationService).resumeConversation(eq("conv-1"), any(), notNull());
     }
 
     // ─── The decision names the pause its card was checked against ───
@@ -298,7 +331,7 @@ class SlackInteractivityHandlerTest {
         handler.handlePayload(approvePayload("U_APPROVER", value("conv-1")));
 
         ArgumentCaptor<HitlDecision> captor = ArgumentCaptor.forClass(HitlDecision.class);
-        verify(conversationService).resumeConversation(eq("conv-1"), captor.capture(), isNull());
+        verify(conversationService).resumeConversation(eq("conv-1"), captor.capture(), notNull());
         assertEquals(HitlDecision.pauseIdOf(PAUSED_AT), captor.getValue().getPauseId());
     }
 
@@ -320,7 +353,7 @@ class SlackInteractivityHandlerTest {
         // handler's check: the card is stale, so it reads as resolved, not as an error.
         bindIntegration(integrationWith(INT_NAME, "U_APPROVER", "s"));
         doThrow(new IConversationService.PauseMismatchException("pause changed"))
-                .when(conversationService).resumeConversation(eq("conv-1"), any(), isNull());
+                .when(conversationService).resumeConversation(eq("conv-1"), any(), any());
 
         handler.handlePayload(approvePayload("U_APPROVER", value("conv-1")));
 
@@ -337,7 +370,7 @@ class SlackInteractivityHandlerTest {
         handler.handlePayload(approvePayload("U_APPROVER", SlackHitlSupport.buildActionValue(INT_NAME, "conv-1", cardId, plan)));
 
         ArgumentCaptor<HitlDecision> captor = ArgumentCaptor.forClass(HitlDecision.class);
-        verify(conversationService).resumeConversation(eq("conv-1"), captor.capture(), isNull());
+        verify(conversationService).resumeConversation(eq("conv-1"), captor.capture(), notNull());
         assertEquals(plan, captor.getValue().getPlanHash());
     }
 
@@ -347,7 +380,7 @@ class SlackInteractivityHandlerTest {
         // card's buttons (which carry the old plan) could only be refused again.
         bindIntegration(integrationWith(INT_NAME, "U_APPROVER", "s"));
         doThrow(new IConversationService.PlanMismatchException("plan changed"))
-                .when(conversationService).resumeConversation(eq("conv-1"), any(), isNull());
+                .when(conversationService).resumeConversation(eq("conv-1"), any(), any());
 
         handler.handlePayload(approvePayload("U_APPROVER", value("conv-1")));
 
@@ -384,7 +417,7 @@ class SlackInteractivityHandlerTest {
         handler.handlePayload(approvePayload("U_APPROVER", value("conv-1")));
 
         // Authorized by B's approver list → resume proceeds.
-        verify(conversationService).resumeConversation(eq("conv-1"), any(), isNull());
+        verify(conversationService).resumeConversation(eq("conv-1"), any(), notNull());
         // The channel-lookup integration A was never consulted for authz.
         verify(router, never()).getIntegrationByApprovalChannel(any(), any());
     }
@@ -418,14 +451,187 @@ class SlackInteractivityHandlerTest {
     @Test
     void doubleClick_alreadyResolved_noErrorSpam() throws Exception {
         bindIntegration(integrationWith(INT_NAME, "U_APPROVER", "s"));
+        conversationResumedAfterTheCheck("conv-1");
         doThrow(new IllegalStateException("not AWAITING_HUMAN"))
-                .when(conversationService).resumeConversation(eq("conv-1"), any(), isNull());
+                .when(conversationService).resumeConversation(eq("conv-1"), any(), any());
 
         handler.handlePayload(approvePayload("U_APPROVER", value("conv-1")));
 
         verify(slackApi).updateMessage(anyString(), eq("C_APPROVAL"), anyString(),
                 contains("already been resolved"), any());
         verify(slackApi, never()).postMessage(anyString(), anyString(), any(), contains("error"));
+    }
+
+    // ─── A decision that was not applied ───
+
+    @Test
+    void resumeRefusedWhileThePauseStillWaits_keepsTheCardUsable() throws Exception {
+        bindIntegration(integrationWith(INT_NAME, "U_APPROVER", "s"));
+        // The engine puts the pause back and throws an IllegalStateException when the
+        // agent is not deployed: the same type as "not paused any more".
+        doThrow(new IllegalStateException("Agent not deployed for resume")).doNothing()
+                .when(conversationService).resumeConversation(eq("conv-1"), any(), any());
+
+        handler.handlePayload(approvePayload("U_APPROVER", value("conv-1")));
+
+        // Nobody decided anything: the card says neither "resolved" nor "approved" and
+        // keeps its buttons; the approver is told next to it.
+        verify(slackApi, never()).updateMessage(any(), any(), any(), any(), any());
+        verify(slackApi).postMessage(eq("Bearer xoxb-token"), eq("C_APPROVAL"), eq(CARD_TS), contains("not applied"));
+
+        // The agent is deployed again, and the same card decides the request.
+        handler.handlePayload(approvePayload("U_APPROVER", value("conv-1")));
+        verify(conversationService, times(2)).resumeConversation(eq("conv-1"), any(), any());
+        verify(slackApi).updateMessage(anyString(), eq("C_APPROVAL"), eq(CARD_TS), contains("Approved"), any());
+    }
+
+    @Test
+    void failedResumeWhosePauseCannotBeRead_isNotCalledResolved() throws Exception {
+        bindIntegration(integrationWith(INT_NAME, "U_APPROVER", "s"));
+        when(conversationService.getConversationMemorySnapshot("conv-1"))
+                .thenReturn(conversationSnapshot(ConversationState.AWAITING_HUMAN, PAUSED_AT))
+                .thenThrow(new IResourceStore.ResourceStoreException("store down"));
+        doThrow(new IllegalStateException("Agent not deployed for resume"))
+                .when(conversationService).resumeConversation(eq("conv-1"), any(), any());
+
+        handler.handlePayload(approvePayload("U_APPROVER", value("conv-1")));
+
+        verify(slackApi, never()).updateMessage(any(), any(), any(), any(), any());
+        verify(slackApi).postMessage(anyString(), eq("C_APPROVAL"), eq(CARD_TS), contains("not applied"));
+    }
+
+    @Test
+    void groupResumeRefusedWhileThePauseStillWaits_keepsTheCardUsable() throws Exception {
+        bindIntegration(integrationWith(INT_NAME, "U_APPROVER", "s"));
+        // Refused, not resolved: gc-7 still waits for its approval.
+        doThrow(new GroupDiscussionException("document written by a newer version"))
+                .when(groupConversationService).resumeDiscussion(eq("gc-7"), any(), isNull());
+
+        handler.handlePayload(approvePayload("U_APPROVER", value(GROUP_SUBJECT)));
+
+        verify(slackApi, never()).updateMessage(any(), any(), any(), any(), any());
+        verify(slackApi).postMessage(anyString(), eq("C_APPROVAL"), eq(CARD_TS), contains("not applied"));
+        assertEquals(1, approvalRecords.findBySubject(INT_NAME, GROUP_SUBJECT).size());
+    }
+
+    @Test
+    void resumeDroppedAfterTheCardSaidApproved_correctsTheCard() throws Exception {
+        bindIntegration(integrationWith(INT_NAME, "U_APPROVER", "s"));
+        when(slackApi.updateMessage(any(), any(), any(), any(), any())).thenReturn(true);
+        var engine = acceptedResume();
+
+        handler.handlePayload(approvePayload("U_APPROVER", value("conv-1")));
+        verify(slackApi).updateMessage(anyString(), eq("C_APPROVAL"), eq(CARD_TS), contains("Approved"), any());
+        dropped(engine.get());
+
+        verify(slackApi, timeout(2000)).updateMessage(anyString(), eq("C_APPROVAL"), eq(CARD_TS), contains("Not applied"), any());
+        // The card has no buttons left, so its record must not suppress the next one.
+        assertTrue(approvalRecords.tryRecord(INT_NAME, "conv-1", ISlackApprovalRecordStore.pauseEpochOf(PAUSED_AT), "card-new", "C_APPROVAL"));
+    }
+
+    @Test
+    void resumeDroppedBeforeTheCardWasWritten_neverSaysApproved() throws Exception {
+        bindIntegration(integrationWith(INT_NAME, "U_APPROVER", "s"));
+        var corrected = new CountDownLatch(1);
+        when(slackApi.updateMessage(any(), any(), any(), contains("Not applied"), any())).thenAnswer(inv -> {
+            corrected.countDown();
+            return true;
+        });
+        // The resume runs on another thread and can be dropped before the call returns.
+        doAnswer(inv -> {
+            dropped(inv.getArgument(2));
+            corrected.await(2, TimeUnit.SECONDS);
+            return null;
+        }).when(conversationService).resumeConversation(eq("conv-1"), any(), any());
+
+        handler.handlePayload(approvePayload("U_APPROVER", value("conv-1")));
+
+        verify(slackApi, never()).updateMessage(any(), any(), any(), contains("Approved"), any());
+        verify(slackApi).updateMessage(anyString(), eq("C_APPROVAL"), eq(CARD_TS), contains("Not applied"), any());
+        assertEquals(List.of(), approvalRecords.findBySubject(INT_NAME, "conv-1"));
+    }
+
+    @Test
+    void droppedResumeWhoseCardCannotBeCorrected_isSaidNextToTheCard() throws Exception {
+        bindIntegration(integrationWith(INT_NAME, "U_APPROVER", "s"));
+        when(slackApi.updateMessage(any(), any(), any(), contains("Approved"), any())).thenReturn(true);
+        when(slackApi.updateMessage(any(), any(), any(), contains("Not applied"), any())).thenReturn(false);
+        var engine = acceptedResume();
+
+        handler.handlePayload(approvePayload("U_APPROVER", value("conv-1")));
+        dropped(engine.get());
+
+        verify(slackApi, timeout(2000)).postMessage(anyString(), eq("C_APPROVAL"), eq(CARD_TS), contains("Not applied"));
+        // The card already lost its buttons: no record is left to suppress a new one.
+        assertEquals(List.of(), approvalRecords.findBySubject(INT_NAME, "conv-1"));
+    }
+
+    @Test
+    void droppedResumeWhoseCardKeepsItsButtons_keepsItsRecordSoTheyStillWork() throws Exception {
+        bindIntegration(integrationWith(INT_NAME, "U_APPROVER", "s"));
+        // Neither "Approved by" nor the correction reaches the card.
+        when(slackApi.updateMessage(any(), any(), any(), any(), any())).thenReturn(false);
+        var engine = acceptedResume();
+        handler.handlePayload(approvePayload("U_APPROVER", value("conv-1")));
+
+        dropped(engine.get());
+
+        verify(slackApi, timeout(2000)).postMessage(anyString(), eq("C_APPROVAL"), eq(CARD_TS), contains("Use the buttons again"));
+        assertEquals(1, approvalRecords.findBySubject(INT_NAME, "conv-1").size());
+
+        // And the same card does decide the request.
+        handler.handlePayload(approvePayload("U_APPROVER", value("conv-1")));
+        verify(conversationService, times(2)).resumeConversation(eq("conv-1"), any(), any());
+    }
+
+    @Test
+    void resumeDroppedWhileTheEngineStillSettlesIt_isNotCalledResolved() throws Exception {
+        bindIntegration(integrationWith(INT_NAME, "U_APPROVER", "s"));
+        when(slackApi.updateMessage(any(), any(), any(), any(), any())).thenReturn(true);
+        var engine = acceptedResume();
+        handler.handlePayload(approvePayload("U_APPROVER", value("conv-1")));
+
+        // A resume that lost its cluster lease is reported before its pause is put
+        // back.
+        doReturn(conversationSnapshot(ConversationState.IN_PROGRESS, PAUSED_AT)).when(conversationService).getConversationMemorySnapshot("conv-1");
+        dropped(engine.get());
+
+        verify(slackApi, timeout(2000)).updateMessage(anyString(), eq("C_APPROVAL"), eq(CARD_TS), contains("Not applied"), any());
+        verify(slackApi, never()).updateMessage(any(), any(), any(), contains("already been resolved"), any());
+    }
+
+    @Test
+    void resumeDroppedBecauseTheConversationEnded_isCalledResolved() throws Exception {
+        bindIntegration(integrationWith(INT_NAME, "U_APPROVER", "s"));
+        when(slackApi.updateMessage(any(), any(), any(), any(), any())).thenReturn(true);
+        var engine = acceptedResume();
+        handler.handlePayload(approvePayload("U_APPROVER", value("conv-1")));
+
+        doReturn(conversationSnapshot(ConversationState.ENDED, null)).when(conversationService).getConversationMemorySnapshot("conv-1");
+        dropped(engine.get());
+
+        verify(slackApi, timeout(2000)).updateMessage(anyString(), eq("C_APPROVAL"), eq(CARD_TS), contains("already been resolved"), any());
+        verify(slackApi, never()).updateMessage(any(), any(), any(), contains("Not applied"), any());
+    }
+
+    /**
+     * The engine accepts the resume; the reference holds what it was given to
+     * answer.
+     */
+    private AtomicReference<IConversationService.ConversationResponseHandler> acceptedResume() throws Exception {
+        var responseHandler = new AtomicReference<IConversationService.ConversationResponseHandler>();
+        doAnswer(inv -> {
+            responseHandler.set(inv.getArgument(2));
+            return null;
+        }).when(conversationService).resumeConversation(eq("conv-1"), any(), any());
+        return responseHandler;
+    }
+
+    /** What the engine does with a resume it accepted and then could not run. */
+    private static void dropped(IConversationService.ConversationResponseHandler responseHandler) {
+        if (responseHandler != null) {
+            responseHandler.onSkipped(new SimpleConversationMemorySnapshot());
+        }
     }
 
     // ─── Group routing + idempotency (H3) ───
@@ -449,6 +655,7 @@ class SlackInteractivityHandlerTest {
         // resumeDiscussion signals a non-paused group with a CHECKED
         // GroupDiscussionException — it must be treated as already-resolved, not a
         // generic failure (no warn-spam, no live buttons left behind).
+        groupResumedAfterTheCheck("gc-7");
         doThrow(new GroupDiscussionException("Group conversation is not awaiting approval"))
                 .when(groupConversationService).resumeDiscussion(eq("gc-7"), any(), isNull());
 
@@ -463,6 +670,7 @@ class SlackInteractivityHandlerTest {
     @Test
     void groupDoubleClick_casLost_noErrorSpam() throws Exception {
         bindIntegration(integrationWith(INT_NAME, "U_APPROVER", "s"));
+        groupResumedAfterTheCheck("gc-7");
         doThrow(new IResourceStore.ResourceModifiedException("CAS lost"))
                 .when(groupConversationService).resumeDiscussion(eq("gc-7"), any(), isNull());
 
@@ -648,7 +856,7 @@ class SlackInteractivityHandlerTest {
 
         // The card posted for the current pause does resolve it.
         handler.handlePayload(approvePayload("U_APPROVER", value("conv-1")));
-        verify(conversationService).resumeConversation(eq("conv-1"), any(), isNull());
+        verify(conversationService).resumeConversation(eq("conv-1"), any(), notNull());
     }
 
     @Test

@@ -258,7 +258,7 @@ final class HiddenStylesheetRules {
                 return FilterResult.CONTINUE;
             }
         }, doc.body() == null ? doc : doc.body());
-        hidden.forEach(Element::remove);
+        HtmlNodes.removeAll(hidden);
         return hidden.size();
     }
 
