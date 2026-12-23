@@ -26,3 +26,29 @@ reference was meant. A conversation *start* already answers by audience; a turn 
 - A failure that names no vault reference is unchanged.
 
 **Files:** [`RestrictedTaskErrors.java`](../../src/main/java/ai/labs/eddi/engine/memory/RestrictedTaskErrors.java), [`ConfigurationDetailAudience.java`](../../src/main/java/ai/labs/eddi/engine/security/ConfigurationDetailAudience.java), [`LifecycleManager.java`](../../src/main/java/ai/labs/eddi/engine/lifecycle/internal/LifecycleManager.java), [`ConversationMemoryUtilities.java`](../../src/main/java/ai/labs/eddi/engine/memory/ConversationMemoryUtilities.java), [`RestAgentEngine.java`](../../src/main/java/ai/labs/eddi/engine/internal/RestAgentEngine.java), [`RestAgentEngineStreaming.java`](../../src/main/java/ai/labs/eddi/engine/internal/RestAgentEngineStreaming.java), [`RestConversationStore.java`](../../src/main/java/ai/labs/eddi/engine/memory/rest/RestConversationStore.java), [`McpConversationTools.java`](../../src/main/java/ai/labs/eddi/engine/mcp/McpConversationTools.java), [`GdprComplianceService.java`](../../src/main/java/ai/labs/eddi/engine/gdpr/GdprComplianceService.java), [`RestrictedTaskErrorsTest.java`](../../src/test/java/ai/labs/eddi/engine/internal/RestrictedTaskErrorsTest.java)
+
+## 🔒 fix(llm): a variable an editor can write no longer points a restricted provider (2026-12-23)
+
+**Repo:** EDDI (`fix/secret-and-provider-gaps`), [#1621](https://github.com/labsai/EDDI/issues/1621)
+
+### What changed and why
+
+The authoring check compares a configuration's text, so `"modelId": "${vars:m}"` on an administrator's Bedrock task
+passed as unchanged while an editor changed the variable, and with it the model, region or endpoint used on the
+server's own cloud identity. `ChatModelRegistry` now refuses a restricted provider with such a parameter on all three
+build paths, before the cache is consulted. The parameters are the ones `LlmProviderAuthorPolicy` already protects.
+
+- **Upgrade:** a stored configuration that does this stops building its model. A `[LLM-PROVIDER]` warning at startup
+  names each one. See the upgrade note in [Security](../security.md#llm-provider-settings-only-an-administrator-may-author).
+- A refused cascade judge fails the cascade before any step runs unless `heuristic.fallbackWhenJudgeUnavailable` is on,
+  as a refused judge `type` already does.
+
+### Decisions
+
+- **The `default` tenant counts as administrator-only while workspaces are enforced.** Every path that builds a model
+  expands short-form references in `default`; only the grant check passes another tenant, and it builds nothing. So a
+  space's variable cannot shadow it. If enforcement is unknown, the reference is refused.
+- `platform.*` is administrator-only except in a space's tenant, where the space endpoint does not reserve the prefix.
+- Not covered, and documented: template expressions such as `{vars.region}`, and restricted embedding providers.
+
+**Files:** [`RestrictedProviderPointing.java`](../../src/main/java/ai/labs/eddi/modules/llm/impl/RestrictedProviderPointing.java), [`RestrictedProviderPointingStartupCheck.java`](../../src/main/java/ai/labs/eddi/engine/security/RestrictedProviderPointingStartupCheck.java), [`LlmProviderAuthorPolicy.java`](../../src/main/java/ai/labs/eddi/engine/security/LlmProviderAuthorPolicy.java), [`ChatModelRegistry.java`](../../src/main/java/ai/labs/eddi/modules/llm/impl/ChatModelRegistry.java), [`CascadingModelExecutor.java`](../../src/main/java/ai/labs/eddi/modules/llm/impl/CascadingModelExecutor.java), [`RestrictedProviderPointingTest.java`](../../src/test/java/ai/labs/eddi/modules/llm/impl/RestrictedProviderPointingTest.java), [`RestrictedProviderPointingStartupCheckTest.java`](../../src/test/java/ai/labs/eddi/engine/security/RestrictedProviderPointingStartupCheckTest.java)

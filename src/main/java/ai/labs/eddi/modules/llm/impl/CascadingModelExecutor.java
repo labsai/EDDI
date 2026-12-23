@@ -1420,7 +1420,8 @@ class CascadingModelExecutor {
      *             heuristic is not set to stand in: a configured judge refused for
      *             that reason would otherwise leave every answer unjudged while the
      *             cascade went on — a judge stored before the refusal existed
-     *             included, so an upgrade must not turn it off quietly
+     *             included, so an upgrade must not turn it off quietly. The same
+     *             holds for a judge {@link RestrictedProviderPointing} refuses
      */
     private ChatModel buildJudgeModel(JudgeModelConfig judgeConfig, HeuristicConfig heuristicConfig, Map<String, Object> templateDataObjects,
                                       IConversationMemory memory)
@@ -1456,6 +1457,14 @@ class CascadingModelExecutor {
                 return null;
             }
             throw e;
+        } catch (RestrictedProviderPointing.SteerableException e) {
+            // As the refused type above: not a quiet loss of the judge.
+            if (heuristicConfig != null && Boolean.TRUE.equals(heuristicConfig.getFallbackWhenJudgeUnavailable())) {
+                LOGGER.warnf("Cascade judge not built: %s; scoring with the heuristic (fallbackWhenJudgeUnavailable)", e.getMessage());
+                return null;
+            }
+            throw new LifecycleException("The cascade judge was not built, so no answer could be judged: " + e.getMessage()
+                    + " Or set heuristic.fallbackWhenJudgeUnavailable=true.", e);
         } catch (Exception e) {
             LOGGER.warnf("Failed to build judge model: %s; no judge, so the answer scores 0.0 unless fallbackWhenJudgeUnavailable", e.getMessage());
             return null;

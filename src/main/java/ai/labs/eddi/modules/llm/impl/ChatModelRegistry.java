@@ -16,6 +16,7 @@ import ai.labs.eddi.modules.llm.impl.builder.OpenAiCompatibleEndpoint;
 import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.secrets.ResolvedCredentials;
 import ai.labs.eddi.secrets.SecretCapture;
+import ai.labs.eddi.engine.security.spaces.WorkspaceSettings;
 import ai.labs.eddi.secrets.SecretResolver;
 import ai.labs.eddi.secrets.VaultHostAllowlist;
 import ai.labs.eddi.secrets.VaultReferencePlacement;
@@ -198,6 +199,14 @@ public class ChatModelRegistry {
     @ConfigProperty(name = "eddi.llm.parameter-catalog.drop-rejected", defaultValue = "true")
     boolean dropRejectedParameters = true;
 
+    /**
+     * Says whether the deployment-wide variables are administrator-only; see
+     * {@link RestrictedProviderPointing}. Field-injected: a registry constructed
+     * directly (tests) has none and treats every variable as editor-writable.
+     */
+    @Inject
+    WorkspaceSettings workspaceSettings;
+
     @Inject
     ChatModelRegistry(Map<String, Provider<ILanguageModelBuilder>> languageModelApiConnectorBuilders,
             GlobalVariableResolver globalVariableResolver, SecretResolver secretResolver,
@@ -275,6 +284,15 @@ public class ChatModelRegistry {
             }
         }
         return filteredParams;
+    }
+
+    /**
+     * Refuses a restricted provider that a variable an editor can write points
+     * somewhere. On the parameters as written, before the expansion hides where a
+     * value came from, and before the cache lookup.
+     */
+    private void requireNotSteerable(String type, Map<String, String> filteredParams) throws UnsupportedLlmTaskException {
+        RestrictedProviderPointing.require(type, filteredParams, workspaceSettings != null && workspaceSettings.isEnforcing());
     }
 
     /**
@@ -449,6 +467,7 @@ public class ChatModelRegistry {
         var filteredParams = filterParams(processedParams);
         var timeoutMs = filteredParams.get(KEY_TIMEOUT);
 
+        requireNotSteerable(type, filteredParams);
         var expandedParams = expandVariables(filteredParams);
         requireGranted(type, expandedParams, access);
         var cacheKey = new ModelCacheKey(type, cacheKeyParams(type, expandedParams));
@@ -522,7 +541,9 @@ public class ChatModelRegistry {
         if (!languageModelApiConnectorBuilders.containsKey(type)) {
             throw new UnsupportedLlmTaskException(String.format("Type \"%s\" is not supported", type));
         }
-        var expandedParams = expandVariables(filterParams(processedParams));
+        var filteredParams = filterParams(processedParams);
+        requireNotSteerable(type, filteredParams);
+        var expandedParams = expandVariables(filteredParams);
         requireGranted(type, expandedParams, access);
         var resolvedParams = builderParams(expandedParams);
         ConnectionParameterGuard.rejectConnectionReferences(resolvedParams);
@@ -558,6 +579,7 @@ public class ChatModelRegistry {
             throws UnsupportedLlmTaskException {
 
         var filteredParams = filterParams(processedParams);
+        requireNotSteerable(type, filteredParams);
         var expandedParams = expandVariables(filteredParams);
         requireGranted(type, expandedParams, access);
         var cacheKey = new ModelCacheKey(type, cacheKeyParams(type, expandedParams));
