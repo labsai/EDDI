@@ -7,7 +7,7 @@
     "delegatedNotice": "Ein Mitglied eines anderen Teams hat diese Diskussion gestartet. Die Antwort geht an dieses Mitglied zurück.",
     "negotiationNotRecorded": "Nicht festgehalten, weil das Protokoll voll war: {{n}}",
     "teamHandoffs": {
-      "title": "An andere Teams übergeben",
+      "title": "An andere Teams übergeben",
       "to": "an {{team}}",
       "filed": "In deren Backlog",
       "review": "Wartet auf deren Prüfung",

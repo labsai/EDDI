@@ -7,7 +7,7 @@
     "delegatedNotice": "다른 팀의 멤버가 이 토론을 시작했습니다. 답변은 그 멤버에게 돌아갑니다.",
     "negotiationNotRecorded": "장부가 가득 차 기록되지 않은 건수: {{n}}",
     "teamHandoffs": {
-      "title": "다른 팀에 넘긴 작업",
+      "title": "다른 팀에 넘긴 작업",
       "to": "받는 팀: {{team}}",
       "filed": "상대 팀 백로그에 있음",
       "review": "상대 팀 검토 대기 중",

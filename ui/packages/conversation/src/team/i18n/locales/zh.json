@@ -7,7 +7,7 @@
     "delegatedNotice": "此讨论由另一个团队的成员发起，答案会返回给该成员。",
     "negotiationNotRecorded": "因台账已满而未记录：{{n}}",
     "teamHandoffs": {
-      "title": "移交给其他团队",
+      "title": "移交给其他团队",
       "to": "交给 {{team}}",
       "filed": "已在对方待办列表中",
       "review": "等待对方审核",
