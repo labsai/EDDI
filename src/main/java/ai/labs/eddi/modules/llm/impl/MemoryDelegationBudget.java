@@ -5,11 +5,13 @@
 package ai.labs.eddi.modules.llm.impl;
 
 import ai.labs.eddi.engine.delegation.DelegationLedger;
+import ai.labs.eddi.engine.memory.DelegationCharges;
 import ai.labs.eddi.engine.memory.IConversationMemory.IWritableConversationStep;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.IData;
 import ai.labs.eddi.engine.memory.MemoryKeys;
 import ai.labs.eddi.engine.memory.SpendReservations;
+import ai.labs.eddi.engine.memory.SpendReservations.OutstandingDelegations;
 import ai.labs.eddi.engine.memory.model.Data;
 import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.engine.security.ClientContextGuard;
@@ -99,8 +101,9 @@ final class MemoryDelegationBudget implements DelegationBudget {
      * at all gets no allowance (unbounded) and no hold.
      * <p>
      * Under a ceiling the allowance is also stored ({@link DelegationLedger}), so
-     * it outlives this turn. If it cannot be, the delegation is refused. A
-     * conversation without an id yet (its start turn) has the hold only.
+     * it outlives this turn. If it cannot be, or if those of earlier delegations
+     * cannot be read, the delegation is refused. A conversation without an id yet
+     * (its start turn) has the hold only.
      */
     @Override
     public Hold admit() {
@@ -122,15 +125,15 @@ final class MemoryDelegationBudget implements DelegationBudget {
             return Hold.NONE;
         }
         if (admitted.held().isEmpty()) {
-            return REFUSED;
+            return admitted.outstandingKnown() ? REFUSED : UNSTORED;
         }
         SpendReservations.Reservation reservation = admitted.held().get();
         DelegationLedger ledger = memory.getConversationId() != null ? DelegationLedger.installed() : null;
         if (ledger == null) {
-            return new ReservedHold(reservation, null, null);
+            return new ReservedHold(memory, reservation, null, null);
         }
         try {
-            return new ReservedHold(reservation, ledger, ledger.open(memory, reservation.amountUsd()));
+            return new ReservedHold(memory, reservation, ledger, ledger.open(memory, reservation.amountUsd()));
         } catch (RuntimeException e) {
             reservation.close();
             LOGGER.warnf("The allowance of a delegation of conversation %s could not be stored: %s", sanitize(memory.getConversationId()),
@@ -140,30 +143,34 @@ final class MemoryDelegationBudget implements DelegationBudget {
     }
 
     /** {@code held} is empty when nothing is left, or no ceiling applies. */
-    private record Admitted(boolean underCeiling, Optional<SpendReservations.Reservation> held) {
+    private record Admitted(boolean underCeiling, boolean outstandingKnown, Optional<SpendReservations.Reservation> held) {
     }
 
     private Admitted admitLocked(SpendReservations reservations, double unrecorded) {
         OptionalDouble ceiling = LlmSpendGate.effectiveCeiling(memory);
         if (!LlmSpendGate.ceilingApplies(ceiling)) {
-            return new Admitted(false, Optional.empty());
+            return new Admitted(false, true, Optional.empty());
         }
-        return new Admitted(true, reservations.reserveHeadroom(
-                () -> LlmSpendGate.conversationCost(memory) + DelegationLedger.outstanding(memory).totalUsd() + unrecorded, ceiling.getAsDouble(),
-                share));
+        OutstandingDelegations outstanding = DelegationLedger.outstanding(memory);
+        return new Admitted(true, outstanding.known(), reservations.reserveHeadroom(
+                () -> LlmSpendGate.conversationCost(memory) + outstanding.totalUsd() + unrecorded, ceiling.getAsDouble(), share));
     }
 
     /** An admitted delegation: held in this turn, and stored beyond it. */
     private static final class ReservedHold implements Hold {
+        private final IConversationMemory memory;
         private final SpendReservations.Reservation reservation;
         /** Null when the allowance is not stored. */
         private final DelegationLedger ledger;
         private final String id;
         private final double allowanceUsd;
+        private String calleeConversationId;
         private boolean messageSent;
+        private boolean finished;
         private double chargedUsd;
 
-        private ReservedHold(SpendReservations.Reservation reservation, DelegationLedger ledger, String id) {
+        private ReservedHold(IConversationMemory memory, SpendReservations.Reservation reservation, DelegationLedger ledger, String id) {
+            this.memory = memory;
             this.reservation = reservation;
             this.ledger = ledger;
             this.id = id;
@@ -182,11 +189,29 @@ final class MemoryDelegationBudget implements DelegationBudget {
 
         @Override
         public void finish(double charged) {
-            double nested = ledger != null ? ledger.finished(id, charged) : 0.0;
-            if (nested > 0.0) {
-                reservation.settle(nested);
+            if (finished) {
+                return;
+            }
+            finished = true;
+            double held = 0.0;
+            if (ledger != null) {
+                recordCharge(charged);
+                // While it is unknown what nested delegations may still cost, all of the
+                // allowance that is left could be theirs.
+                held = ledger.finished(memory, id, calleeConversationId, charged).orElse(allowanceUsd - charged);
+            }
+            if (held > 0.0) {
+                reservation.settle(held);
             } else {
                 reservation.close();
+            }
+        }
+
+        /** After the charge itself: without it, the ledger counts too much. */
+        private void recordCharge(double charged) {
+            var step = memory.getCurrentStep();
+            if (step != null && Double.isFinite(charged) && charged > 0.0) {
+                memory.getSpendReservations().exclusively(() -> DelegationCharges.record(step, id, charged));
             }
         }
 
@@ -195,7 +220,8 @@ final class MemoryDelegationBudget implements DelegationBudget {
             reservation.settle(usd);
             chargedUsd = Math.max(0.0, allowanceUsd - usd);
             if (ledger != null) {
-                ledger.letGo(id, chargedUsd, !messageSent);
+                recordCharge(chargedUsd);
+                ledger.letGo(id, !messageSent);
             }
         }
 
@@ -204,7 +230,7 @@ final class MemoryDelegationBudget implements DelegationBudget {
             if (ledger == null) {
                 return false;
             }
-            ledger.letGo(id, 0.0, !messageSent);
+            ledger.letGo(id, !messageSent);
             return true;
         }
 
@@ -217,6 +243,7 @@ final class MemoryDelegationBudget implements DelegationBudget {
 
         @Override
         public void started(String conversationId) {
+            calleeConversationId = conversationId;
             if (ledger != null) {
                 ledger.started(id, conversationId);
             }

@@ -16,6 +16,7 @@ import ai.labs.eddi.engine.delegation.PostgresDelegationAllowanceStore;
 import ai.labs.eddi.engine.memory.ConversationMemory;
 import ai.labs.eddi.engine.memory.ConversationMemoryStore;
 import ai.labs.eddi.engine.memory.ConversationMemoryUtilities;
+import ai.labs.eddi.engine.memory.DelegationCharges;
 import ai.labs.eddi.engine.memory.IConversationMemoryStore;
 import ai.labs.eddi.engine.memory.MemoryKeys;
 import ai.labs.eddi.engine.memory.model.ConversationState;
@@ -43,6 +44,7 @@ import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * A delegation is settled from what the callee's stored conversation says, so
@@ -112,8 +114,8 @@ class DelegationSettlementPersistenceTest extends MongoTestBase {
         String calleeId = conversations.storeConversationMemorySnapshot(ConversationMemoryUtilities.convertConversationMemory(callee));
         assertNotNull(calleeId);
         ledger.started(allowance, calleeId);
-        ledger.letGo(allowance, 0.05, false);
-        assertEquals(0.75, DelegationLedger.outstanding(callerTurn(callerId, 2)).totalUsd(), 1e-9, backend + ": still running");
+        ledger.letGo(allowance, false);
+        assertEquals(0.8, DelegationLedger.outstanding(callerTurn(callerId, 2)).totalUsd(), 1e-9, backend + ": still running");
 
         var next = (ConversationMemory) ConversationMemoryUtilities
                 .convertConversationMemorySnapshot(conversations.loadConversationMemorySnapshot(calleeId));
@@ -122,6 +124,126 @@ class DelegationSettlementPersistenceTest extends MongoTestBase {
         next.setConversationState(ConversationState.READY);
         conversations.storeConversationMemorySnapshot(ConversationMemoryUtilities.convertConversationMemory(next));
 
-        assertEquals(0.3, DelegationLedger.outstanding(callerTurn(callerId, 3)).totalUsd(), 1e-9, backend + ": finished");
+        assertEquals(0.35, DelegationLedger.outstanding(callerTurn(callerId, 3)).totalUsd(), 1e-9, backend + ": finished");
+    }
+
+    private static String save(IConversationMemoryStore conversations, ConversationMemory memory) throws Exception {
+        memory.setConversationState(ConversationState.READY);
+        return conversations.storeConversationMemorySnapshot(ConversationMemoryUtilities.convertConversationMemory(memory));
+    }
+
+    /** The conversation as its next turn finds it. */
+    private static ConversationMemory load(IConversationMemoryStore conversations, String id) throws Exception {
+        var memory = (ConversationMemory) ConversationMemoryUtilities
+                .convertConversationMemorySnapshot(conversations.loadConversationMemorySnapshot(id));
+        memory.startNextStep();
+        return memory;
+    }
+
+    private static void charge(ConversationMemory memory, String allowance, double usd) {
+        memory.getCurrentStep().storeData(new Data<>(MemoryKeys.AUDIT_DELEGATED_COST, usd));
+        DelegationCharges.record(memory.getCurrentStep(), allowance, usd);
+    }
+
+    private static double outstanding(IConversationMemoryStore conversations, String id) throws Exception {
+        return DelegationLedger.outstanding(load(conversations, id)).totalUsd();
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("conversationStores")
+    @DisplayName("a finished delegation counts until the caller is stored with its charge, then its record goes")
+    void countsUntilTheChargeIsStored(String backend, Supplier<IConversationMemoryStore> conversationStore,
+                                      Supplier<IDelegationAllowanceStore> allowanceStore)
+            throws Exception {
+        IConversationMemoryStore conversations = conversationStore.get();
+        IDelegationAllowanceStore allowances = allowanceStore.get();
+        var ledger = new DelegationLedger(allowances, conversations, Duration.ofHours(1), Clock.systemUTC());
+        DelegationLedger.install(ledger);
+        String callerId = save(conversations, new ConversationMemory("agent-a", 1, "user-1"));
+
+        ConversationMemory refused = load(conversations, callerId);
+        String first = ledger.open(refused, 0.8);
+        ledger.started(first, "gone");
+        charge(refused, first, 0.3);
+        ledger.finished(refused, first, "gone", 0.3);
+        assertEquals(0.3, outstanding(conversations, callerId), 1e-9, backend + ": the turn that charged it was not stored");
+
+        ConversationMemory stored = load(conversations, callerId);
+        String second = ledger.open(stored, 0.5);
+        charge(stored, second, 0.2);
+        ledger.finished(stored, second, "gone", 0.2);
+        save(conversations, stored);
+        assertEquals(2, allowances.findByCaller(callerId).size());
+        assertEquals(0.3, outstanding(conversations, callerId), 1e-9, backend + ": only what the steps do not carry");
+        assertEquals(1, allowances.findByCaller(callerId).size(), backend + ": the charged record is gone");
+
+        ConversationMemory third = load(conversations, callerId);
+        String last = ledger.open(third, 0.4);
+        charge(third, last, 0.1);
+        ledger.finished(third, last, "gone", 0.1);
+        var snapshot = ConversationMemoryUtilities.convertConversationMemory(third);
+        conversations.storeConversationMemorySnapshot(snapshot);
+        DelegationLedger.callerStored(third, snapshot);
+        assertTrue(allowances.find(last).isEmpty(), backend + ": removed with the store");
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("conversationStores")
+    @DisplayName("a callee deleted before the caller stored its charge is not counted twice")
+    void settledBeforeTheCharge(String backend, Supplier<IConversationMemoryStore> conversationStore,
+                                Supplier<IDelegationAllowanceStore> allowanceStore)
+            throws Exception {
+        IConversationMemoryStore conversations = conversationStore.get();
+        var ledger = new DelegationLedger(allowanceStore.get(), conversations, Duration.ofHours(1), Clock.systemUTC());
+        DelegationLedger.install(ledger);
+        String callerId = save(conversations, new ConversationMemory("agent-a", 1, "user-1"));
+        ConversationMemory caller = load(conversations, callerId);
+        String allowance = ledger.open(caller, 0.8);
+        var callee = new ConversationMemory("agent-b", 1, "user-1");
+        callee.startNextStep();
+        step(callee, allowance, 0.5);
+        String calleeId = save(conversations, callee);
+        ledger.started(allowance, calleeId);
+
+        ledger.conversationDeleted(calleeId);
+        assertEquals(0.5, outstanding(conversations, callerId), 1e-9, backend + ": settled, nothing charged yet");
+        charge(caller, allowance, 0.3);
+        ledger.letGo(allowance, true);
+        save(conversations, caller);
+
+        assertEquals(0.2, outstanding(conversations, callerId), 1e-9, backend + ": 0.3 of the 0.5 is on the caller's steps");
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("conversationStores")
+    @DisplayName("a deleted callee's open delegation counts for the caller until it is done")
+    void deletedCalleeWithAnOpenDelegation(String backend, Supplier<IConversationMemoryStore> conversationStore,
+                                           Supplier<IDelegationAllowanceStore> allowanceStore)
+            throws Exception {
+        IConversationMemoryStore conversations = conversationStore.get();
+        IDelegationAllowanceStore allowances = allowanceStore.get();
+        var ledger = new DelegationLedger(allowances, conversations, Duration.ofHours(1), Clock.systemUTC());
+        DelegationLedger.install(ledger);
+        String callerId = save(conversations, new ConversationMemory("agent-a", 1, "user-1"));
+        String outer = ledger.open(load(conversations, callerId), 0.8);
+        String calleeId = save(conversations, new ConversationMemory("agent-b", 1, "user-1"));
+        ConversationMemory callee = load(conversations, calleeId);
+        step(callee, outer, 0.1);
+        String inner = ledger.open(callee, 0.6);
+        String nestedId = save(conversations, new ConversationMemory("agent-c", 1, "user-1"));
+        ledger.started(inner, nestedId);
+        charge(callee, inner, 0.05);
+        save(conversations, callee);
+        ledger.started(outer, calleeId);
+
+        ledger.conversationDeleted(calleeId);
+        conversations.deleteConversationMemorySnapshot(calleeId);
+        assertEquals(0.1 + 0.05 + 0.55, outstanding(conversations, callerId), 1e-9, backend + ": the nested one can still spend");
+
+        ConversationMemory nested = load(conversations, nestedId);
+        step(nested, inner, 0.2);
+        save(conversations, nested);
+        assertEquals(0.1 + 0.2, outstanding(conversations, callerId), 1e-9, backend + ": it spent 0.2");
+        assertTrue(allowances.find(inner).isEmpty());
     }
 }

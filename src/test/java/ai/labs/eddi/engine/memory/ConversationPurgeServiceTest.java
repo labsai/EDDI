@@ -86,11 +86,7 @@ class ConversationPurgeServiceTest {
         service.delegationLedger = ledgers;
 
         doThrow(new IllegalStateException("store down")).when(ledger).conversationDeleted(CONVERSATION_ID);
-        try {
-            service.purgeAgentTestConversation(CONVERSATION_ID, RUN_ID);
-        } catch (Exception expected) {
-            // reported to the caller; what matters is that the snapshot stays
-        }
+        assertThrows(IResourceStore.ResourceStoreException.class, () -> service.purgeAgentTestConversation(CONVERSATION_ID, RUN_ID));
         verify(memoryStore, never()).deleteConversationMemorySnapshot(anyString());
 
         doNothing().when(ledger).conversationDeleted(CONVERSATION_ID);

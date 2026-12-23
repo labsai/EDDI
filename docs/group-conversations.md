@@ -1811,17 +1811,21 @@ what the start turn spent is subtracted before the message turn is sent. A messa
 that is skipped on a continued conversation is not charged.
 
 **Outstanding allowances.** Under a ceiling, each delegation's allowance is stored (`delegation_allowances`,
-MongoDB collection or PostgreSQL table) when it is admitted, and the record is deleted once the callee has finished
-and its spend is charged back. While the record exists it counts against the caller's ceiling — for the caller's
-next model rounds, for its later turns, and for whoever delegated to the caller:
+MongoDB collection or PostgreSQL table) when it is admitted, and the record is deleted once the caller's stored
+conversation carries the whole charge (its steps note which delegation was charged how much,
+`audit:delegation_charges`). Until then, what those steps do not carry counts against the caller's ceiling — for the
+caller's next model rounds, for its later turns, and for whoever delegated to the caller:
 
 - **Timed out, or paused for approval** (`AWAITING_HUMAN`). The caller is charged what the callee has recorded, and
   the rest of the allowance stays outstanding. Once the callee's turn has finished — late, or after a reviewer
   resumed it — only what it really spent counts, from the caller's next turn on. That amount stays with the
   record rather than in `audit:delegated_cost`, so the ceiling counts it but the conversation's reported cost does
   not. A delegated turn whose write was never confirmed (`outcome_unknown`, `store_failure`) is treated as a pause.
+- **The caller's turn is not stored** (its write was refused, or its node died after the callee had answered). The
+  charge is lost with the turn, and the record counts what the callee spent.
 - **Nested.** What the callee's own delegations may still cost is counted into the callee's delegation. When the
-  callee returns while one of them is open, the caller keeps holding that part.
+  callee returns while one of them is open, the caller keeps holding that part; while that cannot be read, it holds
+  the rest of the allowance.
 - **Cut off by the tool's own timeout** (`defaultToolTimeoutMs` or a `toolTimeoutsMs` entry shorter than
   `delegationTimeoutSeconds`). Nothing is charged to the caller's step, which may already have been stored; the
   record accounts for the whole delegation.
@@ -1832,8 +1836,15 @@ next model rounds, for its later turns, and for whoever delegated to the caller:
 A start turn that pauses is reported as `PAUSED_FOR_APPROVAL` with the conversation id, and the message is not sent — also when the start used up the whole allowance. A start that fails without returning a conversation (its memory or descriptor could not be stored after the start turn ran) leaves the whole allowance outstanding until it expires, since its spend cannot be read; a start refused before it ran (agent not ready, processing restricted, quota, capacity, shutting down) releases it. A continued conversation whose message is refused before it runs is charged nothing.
 
 If the allowance cannot be stored, the delegation is refused. A conversation without a ceiling stores nothing. The
-records hold conversation ids and amounts; deleting a conversation, or erasing its user, deletes those of its own
-delegations and settles those of delegations to it.
+records hold conversation ids and amounts. Deleting a conversation, or erasing its user, deletes those of its own
+delegations and settles those of delegations to it at what it spent; if that cannot be read, the conversation is kept
+for a retry. When a deleted callee still has a delegation of its own open, that record is kept without the deleted
+conversation's id until its cost is final, since the original caller counts it.
+
+If the stored allowances cannot be read, a conversation under a ceiling makes no paid call: the task serves its
+fallback answer (`llm:spend_refused:<taskId>` with `reason: delegation_accounting_unavailable`), a running tool loop
+stops, and delegations are refused. A read that fails at once is tried a second time first; after that the store is
+asked again after 5 seconds. Conversations without a ceiling are not affected.
 
 **Known limits of the ceiling.**
 
@@ -1843,10 +1854,8 @@ delegations and settles those of delegations to it.
   `eddi.delegation.allowance-ttl` above the longest turn you expect.
 - Delegations made by a conversation's start turn (`CONVERSATION_START`) are held for that turn only: the
   conversation has no id yet to store an allowance under.
-- If the store cannot be read, model calls go on without counting earlier turns' delegations (a warning is logged);
-  the read is tried again after 5 seconds.
-- If the store fails twice in a row while a finished delegation is being recorded, later turns count what it cost a
-  second time (a warning is logged), which errs toward stopping early.
+- If a callee's own turn is not stored although it answered, what its finished delegations cost can count twice for
+  the original caller, which errs toward stopping early.
 - The charge-back of a continued conversation is the growth of its total between the ownership check and the turn's
   answer, so a turn another client ran on it in between is charged too, which errs toward stopping early.
 

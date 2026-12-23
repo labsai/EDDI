@@ -12,6 +12,7 @@ import ai.labs.eddi.engine.alerts.TurnOutcome;
 import ai.labs.eddi.engine.alerts.model.ErrorKind;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.api.IConversationService.ConversationNotFoundException;
+import ai.labs.eddi.engine.delegation.DelegationLedger;
 import ai.labs.eddi.engine.lifecycle.IConversation;
 import ai.labs.eddi.engine.lifecycle.exceptions.LifecycleException;
 import ai.labs.eddi.engine.memory.ConcurrentConversationModificationException;
@@ -2407,6 +2408,7 @@ class ConversationStepRunner {
             requireWithinDocumentLimit(memorySnapshot);
         }
         var conversationId = conversationMemoryStore.storeConversationMemorySnapshot(memorySnapshot);
+        DelegationLedger.callerStored(conversationMemory, memorySnapshot);
         // The store stamped the revision it created. Carry it back so a second write
         // from this same live memory (a start turn that stores and is then stored
         // again, a resume that commits twice) presents the revision it just created
@@ -2528,6 +2530,7 @@ class ConversationStepRunner {
             if (onStored != null) {
                 onStored.run();
             }
+            DelegationLedger.callerStored(conversationMemory, memorySnapshot);
             // A resumed turn's long-term writes (A5).
             if (runDeferredWork(conversationMemory)) {
                 clearOwedMarkers(conversationMemory, environment);

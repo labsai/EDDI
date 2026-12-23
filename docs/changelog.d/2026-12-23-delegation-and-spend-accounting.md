@@ -34,14 +34,16 @@
 ### What changed
 
 - Under a cost ceiling, `converse_with_agent` and `create_sub_agent` now store each delegation's allowance
-  (`DelegationLedger`, collection/table `delegation_allowances`) and delete it once the callee is charged. One that is
-  left — a timeout, a pause, a tool cut off by its own timeout, a dead node — counts against the caller's ceiling in
+  (`DelegationLedger`, collection/table `delegation_allowances`) and delete it once the caller is stored with the
+  charge. One that is left — a timeout, a pause, a tool cut off by its own timeout, a dead node, a caller's turn that
+  could not be stored — counts against the caller's ceiling in
   its later turns: at the allowance while the callee can still spend, then at what the callee's stored steps cost.
 - The tool loop's check between model rounds counts allowances that are still held.
 - A callee's own open delegations are counted into the caller's.
 - New `dynamicAgents.delegationBudgetShare` (default `0.8`) and `eddi.delegation.allowance-ttl` (default `1h`).
 - Deleting a conversation, or erasing its user, deletes the records of its delegations and settles those of
-  delegations to it.
+  delegations to it at what it spent. If that cannot be read, the conversation is kept for a retry. A delegation the
+  deleted one still had open keeps its record, without the deleted id, until its cost is final.
 - Docs: [Cost ceilings across delegations](../group-conversations.md#cost-ceilings-across-delegations).
 
 ### Behaviour change
@@ -50,6 +52,9 @@ A delegate used to be handed everything the caller had left under its ceiling; i
 of it handed out, counting a held allowance would end the caller's turn after every timeout. `1.0` restores the old
 split. Conversations without a ceiling behave as before and store nothing.
 
+While the stored allowances cannot be read, a conversation under a ceiling makes no paid call (refusal reason
+`delegation_accounting_unavailable`).
+
 ### Design decisions
 
 - **The callee does not report.** Its turns carry the record's id (reserved context `delegationAllowanceId`), and the
@@ -57,6 +62,11 @@ split. Conversations without a ceiling behave as before and store nothing.
   a crash cannot separate the two, and turns other clients run on that conversation are not counted.
 - Late spend stays with the record instead of being written into the caller's steps from another turn, so the ceiling
   counts it while the conversation's reported cost does not.
-- If the allowance cannot be stored the delegation is refused; if stored ones cannot be read, model calls go on. A
-  failed read is not repeated for 5 seconds and never made under the lock the turn's parallel tool calls share.
-- A finished delegation whose record cannot be removed is tried once more, so one failed write does not count twice.
+- **The caller's steps say what was charged** (`audit:delegation_charges`, allowance id to dollars), in the same write
+  as the charge. The record holds only what the callee cost in all, so a turn that was never stored charged nothing, a
+  record that could not be removed is not counted twice, and settling a record cannot use an outdated charge. After the
+  caller is stored the record is removed; if that fails, the caller's next turn removes it.
+- If the allowance cannot be stored the delegation is refused; if stored ones cannot be read, paid calls are refused
+  too, since a ceiling that forgets spend is none. The allowances live in the same database as the conversation, so
+  this adds few new failures. A read that fails within a second is repeated once; after that the store is asked again
+  after 5 seconds, and never under the lock the turn's parallel tool calls share.

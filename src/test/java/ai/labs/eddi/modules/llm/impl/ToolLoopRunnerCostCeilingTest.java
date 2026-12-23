@@ -4,9 +4,13 @@
  */
 package ai.labs.eddi.modules.llm.impl;
 
+import ai.labs.eddi.engine.delegation.DelegationLedger;
+import ai.labs.eddi.engine.delegation.DelegationStoreException;
+import ai.labs.eddi.engine.delegation.IDelegationAllowanceStore;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.IConversationMemory.IConversationStepStack;
 import ai.labs.eddi.engine.memory.IConversationMemory.IWritableConversationStep;
+import ai.labs.eddi.engine.memory.IConversationMemoryStore;
 import ai.labs.eddi.engine.memory.IData;
 import ai.labs.eddi.engine.memory.MemoryKeys;
 import ai.labs.eddi.engine.memory.SpendReservations;
@@ -33,6 +37,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.time.Clock;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -176,6 +182,27 @@ class ToolLoopRunnerCostCeilingTest {
         run(memory);
 
         assertEquals(1, modelCalls, "$0.01 spent and $0.015 held reach $0.025");
+    }
+
+    @Test
+    @DisplayName("earlier delegations cannot be read: the loop stops under a ceiling, and runs on without one")
+    void unreadableDelegations() throws Exception {
+        var allowances = mock(IDelegationAllowanceStore.class);
+        when(allowances.findByCaller(anyString())).thenThrow(new DelegationStoreException("down", null));
+        DelegationLedger.install(new DelegationLedger(allowances, mock(IConversationMemoryStore.class), Duration.ofHours(1), Clock.systemUTC()));
+        try {
+            IConversationMemory capped = memory(1.0);
+            when(capped.getSpendReservations()).thenReturn(new SpendReservations());
+            var result = run(capped);
+            assertEquals(1, modelCalls);
+            assertEquals(ToolLoopRunner.costUnknownMessage(), result.response());
+
+            modelCalls = 0;
+            run(memory(null));
+            assertEquals(10, modelCalls);
+        } finally {
+            DelegationLedger.install(null);
+        }
     }
 
     @Test

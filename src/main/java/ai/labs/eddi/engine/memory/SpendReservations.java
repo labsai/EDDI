@@ -6,8 +6,10 @@ package ai.labs.eddi.engine.memory;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.DoubleSupplier;
 import java.util.function.Supplier;
 
@@ -50,6 +52,10 @@ public final class SpendReservations {
     private double heldForDelegationsUsd;
     private int openDelegations;
     private OutstandingDelegations outstandingDelegations;
+    /**
+     * Delegations this turn has charged in full; see {@link #delegationCharged}.
+     */
+    private final Set<String> chargedDelegations = new HashSet<>();
     /** Until when a failed read of them is not repeated; null: none failed. */
     private Instant outstandingPausedUntil;
     /**
@@ -69,6 +75,12 @@ public final class SpendReservations {
      */
     public record OutstandingDelegations(double beforeThisTurnUsd, double thisTurnUsd) {
         public static final OutstandingDelegations NONE = new OutstandingDelegations(0.0, 0.0);
+        /** They could not be read: more than any ceiling allows. */
+        public static final OutstandingDelegations UNKNOWN = new OutstandingDelegations(Double.POSITIVE_INFINITY, 0.0);
+
+        public boolean known() {
+            return Double.isFinite(totalUsd());
+        }
 
         public double totalUsd() {
             return beforeThisTurnUsd + thisTurnUsd;
@@ -89,6 +101,25 @@ public final class SpendReservations {
 
     public synchronized boolean outstandingReadsPaused(Instant now) {
         return outstandingPausedUntil != null && now.isBefore(outstandingPausedUntil);
+    }
+
+    /**
+     * Notes that nothing of delegation {@code id} is left to count once the
+     * conversation is stored with its charge.
+     */
+    public synchronized void delegationCharged(String id) {
+        chargedDelegations.add(id);
+    }
+
+    /** Takes those of {@code stored} noted by {@link #delegationCharged}. */
+    public synchronized List<String> takeChargedDelegations(Set<String> stored) {
+        List<String> taken = chargedDelegations.stream().filter(stored::contains).toList();
+        taken.forEach(chargedDelegations::remove);
+        return taken;
+    }
+
+    public synchronized boolean hasChargedDelegations() {
+        return !chargedDelegations.isEmpty();
     }
 
     /** Remembers {@code found} unless a read finished before; returns the first. */

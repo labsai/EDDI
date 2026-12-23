@@ -44,6 +44,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -59,6 +60,7 @@ import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -128,6 +130,20 @@ class DelegationAllowanceAcrossTurnsTest {
         return memory;
     }
 
+    /** The caller's next turn after its last one was stored. */
+    private static ConversationMemory next(ConversationMemory caller) {
+        var memory = (ConversationMemory) ConversationMemoryUtilities
+                .convertConversationMemorySnapshot(ConversationMemoryUtilities.convertConversationMemory(caller));
+        memory.startNextStep();
+        memory.setConversationCostCeilingUsd(1.0);
+        return memory;
+    }
+
+    /** What the engine does once the caller's turn is stored. */
+    private static void store(ConversationMemory caller) {
+        DelegationLedger.callerStored(caller, ConversationMemoryUtilities.convertConversationMemory(caller));
+    }
+
     private static double left(ConversationMemory memory) {
         return new MemoryDelegationBudget(memory).remainingUsd().getAsDouble();
     }
@@ -182,25 +198,27 @@ class DelegationAllowanceAcrossTurnsTest {
         ConversationMemory running = new ConversationMemory(CALLEE, "agent-b", 1, "user-1");
         step(running, context, 0.1);
         stored.put(CALLEE, ConversationMemoryUtilities.convertConversationMemory(running));
-        assertEquals(0.3, left(turn(2)), 1e-9, "0.7 outstanding (the 0.1 charged is not in this test's reloaded memory)");
+        assertEquals(0.2, left(next(first)), 1e-9, "0.1 charged, 0.7 outstanding");
 
         calleeRan(CALLEE, context, 0.1, 0.25, ConversationState.READY);
-        assertEquals(0.75, left(turn(3)), 1e-9, "0.35 spent, 0.1 of it charged before");
+        assertEquals(0.65, left(next(first)), 1e-9, "0.35 spent, 0.1 of it charged before");
 
         stored.clear();
-        assertEquals(0.75, left(turn(4)), 1e-9, "settled: the callee is not read again");
+        assertEquals(0.65, left(next(first)), 1e-9, "settled: the callee is not read again");
+        assertEquals(0.65, left(turn(2)), 1e-9, "also when the turn that charged the 0.1 was never stored");
     }
 
     @Test
     @DisplayName("a paused callee keeps its allowance past the expiry, and is counted at its spend after the resume")
     void pausedThenResumed() {
-        Map<String, Context> context = timedOut(turn(1), CALLEE, 0.1);
+        ConversationMemory first = turn(1);
+        Map<String, Context> context = timedOut(first, CALLEE, 0.1);
         calleeRan(CALLEE, context, 0.0, 0.1, ConversationState.AWAITING_HUMAN);
         now = now.plus(TTL.multipliedBy(48));
-        assertEquals(0.3, left(turn(2)), 1e-9);
+        assertEquals(0.2, left(next(first)), 1e-9);
 
         calleeRan(CALLEE, context, 0.0, 0.5, ConversationState.READY);
-        assertEquals(0.6, left(turn(3)), 1e-9);
+        assertEquals(0.5, left(next(first)), 1e-9);
     }
 
     @Test
@@ -299,14 +317,15 @@ class DelegationAllowanceAcrossTurnsTest {
         hold.finish(0.1);
 
         assertEquals(1.0 - 0.1 - 0.64, left(caller), 1e-9, "this turn");
-        assertEquals(1.0 - 0.64, left(turn(2)), 1e-9, "a later turn (without this turn's charge)");
+        assertEquals(1.0 - 0.1 - 0.64, left(next(caller)), 1e-9, "a later turn");
+        assertEquals(1.0 - 0.1 - 0.64, left(turn(2)), 1e-9, "a later turn when this one was never stored");
 
         calleeRan(NESTED, nestedContext, 0.0, 0.3, ConversationState.READY);
-        assertEquals(1.0 - 0.3, left(turn(3)), 1e-9, "settled at what the nested callee spent");
+        assertEquals(1.0 - 0.1 - 0.3, left(next(caller)), 1e-9, "settled at what the nested callee spent");
     }
 
     @Test
-    @DisplayName("a finished delegation leaves no record")
+    @DisplayName("a finished delegation leaves no record once the caller's turn is stored")
     void finishedLeavesNothing() {
         ConversationMemory caller = turn(1);
         var budget = new MemoryDelegationBudget(caller, 0.8);
@@ -314,8 +333,11 @@ class DelegationAllowanceAcrossTurnsTest {
         assertEquals(1, store.rows().size());
         budget.charge(0.3);
         hold.finish(0.3);
-        assertTrue(store.rows().isEmpty());
         assertEquals(0.7, left(caller), 1e-9);
+        assertEquals(1, store.rows().size());
+        store(caller);
+        assertTrue(store.rows().isEmpty());
+        assertEquals(0.7, left(next(caller)), 1e-9);
     }
 
     @Test
@@ -368,6 +390,7 @@ class DelegationAllowanceAcrossTurnsTest {
         ConversationMemory caller = turn(1);
         tool(caller).converseWithAgent("agent-b", "hello", null);
         assertEquals(0.75, left(caller), 1e-9);
+        store(caller);
         assertTrue(store.rows().isEmpty());
     }
 
@@ -424,6 +447,7 @@ class DelegationAllowanceAcrossTurnsTest {
         creator(caller).createSubAgent("helper", "You help.", null, null, "hello", false);
 
         assertEquals(0.75, left(caller), 1e-9);
+        store(caller);
         assertTrue(store.rows().isEmpty());
     }
 
@@ -461,11 +485,12 @@ class DelegationAllowanceAcrossTurnsTest {
         verify(service, never()).startConversation(any(), anyString(), any(), anyMap());
         assertEquals(0.0, caller.getSpendReservations().heldUsd());
         store.down = false;
+        now = now.plusSeconds(5);
         assertTrue(new MemoryDelegationBudget(caller).admit().allowance().getAsDouble() > 0.0);
     }
 
     @Test
-    @DisplayName("a failed read of earlier delegations is not repeated at once, never made under the turn's monitor, and tried again later")
+    @DisplayName("a failed read of earlier delegations refuses capped spending, is not repeated at once, never made under the turn's monitor, and tried again later")
     void failedReadsDoNotStallTheTurn() {
         timedOut(turn(1), CALLEE, 0.1);
         ConversationMemory caller = turn(2);
@@ -484,28 +509,56 @@ class DelegationAllowanceAcrossTurnsTest {
 
         store.down = true;
         for (int i = 0; i < 3; i++) {
-            gate.admit(caller, 0.0, 0.0).close();
-            assertEquals(1.0, left(caller), 1e-9);
+            var refused = gate.admit(caller, 0.0, 0.0);
+            assertFalse(refused.allowed());
+            assertEquals(LlmSpendGate.REASON_DELEGATION_ACCOUNTING_UNAVAILABLE, refused.refusal().reason());
+            assertEquals(LlmSpendGate.REASON_DELEGATION_ACCOUNTING_UNAVAILABLE, gate.check(caller).reason());
+            assertEquals(LlmSpendGate.REASON_DELEGATION_ACCOUNTING_UNAVAILABLE, LoopSideCallSpend.refusal(caller, null, 0.0));
+            assertEquals(0.0, left(caller));
+            assertTrue(new MemoryDelegationBudget(caller).admit().storeUnavailable());
         }
-        assertEquals(1, reads.get());
+        assertEquals(2, reads.get(), "asked, and once more");
         // the pause ends while the next caller waits for the monitor
         now = now.plusSeconds(60);
-        assertEquals(0.0, caller.getSpendReservations().computeExclusively(() -> DelegationLedger.outstanding(caller).totalUsd()));
+        assertFalse(caller.getSpendReservations().computeExclusively(() -> DelegationLedger.outstanding(caller).known()));
         assertEquals(0, underMonitor.get());
 
         store.down = false;
-        assertEquals(0.3, left(caller), 1e-9, "1.0 less what the running callee still holds");
-        assertEquals(2, reads.get());
+        assertEquals(0.2, left(caller), 1e-9, "1.0 less what the running callee still holds");
+        assertTrue(gate.admit(caller, 0.0, 0.0).allowed());
+        assertEquals(3, reads.get());
         assertEquals(0, underMonitor.get());
     }
 
     @Test
-    @DisplayName("a store that fails once while a delegation is finished does not make later turns count it twice")
-    void finishIsTriedOnceMore() {
-        for (String broken : List.of("findByParent", "delete")) {
-            var failed = new AtomicBoolean();
+    @DisplayName("a read that fails once refuses nothing; one that failed slowly is not repeated at once")
+    void oneFailedRead() {
+        timedOut(turn(1), CALLEE, 0.0);
+        for (Duration took : List.of(Duration.ofMillis(20), Duration.ofSeconds(30))) {
+            var reads = new AtomicInteger();
+            var flaky = mock(IDelegationAllowanceStore.class, delegatesTo(store));
+            doAnswer(call -> {
+                if (reads.incrementAndGet() == 1) {
+                    now = now.plus(took);
+                    throw new DelegationStoreException("blip", null);
+                }
+                return store.findByCaller(call.getArgument(0));
+            }).when(flaky).findByCaller(anyString());
+            DelegationLedger.install(ledger(flaky));
+            boolean quick = took.toMillis() < 1000;
+
+            assertEquals(quick ? 0.2 : 0.0, left(turn(2)), 1e-9, took.toString());
+            assertEquals(quick ? 2 : 1, reads.get(), took.toString());
+        }
+    }
+
+    @Test
+    @DisplayName("a store that fails while a finished delegation is recorded does not make later turns count it twice")
+    void failuresWhileFinishing() {
+        for (String broken : List.of("findByParent", "finish", "delete")) {
+            var down = new AtomicBoolean(true);
             var flaky = mock(IDelegationAllowanceStore.class, call -> {
-                if (call.getMethod().getName().equals(broken) && failed.compareAndSet(false, true)) {
+                if (down.get() && call.getMethod().getName().equals(broken)) {
                     throw new DelegationStoreException("blip", null);
                 }
                 return delegatesTo(store).answer(call);
@@ -518,10 +571,214 @@ class DelegationAllowanceAcrossTurnsTest {
             calleeRan(CALLEE, marked(hold), 0.0, 0.3, ConversationState.READY);
             budget.charge(0.3);
             hold.finish(0.3);
+            store(caller);
+            down.set(false);
 
-            assertTrue(failed.get(), broken);
-            assertEquals(1.0, left(turn(2)), 1e-9, broken + ": nothing beyond what the caller's own steps carry");
+            assertEquals("finish".equals(broken) ? 0 : 1, store.rows().size(), broken);
+            assertEquals(0.7, left(next(caller)), 1e-9, broken + ": nothing beyond what the caller's own steps carry");
             assertTrue(store.rows().isEmpty(), broken);
+        }
+    }
+
+    @Test
+    @DisplayName("a finished delegation whose charge was never stored with the caller still counts")
+    void callerTurnNotStored() {
+        ConversationMemory lost = turn(1);
+        var budget = new MemoryDelegationBudget(lost, 0.8);
+        var hold = budget.admit();
+        hold.started(CALLEE);
+        hold.messageSent();
+        budget.charge(0.3);
+        hold.finish(0.3);
+
+        assertEquals(0.7, left(turn(1)), 1e-9, "the next turn starts from the conversation as it was before");
+        assertEquals(0.7, left(turn(2)), 1e-9);
+        ledger.conversationDeleted(CALLER);
+        assertTrue(store.rows().isEmpty());
+    }
+
+    @Test
+    @DisplayName("a charged step that is undone and then dropped is neither counted twice nor forgotten")
+    void undoneCharge() {
+        ConversationMemory caller = turn(1);
+        var budget = new MemoryDelegationBudget(caller, 0.8);
+        var hold = budget.admit();
+        budget.charge(0.3);
+        hold.finish(0.3);
+        // stored, but the node died before it removed the record
+        caller.undoLastStep();
+        assertEquals(1, store.rows().size());
+        assertEquals(0.7, left(next(caller)), 1e-9);
+        assertTrue(store.rows().isEmpty());
+    }
+
+    /** A caller whose finished callee left a delegation of its own open. */
+    private record Chain(ConversationMemory caller, DelegationBudget.Hold hold, ConversationMemory callee, Map<String, Context> nestedContext) {
+    }
+
+    /**
+     * 0.8 handed to the callee, which spends 0.1 and hands on 0.7 to one that runs.
+     */
+    private Chain chain() {
+        ConversationMemory caller = turn(1);
+        var budget = new MemoryDelegationBudget(caller, 0.8);
+        var hold = budget.admit();
+        Map<String, Context> context = marked(hold);
+        hold.started(CALLEE);
+        hold.messageSent();
+        ConversationMemory callee = new ConversationMemory(CALLEE, "agent-b", 1, "user-1");
+        callee.startNextStep();
+        step(callee, context, 0.1);
+        Map<String, Context> nestedContext = new HashMap<>();
+        var nestedBudget = new MemoryDelegationBudget(callee, 1.0);
+        var nestedHold = nestedBudget.admit();
+        nestedContext.putAll(marked(nestedHold));
+        nestedHold.started(NESTED);
+        calleeRan(NESTED, nestedContext, 0.0, 0.0, ConversationState.IN_PROGRESS);
+        nestedHold.messageSent();
+        nestedHold.keep(nestedHold.allowance().getAsDouble());
+        stored.put(CALLEE, ConversationMemoryUtilities.convertConversationMemory(callee));
+        budget.charge(0.1);
+        return new Chain(caller, hold, callee, nestedContext);
+    }
+
+    @Test
+    @DisplayName("while the nested delegations cannot be read, the rest of the allowance stays held")
+    void unknownNestedCost() {
+        for (int failing : List.of(1, 2)) {
+            store.rows().forEach(row -> store.delete(row.id()));
+            var reads = new AtomicInteger(Integer.MIN_VALUE);
+            var flaky = mock(IDelegationAllowanceStore.class, delegatesTo(store));
+            doAnswer(call -> {
+                if (reads.incrementAndGet() == failing) {
+                    throw new DelegationStoreException("blip", null);
+                }
+                return store.findByParent(call.getArgument(0));
+            }).when(flaky).findByParent(anyString());
+            DelegationLedger.install(ledger(flaky));
+            Chain chain = chain();
+
+            reads.set(0);
+            chain.hold().finish(0.1);
+
+            assertEquals(0.7, chain.caller().getSpendReservations().heldUsd(), 1e-9, "read " + failing + " failed");
+            assertEquals(1.0 - 0.1 - 0.7, left(next(chain.caller())), 1e-9, "a later turn reads it");
+        }
+    }
+
+    @Test
+    @DisplayName("deleting a callee whose own delegation is paused: the caller counts what that one costs in the end")
+    void calleeDeletedWhileItsDelegationIsPaused() {
+        Chain chain = chain();
+        chain.hold().finish(0.1);
+        calleeRan(NESTED, chain.nestedContext(), 0.0, 0.05, ConversationState.AWAITING_HUMAN);
+
+        ledger.conversationDeleted(CALLEE);
+        ledger.conversationDeleted(CALLEE);
+        stored.remove(CALLEE);
+        assertTrue(store.rows().stream().noneMatch(row -> CALLEE.equals(row.callerConversationId()) || CALLEE.equals(row.calleeConversationId())));
+        assertEquals(1.0 - 0.1 - 0.7, left(next(chain.caller())), 1e-9, "still paused");
+
+        calleeRan(NESTED, chain.nestedContext(), 0.0, 0.2, ConversationState.READY);
+        assertEquals(1.0 - 0.1 - 0.2, left(next(chain.caller())), 1e-9, "resumed and done");
+        assertEquals(1, store.rows().size(), "the nested one is part of it now");
+        assertEquals(1.0 - 0.1 - 0.2, left(next(chain.caller())), 1e-9);
+        ledger.conversationDeleted(CALLER);
+        assertTrue(store.rows().isEmpty());
+    }
+
+    @Test
+    @DisplayName("deleting the caller of such a chain leaves nothing, in whatever order its conversations go")
+    void chainDeleted() {
+        for (List<String> order : List.of(List.of(CALLEE, CALLER, NESTED), List.of(CALLER, CALLEE, NESTED), List.of(NESTED, CALLEE, CALLER))) {
+            Chain chain = chain();
+            chain.hold().finish(0.1);
+            calleeRan(NESTED, chain.nestedContext(), 0.0, 0.05, ConversationState.AWAITING_HUMAN);
+            order.forEach(id -> {
+                ledger.conversationDeleted(id);
+                stored.remove(id);
+            });
+            assertTrue(store.rows().isEmpty(), order + ": " + store.rows());
+        }
+    }
+
+    @Test
+    @DisplayName("a callee that cannot be read is not settled on deletion; the retry settles what it spent")
+    void unreadableCalleeIsNotSettled() throws Exception {
+        ConversationMemory first = turn(1);
+        Map<String, Context> context = timedOut(first, CALLEE, 0.1);
+        calleeRan(CALLEE, context, 0.0, 0.3, ConversationState.READY);
+        List<DelegationAllowance> before = store.rows();
+        when(conversations.loadConversationMemorySnapshot(CALLEE)).thenThrow(new IllegalStateException("down"));
+
+        assertThrows(RuntimeException.class, () -> ledger.conversationDeleted(CALLEE));
+        assertEquals(before, store.rows());
+        assertEquals(0.2, left(next(first)), 1e-9, "a ceiling check still counts the allowance");
+
+        doAnswer(call -> stored.get(CALLEE)).when(conversations).loadConversationMemorySnapshot(CALLEE);
+        ledger.conversationDeleted(CALLEE);
+        stored.clear();
+        assertEquals(0.7, left(next(first)), 1e-9);
+    }
+
+    @Test
+    @DisplayName("a consultation that paused and was ended is recorded at exactly what was charged for it; one that could not be ended stays held")
+    void endedScopedPause() throws Exception {
+        for (boolean ends : List.of(true, false)) {
+            store.rows().forEach(row -> store.delete(row.id()));
+            if (!ends) {
+                doThrow(new IllegalStateException("down")).when(service).endConversation(anyString(), anyString(), anyString());
+            }
+            when(service.startConversation(any(), anyString(), any(), anyMap())).thenAnswer(call -> {
+                calleeRan(CALLEE, call.getArgument(3), 0.0, 0.0, ConversationState.READY);
+                return new ConversationResult(CALLEE, null);
+            });
+            doAnswer(call -> {
+                var paused = new SimpleConversationMemorySnapshot();
+                paused.setConversationState(ConversationState.AWAITING_HUMAN);
+                paused.setConversationCost(0.2);
+                call.<IConversationService.ConversationResponseHandler>getArgument(8).onComplete(paused);
+                return null;
+            }).when(service).say(any(), anyString(), anyString(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+            ConversationMemory caller = turn(1);
+            var config = new DynamicAgentConfig();
+            config.setEnabled(true);
+            config.setAllowDelegation(true);
+            var scope = new ConverseWithAgentTool.CallerScope("consult", "owner", Set.of("agent-b"), true);
+
+            String result = new ConverseWithAgentTool(service, "user-1", config, 0, null, null, null, new MemoryDelegationBudget(caller, 0.8), null,
+                    scope).converseWithAgent("agent-b", "hello", null);
+
+            assertTrue(result.contains("needs a human approval"), result);
+            assertEquals(ends ? (Double) 0.2 : null, store.rows().getFirst().calleeSpentUsd());
+            assertEquals(ends ? 0.8 : 0.2, left(caller), 1e-9);
+        }
+    }
+
+    @Test
+    @DisplayName("a consultation found paused when its message is sent is charged once, and held on when it cannot be ended")
+    void scopedPauseFoundOnSend() throws Exception {
+        for (boolean ends : List.of(true, false)) {
+            store.rows().forEach(row -> store.delete(row.id()));
+            if (!ends) {
+                doThrow(new IllegalStateException("down")).when(service).endConversation(anyString(), anyString(), anyString());
+            }
+            when(service.startConversation(any(), anyString(), any(), anyMap())).thenAnswer(call -> {
+                calleeRan(CALLEE, call.getArgument(3), 0.2, 0.0, ConversationState.READY);
+                return new ConversationResult(CALLEE, null);
+            });
+            doThrow(new IConversationService.ConversationAwaitingApprovalException("paused")).when(service).say(any(), anyString(), anyString(),
+                    anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+            ConversationMemory caller = turn(1);
+            var config = new DynamicAgentConfig();
+            config.setEnabled(true);
+            config.setAllowDelegation(true);
+            var scope = new ConverseWithAgentTool.CallerScope("consult", "owner", Set.of("agent-b"), true);
+
+            new ConverseWithAgentTool(service, "user-1", config, 0, null, null, null, new MemoryDelegationBudget(caller, 0.8), null, scope)
+                    .converseWithAgent("agent-b", "hello", null);
+
+            assertEquals(ends ? 0.8 : 0.2, left(caller), 1e-9, "ended: " + ends);
         }
     }
 

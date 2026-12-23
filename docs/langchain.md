@@ -2743,7 +2743,9 @@ tool cost. It is checked
   conversation has spent the ceiling, the model is not called; the task serves its fallback answer
   (`responseValidation.fallbackMessage`, or the default sentence) whatever its `onError`, the step
   records `llm:spend_refused:<taskId>` with `reason: conversation_ceiling`, and
-  `eddi_llm_spend_refused_total{reason="conversation_ceiling"}` counts it;
+  `eddi_llm_spend_refused_total{reason="conversation_ceiling"}` counts it. The reason is
+  `delegation_accounting_unavailable` when what
+  [earlier delegations](group-conversations.md#cost-ceilings-across-delegations) may still cost cannot be read;
 - **between the rounds of a tool loop**: the loop adds what it has spent so far (its tokens at the
   prices of the model it runs on — a cascade step's own prices, else the cascade's defaults, when a
   cascade runs it — and its tool cost) and, once that reaches the ceiling, stops issuing model calls
@@ -2777,7 +2779,8 @@ tool cost. It is checked
   | `classifier` or `judge` call | Not made; the guardrail could not decide, with the audit reason `spend_refused`, and its `failMode` applies |
 
   Each refusal is also counted by `eddi_llm_spend_refused_total{reason}` with the same reasons as the
-  primary call (`conversation_ceiling`, `tenant_budget`, `tenant_accounting_unavailable`): the
+  primary call (`conversation_ceiling`, `tenant_budget`, `tenant_accounting_unavailable`,
+  `delegation_accounting_unavailable`): the
   tenant's monthly budget is checked before these calls too.
 - **before a rolling-summary call and a tool result's `summarize` truncation**: both are paid model
   calls. A refused summary is skipped (the turns past it keep reaching the model verbatim, up to the step limit, and the next turn

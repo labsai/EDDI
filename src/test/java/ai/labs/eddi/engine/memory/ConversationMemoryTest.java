@@ -310,6 +310,21 @@ public class ConversationMemoryTest {
     }
 
     @Test
+    @DisplayName("startNextStep after an undo: the delegations the dropped step was charged for stay charged")
+    public void startNextStepCarriesTheDelegationCharges() {
+        memory.startNextStep();
+        DelegationCharges.record(memory.getCurrentStep(), "one", 0.1);
+        DelegationCharges.record(memory.getCurrentStep(), "two", 0.2);
+        DelegationCharges.record(memory.getCurrentStep(), "one", 0.3);
+        memory.undoLastStep();
+        Assertions.assertEquals(Map.of("one", 0.3, "two", 0.2), DelegationCharges.of(memory), "undone, still charged");
+
+        memory.startNextStep();
+
+        Assertions.assertEquals(Map.of("one", 0.3, "two", 0.2), DelegationCharges.of(memory));
+    }
+
+    @Test
     @DisplayName("startNextStep with an empty redo cache writes no spend record")
     public void startNextStepWithoutRedoWritesNothing() {
         memory.getCurrentStep().storeData(new Data<>(MemoryKeys.AUDIT_COST, 0.10));

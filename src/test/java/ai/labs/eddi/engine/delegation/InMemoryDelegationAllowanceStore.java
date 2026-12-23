@@ -10,6 +10,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.function.Function;
 import java.util.function.UnaryOperator;
 
@@ -43,22 +44,51 @@ public class InMemoryDelegationAllowanceStore implements IDelegationAllowanceSto
         up().computeIfPresent(id, (key, row) -> row.settledUsd() == null ? change.apply(row) : row);
     }
 
-    @Override
-    public synchronized void attach(String id, String callee) {
-        updateOpen(id, r -> new DelegationAllowance(r.id(), r.parentId(), r.callerConversationId(), r.callerStep(), callee, r.allowanceUsd(),
-                r.chargedUsd(), r.anyTurn(), null, r.expiresAt()));
+    private void update(String id, UnaryOperator<DelegationAllowance> change) {
+        up().computeIfPresent(id, (key, row) -> change.apply(row));
     }
 
     @Override
-    public synchronized void letGo(String id, double chargedUsd, boolean anyTurn, Instant expiresAt) {
+    public synchronized Optional<DelegationAllowance> find(String id) {
+        return Optional.ofNullable(up().get(id));
+    }
+
+    @Override
+    public synchronized void attach(String id, String callee) {
+        updateOpen(id, r -> new DelegationAllowance(r.id(), r.parentId(), r.callerConversationId(), r.callerStep(), callee, r.allowanceUsd(),
+                r.chargedUsd(), r.anyTurn(), r.calleeSpentUsd(), null, r.expiresAt()));
+    }
+
+    @Override
+    public synchronized void letGo(String id, boolean anyTurn, Instant expiresAt) {
         updateOpen(id, r -> new DelegationAllowance(r.id(), r.parentId(), r.callerConversationId(), r.callerStep(), r.calleeConversationId(),
-                r.allowanceUsd(), chargedUsd, anyTurn, null, expiresAt));
+                r.allowanceUsd(), r.chargedUsd(), anyTurn, r.calleeSpentUsd(), null, expiresAt));
+    }
+
+    @Override
+    public synchronized void finish(String id, double calleeSpentUsd) {
+        updateOpen(id, r -> r.calleeSpentUsd() != null
+                ? r
+                : new DelegationAllowance(r.id(), r.parentId(), r.callerConversationId(), r.callerStep(), r.calleeConversationId(),
+                        r.allowanceUsd(), r.chargedUsd(), r.anyTurn(), calleeSpentUsd, null, r.expiresAt()));
+    }
+
+    @Override
+    public synchronized void forgetCallee(String id) {
+        update(id, r -> new DelegationAllowance(r.id(), r.parentId(), r.callerConversationId(), r.callerStep(), null, r.allowanceUsd(),
+                r.chargedUsd(), r.anyTurn(), r.calleeSpentUsd(), r.settledUsd(), r.expiresAt()));
+    }
+
+    @Override
+    public synchronized void forgetCaller(String id, double chargedUsd) {
+        update(id, r -> new DelegationAllowance(r.id(), r.parentId(), null, r.callerStep(), r.calleeConversationId(), r.allowanceUsd(),
+                chargedUsd, r.anyTurn(), r.calleeSpentUsd(), r.settledUsd(), r.expiresAt()));
     }
 
     @Override
     public synchronized void settle(String id, double settledUsd) {
         updateOpen(id, r -> new DelegationAllowance(r.id(), r.parentId(), r.callerConversationId(), r.callerStep(), null, r.allowanceUsd(),
-                r.chargedUsd(), r.anyTurn(), settledUsd, r.expiresAt()));
+                r.chargedUsd(), r.anyTurn(), r.calleeSpentUsd(), settledUsd, r.expiresAt()));
     }
 
     @Override
@@ -83,12 +113,5 @@ public class InMemoryDelegationAllowanceStore implements IDelegationAllowanceSto
     @Override
     public synchronized List<DelegationAllowance> findByParent(String id) {
         return find(DelegationAllowance::parentId, id);
-    }
-
-    @Override
-    public synchronized long deleteByCaller(String conversationId) {
-        int before = up().size();
-        rows.values().removeIf(row -> row.callerConversationId().equals(conversationId));
-        return before - rows.size();
     }
 }

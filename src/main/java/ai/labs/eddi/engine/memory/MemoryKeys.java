@@ -273,6 +273,15 @@ public final class MemoryKeys {
     public static final String AUDIT_DELEGATED_COST = "audit:delegated_cost";
 
     /**
+     * What of this step's {@link #AUDIT_DELEGATED_COST} was charged for which
+     * stored delegation: allowance id to dollars ({@code DelegationCharges}). The
+     * delegation's record is kept until a stored conversation carries its entry.
+     *
+     * @since 6.8.0
+     */
+    public static final String AUDIT_DELEGATION_CHARGES = "audit:delegation_charges";
+
+    /**
      * The {@code Idempotency-Key} a settled turn recorded on its step
      * ({@code TurnIdempotencyService.STEP_KEY}).
      */
@@ -385,7 +394,8 @@ public final class MemoryKeys {
      * recorded when the LLM task skipped its model call because a spend limit was
      * already reached ({@code LlmSpendGate}) and served its fallback answer
      * instead. {@code reason} is {@code tenant_budget},
-     * {@code tenant_accounting_unavailable} or {@code conversation_ceiling}.
+     * {@code tenant_accounting_unavailable}, {@code conversation_ceiling} or
+     * {@code delegation_accounting_unavailable}.
      *
      * @since 6.6.0
      */

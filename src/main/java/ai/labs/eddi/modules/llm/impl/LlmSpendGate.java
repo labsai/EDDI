@@ -82,6 +82,11 @@ public class LlmSpendGate {
      * reached.
      */
     static final String REASON_CONVERSATION_CEILING = "conversation_ceiling";
+    /**
+     * {@code reason} of a refusal because a ceiling applies and what earlier
+     * delegations may still cost could not be read.
+     */
+    static final String REASON_DELEGATION_ACCOUNTING_UNAVAILABLE = "delegation_accounting_unavailable";
     /** {@code reason} of a refusal because the quota store could not answer. */
     static final String REASON_TENANT_ACCOUNTING_UNAVAILABLE = "tenant_accounting_unavailable";
     /**
@@ -276,7 +281,8 @@ public class LlmSpendGate {
     /**
      * What counts against the ceiling besides the caller's own unrecorded spend:
      * the recorded spend, what delegations of this turn hold, and what those of
-     * earlier turns may still cost. Ask only when a ceiling applies.
+     * earlier turns may still cost — infinite while that cannot be read. Ask only
+     * when a ceiling applies.
      */
     static double committedSpend(IConversationMemory memory) {
         SpendReservations reservations = memory.getSpendReservations();
@@ -372,7 +378,15 @@ public class LlmSpendGate {
         }
     }
 
-    private static Refusal ceilingRefusal(double ceiling, double spent) {
+    /**
+     * @param spent
+     *            infinite while earlier delegations cannot be read
+     */
+    static Refusal ceilingRefusal(double ceiling, double spent) {
+        if (Double.isInfinite(spent)) {
+            return new Refusal(REASON_DELEGATION_ACCOUNTING_UNAVAILABLE,
+                    "What earlier delegations may still cost could not be read, so the conversation cost ceiling cannot be checked");
+        }
         return new Refusal(REASON_CONVERSATION_CEILING, String.format("Conversation cost ceiling ($%.4f) reached: $%.4f spent", ceiling, spent));
     }
 
@@ -656,9 +670,9 @@ public class LlmSpendGate {
      * registry to the global composite, so the series reaches {@code /q/metrics}
      * under the same name and tags as {@link #check}'s.
      */
-    static void countMidLoop(String conversationId, String detail) {
-        Metrics.globalRegistry.counter(METRIC, "reason", REASON_CONVERSATION_CEILING).increment();
-        LOGGER.warnf("Tool loop stopped in conversation %s (%s): %s", sanitize(conversationId), REASON_CONVERSATION_CEILING, detail);
+    static void countMidLoop(String conversationId, Refusal refusal) {
+        Metrics.globalRegistry.counter(METRIC, "reason", refusal.reason()).increment();
+        LOGGER.warnf("Tool loop stopped in conversation %s (%s): %s", sanitize(conversationId), refusal.reason(), refusal.detail());
     }
 
     private Refusal refused(IConversationMemory memory, Refusal refusal) {

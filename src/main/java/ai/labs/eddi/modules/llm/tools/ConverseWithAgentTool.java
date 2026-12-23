@@ -592,7 +592,7 @@ public class ConverseWithAgentTool {
                         DelegationBudget.settlePaused(budget, hold, startCost, remaining);
                         settled = true;
                         if (scope != null && scope.newConversationsOnly()) {
-                            return refuseScopedPause(agentId, conversationId, hold);
+                            return refuseScopedPause(agentId, conversationId, startCost, hold);
                         }
                         return pausedForApprovalMessage(conversationId, null);
                     }
@@ -710,7 +710,7 @@ public class ConverseWithAgentTool {
                 // a consultation belongs on the caller's converseWithAgent.
                 boolean paused = snapshot != null && snapshot.getConversationState() == ConversationState.AWAITING_HUMAN;
                 if (paused) {
-                    return refuseScopedPause(agentId, convId, hold);
+                    return refuseScopedPause(agentId, convId, spent, hold);
                 }
                 // Only a consultation the mail asked for is ended: a group member's delegation
                 // keeps
@@ -770,7 +770,10 @@ public class ConverseWithAgentTool {
             if (scope != null && scope.newConversationsOnly() && conversationId != null) {
                 // A consultation paused while it started: nobody can continue it by id, so it
                 // is ended and refused like one that paused on its message turn.
-                return refuseScopedPause(agentId, conversationId, hold);
+                double spent = DelegationBudget.settleUnfinished(budget, hold, conversationService, delegatedConversation, costBefore, knownCost,
+                        delegatedAllowance, true);
+                settled = true;
+                return refuseScopedPause(agentId, conversationId, spent, hold);
             }
             // Already-paused at submit — no snapshot available here, so we cannot
             // determine the pause type; report the base (RULE-shaped) message.
@@ -1005,13 +1008,13 @@ public class ConverseWithAgentTool {
      * its message turn — can never deliver its answer to this caller (the delegate
      * conversation is another identity's, and the asking turn is over by the time
      * anyone decides): it is ended undecided and refused. Once the end is confirmed
-     * nothing can resume it, so the allowance a pause would have kept held (its
-     * spend is already charged) is released; an end that failed keeps it held.
+     * nothing can resume it, so only {@code spent}, which is already charged,
+     * counts; an end that failed keeps the rest of the allowance held.
      */
-    private String refuseScopedPause(String agentId, String conversationId, DelegationBudget.Hold hold) {
+    private String refuseScopedPause(String agentId, String conversationId, double spent, DelegationBudget.Hold hold) {
         boolean ended = endQuietly(conversationId, "consult_needs_approval");
         if (ended && hold != null) {
-            hold.release();
+            hold.finish(spent);
         }
         LOGGER.warnf("[CONVERSE] Consultation of agent '%s' paused for approval; ended without an answer", sanitize(agentId));
         return ("⚠️ Agent '%s' needs a human approval to answer, which a consultation from this conversation cannot "

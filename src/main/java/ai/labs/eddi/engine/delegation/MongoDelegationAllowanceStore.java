@@ -20,6 +20,7 @@ import org.jboss.logging.Logger;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.function.Supplier;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
@@ -37,6 +38,8 @@ public class MongoDelegationAllowanceStore implements IDelegationAllowanceStore 
     private static final String F_PARENT = "parentId";
     private static final String F_CALLER = "callerConversationId";
     private static final String F_CALLEE = "calleeConversationId";
+    private static final String F_CHARGED = "chargedUsd";
+    private static final String F_CALLEE_SPENT = "calleeSpentUsd";
     private static final String F_SETTLED = "settledUsd";
 
     private final MongoCollection<Document> rows;
@@ -75,10 +78,15 @@ public class MongoDelegationAllowanceStore implements IDelegationAllowanceStore 
         with("Could not store a delegation's allowance", () -> rows.insertOne(new Document("_id", allowance.id())
                 .append(F_PARENT, allowance.parentId()).append(F_CALLER, allowance.callerConversationId())
                 .append("callerStep", allowance.callerStep()).append(F_CALLEE, allowance.calleeConversationId())
-                .append("allowanceUsd", allowance.allowanceUsd()).append("chargedUsd", allowance.chargedUsd())
-                .append("anyTurn", allowance.anyTurn()).append(F_SETTLED, allowance.settledUsd())
+                .append("allowanceUsd", allowance.allowanceUsd()).append(F_CHARGED, allowance.chargedUsd())
+                .append("anyTurn", allowance.anyTurn()).append(F_CALLEE_SPENT, allowance.calleeSpentUsd()).append(F_SETTLED, allowance.settledUsd())
                 .append("expiresAt", allowance.expiresAt().toEpochMilli())));
         ensureIndexes();
+    }
+
+    @Override
+    public Optional<DelegationAllowance> find(String id) {
+        return find("_id", id).stream().findFirst();
     }
 
     @Override
@@ -87,9 +95,23 @@ public class MongoDelegationAllowanceStore implements IDelegationAllowanceStore 
     }
 
     @Override
-    public void letGo(String id, double chargedUsd, boolean anyTurn, Instant expiresAt) {
-        updateOpen(id, Updates.combine(Updates.set("chargedUsd", chargedUsd), Updates.set("anyTurn", anyTurn),
-                Updates.set("expiresAt", expiresAt.toEpochMilli())));
+    public void letGo(String id, boolean anyTurn, Instant expiresAt) {
+        updateOpen(id, Updates.combine(Updates.set("anyTurn", anyTurn), Updates.set("expiresAt", expiresAt.toEpochMilli())));
+    }
+
+    @Override
+    public void finish(String id, double calleeSpentUsd) {
+        update(and(eq("_id", id), eq(F_SETTLED, null), eq(F_CALLEE_SPENT, null)), Updates.set(F_CALLEE_SPENT, calleeSpentUsd));
+    }
+
+    @Override
+    public void forgetCallee(String id) {
+        update(eq("_id", id), Updates.set(F_CALLEE, null));
+    }
+
+    @Override
+    public void forgetCaller(String id, double chargedUsd) {
+        update(eq("_id", id), Updates.combine(Updates.set(F_CALLER, null), Updates.set(F_CHARGED, chargedUsd)));
     }
 
     @Override
@@ -98,7 +120,11 @@ public class MongoDelegationAllowanceStore implements IDelegationAllowanceStore 
     }
 
     private void updateOpen(String id, Bson update) {
-        with("Could not change a delegation's allowance", () -> rows.updateOne(and(eq("_id", id), eq(F_SETTLED, null)), update));
+        update(and(eq("_id", id), eq(F_SETTLED, null)), update);
+    }
+
+    private void update(Bson which, Bson update) {
+        with("Could not change a delegation's allowance", () -> rows.updateOne(which, update));
     }
 
     @Override
@@ -126,15 +152,14 @@ public class MongoDelegationAllowanceStore implements IDelegationAllowanceStore 
                 .into(new ArrayList<>()));
     }
 
-    @Override
-    public long deleteByCaller(String conversationId) {
-        return with("Could not delete delegation allowances", () -> rows.deleteMany(eq(F_CALLER, conversationId)).getDeletedCount());
-    }
-
     private static DelegationAllowance toAllowance(Document row) {
         return new DelegationAllowance(row.getString("_id"), row.getString(F_PARENT), row.getString(F_CALLER), row.getInteger("callerStep", 0),
-                row.getString(F_CALLEE), row.get("allowanceUsd", Number.class).doubleValue(), row.get("chargedUsd", Number.class).doubleValue(),
-                row.getBoolean("anyTurn", false), row.get(F_SETTLED) instanceof Number settled ? settled.doubleValue() : null,
+                row.getString(F_CALLEE), row.get("allowanceUsd", Number.class).doubleValue(), row.get(F_CHARGED, Number.class).doubleValue(),
+                row.getBoolean("anyTurn", false), amount(row, F_CALLEE_SPENT), amount(row, F_SETTLED),
                 Instant.ofEpochMilli(row.get("expiresAt", Number.class).longValue()));
+    }
+
+    private static Double amount(Document row, String field) {
+        return row.get(field) instanceof Number usd ? usd.doubleValue() : null;
     }
 }

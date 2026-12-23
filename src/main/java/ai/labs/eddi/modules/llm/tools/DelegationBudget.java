@@ -113,8 +113,9 @@ public interface DelegationBudget {
         void keep(double usd);
 
         /**
-         * As {@link #release}, for a turn that is over with {@code chargedUsd} charged.
-         * What the callee's own delegations may still cost stays held.
+         * As {@link #release}, for a turn that is over with {@code chargedUsd} charged
+         * in all, which may follow {@link #keep}. What the callee's own delegations may
+         * still cost stays held.
          */
         default void finish(double chargedUsd) {
             release();
@@ -143,8 +144,8 @@ public interface DelegationBudget {
         }
 
         /**
-         * Whether the delegation is refused (allowance {@code 0}) because its allowance
-         * could not be stored, not because nothing is left.
+         * Whether the delegation is refused (allowance {@code 0}) because the allowance
+         * store failed, not because nothing is left.
          */
         default boolean storeUnavailable() {
             return false;
@@ -206,11 +207,13 @@ public interface DelegationBudget {
      * still spent: charging only from {@code costBefore} would charge nothing and
      * free the hold while the callee had already spent it. A read that succeeds is
      * charged as it stands.
+     *
+     * @return what was charged
      */
-    static void settleUnfinished(DelegationBudget budget, Hold hold, IConversationService conversationService, String conversationId,
-                                 double costBefore, double knownCost, OptionalDouble allowance, boolean stillRunning) {
+    static double settleUnfinished(DelegationBudget budget, Hold hold, IConversationService conversationService, String conversationId,
+                                   double costBefore, double knownCost, OptionalDouble allowance, boolean stillRunning) {
         if (budget == null) {
-            return;
+            return 0.0;
         }
         double observed = 0.0;
         if (conversationId != null) {
@@ -231,6 +234,7 @@ public interface DelegationBudget {
         } else if (stillRunning && conversationId != null && rest > 0.0) {
             budget.reserve(rest);
         }
+        return observed;
     }
 
     /**

@@ -18,6 +18,7 @@ import java.sql.SQLException;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 
 /** PostgreSQL {@link IDelegationAllowanceStore}: one row per delegation. */
 @ApplicationScoped
@@ -28,12 +29,13 @@ public class PostgresDelegationAllowanceStore implements IDelegationAllowanceSto
             CREATE TABLE IF NOT EXISTS delegation_allowances (
                 id TEXT PRIMARY KEY,
                 parent_id TEXT,
-                caller_conversation_id TEXT NOT NULL,
+                caller_conversation_id TEXT,
                 caller_step INTEGER NOT NULL,
                 callee_conversation_id TEXT,
                 allowance_usd DOUBLE PRECISION NOT NULL,
                 charged_usd DOUBLE PRECISION NOT NULL,
                 any_turn BOOLEAN NOT NULL,
+                callee_spent_usd DOUBLE PRECISION,
                 settled_usd DOUBLE PRECISION,
                 expires_at BIGINT NOT NULL
             )
@@ -82,8 +84,8 @@ public class PostgresDelegationAllowanceStore implements IDelegationAllowanceSto
     public void add(DelegationAllowance allowance) {
         with("""
                 INSERT INTO delegation_allowances (id, parent_id, caller_conversation_id, caller_step, callee_conversation_id, allowance_usd,
-                                                   charged_usd, any_turn, settled_usd, expires_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                                   charged_usd, any_turn, callee_spent_usd, settled_usd, expires_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """, statement -> {
             statement.setString(1, allowance.id());
             statement.setString(2, allowance.parentId());
@@ -93,10 +95,16 @@ public class PostgresDelegationAllowanceStore implements IDelegationAllowanceSto
             statement.setDouble(6, allowance.allowanceUsd());
             statement.setDouble(7, allowance.chargedUsd());
             statement.setBoolean(8, allowance.anyTurn());
-            statement.setObject(9, allowance.settledUsd());
-            statement.setLong(10, allowance.expiresAt().toEpochMilli());
+            statement.setObject(9, allowance.calleeSpentUsd());
+            statement.setObject(10, allowance.settledUsd());
+            statement.setLong(11, allowance.expiresAt().toEpochMilli());
             return statement.executeUpdate();
         });
+    }
+
+    @Override
+    public Optional<DelegationAllowance> find(String id) {
+        return find("SELECT * FROM delegation_allowances WHERE id = ?", id).stream().findFirst();
     }
 
     @Override
@@ -109,20 +117,43 @@ public class PostgresDelegationAllowanceStore implements IDelegationAllowanceSto
     }
 
     @Override
-    public void letGo(String id, double chargedUsd, boolean anyTurn, Instant expiresAt) {
-        with("UPDATE delegation_allowances SET charged_usd = ?, any_turn = ?, expires_at = ? WHERE id = ? AND settled_usd IS NULL", statement -> {
-            statement.setDouble(1, chargedUsd);
-            statement.setBoolean(2, anyTurn);
-            statement.setLong(3, expiresAt.toEpochMilli());
-            statement.setString(4, id);
+    public void letGo(String id, boolean anyTurn, Instant expiresAt) {
+        with("UPDATE delegation_allowances SET any_turn = ?, expires_at = ? WHERE id = ? AND settled_usd IS NULL", statement -> {
+            statement.setBoolean(1, anyTurn);
+            statement.setLong(2, expiresAt.toEpochMilli());
+            statement.setString(3, id);
             return statement.executeUpdate();
         });
     }
 
     @Override
+    public void finish(String id, double calleeSpentUsd) {
+        setAmount("UPDATE delegation_allowances SET callee_spent_usd = ? WHERE id = ? AND settled_usd IS NULL AND callee_spent_usd IS NULL", id,
+                calleeSpentUsd);
+    }
+
+    @Override
+    public void forgetCallee(String id) {
+        with("UPDATE delegation_allowances SET callee_conversation_id = NULL WHERE id = ?", statement -> {
+            statement.setString(1, id);
+            return statement.executeUpdate();
+        });
+    }
+
+    @Override
+    public void forgetCaller(String id, double chargedUsd) {
+        setAmount("UPDATE delegation_allowances SET caller_conversation_id = NULL, charged_usd = ? WHERE id = ?", id, chargedUsd);
+    }
+
+    @Override
     public void settle(String id, double settledUsd) {
-        with("UPDATE delegation_allowances SET settled_usd = ?, callee_conversation_id = NULL WHERE id = ? AND settled_usd IS NULL", statement -> {
-            statement.setDouble(1, settledUsd);
+        setAmount("UPDATE delegation_allowances SET settled_usd = ?, callee_conversation_id = NULL WHERE id = ? AND settled_usd IS NULL", id,
+                settledUsd);
+    }
+
+    private void setAmount(String sql, String id, double usd) {
+        with(sql, statement -> {
+            statement.setDouble(1, usd);
             statement.setString(2, id);
             return statement.executeUpdate();
         });
@@ -157,11 +188,10 @@ public class PostgresDelegationAllowanceStore implements IDelegationAllowanceSto
             List<DelegationAllowance> found = new ArrayList<>();
             try (ResultSet rows = statement.executeQuery()) {
                 while (rows.next()) {
-                    double settled = rows.getDouble("settled_usd");
-                    Double settledUsd = rows.wasNull() ? null : settled;
                     found.add(new DelegationAllowance(rows.getString("id"), rows.getString("parent_id"), rows.getString("caller_conversation_id"),
                             rows.getInt("caller_step"), rows.getString("callee_conversation_id"), rows.getDouble("allowance_usd"),
-                            rows.getDouble("charged_usd"), rows.getBoolean("any_turn"), settledUsd,
+                            rows.getDouble("charged_usd"), rows.getBoolean("any_turn"), amount(rows, "callee_spent_usd"),
+                            amount(rows, "settled_usd"),
                             Instant.ofEpochMilli(rows.getLong("expires_at"))));
                 }
             }
@@ -169,11 +199,8 @@ public class PostgresDelegationAllowanceStore implements IDelegationAllowanceSto
         });
     }
 
-    @Override
-    public long deleteByCaller(String conversationId) {
-        return with("DELETE FROM delegation_allowances WHERE caller_conversation_id = ?", statement -> {
-            statement.setString(1, conversationId);
-            return (long) statement.executeUpdate();
-        });
+    private static Double amount(ResultSet rows, String column) throws SQLException {
+        double usd = rows.getDouble(column);
+        return rows.wasNull() ? null : usd;
     }
 }

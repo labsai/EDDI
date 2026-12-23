@@ -6,6 +6,7 @@ package ai.labs.eddi.engine.delegation;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Optional;
 
 /**
  * Stores {@link DelegationAllowance}s. Every method throws
@@ -16,15 +17,32 @@ public interface IDelegationAllowanceStore {
 
     void add(DelegationAllowance allowance);
 
+    Optional<DelegationAllowance> find(String id);
+
     /** Records the callee's conversation. */
     void attach(String id, String calleeConversationId);
 
     /** The caller stops waiting. Leaves a settled row alone. */
-    void letGo(String id, double chargedUsd, boolean anyTurn, Instant expiresAt);
+    void letGo(String id, boolean anyTurn, Instant expiresAt);
 
     /**
-     * Fixes what the delegation cost beyond what was charged, and forgets the
-     * callee's conversation. A row settled before keeps its amount.
+     * Fixes what the callee's own turns cost. The first amount stays, and a settled
+     * row is left alone.
+     */
+    void finish(String id, double calleeSpentUsd);
+
+    /** The callee's conversation is deleted: drops its id. */
+    void forgetCallee(String id);
+
+    /**
+     * The caller's conversation is deleted while the delegation that reached it
+     * still counts this one: drops its id and keeps what it had charged.
+     */
+    void forgetCaller(String id, double chargedUsd);
+
+    /**
+     * Fixes what the delegation cost in all, and forgets the callee's conversation.
+     * A row settled before keeps its amount.
      */
     void settle(String id, double settledUsd);
 
@@ -36,7 +54,4 @@ public interface IDelegationAllowanceStore {
 
     /** The delegations made by the turns {@code id} reached. */
     List<DelegationAllowance> findByParent(String id);
-
-    /** @return how many rows were deleted */
-    long deleteByCaller(String conversationId);
 }

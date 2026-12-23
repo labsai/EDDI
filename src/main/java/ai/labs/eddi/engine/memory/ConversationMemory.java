@@ -233,10 +233,15 @@ public class ConversationMemory implements IConversationMemory {
         for (IConversationStep abandoned : redoCache) {
             discardedSpend += recordedSpend(abandoned);
         }
+        Map<String, Double> discardedCharges = DelegationCharges.ofSteps(redoCache);
         redoCache.clear();
         IConversationStep step = startNextStep(null);
         if (discardedSpend > 0.0) {
             currentStep.storeData(new Data<>(MemoryKeys.AUDIT_DISCARDED_COST, discardedSpend));
+        }
+        if (!discardedCharges.isEmpty()) {
+            // The delegations they were charged for stay charged, too.
+            currentStep.storeData(new Data<>(MemoryKeys.AUDIT_DELEGATION_CHARGES, discardedCharges));
         }
         return step;
     }
