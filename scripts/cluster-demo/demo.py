@@ -335,9 +335,18 @@ def say(base, conv, text, timeout=120):
     return http(base, "POST", f"/agents/{conv}?returnCurrentStepOnly=true", {"input": text}, timeout=timeout)
 
 
-def stored_inputs(conv, base=LB):
-    s, _, b, _ = http(base, "GET", f"/agents/{conv}?returnCurrentStepOnly=false")
-    return [o.get("input") for o in jl(b).get("conversationOutputs", []) if o.get("input")]
+def stored_inputs(conv, base=LB, timeout=10):
+    """The inputs the conversation has stored. A read that keeps failing raises, which fails the
+    scenario: as an empty list it would pass every "was not stored" check."""
+    deadline = time.time() + timeout
+    while True:
+        s, _, b, _ = http(base, "GET", f"/agents/{conv}?returnCurrentStepOnly=false")
+        outputs = jl(b).get("conversationOutputs") if s == 200 else None
+        if isinstance(outputs, list):
+            return [o.get("input") for o in outputs if o.get("input")]
+        if time.time() >= deadline:
+            raise RuntimeError(f"could not read conversation {conv}: HTTP {s} {b[:200]}")
+        time.sleep(0.5)
 
 
 def stored_after(conv, expected, timeout=15):

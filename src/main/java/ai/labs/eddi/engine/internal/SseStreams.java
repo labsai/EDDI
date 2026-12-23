@@ -406,10 +406,14 @@ public class SseStreams {
      * server, so an event sent from there never reaches a client. Ordered after the
      * graceful-shutdown drain ({@code GracefulShutdownService}, default priority),
      * so streams whose turns finish during the drain end normally first.
+     * <p>
+     * A stream whose request is still being checked is left out: the event would
+     * commit its response as 200 before a 403 or 503 could be answered. Its request
+     * answers it, or {@link #onShutdown} ends it.
      */
     void onShutdownInitiated(@Observes
     @Priority(Interceptor.Priority.APPLICATION + 1000) ShutdownDelayInitiatedEvent event) {
-        announceShutdown();
+        announceShutdown(true);
     }
 
     /**
@@ -418,7 +422,7 @@ public class SseStreams {
      */
     void onShutdown(@Observes
     @Priority(Interceptor.Priority.APPLICATION + 1000) ShutdownEvent event) {
-        announceShutdown();
+        announceShutdown(false);
     }
 
     /**
@@ -431,12 +435,15 @@ public class SseStreams {
      */
     @PreDestroy
     void shutdown() {
-        announceShutdown();
+        announceShutdown(false);
         disconnectPool.shutdown();
     }
 
-    private void announceShutdown() {
+    private void announceShutdown(boolean admittedOnly) {
         for (SseChannel channel : openChannels()) {
+            if (admittedOnly && !channel.admitted()) {
+                continue;
+            }
             switch (channel.kind()) {
                 case AGENT -> channel.shutdown("error", SHUTDOWN_EVENT_TURN);
                 case GROUP -> channel.shutdown(GroupConversationEventSink.EVENT_GROUP_ERROR, SHUTDOWN_EVENT_GROUP);

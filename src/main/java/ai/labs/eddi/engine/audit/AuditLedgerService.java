@@ -18,7 +18,12 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
+import jakarta.annotation.Priority;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.event.Observes;
+import jakarta.enterprise.event.Reception;
+import jakarta.interceptor.Interceptor;
+import io.quarkus.runtime.ShutdownEvent;
 import jakarta.inject.Inject;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
@@ -531,6 +536,21 @@ public class AuditLedgerService implements UserErasureParticipant {
                     + "will be lost rather than recoverable — point eddi.audit.dead-letter-path at a writable "
                     + "location or mount a volume there.", deadLetterPath, e.getMessage());
             return false;
+        }
+    }
+
+    /**
+     * Stores what is queued while every bean still exists. CDI destroys beans in no
+     * defined order, so by the time {@link #shutdown()} runs the connection pool
+     * may already be closed, and the last entries of a healthy deployment would
+     * then go to the dead-letter sink. Ordered after the graceful-shutdown drain,
+     * whose turns submit their entries first. A flush that fails here re-queues,
+     * and {@link #shutdown()} still has its own attempt.
+     */
+    void onShutdown(@Observes(notifyObserver = Reception.IF_EXISTS)
+    @Priority(Interceptor.Priority.APPLICATION + 2000) ShutdownEvent event) {
+        if (flushExecutor != null) {
+            flushGuarded();
         }
     }
 
@@ -1259,7 +1279,7 @@ public class AuditLedgerService implements UserErasureParticipant {
      * On the shutdown path that was fatal in a way the old whole-batch retry was
      * not — {@link #shutdown()} runs two flushes around a 5s
      * {@code awaitTermination} before {@link #drainQueueToDeadLetter}, and
-     * {@code terminationGracePeriodSeconds} is 30 in the shipped Kubernetes
+     * {@code terminationGracePeriodSeconds} is 35 in the shipped Kubernetes
      * manifests, so a rolling deploy during a store failover was SIGKILLed inside
      * this loop and the drain never ran. There is no later attempt to protect once
      * {@link #shuttingDown} is set, so the whole batch goes straight back for

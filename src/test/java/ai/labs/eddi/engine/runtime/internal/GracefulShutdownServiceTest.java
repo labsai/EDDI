@@ -163,7 +163,7 @@ class GracefulShutdownServiceTest {
 
     /**
      * The SHIPPED defaults have to fit inside the termination grace period of the
-     * manifests this repo ships ({@code terminationGracePeriodSeconds: 30} in
+     * manifests this repo ships ({@code terminationGracePeriodSeconds: 35} in
      * {@code k8s/base/eddi-deployment.yaml}, {@code k8s/quickstart.yaml} and
      * {@code helm/eddi/templates/deployment.yaml}). A budget that exceeds it means
      * the pod is SIGKILLed part-way through the drain, so the drain B3 promises
@@ -173,7 +173,7 @@ class GracefulShutdownServiceTest {
      * millisecond constructor the other tests use bypasses them entirely.
      */
     @Test
-    @DisplayName("the shipped drain budget fits inside the manifests' terminationGracePeriodSeconds: 30")
+    @DisplayName("the shipped drain budget fits inside the manifests' terminationGracePeriodSeconds: 35")
     void defaultDrainBudgetFitsTheKubernetesTerminationGracePeriod() throws Exception {
         int drainSeconds = configuredDefault("eddi.shutdown.drain-timeout-seconds");
         int graceSeconds = configuredDefault("eddi.shutdown.readiness-grace-seconds");
@@ -190,7 +190,10 @@ class GracefulShutdownServiceTest {
     /**
      * terminationGracePeriodSeconds shipped by this repo's k8s + helm manifests.
      */
-    private static final int MANIFEST_TERMINATION_GRACE_SECONDS = 30;
+    private static final int MANIFEST_TERMINATION_GRACE_SECONDS = 35;
+
+    /** The Helm chart's {@code eddi.preStopSleepSeconds}. */
+    private static final int PRE_STOP_SECONDS = 5;
 
     /** {@code quarkus.shutdown.timeout} in application.properties. */
     private static final int RESPONSE_TIMEOUT_SECONDS = 1;
@@ -200,7 +203,7 @@ class GracefulShutdownServiceTest {
      * grace period for the remainder of the Quarkus shutdown sequence (executor
      * shutdown, Mongo client close, JVM exit).
      */
-    private static final int MAX_SHUTDOWN_BUDGET_SECONDS = MANIFEST_TERMINATION_GRACE_SECONDS - 5;
+    private static final int MAX_SHUTDOWN_BUDGET_SECONDS = MANIFEST_TERMINATION_GRACE_SECONDS - PRE_STOP_SECONDS - 5;
 
     /**
      * Reads the {@code defaultValue} of a {@code @ConfigProperty} constructor

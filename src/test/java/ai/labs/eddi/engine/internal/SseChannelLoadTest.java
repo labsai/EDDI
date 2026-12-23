@@ -407,6 +407,26 @@ class SseChannelLoadTest {
     }
 
     @Test
+    @DisplayName("a stream whose access check is still running is not announced: a 403 can still be answered")
+    void aStreamNotYetAdmittedIsNotAnnounced() {
+        var pending = new FakeSse.Sink(false);
+        streams.open(SseStreams.Kind.GROUP, "pending", pending, sse, KEEPALIVE_SECONDS, 0, null, null);
+        var admitted = new FakeSse.Sink(false);
+        // Keep-alive off: the stream is admitted all the same.
+        streams.open(SseStreams.Kind.GROUP, "admitted", admitted, sse, 0, 0, null, null).startKeepAlive();
+
+        streams.onShutdownInitiated(new ShutdownDelayInitiatedEvent());
+
+        assertTrue(pending.events.isEmpty(), "nothing may commit the response before the check answered");
+        assertFalse(pending.isClosed());
+        assertEquals(1, admitted.count("group_error"));
+
+        streams.onShutdown(new ShutdownEvent());
+        assertTrue(pending.isClosed(), "the later hook ends what is still open");
+        assertEquals(0, streams.totalActive());
+    }
+
+    @Test
     @DisplayName("S1: a stream has exactly one terminal claim")
     void oneTerminalClaim() {
         var sink = new FakeSse.Sink(false);
