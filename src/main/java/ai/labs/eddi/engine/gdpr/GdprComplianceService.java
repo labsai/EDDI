@@ -1157,6 +1157,7 @@ public class GdprComplianceService {
         Map<String, Long> additionalDeleted = new LinkedHashMap<>();
         Map<String, Object> participantBases = new LinkedHashMap<>();
         List<String> notices = new ArrayList<>();
+        List<String> reviewItems = new ArrayList<>();
         boolean finalRecordWritten = false;
         for (IGdprParticipant participant : participants()) {
             if (participant.order() >= IGdprParticipant.LAST && !finalRecordWritten) {
@@ -1180,10 +1181,21 @@ public class GdprComplianceService {
                 long removed = participant.erase(userId);
                 additionalDeleted.put(participant.name(), removed);
                 if (removed > 0) {
-                    LOGGER.infof("[GDPR] Deleted %d %s records [%s]", removed, participant.name(), pseudonym);
+                    LOGGER.infof("[GDPR] %s: %d records [%s]", participant.name(), removed, pseudonym);
                 }
             } catch (Exception e) {
                 recordFailure(failedSteps, participant.name(), e, pseudonym);
+                continue;
+            }
+            // Its own step: the count above stands whatever happens here, and a list
+            // that could not be read is reported as such, never as an empty one.
+            try {
+                List<String> kept = participant.reviewItems(userId);
+                if (kept != null) {
+                    reviewItems.addAll(kept);
+                }
+            } catch (Exception e) {
+                recordFailure(failedSteps, participant.name() + REVIEW_ITEMS_STEP, e, pseudonym);
             }
         }
         // 8b. And once more after the participants: they pseudonymise every stored row
@@ -1211,7 +1223,7 @@ public class GdprComplianceService {
                 auditPseudonymized, attachmentsDeleted, journalEntriesDeleted,
                 checkpointsDeleted, groupConversationsDeleted, sharedArtifactsDeleted,
                 schedulesDeleted, connectionGrantsDeleted, autoVaultedSecretsDeleted, failedSteps, Instant.now(), additionalDeleted,
-                auditRedacted, notices);
+                auditRedacted, notices, reviewItems);
 
         if (result.complete()) {
             LOGGER.infof("[GDPR] Erasure cascade complete [%s]: "
@@ -1246,10 +1258,15 @@ public class GdprComplianceService {
         auditDetails.put("logsPseudonymized", logsPseudonymized);
         auditDetails.put("auditPseudonymized", auditPseudonymized);
         auditDetails.put("auditRedacted", auditRedacted);
-        additionalDeleted.forEach((participant, removed) -> auditDetails.put(participant + "Deleted", removed));
+        additionalDeleted.forEach((participant, removed) -> auditDetails.put(countKey(participant), removed));
         auditDetails.putAll(participantBases);
         if (!notices.isEmpty()) {
             auditDetails.put("notices", List.copyOf(notices));
+        }
+        if (!reviewItems.isEmpty()) {
+            // The number only: an item names a document, whose name can name the person,
+            // and a ledger entry cannot be corrected later.
+            auditDetails.put("reviewItemsCount", reviewItems.size());
         }
         auditDetails.put("complete", result.complete());
         auditDetails.put("failedSteps", result.failedSteps());
@@ -1257,6 +1274,18 @@ public class GdprComplianceService {
         submitComplianceAuditEntry(AuditLedgerService.GDPR_ERASURE_EVENT, pseudonym, auditDetails);
 
         return result;
+    }
+
+    /** Appended to a participant's name when its review items cannot be read. */
+    static final String REVIEW_ITEMS_STEP = "ReviewItems";
+
+    /**
+     * The compliance entry's key of a participant's count: {@code <name>Deleted},
+     * or the name itself when it already says what happened to the records
+     * ({@code teamDocumentsRetained} is not a deletion).
+     */
+    static String countKey(String participant) {
+        return participant.endsWith("Deleted") || participant.endsWith("Retained") ? participant : participant + "Deleted";
     }
 
     /**

@@ -2338,6 +2338,47 @@ class GdprComplianceServiceTest {
         }
 
         @Test
+        @DisplayName("WP-5b.3: what a participant kept for review reaches the caller; the ledger gets the number only")
+        void reviewItemsReachTheCaller() throws Exception {
+            var teams = participant("teamDocumentsRetained", 2, null);
+            List<String> kept = List.of("team:eng/a (document kept; contributor pseudonymized)",
+                    "team:eng/b (document kept; contributor pseudonymized)");
+            when(teams.reviewItems("alice")).thenReturn(kept);
+            register(teams, participant("userDirectory", 1, null));
+
+            GdprDeletionResult result = service.deleteUserData("alice");
+
+            assertEquals(kept, result.reviewItems());
+            assertTrue(result.complete(), result.failedSteps().toString());
+            ArgumentCaptor<AuditEntry> entries = ArgumentCaptor.forClass(AuditEntry.class);
+            verify(auditLedgerService, atLeast(1)).submit(entries.capture());
+            Map<String, Object> output = entries.getAllValues().stream().map(AuditEntry::output).filter(o -> o.containsKey("reviewItemsCount"))
+                    .findFirst().orElseThrow();
+            assertEquals(2, output.get("reviewItemsCount"));
+            assertEquals(2L, output.get("teamDocumentsRetained"), "not a deletion, so not called one");
+            assertEquals(1L, output.get("userDirectoryDeleted"));
+            assertFalse(output.toString().contains("team:eng/a"), "a document's name can name the person");
+        }
+
+        @Test
+        @DisplayName("WP-5b.3: review items that cannot be read fail their own step and lose nothing of the result")
+        void unreadableReviewItemsAreReported() throws Exception {
+            var teams = participant("teamDocumentsRetained", 2, null);
+            when(teams.reviewItems("alice")).thenThrow(new IllegalStateException("down"));
+            var failing = participant("userDirectory", 1, null);
+            when(failing.erase("alice")).thenThrow(new IllegalStateException("down"));
+            register(teams, failing);
+
+            GdprDeletionResult result = service.deleteUserData("alice");
+
+            assertEquals(2L, result.additionalDeleted().get("teamDocumentsRetained"), "the count stands");
+            assertEquals(List.of("teamDocumentsRetainedReviewItems", "userDirectory"), result.failedSteps().stream().sorted().toList());
+            assertFalse(result.complete());
+            assertTrue(result.reviewItems().isEmpty());
+            verify(failing, never()).reviewItems(anyString());
+        }
+
+        @Test
         @DisplayName("an export whose assembly aborts still leaves a ledger entry, with what was gathered and the outcome")
         void abortedExportStillLeavesALedgerEntry() throws Exception {
             var ledger = participant("emailLedger", 0, null);

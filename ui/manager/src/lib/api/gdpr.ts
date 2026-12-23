@@ -37,6 +37,12 @@ export interface GdprDeletionResult {
    * fulfilled.
    */
   failedSteps: string[];
+  /**
+   * What was kept and needs a human look, one display string per item (EDDI
+   * 6.8+): documents the person added to a team's library, which can themselves
+   * contain the person's data. Absent on an older EDDI.
+   */
+  reviewItems?: string[];
   completedAt?: string;
   /** Derived by EDDI: `failedSteps` is empty. */
   complete: boolean;
