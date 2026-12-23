@@ -1,0 +1,14 @@
+# Lines of the default operator instructions that revision note 2026-12-22-model-catalog-6-8-0 added. Generated; see history.txt.
+38476681
+3bad4b04
+3dae2455
+73cb3260
+9599e92d
+ac25572b
+ad4b6164
+ae6cd627
+b15fa3dd
+bb430402
+c751c9b9
+d53f4eb0
+e2e7e797

@@ -107,7 +107,7 @@ public interface IRestLlmStore extends IRestVersionInfo {
     @RequestBody(required = true,
                  content = @Content(mediaType = ConfigJsonPatcher.JSON_PATCH_MEDIA_TYPE,
                                     schema = @Schema(type = SchemaType.ARRAY,
-                                                     example = "[{\"op\":\"replace\",\"path\":\"/tasks/0/parameters/modelName\",\"value\":\"claude-sonnet-4-5\"}]")))
+                                                     example = "[{\"op\":\"replace\",\"path\":\"/tasks/0/parameters/modelName\",\"value\":\"claude-sonnet-5-5\"}]")))
     Response patchLlm(@PathParam("id") String id,
                       @Parameter(name = "version", required = true, example = "1")
                       @QueryParam("version") Integer version, String jsonPatch);
