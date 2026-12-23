@@ -2747,7 +2747,6 @@
       "sitemapUrlsSitemapHint": "Obligatorio, separados por comas. El sitio es el origen del primer mapa; también se leen los mapas de robots.txt y los índices",
       "switchTypeTitleOther": "¿Cambiar el tipo de esta fuente?",
       "switchTypeConfirmOther": "Cambiar tipo",
-
       "switchTypeDescriptionContent": "Al guardar, se elimina todo lo que la base de conocimiento aprendió de esta fuente y el nuevo tipo empieza desde cero. No se puede deshacer.",
       "typeSharePoint": "SharePoint",
       "typeSharePointHint": "Leer una biblioteca de documentos de SharePoint mediante Microsoft Graph y después solo lo que cambia",
@@ -6327,7 +6326,11 @@
       "consultableObserver": "Un observador no puede ser consultado; solo un destino direccionable.",
       "smimeConnectionRequired": "La firma 'required' necesita una conexión de firma: sin ella se retendría todo el correo saliente.",
       "smimeConnectionInvalid": "Un nombre de conexión solo tiene letras, dígitos, '.', '_' y '-'.",
-      "smimeNeedsSmtpHost": "La firma se aplica al correo enviado a través del relé SMTP: indique un host SMTP o desactive la firma."
+      "smimeNeedsSmtpHost": "La firma se aplica al correo enviado a través del relé SMTP: indique un host SMTP o desactive la firma.",
+      "graphMoveRequired": "Microsoft Graph mueve el correo procesado a una carpeta: elija una.",
+      "mailboxInvalid": "Introduzca la dirección del buzón o su id. de objeto de Entra.",
+      "canaryInvalid": "Introduzca la dirección del buzón canario o su id. de objeto de Entra.",
+      "canarySameMailbox": "El canario debe ser otro buzón: uno que la aplicación no debe poder leer."
     },
     "warning": {
       "openTrigger": "Guardado, pero cualquiera en internet puede hacer que este agente se ejecute: no hay lista de remitentes permitidos y se procesa el correo no autenticado.",
@@ -6350,7 +6353,10 @@
       "anonymousTools": "Guardado. Se procesa el correo no autenticado: se ejecuta de forma anónima con todas las herramientas del agente destino. El correo no autenticado liberado desde revisión nunca: se limita a herramientas de solo lectura.",
       "addressedNeedsSignedTo": "Guardado, pero «Solo correos dirigidos a {{productName}}» solo lee el campo Para que firma el proveedor de correo del remitente. Un primer correo al buzón de un remitente cuyo proveedor no firma el campo Para se registra como no dirigido y queda sin respuesta.",
       "guardedPathForeignHost": "Guardado, pero un agente al que apunta esta integración tiene una llamada HTTP que escribe, en el host de otro sistema, en una ruta protegida por la protección de escalada del correo. Esa llamada se rechaza al ejecutarse en un turno iniciado por un correo.",
-      "replyAudienceThread": "Guardado. Las respuestas se copian a los destinatarios permitidos del hilo: lo que consulte el agente también les llega, y esta integración no guarda memoria a largo plazo por persona."
+      "replyAudienceThread": "Guardado. Las respuestas se copian a los destinatarios permitidos del hilo: lo que consulte el agente también les llega, y esta integración no guarda memoria a largo plazo por persona.",
+      "graphCanaryReadable": "Guardado, pero la aplicación puede leer el buzón canario: su permiso de correo no está limitado a este buzón. Elimine cualquier consentimiento Entra Mail.* y limite el rol de Exchange a este buzón; los cambios de rol tardan hasta 2 horas en aplicarse.",
+      "graphCanaryUnchecked": "Guardado, pero no se pudo comprobar el buzón canario (no se encontró o Graph falló), por lo que no se probó la limitación al buzón.",
+      "graphNoCanary": "Guardado. Indique un buzón canario para comprobar que la aplicación solo puede leer este buzón: sin él, nada comprueba la limitación."
     },
     "defaultTargetHint": "El destino predeterminado recibe cada correo cuyo plus-tag (invoices+urgent@…) o asunto no coincide con el disparador de ningún otro destino. Puede añadir más destinos tras la creación.",
     "triggerLabel": "Plus-tags o palabras del asunto",
@@ -6505,7 +6511,16 @@
       "internalDomainsLabel": "Dominios internos",
       "internalDomainsHint": "Dominios cuyas direcciones cuentan como internas, como contoso.com o *.contoso.com (solo subdominios). Sin ninguno, todo destinatario es externo.",
       "internalDomainInvalid": "Introduzca un dominio como contoso.com, o *.contoso.com para sus subdominios."
-    }
+    },
+    "transport": "Transporte",
+    "transportImap": "IMAP y SMTP",
+    "transportGraph": "Microsoft Graph (para Exchange Online)",
+    "graphConnectionHint": "Obligatorio. El nombre de una conexión OAUTH2_CLIENT_CREDENTIALS a Microsoft Graph (un certificado o un secreto de cliente) cuya lista de permitidos contiene https://graph.microsoft.com.",
+    "mailbox": "Buzón de Graph",
+    "mailboxHint": "Opcional. El nombre principal de usuario o el id. de objeto que se leerá, si difiere de la dirección del buzón.",
+    "canaryMailbox": "Buzón canario",
+    "canaryMailboxHint": "Recomendado. Un buzón que la aplicación no debe poder leer; al guardar se avisa si puede.",
+    "graphSendNote": "Las respuestas se envían desde el buzón a través de Microsoft Graph (sendMail) y se guardan en sus Elementos enviados; no interviene ningún servidor SMTP."
   },
   "emailSenders": {
     "loading": "Cargando las listas de remitentes…",

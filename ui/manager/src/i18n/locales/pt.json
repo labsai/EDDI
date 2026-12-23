@@ -2747,7 +2747,6 @@
       "sitemapUrlsSitemapHint": "Obrigatório, separados por vírgulas. O site é a origem do primeiro mapa; os mapas do robots.txt e os índices também são lidos",
       "switchTypeTitleOther": "Alterar o tipo desta fonte?",
       "switchTypeConfirmOther": "Alterar tipo",
-
       "switchTypeDescriptionContent": "Ao salvar, tudo o que a base de conhecimento aprendeu com esta fonte é excluído, e o novo tipo começa do zero. Isso não pode ser desfeito.",
       "typeSharePoint": "SharePoint",
       "typeSharePointHint": "Ler uma biblioteca de documentos do SharePoint pelo Microsoft Graph e depois apenas o que mudar",
@@ -6327,7 +6326,11 @@
       "consultableObserver": "Um observador não pode ser consultado; apenas um destino endereçável.",
       "smimeConnectionRequired": "A assinatura 'required' precisa de uma conexão de assinatura: sem ela, todo e-mail enviado ficaria retido.",
       "smimeConnectionInvalid": "Um nome de conexão tem apenas letras, dígitos, '.', '_' e '-'.",
-      "smimeNeedsSmtpHost": "A assinatura aplica-se ao e-mail enviado pelo relay SMTP: informe um host SMTP ou desative a assinatura."
+      "smimeNeedsSmtpHost": "A assinatura aplica-se ao e-mail enviado pelo relay SMTP: informe um host SMTP ou desative a assinatura.",
+      "graphMoveRequired": "O Microsoft Graph move o e-mail processado para uma pasta: escolha uma.",
+      "mailboxInvalid": "Informe o endereço da caixa de correio ou o ID do objeto do Entra.",
+      "canaryInvalid": "Informe o endereço da caixa de correio canário ou o ID do objeto do Entra.",
+      "canarySameMailbox": "O canário deve ser outra caixa de correio: uma que o aplicativo não deve conseguir ler."
     },
     "warning": {
       "openTrigger": "Salvo, mas qualquer pessoa na internet pode fazer este agente executar: não há lista de remetentes permitidos e o e-mail não autenticado é processado.",
@@ -6350,7 +6353,10 @@
       "anonymousTools": "Salvo. E-mails não autenticados são processados: rodam anonimamente com todas as ferramentas do agente de destino. E-mails não autenticados liberados da revisão nunca — ficam limitados às ferramentas somente leitura.",
       "addressedNeedsSignedTo": "Salvo, mas “Apenas e-mails dirigidos ao {{productName}}” lê apenas o campo Para assinado pelo provedor de e-mail do remetente. Um primeiro e-mail para a caixa de um remetente cujo provedor não assina o campo Para é registrado como não dirigido e fica sem resposta.",
       "guardedPathForeignHost": "Salvo, mas um agente que esta integração atende tem uma chamada HTTP que grava, no host de outro sistema, em um caminho protegido pela proteção de escalonamento de e-mail. Essa chamada é recusada na execução em um turno iniciado por um e-mail.",
-      "replyAudienceThread": "Guardado. As respostas são copiadas para os destinatários permitidos da conversa: o que o agente consulta chega-lhes também, e esta integração não guarda memória de longo prazo por pessoa."
+      "replyAudienceThread": "Guardado. As respostas são copiadas para os destinatários permitidos da conversa: o que o agente consulta chega-lhes também, e esta integração não guarda memória de longo prazo por pessoa.",
+      "graphCanaryReadable": "Salvo, mas o aplicativo consegue ler a caixa de correio canário: a permissão de e-mail não está limitada a esta caixa. Remova qualquer consentimento Entra Mail.* e limite a função do Exchange a esta caixa; alterações de função levam até 2 horas para entrar em vigor.",
+      "graphCanaryUnchecked": "Salvo, mas não foi possível verificar a caixa de correio canário (não encontrada, ou o Graph falhou), então a limitação à caixa de correio não foi testada.",
+      "graphNoCanary": "Salvo. Informe uma caixa de correio canário para testar que o aplicativo só consegue ler esta caixa: sem ela, nada verifica a limitação."
     },
     "defaultTargetHint": "O destino padrão recebe todo e-mail cujo plus-tag (invoices+urgent@…) ou assunto não corresponde ao gatilho de nenhum outro destino. Você pode adicionar mais destinos após a criação.",
     "triggerLabel": "Plus-tags ou palavras do assunto",
@@ -6505,7 +6511,16 @@
       "internalDomainsLabel": "Domínios internos",
       "internalDomainsHint": "Domínios cujos endereços contam como internos, como contoso.com ou *.contoso.com (apenas subdomínios). Sem nenhum, todos os destinatários são externos.",
       "internalDomainInvalid": "Introduza um domínio como contoso.com, ou *.contoso.com para os seus subdomínios."
-    }
+    },
+    "transport": "Transporte",
+    "transportImap": "IMAP e SMTP",
+    "transportGraph": "Microsoft Graph (para Exchange Online)",
+    "graphConnectionHint": "Obrigatório. O nome de uma conexão OAUTH2_CLIENT_CREDENTIALS ao Microsoft Graph (um certificado ou um segredo do cliente) cuja lista de permissões contém https://graph.microsoft.com.",
+    "mailbox": "Caixa de correio do Graph",
+    "mailboxHint": "Opcional. O nome principal do usuário ou o ID do objeto a ler, quando difere do endereço da caixa de correio.",
+    "canaryMailbox": "Caixa de correio canário",
+    "canaryMailboxHint": "Recomendado. Uma caixa de correio que o aplicativo não deve conseguir ler; ao salvar, há um aviso se conseguir.",
+    "graphSendNote": "As respostas são enviadas da caixa de correio pelo Microsoft Graph (sendMail) e guardadas nos seus Itens Enviados; nenhum servidor SMTP é usado."
   },
   "emailSenders": {
     "loading": "Carregando as listas de remetentes…",
