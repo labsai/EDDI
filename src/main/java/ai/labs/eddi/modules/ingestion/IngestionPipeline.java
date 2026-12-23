@@ -3673,7 +3673,7 @@ public class IngestionPipeline {
         private int nativeEmbeds;
         /** Companion-model calls made this run: paid, and not in the segment rate. */
         private int captionCalls;
-        /** Media calls that returned: paid even when the document then fails. */
+        /** Media calls a provider answered: paid even when the document then fails. */
         private int mediaCallsAnswered;
         /** Segments stored with their caption owed. */
         private int captionsPending;
@@ -6395,15 +6395,15 @@ public class IngestionPipeline {
 
             @Override
             public Embedded embed() {
+                int answeredBefore = mediaCallsAnswered;
                 MediaIndexer.Entries entries = MediaIndexer.index(documentId, cap(title, MAX_TITLE_LENGTH), url,
                         parts, vectors, chunkMetadata(documentId, url, title), knowledgeBase.getMultimodal(),
                         companion(), countingMediaModel(), model());
                 companionFailures = entries.companionFailures();
                 captionsPending = entries.captionsPending();
-                // The calls that ran: one per entry, and one for each caption the model was
-                // asked for and could not write. A caption still owed was not embedded.
+                // The calls that were answered, a caption the model refused to write included.
                 return new Embedded(entries.embeddings(), entries.segments(), null,
-                        entries.segments().size() + companionFailures);
+                        mediaCallsAnswered - answeredBefore);
             }
 
             @Override
@@ -6492,6 +6492,13 @@ public class IngestionPipeline {
                     String caption = companionText.describe(segment, settings);
                     mediaCallsAnswered++;
                     return caption;
+                } catch (CompanionTextGenerator.CompanionTextException e) {
+                    if (e.kind() == CompanionTextGenerator.CompanionTextException.Kind.CONTENT && e.getCause() == null) {
+                        // Answered, but not with a caption: billed. With a cause the call itself
+                        // failed (a rejected request, a broken connection): not paid.
+                        mediaCallsAnswered++;
+                    }
+                    throw e;
                 } catch (ProviderThrottledException e) {
                     Instant now = clock.get();
                     Instant until = resumeAfter(e, now);

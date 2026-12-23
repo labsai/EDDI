@@ -110,7 +110,8 @@ does.
   image downloads, and #1717's current-permission check stays in front of any budget.
 - A scheduled fire of a stale schedule takes the higher of the two versions' `mediaCostPerItemUsd`.
 - When a later call of an image fails, the image is not stored; the media calls that were answered
-  before the failure are charged.
+  before the failure are charged. A caption the model answered with a refusal counts as answered, a caption
+  request that failed does not.
 - Rows a spent Drive day holds wait until exactly the day's end, so a raised ceiling releases them too, and
   two Azure deployments count as two models when a stale schedule looks for a price.
 - Removals need no budget: an image the source no longer reads, or an upload over `maxMediaBytes`, is
@@ -135,3 +136,8 @@ import of such a knowledge base still succeeds; its runs are refused.
 | 2026-11-23 | Ingestion budgets reserve in a shared ledger before each call, and a budget stop defers rows to the window's end rather than failing them | Two nodes must not both spend the last of a day; a budget says nothing about a document | A read-then-write check (overspends under a race); counting a stop as a failed attempt (poisons documents for money) |
 | 2026-11-23 | Vector-store sizing is refused only for sources above 20,000 documents per run | Small 3,072-dimension pgvector knowledge bases work today, unindexed; refusing them would make them unsaveable | Refusing every unindexable dimension; warning only |
 ```
+
+### Docs site packages
+
+- `domutils` 4.1.2, `es-toolkit` 1.54.0 and `postcss-selector-parser` 7.2.1 in `docs-site/`, with an override for
+  `domutils`: the published advisories fail the Trivy scan on every branch. The same change is in #1762.

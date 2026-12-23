@@ -896,6 +896,29 @@ class MultimodalIngestionPipelineTest {
         }
 
         @Test
+        @DisplayName("a caption the model answered with a refusal was billed: it is charged beside the native call")
+        void anAnsweredRefusalIsCharged() {
+            source.settings().setMaxCostPerDayUsd(1.0);
+            companion.failure = new CompanionTextGenerator.CompanionTextException("the model refused");
+
+            assertEquals(1, run().media().companionFailed());
+
+            assertEquals(20_000, spent("day"));
+        }
+
+        @Test
+        @DisplayName("a caption request that failed was not billed: only the native call is charged")
+        void aRejectedCaptionRequestIsNotCharged() {
+            source.settings().setMaxCostPerDayUsd(1.0);
+            companion.failure = new CompanionTextGenerator.CompanionTextException("bad request",
+                    new IllegalStateException("400"));
+
+            assertEquals(1, run().media().companionFailed());
+
+            assertEquals(10_000, spent("day"));
+        }
+
+        @Test
         @DisplayName("companion texts that cannot be embedded: the native call and the caption stay charged")
         void aFailedCompanionEmbeddingKeepsBothCharges() {
             source.settings().setMaxCostPerDayUsd(1.0);
