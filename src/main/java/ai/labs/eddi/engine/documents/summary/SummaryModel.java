@@ -5,6 +5,7 @@
 package ai.labs.eddi.engine.documents.summary;
 
 import ai.labs.eddi.configs.llm.ILlmStore;
+import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.modules.llm.impl.SummarizationService;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
@@ -29,20 +30,29 @@ import java.util.function.Function;
  *            the summary cache key, so a new version of the configuration never
  *            serves a summary another version wrote
  * @param provider
- *            the task's {@code type}
+ *            the task's {@code type}, variables resolved
  * @param model
  *            the model the parameters name, or {@code default}
  * @param parameters
  *            the task's parameters
+ * @param cacheModel
+ *            {@code <type>/<model>} as the configuration writes them: what
+ *            cache keys name, so that a variable changed later does not orphan
+ *            the entries of a finished job
  * @since 6.8.0
  */
-public record SummaryModel(String llmConfigId, String provider, String model, Map<String, String> parameters) {
+public record SummaryModel(String llmConfigId, String provider, String model, Map<String, String> parameters, String cacheModel) {
 
     /** The resource host of an LLM configuration URI. */
     public static final String LLM_RESOURCE_HOST = "ai.labs.llm";
 
     public SummaryModel {
         parameters = parameters == null ? Map.of() : Collections.unmodifiableMap(new HashMap<>(parameters));
+    }
+
+    /** A model written without variables. */
+    public SummaryModel(String llmConfigId, String provider, String model, Map<String, String> parameters) {
+        this(llmConfigId, provider, model, parameters, provider + "/" + model);
     }
 
     /**
@@ -74,7 +84,7 @@ public record SummaryModel(String llmConfigId, String provider, String model, Ma
         return "eddi://" + LLM_RESOURCE_HOST + "/llmstore/llms/" + llmConfigId.substring(0, at) + "?version=" + llmConfigId.substring(at + 1);
     }
 
-    /** {@code <provider>/<model>}, as prices and cache keys name a model. */
+    /** {@code <provider>/<model>}, as prices name a model. */
     public String pricingModel() {
         return provider + "/" + model;
     }
@@ -138,6 +148,15 @@ public record SummaryModel(String llmConfigId, String provider, String model, Ma
      *             exist or cannot be read, or it has no task with a provider
      */
     public static SummaryModel resolve(String reference, Function<Reference, Found> lookup) throws Unusable {
+        return resolve(reference, lookup, null);
+    }
+
+    /**
+     * As {@link #resolve(String, Function)}, with a {@code ${vars:...}} type and
+     * model name resolved as an LLM task resolves them: a type that reaches a
+     * restricted provider only through a variable is refused.
+     */
+    public static SummaryModel resolve(String reference, Function<Reference, Found> lookup, GlobalVariableResolver variables) throws Unusable {
         Reference parsed = parse(reference);
         Found found;
         try {
@@ -157,10 +176,20 @@ public record SummaryModel(String llmConfigId, String provider, String model, Ma
         if (task == null) {
             throw new Unusable("the summary model's LLM configuration " + parsed.id() + " has no task with a provider type");
         }
-        String provider = task.getType().strip();
+        String type = task.getType().strip();
+        String provider = type;
+        if (variables != null) {
+            provider = SummarizationService.resolveProviderType(variables, type).orElseThrow(() -> new Unusable("the summary model's type '" + type
+                    + "' reaches a restricted provider only through a variable; name the provider literally"));
+        }
         Map<String, String> parameters = task.getParameters() == null ? Map.of() : task.getParameters();
         String model = parameters.get(SummarizationService.modelParameterKey(provider));
-        return new SummaryModel(parsed.id() + "@" + found.version(), provider, model == null || model.isBlank() ? "default" : model.strip(),
-                parameters);
+        String written = model == null || model.isBlank() ? "default" : model.strip();
+        String resolved = written;
+        if (variables != null && GlobalVariableResolver.containsReference(written)) {
+            String value = variables.resolveValue(written);
+            resolved = value != null ? value.strip() : written;
+        }
+        return new SummaryModel(parsed.id() + "@" + found.version(), provider, resolved, parameters, type + "/" + written);
     }
 }

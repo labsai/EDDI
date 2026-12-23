@@ -409,20 +409,33 @@ public final class DocumentParts {
      * lists every window recorded so far: the summary stage runs after STRUCTURE.
      */
     public static List<int[]> unreadWindows(IAttachmentStore store, String rootRef, String conversationId) {
-        List<int[]> unread = new ArrayList<>();
         try {
-            for (IAttachmentStore.Attachment part : store.listDerived(rootRef, Derivation.Kind.MANIFEST_PART, conversationId)) {
-                int[] range = range(part.filename(), "scan-");
-                if (range == null) {
-                    continue;
-                }
-                Optional<WindowPart> window = decodeScan(store.load(part.storageRef(), conversationId));
-                if (window.isPresent() && window.get().unread()) {
-                    unread.add(range);
-                }
-            }
+            return readUnreadWindows(store, rootRef, conversationId);
         } catch (AttachmentStoreException | RuntimeException e) {
             LOGGER.debugf("A document's unread windows could not be listed: %s", LogSanitizer.sanitize(e.getMessage()));
+            return List.of();
+        }
+    }
+
+    /**
+     * As {@link #unreadWindows(IAttachmentStore, String, String)}, for a caller
+     * that must not take "could not be looked up" for "none".
+     *
+     * @throws AttachmentStoreException
+     *             when the parts cannot be read
+     */
+    public static List<int[]> readUnreadWindows(IAttachmentStore store, String rootRef, String conversationId)
+            throws AttachmentStoreException {
+        List<int[]> unread = new ArrayList<>();
+        for (IAttachmentStore.Attachment part : store.listDerived(rootRef, Derivation.Kind.MANIFEST_PART, conversationId)) {
+            int[] range = range(part.filename(), "scan-");
+            if (range == null) {
+                continue;
+            }
+            Optional<WindowPart> window = decodeScan(store.load(part.storageRef(), conversationId));
+            if (window.isPresent() && window.get().unread()) {
+                unread.add(range);
+            }
         }
         unread.sort(Comparator.comparingInt(range -> range[0]));
         return List.copyOf(unread);

@@ -109,6 +109,31 @@ docs: [`document-handover.md`](../document-handover.md#summarizedocumentfile-ins
 [`langchain.md`](../langchain.md), [`configuration-reference.md`](../configuration-reference.md),
 [`metrics.md`](../metrics.md#document-job-metrics).
 
+### Review follow-up
+
+- A combining call's cache key now names every unit it covers: the page ranges of its inputs are the
+  same for some unit selections as for the whole document, so a summary of a selection could be
+  returned as the document's.
+- A cached summary file starts with a line naming its key. The attachment stores keep identical bytes
+  on one root once, so two keys with the same text (every leaf without text) left one unfindable.
+- A re-opened job keeps its spent dollars (`reopen` no longer resets `costUsd`), and the stage and the
+  tool count them against `maxCostPerDocument`.
+- The daily slot is taken with the atomic increment before the job is queued, and given back when no
+  job comes of it (`IDocumentSpendStore.removeCall`); a count that cannot be written refuses.
+- Reading and index status are looked up with the stage filter inside the store query
+  (`findByRootWithout`), so newer summary jobs cannot push them out of the newest 50.
+- A `${vars:}` `type` goes through `ProviderTypes` (restricted providers stay literal-only); a
+  `${vars:}` model name is resolved for pricing, while cache keys keep what the configuration writes.
+- Each batch of calls holds its estimate against the tenant's hard ceiling when cost reservations are
+  on. The index stage still uses the read-only check.
+- An unread-window lookup that fails postpones the job instead of caching "no text"; a selection that
+  names no unit is refused; a finished job with missing parts no longer promises a retry; the three
+  summary settings of explicit settings are the defaults; a bound above `double` range no longer
+  breaks resolution.
+- **Rolling back** to a build without this stage (none is released: the latest release has no document
+  jobs) leaves queued summary jobs waiting, counted against the queue limits, and lets a stored
+  summary job stand for the document's reading status.
+
 ### Not done / next
 
 - The Manager does not offer the `large.summary.*` fields yet, and the Platform Operator prompt does

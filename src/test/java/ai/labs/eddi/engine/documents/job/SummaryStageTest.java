@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.engine.documents.job;
 
+import ai.labs.eddi.engine.documents.job.DocumentJobStage.Postponed;
+import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentStoreException;
 import ai.labs.eddi.engine.attachments.Derivation;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.InMemoryAttachmentStore;
@@ -60,6 +62,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.spy;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -311,7 +315,7 @@ class SummaryStageTest {
         flatDocument(42);
         Admission refused = new Admission(false, DocumentSpendGate.Refusal.USER_DAILY_CEILING, 5.0, 5.0, 0.1, "the daily ceiling is reached.");
         // the whole estimate, then eight calls, then refused
-        when(spendGate.admit(any(), anyDouble())).thenReturn(granted(), granted(), granted(), granted(), granted(), granted(), granted(),
+        when(spendGate.admit(any(), anyDouble(), any())).thenReturn(granted(), granted(), granted(), granted(), granted(), granted(),
                 granted(), granted(), refused);
 
         Refused stopped = assertThrows(Refused.class, () -> stage().run(new FakeContext(job(request(5.0, null, List.of())), store)));
@@ -484,6 +488,46 @@ class SummaryStageTest {
             count++;
         }
         return count;
+    }
+
+    @Test
+    @DisplayName("a resumed job counts what it already spent against the per-document ceiling")
+    void priorSpendCounts() throws Exception {
+        ModelPriceCatalogs.publish(PriceCatalogSnapshot.of(
+                new ModelPriceCatalog(1, UnpricedPolicy.ALLOW, null, null, List.of(ModelPriceEntry.of("openai", "gpt-4o-mini", 2.0, 8.0))),
+                UnpricedPolicy.ALLOW));
+        flatDocument(3);
+        FakeContext context = new FakeContext(job(request(1.0, null, List.of())), store);
+        context.heartbeat(new Progress(1, List.of(), 3, 3, 0.999));
+
+        Refused refused = assertThrows(Refused.class, () -> stage().run(context));
+
+        assertTrue(calls.isEmpty());
+        assertTrue(refused.getMessage().contains("already spent"), refused.getMessage());
+    }
+
+    @Test
+    @DisplayName("unread windows that cannot be looked up postpone the summary instead of storing 'no text'")
+    void unreadLookupFailurePostpones() throws Exception {
+        flatDocument(2);
+        InMemoryAttachmentStore broken = spy(store);
+        doThrow(new AttachmentStoreException("down")).when(broken).listDerived(BOOK, Derivation.Kind.MANIFEST_PART, CONV);
+
+        assertThrows(Postponed.class, () -> stage().run(new FakeContext(job(request(5.0, null, List.of())), broken)));
+
+        assertTrue(calls.isEmpty());
+        assertEquals(0, storedSummaries());
+    }
+
+    @Test
+    @DisplayName("each batch holds its estimate against the tenant ceiling and gives it back once charged")
+    void callsAreHeld() throws Exception {
+        flatDocument(3);
+
+        stage().run(new FakeContext(job(request(5.0, null, List.of())), store));
+
+        verify(spendGate, times(4)).admit(any(), anyDouble(), any());
+        verify(spendGate, times(2)).releaseHolds(any(), any());
     }
 
     static final class FakeContext implements DocumentJobStage.Context {

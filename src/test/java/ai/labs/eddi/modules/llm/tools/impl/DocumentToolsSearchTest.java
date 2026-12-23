@@ -109,7 +109,7 @@ class DocumentToolsSearchTest {
                 .put(OTHER, "other.pdf", "application/pdf", PdfFixtures.plain(3), STRANGER));
         structure = new DocumentStructureService(store, new PdfStructureExtractor(), DocumentSettings.none());
         jobs = mock(DocumentJobService.class);
-        when(jobs.statusOfRoot(BOOK)).thenReturn(List.of());
+        when(jobs.statusOfRootWithout(eq(BOOK), any())).thenReturn(List.of());
         when(jobs.request(any())).thenReturn(new DocumentJobService.RequestResult(job(State.QUEUED), null, null));
         registry = new SimpleMeterRegistry();
         memory = new ConversationMemory(CONV, "agent-a", 1, "user-1");
@@ -208,7 +208,7 @@ class DocumentToolsSearchTest {
         @DisplayName("is searched from the stored text; the PDF is never loaded or opened")
         void fromParts() throws Exception {
             stored();
-            when(jobs.statusOfRoot(BOOK)).thenReturn(List.of(job(State.READY)));
+            when(jobs.statusOfRootWithout(eq(BOOK), any())).thenReturn(List.of(job(State.READY)));
             clearInvocations(store);
 
             String answer = large().searchDocument("book.pdf", "torque settings", null);
@@ -225,7 +225,7 @@ class DocumentToolsSearchTest {
         void partlyRead() throws Exception {
             store.setPageCount(BOOK, 12);
             window(1, "torque", "x", "y", "z");
-            when(jobs.statusOfRoot(BOOK)).thenReturn(List.of(job(State.RUNNING)));
+            when(jobs.statusOfRootWithout(eq(BOOK), any())).thenReturn(List.of(job(State.RUNNING)));
 
             String answer = large().searchDocument("book.pdf", "torque", null);
 
@@ -344,7 +344,7 @@ class DocumentToolsSearchTest {
                         DocumentParts.scanFileName(scan.firstPage(), scan.lastPage()),
                         Derivation.of(BOOK, Derivation.Kind.MANIFEST_PART, unit), CONV);
             }
-            when(jobs.statusOfRoot(BOOK)).thenReturn(List.of(job(State.PARTIAL)));
+            when(jobs.statusOfRootWithout(eq(BOOK), any())).thenReturn(List.of(job(State.PARTIAL)));
 
             String answer = large().searchDocument("book.pdf", "torque", null);
 
@@ -358,7 +358,7 @@ class DocumentToolsSearchTest {
             store.setPageCount(BOOK, 12);
             window(1, "a", "b", "c", "d", "e", "f");
             textOnly(7, "torque", "h", "i", "j", "k", "l");
-            when(jobs.statusOfRoot(BOOK)).thenReturn(List.of(job(State.RUNNING)));
+            when(jobs.statusOfRootWithout(eq(BOOK), any())).thenReturn(List.of(job(State.RUNNING)));
 
             String answer = large().searchDocument("book.pdf", "torque", null);
 
@@ -546,7 +546,7 @@ class DocumentToolsSearchTest {
         void statusRecorded() throws Exception {
             store.setPageCount(BOOK, 12);
             window(1, "torque");
-            when(jobs.statusOfRoot(BOOK)).thenReturn(List.of(job(State.RUNNING)));
+            when(jobs.statusOfRootWithout(eq(BOOK), any())).thenReturn(List.of(job(State.RUNNING)));
 
             large().searchDocument("book.pdf", "torque", null);
 

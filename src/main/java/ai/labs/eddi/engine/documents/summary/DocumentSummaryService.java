@@ -5,6 +5,7 @@
 package ai.labs.eddi.engine.documents.summary;
 
 import ai.labs.eddi.configs.llm.ILlmStore;
+import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.engine.attachments.Derivation;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentStoreException;
@@ -152,21 +153,33 @@ public class DocumentSummaryService {
     private final DocumentSettings settings;
     private final MeterRegistry meters;
     private final Clock clock;
+    private final GlobalVariableResolver variables;
 
     @Inject
     public DocumentSummaryService(Instance<IAttachmentStore> attachments, Instance<DocumentJobService> jobs,
             Instance<IDocumentSpendStore> spendStore, DocumentProcessing processing, Instance<ILlmStore> llmStore, DocumentSettings settings,
-            Instance<MeterRegistry> meters) {
+            Instance<MeterRegistry> meters, Instance<GlobalVariableResolver> variables) {
         this(() -> attachments.isResolvable() ? attachments.get() : null, () -> jobs.isResolvable() ? jobs.get() : null,
                 () -> spendStore.isResolvable() ? spendStore.get() : null, processing,
                 llmStore.isResolvable() ? SummaryModel.lookup(llmStore.get()) : reference -> null, settings,
-                meters.isResolvable() ? meters.get() : null, Clock.systemUTC());
+                meters.isResolvable() ? meters.get() : null, Clock.systemUTC(), variables.isResolvable() ? variables.get() : null);
     }
 
     /** Explicit collaborators (tests); suppliers may return {@code null}. */
     public DocumentSummaryService(Supplier<IAttachmentStore> attachments, Supplier<DocumentJobService> jobs,
             Supplier<IDocumentSpendStore> spendStore, DocumentProcessing processing, Function<SummaryModel.Reference, SummaryModel.Found> llmLookup,
             DocumentSettings settings, MeterRegistry meters, Clock clock) {
+        this(attachments, jobs, spendStore, processing, llmLookup, settings, meters, clock, null);
+    }
+
+    /**
+     * As the eight-argument constructor, with the global variables a summary
+     * model's {@code type} and model name may refer to.
+     */
+    public DocumentSummaryService(Supplier<IAttachmentStore> attachments, Supplier<DocumentJobService> jobs,
+            Supplier<IDocumentSpendStore> spendStore, DocumentProcessing processing, Function<SummaryModel.Reference, SummaryModel.Found> llmLookup,
+            DocumentSettings settings, MeterRegistry meters, Clock clock, GlobalVariableResolver variables) {
+        this.variables = variables;
         this.attachments = attachments;
         this.jobs = jobs;
         this.spendStore = spendStore;
@@ -240,6 +253,9 @@ public class DocumentSummaryService {
             }
             Optional<DocumentJob> existing = job(rootRef, request);
             boolean running = existing.isPresent() && !existing.get().state().terminal();
+            // READY and PARTIAL jobs are answered as they are: nothing is queued.
+            boolean queues = !running && existing.map(job -> job.state() != DocumentJob.State.READY && job.state() != DocumentJob.State.PARTIAL)
+                    .orElse(true);
             if (!running) {
                 String limit = dailyLimitReached(rootRef);
                 if (limit != null) {
@@ -247,15 +263,29 @@ public class DocumentSummaryService {
                 }
             }
             request.store(store, rootRef, conversationId);
-            var result = service.request(new DocumentJobService.Request(owner.scope(), owner.ownerKey(), rootRef, STAGES, configHash(request),
-                    new ActingAs(userId, List.of(), null), userId));
-            if (!result.accepted()) {
-                return new Requested(null, result.message() != null ? result.message() : "the summary could not be started.");
+            // The slot is taken before the job is queued, and given back when no job
+            // comes of it.
+            long day = today();
+            if (queues) {
+                String limit = reserveCall(rootRef, day);
+                if (limit != null) {
+                    return new Requested(null, limit);
+                }
             }
-            if (!running && result.job().state() == DocumentJob.State.QUEUED) {
-                countCall(rootRef);
+            boolean started = false;
+            try {
+                var result = service.request(new DocumentJobService.Request(owner.scope(), owner.ownerKey(), rootRef, STAGES, configHash(request),
+                        new ActingAs(userId, List.of(), null), userId));
+                if (!result.accepted()) {
+                    return new Requested(null, result.message() != null ? result.message() : "the summary could not be started.");
+                }
+                started = result.job().state() == DocumentJob.State.QUEUED || result.job().state() == DocumentJob.State.RUNNING;
+                return new Requested(result.job(), null);
+            } finally {
+                if (queues && !started) {
+                    giveBackCall(rootRef, day);
+                }
             }
-            return new Requested(result.job(), null);
         } catch (AttachmentStoreException | RuntimeException e) {
             LOGGER.debugf("A document summary could not be requested: %s", sanitize(e.getMessage()));
             return new Requested(null, "the summary could not be started.");
@@ -278,27 +308,53 @@ public class DocumentSummaryService {
         try {
             List<DaySpend> days = store.findBySubject(SubjectKind.DOCUMENT, rootRef, 1);
             long calls = days.isEmpty() || days.getFirst().epochDay() != today ? 0 : days.getFirst().calls();
-            if (calls >= max) {
-                return "this document has already been summarized " + calls + " time(s) today, the most allowed per day "
-                        + "(eddi.documents.summary.max-calls-per-document-per-day = " + max + "). Use what was summarized, or ask again tomorrow.";
-            }
-            return null;
+            return calls >= max ? limitReached(calls, max) : null;
         } catch (RuntimeException e) {
             LOGGER.debugf("The summary count of a document could not be read: %s", sanitize(e.getMessage()));
             return "the number of summaries made of this document today could not be checked.";
         }
     }
 
-    private void countCall(String rootRef) {
+    private static String limitReached(long calls, int max) {
+        return "this document has already been summarized " + calls + " time(s) today, the most allowed per day "
+                + "(eddi.documents.summary.max-calls-per-document-per-day = " + max + "). Use what was summarized, or ask again tomorrow.";
+    }
+
+    /**
+     * Takes one of the document's summary slots of {@code day} with one atomic
+     * increment, so two requests cannot both take the last one; else the refusal. A
+     * count that cannot be written refuses.
+     */
+    private String reserveCall(String rootRef, long day) {
+        IDocumentSpendStore store = spendStore.get();
+        if (store == null) {
+            return null;
+        }
+        int max = settings.summaryMaxCallsPerDocumentPerDay();
+        try {
+            long calls = store.add(SubjectKind.DOCUMENT, rootRef, day, 0.0, day - Math.max(1, settings.spendLimits().retentionDays()) + 1)
+                    .calls();
+            if (calls <= max) {
+                return null;
+            }
+        } catch (RuntimeException e) {
+            LOGGER.warnf("The summary count of a document could not be updated: %s", sanitize(e.getMessage()));
+            return "the summary could not be counted against the document's daily limit.";
+        }
+        giveBackCall(rootRef, day);
+        return limitReached(max, max);
+    }
+
+    private void giveBackCall(String rootRef, long day) {
         IDocumentSpendStore store = spendStore.get();
         if (store == null) {
             return;
         }
-        long today = today();
         try {
-            store.add(SubjectKind.DOCUMENT, rootRef, today, 0.0, today - Math.max(1, settings.spendLimits().retentionDays()) + 1);
+            store.removeCall(SubjectKind.DOCUMENT, rootRef, day);
         } catch (RuntimeException e) {
-            LOGGER.warnf("The summary count of a document could not be updated: %s", sanitize(e.getMessage()));
+            // Counts one too many, never one too few.
+            LOGGER.warnf("A summary slot of a document could not be given back: %s", sanitize(e.getMessage()));
         }
     }
 
@@ -315,7 +371,7 @@ public class DocumentSummaryService {
      *             naming why there is none
      */
     public SummaryModel model(SummaryRequest request) throws SummaryModel.Unusable {
-        return SummaryModel.resolve(request.llm(), llmLookup);
+        return SummaryModel.resolve(request.llm(), llmLookup, variables);
     }
 
     // ------------------------------------------------------------------ plan
@@ -344,8 +400,26 @@ public class DocumentSummaryService {
     /** The cache key of {@code node}'s result. */
     public static SummaryCacheKey key(SummaryRequest request, SummaryModel model, Plan plan, Node node) {
         List<String> inputPages = node.inputs().stream().map(id -> plan.node(id).orElseThrow().pages()).toList();
-        return SummaryCacheKey.forService(request.split().hash(), node.pages(),
-                SummaryPrompts.cacheInstruction(instructions(request, node), inputPages), model.llmConfigId(), model.pricingModel());
+        String instruction = SummaryPrompts.cacheInstruction(instructions(request, node), inputPages);
+        if (node.kind() == Kind.REDUCE) {
+            // The inputs' page ranges do not say what is under them: a run over selected
+            // units can have the same ranges as the whole document. The key names every
+            // leaf the reduce covers.
+            List<String> leaves = new ArrayList<>();
+            coveredLeaves(plan, node, leaves);
+            instruction = instruction + "\n\u0000leaves:" + String.join(",", leaves);
+        }
+        return SummaryCacheKey.forService(request.split().hash(), node.pages(), instruction, model.llmConfigId(), model.cacheModel());
+    }
+
+    private static void coveredLeaves(Plan plan, Node node, List<String> leaves) {
+        if (node.kind() == Kind.LEAF) {
+            leaves.add(node.id());
+            return;
+        }
+        for (String input : node.inputs()) {
+            coveredLeaves(plan, plan.node(input).orElseThrow(), leaves);
+        }
     }
 
     // ------------------------------------------------------------------ cache
@@ -358,6 +432,11 @@ public class DocumentSummaryService {
                 return Optional.empty();
             }
             String text = new String(store.load(hit.get().storageRef(), conversationId), StandardCharsets.UTF_8);
+            String header = key.unitId() + "\n";
+            if (!text.startsWith(header)) {
+                return Optional.empty();
+            }
+            text = text.substring(header.length());
             return text.isBlank() ? Optional.empty() : Optional.of(text);
         } catch (AttachmentStoreException | RuntimeException e) {
             LOGGER.debugf("A cached document summary could not be read (%s); treated as a miss", e.getClass().getSimpleName());
@@ -374,11 +453,18 @@ public class DocumentSummaryService {
         }
     }
 
-    /** Stores {@code text} under {@code key}. */
+    /**
+     * Stores {@code text} under {@code key}. The file starts with a line naming the
+     * key: the attachment stores keep identical bytes on one root once, under the
+     * unit that was written first, so two keys with the same text (every leaf
+     * without text) would otherwise leave the second one unfindable.
+     */
     public static void store(IAttachmentStore store, String rootRef, String conversationId, SummaryCacheKey key, String text)
             throws AttachmentStoreException {
-        store.storeDerived(text.getBytes(StandardCharsets.UTF_8), SUMMARY_MIME, SUMMARY_FILE, Derivation.of(rootRef, Derivation.Kind.SUMMARY,
-                key.unitId()), conversationId);
+        store.storeDerived((key.unitId() + "\n" + text).getBytes(StandardCharsets.UTF_8), SUMMARY_MIME, SUMMARY_FILE,
+                Derivation.of(rootRef, Derivation.Kind.SUMMARY,
+                        key.unitId()),
+                conversationId);
     }
 
     /**

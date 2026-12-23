@@ -14,9 +14,9 @@ import ai.labs.eddi.engine.attachments.IAttachmentStore.OwnerRef;
 import ai.labs.eddi.engine.attachments.LibraryEntry;
 import ai.labs.eddi.engine.attachments.OwnerScope;
 import ai.labs.eddi.engine.documents.DocumentSettings;
-import ai.labs.eddi.engine.documents.index.DocumentIndexJobs;
 import ai.labs.eddi.engine.documents.job.DocumentJob;
 import ai.labs.eddi.engine.documents.job.DocumentJobService;
+import ai.labs.eddi.engine.documents.job.DocumentProcessing;
 import ai.labs.eddi.engine.documents.library.DocumentLibraryService;
 import ai.labs.eddi.engine.documents.library.QualifiedName;
 import ai.labs.eddi.engine.documents.library.DocumentLibraryService.Caller;
@@ -33,7 +33,6 @@ import ai.labs.eddi.engine.documents.library.team.TeamLibraryRequests.TeamCaller
 import ai.labs.eddi.engine.documents.library.team.TeamLibrarySettings;
 import ai.labs.eddi.engine.documents.library.team.TeamLibrarySettingsService.InvalidSettings;
 import ai.labs.eddi.engine.documents.library.team.TeamSpace;
-import ai.labs.eddi.engine.documents.summary.DocumentSummaryService;
 import ai.labs.eddi.engine.hitl.oversight.AgentOriginatedRequests;
 import ai.labs.eddi.engine.hitl.oversight.OversightErrors;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
@@ -68,6 +67,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -997,19 +997,16 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
 
     /**
      * The newest background job's state, lower-cased; {@code none} without a job;
-     * {@code null} (left out) when the job store could not be read. An index job
-     * does not count: its failure is the index's, never the document's.
+     * {@code null} (left out) when the job store could not be read. Index and
+     * summary jobs do not count: their failure is never the document's.
      */
     private String processingState(String rootRef) {
         if (jobs == null || !jobs.isResolvable()) {
             return "none";
         }
         try {
-            List<DocumentJob> found = jobs.get().statusOfRoot(rootRef);
-            DocumentJob newest = found == null
-                    ? null
-                    : found.stream().filter(job -> job != null && !DocumentIndexJobs.isIndexJob(job) && !DocumentSummaryService.isSummaryJob(job))
-                            .findFirst().orElse(null);
+            List<DocumentJob> found = jobs.get().statusOfRootWithout(rootRef, DocumentProcessing.NOT_READING);
+            DocumentJob newest = found == null ? null : found.stream().filter(Objects::nonNull).findFirst().orElse(null);
             if (newest == null || newest.state() == null) {
                 return "none";
             }

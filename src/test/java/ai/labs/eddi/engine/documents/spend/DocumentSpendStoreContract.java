@@ -210,4 +210,19 @@ public interface DocumentSpendStoreContract {
         assertEquals(5.0, store().spent(SubjectKind.TEAM, user, TODAY), 1e-12);
         assertEquals(0L, participant.erase(user), "a second erasure finds nothing");
     }
+
+    @Test
+    @DisplayName("a counted call can be given back, never below zero, and its dollars stay")
+    default void removeCall() throws Exception {
+        String root = fresh("6560a1b2c3d4e5f6a7b9");
+        store().removeCall(SubjectKind.DOCUMENT, root, TODAY);
+        store().add(SubjectKind.DOCUMENT, root, TODAY, 0.5, TODAY - 34);
+
+        store().removeCall(SubjectKind.DOCUMENT, root, TODAY);
+        store().removeCall(SubjectKind.DOCUMENT, root, TODAY);
+
+        DaySpend day = store().findBySubject(SubjectKind.DOCUMENT, root, 1).getFirst();
+        assertEquals(0L, day.calls());
+        assertEquals(0.5, day.spentUsd());
+    }
 }

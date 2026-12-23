@@ -12,6 +12,7 @@ import ai.labs.eddi.engine.attachments.OwnerScope;
 import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.documents.index.DocumentIndexEligibility.Reference;
 import ai.labs.eddi.engine.documents.job.DocumentJob;
+import ai.labs.eddi.engine.documents.job.DocumentJob.Stage;
 import ai.labs.eddi.engine.documents.job.DocumentJob.ActingAs;
 import ai.labs.eddi.engine.documents.job.DocumentJobService;
 import ai.labs.eddi.engine.documents.job.DocumentProcessing;
@@ -22,6 +23,7 @@ import org.jboss.logging.Logger;
 
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -142,7 +144,8 @@ public class DocumentIndexing {
                 return Availability.unavailable(index, "the document could not be found");
             }
             String hash = DocumentIndexJobs.configHash(structureHash.get(), index, owner.ownerKey());
-            Optional<DocumentJob> job = service.statusOfRoot(rootRef).stream()
+            // Without summary jobs: many newer ones must not push the index job out.
+            Optional<DocumentJob> job = service.statusOfRootWithout(rootRef, Set.of(Stage.SUMMARY)).stream()
                     .filter(candidate -> DocumentIndexJobs.isIndexJob(candidate) && hash.equals(candidate.configHash())
                             && owner.ownerKey().equals(candidate.ownerKey()))
                     .findFirst();

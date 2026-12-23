@@ -32,6 +32,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 import static com.mongodb.client.model.Filters.and;
 import static com.mongodb.client.model.Filters.eq;
+import static com.mongodb.client.model.Filters.gt;
 import static com.mongodb.client.model.Filters.lt;
 
 /**
@@ -148,6 +149,16 @@ public class MongoDocumentSpendStore implements IDocumentSpendStore {
         }
         sweepIfDue(oldestRetainedDay);
         return toDaySpend(after);
+    }
+
+    @Override
+    public void removeCall(SubjectKind kind, String subject, long epochDay) {
+        ensureIndexes();
+        try {
+            days.updateOne(and(eq("_id", id(kind, subject, epochDay)), gt(F_CALLS, 0L)), Updates.inc(F_CALLS, -1L));
+        } catch (MongoException e) {
+            throw new DocumentSpendStoreException("Could not give back a counted call", e);
+        }
     }
 
     private void sweepIfDue(long oldestRetainedDay) {

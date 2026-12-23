@@ -462,6 +462,17 @@ class EffectiveDocumentsConfigTest {
         }
 
         @Test
+        @DisplayName("a bound above the range of double does not break resolution")
+        void boundAboveDoubleRange() throws Exception {
+            var settings = DocumentSettings.of(Map.of(),
+                    DocumentBounds.of(Map.of("large.summary.maxCostPerDocument", new BigDecimal("1E309"))));
+            var e = EffectiveDocumentsConfig.resolve(parse("{\"large\":{\"summary\":{\"maxCostPerDocument\":12.5}}}"), settings,
+                    Set.of("large.summary.maxCostPerDocument"));
+
+            assertEquals(12.5, e.large().summary().maxCostPerDocument());
+        }
+
+        @Test
         @DisplayName("a dollar value clamped to a bound a double cannot hold does not exceed that bound")
         void doubleClampStaysAtOrBelowBound() throws Exception {
             BigDecimal bound = new BigDecimal("4.99999999999999999"); // the nearest double is 5.0

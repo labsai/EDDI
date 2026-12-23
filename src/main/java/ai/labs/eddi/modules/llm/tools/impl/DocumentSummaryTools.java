@@ -151,6 +151,10 @@ public class DocumentSummaryTools {
                 }
                 parsed.add(unit);
             }
+            if (parsed.isEmpty()) {
+                return "Not summarized: '" + DocumentTools.echo(unitText) + "' names no unit. Use the unit ids describeDocument shows "
+                        + "(for example u2,u3), or leave units empty for the whole document.";
+            }
             if (parsed.size() > SummaryRequest.MAX_UNITS) {
                 return "Not summarized: at most " + SummaryRequest.MAX_UNITS + " units can be named; name a parent unit instead of its parts.";
             }
@@ -213,9 +217,13 @@ public class DocumentSummaryTools {
             }
             estimate = summaries.roughEstimate(pages, request, model);
         }
-        if (estimate.usd() > request.maxCostPerDocument()) {
+        // A re-opened job keeps what it spent, and the stage counts it against the
+        // ceiling.
+        double prior = job.map(found -> found.progress().costUsd()).orElse(0.0);
+        if (prior + estimate.usd() > request.maxCostPerDocument()) {
             return withPartial(
                     "Not started: the summary of '" + name + "' is estimated at " + estimate.formatted() + (estimate.rough() ? " (rough)" : "")
+                            + (prior > 0 ? " on top of " + DocumentSummaryService.formatUsd(prior) + " already spent on it" : "")
                             + " for " + estimate.calls() + " model calls, above the per-document ceiling of "
                             + DocumentSummaryService.formatUsd(request.maxCostPerDocument())
                             + ". Summarize fewer units (describeDocument lists them), or ask for the ceiling "
@@ -230,9 +238,11 @@ public class DocumentSummaryTools {
             return withPartial("Not started: " + requested.refusal() + previous, name, sofar);
         }
         if (requested.job().state().terminal()) {
-            // A finished job whose summary is not all there (its files were removed).
+            // A finished job whose summary is not all there (its files were removed). The
+            // same request is the same job, which is not run again.
             return withPartial(
-                    "The summary job of '" + name + "' has finished, but its summary is not complete in storage. " + "Ask again in a later turn.",
+                    "The summary job of '" + name + "' has finished, but its summary is not complete in storage, and asking for the same "
+                            + "summary again cannot rebuild it. Ask with another focus or other units to have a new one made.",
                     name, sofar);
         }
         String cost = estimate.priced()

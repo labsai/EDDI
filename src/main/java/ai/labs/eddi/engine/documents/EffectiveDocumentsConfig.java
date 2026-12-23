@@ -669,6 +669,9 @@ public record EffectiveDocumentsConfig(Structure structure, Split split, UnitFor
          */
         static double atOrBelow(BigDecimal bound) {
             double nearest = bound.doubleValue();
+            if (Double.isInfinite(nearest)) {
+                return nearest > 0 ? Double.MAX_VALUE : -Double.MAX_VALUE;
+            }
             return new BigDecimal(nearest).compareTo(bound) > 0 ? Math.nextDown(nearest) : nearest;
         }
 

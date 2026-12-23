@@ -23,6 +23,7 @@ import ai.labs.eddi.engine.documents.summary.SummaryTreePlanner.Kind;
 import ai.labs.eddi.engine.documents.summary.SummaryTreePlanner.Node;
 import ai.labs.eddi.engine.documents.summary.SummaryTreePlanner.Plan;
 import ai.labs.eddi.engine.documents.summary.SummaryTreePlanner.PlanException;
+import ai.labs.eddi.engine.memory.TenantCostHolds;
 import ai.labs.eddi.engine.org.OrgPropagation;
 import ai.labs.eddi.engine.pricing.SpendOwner;
 import ai.labs.eddi.engine.pricing.SystemSpendMeter;
@@ -73,14 +74,15 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * asked for again repeats no finished call.
  * <p>
  * <b>Cost.</b> Before the first call, the calls still to make are estimated at
- * the model's prices: above {@code maxCostPerDocument}, or refused by the spend
- * gate (tenant budget, daily user and team ceilings), the run makes no call at
- * all and fails with both numbers. During the run each call is admitted and
- * charged on its own (owner-keyed, {@link SystemSpendMeter}); when the next
- * call would pass the per-document ceiling, the gate refuses it, the job runs
- * out of time or a call fails, the run stops: what is stored stays, and the job
- * fails with a sentence saying how far it got. The tool then shows the finished
- * parts as a partial summary with the pages they cover.
+ * the model's prices: above {@code maxCostPerDocument} together with what
+ * earlier runs of the job spent, or refused by the spend gate (tenant budget,
+ * daily user and team ceilings), the run makes no call at all and fails with
+ * both numbers. During the run each call is admitted and charged on its own
+ * (owner-keyed, {@link SystemSpendMeter}); when the next call would pass the
+ * per-document ceiling, the gate refuses it, the job runs out of time or a call
+ * fails, the run stops: what is stored stays, and the job fails with a sentence
+ * saying how far it got. The tool then shows the finished parts as a partial
+ * summary with the pages they cover.
  * <p>
  * <b>Threads.</b> Up to {@code maxParallelUnits} model calls of one level run
  * at once on virtual threads that carry the org binding. They only call the
@@ -199,13 +201,23 @@ public class SummaryStage implements DocumentJobStage {
         if (pending.isEmpty()) {
             return context.progress();
         }
-        List<int[]> unread = DocumentParts.unreadWindows(store, root, conversation);
+        List<int[]> unread;
+        try {
+            unread = DocumentParts.readUnreadWindows(store, root, conversation);
+        } catch (AttachmentStoreException | RuntimeException e) {
+            // Not known is not "none": a window that could not be read would be cached as
+            // having no text.
+            throw new Postponed("the attachment store could not be read", true);
+        }
         int outputTokens = request.leafOutputTokens();
         double ceiling = request.maxCostPerDocument();
         Estimate estimate = DocumentSummaryService.estimate(plan, model, outputTokens, pending::contains, false);
+        // What earlier runs of this job spent counts against the same ceiling.
+        double prior = context.progress().costUsd();
         // The guard the acceptance names: over the ceiling, not one model call.
-        if (estimate.usd() > ceiling) {
+        if (prior + estimate.usd() > ceiling) {
             throw new Refused("The summary was not started: its " + pending.size() + " model calls would cost about " + estimate.formatted()
+                    + (prior > 0 ? " on top of " + DocumentSummaryService.formatUsd(prior) + " already spent" : "")
                     + ", above the per-document ceiling of " + DocumentSummaryService.formatUsd(ceiling)
                     + " (documents.large.summary.maxCostPerDocument). Summarize fewer units, or raise the ceiling.");
         }
@@ -217,7 +229,7 @@ public class SummaryStage implements DocumentJobStage {
 
         Progress progress = context.progress();
         Map<String, String> results = new HashMap<>();
-        double spent = 0.0;
+        double spent = prior;
         int done = 0;
         String stop = null;
         int parallel = Math.max(1, request.maxParallelUnits());
@@ -238,103 +250,110 @@ public class SummaryStage implements DocumentJobStage {
                     stop = "it ran out of time (eddi.documents.processing.max-job-minutes)";
                     break levels;
                 }
-                Map<Node, String> contents = new LinkedHashMap<>();
-                double batchEstimate = 0.0;
-                for (Node node : atLevel.subList(from, Math.min(atLevel.size(), from + parallel))) {
-                    String content = content(store, root, conversation, request, plan, keys, results, unread, node);
-                    if (content == null) {
-                        // pages without text, or not read: stored as such, without a call
-                        contents.put(node, null);
-                        continue;
+                // Held against the tenant's hard ceiling until the batch is charged.
+                TenantCostHolds holds = new TenantCostHolds();
+                try {
+                    Map<Node, String> contents = new LinkedHashMap<>();
+                    double batchEstimate = 0.0;
+                    for (Node node : atLevel.subList(from, Math.min(atLevel.size(), from + parallel))) {
+                        String content = content(store, root, conversation, request, plan, keys, results, unread, node);
+                        if (content == null) {
+                            // pages without text, or not read: stored as such, without a call
+                            contents.put(node, null);
+                            continue;
+                        }
+                        double callEstimate = DocumentSummaryService.estimate(plan, model, outputTokens, node::equals, false).usd();
+                        if (spent + batchEstimate + callEstimate > ceiling) {
+                            stop = "the next call would pass the per-document ceiling of " + DocumentSummaryService.formatUsd(ceiling)
+                                    + " (documents.large.summary.maxCostPerDocument)";
+                            break;
+                        }
+                        Admission call = admit(owner, callEstimate, holds);
+                        if (call != null && !call.admitted()) {
+                            stop = message(call);
+                            break;
+                        }
+                        batchEstimate += callEstimate;
+                        contents.put(node, content);
                     }
-                    double callEstimate = DocumentSummaryService.estimate(plan, model, outputTokens, node::equals, false).usd();
-                    if (spent + batchEstimate + callEstimate > ceiling) {
-                        stop = "the next call would pass the per-document ceiling of " + DocumentSummaryService.formatUsd(ceiling)
-                                + " (documents.large.summary.maxCostPerDocument)";
-                        break;
-                    }
-                    Admission call = admit(owner, callEstimate);
-                    if (call != null && !call.admitted()) {
-                        stop = message(call);
-                        break;
-                    }
-                    batchEstimate += callEstimate;
-                    contents.put(node, content);
-                }
-                // The document may have moved to a library or been deleted since the last
-                // batch: its text then goes to no model.
-                if (!context.mayPublish()) {
-                    return context.progress();
-                }
-                Map<Node, CompletableFuture<SummarizationResult>> calls = new LinkedHashMap<>();
-                for (Map.Entry<Node, String> entry : contents.entrySet()) {
-                    Node node = entry.getKey();
-                    if (entry.getValue() == null) {
-                        String notRead = DocumentParts.unreadPages(unread, node.firstPage(), node.lastPage());
-                        calls.put(node, CompletableFuture
-                                .completedFuture(new SummarizationResult(notRead != null ? notReadText(notRead) : NO_TEXT, 0, 0)));
-                        continue;
-                    }
-                    String instructions = DocumentSummaryService.instructions(request, node);
-                    calls.put(node,
-                            CompletableFuture.supplyAsync(() -> caller.call(entry.getValue(), instructions, model, request.agentId()), executor));
-                }
-                boolean failed = false;
-                double batchSpent = 0.0;
-                await(context, progress, calls.values());
-                // Every call that was made is paid for, also when the run may no longer
-                // publish; then without the user, who may just have been erased.
-                boolean publish = context.mayPublish();
-                SpendOwner payer = publish ? owner : new SpendOwner(owner.ownerKey(), null, owner.teamSpaceId(), owner.tenantId());
-                Map<Node, String> texts = new LinkedHashMap<>();
-                for (Map.Entry<Node, CompletableFuture<SummarizationResult>> call : calls.entrySet()) {
-                    Node node = call.getKey();
-                    SummarizationResult result;
-                    try {
-                        result = call.getValue().get();
-                    } catch (ExecutionException | CancellationException e) {
-                        LOGGER.warnf("A summary call of document job %s failed: %s", sanitize(job.id()),
-                                sanitize(String
-                                        .valueOf(e.getCause() != null ? e.getCause().getClass().getSimpleName() : e.getClass().getSimpleName())));
-                        failed = true;
-                        continue;
-                    }
-                    if (contents.get(node) != null) {
-                        double usd = SystemSpendMeter.charge(payer, "document summary " + node.pages(), null, usage(result, model),
-                                "document summary");
-                        batchSpent += usd;
-                        summaries.spent(usd);
-                    }
-                    String text = result.summary();
-                    if (text == null || text.isBlank()) {
-                        failed = true;
-                        continue;
-                    }
-                    texts.put(node, text);
-                }
-                for (Map.Entry<Node, String> made : texts.entrySet()) {
-                    Node node = made.getKey();
+                    // The document may have moved to a library or been deleted since the last
+                    // batch: its text then goes to no model.
                     if (!context.mayPublish()) {
                         return context.progress();
                     }
-                    try {
-                        DocumentSummaryService.store(store, root, conversation, keys.get(node.id()), made.getValue());
-                    } catch (AttachmentStoreException e) {
-                        LOGGER.warnf("A summary part of document job %s could not be stored: %s", sanitize(job.id()), e.getClass().getSimpleName());
-                        failed = true;
-                        continue;
+                    Map<Node, CompletableFuture<SummarizationResult>> calls = new LinkedHashMap<>();
+                    for (Map.Entry<Node, String> entry : contents.entrySet()) {
+                        Node node = entry.getKey();
+                        if (entry.getValue() == null) {
+                            String notRead = DocumentParts.unreadPages(unread, node.firstPage(), node.lastPage());
+                            calls.put(node, CompletableFuture
+                                    .completedFuture(new SummarizationResult(notRead != null ? notReadText(notRead) : NO_TEXT, 0, 0)));
+                            continue;
+                        }
+                        String instructions = DocumentSummaryService.instructions(request, node);
+                        calls.put(node,
+                                CompletableFuture.supplyAsync(() -> caller.call(entry.getValue(), instructions, model, request.agentId()), executor));
                     }
-                    results.put(node.id(), made.getValue());
-                    done++;
-                }
-                spent += batchSpent;
-                progress = new Progress(progress.windowsDone(), progress.failedWindows(), progress.pagesDone(), progress.pagesTotal(),
-                        progress.costUsd() + batchSpent);
-                if (!context.heartbeat(progress)) {
-                    return context.progress();
-                }
-                if (failed && stop == null) {
-                    stop = "a model call failed or returned nothing";
+                    boolean failed = false;
+                    double batchSpent = 0.0;
+                    await(context, progress, calls.values());
+                    // Every call that was made is paid for, also when the run may no longer
+                    // publish; then without the user, who may just have been erased.
+                    boolean publish = context.mayPublish();
+                    SpendOwner payer = publish ? owner : new SpendOwner(owner.ownerKey(), null, owner.teamSpaceId(), owner.tenantId());
+                    Map<Node, String> texts = new LinkedHashMap<>();
+                    for (Map.Entry<Node, CompletableFuture<SummarizationResult>> call : calls.entrySet()) {
+                        Node node = call.getKey();
+                        SummarizationResult result;
+                        try {
+                            result = call.getValue().get();
+                        } catch (ExecutionException | CancellationException e) {
+                            LOGGER.warnf("A summary call of document job %s failed: %s", sanitize(job.id()),
+                                    sanitize(String
+                                            .valueOf(e.getCause() != null ? e.getCause().getClass().getSimpleName() : e.getClass().getSimpleName())));
+                            failed = true;
+                            continue;
+                        }
+                        if (contents.get(node) != null) {
+                            double usd = SystemSpendMeter.charge(payer, "document summary " + node.pages(), null, usage(result, model),
+                                    "document summary");
+                            batchSpent += usd;
+                            summaries.spent(usd);
+                        }
+                        String text = result.summary();
+                        if (text == null || text.isBlank()) {
+                            failed = true;
+                            continue;
+                        }
+                        texts.put(node, text);
+                    }
+                    for (Map.Entry<Node, String> made : texts.entrySet()) {
+                        Node node = made.getKey();
+                        if (!context.mayPublish()) {
+                            return context.progress();
+                        }
+                        try {
+                            DocumentSummaryService.store(store, root, conversation, keys.get(node.id()), made.getValue());
+                        } catch (AttachmentStoreException e) {
+                            LOGGER.warnf("A summary part of document job %s could not be stored: %s", sanitize(job.id()),
+                                    e.getClass().getSimpleName());
+                            failed = true;
+                            continue;
+                        }
+                        results.put(node.id(), made.getValue());
+                        done++;
+                    }
+                    spent += batchSpent;
+                    progress = new Progress(progress.windowsDone(), progress.failedWindows(), progress.pagesDone(), progress.pagesTotal(),
+                            progress.costUsd() + batchSpent);
+                    if (!context.heartbeat(progress)) {
+                        return context.progress();
+                    }
+                    if (failed && stop == null) {
+                        stop = "a model call failed or returned nothing";
+                    }
+                } finally {
+                    release(owner, holds);
                 }
                 if (stop != null) {
                     break levels;
@@ -431,6 +450,19 @@ public class SummaryStage implements DocumentJobStage {
     private Admission admit(SpendOwner owner, double estimateUsd) {
         DocumentSpendGate gate = spendGate.get();
         return gate == null ? null : gate.admit(owner, estimateUsd);
+    }
+
+    /** As {@link #admit}, holding the estimate until {@link #release}. */
+    private Admission admit(SpendOwner owner, double estimateUsd, TenantCostHolds holds) {
+        DocumentSpendGate gate = spendGate.get();
+        return gate == null ? null : gate.admit(owner, estimateUsd, holds);
+    }
+
+    private void release(SpendOwner owner, TenantCostHolds holds) {
+        DocumentSpendGate gate = spendGate.get();
+        if (gate != null) {
+            gate.releaseHolds(owner, holds);
+        }
     }
 
     private static String message(Admission admission) {

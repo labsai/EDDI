@@ -4,6 +4,11 @@
  */
 package ai.labs.eddi.engine.documents.summary;
 
+import java.util.function.Supplier;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import ai.labs.eddi.engine.documents.spend.IDocumentSpendStore;
+import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.engine.attachments.Derivation;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.OwnerRef;
 import ai.labs.eddi.engine.attachments.InMemoryAttachmentStore;
@@ -40,6 +45,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
+import static org.mockito.ArgumentMatchers.anyDouble;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -290,5 +298,128 @@ class DocumentSummaryServiceTest {
         assertEquals(47, estimate.calls());
         assertFalse(estimate.priced(), "no catalog entry: no invented price");
         assertEquals(0.0, estimate.usd());
+    }
+
+    @Nested
+    @DisplayName("cache entries, the daily limit and variables")
+    class Review {
+
+        @Test
+        @DisplayName("the root summary of selected units is not the summary of the whole document")
+        void subsetIsNotTheWhole() throws Exception {
+            SummaryRequest whole = new SummaryRequest(SummaryRequest.VERSION, LLM, "agent-1", "OUTLINE", 10, 12_000, 500, 60, 300, 2, 4, 4, 5.0,
+                    null, List.of());
+            SummaryRequest subset = whole.withFocus(null, List.of("u1", "u4", "u5", "u8"));
+            SummaryModel model = service.model(whole);
+            var part = DocumentSummaryService.plan(manifest(ROOT_A, 8), subset);
+            var full = DocumentSummaryService.plan(manifest(ROOT_A, 8), whole);
+            DocumentSummaryService.store(store, ROOT_A, CONV_A, DocumentSummaryService.key(subset, model, part, part.root()), "Four pages.");
+
+            var assembled = DocumentSummaryService.assemble(store, ROOT_A, CONV_A, whole, model, full);
+
+            assertFalse(assembled.complete(), assembled.text());
+        }
+
+        @Test
+        @DisplayName("two keys with the same summary text are both found")
+        void identicalTexts() throws Exception {
+            SummaryRequest request = request(null);
+            SummaryModel model = service.model(request);
+            var plan = DocumentSummaryService.plan(manifest(ROOT_A, 2), request);
+            var first = DocumentSummaryService.key(request, model, plan, plan.leaves().get(0));
+            var second = DocumentSummaryService.key(request, model, plan, plan.leaves().get(1));
+
+            DocumentSummaryService.store(store, ROOT_A, CONV_A, first, "(no text)");
+            DocumentSummaryService.store(store, ROOT_A, CONV_A, second, "(no text)");
+
+            assertEquals(Optional.of("(no text)"), DocumentSummaryService.cached(store, ROOT_A, CONV_A, first));
+            assertEquals(Optional.of("(no text)"), DocumentSummaryService.cached(store, ROOT_A, CONV_A, second));
+        }
+
+        private long counted() {
+            var days = spend.findBySubject(SubjectKind.DOCUMENT, ROOT_A, 1);
+            return days.isEmpty() ? 0 : days.getFirst().calls();
+        }
+
+        @Test
+        @DisplayName("a request made while another is being queued cannot take the same last slot")
+        void concurrentRequestsCannotShareASlot() {
+            when(jobs.statusOfRoot(ROOT_A)).thenReturn(List.of());
+            long today = LocalDate.ofInstant(NOW, ZoneOffset.UTC).toEpochDay();
+            spend.add(SubjectKind.DOCUMENT, ROOT_A, today, 0, today - 1);
+            spend.add(SubjectKind.DOCUMENT, ROOT_A, today, 0, today - 1);
+            AtomicReference<Requested> second = new AtomicReference<>();
+            AtomicInteger queued = new AtomicInteger();
+            when(jobs.request(any())).thenAnswer(call -> {
+                if (queued.incrementAndGet() == 1) {
+                    second.set(service.request(ROOT_A, CONV_A, "user-1", request("costs")));
+                }
+                return new DocumentJobService.RequestResult(job(State.QUEUED, service.configHash(request(null))), null, null);
+            });
+
+            assertNotNull(service.request(ROOT_A, CONV_A, "user-1", request(null)).job());
+
+            assertNull(second.get().job());
+            assertEquals(1, queued.get());
+            assertEquals(3, counted());
+        }
+
+        @Test
+        @DisplayName("a summary that cannot be counted is not queued")
+        void uncountedIsRefused() {
+            when(jobs.statusOfRoot(ROOT_A)).thenReturn(List.of());
+            IDocumentSpendStore broken = mock(IDocumentSpendStore.class);
+            when(broken.add(any(), anyString(), anyLong(), anyDouble(), anyLong())).thenThrow(new IllegalStateException("down"));
+            DocumentSummaryService uncounted = service(() -> broken, null);
+
+            Requested refused = uncounted.request(ROOT_A, CONV_A, "user-1", request(null));
+
+            assertNull(refused.job());
+            verify(jobs, never()).request(any());
+        }
+
+        @Test
+        @DisplayName("a request the job service refuses gives its slot back")
+        void refusedRequestIsNotCounted() {
+            when(jobs.statusOfRoot(ROOT_A)).thenReturn(List.of());
+            when(jobs.request(any())).thenReturn(
+                    new DocumentJobService.RequestResult(null, DocumentJobService.Refusal.QUEUED_DEPLOYMENT, "the queue is full."));
+
+            assertNull(service.request(ROOT_A, CONV_A, "user-1", request(null)).job());
+
+            assertEquals(0, counted());
+        }
+
+        @Test
+        @DisplayName("a type and model name written as variables are resolved; the cache key keeps them as written")
+        void variableModel() throws Exception {
+            GlobalVariableResolver variables = mock(GlobalVariableResolver.class);
+            when(variables.resolveValue("${vars:t}")).thenReturn("openai");
+            when(variables.resolveValue("${vars:m}")).thenReturn("gpt-4o-mini");
+
+            SummaryModel model = service(() -> spend, variables).model(request(null));
+
+            assertEquals("openai", model.provider());
+            assertEquals("openai/gpt-4o-mini", model.pricingModel());
+            assertEquals("${vars:t}/${vars:m}", model.cacheModel());
+        }
+
+        @Test
+        @DisplayName("a type that reaches a restricted provider only through a variable is refused")
+        void restrictedThroughVariable() {
+            GlobalVariableResolver variables = mock(GlobalVariableResolver.class);
+            when(variables.resolveValue("${vars:t}")).thenReturn("bedrock");
+
+            assertThrows(SummaryModel.Unusable.class, () -> service(() -> spend, variables).model(request(null)));
+        }
+
+        private DocumentSummaryService service(Supplier<IDocumentSpendStore> counts, GlobalVariableResolver variables) {
+            LlmConfiguration.Task task = new LlmConfiguration.Task();
+            task.setType(variables == null ? "anthropic" : "${vars:t}");
+            task.setParameters(Map.of("modelName", variables == null ? "claude-haiku:latest" : "${vars:m}"));
+            LlmConfiguration config = new LlmConfiguration(List.of(task));
+            return new DocumentSummaryService(() -> store, () -> jobs, counts, new DocumentProcessing(() -> null, () -> store, () -> 50),
+                    reference -> new SummaryModel.Found(config, 7), DocumentSettings.none(), null, Clock.fixed(NOW, ZoneOffset.UTC), variables);
+        }
     }
 }

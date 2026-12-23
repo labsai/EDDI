@@ -19,7 +19,9 @@ import org.mockito.ArgumentCaptor;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Set;
 
+import static org.mockito.ArgumentMatchers.eq;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -44,7 +46,7 @@ class DocumentProcessingTest {
         jobs = mock(DocumentJobService.class);
         store = mock(IAttachmentStore.class);
         processing = new DocumentProcessing(() -> jobs, () -> store, () -> 40);
-        when(jobs.statusOfRoot(ROOT)).thenReturn(List.of());
+        when(jobs.statusOfRootWithout(eq(ROOT), any())).thenReturn(List.of());
         // A grantee conversation reads a file another conversation owns.
         when(store.ownerOf(ROOT, CONV)).thenReturn(new OwnerRef(OwnerScope.CONVERSATION, OWNER_CONV, "owner"));
     }
@@ -70,16 +72,9 @@ class DocumentProcessingTest {
     }
 
     @Test
-    void aFailedIndexJobNeverStandsForTheReadingJob() {
-        // WP-6.2: an index job reads the structure too, but its failure is the index's.
-        when(jobs.statusOfRoot(ROOT)).thenReturn(List.of(job(State.FAILED, List.of(Stage.OUTLINE, Stage.STRUCTURE, Stage.INDEX), "x")));
-
-        assertEquals(Phase.NOT_STARTED, processing.status(ROOT).phase());
-    }
-
-    @Test
     void aFailedJobIsReportedAndNeverReopened() {
-        when(jobs.statusOfRoot(ROOT)).thenReturn(List.of(job(State.FAILED, DocumentProcessing.STAGES, DocumentJob.REASON_ATTEMPTS_EXHAUSTED)));
+        when(jobs.statusOfRootWithout(eq(ROOT), any()))
+                .thenReturn(List.of(job(State.FAILED, DocumentProcessing.STAGES, DocumentJob.REASON_ATTEMPTS_EXHAUSTED)));
 
         Status status = processing.request(ROOT, CONV, "user-1");
 
@@ -89,18 +84,17 @@ class DocumentProcessingTest {
     }
 
     @Test
-    void aSummaryJobIsNeverTheReadingJob() {
-        // A summary job reads the structure too (WP-4b.2); its failure is the
-        // summary's.
-        when(jobs.statusOfRoot(ROOT)).thenReturn(List.of(job(State.FAILED, List.of(Stage.OUTLINE, Stage.STRUCTURE, Stage.SUMMARY), "no model"),
-                job(State.READY, DocumentProcessing.STAGES, null)));
+    void indexAndSummaryJobsAreNeverAskedForAsTheReadingJob() {
+        // Both read the structure too, but their failure is their own: the query
+        // leaves them out, however many there are.
+        processing.status(ROOT);
 
-        assertEquals(Phase.READY, processing.status(ROOT).phase());
+        verify(jobs).statusOfRootWithout(ROOT, Set.of(Stage.INDEX, Stage.SUMMARY));
     }
 
     @Test
     void aJobOfOtherStagesDoesNotCount() {
-        when(jobs.statusOfRoot(ROOT)).thenReturn(List.of(job(State.READY, List.of(Stage.SUMMARY), null)));
+        when(jobs.statusOfRootWithout(eq(ROOT), any())).thenReturn(List.of(job(State.READY, List.of(Stage.SUMMARY), null)));
 
         assertEquals(Phase.NOT_STARTED, processing.status(ROOT).phase());
     }
@@ -129,7 +123,7 @@ class DocumentProcessingTest {
 
     @Test
     void progressIsReported() {
-        when(jobs.statusOfRoot(ROOT)).thenReturn(List.of(job(State.RUNNING, DocumentProcessing.STAGES, null)));
+        when(jobs.statusOfRootWithout(eq(ROOT), any())).thenReturn(List.of(job(State.RUNNING, DocumentProcessing.STAGES, null)));
 
         Status status = processing.status(ROOT);
 

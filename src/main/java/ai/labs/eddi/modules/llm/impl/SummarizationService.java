@@ -10,6 +10,7 @@ import dev.langchain4j.data.message.UserMessage;
 import dev.langchain4j.model.chat.ChatModel;
 import ai.labs.eddi.modules.llm.impl.orchestration.ToolContextBudget;
 import ai.labs.eddi.configs.shared.RetryConfiguration;
+import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.modules.llm.bootstrap.LlmModule;
 import ai.labs.eddi.secrets.SecretAccess;
 import dev.langchain4j.model.chat.request.ChatRequest;
@@ -24,6 +25,7 @@ import org.jboss.logging.Logger;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -176,6 +178,16 @@ public class SummarizationService {
     public SummarizationResult summarizeWithUsage(String content, String instructions,
                                                   String llmProvider, String llmModel, SecretAccess access) {
         return summarizeWithUsage(content, instructions, llmProvider, llmModel, null, access);
+    }
+
+    /**
+     * {@code type} with global variables resolved as an LLM task resolves them
+     * ({@link ProviderTypes}); empty when it reaches a restricted provider only
+     * through a variable.
+     */
+    public static Optional<String> resolveProviderType(GlobalVariableResolver resolver, String type) {
+        ProviderTypes.Resolution resolution = ProviderTypes.resolveChecked(resolver, type);
+        return resolution.refused() ? Optional.empty() : Optional.ofNullable(resolution.type());
     }
 
     /**

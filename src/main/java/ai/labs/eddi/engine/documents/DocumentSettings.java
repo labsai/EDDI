@@ -519,7 +519,7 @@ public class DocumentSettings {
      * back to the default; explicit settings return the default.
      */
     public int summaryMaxCallsPerTurn() {
-        if (bounds != null) {
+        if (explicit) {
             return DEFAULT_SUMMARY_MAX_CALLS_PER_TURN;
         }
         try {
@@ -536,7 +536,7 @@ public class DocumentSettings {
      * number falls back to the default; explicit settings return the default.
      */
     public int summaryMaxCallsPerDocumentPerDay() {
-        if (bounds != null) {
+        if (explicit) {
             return DEFAULT_SUMMARY_MAX_CALLS_PER_DOCUMENT_PER_DAY;
         }
         try {
@@ -553,7 +553,7 @@ public class DocumentSettings {
      * back to the default; explicit settings return the default.
      */
     public int estimateTokensPerPage() {
-        if (bounds != null) {
+        if (explicit) {
             return DEFAULT_ESTIMATE_TOKENS_PER_PAGE;
         }
         try {

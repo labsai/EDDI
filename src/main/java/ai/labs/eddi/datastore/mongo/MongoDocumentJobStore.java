@@ -40,6 +40,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.TimeUnit;
 
@@ -48,6 +49,8 @@ import static com.mongodb.client.model.Filters.and;
 import static com.mongodb.client.model.Filters.eq;
 import static com.mongodb.client.model.Filters.gte;
 import static com.mongodb.client.model.Filters.in;
+import static com.mongodb.client.model.Filters.regex;
+import static com.mongodb.client.model.Filters.not;
 import static com.mongodb.client.model.Filters.lt;
 import static com.mongodb.client.model.Filters.lte;
 import static com.mongodb.client.model.Filters.ne;
@@ -211,7 +214,9 @@ public class MongoDocumentJobStore implements IDocumentJobStore {
         Bson update = Updates.combine(Updates.set(F_STATE, State.QUEUED.name()), Updates.set(F_ATTEMPTS, 0), Updates.set(F_CLAIMED_BY, null),
                 Updates.set(F_HEARTBEAT, null), Updates.set(F_REASON, null), Updates.set(F_USER, acting.userId()),
                 Updates.set(F_TEAMS, acting.teams()), Updates.set(F_TENANT, acting.tenantId()), Updates.set(F_REQUESTED_BY, requestedBy),
-                progressUpdate(Progress.NONE), Updates.set(F_UPDATED, date(now)));
+                // Progress starts over; what was spent stays spent.
+                Updates.set(F_WINDOWS_DONE, 0), Updates.set(F_FAILED_WINDOWS, List.of()), Updates.set(F_PAGES_DONE, 0),
+                Updates.set(F_PAGES_TOTAL, null), Updates.set(F_UPDATED, date(now)));
         return findAndUpdate(and(eq(F_ID, jobId), in(F_STATE, REOPENABLE)), update);
     }
 
@@ -348,6 +353,15 @@ public class MongoDocumentJobStore implements IDocumentJobStore {
     @Override
     public List<DocumentJob> findByRoot(String rootRef, int max) {
         return find(eq(F_ROOT, rootRef), Sorts.descending(F_CREATED, F_ID), max);
+    }
+
+    @Override
+    public List<DocumentJob> findByRootWithout(String rootRef, Set<Stage> excluded, int max) {
+        List<Bson> filters = new ArrayList<>();
+        filters.add(eq(F_ROOT, rootRef));
+        // The stages are stored as their names joined; no name is part of another.
+        excluded.forEach(stage -> filters.add(not(regex(F_STAGES, stage.name()))));
+        return find(and(filters), Sorts.descending(F_CREATED, F_ID), max);
     }
 
     @Override

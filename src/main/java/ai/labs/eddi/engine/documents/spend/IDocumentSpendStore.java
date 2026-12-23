@@ -65,6 +65,13 @@ public interface IDocumentSpendStore {
      */
     DaySpend add(SubjectKind kind, String subject, long epochDay, double usd, long oldestRetainedDay);
 
+    /**
+     * Takes one call off the subject's bucket for {@code epochDay}: for a slot that
+     * was counted before work that then did not start. One atomic decrement, never
+     * below zero; no bucket, nothing to do.
+     */
+    void removeCall(SubjectKind kind, String subject, long epochDay);
+
     /** Dollars charged to the subject on {@code epochDay}; 0 without a bucket. */
     double spent(SubjectKind kind, String subject, long epochDay);
 

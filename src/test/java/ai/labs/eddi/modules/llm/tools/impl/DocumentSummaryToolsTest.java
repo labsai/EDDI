@@ -51,6 +51,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -242,7 +243,8 @@ class DocumentSummaryToolsTest {
 
         String answer = tools(request).summarizeDocument("book.pdf", null, null);
 
-        assertTrue(answer.startsWith("The summary job of 'book.pdf' has finished, but its summary is not complete in storage."), answer);
+        assertTrue(answer.startsWith("The summary job of 'book.pdf' has finished, but its summary is not complete in storage, and asking"), answer);
+        assertTrue(answer.contains("cannot rebuild"), answer);
     }
 
     @Test
@@ -310,6 +312,35 @@ class DocumentSummaryToolsTest {
     void refusals() {
         assertTrue(tools(template(LLM, 5.0)).summarizeDocument("book.pdf", null, "chapter one").startsWith("Not summarized: 'chapter'"));
         assertTrue(tools(template(LLM, 5.0)).summarizeDocument("other.pdf", null, null).startsWith("No file named 'other.pdf'"));
+        verify(jobs, never()).request(any());
+    }
+
+    @Test
+    @DisplayName("a selection that names no unit is refused, not read as the whole document")
+    void selectionWithoutIds() {
+        store.setPageCount(BOOK, 10);
+
+        String answer = tools(template(LLM, 5.0)).summarizeDocument("book.pdf", null, "#");
+
+        assertTrue(answer.contains("names no unit"), answer);
+        verify(jobs, never()).request(any());
+    }
+
+    @Test
+    @DisplayName("what a failed job already spent counts against the ceiling: it is not started again")
+    void priorSpendIsNotStartedAgain() {
+        priced();
+        SummaryRequest request = template(LLM, 1.0);
+        when(structure.availableManifest(anyString(), anyString(), any())).thenReturn(Optional.of(manifest(2)));
+        DocumentJob failed = job(State.FAILED, request, "ceiling");
+        when(jobs.statusOfRoot(BOOK)).thenReturn(List.of(new DocumentJob(failed.id(), failed.ownerScope(), failed.ownerKey(), failed.rootRef(),
+                failed.stages(), failed.configHash(), failed.state(), failed.actingAs(), failed.requestedBy(), null, null, 1, 1,
+                new Progress(1, List.of(), 2, 2, 0.999), "ceiling", NOW, NOW)));
+
+        String answer = tools(request).summarizeDocument("book.pdf", null, null);
+
+        assertTrue(answer.startsWith("Not started:"), answer);
+        assertTrue(answer.contains("already spent"), answer);
         verify(jobs, never()).request(any());
     }
 }
