@@ -234,7 +234,16 @@ public class RestRagStore implements IRestRagStore {
             LOGGER.warnf("Knowledge base %s belongs to one person and arrives without sources; its stored sources are kept",
                     LogSanitizer.sanitize(id));
             incoming.setSources(stored.getSources());
+            if (stored.getSources().stream().anyMatch(RestRagStore::readsMedia)) {
+                // What such a source reads, and which models see it, is set there.
+                incoming.setMultimodal(stored.getMultimodal());
+            }
         }
+    }
+
+    private static boolean readsMedia(IngestionSource source) {
+        return source != null && source.getSettings() != null && source.getSettings().getMedia() != null
+                && source.getSettings().getMedia().isEnabled();
     }
 
     /**

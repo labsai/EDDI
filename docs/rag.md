@@ -2138,6 +2138,8 @@ files in somebody else's drive are not read.
   administrator writing in the owner's conversation gets nothing, nor does a scheduled turn, a group
   conversation, or a conversation another agent opened. The model is told that the knowledge base was not searched.
 - **It cannot be a document index**, and cannot use the `name` store layout or an explicit table or collection.
+  Its embedding, store and caption-model (`multimodal.companionText`) parameters cannot use `${vars:…}`: any
+  editor can change a variable, and with it the server the owner's documents go to. `${vault:…}` is fine.
 - **Moving it to another vector store** first removes everything it holds from the old one. If that store cannot
   be reached, or the save fails for another reason after that, the knowledge base stays where it is, but part or
   all of what it held may be gone, and its sources read everything again on their next run. After a move the sources
@@ -2151,7 +2153,7 @@ files in somebody else's drive are not read.
 - **Export, copy and import.** An export carries no owner, and one made by somebody else no sources either; the
   same goes for a copy. Whoever imports it becomes the owner. A merge, sync or upgrade by the
   owner keeps the knowledge base's own vector store, whatever the archive names, and keeps the stored sources when it
-  arrives without any. To move it or to remove its last source, use the Manager or REST.
+  arrives without any, with the `multimodal` block when one of them reads images. To move it or to remove its last source, use the Manager or REST.
   An import can still change the embedding model, and the knowledge base then has to be re-embedded, as any other.
 
 **Known limits.** The answers become part of the conversation, which an administrator can read, as any other.
@@ -2482,7 +2484,7 @@ save rather than accepted and ignored.
 | `settings.media.maxMediaBytes` | 20 MB (at most 50 MB) | Larger images are skipped and counted. |
 | `settings.media.acknowledgeProviderProcessing` | `false` | Required. Every image leaves the deployment: it goes to the embedding provider and to the companion model. |
 | `settings.media.acknowledgePaidTier` | `false` | The second acknowledgement (§9 of the plan): required when the deployment sets `eddi.rag.multimodal.require-paid-tier-ack=true`, on save and at run time — the provider keys are on a paid tier, whose terms do not use the content to improve the model. |
-| `settings.media.acknowledgedBy`, `acknowledgedAt` | — | Stamped by the server on the save that gave the acknowledgement — the caller's principal and the time — and kept by later saves while it stands; a value in the request is replaced. Cleared when the acknowledgement is withdrawn. |
+| `settings.media.acknowledgedBy`, `acknowledgedAt` | — | Stamped by the server on the save that gave the acknowledgement — the caller's principal and the time — and kept by later saves while it stands; a value in the request is replaced. Cleared when the acknowledgement is withdrawn. Left out of exports, and not taken over by an import that creates the knowledge base or by a copy; the next save records it. |
 
 **Two vectors per image by default.** Under `BOTH` every image is stored as two entries: its native
 image embedding, and its caption embedded as text. Both carry the same text, the same metadata and

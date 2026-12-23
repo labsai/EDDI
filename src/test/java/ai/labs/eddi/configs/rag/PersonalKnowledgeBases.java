@@ -6,10 +6,14 @@ package ai.labs.eddi.configs.rag;
 
 import ai.labs.eddi.configs.rag.model.IngestionSource;
 import ai.labs.eddi.configs.rag.model.KnowledgeBaseAudience;
+import ai.labs.eddi.configs.rag.model.MediaSourceSettings;
+import ai.labs.eddi.configs.rag.model.MediaVectors;
+import ai.labs.eddi.configs.rag.model.MultimodalSettings;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 /** Knowledge bases with audience {@code OWNER}, for tests. */
 public final class PersonalKnowledgeBases {
@@ -41,5 +45,36 @@ public final class PersonalKnowledgeBases {
         config.setStoreNamespace("id");
         config.setSources(new ArrayList<>(List.of(oneDrive())));
         return config;
+    }
+
+    /** Adds a source of uploaded files whose images are read and captioned. */
+    public static RagConfiguration withImages(RagConfiguration config) {
+        var companion = new MultimodalSettings.CompanionText();
+        companion.setProvider("openai");
+        companion.setParameters(Map.of("modelName", "gpt-4o-mini", "apiKey", "${vault:openai-key}"));
+        var multimodal = new MultimodalSettings();
+        multimodal.setEnabled(true);
+        multimodal.setVectors(MediaVectors.of(MediaVectors.Mode.CAPTION));
+        multimodal.setCompanionText(companion);
+        config.setMultimodal(multimodal);
+
+        var media = new MediaSourceSettings();
+        media.setEnabled(true);
+        media.setAcknowledgeProviderProcessing(true);
+        media.setAcknowledgedBy("alice");
+        media.setAcknowledgedAt("2026-12-23T00:00:00Z");
+        var settings = new IngestionSource.IngestionSettings();
+        settings.setMedia(media);
+        var uploads = new IngestionSource();
+        uploads.setId("src-uploads");
+        uploads.setName("my pictures");
+        uploads.setType(IngestionSource.TYPE_UPLOAD);
+        uploads.setSettings(settings);
+        config.getSources().add(uploads);
+        return config;
+    }
+
+    public static MediaSourceSettings mediaOf(RagConfiguration config) {
+        return config.findSource("src-uploads").getSettings().getMedia();
     }
 }

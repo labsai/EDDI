@@ -91,6 +91,23 @@ public class KnowledgeBaseOwnerGuard {
         }
     }
 
+    /**
+     * Drops who acknowledged that media goes to a provider, and when. The server
+     * records it for one deployment and one person, so it neither leaves with an
+     * export nor is taken from an archive or a copied knowledge base.
+     */
+    public static void forgetMediaAcknowledger(RagConfiguration config) {
+        if (config == null || config.getSources() == null) {
+            return;
+        }
+        for (IngestionSource source : config.getSources()) {
+            if (source != null && source.getSettings() != null && source.getSettings().getMedia() != null) {
+                source.getSettings().getMedia().setAcknowledgedBy(null);
+                source.getSettings().getMedia().setAcknowledgedAt(null);
+            }
+        }
+    }
+
     /** Refuses a caller who is not the owner; ordinary knowledge bases pass. */
     public void requireOwner(RagConfiguration config) {
         if (!KnowledgeBaseAudience.isOwnerOnly(config)) {
@@ -158,6 +175,7 @@ public class KnowledgeBaseOwnerGuard {
             return;
         }
         config.setOwner(null);
+        forgetMediaAcknowledger(config);
         requireEligible(config);
         if (!KnowledgeBaseAudience.isOwnerOnly(config)) {
             return;

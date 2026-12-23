@@ -53,6 +53,15 @@ somebody else leaves the sources out. What was not changed is listed under known
 - A failed read of the configuration during a delete fails the delete again, instead of skipping the clean-up.
 - The check of a pooled pgvector connection waits 2 seconds instead of 5.
 
+**After merging main** (image indexing, #1717), a third review looked at the two features together. Fixed, each with a test:
+
+- The caption model of a personal knowledge base could take its address from a `${vars:…}` variable, which any editor
+  can change, so the owner's images could be sent to another server. Refused, as for the embedding model and the store.
+- An import without sources kept the stored ones but not the `multimodal` block that a source reading images needs, and
+  was refused. The block is kept with them.
+- `acknowledgedBy` is a user id: it no longer leaves with an export of any knowledge base, and an archive's or a
+  copied one's is not taken over.
+
 **Known limits:** against a pgvector server that drops packets instead of refusing them, a borrow can wait 2 seconds
 for each idle pooled connection. A credential of no known shape pasted into a source's folder or filter field leaves
 an export as written. A move whose save fails loses documents that were ingested directly. If the old

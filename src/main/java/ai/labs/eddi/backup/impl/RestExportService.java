@@ -857,8 +857,9 @@ public class RestExportService extends AbstractBackupService implements IRestExp
             try {
                 if (e.getValue() instanceof RagConfiguration knowledgeBase) {
                     ownerGuard.hideFromOthers(knowledgeBase);
-                    // A user id. Like a descriptor's ownership, it does not travel.
+                    // User ids. Like a descriptor's ownership, they do not travel.
                     knowledgeBase.setOwner(null);
+                    KnowledgeBaseOwnerGuard.forgetMediaAcknowledger(knowledgeBase);
                 }
                 String json = jsonSerialization.serialize(e.getValue());
                 // Scrub secrets before export (defense-in-depth)

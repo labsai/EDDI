@@ -319,6 +319,37 @@ class KnowledgeBaseOwnerGuardTest {
     }
 
     @Test
+    @DisplayName("stored sources that read images keep the settings they need, so the import is saved")
+    void importWithoutSourcesKeepsTheImageSettings() throws Exception {
+        when(ragStore.read(KB, 1)).thenAnswer(invocation -> PersonalKnowledgeBases.withImages(PersonalKnowledgeBases.ownedBy("alice")));
+        RagConfiguration incoming = PersonalKnowledgeBases.ownedBy(null);
+        incoming.setSources(null);
+
+        rest.keepPersonalSettings(KB, 1, incoming);
+        RestRagStore.updateOlderConfig(rest, KB, 1, incoming);
+
+        assertEquals("openai", incoming.getMultimodal().getCompanionText().getProvider());
+        verify(ragStore).update(KB, 1, incoming);
+    }
+
+    @Test
+    @DisplayName("who agreed to send images to a provider is not taken from an archive or a copied knowledge base")
+    void acknowledgerIsNotCopied() {
+        signIn("bob");
+        RagConfiguration personal = PersonalKnowledgeBases.withImages(PersonalKnowledgeBases.ownedBy("alice"));
+        guard.adopt(personal);
+        assertNull(PersonalKnowledgeBases.mediaOf(personal).getAcknowledgedBy());
+        assertNull(PersonalKnowledgeBases.mediaOf(personal).getAcknowledgedAt());
+        assertTrue(PersonalKnowledgeBases.mediaOf(personal).isAcknowledgeProviderProcessing());
+
+        RagConfiguration ordinary = PersonalKnowledgeBases.withImages(PersonalKnowledgeBases.ownedBy(null));
+        ordinary.setAudience(null);
+        ordinary.getSources().removeFirst();
+        guard.adopt(ordinary);
+        assertNull(PersonalKnowledgeBases.mediaOf(ordinary).getAcknowledgedBy());
+    }
+
+    @Test
     @DisplayName("an ordinary knowledge base still loses the sources an import no longer has")
     void ordinaryImportRemovesSources() throws Exception {
         RagConfiguration ordinary = PersonalKnowledgeBases.ownedBy(null);

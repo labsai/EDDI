@@ -75,6 +75,15 @@ class KnowledgeBaseAudienceTest {
     }
 
     @Test
+    @DisplayName("nor in the model every image is sent to for its caption")
+    void noVariablesInTheCaptionModel() {
+        PersonalKnowledgeBases.withImages(mine);
+        assertNull(KnowledgeBaseAudience.ineligibility(mine));
+        mine.getMultimodal().getCompanionText().setParameters(Map.of("baseUrl", "${vars:llm-url}"));
+        refused("multimodal.companionText.parameters.baseUrl");
+    }
+
+    @Test
     @DisplayName("nobody owns a knowledge base without a recorded owner")
     void noOwner() {
         mine.setOwner(null);

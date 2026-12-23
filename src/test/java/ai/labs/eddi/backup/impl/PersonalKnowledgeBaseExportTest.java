@@ -53,7 +53,7 @@ class PersonalKnowledgeBaseExportTest {
         KnowledgeBaseOwnerGuard guard = spy(new KnowledgeBaseOwnerGuard());
         doReturn(owner).when(guard).isOwner(any());
         service.useOwnerGuard(guard);
-        RagConfiguration config = PersonalKnowledgeBases.ownedBy("alice");
+        RagConfiguration config = PersonalKnowledgeBases.withImages(PersonalKnowledgeBases.ownedBy("alice"));
         var convert = RestExportService.class.getDeclaredMethod("convertConfigsToString", Map.class, Set.class);
         convert.setAccessible(true);
         convert.invoke(service, Map.of(mock(IResourceId.class), config), null);
@@ -64,7 +64,9 @@ class PersonalKnowledgeBaseExportTest {
     void neverWhoseItIs_andItsSourcesOnlyForItsOwner() throws Exception {
         RagConfiguration own = exportedBy(true);
         assertNull(own.getOwner());
-        assertEquals(1, own.getSources().size());
+        assertEquals(2, own.getSources().size());
+        assertNull(PersonalKnowledgeBases.mediaOf(own).getAcknowledgedBy());
+        assertNull(PersonalKnowledgeBases.mediaOf(own).getAcknowledgedAt());
 
         RagConfiguration others = exportedBy(false);
         assertNull(others.getOwner());

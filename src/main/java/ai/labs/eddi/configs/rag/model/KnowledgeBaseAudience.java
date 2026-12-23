@@ -97,6 +97,11 @@ public final class KnowledgeBaseAudience {
         if (variable == null) {
             variable = variableIn("storeParameters", config.getStoreParameters());
         }
+        MultimodalSettings multimodal = config.getMultimodal();
+        if (variable == null && multimodal != null && multimodal.getCompanionText() != null) {
+            // Every image is sent to this model.
+            variable = variableIn("multimodal.companionText.parameters", multimodal.getCompanionText().getParameters());
+        }
         return variable == null
                 ? null
                 : variable + " of a knowledge base with audience '" + OWNER + "' must be written out (or be a ${vault:...} reference): "
