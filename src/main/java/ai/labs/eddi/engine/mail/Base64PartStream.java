@@ -173,7 +173,7 @@ final class Base64PartStream extends InputStream {
             return end(bits, count, padding);
         }
         openAhead();
-        if (!new Piece(0, false, false).isIntact()) {
+        if (!new Piece(this, 0, false, false).isIntact()) {
             return end(bits, count, padding);
         }
         pieceRead = true;
@@ -253,7 +253,7 @@ final class Base64PartStream extends InputStream {
         if (!pieceRead) {
             pieceRead = true;
             openAhead();
-            pieceReadable = new Piece(count, withinLine, gap).isReadable();
+            pieceReadable = new Piece(this, count, withinLine, gap).isReadable();
         }
         return pieceReadable;
     }
@@ -276,7 +276,7 @@ final class Base64PartStream extends InputStream {
      * What {@link #ahead} finds up to the next padding, or to where the content
      * ends.
      */
-    private final class Piece {
+    private static final class Piece {
         /** Base64 characters, those of the group begun before included. */
         private long characters;
         private int padding;
@@ -285,7 +285,8 @@ final class Base64PartStream extends InputStream {
         private boolean straysInGroups;
         private boolean blanksInGroups;
 
-        Piece(int count, boolean withinLine, boolean gap) throws IOException {
+        Piece(Base64PartStream stream, int count, boolean withinLine, boolean gap) throws IOException {
+            Characters ahead = stream.ahead;
             characters = count;
             boolean inLine = withinLine;
             boolean blank = gap;
@@ -300,7 +301,7 @@ final class Base64PartStream extends InputStream {
                     }
                 } else {
                     if (!inLine && run > 1 && (kind == LINE_BREAK || kind == END)) {
-                        contentEnd = runStart;
+                        stream.contentEnd = runStart;
                         return;
                     }
                     strays += run;

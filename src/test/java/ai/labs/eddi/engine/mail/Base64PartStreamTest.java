@@ -100,14 +100,15 @@ class Base64PartStreamTest {
     @DisplayName("byte by byte the content is the same")
     void byteByByte() throws Exception {
         byte[] content = "Grüße aus Wien, bis morgen!".getBytes(StandardCharsets.UTF_8);
-        InputStream in = new Base64PartStream(() -> new ByteArrayInputStream(Base64.getEncoder().encode(content)), () -> {
+        try (InputStream in = new Base64PartStream(() -> new ByteArrayInputStream(Base64.getEncoder().encode(content)), () -> {
             throw new AssertionError("not damaged");
-        });
-        for (byte expected : content) {
-            assertEquals(expected & 0xFF, in.read());
+        })) {
+            for (byte expected : content) {
+                assertEquals(expected & 0xFF, in.read());
+            }
+            assertEquals(-1, in.read());
+            assertEquals(-1, in.read());
         }
-        assertEquals(-1, in.read());
-        assertEquals(-1, in.read());
     }
 
     @ParameterizedTest
