@@ -153,7 +153,7 @@ public class WebSourceConnector implements SourceConnector {
                 web.getMaxDepth() == null ? 3 : web.getMaxDepth(),
                 web.getExcludePatterns());
 
-        int maxPages = web.getMaxPages() == null ? 200 : web.getMaxPages();
+        int maxPages = web.getMaxPages() == null ? IngestionSource.WebSource.DEFAULT_MAX_PAGES : web.getMaxPages();
         var limits = new CrawlRequest.Limits(
                 maxPages,
                 0, // derived from maxPages

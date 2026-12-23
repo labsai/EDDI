@@ -147,6 +147,25 @@ class IngestionSourceValidationTest {
         assertTrue(settingsRefusal(s -> s.setTimeBudgetMinutes(24 * 60 + 1)).startsWith("timeBudgetMinutes"));
         assertTrue(settingsRefusal(s -> s.setCostPerThousandSegments(-0.01)).startsWith("costPerThousandSegments"));
         assertTrue(settingsRefusal(s -> s.setMaxBytesPerPage(0L)).startsWith("maxBytesPerPage"));
+        assertTrue(settingsRefusal(s -> s.setCostPerThousandSegments(Double.NaN)).startsWith("costPerThousandSegments"));
+    }
+
+    @Test
+    void dollarBudgetsAreBounded() {
+        assertTrue(settingsRefusal(s -> s.setMaxCostPerRunUsd(0.0)).startsWith("maxCostPerRunUsd"),
+                "a zero ceiling would refuse every document; unset means no ceiling");
+        assertTrue(settingsRefusal(s -> s.setMaxCostPerRunUsd(-1.0)).startsWith("maxCostPerRunUsd"));
+        assertTrue(settingsRefusal(s -> s.setMaxCostPerDayUsd(Double.POSITIVE_INFINITY)).startsWith("maxCostPerDayUsd"));
+        assertTrue(settingsRefusal(s -> s.setMaxCostPerDayUsd(Double.NaN)).startsWith("maxCostPerDayUsd"));
+        assertTrue(settingsRefusal(s -> s.setMaxCostPerDayUsd(2_000_000.0)).startsWith("maxCostPerDayUsd"));
+        var settings = new IngestionSettings();
+        settings.setMaxCostPerRunUsd(0.5);
+        settings.setMaxCostPerDayUsd(25.0);
+        var source = web("https://docs.example.com/");
+        source.setSettings(settings);
+        assertDoesNotThrow(source::validate);
+        assertTrue(settings.hasDollarBudget());
+        assertFalse(new IngestionSettings().hasDollarBudget(), "no ceiling by default");
     }
 
     @Test

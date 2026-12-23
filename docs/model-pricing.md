@@ -316,7 +316,9 @@ unpriced `site` `document`.
 `onSpend(SpendEvent)` is called synchronously after every charge the tenant counter
 accepted: settled turns (`TURN`, from `TurnCostMeter`: one per accepted charge, so a step
 that pauses and resumes can produce two), Dream runs (`DREAM`), group machinery (`GROUP_SYSTEM`),
-model-written conversation titles (`CONVERSATION_TITLE`) and document work charged to an owner (`DOCUMENT`).
+model-written conversation titles (`CONVERSATION_TITLE`), document work charged to an owner (`DOCUMENT`)
+and knowledge-base ingestion (`INGESTION`, detail `rag:<knowledge base id>:<source id>` — see
+[rag.md](rag.md#budgets)).
 A `SpendEvent` carries `tenantId, conversationId, agentId, agentVersion, userId,
 groupId, groupConversationId, kind, detail, usd` (the delta just charged),
 `unpricedCalls, inputTokens, outputTokens` (a turn's are the increase since that

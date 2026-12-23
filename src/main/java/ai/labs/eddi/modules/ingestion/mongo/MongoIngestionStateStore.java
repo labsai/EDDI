@@ -11,6 +11,7 @@ import org.jboss.logging.Logger;
 import ai.labs.eddi.modules.ingestion.IngestionStateStoreException;
 import com.mongodb.client.MongoCollection;
 import com.mongodb.client.MongoDatabase;
+import com.mongodb.client.model.CountOptions;
 import com.mongodb.client.model.Filters;
 import com.mongodb.client.model.FindOneAndUpdateOptions;
 import com.mongodb.client.model.ReturnDocument;
@@ -1059,6 +1060,17 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
     }
 
     @Override
+    public long countHeldDocuments(String sourceId, int limit) {
+        // The condition is DocumentState.holdsAnything, applied before the limit.
+        return translating("count a source's documents", () -> documents.countDocuments(
+                Filters.and(Filters.eq(FIELD_SOURCE_ID, sourceId), Filters.ne(FIELD_DOCUMENT_ID, SWEEP_MARKER),
+                        Filters.or(Filters.ne(FIELD_TOMBSTONED, true),
+                                Filters.in(FIELD_WORK_STATE, WorkState.PENDING.name(), WorkState.CLAIMED.name(),
+                                        WorkState.POISON.name()))),
+                new CountOptions().limit(Math.max(1, limit))));
+    }
+
+    @Override
     public void purgeSource(String sourceId) {
         translating("purge a source", () -> {
             documents.deleteMany(Filters.eq(FIELD_SOURCE_ID, sourceId));
@@ -1507,6 +1519,34 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
     }
 
     @Override
+    public boolean completeWorkPricedOut(String sourceId, String documentId, String claimer, long workVersion,
+                                         long costMicros) {
+        return translating("complete a priced-out document", () -> documents.updateOne(
+                held(sourceId, documentId, claimer, workVersion),
+                Updates.combine(
+                        Updates.set(FIELD_WORK_STATE, WorkState.DONE.name()),
+                        Updates.set(FIELD_ATTEMPTS, 0),
+                        Updates.unset(FIELD_CLAIMED_BY),
+                        Updates.unset(FIELD_CLAIM_UNTIL),
+                        Updates.unset(FIELD_NOT_BEFORE),
+                        Updates.set(FIELD_LAST_ERROR, IngestionWorkQueue.pricedOutNote(costMicros)),
+                        Updates.unset(FIELD_WORK_PAYLOAD)))
+                .getMatchedCount() > 0);
+    }
+
+    @Override
+    public int forgetPricedOut(String sourceId, String runId, long affordableMicros) {
+        return translating("re-open priced-out documents", () -> (int) documents.updateMany(
+                Filters.and(Filters.eq(FIELD_SOURCE_ID, sourceId),
+                        Filters.eq(FIELD_FENCING_RUN_ID, runId),
+                        Filters.eq(FIELD_WORK_STATE, WorkState.DONE.name()),
+                        Filters.gte(FIELD_LAST_ERROR, IngestionWorkQueue.PRICED_OUT_PREFIX),
+                        Filters.lte(FIELD_LAST_ERROR, IngestionWorkQueue.pricedOutNote(affordableMicros))),
+                Updates.combine(Updates.set(FIELD_WORK_TOKEN, ""), Updates.unset(FIELD_LAST_ERROR)))
+                .getModifiedCount());
+    }
+
+    @Override
     public boolean deferWork(String sourceId, String documentId, String claimer, long workVersion,
                              Instant notBefore) {
         return translating("defer a queued document", () -> documents.updateOne(
@@ -1557,6 +1597,29 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
                         Filters.eq(FIELD_CLAIMED_BY, claimer)),
                 Updates.combine(Updates.set(FIELD_WORK_STATE, WorkState.PENDING.name()),
                         Updates.unset(FIELD_CLAIMED_BY), Updates.unset(FIELD_CLAIM_UNTIL)))
+                .getModifiedCount());
+    }
+
+    @Override
+    public int resumeDeferredWork(String sourceId, String runId, Instant deferredUntil, Instant now) {
+        return translating("resume deferred documents", () -> (int) documents.updateMany(
+                Filters.and(Filters.eq(FIELD_SOURCE_ID, sourceId), Filters.eq(FIELD_FENCING_RUN_ID, runId),
+                        Filters.eq(FIELD_WORK_STATE, WorkState.PENDING.name()),
+                        Filters.eq(FIELD_NOT_BEFORE, Date.from(deferredUntil))),
+                Updates.set(FIELD_NOT_BEFORE, Date.from(now)))
+                .getModifiedCount());
+    }
+
+    @Override
+    public int deferDueWork(String sourceId, String runId, Instant notBefore) {
+        Date until = Date.from(notBefore);
+        return translating("defer queued documents", () -> (int) documents.updateMany(
+                Filters.and(Filters.eq(FIELD_SOURCE_ID, sourceId), Filters.eq(FIELD_FENCING_RUN_ID, runId),
+                        Filters.eq(FIELD_WORK_STATE, WorkState.PENDING.name()),
+                        Filters.or(Filters.exists(FIELD_NOT_BEFORE, false), Filters.eq(FIELD_NOT_BEFORE, null),
+                                Filters.lt(FIELD_NOT_BEFORE, until)),
+                        Filters.ne(FIELD_WORK_TOKEN, DELETE_TOKEN)),
+                Updates.set(FIELD_NOT_BEFORE, until))
                 .getModifiedCount());
     }
 
