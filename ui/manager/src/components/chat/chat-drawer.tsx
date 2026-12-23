@@ -14,7 +14,7 @@ import {
 import { ChatMessage } from "@eddi/app-kit/components/chat/chat-message";
 import { GuardrailActivity } from "@eddi/app-kit/components/chat/guardrail-activity";
 import { ChatActivity } from "@eddi/app-kit/components/chat/chat-activity";
-import { AttachByLink } from "@eddi/app-kit/components/chat/attach-by-link";
+import { AttachByLink, composerRowClasses } from "@eddi/app-kit/components/chat/attach-by-link";
 import { FileDropOverlay, PendingAttachmentChip } from "@eddi/app-kit/components/chat/attachment-chip";
 import { StreamingToggle } from "@eddi/app-kit/components/chat/streaming-toggle";
 import { DebugDrawer as DebugPanel } from "@eddi/app-kit/components/debugger/debug-drawer";
@@ -449,6 +449,7 @@ function DrawerChatInput({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const sendMessage = useSendMessage();
   const { pendingAttachments, isUploading, hasReadyAttachment } = staging;
+  const rowClasses = composerRowClasses(staging);
 
   const handleSend = useCallback(() => {
     const trimmed = value.trim();
@@ -477,7 +478,7 @@ function DrawerChatInput({
     (value.trim().length > 0 || hasReadyAttachment) && !disabled && !isProcessing && !isUploading;
 
   return (
-    <div className="border-t border-border bg-background p-3 shrink-0">
+    <div className="@container border-t border-border bg-background p-3 shrink-0">
       <input
         ref={fileInputRef}
         type="file"
@@ -498,7 +499,7 @@ function DrawerChatInput({
           ))}
         </div>
       )}
-      <div className="relative flex items-end gap-2">
+      <div className={cn("relative flex items-end gap-2", rowClasses.row)}>
         <button
           type="button"
           onClick={() => fileInputRef.current?.click()}
@@ -547,7 +548,8 @@ function DrawerChatInput({
             "placeholder:text-muted-foreground",
             "focus:outline-none focus:ring-2 focus:ring-ring",
             "disabled:cursor-not-allowed disabled:opacity-50",
-            "max-h-[120px] min-h-[40px]"
+            "max-h-[120px] min-h-[40px]",
+            rowClasses.field,
           )}
         />
         <button
@@ -557,7 +559,8 @@ function DrawerChatInput({
             "flex h-10 w-10 shrink-0 items-center justify-center rounded-xl transition-colors",
             canSend
               ? "bg-primary text-primary-foreground hover:bg-primary/90 cursor-pointer"
-              : "bg-muted text-muted-foreground cursor-not-allowed"
+              : "bg-muted text-muted-foreground cursor-not-allowed",
+            rowClasses.send,
           )}
           aria-label={t("chat.send")}
           data-testid="drawer-chat-send"

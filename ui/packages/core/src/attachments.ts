@@ -102,7 +102,9 @@ export interface UploadOptions {
   onProgress?: (fraction: number) => void;
   /**
    * Cancels the upload. A file whose bytes have all arrived is stored anyway and
-   * the promise resolves: check the signal and delete it (see `xhrUpload`).
+   * the promise resolves: check the signal and delete it (see `xhrUpload`). So
+   * does a small file, whose request is left to finish: `fetch` cannot say
+   * whether the server has it already.
    */
   signal?: AbortSignal;
 }
@@ -124,12 +126,13 @@ export function createAttachmentApi(http: HttpClient) {
     const formData = new FormData();
     formData.append("file", file);
     const path = `/conversations/${encodeSegment(conversationId)}/attachments`;
-    const init: RequestInit = { method: "POST", body: formData, ...(signal ? { signal } : {}) };
+    const init: RequestInit = { method: "POST", body: formData };
     const context = "Attachment upload failed";
     if (onProgress && file.size >= PROGRESS_MIN_BYTES && typeof XMLHttpRequest !== "undefined") {
-      const response = await http.request(path, init, context, xhrUpload(onProgress));
+      const response = await http.request(path, { ...init, signal }, context, xhrUpload(onProgress));
       return (await response.json()) as AttachmentResult;
     }
+    signal?.throwIfAborted();
     const result = await http.requestJson<AttachmentResult>(path, init, context);
     if (!result) throw new Error("uploadAttachment: empty response body");
     return result;

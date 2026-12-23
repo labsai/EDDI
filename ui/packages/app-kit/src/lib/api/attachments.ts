@@ -233,7 +233,9 @@ export async function uploadAttachment(
   /**
    * Aborts the request; the promise then rejects with code {@link UPLOAD_CANCELLED}.
    * Once every byte has arrived the file is stored anyway and the promise
-   * resolves: the caller checks its signal and deletes the file.
+   * resolves: the caller checks its signal and deletes the file. The request of a
+   * small file is always left to finish, because fetch cannot say whether the
+   * server has it already.
    */
   signal?: AbortSignal,
 ): Promise<AttachmentResult> {
@@ -254,7 +256,8 @@ export async function uploadAttachment(
     return uploadWithProgress(`${api.getBaseUrl()}/conversations/${seg(conversationId)}/attachments`, formData, onProgress, signal);
   }
 
-  return sendUpload(`/conversations/${seg(conversationId)}/attachments`, { body: formData, signal });
+  if (signal?.aborted) throw cancelledError();
+  return sendUpload(`/conversations/${seg(conversationId)}/attachments`, { body: formData });
 }
 
 /**
@@ -292,12 +295,10 @@ export async function getDocumentStatus(conversationId: string, storageRef: stri
 
 /** POST an upload through the refreshing client, with this module's errors. */
 async function sendUpload(path: string, init: RequestInit): Promise<AttachmentResult> {
-  const { signal } = init;
   let response: Response;
   try {
     response = await api.authorizedFetch(`${api.getBaseUrl()}${path}`, { method: "POST", ...init });
   } catch (networkError) {
-    if (signal?.aborted) throw cancelledError();
     throw new AttachmentError(
       // The client already words a network failure ("Network error: …").
       networkError instanceof ApiClientError

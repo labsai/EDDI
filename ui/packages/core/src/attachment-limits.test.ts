@@ -150,6 +150,32 @@ describe("watchDocument", () => {
     expect(idle).toHaveBeenCalledTimes(asked);
   });
 
+  it("stops asking about a reading that makes no progress, but not about a slow one", async () => {
+    const stuck = vi.fn(async () => ({ state: "running", pagesDone: 7, pagesTotal: 20 }));
+    watchDocument(stuck, vi.fn(), "queued");
+    let page = 0;
+    const slow = vi.fn(async () => ({ state: "running", pagesDone: (page += 1), pagesTotal: 9_999 }));
+    const stopSlow = watchDocument(slow, vi.fn(), "queued");
+    await vi.advanceTimersByTimeAsync(60 * 60_000);
+    const asked = stuck.mock.calls.length;
+    const slowAsked = slow.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(60 * 60_000);
+    expect(stuck).toHaveBeenCalledTimes(asked);
+    expect(slow.mock.calls.length).toBeGreaterThan(slowAsked + 100);
+    stopSlow();
+  });
+
+  it("does not count the time a tab was hidden", async () => {
+    let hidden = true;
+    const read = vi.fn(async () => ({ state: "not_started" }));
+    const stop = watchDocument(read, vi.fn(), "not_started", () => hidden);
+    await vi.advanceTimersByTimeAsync(60 * 60_000);
+    hidden = false;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(read.mock.calls.length).toBeGreaterThan(1);
+    stop();
+  });
+
   it("describes only a file that is read in the background", () => {
     expect(readingDocument({ storageRef: "r", conversationId: "c" })).toBeUndefined();
     expect(readingDocument({ storageRef: "r", conversationId: "c", processingState: "queued" })).toEqual({

@@ -144,6 +144,31 @@ describe("adding a file by link", () => {
     expect(toast.error).not.toHaveBeenCalled();
   });
 
+  it("deletes a small file that was cancelled while its answer was on the way", async () => {
+    let answer = () => {};
+    const gate = new Promise<void>((resolve) => (answer = resolve));
+    const deleted: string[] = [];
+    let arrived = false;
+    server.use(
+      http.post("*/conversations/conv1/attachments", async () => {
+        arrived = true;
+        await gate;
+        return HttpResponse.json({ storageRef: "late", fileName: "a.txt", conversationId: "conv1" }, { status: 201 });
+      }),
+      http.delete("*/conversations/conv1/attachments/:ref", ({ params }) => {
+        deleted.push(String(params.ref));
+        return HttpResponse.json({ deleted: true });
+      }),
+    );
+    const { result } = renderHook(() => useAttachmentStaging("conv1"));
+    await act(async () => void result.current.stageFiles([new File(["x"], "a.txt", { type: "text/plain" })]));
+    await waitFor(() => expect(arrived).toBe(true));
+    act(() => result.current.removeAttachment(result.current.pendingAttachments[0]!.id));
+    await act(async () => answer());
+    await waitFor(() => expect(deleted).toEqual(["late"]));
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
   it("says why the server could not fetch it, and tries again on request", async () => {
     server.use(
       http.post("*/conversations/conv1/attachments/from-url", () =>

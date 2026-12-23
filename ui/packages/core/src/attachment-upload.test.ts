@@ -95,6 +95,29 @@ describe("uploadAttachment with progress", () => {
   });
 });
 
+describe("cancelling a small upload", () => {
+  const small = () => new File(["x"], "note.txt", { type: "text/plain" });
+
+  it("lets the request finish, so a file the server has already can be deleted", async () => {
+    const controller = new AbortController();
+    let answer: (r: Response) => void = () => {};
+    const fetchImpl = vi.fn((_url: string, _init?: RequestInit) => new Promise<Response>((resolve) => (answer = resolve)));
+    const upload = client(fetchImpl).uploadAttachment("c1", small(), { onProgress: vi.fn(), signal: controller.signal });
+    await vi.waitFor(() => expect(fetchImpl).toHaveBeenCalled());
+    expect(fetchImpl.mock.calls[0]![1]?.signal).toBeUndefined();
+    controller.abort();
+    answer(new Response(JSON.stringify({ storageRef: "late" }), { status: 201 }));
+    await expect(upload).resolves.toMatchObject({ storageRef: "late" });
+  });
+
+  it("sends nothing when it was cancelled before", async () => {
+    const fetchImpl = vi.fn();
+    const upload = client(fetchImpl).uploadAttachment("c1", small(), { signal: AbortSignal.abort() });
+    await expect(upload).rejects.toMatchObject({ name: "AbortError" });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+});
+
 describe("uploadAttachmentFromUrl", () => {
   it("hands the link to the server and never opens it", async () => {
     const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ storageRef: "r2" }), { status: 201 }));

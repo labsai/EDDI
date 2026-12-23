@@ -121,12 +121,13 @@ export function PendingAttachmentChip({
 
       {/* Name + size / status */}
       <div className="flex min-w-0 flex-col">
-        <span className="max-w-[140px] truncate font-medium text-foreground">
+        {/* By its own direction, so a Latin name in an Arabic page is cut at its end. */}
+        <span dir="auto" className="max-w-[140px] self-start truncate font-medium text-foreground">
           {name}
         </span>
         <span
           // A reason is there to be read: it wraps instead of being cut off.
-          className={isError ? "max-w-[260px] whitespace-normal text-destructive" : "truncate text-muted-foreground"}
+          className={isError ? "max-w-[260px] whitespace-normal text-destructive dark:text-red-400" : "truncate text-muted-foreground"}
           // A failed upload says why, to a screen reader too.
           role={isError ? "alert" : undefined}
           data-testid="attachment-status"

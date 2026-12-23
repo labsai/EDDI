@@ -78,7 +78,7 @@ import {
 } from "@eddi/app-kit/lib/api/attachments";
 import { toSentAttachment, useAttachmentStaging } from "@eddi/app-kit/hooks/use-attachment-staging";
 import { useAttachmentLimits } from "@eddi/app-kit/hooks/use-attachment-limits";
-import { AttachByLink } from "@eddi/app-kit/components/chat/attach-by-link";
+import { AttachByLink, composerRowClasses } from "@eddi/app-kit/components/chat/attach-by-link";
 import { AttachmentReadingNote, PendingAttachmentChip } from "@eddi/app-kit/components/chat/attachment-chip";
 import { getAgentDescriptors } from "@eddi/app-kit/lib/api/agents";
 import { useWorkforceThreads } from "@/hooks/use-workforce-threads";
@@ -365,6 +365,7 @@ function ThreadInput({
   const staging = useAttachmentStaging(conversationId);
   const { pendingAttachments: pending, isUploading, hasReadyAttachment, stageFiles, takeForSend } = staging;
   const { maxPerTurn } = useAttachmentLimits(Boolean(conversationId));
+  const rowClasses = composerRowClasses(staging);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -427,7 +428,7 @@ function ThreadInput({
   return (
     <div
       className={cn(
-        "sticky bottom-0 ps-4 pe-4 py-3",
+        "@container sticky bottom-0 ps-4 pe-4 py-3",
         "border-t bg-card border-border",
         className,
       )}
@@ -446,7 +447,7 @@ function ThreadInput({
         </div>
       )}
 
-      <div className="relative flex items-end gap-2">
+      <div className={cn("relative flex items-end gap-2", rowClasses.row)}>
         {/* Hidden file input */}
         <input
           ref={fileInputRef}
@@ -503,6 +504,7 @@ function ThreadInput({
             "border-none outline-none",
             "focus:ring-2 focus:ring-ring/30",
             "transition-shadow",
+            rowClasses.field,
           )}
         />
 
@@ -515,6 +517,7 @@ function ThreadInput({
             "h-10 w-10 shrink-0 rounded-full",
             "bg-primary text-primary-foreground hover:bg-primary/90",
             "disabled:bg-primary/50 disabled:text-primary-foreground/60",
+            rowClasses.send,
           )}
           aria-label={t("Workforce.thread.send", "Send")}
           data-testid="thread-send"

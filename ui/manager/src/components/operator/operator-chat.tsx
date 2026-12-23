@@ -6,7 +6,7 @@ import { Button } from "@eddi/ui";
 import { ChatActivity } from "@eddi/app-kit/components/chat/chat-activity";
 import { InputHint } from "@eddi/app-kit/components/chat/input-hint";
 import { ApprovalCard } from "@/components/hitl/approval-card";
-import { AttachByLink } from "@eddi/app-kit/components/chat/attach-by-link";
+import { AttachByLink, composerRowClasses } from "@eddi/app-kit/components/chat/attach-by-link";
 import { FileDropOverlay, PendingAttachmentChip } from "@eddi/app-kit/components/chat/attachment-chip";
 import { MessageAttachments } from "@eddi/app-kit/components/chat/chat-message";
 import {
@@ -245,6 +245,7 @@ export function OperatorChat({
     takeForSend,
   } = staging;
   const attachEnabled = Boolean(onEnsureConversation || conversationId);
+  const rowClasses = composerRowClasses({ canAddByLink: attachEnabled && staging.canAddByLink });
   // One predicate for "the composer is closed", so the textarea, the send
   // button, the attach button and the drop target cannot drift apart.
   const composerClosed = isPaused || isReadOnly;
@@ -580,7 +581,8 @@ export function OperatorChat({
           ))}
         </div>
       )}
-      <div className={cn("relative flex items-end gap-2 p-3", pendingAttachments.length === 0 && "border-t border-border")}>
+      <div className="@container">
+      <div className={cn("relative flex items-end gap-2 p-3", rowClasses.row, pendingAttachments.length === 0 && "border-t border-border")}>
         {attachEnabled && (
           <>
             <input
@@ -649,16 +651,20 @@ export function OperatorChat({
           // in the drawer, so this is where its full text lives — and while the
           // composer is closed it is also the only thing that says WHY.
           aria-label={composerPlaceholder}
-          className="max-h-[120px] min-h-[40px] flex-1 resize-none rounded-md border border-input bg-background px-3 py-2.5 text-sm placeholder:truncate disabled:opacity-50"
+          className={cn(
+            "max-h-[120px] min-h-[40px] flex-1 resize-none rounded-md border border-input bg-background px-3 py-2.5 text-sm placeholder:truncate disabled:opacity-50",
+            rowClasses.field,
+          )}
           data-testid="operator-input"
         />
         {isStreaming ? (
-          <Button variant="outline" size="icon" onClick={onStop} title={t("operator.chat.stop", "Stop")} aria-label={t("operator.chat.stop", "Stop")}>
+          <Button variant="outline" size="icon" className={rowClasses.send} onClick={onStop} title={t("operator.chat.stop", "Stop")} aria-label={t("operator.chat.stop", "Stop")}>
             <Square className="h-4 w-4" />
           </Button>
         ) : (
           <Button
             size="icon"
+            className={rowClasses.send}
             onClick={() => submit(input)}
             disabled={(!input.trim() && !hasReadyAttachment) || composerClosed || isUploading}
             title={t("operator.chat.send", "Send")}
@@ -677,6 +683,7 @@ export function OperatorChat({
         >
           <RotateCcw className="h-4 w-4" />
         </Button>
+      </div>
       </div>
       <InputHint className="px-3 pb-2 -mt-1" />
     </div>

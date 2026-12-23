@@ -842,6 +842,30 @@ describe("ChatInput — large files, links and the server's limits", () => {
     expect(screen.queryByTestId("attachment-chip")).not.toBeInTheDocument();
   });
 
+  it("holds the server's cap for a file that waited for it, and for a link", async () => {
+    let answer: (v: unknown) => void = () => {};
+    vi.mocked(fetchAttachmentLimits).mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    renderInput({ conversationId: "conv-1" });
+    pick(sized("a.pdf", 300 * MB), sized("b.pdf", 300 * MB), sized("c.pdf", 300 * MB));
+    await act(async () => answer({ ...LIMITS, maxPerTurn: 2 }));
+    await waitFor(() => expect(uploadAttachment).toHaveBeenCalledTimes(2));
+    expect(screen.getByTestId("transcript")).toHaveTextContent("c.pdf");
+  });
+
+  it("adds no link once other files took the last slot", async () => {
+    vi.mocked(fetchAttachmentLimits).mockResolvedValue({ ...LIMITS, maxPerTurn: 1 });
+    renderInput({ conversationId: "conv-1" });
+    fireEvent.click(await screen.findByRole("button", { name: "Add PDF by link" }));
+    const field = await screen.findByLabelText("Link to the file");
+    fireEvent.change(field, { target: { value: "https://files.example/report.pdf" } });
+    pick(pdf("first.pdf"));
+    await screen.findByTestId("attachment-chip");
+    fireEvent.click(screen.getByTestId("attach-link-add"));
+    expect(uploadAttachmentFromUrl).not.toHaveBeenCalled();
+    // The link is not lost: it can be added after a file is removed.
+    expect(field).toHaveValue("https://files.example/report.pdf");
+  });
+
   it("adds a file by link and follows its reading", async () => {
     vi.mocked(uploadAttachmentFromUrl).mockResolvedValue({
       storageRef: "ref-link",

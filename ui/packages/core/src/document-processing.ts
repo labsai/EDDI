@@ -64,15 +64,20 @@ function mayChange(state: string): boolean {
 
 const FIRST_DELAY_MS = 3_000;
 const MAX_DELAY_MS = 15_000;
-/** Nothing starts a document nobody asks about: stop asking after a while. */
-const NOT_STARTED_GIVE_UP_MS = 10 * 60_000;
+/**
+ * Same answer this often in a row: stop asking. Counted in answers, not in time,
+ * so a tab that was hidden for an hour goes on where it was. About 10 minutes for
+ * a document nothing has asked for, 30 for one whose reading makes no progress.
+ */
+const MAX_UNCHANGED_NOT_STARTED = 40;
+const MAX_UNCHANGED = 120;
 const MAX_FAILURES = 4;
 
 /**
  * Follow a document until its reading ends. Asks every 3 s at first and every
  * 15 s later, not at all while `isHidden` says nobody is looking, and gives up
- * after repeated failures or when reading does not start. Returns the function
- * that stops it.
+ * after repeated failures, when reading does not start, or when it makes no
+ * progress for long. Returns the function that stops it.
  */
 export function watchDocument(
   read: () => Promise<DocumentStatus>,
@@ -85,11 +90,12 @@ export function watchDocument(
   let delay = FIRST_DELAY_MS;
   let failures = 0;
   let state = initialState;
-  const since = Date.now();
+  let pagesDone: number | undefined;
+  let unchanged = 0;
 
   const schedule = () => {
     if (stopped || !mayChange(state)) return;
-    if (state === "not_started" && Date.now() - since > NOT_STARTED_GIVE_UP_MS) return;
+    if (unchanged >= (state === "not_started" ? MAX_UNCHANGED_NOT_STARTED : MAX_UNCHANGED)) return;
     timer = setTimeout(() => void ask(), delay);
     delay = Math.min(MAX_DELAY_MS, delay * 1.5);
   };
@@ -102,7 +108,9 @@ export function watchDocument(
       const status = await read();
       if (stopped) return;
       failures = 0;
+      unchanged = status.state === state && status.pagesDone === pagesDone ? unchanged + 1 : 0;
       state = status.state;
+      pagesDone = status.pagesDone;
       onStatus(status);
     } catch {
       failures += 1;

@@ -111,7 +111,7 @@
   "conversation.attach.byLink": "إضافة {{types}} عبر رابط",
   "conversation.attach.linkField": "رابط الملف",
   "conversation.attach.linkHint": "يجلب الخادم الملف بنفسه، لذا يجب أن يعمل الرابط دون تسجيل دخول.",
-  "conversation.attach.linkInvalid": "أدخل رابطًا كاملًا يبدأ بـ https:// أو http://.",
+  "conversation.attach.linkInvalid": "أدخل رابطًا كاملًا يبدأ بـ \u2066https://\u2069 أو \u2066http://\u2069.",
   "conversation.attach.linkAdd": "إضافة",
   "conversation.attach.linkCancel": "إلغاء",
   "conversation.reading.notStarted": "لم يُقرأ بعد",

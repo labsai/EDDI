@@ -452,7 +452,9 @@ export function Composer({
       // defaults would refuse waits for it.
       if (!currentAttachmentLimits().known && picked.some((f) => attachmentSizeProblem(f))) {
         await loadAttachmentLimits(fetchAttachmentLimits);
+        if (currentConversationRef.current !== conversationId) return;
       }
+      const maxFiles = currentAttachmentLimits().maxPerTurn;
       const fitting = picked.filter((file) => {
         const problem = attachmentSizeProblem(file);
         if (problem) notify(describeSizeProblem(problem, file.name, t));
@@ -486,7 +488,7 @@ export function Composer({
         accepted.map((file) => ({ name: file.name, send: (to, options) => uploadAttachment(to, file, options) })),
       );
     },
-    [t, conversationId, maxFiles, notify, startUploads, pendingAttachments.length, uploading.length],
+    [t, conversationId, currentConversationRef, notify, startUploads, pendingAttachments.length, uploading.length],
   );
 
   const closeLink = useCallback(() => {
@@ -496,10 +498,15 @@ export function Composer({
 
   const handleAddLink = useCallback(
     (url: string) => {
+      // Files picked while the field was open may have taken the last slot.
+      if (atCapacity) {
+        notify(t("conversation.attach.maxFiles", { max: maxFiles }));
+        return;
+      }
       closeLink();
       void startUploads([{ name: fileNameOfUrl(url), byLink: true, send: (to) => uploadAttachmentFromUrl(to, url) }]);
     },
-    [closeLink, startUploads],
+    [atCapacity, closeLink, maxFiles, notify, startUploads, t],
   );
 
   const cancelUpload = useCallback(
