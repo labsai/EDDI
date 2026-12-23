@@ -12,6 +12,7 @@ import ai.labs.eddi.configs.channels.model.EmailSenderLists;
 import ai.labs.eddi.configs.channels.model.EmailSenderRoles;
 import ai.labs.eddi.configs.channels.rest.RestChannelIntegrationStore;
 import ai.labs.eddi.configs.connections.IConnectionStore;
+import ai.labs.eddi.configs.connections.model.AuthType;
 import ai.labs.eddi.configs.connections.model.Binding;
 import ai.labs.eddi.connections.ConnectionException;
 import ai.labs.eddi.connections.ConnectionResolver;
@@ -58,6 +59,8 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -393,6 +396,35 @@ class EmailChannelSupportTest {
                     () -> support.validateAgainstDeployment(signed(EmailControl.SignMode.REQUIRED), "int-1", signingWasOff));
             assertTrue(signing.getMessage().contains("emailControl.smime.connection: no usable connection 'cert'"), signing.getMessage());
             assertFalse(signing.getMessage().contains("platformConfig.connection"), signing.getMessage());
+        }
+
+        @Test
+        @DisplayName("another mailbox address on the same connection needs USE, whatever the auth type; the same address does not")
+        void changedAddressNeedsUse() throws Exception {
+            var access = denyEveryConnection();
+            for (AuthType authType : List.of(AuthType.OAUTH2_CLIENT_CREDENTIALS, AuthType.OAUTH2_AUTHORIZATION_CODE, AuthType.BASIC)) {
+                when(resolver.authTypeOf("${connection:mailbox}")).thenReturn(Optional.of(authType));
+                for (var stored : List.of(conversation(), EmailInboundProcessorTest.integration(Map.of()))) {
+                    var moved = EmailInboundProcessorTest.integration(stored.getPlatformConfig());
+                    withPlatformConfig(moved, "address", "ceo@contoso.com");
+                    var error = assertThrows(BadRequestException.class, () -> support.validateAgainstDeployment(moved, "int-1", stored),
+                            authType.name());
+                    assertTrue(error.getMessage().contains("platformConfig.connection: no usable connection 'mailbox'"), error.getMessage());
+                }
+            }
+            verify(resolver, never()).requireMailLoginTarget(anyString(), any());
+
+            clearInvocations(access);
+            var respelled = withPlatformConfig(conversation(), "address", "Invoices@Contoso.com");
+            withPlatformConfig(respelled, "senderAllowlist", "*@partner.com");
+            assertDoesNotThrow(() -> support.validateAgainstDeployment(respelled, "int-1", conversation()),
+                    "the login uses the normalised address, so another spelling is the same mailbox");
+            verify(access, never()).requireUseAccess(anyString(), anyString());
+
+            doNothing().when(access).requireUseAccess("m1", "connection");
+            var allowed = withPlatformConfig(conversation(), "address", "orders@contoso.com");
+            assertDoesNotThrow(() -> support.validateAgainstDeployment(allowed, "int-1", conversation()), "a caller with USE may move it");
+            verify(access).requireUseAccess("m1", "connection");
         }
 
         @Test

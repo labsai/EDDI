@@ -163,11 +163,11 @@ public class EmailChannelSupport {
      * the runtime refusal is the boundary either way.
      * <p>
      * The same holds for the connections: one the stored version already used the
-     * same way (the mailbox login to the same origins, the signing connection with
-     * signing on and through the same relay) is not checked for USE again, so an
-     * editor without USE on it can still change the sender lists or the sender
-     * roles, or allow a held mail's sender. A connection the save names anew, or
-     * puts to a new use, is checked.
+     * same way (the mailbox login for the same address to the same origins, the
+     * signing connection with signing on and through the same relay) is not checked
+     * for USE again, so an editor without USE on it can still change the sender
+     * lists or the sender roles, or allow a held mail's sender. A connection the
+     * save names anew, or puts to a new use, is checked.
      *
      * @param previous
      *            the stored version this save replaces; null on create or when it
@@ -287,10 +287,15 @@ public class EmailChannelSupport {
 
     /**
      * Whether {@code before} (the stored version, or null) already logged in with
-     * the connection {@code settings} names, to the same IMAP and SMTP origins.
+     * the connection {@code settings} names, for the same mailbox address and to
+     * the same IMAP and SMTP origins. The address counts for every auth type: an
+     * OAuth login opens the mailbox it names. A {@code BASIC} connection logs in as
+     * its own user name, but still sends as the address, and it may become an OAuth
+     * one after the save, so it is no exception.
      */
     static boolean mailLoginKept(EmailChannelSettings settings, EmailChannelSettings before) {
         return before != null && settings.connection() != null && settings.connection().equals(before.connection())
+                && settings.address() != null && settings.address().equals(before.address())
                 && Objects.equals(settings.imapOrigin(), before.imapOrigin()) && Objects.equals(settings.smtpOrigin(), before.smtpOrigin());
     }
 
