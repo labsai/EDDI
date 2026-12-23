@@ -26,6 +26,7 @@ import { offerEndMemberConversations } from "../../hooks/use-end-member-conversa
 import { CatalogListingToggle } from "../shared/catalog-listing-toggle";
 import { GroupAdvancedEditor } from "./group-advanced-editor";
 import { useGroupOptions } from "../../hooks/use-group-options";
+import { effectiveNegotiationLimit } from "../../lib/group-negotiation";
 import { DOCUMENT_SPLIT_DEFAULTS, MEMBER_SHARING_DEFAULT_MAX } from "../../lib/group-document-split";
 import { GroupHitlEditor } from "./group-hitl-editor";
 import { GroupPhaseEditor } from "./group-phase-editor";
@@ -120,6 +121,7 @@ export function GroupConfigPanel({
   const hasAdvanced =
     !!config.humanMemberConfig ||
     !!config.retroConfig ||
+    !!config.negotiationConfig ||
     !!config.outcomeConfig ||
     !!config.lessonConfig ||
     !!config.contextWindow?.enabled ||
@@ -773,6 +775,17 @@ export function GroupConfigPanel({
                 value={t("groups.retroConfigValue", "{{perRun}}/run, {{stored}} stored max", {
                   perRun: config.retroConfig.maxLessonsPerRun,
                   stored: config.retroConfig.maxStoredLessons,
+                })}
+              />
+            )}
+            {config.negotiationConfig && (
+              <InfoRow
+                testId="group-summary-negotiation"
+                label={t("groups.negotiationConfig.summary", "Negotiation limits")}
+                value={t("groups.negotiationConfig.summaryValue", "{{perMove}}/turn, {{ledger}} in total, {{rendered}} read per turn", {
+                  perMove: effectiveNegotiationLimit(config.negotiationConfig, "maxConcessionsPerMove"),
+                  ledger: effectiveNegotiationLimit(config.negotiationConfig, "maxLedgerConcessions"),
+                  rendered: effectiveNegotiationLimit(config.negotiationConfig, "maxRenderedConcessions"),
                 })}
               />
             )}

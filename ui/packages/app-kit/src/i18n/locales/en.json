@@ -505,6 +505,19 @@
     "rerunOnlyLast": "Only the last turn can be rerun."
   },
   "groups": {
+    "negotiationConfig": {
+      "title": "Custom negotiation limits",
+      "custom": "In a negotiation every concession is written to a ledger that later turns read. These limits bound how much is written and read; the oldest entries are kept, and what no longer fits is counted.",
+      "defaults": "The ledger always has limits. Without your own they are {{perMove}} concessions per turn, {{ledger}} in total, and the newest {{rendered}} shown to each turn.",
+      "perMove": "Concessions one turn may record",
+      "ledger": "Concessions kept in total",
+      "rendered": "Newest concessions each turn reads",
+      "def": "(default {{n}}, at most {{max}})",
+      "atLeast": "At least 1, or leave it empty for the default.",
+      "atMost": "At most {{max}}.",
+      "summary": "Negotiation limits",
+      "summaryValue": "{{perMove}}/turn, {{ledger}} in total, {{rendered}} read per turn"
+    },
     "groupTargets": {
       "title": "Start another team's discussion",
       "hint": "Members may pass a question to one of these teams. That team discusses it on its own budget and sends its answer back.",

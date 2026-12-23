@@ -505,6 +505,19 @@
     "rerunOnlyLast": "Só a última vez pode ser executada de novo."
   },
   "groups": {
+    "negotiationConfig": {
+      "title": "Limites de negociação personalizados",
+      "custom": "Numa negociação, cada concessão é escrita num registo que as vezes seguintes leem. Estes limites definem quanto é escrito e lido; as entradas mais antigas são mantidas e o que já não cabe é contado.",
+      "defaults": "O registo tem sempre limites. Sem limites próprios são {{perMove}} concessões por vez, {{ledger}} no total e as {{rendered}} mais recentes mostradas em cada vez.",
+      "perMove": "Concessões que uma vez pode registar",
+      "ledger": "Concessões mantidas no total",
+      "rendered": "Concessões recentes lidas em cada vez",
+      "def": "(predefinição {{n}}, no máximo {{max}})",
+      "atLeast": "Pelo menos 1, ou deixe vazio para usar a predefinição.",
+      "atMost": "No máximo {{max}}.",
+      "summary": "Limites de negociação",
+      "summaryValue": "{{perMove}}/vez, {{ledger}} no total, {{rendered}} lidas por vez"
+    },
     "groupTargets": {
       "title": "Iniciar a discussão de outra equipa",
       "hint": "Os membros podem passar uma pergunta a uma destas equipas. Essa equipa discute-a com o seu próprio orçamento e devolve a resposta.",

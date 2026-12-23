@@ -521,6 +521,10 @@ single deterministic skip condition) ⑤ *Synthesis*.
 "negotiationConfig": { "maxConcessionsPerMove": 5, "maxLedgerConcessions": 50, "maxRenderedConcessions": 20 }
 ```
 
+In the Manager the limits are under the team's collaboration settings, for a team that negotiates: "Custom
+negotiation limits". Unticked, the form names the defaults that apply. It refuses a number above its ceiling;
+the API accepts one and lowers it to the ceiling.
+
 ## Retro → group memory
 
 A `RETRO` phase stops discussions from evaporating: the group reviews how it

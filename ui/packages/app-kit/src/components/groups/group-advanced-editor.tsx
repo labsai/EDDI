@@ -10,6 +10,8 @@ import { LLM_PROVIDERS } from "../../lib/api/agent-setup";
 import { ProviderSelect } from "../shared/provider-select";
 import { HandoffConfigSection } from "./handoff-config-section";
 import { GroupDocumentSplitSection, GroupMemberSharingSection } from "./group-document-split-editor";
+import { GroupNegotiationSection } from "./group-negotiation-section";
+import { groupNegotiates, negotiationHasProblems } from "../../lib/group-negotiation";
 import { GroupTargetPicker } from "./group-target-picker";
 import { documentSplitProblems, memberSharingProblems } from "../../lib/group-document-split";
 import { delegationEnabled, withGroupTargets } from "../../lib/group-targets";
@@ -165,6 +167,10 @@ export function GroupAdvancedEditor({
   // another field writes these blocks back exactly as they were loaded.
   const [documentSplit, setDocumentSplit] = useState(config.documentSplit);
   const [attachmentConfig, setAttachmentConfig] = useState(config.attachmentConfig);
+  // --- negotiation ledger limits; shown where a ledger can exist, or to remove a stored block ---
+  const [negotiationConfig, setNegotiationConfig] = useState(config.negotiationConfig);
+  const showNegotiation = groupNegotiates(config) || config.negotiationConfig != null;
+
   // --- teams the members may start (delegate_to_group) ---
   // The two switches that make the list work are on the Workforce settings page;
   // here a team without them sees why the list does nothing.
@@ -221,7 +227,8 @@ export function GroupAdvancedEditor({
     tooManyMoves ||
     handoffProblems(handoffConfig).length > 0 ||
     documentSplitProblems(documentSplit, config).length > 0 ||
-    memberSharingProblems(attachmentConfig).length > 0;
+    memberSharingProblems(attachmentConfig).length > 0 ||
+    negotiationHasProblems(negotiationConfig);
 
   const save = () => {
     if (blocked) return;
@@ -304,6 +311,10 @@ export function GroupAdvancedEditor({
     if (documentSplit !== config.documentSplit) {
       if (documentSplit == null) delete next.documentSplit;
       else next.documentSplit = documentSplit;
+    }
+    if (negotiationConfig !== config.negotiationConfig) {
+      if (negotiationConfig == null) delete next.negotiationConfig;
+      else next.negotiationConfig = negotiationConfig;
     }
     if (groupTargets !== storedGroupTargets && config.dynamicAgents) {
       next.dynamicAgents = withGroupTargets(config.dynamicAgents, groupTargets ?? []);
@@ -494,6 +505,9 @@ export function GroupAdvancedEditor({
           </div>
         )}
       </section>
+
+      {/* ---- negotiation ledger ---- */}
+      {showNegotiation && <GroupNegotiationSection value={negotiationConfig} onChange={setNegotiationConfig} />}
 
       {/* ---- I17 shared artifacts ---- */}
       <section className="space-y-1.5 border-t border-border pt-2.5">

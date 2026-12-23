@@ -505,6 +505,19 @@
     "rerunOnlyLast": "Seul le dernier tour peut être relancé."
   },
   "groups": {
+    "negotiationConfig": {
+      "title": "Limites de négociation personnalisées",
+      "custom": "Dans une négociation, chaque concession est inscrite dans un registre que les tours suivants lisent. Ces limites bornent ce qui est écrit et lu ; les entrées les plus anciennes sont conservées et ce qui ne tient plus est compté.",
+      "defaults": "Le registre a toujours des limites. Sans les vôtres : {{perMove}} concessions par tour, {{ledger}} au total, et les {{rendered}} plus récentes montrées à chaque tour.",
+      "perMove": "Concessions qu'un tour peut inscrire",
+      "ledger": "Concessions conservées au total",
+      "rendered": "Concessions récentes lues à chaque tour",
+      "def": "(par défaut {{n}}, {{max}} au plus)",
+      "atLeast": "Au moins 1, ou laissez vide pour la valeur par défaut.",
+      "atMost": "{{max}} au plus.",
+      "summary": "Limites de négociation",
+      "summaryValue": "{{perMove}}/tour, {{ledger}} au total, {{rendered}} lues par tour"
+    },
     "groupTargets": {
       "title": "Lancer la discussion d'une autre équipe",
       "hint": "Les membres peuvent transmettre une question à l'une de ces équipes. Elle en discute sur son propre budget et renvoie sa réponse.",

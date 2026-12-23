@@ -502,6 +502,19 @@
     "rerunOnlyLast": "Nur der letzte Durchlauf kann erneut ausgeführt werden."
   },
   "groups": {
+    "negotiationConfig": {
+      "title": "Eigene Verhandlungsgrenzen",
+      "custom": "In einer Verhandlung wird jedes Zugeständnis in einem Protokoll festgehalten, das spätere Beiträge lesen. Diese Grenzen legen fest, wie viel geschrieben und gelesen wird; die ältesten Einträge bleiben erhalten, und was nicht mehr hineinpasst, wird gezählt.",
+      "defaults": "Das Protokoll ist immer begrenzt. Ohne eigene Werte gelten {{perMove}} Zugeständnisse pro Beitrag, {{ledger}} insgesamt, und jeder Beitrag sieht die neuesten {{rendered}}.",
+      "perMove": "Zugeständnisse, die ein Beitrag festhalten darf",
+      "ledger": "Zugeständnisse insgesamt",
+      "rendered": "Neueste Zugeständnisse, die jeder Beitrag liest",
+      "def": "(Standard {{n}}, höchstens {{max}})",
+      "atLeast": "Mindestens 1, oder leer lassen für den Standard.",
+      "atMost": "Höchstens {{max}}.",
+      "summary": "Verhandlungsgrenzen",
+      "summaryValue": "{{perMove}}/Beitrag, {{ledger}} insgesamt, {{rendered}} gelesen pro Beitrag"
+    },
     "groupTargets": {
       "title": "Diskussion eines anderen Teams starten",
       "hint": "Mitglieder dürfen eine Frage an eines dieser Teams weitergeben. Dieses Team diskutiert sie mit seinem eigenen Budget und schickt seine Antwort zurück.",

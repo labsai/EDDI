@@ -502,6 +502,19 @@
     "rerunOnlyLast": "只能重新运行最后一轮。"
   },
   "groups": {
+    "negotiationConfig": {
+      "title": "自定义谈判上限",
+      "custom": "谈判中的每一次让步都会写入台账，供后续发言阅读。这些上限限定写入和读取的数量；最早的条目会保留，放不下的只计数。",
+      "defaults": "台账始终有上限。不自定义时，每次发言最多 {{perMove}} 条让步，总共 {{ledger}} 条，每次发言可看到最新的 {{rendered}} 条。",
+      "perMove": "一次发言可记录的让步数",
+      "ledger": "总共保留的让步数",
+      "rendered": "每次发言读取的最新让步数",
+      "def": "（默认 {{n}}，最多 {{max}}）",
+      "atLeast": "至少为 1，或留空以使用默认值。",
+      "atMost": "最多 {{max}}。",
+      "summary": "谈判上限",
+      "summaryValue": "每次发言 {{perMove}} 条，总共 {{ledger}} 条，每次读取 {{rendered}} 条"
+    },
     "groupTargets": {
       "title": "发起其他团队的讨论",
       "hint": "成员可以把问题交给下列团队之一。该团队用自己的预算进行讨论，并把答案发回来。",

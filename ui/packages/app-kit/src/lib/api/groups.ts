@@ -134,6 +134,18 @@ export interface AgentGroupConfiguration {
    * never assembled.
    */
   attachmentConfig?: GroupAttachmentConfig | null;
+  /**
+   * Bounds of the NEGOTIATION concession ledger. A DEFAULT, not a switch:
+   * `null` runs with the default limits (`lib/group-negotiation.ts`).
+   */
+  negotiationConfig?: NegotiationConfig | null;
+}
+
+/** Backend `AgentGroupConfiguration.NegotiationConfig`; an absent number takes its default. */
+export interface NegotiationConfig {
+  maxConcessionsPerMove?: number;
+  maxLedgerConcessions?: number;
+  maxRenderedConcessions?: number;
 }
 
 /** Backend `AgentGroupConfiguration.DocumentSplitConfig`; every field boxed and nullable. */

@@ -505,6 +505,19 @@
     "rerunOnlyLast": "Solo se puede volver a ejecutar el último turno."
   },
   "groups": {
+    "negotiationConfig": {
+      "title": "Límites de negociación propios",
+      "custom": "En una negociación, cada concesión se anota en un registro que leen los turnos posteriores. Estos límites fijan cuánto se escribe y se lee; se conservan las entradas más antiguas y lo que ya no cabe se cuenta.",
+      "defaults": "El registro siempre tiene límites. Sin límites propios son {{perMove}} concesiones por turno, {{ledger}} en total y las {{rendered}} más recientes mostradas en cada turno.",
+      "perMove": "Concesiones que puede anotar un turno",
+      "ledger": "Concesiones conservadas en total",
+      "rendered": "Concesiones recientes que lee cada turno",
+      "def": "(predeterminado {{n}}, máximo {{max}})",
+      "atLeast": "Al menos 1, o déjelo vacío para usar el valor predeterminado.",
+      "atMost": "Como máximo {{max}}.",
+      "summary": "Límites de negociación",
+      "summaryValue": "{{perMove}}/turno, {{ledger}} en total, {{rendered}} leídas por turno"
+    },
     "groupTargets": {
       "title": "Iniciar el debate de otro equipo",
       "hint": "Los miembros pueden pasar una pregunta a uno de estos equipos. Ese equipo la debate con su propio presupuesto y devuelve su respuesta.",
