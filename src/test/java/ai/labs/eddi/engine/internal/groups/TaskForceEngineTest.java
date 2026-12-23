@@ -40,6 +40,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
@@ -493,6 +494,83 @@ class TaskForceEngineTest {
         assertEquals(SharedTaskList.TaskStatus.COMPLETED, gc.getTaskList().findById(first.id()).status(),
                 "a pass on a shared label settles neither task, and the PASS fallback does not approve them");
         assertEquals(SharedTaskList.TaskStatus.COMPLETED, gc.getTaskList().findById(second.id()).status());
+    }
+
+    @Test
+    void verdictWithTaskIds_settlesTasksThatShareALabel() throws Exception {
+        var gc = taskGc();
+        var first = completedTask(gc, "Review\nlogs");
+        var second = completedTask(gc, "Review logs");
+        var engine = engine();
+        when(jsonSerialization.deserialize(anyString(), eq(List.class)))
+                .thenReturn(List.of(Map.of("id", first.id(), "subject", "Review logs", "passed", true, "feedback", "fine"),
+                        Map.of("id", " " + second.id().toUpperCase(Locale.ROOT), "subject", "Review logs", "passed", false, "feedback", "thin")));
+        String reply = "[{\"id\":\"see the stub\"}]";
+
+        engine.parseAndApplyVerification(gc, List.of(first, second), reply, null, AgentGroupConfiguration.UnparseableVerdictPolicy.PASS);
+
+        assertEquals(SharedTaskList.TaskStatus.VERIFIED, gc.getTaskList().findById(first.id()).status());
+        assertEquals(SharedTaskList.TaskStatus.FAILED, gc.getTaskList().findById(second.id()).status());
+        assertEquals("thin", gc.getTaskList().findById(second.id()).verificationNote());
+        String shown = engine.formatVerificationForDisplay(reply, false, List.of(first, second));
+        assertTrue(shown.contains("✅ **Review logs**: Passed"), "the pass was applied, so it is shown as one: " + shown);
+        assertTrue(shown.contains("❌ **Review logs**: Failed"), shown);
+    }
+
+    @Test
+    void verdictWithAnIdOnly_isReadable() throws Exception {
+        var gc = taskGc();
+        var only = completedTask(gc, "Review logs");
+        var engine = engine();
+        when(jsonSerialization.deserialize(anyString(), eq(List.class))).thenReturn(List.of(Map.of("id", only.id(), "passed", false)));
+
+        engine.parseAndApplyVerification(gc, List.of(only), "[{\"id\":\"see the stub\"}]", null,
+                AgentGroupConfiguration.UnparseableVerdictPolicy.PASS);
+
+        assertEquals(SharedTaskList.TaskStatus.FAILED, gc.getTaskList().findById(only.id()).status(),
+                "a rejection by id alone must not fall through to auto-verify");
+        assertTrue(engine.formatVerificationForDisplay("[{}]", false, List.of(only)).contains("❌ **Review logs**: Failed"));
+    }
+
+    @Test
+    void verdictWithAnUnknownId_isMatchedByItsLabel_failClosedAsBefore() throws Exception {
+        var gc = taskGc();
+        var first = completedTask(gc, "Review\nlogs");
+        var second = completedTask(gc, "Review logs");
+        var unique = completedTask(gc, "Ship it");
+        var engine = engine();
+        // A custom verifier's own numbering, or the placeholder of the prompt copied.
+        when(jsonSerialization.deserialize(anyString(), eq(List.class)))
+                .thenReturn(List.of(Map.of("id", 1, "subject", "Review logs", "passed", true),
+                        Map.of("id", "task ID", "subject", "Ship it", "passed", true)));
+
+        engine.parseAndApplyVerification(gc, List.of(first, second, unique), "[{\"id\":1}]", null,
+                AgentGroupConfiguration.UnparseableVerdictPolicy.PASS);
+
+        assertEquals(SharedTaskList.TaskStatus.COMPLETED, gc.getTaskList().findById(first.id()).status(), "a shared label approves none");
+        assertEquals(SharedTaskList.TaskStatus.COMPLETED, gc.getTaskList().findById(second.id()).status());
+        assertEquals(SharedTaskList.TaskStatus.VERIFIED, gc.getTaskList().findById(unique.id()).status(), "a unique label still does");
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void verifyPrompt_offersTheTaskId() throws Exception {
+        var gc = taskGc();
+        var task = completedTask(gc, "Review logs");
+        var engine = engine();
+        var template = ArgumentCaptor.forClass(String.class);
+        var data = ArgumentCaptor.forClass(Map.class);
+        when(templatingEngine.processTemplate(template.capture(), data.capture(), any())).thenReturn("rendered");
+        when(memberTurnExecutor.executeAgentTurn(any(), any(), anyString(), any(), anyInt(), any(), any(), any()))
+                .thenReturn(new TranscriptEntry(MODERATOR, MODERATOR, "fine", 2, "Verify", TranscriptEntryType.OPINION, Instant.now(), null, null));
+
+        engine.executeTaskVerificationPhase(gc, new AgentGroupConfiguration(), List.of(member(MODERATOR)),
+                new DiscussionPhase("Verify", PhaseType.VERIFY), new ProtocolConfig(60, MemberFailurePolicy.SKIP, 0, MemberUnavailablePolicy.SKIP),
+                "Q?", 2, null, new AtomicInteger(), 0);
+
+        assertEquals(task.id(), ((List<Map<String, Object>>) data.getValue().get("completedTasks")).getFirst().get("id"));
+        assertTrue(template.getValue().contains("TASK ID: {task.id}"), "the default prompt shows it");
+        assertTrue(template.getValue().contains("\"id\": "), "and asks for it back");
     }
 
     @Test

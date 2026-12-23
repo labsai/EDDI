@@ -1221,8 +1221,14 @@ entry with no `passed` field also counts as not passed, where the default reads 
 readable verdict does not name is failed too (the default leaves it `COMPLETED`, unchecked). The VERIFICATION
 transcript entry renders the verdict as applied, with a line for every task the policy failed.
 
+**A verdict is matched by task id.** The built-in VERIFY prompt shows each task's `TASK ID` and asks for it back as
+`"id"`; an entry with the id of a task under review settles that task, whatever its `subject` says. A custom VERIFY
+`inputTemplate` can show it as `{task.id}` (inside `{#for task in completedTasks}`). An entry without an id, or with
+one that names no task under review, is matched by its `subject`, so custom prompts and models that return only the
+label keep working.
+
 **Two tasks shown with the same label** (`Review\nlogs` and `Review logs` both show as "Review logs") cannot be
-told apart by the verifier, so a verdict naming that label settles neither by name. Under either policy, a
+told apart by that label, so a verdict naming only the label settles neither. Under either policy, a
 `"passed": false` on it fails every task shown that way (each goes back for rework), and a `"passed": true` on it
 approves none of them — the VERIFICATION transcript entry says so (*"Not applied — 2 tasks are shown with this
 label"*) instead of reporting a pass. Such a reply is still a readable verdict, so the `PASS` default never

@@ -1698,6 +1698,7 @@ public class TaskForceEngine {
             Map<String, Object> td = new LinkedHashMap<>();
             // Planner-written subject and description are quoted like the result; the
             // subject on one line, the form verdictTarget matches a verdict against.
+            td.put("id", t.id());
             td.put("subject", PeerContentGuard.fenced(TaskBidEngine.subjectLine(t.subject())));
             td.put("description", PeerContentGuard.fenced(t.description()));
             td.put("assignedDisplayName", PeerContentGuard.speaker(t.assignedDisplayName()));
@@ -1906,7 +1907,9 @@ public class TaskForceEngine {
 
     /**
      * Attempts to parse verification results from JSON. The expected schema is:
-     * {@code [{"subject": "...", "passed": true, "feedback": "..."}]}
+     * {@code [{"id": "...", "subject": "...", "passed": true, "feedback": "..."}]}.
+     * An entry settles the task its {@code id} names; without a known id, the one
+     * its {@code subject} names ({@link #verdictTarget}).
      *
      * @return true if parsing succeeded and at least one task was verified
      */
@@ -1998,7 +2001,7 @@ public class TaskForceEngine {
             // a markdown fence or prose). Not first '[' to last ']': a bracketed
             // aside such as "Checked [details]: [...]" made that slice unparseable,
             // which sent the whole phase down the fail-open auto-verify path.
-            List<?> items = EmbeddedJson.soleArray(content, this::readVerdictList);
+            List<?> items = EmbeddedJson.soleArray(content, json -> readVerdictList(json, completedTasks));
             if (items == null || items.isEmpty()) {
                 return false;
             }
@@ -2023,8 +2026,9 @@ public class TaskForceEngine {
                     }
                     String feedback = stringOrNull(map.get("feedback"));
 
-                    if (subject != null) {
-                        TaskItem target = verdictTarget(completedTasks, subject);
+                    TaskItem named = taskById(completedTasks, map.get("id"));
+                    if (named != null || subject != null) {
+                        TaskItem target = named != null ? named : verdictTarget(completedTasks, subject);
                         if (target == null) {
                             List<TaskItem> sharing = tasksShownAs(completedTasks, subject);
                             if (sharing.size() > 1) {
@@ -2075,14 +2079,15 @@ public class TaskForceEngine {
 
     /**
      * Whether a decoded array element looks like a verification verdict: an object
-     * that names the task ({@code subject}); {@code passed} and {@code feedback}
-     * are optional ({@code passed} defaults to true). Decoding succeeding says
-     * nothing about shape - a {@code Sources: [{"title": ...}]} list in the same
-     * reply is a map too, and counting it made the reply ambiguous, which
-     * auto-verified every task instead of applying the failed verdict.
+     * that names a task ({@code subject}, or the {@code id} of one of
+     * {@code tasks}); {@code passed} and {@code feedback} are optional
+     * ({@code passed} defaults to true). Decoding succeeding says nothing about
+     * shape - a {@code Sources: [{"title": ...}]} list in the same reply is a map
+     * too, and counting it made the reply ambiguous, which auto-verified every task
+     * instead of applying the failed verdict.
      */
-    private static boolean isVerdictShaped(Object item) {
-        return item instanceof Map<?, ?> map && map.get("subject") != null;
+    private static boolean isVerdictShaped(Object item, List<TaskItem> tasks) {
+        return item instanceof Map<?, ?> map && (map.get("subject") != null || taskById(tasks, map.get("id")) != null);
     }
 
     /**
@@ -2092,9 +2097,9 @@ public class TaskForceEngine {
      * first and falls back to the lenient reader, so it renders the verdicts that
      * were applied, or else whatever the verifier wrote.)
      */
-    private List<?> readVerdictList(String json) {
+    private List<?> readVerdictList(String json, List<TaskItem> tasks) {
         List<?> list = readJsonList(json);
-        return list != null && list.stream().anyMatch(TaskForceEngine::isVerdictShaped) ? list : null;
+        return list != null && list.stream().anyMatch(item -> isVerdictShaped(item, tasks)) ? list : null;
     }
 
     /**
@@ -2171,6 +2176,20 @@ public class TaskForceEngine {
             }
         }
         return sharing;
+    }
+
+    /**
+     * The task a verdict entry's {@code id} names, which no other task can share,
+     * or {@code null}: no id in the reply (a custom verifier prompt, a model that
+     * returns labels only) or one that names no task the verifier was shown (a copy
+     * error, a number of the model's own). The entry's subject then decides.
+     */
+    static TaskItem taskById(List<TaskItem> tasks, Object id) {
+        if (tasks == null || id == null) {
+            return null;
+        }
+        String given = String.valueOf(id).trim();
+        return tasks.stream().filter(task -> given.equalsIgnoreCase(task.id())).findFirst().orElse(null);
     }
 
     /** The verification note of a task failed by a rejection of a shared label. */
@@ -2250,7 +2269,7 @@ public class TaskForceEngine {
             // The verdicts the engine applied first, so a reply with a second array still
             // shows them, with their feedback decoded: a task's verification note is
             // traced to the verifier's entry by that text (TaskRecordView).
-            var match = EmbeddedJson.soleArrayMatch(rawContent, this::readVerdictList);
+            var match = EmbeddedJson.soleArrayMatch(rawContent, json -> readVerdictList(json, tasks));
             if (match == null) {
                 match = EmbeddedJson.soleArrayMatch(rawContent, this::readJsonList);
             }
@@ -2265,7 +2284,9 @@ public class TaskForceEngine {
                     // Test the value, not the key — otherwise a JSON "subject": null
                     // renders to the user as the literal word "null" instead of
                     // falling back to "Unknown Task".
-                    String subject = Objects.requireNonNullElse(stringOrNull(map.get("subject")), "Unknown Task");
+                    TaskItem named = taskById(tasks, map.get("id"));
+                    String subject = Objects.requireNonNullElse(
+                            named != null ? TaskBidEngine.subjectLine(named.subject()) : stringOrNull(map.get("subject")), "Unknown Task");
                     boolean passed = !missingPassedFails;
                     if (map.containsKey("passed")) {
                         Object passedVal = map.get("passed");
@@ -2273,7 +2294,7 @@ public class TaskForceEngine {
                     }
                     String feedback = Objects.requireNonNullElse(stringOrNull(map.get("feedback")), "");
 
-                    int sharing = passed ? sharedLabelCount(tasks, stringOrNull(map.get("subject"))) : 0;
+                    int sharing = passed && named == null ? sharedLabelCount(tasks, stringOrNull(map.get("subject"))) : 0;
                     if (sharing > 1) {
                         // tryParseVerificationJson approved none of these tasks: say so,
                         // rather than "Passed" over tasks that stay unverified.

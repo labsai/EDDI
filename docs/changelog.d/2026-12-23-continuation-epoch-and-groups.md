@@ -30,3 +30,12 @@ write and enable the schedule again; the job then carried on although the cancel
   complete once every node runs this version. Nothing has to be migrated; jobs already armed run on.
 
 See [Long jobs](../long-jobs.md#crash-recovery).
+
+## fix(groups): VERIFY verdicts are matched by task id (2026-12-23)
+
+**Repo:** EDDI (`fix/continuation-epoch-and-groups`)
+
+Closes #1578. The built-in VERIFY prompt now shows each task's id and asks for it back, and a verdict entry with the id
+of a task under review settles that task, so two tasks with the same label can be judged apart. An entry without a known
+id is matched by its label exactly as before, fail-closed for a shared one. Custom prompts keep working unchanged and
+may use `{task.id}`. See [Group conversations](../group-conversations.md).
