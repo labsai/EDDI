@@ -1623,13 +1623,16 @@ export const HitlConfigSection = memo(function HitlConfigSection({
 
   const hitl: AgentHitlConfig = agent.hitlConfig ?? {};
   // Review and oversight have their own section and work without these settings.
-  const enabled = hasPauseSettings(agent.hitlConfig);
+  // Switched on next to them, but nothing chosen yet, the config alone does not show it.
+  const [switchedOn, setSwitchedOn] = useState(false);
+  const enabled = !!agent.hitlConfig && (switchedOn || hasPauseSettings(agent.hitlConfig));
 
   function patchHitl(updates: Partial<AgentHitlConfig>) {
     onChange({ ...agent, hitlConfig: { ...hitl, ...updates } });
   }
 
   function setEnabled(on: boolean) {
+    setSwitchedOn(on);
     if (on) {
       onChange({
         ...agent,

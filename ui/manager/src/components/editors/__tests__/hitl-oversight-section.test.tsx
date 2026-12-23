@@ -98,7 +98,11 @@ describe("pause settings and oversight share one object", () => {
     expect(hasPauseSettings(undefined)).toBe(false);
     expect(hasPauseSettings({})).toBe(true);
     expect(hasPauseSettings({ review })).toBe(false);
-    expect(hasPauseSettings({ review, timeoutPolicy: "WAIT_INDEFINITELY" })).toBe(true);
+    // What the backend stores for an agent that has only review and oversight.
+    expect(hasPauseSettings({ review, oversight, timeoutPolicy: "WAIT_INDEFINITELY", onRejection: "SKIP" })).toBe(false);
+    expect(hasPauseSettings({ timeoutPolicy: "WAIT_INDEFINITELY", onRejection: "SKIP" })).toBe(true);
+    expect(hasPauseSettings({ review, timeoutPolicy: "AUTO_REJECT", approvalTimeout: "PT1H" })).toBe(true);
+    expect(hasPauseSettings({ review, pauseReason: "Refund" })).toBe(true);
   });
   it("switching pauses off keeps review and oversight", () => {
     expect(withoutPauseSettings({ timeoutPolicy: "WAIT_INDEFINITELY" })).toBeUndefined();
@@ -106,10 +110,24 @@ describe("pause settings and oversight share one object", () => {
   });
   it("so the Human-in-the-Loop switch leaves them alone", () => {
     const onChange = vi.fn();
-    renderWithProviders(<HitlConfigSection agent={{ hitlConfig: { timeoutPolicy: "WAIT_INDEFINITELY", oversight } } as Agent} onChange={onChange} />);
+    renderWithProviders(<HitlConfigSection agent={{ hitlConfig: { pauseReason: "Refund", oversight } } as Agent} onChange={onChange} />);
     expect(screen.getByTestId("hitl-config-enabled")).toBeChecked();
     fireEvent.click(screen.getByTestId("hitl-config-enabled"));
     expect(onChange).toHaveBeenLastCalledWith({ hitlConfig: { oversight } });
+  });
+  it("stays on when switched on next to review or oversight", () => {
+    function Page() {
+      const [agent, setAgent] = useState<Agent>({ hitlConfig: { oversight, timeoutPolicy: "WAIT_INDEFINITELY" } } as Agent);
+      return <HitlConfigSection agent={agent} onChange={setAgent} />;
+    }
+    renderWithProviders(<Page />);
+    fireEvent.click(screen.getByTestId("hitl-config-toggle"));
+    const toggle = () => screen.getByTestId("hitl-config-enabled");
+    expect(toggle()).not.toBeChecked();
+    fireEvent.click(toggle());
+    expect(toggle()).toBeChecked();
+    fireEvent.click(toggle());
+    expect(toggle()).not.toBeChecked();
   });
   it("names the categories gated calls are recorded under", () => {
     expect(

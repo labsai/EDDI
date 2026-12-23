@@ -490,7 +490,6 @@ export const MAX_NOTIFY_INTEGRATION_NAME = 255;
 /** Mirrors `HitlConfigValidation.MAX_NOTIFY_RECIPIENTS`. */
 export const MAX_NOTIFY_RECIPIENTS = 20;
 
-/** Group-level HITL configuration (extends agent-level with granularity). */
 /** A group's `hitlConfig.review` (`GroupHitlReviewConfig`). */
 export interface GroupHitlReviewConfig {
   /** An approver may replace a task's result or a synthesis phase's output. Absent = false. */
@@ -503,6 +502,7 @@ export interface GroupHitlReviewConfig {
   reasonCodes?: Record<string, string> | null;
 }
 
+/** Group-level HITL configuration (extends agent-level with granularity). */
 export interface GroupHitlConfig {
   approvalTimeout?: string | null;
   timeoutPolicy?: HitlTimeoutPolicy;

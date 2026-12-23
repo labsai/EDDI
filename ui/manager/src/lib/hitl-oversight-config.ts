@@ -183,11 +183,18 @@ export function oversightProblems(oversight: OversightConfig | null | undefined,
   return problems;
 }
 
-/** Whether `hitlConfig` holds anything besides review and oversight, i.e. whether the pause settings are in use. */
+/** Values the backend writes into every stored `hitlConfig`: they say nothing about whether pauses were set up. */
+const SERVER_DEFAULTS: Partial<Record<string, unknown>> = { timeoutPolicy: "WAIT_INDEFINITELY", onRejection: "SKIP" };
+
+/**
+ * Whether the pause settings are in use. Next to review or oversight, the
+ * defaults the backend adds on save do not count: they would switch
+ * Human-in-the-Loop on for an agent that only has spot checks.
+ */
 export function hasPauseSettings(hitl: AgentHitlConfig | null | undefined): boolean {
   if (!hitl) return false;
   if (!hitl.review && !hitl.oversight) return true;
-  return Object.entries(hitl).some(([key, value]) => key !== "review" && key !== "oversight" && value != null);
+  return Object.entries(hitl).some(([key, value]) => key !== "review" && key !== "oversight" && value != null && value !== SERVER_DEFAULTS[key]);
 }
 
 /** What stays of `hitlConfig` when the pause settings are switched off, or undefined for nothing. */

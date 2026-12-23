@@ -70,6 +70,7 @@ export function GroupHitlReviewFields({
             onChange={(maxEditChars) => onChange({ ...review, maxEditChars })}
             placeholder={String(DEFAULT_MAX_EDIT_CHARS)}
             className={INPUT}
+            aria-invalid={maxInvalid || undefined}
             aria-describedby={`${uid}-max-hint`}
             data-testid="group-hitl-max-edit-chars"
           />
