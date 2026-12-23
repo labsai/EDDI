@@ -1373,6 +1373,70 @@ a:hover { opacity: 0.85; }
   opacity: 0.75;
 }
 
+/* "Uploading… 42%", "Being read · 300 of 1200 pages": its own row, below the name. */
+.chat-attachments__reading {
+  flex: 1 1 100%;
+  min-width: 0;
+  color: var(--chat-text-muted);
+  font-size: 0.75rem;
+}
+.chat-attachments__reading svg,
+.message__attachment-note svg { vertical-align: -0.125em; }
+
+.chat-attachments__progress {
+  flex: 1 1 100%;
+  height: 4px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: var(--chat-input-border);
+}
+.chat-attachments__progress > span {
+  display: block;
+  height: 100%;
+  background: var(--chat-text-accent);
+}
+
+/* The field that adds a file by link, above the composer. */
+.chat-link {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 0 12px;
+  color: var(--chat-text);
+  font-size: 0.82rem;
+}
+.chat-link__row { display: flex; flex-wrap: wrap; gap: 6px; }
+.chat-link__input {
+  flex: 1 1 10rem;
+  min-width: 0;
+  padding: 6px 10px;
+  border: 1px solid var(--chat-input-border);
+  border-radius: var(--chat-radius-sm);
+  background: var(--chat-input-bg);
+  color: var(--chat-text);
+  font: inherit;
+}
+.chat-link__input:focus-visible,
+.chat-link__button:focus-visible {
+  outline: 2px solid var(--chat-text-accent);
+  outline-offset: 1px;
+}
+.chat-link__input[aria-invalid="true"] { border-color: var(--chat-text-accent); }
+.chat-link__button {
+  min-height: 32px;
+  padding: 4px 12px;
+  border: 1px solid var(--chat-input-border);
+  border-radius: var(--chat-radius-sm);
+  background: transparent;
+  color: var(--chat-text);
+  font: inherit;
+  cursor: pointer;
+}
+.chat-link__button--add { border-color: var(--chat-text-accent); color: var(--chat-text-accent); }
+.chat-link__button:disabled { opacity: 0.5; cursor: default; }
+.chat-link__note { color: var(--chat-text-muted); font-size: 0.75rem; }
+.chat-link__note--error { color: var(--chat-text-accent); }
+
 /* Visually hidden, still announced. `clip` is deprecated but kept alongside
    clip-path for browsers that do not support the latter. */
 .chat-sr-only {

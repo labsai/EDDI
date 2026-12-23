@@ -1,12 +1,15 @@
 /**
  * A single pending-attachment chip: thumbnail/icon, name, size, status +
- * remove. Shared between the chat panel and the operator chat — moved out of
+ * remove or cancel. Shared between the chat panel and the operator chat — moved out of
  * chat-panel when the operator input gained attachments.
  */
 import { useTranslation } from "react-i18next";
 import { AlertTriangle, FileText, Loader2, Paperclip, RotateCcw, X } from "lucide-react";
-import { formatBytes, isImageMime } from "../../lib/api/attachments";
-import type { PendingAttachment } from "../../hooks/use-attachment-staging";
+import { readingDocument, type ReadingDocument } from "@eddi/core";
+import { DocumentReadingNote } from "@eddi/conversation";
+import { ManagerConversationText, useConversationTranslate } from "@eddi/conversation/i18next";
+import { formatBytes, getDocumentStatus, isImageMime } from "../../lib/api/attachments";
+import { attachmentName, type PendingAttachment } from "../../hooks/use-attachment-staging";
 import { cn } from "../../lib/utils";
 
 /**
@@ -32,6 +35,30 @@ export function FileDropOverlay() {
   );
 }
 
+/** "Being read · 300 of 1200 pages", under a large document's chip. */
+export function AttachmentReadingNote({
+  document,
+  sent,
+  className,
+}: {
+  document: ReadingDocument;
+  /** The file was sent with a message (see `DocumentReadingNote`). */
+  sent?: boolean;
+  className?: string;
+}) {
+  return (
+    <ManagerConversationText>
+      <DocumentReadingNote
+        document={document}
+        sent={sent}
+        read={getDocumentStatus}
+        className={cn("[&>svg]:inline-block", className)}
+        spinClassName="animate-spin"
+      />
+    </ManagerConversationText>
+  );
+}
+
 export function PendingAttachmentChip({
   att,
   onRemove,
@@ -43,9 +70,23 @@ export function PendingAttachmentChip({
   onRetry?: () => void;
 }) {
   const { t } = useTranslation();
-  const isImage = isImageMime(att.file.type) && att.previewUrl;
+  const say = useConversationTranslate();
+  const name = attachmentName(att);
+  const isUploading = att.status === "uploading";
+  const reading = att.result && readingDocument(att.result);
+  const isImage = isImageMime(att.file?.type) && att.previewUrl;
   const isError = att.status === "error";
-  const percent = att.status === "uploading" && att.progress !== undefined ? Math.round(att.progress * 100) : null;
+  const percent = isUploading && att.progress !== undefined ? Math.round(att.progress * 100) : null;
+
+  const statusText = () => {
+    if (isError) return att.error ?? t("chat.attachError", "Failed to upload file");
+    if (!isUploading) return formatBytes(att.result?.sizeBytes ?? att.file?.size);
+    if (att.url) return say("conversation.attach.fetching");
+    // Every byte has arrived; the server still checks and stores the file.
+    if (percent === 100) return say("conversation.attach.storing");
+    if (percent !== null) return t("chat.attachUploadingPercent", "Uploading… {{percent}}%", { percent });
+    return t("chat.attachUploading", "Uploading...");
+  };
 
   return (
     <div
@@ -53,7 +94,7 @@ export function PendingAttachmentChip({
         "group relative flex items-center gap-2 rounded-lg border bg-card px-2 py-1.5 pe-7 text-xs",
         isError ? "border-destructive/40" : "border-border"
       )}
-      title={att.error ?? att.file.name}
+      title={att.error ?? att.url ?? name}
       data-testid="attachment-chip"
     >
       {/* Thumbnail / icon */}
@@ -70,6 +111,8 @@ export function PendingAttachmentChip({
         <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded bg-muted">
           {isError ? (
             <AlertTriangle className="h-4 w-4 text-destructive" />
+          ) : isUploading ? (
+            <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />
           ) : (
             <FileText className="h-4 w-4 text-muted-foreground" />
           )}
@@ -79,27 +122,23 @@ export function PendingAttachmentChip({
       {/* Name + size / status */}
       <div className="flex min-w-0 flex-col">
         <span className="max-w-[140px] truncate font-medium text-foreground">
-          {att.file.name}
+          {name}
         </span>
         <span
-          className={cn("truncate", isError ? "text-destructive" : "text-muted-foreground")}
+          // A reason is there to be read: it wraps instead of being cut off.
+          className={isError ? "max-w-[260px] whitespace-normal text-destructive" : "truncate text-muted-foreground"}
           // A failed upload says why, to a screen reader too.
           role={isError ? "alert" : undefined}
           data-testid="attachment-status"
         >
-          {att.status === "uploading"
-            ? percent !== null
-              ? t("chat.attachUploadingPercent", "Uploading… {{percent}}%", { percent })
-              : t("chat.attachUploading", "Uploading...")
-            : isError
-              ? (att.error ?? t("chat.attachError", "Failed to upload file"))
-              : formatBytes(att.result?.sizeBytes ?? att.file.size)}
+          {statusText()}
         </span>
+        {reading && <AttachmentReadingNote document={reading} className="text-muted-foreground" />}
         {percent !== null && (
           <span
             className="mt-0.5 block h-1 w-full overflow-hidden rounded-full bg-muted"
             role="progressbar"
-            aria-label={t("chat.attachProgress", "Upload of {{name}}", { name: att.file.name })}
+            aria-label={t("chat.attachProgress", "Upload of {{name}}", { name })}
             aria-valuemin={0}
             aria-valuemax={100}
             aria-valuenow={percent}
@@ -108,7 +147,7 @@ export function PendingAttachmentChip({
             <span className="block h-full bg-primary transition-[width]" style={{ width: `${percent}%` }} />
           </span>
         )}
-        {isError && onRetry && (
+        {isError && onRetry && att.canRetry !== false && (
           <button
             type="button"
             onClick={onRetry}
@@ -121,21 +160,20 @@ export function PendingAttachmentChip({
         )}
       </div>
 
-      {/* Uploading spinner overlays the remove slot */}
-      {att.status === "uploading" ? (
-        <Loader2 className="absolute inset-e-1.5 top-1.5 h-4 w-4 animate-spin text-muted-foreground" />
-      ) : (
-        <button
-          type="button"
-          onClick={onRemove}
-          className="absolute inset-e-1 top-1 flex h-5 w-5 items-center justify-center rounded-full text-muted-foreground hover:bg-muted hover:text-foreground"
-          title={t("common.remove", "Remove")}
-          aria-label={t("common.removeItem", { item: att.file.name, defaultValue: "Remove {{item}}" })}
-          data-testid="attachment-remove"
-        >
-          <X className="h-3 w-3" />
-        </button>
-      )}
+      <button
+        type="button"
+        onClick={onRemove}
+        className="absolute inset-e-1 top-1 flex h-5 w-5 items-center justify-center rounded-full text-muted-foreground hover:bg-muted hover:text-foreground"
+        title={isUploading ? t("common.cancel", "Cancel") : t("common.remove", "Remove")}
+        aria-label={
+          isUploading
+            ? say("conversation.attach.cancel", { file: name })
+            : t("common.removeItem", { item: name, defaultValue: "Remove {{item}}" })
+        }
+        data-testid={isUploading ? "attachment-cancel" : "attachment-remove"}
+      >
+        <X className="h-3 w-3" />
+      </button>
     </div>
   );
 }

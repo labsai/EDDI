@@ -20,7 +20,11 @@ import { ChatProvider, useChatState } from "@/store/chat-store";
 import {
   uploadAttachment,
   deleteAttachment,
+  fetchAttachmentLimits,
+  resetAttachmentLimits,
+  uploadAttachmentFromUrl,
   MAX_ATTACHMENTS_PER_TURN,
+  type UploadOptions,
 } from "@eddi/core";
 import { ApiError } from "@eddi/core";
 
@@ -114,6 +118,12 @@ vi.mock("@eddi/core", async () => {
       forwardableInline: true,
     })),
     deleteAttachment: vi.fn(async () => {}),
+    uploadAttachmentFromUrl: vi.fn(),
+    getDocumentStatus: vi.fn(),
+    // A server too old to report its limits, unless a test says otherwise.
+    fetchAttachmentLimits: vi.fn(async () => {
+      throw new Error("404");
+    }),
   };
 });
 
@@ -189,7 +199,7 @@ describe("ChatInput — attachments", () => {
       const input = container.querySelector('[data-testid="chat-file-input"]') as HTMLInputElement;
       Object.defineProperty(input, "files", { value: [pdf("gap.pdf")], configurable: true });
       input.dispatchEvent(new Event("change", { bubbles: true }));
-      await vi.waitFor(() => expect(uploadAttachment).toHaveBeenCalledWith("conv-old", expect.anything()));
+      await vi.waitFor(() => expect(uploadAttachment).toHaveBeenCalledWith("conv-old", expect.anything(), expect.anything()));
 
       // The first delete fails transiently: the late path must go through
       // discardAttachment, which tries once more, not a bare fire-and-forget.
@@ -236,7 +246,7 @@ describe("ChatInput — attachments", () => {
       fireEvent.change(screen.getByTestId("chat-file-input"), {
         target: { files: [pdf("held.pdf")] },
       });
-      await waitFor(() => expect(uploadAttachment).toHaveBeenCalledWith(conversationId, expect.anything()));
+      await waitFor(() => expect(uploadAttachment).toHaveBeenCalledWith(conversationId, expect.anything(), expect.anything()));
       return {
         ...view,
         settle: () =>
@@ -294,7 +304,7 @@ describe("ChatInput — attachments", () => {
       fireEvent.change(screen.getByTestId("chat-file-input"), {
         target: { files: [pdf("held.pdf")] },
       });
-      await waitFor(() => expect(uploadAttachment).toHaveBeenCalledWith("conv-1", expect.anything()));
+      await waitFor(() => expect(uploadAttachment).toHaveBeenCalledWith("conv-1", expect.anything(), expect.anything()));
       rerender(ui(false, "conv-1"));
       rerender(ui(false, "conv-2"));
       await act(async () => {
@@ -759,5 +769,103 @@ describe("discardAttachment — background delete of an attachment nobody will s
     expect(deleteAttachment).toHaveBeenCalledTimes(1);
     expect(warn).not.toHaveBeenCalled();
     warn.mockRestore();
+  });
+});
+
+describe("ChatInput — large files, links and the server's limits", () => {
+  const MB = 1024 * 1024;
+  const LIMITS = {
+    maxSizeBytes: 20 * MB,
+    maxPerTurn: 5,
+    largeMaxSizeBytes: 500 * MB,
+    largeMimeTypes: ["application/pdf"],
+    urlUploads: true,
+  };
+  const sized = (name: string, size: number, type = "application/pdf") => {
+    const file = new File(["x"], name, { type });
+    Object.defineProperty(file, "size", { value: size });
+    return file;
+  };
+  const pick = (...files: File[]) => fireEvent.change(screen.getByTestId("chat-file-input"), { target: { files } });
+
+  beforeEach(() => {
+    vi.mocked(uploadAttachment).mockClear();
+    vi.mocked(deleteAttachment).mockClear();
+    vi.mocked(uploadAttachmentFromUrl).mockReset();
+    resetAttachmentLimits();
+    vi.mocked(fetchAttachmentLimits).mockResolvedValue(LIMITS);
+  });
+  afterEach(() => {
+    vi.mocked(fetchAttachmentLimits).mockRejectedValue(new Error("404"));
+    resetAttachmentLimits();
+  });
+
+  it("refuses a large file of another type in words, and uploads a large PDF", async () => {
+    renderInput({ conversationId: "conv-1" });
+    pick(sized("film.mp4", 30 * MB, "video/mp4"), sized("book.pdf", 300 * MB));
+    await waitFor(() => expect(uploadAttachment).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(uploadAttachment).mock.calls[0]![1]).toMatchObject({ name: "book.pdf" });
+    expect(screen.getByTestId("transcript")).toHaveTextContent(
+      "film.mp4 is too large. Only PDF files can be larger than 20 MB (up to 500 MB).",
+    );
+  });
+
+  it("offers no link where the server does not", async () => {
+    vi.mocked(fetchAttachmentLimits).mockResolvedValue({ ...LIMITS, urlUploads: false });
+    renderInput({ conversationId: "conv-1" });
+    await waitFor(() => expect(fetchAttachmentLimits).toHaveBeenCalled());
+    await act(async () => {});
+    expect(screen.queryByTestId("attach-link-btn")).not.toBeInTheDocument();
+  });
+
+  it("shows progress and can be cancelled; a file stored anyway is deleted", async () => {
+    let options: UploadOptions | undefined;
+    let land: (v: unknown) => void = () => {};
+    vi.mocked(uploadAttachment).mockImplementationOnce((_id, _file, given) => {
+      options = given;
+      return new Promise((resolve) => (land = resolve)) as never;
+    });
+    renderInput({ conversationId: "conv-1" });
+    pick(pdf("book.pdf"));
+    await screen.findByTestId("attachment-chip-uploading");
+    act(() => options?.onProgress?.(0.42));
+    expect(screen.getByTestId("attachment-progress")).toHaveAttribute("aria-valuenow", "42");
+    act(() => options?.onProgress?.(1));
+    expect(screen.getByTestId("attachment-status")).toHaveTextContent("Storing on the server");
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel book.pdf" }));
+    expect(options?.signal?.aborted).toBe(true);
+    expect(screen.queryByTestId("attachment-chip-uploading")).not.toBeInTheDocument();
+    expect(screen.getByTestId("chat-attach-btn")).toHaveFocus();
+    await act(async () => land({ storageRef: "late", fileName: "book.pdf" }));
+    expect(deleteAttachment).toHaveBeenCalledWith("conv-1", "late");
+    expect(screen.queryByTestId("attachment-chip")).not.toBeInTheDocument();
+  });
+
+  it("adds a file by link and follows its reading", async () => {
+    vi.mocked(uploadAttachmentFromUrl).mockResolvedValue({
+      storageRef: "ref-link",
+      fileName: "report.pdf",
+      mimeType: "application/pdf",
+      sizeBytes: 300 * MB,
+      conversationId: "conv-1",
+      forwardableInline: false,
+      processingState: "queued",
+    });
+    renderInput({ conversationId: "conv-1" });
+    fireEvent.click(await screen.findByRole("button", { name: "Add PDF by link" }));
+    const field = screen.getByLabelText("Link to the file");
+    expect(field).toHaveFocus();
+    fireEvent.change(field, { target: { value: "nope" } });
+    fireEvent.click(screen.getByTestId("attach-link-add"));
+    expect(screen.getByRole("alert")).toHaveTextContent("Enter a full link");
+    expect(uploadAttachmentFromUrl).not.toHaveBeenCalled();
+
+    fireEvent.change(field, { target: { value: "https://files.example/report.pdf" } });
+    fireEvent.keyDown(field, { key: "Enter" });
+    expect(uploadAttachmentFromUrl).toHaveBeenCalledWith("conv-1", "https://files.example/report.pdf");
+    const chip = await screen.findByTestId("attachment-chip");
+    expect(chip).toHaveTextContent("Waiting to be read");
+    expect(screen.queryByTestId("attachment-warn")).not.toBeInTheDocument();
   });
 });

@@ -12,6 +12,7 @@ import { DecisionRecordCard } from "@eddi/conversation/team";
 import { StructuredEntryBody } from "@eddi/conversation/team";
 import { entryBodyToMarkdown, isStructuredBody, readMessageBody } from "@eddi/conversation/team";
 import { isImageMime, formatBytes } from "../../lib/api/attachments";
+import { AttachmentReadingNote } from "./attachment-chip";
 import type { OwnRating, RatingInput, RatingProfile } from "../../lib/api/ratings";
 import { ChatStepRating } from "./chat-rating";
 import { Bot, User, Copy, Check, FileText, AlertTriangle } from "lucide-react";
@@ -306,7 +307,8 @@ export function MessageAttachments({ attachments }: { attachments: MessageAttach
     <div className="flex flex-wrap gap-2" data-testid="message-attachments">
       {attachments.map((att, i) => {
         const showImage = isImageMime(att.mimeType) && att.previewUrl;
-        const tooLarge = att.forwardableInline === false;
+        // A document that is read in the background reaches the agent that way.
+        const tooLarge = att.forwardableInline === false && !att.reading;
         return (
           <div key={`${att.fileName}-${i}`} className="flex flex-col gap-1">
             {showImage ? (
@@ -329,6 +331,7 @@ export function MessageAttachments({ attachments }: { attachments: MessageAttach
                 </div>
               </div>
             )}
+            {att.reading && <AttachmentReadingNote document={att.reading} sent className="text-[11px] opacity-90" />}
             {tooLarge && (
               <span
                 className="inline-flex items-center gap-1 text-[10px] text-warn-200/90"

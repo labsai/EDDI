@@ -28,6 +28,8 @@ import {
   parseDoneSnapshot,
   parseErrorEvent,
   parseToolCallActivity,
+  readingDocument,
+  type ReadingDocument,
   stepsToMessages,
   END_REASON_AGENT_VERSION_RETIRED,
   type AttachmentResult,
@@ -250,6 +252,8 @@ export interface TurnAttachment {
   forwardableInline?: boolean;
   /** A local preview (an object URL) for an image. */
   previewUrl?: string;
+  /** A large document read in the background (`readingDocument(uploadResult)`). */
+  reading?: ReadingDocument;
 }
 
 /**
@@ -533,6 +537,7 @@ function toMessageAttachment(a: TurnAttachment): MessageAttachment {
     ...(a.sizeBytes !== undefined ? { sizeBytes: a.sizeBytes } : {}),
     ...(a.previewUrl !== undefined ? { previewUrl: a.previewUrl } : {}),
     ...(a.forwardableInline !== undefined ? { forwardableInline: a.forwardableInline } : {}),
+    ...(a.reading !== undefined ? { reading: a.reading } : {}),
   };
 }
 
@@ -1321,7 +1326,7 @@ export class AgentConversation {
     // composers block the combination; a field the agent asked for can still
     // bring it about). The staged files stay staged.
     const fromHost = extras.attachments !== undefined;
-    const staged: readonly TurnAttachment[] = isSecret ? [] : (extras.attachments ?? this.state.pendingAttachments);
+    const staged: readonly TurnAttachment[] = isSecret ? [] : (extras.attachments ?? this.state.pendingAttachments.map((a) => ({ ...a, reading: readingDocument(a) })));
     const attachmentContext = buildAttachmentContext(staged);
     const secretContext = isSecret ? { secretInput: { type: "string" as const, value: "true" } } : undefined;
     const context =
@@ -1343,10 +1348,14 @@ export class AgentConversation {
     // the forward limit was stored but will not be inlined; the model gets a
     // note in its place, so the agent may or may not reach the content — say
     // the part we know is true. The text line does not survive an undo/redo.
+    // A large document is a chip either way: its reading goes on after the
+    // message is sent, and only a chip can follow it.
     const chips = this.options.attachmentDisplay === "chips";
+    const asChips = chips ? staged : staged.filter((a) => a.reading);
+    const asLines = chips ? [] : staged.filter((a) => !a.reading);
     const attachmentLine =
-      staged.length && !chips
-        ? staged
+      asLines.length
+        ? asLines
             .map((a) =>
               a.forwardableInline === false ? t("conversation.attach.largeLine", { file: a.fileName }) : `📎 ${a.fileName}`,
             )
@@ -1358,7 +1367,7 @@ export class AgentConversation {
       role: "user",
       content: [attachmentLine, displayed].filter(Boolean).join("\n\n"),
       timestamp: Date.now(),
-      ...(chips && staged.length ? { attachments: staged.map(toMessageAttachment) } : {}),
+      ...(asChips.length ? { attachments: asChips.map(toMessageAttachment) } : {}),
     };
     // Remember the REAL input per turn: the bubble content is display text
     // (masked secrets, "📎 name" lines) and must never be what we hand back.

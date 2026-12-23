@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
-import { MAX_ATTACHMENT_BYTES } from "../lib/api/attachments";
+import { currentAttachmentLimits } from "@eddi/core";
+import { useAttachmentLimits } from "./use-attachment-limits";
 import {
   MAX_GROUP_ATTACHMENTS,
   MAX_GROUP_ATTACHMENTS_TOTAL_BYTES,
@@ -81,6 +82,9 @@ export interface GroupAttachmentStaging {
  */
 export function useGroupAttachmentStaging(enabled: boolean): GroupAttachmentStaging {
   const { t } = useTranslation();
+  // Read when files are picked. The large-file limit does not apply here: this
+  // endpoint takes the bytes inline.
+  useAttachmentLimits(enabled);
   const [attachments, setAttachments] = useState<PendingGroupAttachment[]>([]);
   const [isStaging, setIsStaging] = useState(false);
 
@@ -169,7 +173,7 @@ export function useGroupAttachmentStaging(enabled: boolean): GroupAttachmentStag
           overflowed = true;
           break;
         }
-        if (file.size > MAX_ATTACHMENT_BYTES) {
+        if (file.size > currentAttachmentLimits().maxSizeBytes) {
           toast.error(
             t("groups.attachmentTooLarge", "{{name}} is too large to attach", { name: file.name }),
           );

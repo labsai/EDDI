@@ -5,6 +5,7 @@ import {
   parseConversationIdFromLocation,
   type ContextMap,
   type OutputImage,
+  type ReadingDocument,
   type SSEEvent,
   type SSEEventType,
 } from "@eddi/core";
@@ -77,6 +78,8 @@ export interface MessageAttachment {
   previewUrl?: string;
   /** `false` when the file was too large to forward inline to the model. */
   forwardableInline?: boolean;
+  /** A large document that is read in the background: its chip follows the reading. */
+  reading?: ReadingDocument;
 }
 
 export interface ChatMessage {

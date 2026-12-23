@@ -97,11 +97,9 @@
       "artifactsHint": "สมาชิกของทีมเขียนสิ่งเหล่านี้ด้วยเครื่องมือของตน คุณอ่านได้ทุกเวอร์ชันที่เซิร์ฟเวอร์ยังเก็บไว้"
     },
     "thread": {
-      "fileTooLarge": "ไฟล์ต้องมีขนาดไม่เกิน 20MB",
       "fileTypeNotAllowed": "ไม่รองรับประเภทไฟล์นี้",
       "attachmentLimit": "แนบไฟล์ได้สูงสุด {{max}} ไฟล์ต่อข้อความ",
       "notForwarded": "ไฟล์ถูกจัดเก็บแล้วแต่ใหญ่เกินไปสำหรับโมเดล",
-      "uploadFailed": "อัปโหลดล้มเหลว: {{error}}",
       "noResponse": "ไม่มีการตอบกลับ",
       "attachFile": "แนบไฟล์",
       "emptySubtitle": "ส่งข้อความเพื่อเริ่มแชทกับ {{name}}",
@@ -110,7 +108,6 @@
       "fromSession": "จากเซสชัน {{boardName}}",
       "placeholder": "พิมพ์ข้อความ…",
       "questionLabel": "คำถาม",
-      "removeAttachment": "ลบไฟล์แนบ",
       "responseLabel": "คำตอบ",
       "send": "ส่ง",
       "sendError": "ขออภัย เกิดข้อผิดพลาด กรุณาลองอีกครั้ง",

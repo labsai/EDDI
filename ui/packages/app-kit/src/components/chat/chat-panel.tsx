@@ -29,9 +29,11 @@ import {
   filesFromClipboard,
   useAttachmentStaging,
   useFileDrop,
+  toSentAttachment,
+  type AttachmentStaging,
   type PendingAttachment,
-  type ReadyAttachment,
 } from "../../hooks/use-attachment-staging";
+import { AttachByLink } from "./attach-by-link";
 import { FileDropOverlay, PendingAttachmentChip } from "./attachment-chip";
 import { ChatMessage } from "./chat-message";
 import { ChatRatingCard } from "./chat-rating";
@@ -538,6 +540,7 @@ export function ChatPanel({
 
   // ── Attachment upload (shared staging hook — also used by the operator) ──
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const staging = useAttachmentStaging(conversationId);
   const {
     pendingAttachments,
     isUploading,
@@ -548,7 +551,7 @@ export function ChatPanel({
     discardAll,
     retryAttachment,
     takeForSend,
-  } = useAttachmentStaging(conversationId);
+  } = staging;
 
   // Secret mode and attachments are mutually exclusive — a masked turn must not
   // carry a file. Discard anything staged the moment secret mode switches on.
@@ -580,14 +583,7 @@ export function ChatPanel({
       if (!message.trim() && !hasReadyAttachment) return false;
 
       // Forward only successfully-uploaded attachments as context this turn.
-      const sent: SentAttachment[] = takeForSend().map((a: ReadyAttachment) => ({
-        storageRef: a.result.storageRef,
-        fileName: a.result.fileName || a.file.name,
-        mimeType: a.result.mimeType || a.file.type || "application/octet-stream",
-        sizeBytes: a.result.sizeBytes ?? a.file.size,
-        forwardableInline: a.result.forwardableInline,
-        previewUrl: a.previewUrl,
-      }));
+      const sent: SentAttachment[] = takeForSend().map(toSentAttachment);
 
       sendMessage.mutate({
         message,
@@ -1408,6 +1404,7 @@ export function ChatPanel({
             pendingAttachments={pendingAttachments}
             onRemoveAttachment={removeAttachment}
             onRetryAttachment={retryAttachment}
+            attachByLink={staging}
             hasReadyAttachment={hasReadyAttachment}
             // Disabled while either move (or a rerun) is pending: the flags
             // only change after the re-read, so a double click would otherwise
@@ -1458,6 +1455,7 @@ function ChatInputWithSecretToggle({
   pendingAttachments = [],
   onRemoveAttachment,
   onRetryAttachment,
+  attachByLink,
   hasReadyAttachment = false,
   onUndo,
   onRedo,
@@ -1484,6 +1482,8 @@ function ChatInputWithSecretToggle({
   pendingAttachments?: PendingAttachment[];
   onRemoveAttachment?: (id: string) => void;
   onRetryAttachment?: (id: string) => void;
+  /** Lets the server fetch a file from a link, where it offers that. */
+  attachByLink?: Pick<AttachmentStaging, "canAddByLink" | "stageUrl">;
   hasReadyAttachment?: boolean;
   onUndo?: () => void;
   onRedo?: () => void;
@@ -1718,6 +1718,13 @@ ${unsent}` : draft.text));
             <Paperclip className="h-4 w-4" />
           )}
         </button>
+        )}
+        {allowAttachments && attachByLink && (
+          <AttachByLink
+            staging={attachByLink}
+            disabled={!hasConversation || isUploading || isSecretMode}
+            className="h-11 w-11"
+          />
         )}
         {/* 🔒 Secret mode toggle */}
         <button

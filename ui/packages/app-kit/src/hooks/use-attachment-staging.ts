@@ -12,19 +12,34 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
 import {
+  attachmentSizeProblem,
+  currentAttachmentLimits,
+  fileNameOfUrl,
+  loadAttachmentLimits,
+  readingDocument,
+} from "@eddi/core";
+import { describeAttachmentFailure, describeSizeProblem } from "@eddi/conversation";
+import { useConversationTranslate } from "@eddi/conversation/i18next";
+import {
   AttachmentError,
   UPLOAD_CANCELLED,
-  MAX_ATTACHMENTS_PER_TURN,
   deleteAttachment,
+  fetchAttachmentLimits,
   isImageMime,
   uploadAttachment,
+  uploadAttachmentFromUrl,
+  type AttachmentRef,
   type AttachmentResult,
 } from "../lib/api/attachments";
+import { useAttachmentLimits } from "./use-attachment-limits";
 
-/** A file the user picked, tracked through upload → ready/error. */
+/** A file the user picked or a link they added, tracked through upload → ready/error. */
 export interface PendingAttachment {
   id: string;
-  file: File;
+  /** The picked file; absent for one added by link. */
+  file?: File;
+  /** The link the server fetches the file from; absent for a picked file. */
+  url?: string;
   /** Object URL for image previews. */
   previewUrl?: string;
   status: "uploading" | "ready" | "error";
@@ -32,10 +47,34 @@ export interface PendingAttachment {
   progress?: number;
   result?: AttachmentResult;
   error?: string;
+  /** False when trying the same file again cannot help (too large, wrong type). */
+  canRetry?: boolean;
+}
+
+/** The name a chip shows. */
+export function attachmentName(a: PendingAttachment): string {
+  return a.file?.name ?? (a.result?.fileName || fileNameOfUrl(a.url ?? ""));
 }
 
 /** A pending attachment whose upload completed — safe to forward on a turn. */
 export type ReadyAttachment = PendingAttachment & { result: AttachmentResult };
+
+/** A ready attachment as a turn sends it and its message shows it. */
+export function toSentAttachment(a: ReadyAttachment): AttachmentRef & { previewUrl?: string } {
+  const reading = readingDocument(a.result);
+  return {
+    storageRef: a.result.storageRef,
+    fileName: a.result.fileName || attachmentName(a),
+    mimeType: a.result.mimeType || a.file?.type || "application/octet-stream",
+    sizeBytes: a.result.sizeBytes ?? a.file?.size,
+    forwardableInline: a.result.forwardableInline,
+    previewUrl: a.previewUrl,
+    ...(reading ? { reading } : {}),
+  };
+}
+
+/** Refusals the same file meets again on every try. */
+const FINAL_CODES = new Set(["ATTACHMENT_TOO_LARGE", "ATTACHMENT_TYPE_NOT_ALLOWED", "URL_UPLOAD_DISABLED"]);
 
 /**
  * Files carried by a paste event (screenshots via Ctrl/Cmd+V, files copied
@@ -132,6 +171,10 @@ export interface AttachmentStaging {
   hasReadyAttachment: boolean;
   /** Stage files from any source (picker, paste, drop) and upload them. */
   stageFiles: (files: File[]) => Promise<void>;
+  /** Have the server fetch a file from a link. */
+  stageUrl: (url: string) => Promise<void>;
+  /** Whether this server takes files by link; without it no such control is shown. */
+  canAddByLink: boolean;
   /** Picker adapter: stages the input's files and clears it for re-selection. */
   handleFileInput: (e: React.ChangeEvent<HTMLInputElement>) => Promise<void>;
   /** Discard one staged chip (frees preview, best-effort deletes the blob). */
@@ -163,6 +206,8 @@ export function useAttachmentStaging(
   ensureConversation?: () => Promise<string>,
 ): AttachmentStaging {
   const { t } = useTranslation();
+  const say = useConversationTranslate();
+  const { urlUploads } = useAttachmentLimits(Boolean(conversationId || ensureConversation));
   const [pendingAttachments, setPendingAttachments] = useState<PendingAttachment[]>([]);
   const isUploading = pendingAttachments.some((a) => a.status === "uploading");
   const hasReadyAttachment = pendingAttachments.some((a) => a.status === "ready");
@@ -252,6 +297,21 @@ export function useAttachmentStaging(
     };
   }, []);
 
+  /** Refuse files past the per-turn cap, with the reason; returns the free slots. */
+  const roomFor = useCallback(
+    (wanted: number): number => {
+      // Errored chips don't get forwarded, so they don't consume a slot.
+      const active = pendingRef.current.filter((a) => a.status !== "error").length;
+      const max = currentAttachmentLimits().maxPerTurn;
+      const room = Math.max(0, max - active);
+      if (wanted > room) {
+        toast.error(t("chat.attachLimit", "You can attach up to {{max}} files per message.", { max }));
+      }
+      return room;
+    },
+    [t],
+  );
+
   /** Upload one chip, tracking its progress, then mark it ready or failed (with the reason). */
   const uploadEntry = useCallback(
     async (targetId: string, entry: PendingAttachment) => {
@@ -263,7 +323,25 @@ export function useAttachmentStaging(
         setPendingAttachments((prev) => prev.map((a) => (a.id === entry.id ? { ...a, ...patch } : a)));
       };
       try {
-        const result = await uploadAttachment(targetId, entry.file, (progress) => update({ progress }), controller.signal);
+        const { file, url } = entry;
+        if (file) {
+          // A pick can beat the server's answer about its limits: only a file
+          // the defaults would refuse waits for it.
+          if (attachmentSizeProblem(file) && !currentAttachmentLimits().known) {
+            await loadAttachmentLimits(fetchAttachmentLimits);
+            if (controller.signal.aborted) return;
+          }
+          const problem = attachmentSizeProblem(file);
+          if (problem) {
+            const message = describeSizeProblem(problem, file.name, say);
+            update({ status: "error", error: message, canRetry: false });
+            toast.error(message);
+            return;
+          }
+        }
+        const result = file
+          ? await uploadAttachment(targetId, file, (progress) => update({ progress }), controller.signal)
+          : await uploadAttachmentFromUrl(targetId, url ?? "");
         if (controller.signal.aborted) {
           // The chip was discarded while the reply was on its way: the file is
           // stored but nothing refers to it, so remove it again.
@@ -271,12 +349,14 @@ export function useAttachmentStaging(
           return;
         }
         update({ status: "ready", result, progress: 1 });
-        if (result.forwardableInline === false) {
+        // A document that is read in the background reaches the agent that way,
+        // and its chip says how far the reading is.
+        if (result.forwardableInline === false && !result.processingState) {
           toast.warning(
             t(
               "chat.attachTooLargeToForward",
               "{{name}} is stored but too large to send to the model inline.",
-              { name: result.fileName || entry.file.name },
+              { name: result.fileName || attachmentName(entry) },
             ),
           );
         }
@@ -285,47 +365,56 @@ export function useAttachmentStaging(
         if (controller.signal.aborted || (err instanceof AttachmentError && err.code === UPLOAD_CANCELLED)) return;
         const message =
           err instanceof AttachmentError
-            ? err.message
+            ? describeAttachmentFailure(
+                { status: err.status, code: err.code, message: err.serverMessage, quota: err.quota },
+                attachmentName(entry),
+                say,
+              )
             : t("chat.attachError", "Failed to upload file");
-        update({ status: "error", error: message });
+        const final = err instanceof AttachmentError && FINAL_CODES.has(err.code ?? "");
+        update({ status: "error", error: message, canRetry: !final });
         toast.error(message);
       } finally {
         if (uploadsRef.current.get(entry.id) === controller) uploadsRef.current.delete(entry.id);
       }
     },
-    [t],
+    [t, say],
+  );
+
+  /** The conversation to upload into, created when the surface starts it lazily; null when there is none. */
+  const uploadTarget = useCallback(async (): Promise<string | null> => {
+    if (conversationIdRef.current) return conversationIdRef.current;
+    if (!ensureConversation) return null;
+    try {
+      const created = await ensureConversation();
+      if (unmountedRef.current) return null;
+      conversationIdRef.current = created;
+      lazyCreatedIdRef.current = created;
+      return created;
+    } catch {
+      toast.error(t("chat.attachError", "Failed to upload file"));
+      return null;
+    }
+  }, [ensureConversation, t]);
+
+  /** Show new chips and upload them. */
+  const uploadEntries = useCallback(
+    async (targetId: string, entries: PendingAttachment[]) => {
+      pendingRef.current = [...pendingRef.current, ...entries];
+      setPendingAttachments((prev) => [...prev, ...entries]);
+      await Promise.all(entries.map((entry) => uploadEntry(targetId, entry)));
+    },
+    [uploadEntry],
   );
 
   const stageFiles = useCallback(
     async (files: File[]) => {
       if (!files.length) return;
+      const targetId = await uploadTarget();
+      if (!targetId) return;
 
-      let targetId = conversationIdRef.current;
-      if (!targetId) {
-        if (!ensureConversation) return;
-        try {
-          targetId = await ensureConversation();
-          if (unmountedRef.current) return;
-          conversationIdRef.current = targetId;
-          lazyCreatedIdRef.current = targetId;
-        } catch {
-          toast.error(t("chat.attachError", "Failed to upload file"));
-          return;
-        }
-      }
-
-      // Enforce the per-turn cap up front against the live count (errored
-      // chips don't get forwarded, so they don't consume a slot).
-      const activeCount = pendingRef.current.filter((a) => a.status !== "error").length;
-      const room = Math.max(0, MAX_ATTACHMENTS_PER_TURN - activeCount);
-      if (files.length > room) {
-        toast.error(
-          t("chat.attachLimit", "You can attach up to {{max}} files per message.", {
-            max: MAX_ATTACHMENTS_PER_TURN,
-          }),
-        );
-      }
-      const accepted = files.slice(0, room);
+      // Enforce the per-turn cap up front against the live count.
+      const accepted = files.slice(0, roomFor(files.length));
       if (!accepted.length) return;
 
       // Build entries once — object URLs are created here, never inside a
@@ -337,12 +426,19 @@ export function useAttachmentStaging(
         previewUrl: isImageMime(file.type) ? URL.createObjectURL(file) : undefined,
         status: "uploading",
       }));
-      pendingRef.current = [...pendingRef.current, ...entries];
-      setPendingAttachments((prev) => [...prev, ...entries]);
-
-      await Promise.all(entries.map((entry) => uploadEntry(targetId, entry)));
+      await uploadEntries(targetId, entries);
     },
-    [ensureConversation, t, uploadEntry],
+    [uploadTarget, roomFor, uploadEntries],
+  );
+
+  const stageUrl = useCallback(
+    async (url: string) => {
+      const targetId = await uploadTarget();
+      if (!targetId || roomFor(1) < 1) return;
+      const id = `att-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      await uploadEntries(targetId, [{ id, url: url.trim(), status: "uploading" }]);
+    },
+    [uploadTarget, roomFor, uploadEntries],
   );
 
   const retryAttachment = useCallback(
@@ -353,21 +449,13 @@ export function useAttachmentStaging(
       // The cap holds on a retry too: a chip that failed gave its slot up, and
       // another file may have taken it since. Past the cap the file would show
       // as attached but never reach the agent.
-      const activeCount = pendingRef.current.filter((a) => a.status !== "error").length;
-      if (activeCount >= MAX_ATTACHMENTS_PER_TURN) {
-        toast.error(
-          t("chat.attachLimit", "You can attach up to {{max}} files per message.", {
-            max: MAX_ATTACHMENTS_PER_TURN,
-          }),
-        );
-        return;
-      }
+      if (roomFor(1) < 1) return;
       const again: PendingAttachment = { ...entry, status: "uploading", progress: 0, error: undefined };
       pendingRef.current = pendingRef.current.map((a) => (a.id === id ? again : a));
       setPendingAttachments((prev) => prev.map((a) => (a.id === id ? again : a)));
       void uploadEntry(targetId, again);
     },
-    [t, uploadEntry],
+    [roomFor, uploadEntry],
   );
 
   const handleFileInput = useCallback(
@@ -418,6 +506,8 @@ export function useAttachmentStaging(
     isUploading,
     hasReadyAttachment,
     stageFiles,
+    stageUrl,
+    canAddByLink: urlUploads,
     handleFileInput,
     removeAttachment,
     discardAll,

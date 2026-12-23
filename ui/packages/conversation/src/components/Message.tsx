@@ -14,6 +14,7 @@ import { STREAM_RENDER_INTERVAL_MS, useThrottledValue } from "../react/use-throt
 import type { ConversationMessage, GuardrailNotice, MessageAttachment } from "../controller/state";
 import { CopyButton, MarkdownContent } from "../markdown/Markdown";
 import { useConversationText } from "../react/hooks";
+import { DocumentReadingNote } from "./DocumentReadingNote";
 // Reply thumbs only for an agent that asks for them: not in the widget's first load.
 const StepRating = lazy(() => import("./StepRating").then((m) => ({ default: m.StepRating })));
 
@@ -182,7 +183,11 @@ export function MessageAttachments({ attachments }: { attachments: readonly Mess
               {a.sizeBytes != null && <span className="message__attachment-size">{formatSize(a.sizeBytes)}</span>}
             </span>
           )}
-          {a.forwardableInline === false && (
+          {a.reading && (
+            <DocumentReadingNote document={a.reading} sent className="message__attachment-note" />
+          )}
+          {/* A document that is read in the background reaches the agent that way. */}
+          {a.forwardableInline === false && !a.reading && (
             <span className="message__attachment-note" data-testid="attachment-not-forwarded">
               {t("conversation.attach.chipLarge")}
             </span>

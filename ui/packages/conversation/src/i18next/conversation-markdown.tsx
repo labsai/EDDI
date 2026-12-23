@@ -11,14 +11,18 @@ import { STREAM_RENDER_INTERVAL_MS, useThrottledValue } from "../react/use-throt
  * the language as it changes (a new `t` re-renders them).
  */
 export function ManagerConversationText({ children }: { children: ReactNode }) {
+  return <ConversationTextProvider t={useConversationTranslate()}>{children}</ConversationTextProvider>;
+}
+
+/** The app's translator for the shared `conversation.*` strings, for code outside the shared components. */
+export function useConversationTranslate(): Translate {
   const { t, i18n } = useTranslation();
-  const translate = useCallback<Translate>(
+  return useCallback<Translate>(
     (key, params) => i18n.t(key, params ?? {}),
     // `t` changes identity with the language; that is what re-renders.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [i18n, t],
   );
-  return <ConversationTextProvider t={translate}>{children}</ConversationTextProvider>;
 }
 
 /**
