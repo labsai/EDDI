@@ -183,6 +183,19 @@ public class PostgresSpendOutboxStore implements ISpendOutboxStore {
         });
     }
 
+    @Override
+    public void eraseCharge(String id) {
+        with("Could not erase a spend charge", connection -> {
+            try (PreparedStatement delete = connection.prepareStatement("DELETE FROM spend_outbox WHERE id = ? AND target = ?");
+                    PreparedStatement update = connection.prepareStatement("UPDATE spend_outbox SET user_id = NULL WHERE id = ?")) {
+                delete.setString(1, id);
+                delete.setString(2, SpendCharge.Target.USER_DAY.name());
+                update.setString(1, id);
+                return delete.executeUpdate() + update.executeUpdate();
+            }
+        });
+    }
+
     private static SpendCharge toCharge(ResultSet rows) throws SQLException {
         String kind = rows.getString("kind");
         return new SpendCharge(rows.getString("id"), SpendCharge.Target.valueOf(rows.getString("target")), rows.getString("subject"),

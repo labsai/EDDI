@@ -87,6 +87,13 @@ public interface IDocumentSpendStore {
      */
     DayPosting addOnce(String chargeId, SubjectKind kind, String subject, long epochDay, double usd, long oldestRetainedDay);
 
+    /**
+     * Undoes one {@link #addOnce} to a {@link SubjectKind#USER} bucket and deletes
+     * the bucket when that was its only charge. Does nothing when no bucket of
+     * {@code epochDay} took {@code chargeId}.
+     */
+    void removeUserCharge(String chargeId, long epochDay, double usd);
+
     /** Dollars charged to the subject on {@code epochDay}; 0 without a bucket. */
     double spent(SubjectKind kind, String subject, long epochDay);
 

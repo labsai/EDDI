@@ -37,6 +37,17 @@ public class InMemoryDocumentSpendStore implements IDocumentSpendStore {
     }
 
     @Override
+    public synchronized void removeUserCharge(String chargeId, long epochDay, double usd) {
+        for (Key key : List.copyOf(buckets.keySet())) {
+            if (key.kind() == SubjectKind.USER && key.day() == epochDay && charges.getOrDefault(key, Set.of()).remove(chargeId)) {
+                buckets.computeIfPresent(key, (k, held) -> held.calls() <= 1
+                        ? null
+                        : new DaySpend(k.kind(), k.subject(), k.day(), held.spentUsd() - Math.max(0.0, usd), held.calls() - 1));
+            }
+        }
+    }
+
+    @Override
     public double spent(SubjectKind kind, String subject, long epochDay) {
         DaySpend held = buckets.get(new Key(kind, subject, epochDay));
         return held == null ? 0.0 : held.spentUsd();

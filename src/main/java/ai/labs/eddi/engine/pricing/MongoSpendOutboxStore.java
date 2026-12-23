@@ -5,6 +5,8 @@
 package ai.labs.eddi.engine.pricing;
 
 import com.mongodb.MongoException;
+import com.mongodb.ReadConcern;
+import com.mongodb.ReadPreference;
 import com.mongodb.client.MongoCollection;
 import com.mongodb.client.MongoDatabase;
 import com.mongodb.client.model.FindOneAndUpdateOptions;
@@ -102,7 +104,9 @@ public class MongoSpendOutboxStore implements ISpendOutboxStore {
         }
         try {
             List<SpendCharge> found = new ArrayList<>();
-            for (Document document : charges.find(eq("userId", userId)).sort(Sorts.ascending("incurredAt", "_id")).limit(max)) {
+            // Primary and majority: an erasure verifies with this read.
+            for (Document document : charges.withReadPreference(ReadPreference.primary()).withReadConcern(ReadConcern.MAJORITY)
+                    .find(eq("userId", userId)).sort(Sorts.ascending("incurredAt", "_id")).limit(max)) {
                 found.add(toCharge(document));
             }
             return found;
@@ -121,6 +125,16 @@ public class MongoSpendOutboxStore implements ISpendOutboxStore {
             return deleted + charges.updateMany(eq("userId", userId), Updates.set("userId", null)).getModifiedCount();
         } catch (MongoException e) {
             throw new SpendOutboxException("Could not erase spend charges", e);
+        }
+    }
+
+    @Override
+    public void eraseCharge(String id) {
+        try {
+            charges.deleteOne(and(eq("_id", id), eq("target", SpendCharge.Target.USER_DAY.name())));
+            charges.updateOne(eq("_id", id), Updates.set("userId", null));
+        } catch (MongoException e) {
+            throw new SpendOutboxException("Could not erase a spend charge", e);
         }
     }
 

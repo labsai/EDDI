@@ -47,4 +47,10 @@ public interface ISpendOutboxStore {
      * @return how many charges were deleted or changed
      */
     long eraseUser(String userId);
+
+    /**
+     * {@link #eraseUser} for one charge: deletes a daily one, removes the user id
+     * from a tenant's. Does nothing when there is no such charge.
+     */
+    void eraseCharge(String id);
 }

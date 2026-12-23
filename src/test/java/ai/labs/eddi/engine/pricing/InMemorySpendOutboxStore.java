@@ -64,6 +64,12 @@ public class InMemorySpendOutboxStore implements ISpendOutboxStore {
     }
 
     @Override
+    public synchronized void eraseCharge(String id) {
+        check();
+        rows.computeIfPresent(id, (key, row) -> row.target() == SpendCharge.Target.USER_DAY ? null : row.withoutUser());
+    }
+
+    @Override
     public synchronized long eraseUser(String userId) {
         check();
         List<SpendCharge> held = rows.values().stream().filter(row -> userId.equals(row.userId())).toList();

@@ -6,6 +6,8 @@ package ai.labs.eddi.engine.documents.spend;
 
 import com.mongodb.ErrorCategory;
 import com.mongodb.MongoException;
+import com.mongodb.ReadConcern;
+import com.mongodb.ReadPreference;
 import com.mongodb.client.MongoCollection;
 import com.mongodb.client.MongoDatabase;
 import com.mongodb.client.model.FindOneAndUpdateOptions;
@@ -34,6 +36,7 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 import static com.mongodb.client.model.Filters.and;
 import static com.mongodb.client.model.Filters.eq;
 import static com.mongodb.client.model.Filters.lt;
+import static com.mongodb.client.model.Filters.lte;
 import static com.mongodb.client.model.Filters.ne;
 
 /**
@@ -177,6 +180,21 @@ public class MongoDocumentSpendStore implements IDocumentSpendStore {
     }
 
     @Override
+    public void removeUserCharge(String chargeId, long epochDay, double usd) {
+        double amount = Double.isFinite(usd) && usd > 0.0 ? usd : 0.0;
+        try {
+            Document after = days.findOneAndUpdate(and(eq(F_DAY, epochDay), eq(F_KIND, SubjectKind.USER.name()), eq(F_CHARGES, chargeId)),
+                    Updates.combine(Updates.inc(F_SPENT, -amount), Updates.inc(F_CALLS, -1L), Updates.pull(F_CHARGES, chargeId)),
+                    new FindOneAndUpdateOptions().returnDocument(ReturnDocument.AFTER));
+            if (after != null) {
+                days.deleteOne(and(eq("_id", after.get("_id")), lte(F_CALLS, 0L)));
+            }
+        } catch (MongoException e) {
+            throw new DocumentSpendStoreException("Could not take back document spend", e);
+        }
+    }
+
+    @Override
     public double spent(SubjectKind kind, String subject, long epochDay) {
         ensureIndexes();
         try {
@@ -206,7 +224,9 @@ public class MongoDocumentSpendStore implements IDocumentSpendStore {
         ensureIndexes();
         try {
             List<DaySpend> found = new ArrayList<>();
-            for (Document document : days.find(and(eq(F_KIND, kind.name()), eq(F_SUBJECT, subject))).sort(Sorts.descending(F_DAY))
+            // Primary and majority: an erasure verifies with this read.
+            for (Document document : days.withReadPreference(ReadPreference.primary()).withReadConcern(ReadConcern.MAJORITY)
+                    .find(and(eq(F_KIND, kind.name()), eq(F_SUBJECT, subject))).sort(Sorts.descending(F_DAY))
                     .limit(max)) {
                 found.add(toDaySpend(document));
             }

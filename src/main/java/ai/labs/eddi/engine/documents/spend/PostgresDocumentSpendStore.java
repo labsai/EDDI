@@ -67,6 +67,16 @@ public class PostgresDocumentSpendStore implements IDocumentSpendStore {
             ON CONFLICT DO NOTHING
             """;
 
+    private static final String TAKE_BACK = """
+            WITH taken AS (
+                DELETE FROM document_spend_charges WHERE subject_kind = 'USER' AND day = ? AND charge_id = ?
+                RETURNING subject_kind, subject, day
+            )
+            UPDATE document_spend_days d SET spent_usd = d.spent_usd - ?, calls = d.calls - 1
+            FROM taken t WHERE d.subject_kind = t.subject_kind AND d.subject = t.subject AND d.day = t.day
+            RETURNING d.subject
+            """;
+
     private static final String CREATE_DAY_INDEX = "CREATE INDEX IF NOT EXISTS idx_document_spend_day ON document_spend_days (day)";
 
     private static final String ADD = """
@@ -196,6 +206,31 @@ public class PostgresDocumentSpendStore implements IDocumentSpendStore {
             } catch (DocumentSpendStoreException e) {
                 LOGGER.debugf("Document spend sweep failed; retried later: %s", sanitize(e.getMessage()));
             }
+        }
+    }
+
+    @Override
+    public void removeUserCharge(String chargeId, long epochDay, double usd) {
+        createSchema();
+        double amount = Double.isFinite(usd) && usd > 0.0 ? usd : 0.0;
+        // One statement, so one transaction; the bucket left without a charge goes with
+        // the second.
+        try (Connection connection = dataSourceInstance.get().getConnection();
+                PreparedStatement takeBack = connection.prepareStatement(TAKE_BACK);
+                PreparedStatement deleteEmpty = connection
+                        .prepareStatement("DELETE FROM document_spend_days WHERE subject_kind = 'USER' AND subject = ? AND day = ? AND calls <= 0")) {
+            takeBack.setLong(1, epochDay);
+            takeBack.setString(2, chargeId);
+            takeBack.setDouble(3, amount);
+            try (ResultSet rows = takeBack.executeQuery()) {
+                if (rows.next()) {
+                    deleteEmpty.setString(1, rows.getString(1));
+                    deleteEmpty.setLong(2, epochDay);
+                    deleteEmpty.executeUpdate();
+                }
+            }
+        } catch (SQLException e) {
+            throw new DocumentSpendStoreException("Could not take back document spend", e);
         }
     }
 

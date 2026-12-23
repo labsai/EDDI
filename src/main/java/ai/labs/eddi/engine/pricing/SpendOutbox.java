@@ -6,6 +6,10 @@ package ai.labs.eddi.engine.pricing;
 
 import ai.labs.eddi.engine.documents.spend.IDocumentSpendStore;
 import ai.labs.eddi.engine.documents.spend.IDocumentSpendStore.SubjectKind;
+import ai.labs.eddi.engine.gdpr.erasure.DrainBarrier;
+import ai.labs.eddi.engine.gdpr.erasure.ErasureGuard;
+import ai.labs.eddi.engine.gdpr.erasure.ErasureGuard.Admission;
+import ai.labs.eddi.engine.gdpr.erasure.ErasureGuard.RowRemover;
 import ai.labs.eddi.engine.org.OrgJobs;
 import ai.labs.eddi.engine.org.OrgQuotaKeys;
 import ai.labs.eddi.engine.tenancy.TenantQuotaService;
@@ -26,6 +30,8 @@ import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
@@ -51,6 +57,13 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * on this node, at most {@link #MAX_IN_MEMORY}, and every {@link #sweep} and an
  * orderly shutdown try to store them. What is lost: charges still in memory
  * when the node dies, and the oldest ones past the cap (each logged).</li>
+ * <li><b>Erasure.</b> A user's daily charge is personal data, and one can be
+ * waiting here, in this node's memory or on a slow counter while the user is
+ * erased on another node. Every write of it is therefore guarded
+ * ({@link ErasureGuard}, with {@link SpendErasureWriter} as the writer). For an
+ * erased user the daily charge is dropped and the tenant's charge goes on
+ * without the user id. While the guard cannot tell, the charge waits; it is
+ * never treated as erased, so no spend is lost over it.</li>
  * </ul>
  */
 @ApplicationScoped
@@ -76,20 +89,37 @@ public class SpendOutbox {
     private final ISpendOutboxStore store;
     private final Clock clock;
 
+    /** How long a failed erasure check counts as failed without asking again. */
+    static final Duration CHECK_PAUSE = Duration.ofSeconds(10);
+
+    /** Null: unguarded (tests). */
+    private final ErasureGuard erasureGuard;
+    /** Everything that may write a user id, for the erasure's drain barrier. */
+    private final DrainBarrier barrier = new DrainBarrier();
+    private volatile Instant checksPausedUntil = Instant.MIN;
+
     /** Oldest first; guarded by itself. */
     private final ArrayDeque<SpendCharge> inMemory = new ArrayDeque<>();
 
     @Inject
-    public SpendOutbox(TenantQuotaService tenantQuotaService, IDocumentSpendStore documentSpend, SpendSinks sinks, ISpendOutboxStore store) {
-        this(tenantQuotaService, documentSpend, sinks, store, Clock.systemUTC());
+    public SpendOutbox(TenantQuotaService tenantQuotaService, IDocumentSpendStore documentSpend, SpendSinks sinks, ISpendOutboxStore store,
+            ErasureGuard erasureGuard) {
+        this(tenantQuotaService, documentSpend, sinks, store, erasureGuard, Clock.systemUTC());
     }
 
     /**
-     * Explicit clock and collaborators (tests); a null {@code store} keeps
-     * everything in memory.
+     * Explicit clock and collaborators, without the erasure guard (tests); a null
+     * {@code store} keeps everything in memory.
      */
     public SpendOutbox(TenantQuotaService tenantQuotaService, IDocumentSpendStore documentSpend, SpendSinks sinks, ISpendOutboxStore store,
             Clock clock) {
+        this(tenantQuotaService, documentSpend, sinks, store, null, clock);
+    }
+
+    /** As above, guarded. */
+    public SpendOutbox(TenantQuotaService tenantQuotaService, IDocumentSpendStore documentSpend, SpendSinks sinks, ISpendOutboxStore store,
+            ErasureGuard erasureGuard, Clock clock) {
+        this.erasureGuard = erasureGuard;
         this.tenantQuotaService = tenantQuotaService;
         this.documentSpend = documentSpend;
         this.sinks = sinks;
@@ -107,17 +137,92 @@ public class SpendOutbox {
      * already happened.
      */
     public void post(SpendCharge charge) {
-        if (apply(charge).settled()) {
+        tracked(charge, () -> {
+            postNow(charge);
+            return null;
+        });
+    }
+
+    private void postNow(SpendCharge charge) {
+        Check check = null;
+        if (charge.target() == SpendCharge.Target.USER_DAY) {
+            check = check(charge);
+            if (check.erased()) {
+                return;
+            }
+            if (check.unknown()) {
+                LOGGER.warnf("A %s charge of $%.6f waits in this node's memory: whether its user was erased could not be checked", charge.target(),
+                        charge.usd());
+                holdInMemory(charge);
+                return;
+            }
+        }
+        Applied applied = apply(charge, check);
+        if (applied.settled()) {
             fire(charge);
             return;
         }
-        if (keep(charge)) {
+        if (applied == Applied.FAILED && keep(charge, check != null ? check : check(charge))) {
             LOGGER.warnf("A %s charge of $%.6f could not be posted; stored in the outbox and retried", charge.target(), charge.usd());
         } else {
-            LOGGER.warnf("A %s charge of $%.6f could not be posted, and the outbox could not be written; kept in this node's memory and retried",
+            LOGGER.warnf("A %s charge of $%.6f could be neither posted nor stored in the outbox; kept in this node's memory and retried",
                     charge.target(), charge.usd());
             holdInMemory(charge);
         }
+    }
+
+    /** Runs {@code work} so that an erasure waits for it when it holds a user. */
+    private <T> T tracked(SpendCharge charge, Supplier<T> work) {
+        if (charge.userId() == null) {
+            return work.get();
+        }
+        AtomicReference<T> result = new AtomicReference<>();
+        barrier.execute(Runnable::run, () -> result.set(work.get()));
+        return result.get();
+    }
+
+    /** See {@link SpendErasureWriter#awaitDrained}. */
+    boolean awaitDrained(Duration timeout) throws InterruptedException {
+        return barrier.awaitDrained(timeout);
+    }
+
+    /**
+     * Whether a charge's user was erased after it was incurred.
+     *
+     * @param unknown
+     *            the tombstones could not be read: try again later
+     * @param admission
+     *            for {@link ErasureGuard#afterWrite}; null when nothing is guarded
+     */
+    private record Check(boolean erased, boolean unknown, Admission admission) {
+        private static final Check UNGUARDED = new Check(false, false, null);
+        private static final Check ERASED = new Check(true, false, null);
+        private static final Check UNKNOWN = new Check(false, true, null);
+    }
+
+    private Check check(SpendCharge charge) {
+        if (erasureGuard == null || charge.userId() == null) {
+            return Check.UNGUARDED;
+        }
+        if (clock.instant().isBefore(checksPausedUntil)) {
+            return Check.UNKNOWN;
+        }
+        Admission admission = erasureGuard.beforeWrite(charge.userId(), null, charge.incurredAt());
+        if (admission.checkFailed()) {
+            checksPausedUntil = clock.instant().plus(CHECK_PAUSE);
+            return Check.UNKNOWN;
+        }
+        return admission.allowed() ? new Check(false, false, admission) : Check.ERASED;
+    }
+
+    /**
+     * Whether what was just written had to be taken back: the user was erased
+     * meanwhile, or that could not be checked. The charge is then tried again, and
+     * the next {@link #check} tells which it was.
+     */
+    private boolean takenBack(Check check, String rowId, RowRemover remover) {
+        return check != null && check.admission() != null
+                && erasureGuard.afterWrite(SpendErasureWriter.NAME, rowId, check.admission(), remover);
     }
 
     @Scheduled(every = "1m", delayed = "1m", identity = "spend-outbox-sweep", concurrentExecution = Scheduled.ConcurrentExecution.SKIP)
@@ -127,6 +232,7 @@ public class SpendOutbox {
 
     /** Posts what is waiting, on any node. Never throws. */
     public void sweep() {
+        checksPausedUntil = Instant.MIN;
         flushMemory();
         if (store == null) {
             return;
@@ -139,30 +245,56 @@ public class SpendOutbox {
                 if (next.isEmpty()) {
                     return;
                 }
-                failures = replay(next.get(), now.plus(LEASE)) ? 0 : failures + 1;
+                SpendCharge charge = next.get();
+                failures = tracked(charge, () -> replay(charge)) == Replay.FAILED ? failures + 1 : 0;
             }
         } catch (RuntimeException e) {
             LOGGER.debugf("The spend outbox could not be swept; retried with the next sweep: %s", sanitize(e.getMessage()));
         }
     }
 
-    /** Posts a claimed charge; false when it stays in the outbox. */
-    private boolean replay(SpendCharge charge, Instant leaseUntil) {
-        Applied applied = apply(charge);
+    private enum Replay {
+        DONE,
+        /** Waits for the erasure guard; says nothing about the counters. */
+        LATER, FAILED
+    }
+
+    /** Posts a claimed charge; it stays in the outbox unless this is DONE. */
+    private Replay replay(SpendCharge charge) {
+        Check check = null;
+        if (charge.target() == SpendCharge.Target.USER_DAY) {
+            check = check(charge);
+            if (check.unknown()) {
+                return Replay.LATER;
+            }
+            if (check.erased()) {
+                forgetDaily(charge);
+                return Replay.DONE;
+            }
+        }
+        Applied applied = apply(charge, check);
         if (!applied.settled()) {
-            return false;
+            return applied == Applied.FAILED ? Replay.FAILED : Replay.LATER;
         }
         if (store.settle(charge.id())) {
             // Only the caller that removed the row reports the charge, so a sink sees it
             // once although it may be posted twice.
             fire(charge);
-        } else if (applied == Applied.ADDED && charge.target() == SpendCharge.Target.USER_DAY && clock.instant().isBefore(leaseUntil)) {
-            // Under the lease no other node can have settled the charge, and yet its row is
-            // gone: an erasure of the user removed it in between. The bucket this posting
-            // just created must not outlive it.
-            documentSpend.deleteBySubject(SubjectKind.USER, charge.subject());
         }
-        return true;
+        return Replay.DONE;
+    }
+
+    /**
+     * Takes back what an attempt to post or store an erased user's daily charge may
+     * have written although it was reported as failed.
+     */
+    private void forgetDaily(SpendCharge charge) {
+        if (documentSpend != null) {
+            documentSpend.removeUserCharge(charge.id(), charge.epochDay(), charge.usd());
+        }
+        if (store != null) {
+            store.eraseCharge(charge.id());
+        }
     }
 
     /** Stores what waits in memory, or posts it directly without a store. */
@@ -172,21 +304,63 @@ public class SpendOutbox {
             waiting = new ArrayList<>(inMemory);
         }
         for (SpendCharge charge : waiting) {
-            boolean posted = store == null && apply(charge).settled();
-            if (!posted && !keep(charge)) {
+            if (!tracked(charge, () -> flush(charge))) {
                 return;
             }
-            boolean removed;
-            synchronized (inMemory) {
-                removed = inMemory.removeIf(held -> held == charge);
+        }
+    }
+
+    /** False when the store cannot be written, so the rest need not be tried. */
+    private boolean flush(SpendCharge charge) {
+        Check check = check(charge);
+        if (check.unknown()) {
+            return true; // stays; charges without a user can still be stored
+        }
+        if (check.erased()) {
+            return flushErased(charge);
+        }
+        boolean posted = store == null && apply(charge, check).settled();
+        if (!posted && !keep(charge, check)) {
+            return false;
+        }
+        boolean removed = removeFromMemory(charge);
+        if (posted && removed) {
+            fire(charge);
+        } else if (!posted && !removed) {
+            // Dropped by the cap, or its user erased, while it was being stored: the row
+            // goes, and an entry without the user is stored by the next sweep.
+            settleQuietly(charge);
+        }
+        return true;
+    }
+
+    private boolean flushErased(SpendCharge charge) {
+        try {
+            if (charge.target() == SpendCharge.Target.USER_DAY) {
+                forgetDaily(charge);
+                removeFromMemory(charge);
+                return true;
             }
-            if (posted && removed) {
-                fire(charge);
-            } else if (!posted && !removed) {
-                // Dropped by the cap, or its user erased, while it was being stored: the row
-                // goes, and an entry without the user is stored by the next sweep.
-                settleQuietly(charge);
+            if (store != null) {
+                store.eraseCharge(charge.id());
             }
+        } catch (RuntimeException e) {
+            LOGGER.debugf("A charge of an erased user could not be cleaned up; retried with the next sweep: %s", sanitize(e.getMessage()));
+            return false;
+        }
+        SpendCharge anonymous = charge.withoutUser();
+        synchronized (inMemory) {
+            if (!removeFromMemory(charge)) {
+                return true;
+            }
+            inMemory.addFirst(anonymous);
+        }
+        return flush(anonymous);
+    }
+
+    private boolean removeFromMemory(SpendCharge charge) {
+        synchronized (inMemory) {
+            return inMemory.removeIf(held -> held == charge);
         }
     }
 
@@ -202,10 +376,28 @@ public class SpendOutbox {
     void storeBeforeShutdown() {
         if (store != null) {
             flushMemory();
+            storeTenantChargesWithoutUser();
         }
         int left = inMemoryCount();
         if (left > 0) {
             LOGGER.warnf("Shutting down with %d spend charge(s) that could not be stored; they are lost", left);
+        }
+    }
+
+    /**
+     * The last chance for tenant charges whose user could not be checked: the
+     * tenant owes the amount either way, so it is stored without the user.
+     */
+    private void storeTenantChargesWithoutUser() {
+        List<SpendCharge> waiting;
+        synchronized (inMemory) {
+            waiting = inMemory.stream().filter(charge -> charge.target() == SpendCharge.Target.TENANT_MONTH && charge.userId() != null).toList();
+        }
+        for (SpendCharge charge : waiting) {
+            if (!keep(charge.withoutUser(), Check.UNGUARDED)) {
+                return;
+            }
+            removeFromMemory(charge);
         }
     }
 
@@ -216,17 +408,24 @@ public class SpendOutbox {
         }
     }
 
-    private boolean keep(SpendCharge charge) {
-        if (store == null) {
+    /** Writes {@code charge} to the outbox; false when it has to wait in memory. */
+    private boolean keep(SpendCharge charge, Check check) {
+        if (store == null || check.unknown()) {
             return false;
+        }
+        if (check.erased()) {
+            // A daily charge never gets here: post and flush drop it.
+            return keep(charge.withoutUser(), Check.UNGUARDED);
         }
         try {
             store.add(charge);
-            return true;
         } catch (RuntimeException e) {
             LOGGER.debugf("The spend outbox could not be written: %s", sanitize(e.getMessage()));
             return false;
         }
+        boolean takenBack = takenBack(check, SpendErasureWriter.outboxRowId(charge), () -> store.eraseCharge(charge.id()));
+        // A tenant charge keeps its row, without the user.
+        return !takenBack || charge.target() == SpendCharge.Target.TENANT_MONTH;
     }
 
     private void holdInMemory(SpendCharge charge) {
@@ -245,16 +444,24 @@ public class SpendOutbox {
 
     /** What one posting did. */
     private enum Applied {
-        ADDED, NOTHING_TO_ADD, FAILED;
+        ADDED, NOTHING_TO_ADD, FAILED,
+        /** Added and removed again by the erasure guard. */
+        TAKEN_BACK;
 
         boolean settled() {
-            return this != FAILED;
+            return this == ADDED || this == NOTHING_TO_ADD;
         }
     }
 
-    private Applied apply(SpendCharge charge) {
+    private Applied apply(SpendCharge charge, Check check) {
         try {
-            return charge.target() == SpendCharge.Target.TENANT_MONTH ? applyToTenant(charge) : applyToDay(charge);
+            Applied applied = charge.target() == SpendCharge.Target.TENANT_MONTH ? applyToTenant(charge) : applyToDay(charge);
+            if (applied == Applied.ADDED && charge.target() == SpendCharge.Target.USER_DAY
+                    && takenBack(check, SpendErasureWriter.dayRowId(charge),
+                            () -> documentSpend.removeUserCharge(charge.id(), charge.epochDay(), charge.usd()))) {
+                return Applied.TAKEN_BACK;
+            }
+            return applied;
         } catch (RuntimeException e) {
             LOGGER.debugf("Posting a %s charge failed: %s", charge.target(), sanitize(e.getMessage()));
             return Applied.FAILED;
@@ -299,9 +506,13 @@ public class SpendOutbox {
         if (charge.target() != SpendCharge.Target.TENANT_MONTH || sinks == null) {
             return;
         }
-        sinks.fire(new SpendEvent(tenantOf(charge), null, null, null, charge.userId(), charge.groupId(), charge.groupConversationId(),
-                charge.kind(), charge.detail(), charge.usd(), charge.unpricedCalls(), charge.inputTokens(), charge.outputTokens(),
-                charge.incurredAt()));
+        // The counter has the amount already; only the attribution depends on this.
+        boolean withhold = charge.userId() != null && erasureGuard != null
+                && erasureGuard.erasedForReading(charge.userId(), null, charge.incurredAt());
+        sinks.fire(
+                new SpendEvent(tenantOf(charge), null, null, null, withhold ? null : charge.userId(), charge.groupId(), charge.groupConversationId(),
+                        charge.kind(), charge.detail(), charge.usd(), charge.unpricedCalls(), charge.inputTokens(), charge.outputTokens(),
+                        charge.incurredAt()));
     }
 
     /** What still waits for {@code userId}, at most {@code max}. */

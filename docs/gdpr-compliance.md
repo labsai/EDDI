@@ -490,10 +490,13 @@ each of their conversations, and every node drains its asynchronous writers — 
     deletes the user's waiting daily charges and removes the user id from tenant charges attributed to
     them, which keep their amount because the tenant still owes it. The export lists both under
     `pendingCharges`. Team buckets hold a team space id
-    and amounts, no user id, and are kept. The participant has no in-flight work of its own to stop.
-    Nothing charges the buckets yet; once the background document jobs do, a job still running when the
-    user is erased could write a new bucket for the erased id, so those jobs ship with their own
-    participant that stops them first (a stray bucket is removed by the retention: by the TTL index on MongoDB, on PostgreSQL by the next charge for the same subject or by the periodic global sweep, so one that expires just after a sweep can stay until the next). The export carries the user's
+    and amounts, no user id, and are kept.
+    Charges are written by turns that read documents and by a sweep that posts the waiting ones, on any
+    node, so they take part in [the erasure guarantee](#the-erasure-guarantee-for-asynchronously-written-data):
+    the erasure waits for charges being written, and one that a node still holds in memory is checked
+    against the erasure before it is written. For an erased user the daily charge is dropped and the
+    tenant's charge is counted without the user id. While the tombstones cannot be read, a user's charge
+    waits and is not dropped. The export carries the user's
     buckets under `days` in the `documentSpend` section of `additionalData`, at most 1,000; past that the
     section says `"truncated": true`
 20. **Background document jobs** (`documentJobs`) — **cancelled, then permanently deleted** by the
@@ -807,8 +810,8 @@ consequence of a deployment condition the guarantee states it relies on:
    made during the rollout (or after such a rollback) on an upgraded node where
    they must complete immediately.
 
-**For a new async writer** (an `AsyncErasureWriter` bean — alerts and Agent Health
-are the two so far; Agent Health's covers its turn rows and its session outcomes), the contract is:
+**For a new async writer** (an `AsyncErasureWriter` bean — alerts, Agent Health and
+document spend so far; Agent Health's covers its turn rows and its session outcomes), the contract is:
 
 - **Queue through a `DrainBarrier`** (`barrier.execute(executor, task)`) and answer
   `awaitDrained` with `barrier.awaitDrained(timeout)`. Any executor that runs every

@@ -189,6 +189,28 @@ public interface DocumentSpendStoreContract {
     }
 
     @Test
+    @DisplayName("taking a charge back undoes that one alone, once, and removes a bucket left without charges")
+    default void takesOneChargeBack() throws Exception {
+        String user = fresh("user-");
+        String first = fresh("charge-");
+        String second = fresh("charge-");
+        store().addOnce(first, SubjectKind.USER, user, TODAY, 1.0, TODAY - 34);
+        store().addOnce(second, SubjectKind.USER, user, TODAY, 2.0, TODAY - 34);
+        store().addOnce(first, SubjectKind.TEAM, user, TODAY, 1.0, TODAY - 34);
+
+        store().removeUserCharge(first, TODAY, 1.0);
+        store().removeUserCharge(first, TODAY, 1.0);
+
+        assertEquals(2.0, store().spent(SubjectKind.USER, user, TODAY), 1e-12);
+        assertEquals(1, store().findBySubject(SubjectKind.USER, user, 1).getFirst().calls());
+        assertTrue(store().addOnce(first, SubjectKind.USER, user, TODAY, 1.0, TODAY - 34).added(), "can be posted again");
+        store().removeUserCharge(first, TODAY, 1.0);
+        store().removeUserCharge(second, TODAY, 2.0);
+        assertTrue(store().findBySubject(SubjectKind.USER, user, 1).isEmpty());
+        assertEquals(1.0, store().spent(SubjectKind.TEAM, user, TODAY), 1e-12, "a team's charge is not a user's");
+    }
+
+    @Test
     @DisplayName("erasing a user removes every bucket of that user and nothing else; team buckets stay")
     default void erasureRemovesTheUsersBuckets() throws Exception {
         String user = fresh("user-");

@@ -10,6 +10,10 @@ import ai.labs.eddi.engine.documents.spend.DocumentSpendLimits;
 import ai.labs.eddi.engine.documents.spend.DocumentSpendStoreException;
 import ai.labs.eddi.engine.documents.spend.IDocumentSpendStore.SubjectKind;
 import ai.labs.eddi.engine.documents.spend.InMemoryDocumentSpendStore;
+import ai.labs.eddi.engine.gdpr.erasure.AsyncErasureWriter;
+import ai.labs.eddi.engine.gdpr.erasure.ErasureGuard;
+import ai.labs.eddi.engine.gdpr.erasure.ErasureMetrics;
+import ai.labs.eddi.engine.gdpr.erasure.InMemoryErasureTombstoneStore;
 import ai.labs.eddi.engine.tenancy.InMemoryTenantQuotaStore;
 import ai.labs.eddi.engine.tenancy.TenantQuotaService;
 import ai.labs.eddi.engine.tenancy.model.CostPosting;
@@ -31,9 +35,13 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** Charges made while a store is down, through the meter and the daily gate. */
@@ -68,6 +76,11 @@ class SpendOutboxTest {
     private final List<SpendEvent> events = new ArrayList<>();
     private boolean countersDown;
     private boolean answerLost;
+    private boolean rowGoneDuringPost;
+    private boolean failReadsAfterPost;
+    private CountDownLatch inCounter;
+    private CountDownLatch releaseCounter;
+    private final InMemoryErasureTombstoneStore tombstones = new InMemoryErasureTombstoneStore();
 
     private final InMemoryTenantQuotaStore quotas = new InMemoryTenantQuotaStore(new TenantQuota("unused", -1, -1, -1, -1.0, true), clock) {
         @Override
@@ -85,6 +98,20 @@ class SpendOutboxTest {
             if (countersDown) {
                 throw new DocumentSpendStoreException("down", null);
             }
+            if (kind == SubjectKind.USER && inCounter != null) {
+                inCounter.countDown();
+                try {
+                    releaseCounter.await(10, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+            if (rowGoneDuringPost) {
+                rows.settle(chargeId);
+            }
+            if (kind == SubjectKind.USER && failReadsAfterPost) {
+                tombstones.failReads = true;
+            }
             return super.addOnce(chargeId, kind, subject, epochDay, usd, oldestRetainedDay);
         }
     };
@@ -100,7 +127,7 @@ class SpendOutboxTest {
     /** A node over the shared stores, with its meter installed. */
     private SpendOutbox node() {
         var quota = new TenantQuotaService(quotas, new SimpleMeterRegistry(), "default");
-        var created = new SpendOutbox(quota, days, new SpendSinks(List.of(events::add)), rows, clock);
+        var created = new SpendOutbox(quota, days, new SpendSinks(List.of(events::add)), rows, guard(), clock);
         SystemSpendMeter
                 .install(new SystemSpendMeter(quota, created, new DocumentSpendGate(quota, days, DocumentSpendLimits::defaults, clock, created)));
         return created;
@@ -203,7 +230,7 @@ class SpendOutboxTest {
         rows.down = true;
         chargeOneDollar();
         rows.down = false;
-        var participant = new DocumentSpendGdprParticipant(days, outbox);
+        var participant = new DocumentSpendGdprParticipant(days, outbox, null);
         assertEquals(4, ((List<?>) ((Map<?, ?>) participant.export(USER)).get("pendingCharges")).size());
 
         participant.erase(USER);
@@ -218,22 +245,154 @@ class SpendOutboxTest {
         events.forEach(event -> assertNull(event.userId()));
     }
 
+    private ErasureGuard guard(AsyncErasureWriter... writers) {
+        return new ErasureGuard(tombstones, List.of(writers), new ErasureMetrics(new SimpleMeterRegistry()), Duration.ofDays(400),
+                Duration.ofMillis(300), Duration.ofMinutes(5), clock);
+    }
+
+    /** As the cascade: tombstone, drain, then the participant on this node. */
+    private void erase(ErasureGuard guard, SpendOutbox node) {
+        guard.tombstoneUser(USER, List.of());
+        assertTrue(guard.drainLocal().isEmpty(), "drained");
+        new DocumentSpendGdprParticipant(days, node, guard).erase(USER);
+    }
+
+    private SpendErasureWriter writer(SpendOutbox node) {
+        return new SpendErasureWriter(node, rows, days);
+    }
+
     @Test
-    @DisplayName("an erasure between claiming a daily charge and posting it leaves no bucket behind")
-    void erasureDuringAReplay() {
+    @DisplayName("erased on node A while node B holds the charges in memory: B drops the user's and keeps the tenant's without the user")
+    void erasureOnAnotherNode() {
+        SpendOutbox nodeB = node();
+        countersDown = true;
+        rows.down = true;
+        chargeOneDollar();
+        assertEquals(3, nodeB.inMemoryCount());
+        rows.down = false;
+
+        erase(guard(writer(outbox), writer(nodeB)), outbox);
+        nodeB.sweep();
+
+        assertTrue(rows.findByUser(USER, 10).isEmpty(), "B must not store the user again");
+        countersDown = false;
+        clock.now = clock.now.plus(SpendOutbox.LEASE);
+        nodeB.sweep();
+        assertTrue(days.findBySubject(SubjectKind.USER, USER, 10).isEmpty());
+        assertEquals(1.0, days.spent(SubjectKind.TEAM, "team:a", day(DECEMBER)));
+        assertEquals(1.0, quotas.getMonthlyCost("acme"));
+        assertEquals(1, events.size());
+        assertNull(events.getFirst().userId());
+    }
+
+    @Test
+    @DisplayName("tombstones that cannot be read delay a charge and never drop it, in memory or in the outbox")
+    void failedErasureCheckIsRetried() {
+        countersDown = true;
+        chargeOneDollar(); // three rows
+        rows.down = true;
+        chargeOneDollar(); // three in memory
+        rows.down = false;
+        countersDown = false;
+        tombstones.failReads = true;
+        chargeOneDollar(); // the user's waits in memory
+
+        outbox.sweep();
+        assertEquals(0.0, days.spent(SubjectKind.USER, USER, day(DECEMBER)));
+        assertEquals(3.0, days.spent(SubjectKind.TEAM, "team:a", day(DECEMBER)), "charges without a user go on");
+        assertEquals(2.0, quotas.getMonthlyCost("acme"), "one tenant charge still waits in memory");
+
+        tombstones.failReads = false;
+        clock.now = clock.now.plus(SpendOutbox.LEASE);
+        outbox.sweep();
+        assertEquals(3.0, days.spent(SubjectKind.USER, USER, LocalDate.ofInstant(DECEMBER, ZoneOffset.UTC).toEpochDay()));
+        assertEquals(3.0, quotas.getMonthlyCost("acme"));
+        assertEquals(3, events.size());
+        assertEquals(0, outbox.inMemoryCount());
+        assertTrue(rows.rows().isEmpty());
+    }
+
+    @Test
+    @DisplayName("shutting down while the tombstones cannot be read stores the tenant's charge without the user")
+    void shutdownWithoutTombstones() {
+        countersDown = true;
+        rows.down = true;
+        chargeOneDollar();
+        rows.down = false;
+        tombstones.failReads = true;
+        outbox.storeBeforeShutdown();
+        assertTrue(rows.findByUser(USER, 10).isEmpty());
+        assertEquals(2, rows.rows().size(), "tenant and team");
+        assertEquals(1, outbox.inMemoryCount(), "the user's own");
+    }
+
+    @Test
+    @DisplayName("an erasure waits for a post in flight, and reports a counter that does not answer in time")
+    void erasureWaitsForAPostInFlight() throws Exception {
+        inCounter = new CountDownLatch(1);
+        releaseCounter = new CountDownLatch(1);
+        Thread posting = Thread.ofVirtual().start(SpendOutboxTest::chargeOneDollar);
+        assertTrue(inCounter.await(10, TimeUnit.SECONDS));
+
+        ErasureGuard guard = guard(writer(outbox));
+        guard.tombstoneUser(USER, List.of());
+        assertEquals(List.of(SpendErasureWriter.NAME), guard.drainLocal());
+
+        releaseCounter.countDown();
+        posting.join();
+        assertTrue(guard.drainLocal().isEmpty());
+        assertTrue(days.findBySubject(SubjectKind.USER, USER, 10).isEmpty(), "taken back after the write");
+        assertEquals(1.0, quotas.getMonthlyCost("acme"));
+        events.forEach(event -> assertNull(event.userId()));
+        outbox.sweep();
+        assertEquals(0, outbox.inMemoryCount());
+        assertTrue(rows.rows().isEmpty());
+        assertTrue(days.findBySubject(SubjectKind.USER, USER, 10).isEmpty());
+    }
+
+    @Test
+    @DisplayName("an unreadable tombstone right after a post takes only that charge back, and it is posted again")
+    void failedCheckAfterThePost() {
+        chargeOneDollar();
+        failReadsAfterPost = true;
+        chargeOneDollar();
+        assertEquals(1.0, days.spent(SubjectKind.USER, USER, day(DECEMBER)));
+        failReadsAfterPost = false;
+        tombstones.failReads = false;
+        outbox.sweep();
+        outbox.sweep();
+        assertEquals(2.0, days.spent(SubjectKind.USER, USER, day(DECEMBER)));
+    }
+
+    @Test
+    @DisplayName("a removal that fails is recorded without the user id and finished later")
+    void pendingRemoval() {
+        countersDown = true;
+        SpendErasureWriter writer = writer(outbox);
+        SpendCharge daily = SpendCharge.daily(SpendCharge.Target.USER_DAY, USER, day(DECEMBER), DECEMBER, 0.5, 35);
+        SpendCharge other = SpendCharge.daily(SpendCharge.Target.USER_DAY, USER, day(DECEMBER), DECEMBER, 0.25, 35);
+        countersDown = false;
+        List.of(daily, other).forEach(outbox::post);
+        rows.add(daily);
+        assertFalse(SpendErasureWriter.dayRowId(daily).contains(USER));
+
+        writer.removeRow(SpendErasureWriter.dayRowId(daily));
+        writer.removeRow(SpendErasureWriter.outboxRowId(daily));
+
+        assertEquals(0.25, days.spent(SubjectKind.USER, USER, day(DECEMBER)));
+        assertTrue(rows.rows().isEmpty());
+        assertThrows(IllegalArgumentException.class, () -> writer.removeRow("other"));
+    }
+
+    @Test
+    @DisplayName("a row that is gone when its charge has been posted says nothing about an erasure: the user's buckets stay")
+    void missingRowIsNotAnErasure() {
+        chargeOneDollar();
         countersDown = true;
         chargeOneDollar();
         countersDown = false;
-        var erasing = new InMemoryDocumentSpendStore() {
-            @Override
-            public DayPosting addOnce(String chargeId, SubjectKind kind, String subject, long epochDay, double usd, long oldestRetainedDay) {
-                rows.eraseUser(USER);
-                return super.addOnce(chargeId, kind, subject, epochDay, usd, oldestRetainedDay);
-            }
-        };
-        new SpendOutbox(new TenantQuotaService(quotas, new SimpleMeterRegistry(), "default"), erasing, new SpendSinks(List.of()), rows, clock)
-                .sweep();
-        assertTrue(erasing.findBySubject(SubjectKind.USER, USER, 10).isEmpty());
-        assertEquals(1.0, erasing.spent(SubjectKind.TEAM, "team:a", day(DECEMBER)));
+        rowGoneDuringPost = true;
+        outbox.sweep();
+        assertEquals(2.0, days.spent(SubjectKind.USER, USER, day(DECEMBER)));
     }
 }

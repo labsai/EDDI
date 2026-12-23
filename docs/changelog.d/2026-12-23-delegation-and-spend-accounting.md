@@ -12,7 +12,9 @@
   the amount in one step (one document on MongoDB, one transaction on PostgreSQL: new tables `tenant_cost_charges` and
   `document_spend_charges`), so a repeated posting changes nothing.
 - User erasure deletes the user's waiting daily charges and removes the user id from waiting tenant charges; the export
-  lists them.
+  lists them. The outbox is an async erasure writer (`SpendErasureWriter`): a charge that another node holds in memory,
+  or that is being posted while the user is erased, does not bring the user's data back. When the erasure cannot be
+  checked, the charge waits instead of being dropped. Each charge with a user costs a few tombstone reads for this.
 - Docs: [Tenant quotas](../tenant-quotas.md#charges-the-store-could-not-take), [GDPR](../gdpr-compliance.md).
 
 ### Design decisions

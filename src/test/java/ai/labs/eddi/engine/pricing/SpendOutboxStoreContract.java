@@ -68,6 +68,25 @@ public interface SpendOutboxStoreContract {
     }
 
     @Test
+    @DisplayName("erasing one charge deletes a daily one and strips the user from a tenant's; other charges stay")
+    default void eraseCharge() {
+        drain();
+        SpendCharge tenant = tenantCharge("u-1", T0);
+        SpendCharge daily = SpendCharge.daily(Target.USER_DAY, "u-1", 20_810L, T0.plusSeconds(1), 0.25, 35);
+        SpendCharge other = tenantCharge("u-1", T0.plusSeconds(2));
+        List.of(tenant, daily, other).forEach(store()::add);
+
+        store().eraseCharge(tenant.id());
+        store().eraseCharge(daily.id());
+        store().eraseCharge("no-such-charge");
+
+        assertEquals(List.of(other), store().findByUser("u-1", 10));
+        assertEquals(tenant.withoutUser(), store().claimNext(T0, T0.plusSeconds(60)).orElseThrow());
+        assertEquals(other, store().claimNext(T0, T0.plusSeconds(60)).orElseThrow());
+        assertTrue(store().claimNext(T0, T0.plusSeconds(60)).isEmpty());
+    }
+
+    @Test
     @DisplayName("only one caller settles a charge")
     default void settlesOnce() {
         SpendCharge charge = tenantCharge("u-1", T0);
