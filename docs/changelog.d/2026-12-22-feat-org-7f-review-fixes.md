@@ -90,6 +90,9 @@ marked below.
     when the service could not read the conversation's state; the caller still gets the error. A REST
     cancel whose owner check cannot reach the database is refused and changes nothing. It is kept in memory only:
     if the process dies first, recovery restores the pause.
+  - *A new org observer starts without known call sites.* The list of unbound callers is capped at 200 per
+    process, and in a long test run an earlier test could fill it, so that `OrgQuotaKeysTest` heard only of
+    an overflow. `OrgContext.configure`, called once at startup, now clears the list.
   - *Recording a result is retried* for up to about 5 seconds. A call whose result still cannot be recorded
     is reported as "outcome unknown" at the next decision.
   - *The journal is asked before any check that can refuse an approved call.* A call that ran before the pause was

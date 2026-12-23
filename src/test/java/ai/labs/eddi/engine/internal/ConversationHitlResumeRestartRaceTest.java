@@ -796,15 +796,22 @@ class ConversationHitlResumeRestartRaceTest {
         assertFalse(history.contains(ConversationState.AWAITING_HUMAN), history.toString());
     }
 
-    @Test
-    @DisplayName("an approver's cancel that cannot read the state does not touch the running resume")
-    void aFailedPausedOnlyCancelStopsNothing() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    @DisplayName("an approver's cancel that cannot read the state, and a cancel refused for its org, do not touch the running resume")
+    void aFailedPausedOnlyOrRefusedCancelStopsNothing(boolean refused) throws Exception {
         statefulStore();
         var live = new AtomicReference<IConversationMemory>();
         stubPipeline((memory, renderer) -> {
             live.set(memory);
-            doThrow(OUTAGE).when(conversationMemoryStore).getConversationState(CONVERSATION_ID);
-            assertThrows(RuntimeException.class, () -> conversationService.cancelPausedConversation(CONVERSATION_ID, "approver"));
+            doThrow(refused ? OrgCollisionException.refused("fixture") : OUTAGE).when(conversationMemoryStore).getConversationState(CONVERSATION_ID);
+            assertThrows(RuntimeException.class, () -> {
+                if (refused) {
+                    conversationService.cancelConversation(CONVERSATION_ID, ControlSignal.CANCEL_GRACEFUL, "user");
+                } else {
+                    conversationService.cancelPausedConversation(CONVERSATION_ID, "approver");
+                }
+            });
         });
         conversationService.resumeConversation(CONVERSATION_ID, timeoutDecision(), mock(ConversationResponseHandler.class));
 

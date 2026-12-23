@@ -76,6 +76,7 @@ import ai.labs.eddi.engine.security.SendOutGrant;
 import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.model.PendingApprovalSummary;
 import ai.labs.eddi.engine.org.OrgPropagation;
+import ai.labs.eddi.engine.org.OrgSecurityException;
 import io.micrometer.core.instrument.Counter;
 import io.quarkus.security.ForbiddenException;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -370,6 +371,9 @@ class ConversationHitlService {
         ConversationState currentState;
         try {
             currentState = conversationMemoryStore.getConversationState(conversationId);
+        } catch (OrgSecurityException e) {
+            // A refused caller cancels nothing.
+            throw e;
         } catch (RuntimeException e) {
             // Not confirmed, but a turn of this node must not go on, or get its pause
             // back, because the store could not be asked.
