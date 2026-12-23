@@ -20,6 +20,8 @@ import ai.labs.eddi.engine.lifecycle.IConversation;
 import ai.labs.eddi.engine.lifecycle.IConversation.IConversationOutputRenderer;
 import ai.labs.eddi.engine.memory.ConversationMemory;
 import ai.labs.eddi.engine.memory.IConversationMemory;
+import ai.labs.eddi.engine.api.IConversationService;
+import ai.labs.eddi.engine.lifecycle.model.ControlSignal;
 import ai.labs.eddi.engine.memory.IConversationMemoryStore;
 import ai.labs.eddi.engine.memory.IConversationMemoryStore.StateAndRevision;
 import ai.labs.eddi.engine.memory.MemoryKeys;
@@ -444,6 +446,26 @@ class ConversationServiceContinuationTest {
 
             verify(conversation, never()).say(anyString(), any());
             verify(conversationMemoryStore, never()).storeConversationMemorySnapshot(any());
+        }
+
+        @Test
+        @DisplayName("the withdrawal is asked for only once the turn is registered, where a cancel looks again")
+        void askedOnceRegistered() throws Exception {
+            var input = continuationInput(1);
+            input.setContinuationArm(new ContinuationArm(5L, "schedule-1", "decision-1"));
+            say(input);
+            var cancelled = new AtomicReference<IConversationService.CancelOutcome>();
+            doAnswer(inv -> {
+                // The cancel reaches the conversation in the very moment of the check.
+                if (cancelled.get() == null) {
+                    cancelled.set(conversationService.cancelConversation(CONVERSATION_ID, ControlSignal.CANCEL_GRACEFUL, "owner"));
+                }
+                return null;
+            }).when(conversationMemoryStore).readContinuationWithdrawal(CONVERSATION_ID);
+            runQueuedTurns(1);
+
+            assertEquals(IConversationService.CancelOutcome.CANCELLED, cancelled.get(), "the cancel finds the turn");
+            assertTrue(builtOver.getLast().isCancelled());
         }
 
         @Test

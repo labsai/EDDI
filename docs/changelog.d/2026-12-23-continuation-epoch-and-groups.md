@@ -14,6 +14,9 @@ write and enable the schedule again; the job then carried on although the cancel
   their turn loaded; a lower one than the stored epoch is withdrawn.
 - **A turn takes the epoch over when it starts,** not when it was admitted, so a message that was queued while an
   earlier turn was cancelled keeps the job it starts. A cancel that lands while the turn runs still outdates it.
+- **A continuation turn that starts during the cancel** is stopped as well: the turn asks for the withdrawal once it is
+  registered, and the cancel looks for a registered turn again once the withdrawal is written. Only a turn whose own
+  continuation was withdrawn is stopped, and only on the node that takes the cancel.
 - **Every write keeps it.** The full replace, the replace guarded by the state and the append keep the stored
   withdrawal and leave out a pending decision it covers. The write itself succeeds: a cancel moves neither the revision
   nor the fence, so it never fails a turn in flight.

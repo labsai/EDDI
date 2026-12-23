@@ -261,7 +261,9 @@ stored one is withdrawn, whoever holds a copy of it:
   behind, or that two overlapping recoveries wrote after the cancel, runs nothing.
 
 A message that runs after the cancel, also one that was already waiting in the queue, takes over the new epoch, and a
-job it starts continues as usual. A decision withdrawn on
+job it starts continues as usual. A continuation turn that starts on the same node just while the cancel is being
+applied is stopped too; one that starts on *another* node in that moment may still run once, without its own
+continuation. A decision withdrawn on
 its own (a turn that lost its lease) and anything written before 6.8, which carries no epoch, is remembered by id
 instead, the latest 32 per conversation.
 
