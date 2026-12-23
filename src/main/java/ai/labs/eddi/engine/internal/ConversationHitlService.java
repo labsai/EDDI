@@ -2822,8 +2822,12 @@ class ConversationHitlService {
                 attemptSettlement(owed, 0);
                 return;
             } catch (Exception e) {
-                LOGGER.errorf(e, "Failed to %s after failed resume: %s", owed.cancelRequested() ? "record the cancel" : "restore pause",
-                        sanitize(owed.conversationId));
+                String conversationId = owed.conversationId;
+                if (owed.cancelRequested()) {
+                    LOGGER.errorf(e, "Failed to record the cancel after failed resume: %s", sanitize(conversationId));
+                } else {
+                    LOGGER.errorf(e, "Failed to restore pause after failed resume: %s", sanitize(conversationId));
+                }
             }
         }
         deferPauseRestore(owed, 0);
