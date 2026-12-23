@@ -568,6 +568,22 @@ class EmailChannelSupportTest {
     }
 
     @Test
+    @DisplayName("the pseudonym is that of the address as it is compared")
+    @SuppressWarnings("unchecked")
+    void clearSuppressionPseudonymOfTheSameAddress() {
+        String kelvinSign = Character.toString(0x212A);
+        GdprPseudonymizer pseudonymizer = mock(GdprPseudonymizer.class);
+        Instance<GdprPseudonymizer> pseudonymizers = mock(Instance.class);
+        when(pseudonymizers.isResolvable()).thenReturn(true);
+        when(pseudonymizers.get()).thenReturn(pseudonymizer);
+        support.pseudonymizer = pseudonymizers;
+
+        support.clearSuppression("int-1", kelvinSign + "IM@Example.com");
+
+        verify(pseudonymizer).pseudonymFor(kelvinSign + "im@example.com");
+    }
+
+    @Test
     @DisplayName("without a pseudonymizer the clear-suppression log line names no address at all")
     void clearSuppressionLogsNoAddressWithoutPseudonymizer() {
         when(suppressions.remove("int-1", "alice@example.com")).thenReturn(false);

@@ -127,7 +127,8 @@ class OpenAiCompatibleEndpointCapabilitiesTest {
                 throw new IllegalStateException("store down");
             });
             assertNull(resolve(TYPE, null, failed, false));
-            // Any other type is returned untouched, resolver never consulted.
+            // For any other type only modelName is resolved, and it holds no reference
+            // here.
             assertSame(p, OpenAiCompatibleEndpoint.withResolvedFlags("openai", p, v -> {
                 throw new AssertionError("not called");
             }));

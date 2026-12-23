@@ -239,7 +239,10 @@ public class DocumentProcessing {
         if (rootRef == null || rootRef.isBlank()) {
             return Optional.empty();
         }
-        return service.statusOfRoot(rootRef).stream().filter(job -> job.stages().contains(Stage.STRUCTURE)).findFirst();
+        // An index job reads the structure too, but its failure is the index's, never
+        // the document's: it never stands for the reading job.
+        return service.statusOfRoot(rootRef).stream().filter(job -> job.stages().contains(Stage.STRUCTURE) && !job.stages().contains(Stage.INDEX))
+                .findFirst();
     }
 
     /** A job's status in one sentence. */

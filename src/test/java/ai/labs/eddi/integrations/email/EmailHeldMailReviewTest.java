@@ -6,6 +6,7 @@ package ai.labs.eddi.integrations.email;
 
 import ai.labs.eddi.configs.channels.model.EmailChannelSettings;
 import ai.labs.eddi.engine.mail.MimeMessageParser;
+import ai.labs.eddi.engine.mail.MailLimits;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.Direction;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.Kind;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.LedgerEntry;
@@ -18,6 +19,7 @@ import ai.labs.eddi.modules.ingestion.HtmlToMarkdownConverter;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -117,6 +119,28 @@ class EmailHeldMailReviewTest {
         assertTrue(preview.textTruncated());
         assertEquals(List.of(mail.messageId() + "|" + row.contentHash()), asked, "asked for exactly the held mail");
         assertTrue(preview.item().runAndAllowOffered());
+    }
+
+    @Test
+    @DisplayName("the preview reads as much of the mail as a turn does: up to the configured limits")
+    void previewWithinTheConfiguredLimits() throws Exception {
+        for (boolean html : new boolean[]{false, true}) {
+            EmailTestMail mail = EmailTestMail.mail().from("stranger@partner.com").body((html ? "<p>" : "") + "first " + "x".repeat(500) + " last");
+            byte[] raw = new String(mail.bytes(), StandardCharsets.UTF_8).replace("text/plain", html ? "text/html" : "text/plain")
+                    .getBytes(StandardCharsets.UTF_8);
+            LedgerEntry row = held(raw, mail.messageId());
+            answer = new MailTransport.FoundMessage(raw, Instant.now(), "imap:EDDI/Held:1:1");
+            var configuration = EmailInboundProcessorTest.integration(Map.of());
+
+            assertTrue(review.preview(EmailInboundProcessorTest.INTEGRATION, configuration, row).text().endsWith(" last"));
+
+            review.maxHtmlCharacters = html ? 100 : MailLimits.DEFAULT_MAX_HTML_CHARACTERS;
+            review.maxPlainCharacters = html ? MailLimits.DEFAULT_MAX_PLAIN_CHARACTERS : 100;
+            var preview = review.preview(EmailInboundProcessorTest.INTEGRATION, configuration, row);
+
+            assertTrue(preview.text().startsWith("first x") && preview.text().length() <= 100, preview.text());
+            assertTrue(preview.textTruncated(), "cut at the configured limit, html=" + html);
+        }
     }
 
     @Test

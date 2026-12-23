@@ -418,7 +418,7 @@ A run record (`GET /agenttests/runs/{runId}`):
 {
   "id": "…", "suiteId": "…", "suiteVersion": 3, "agentId": "…", "agentVersion": 7,
   "status": "FAILED", "startedBy": "alice", "durationMs": 4120, "totalCostUsd": 0.0132,
-  "maxCostPerRun": 1.0, "costCeilingReached": false, "models": ["gpt-4o-mini"],
+  "maxCostPerRun": 1.0, "costCeilingReached": false, "models": ["gpt-6-luna"],
   "casesTotal": 1, "casesPassed": 0, "casesFailed": 1,
   "cases": [ {
     "name": "greeting then availability", "repetitions": 1, "passRate": 1.0, "passedRepetitions": 0, "passed": false,

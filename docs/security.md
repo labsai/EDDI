@@ -1190,9 +1190,10 @@ For Angus Mail, `angusProperties(endpoint)` installs the pinned factory for both
 its own), requires STARTTLS where it is used, and keeps `ssl.checkserveridentity` on. Callers add only their
 authentication settings, never `*.ssl.trust`, socket-factory, proxy or SOCKS properties.
 
-The mail core it serves (`engine/mail`) treats every message as untrusted: size, header, nesting, part and
-attachment limits are enforced before the work they bound, executables never carry content, archives are never
-expanded, HTML is converted with hidden content removed (`display:none`, `hidden`, zero opacity, zero-size or
+The mail core it serves (`engine/mail`) treats every message as untrusted: size, header (the message's own block,
+each MIME part's and all parts' together), nesting, part and attachment limits are enforced before the work they
+bound, a parse that fails halfway refuses the message instead of reaching the caller as an unexpected error, executables never carry content,
+archives are never expanded, HTML is converted with hidden content removed (`display:none`, `hidden`, zero opacity, zero-size or
 transparent text, text the colour of its background, off-screen positioning, comments, and `<style>` hiding
 rules, including those inside `@layer`, `@supports` and screen-wide `@media` blocks but not those behind a media
 feature such as `(max-width:600px)`, where responsive mail hides its alternate copy — `HiddenContentFilter` in
@@ -1200,7 +1201,18 @@ mail mode; web and file ingestion use its conservative page mode, which keeps
 script-revealed content and drops only comments, 1px text, transparent text and explicitly same-coloured text),
 a `multipart/alternative` whose plain and HTML parts say different things is flagged `ALTERNATIVES_DIVERGE`, and
 the plain-text renderer refuses any header value containing a line break. Every one of these passes is linear in
-the input — style blocks are read by a single forward scan, never by a backtracking regular expression.
+the input — style blocks are read by a single forward scan, never by a backtracking regular expression, folded
+headers are unfolded in one pass, Outlook's quoted header block is found by one scan for its labels, hidden elements
+are removed together, and a long address list is read in one pass with the entries the mail library finds in a short
+one, up to 2,000 for `To`, 2,000 for `Cc` and 50 for `Reply-To` (each on its own, so one header cannot use up what
+another needs); a message with more is flagged `ADDRESS_LIST_TRUNCATED`. Plain text is cut at
+`eddi.email.max-plain-characters` (a million; all text parts together, flagged `TEXT_TRUNCATED`) before it is split
+into lines or words, as the HTML is cut at `eddi.email.max-html-characters` before it is parsed. Addresses are
+compared in lower case, in every script, and a letter outside ASCII never becomes an ASCII one. A file name is read as
+mail programs read it: without the quotes it needs up to the next semicolon (`filename=My File.pdf`), and in quotes up
+to the closing one, whatever follows. An executable is recognised by the ending of that name, by the declared type or
+by the first bytes of its content. Two kinds of `Content-Type` must be well-formed all the same: a multipart type, and
+one that makes the message itself an enclosed message. The signature check below reads them the same way.
 
 ---
 
@@ -1366,7 +1378,7 @@ Object streams fall under the same cap, before their header is read. PDFBox read
 
 `BoundedPdfLoader` also refuses a file that chains more than **1,000** cross-reference sections through `/Prev`: a genuine file has one per incremental save, and each section costs heap even when it holds no entry. The structure reader, the slice builder and every window of a large PDF read from disk (`PdfWindowReader`) parse through the same loader and check after reading for a refusal PDFBox swallowed, so no reader of an untrusted PDF calls `Loader.loadPDF` directly.
 
-One path is bounded by the file's size rather than by this cap: when a damaged file is repaired leniently, PDFBox first collects the `N 0 obj` markers it finds by scanning the file in maps of its own, and only then hands them to the resolver. A file packed with tiny objects can therefore cost a multiple of its own size before it is refused, which the upload size limit bounds.
+PDFBox's lenient repair is held to the same cap. The repair scans the whole file for `N 0 obj` markers and keeps what it finds in maps of its own before it hands anything to the resolver, and it runs not only for a broken table: an intact file triggers it as soon as a page names an object the table lacks, after the resolver is gone, so that path was never refused at all. Before a lenient parse, `BoundedPdfLoader` counts in one pass the markers that scan could store an entry for: `obj` after whitespace for its object map and, counted apart, `xref` after whitespace and `/XRef` for its lists of table offsets. A file with more than 500,000 of either is refused. The repair also adds the objects that object streams list to its map. Those have no marker and are held by the separate `/N` total, so that map can reach about twice the cap, not more. Most files have no more markers than table entries and are unaffected, but a file can have more: old object bodies no table lists any longer, an embedded PDF stored uncompressed, or a stray `obj` in uncompressed content. Such a file is refused past 500,000 markers even if its table is small. In a standalone measurement, a 20 MB file of markers behind one dangling reference used to load and hold about 150 MB; it is now refused in under 0.1 s. A file just under the cap still loads: a full rebuild of about 480,000 objects holds about 170 MB, which fits a 256 MB heap with little room and is what the cap itself allows.
 
 ---
 
@@ -1507,7 +1519,7 @@ Tool Call ──▶ Rate Limiter ──▶ Cache Check ──▶ Execute Tool �
       "enforceBudget": true,
       "parameters": {
         "apiKey": "...",
-        "modelName": "gpt-4o",
+        "modelName": "gpt-6.2-sol",
         "systemMessage": "You are a helpful assistant."
       }
     }

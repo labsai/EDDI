@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.runtime;
 
+import java.util.Arrays;
 import java.util.IdentityHashMap;
 import java.util.function.UnaryOperator;
 
@@ -28,7 +29,7 @@ import java.util.function.UnaryOperator;
  * Not serializable-compatible with the original by design: it exists to be
  * printed, not to be caught.
  */
-final class RedactedThrowable extends Throwable {
+public final class RedactedThrowable extends Throwable {
 
     private static final long serialVersionUID = 1L;
 
@@ -59,25 +60,39 @@ final class RedactedThrowable extends Throwable {
      * attached where it is first reached.
      *
      * @param rewriteMessage
-     *            applied to each non-null message; must tolerate any string and
-     *            must not return null for a non-null input
+     *            applied to each non-null message; must tolerate any string; null
+     *            leaves the message out
      */
     static Throwable of(Throwable original, UnaryOperator<String> rewriteMessage) {
-        return copy(original, rewriteMessage, new IdentityHashMap<>());
+        return copy(original, rewriteMessage, Integer.MAX_VALUE, new IdentityHashMap<>());
     }
 
-    private static Throwable copy(Throwable original, UnaryOperator<String> rewriteMessage,
+    /**
+     * A copy of {@code original} for a log line that must not repeat what was being
+     * read: types and stack traces only, of the exception, its causes and its
+     * suppressed exceptions. A message often quotes the input.
+     *
+     * @param maxFrames
+     *            stack frames kept of each, from the top; a stack overflow has a
+     *            thousand
+     */
+    public static Throwable withoutMessages(Throwable original, int maxFrames) {
+        return copy(original, _ -> null, maxFrames, new IdentityHashMap<>());
+    }
+
+    private static Throwable copy(Throwable original, UnaryOperator<String> rewriteMessage, int maxFrames,
                                   IdentityHashMap<Throwable, Boolean> seen) {
         if (original == null || seen.put(original, Boolean.TRUE) != null) {
             return null;
         }
         String message = original.getMessage();
         String rewritten = message == null ? null : rewriteMessage.apply(message);
-        var copy = new RedactedThrowable(original.getClass().getName(), rewritten,
-                copy(original.getCause(), rewriteMessage, seen));
-        copy.setStackTrace(original.getStackTrace());
+        String typeName = original instanceof RedactedThrowable redacted ? redacted.originalTypeName : original.getClass().getName();
+        var copy = new RedactedThrowable(typeName, rewritten, copy(original.getCause(), rewriteMessage, maxFrames, seen));
+        StackTraceElement[] frames = original.getStackTrace();
+        copy.setStackTrace(frames.length > maxFrames ? Arrays.copyOf(frames, maxFrames) : frames);
         for (Throwable suppressed : original.getSuppressed()) {
-            Throwable suppressedCopy = copy(suppressed, rewriteMessage, seen);
+            Throwable suppressedCopy = copy(suppressed, rewriteMessage, maxFrames, seen);
             if (suppressedCopy != null) {
                 copy.addSuppressed(suppressedCopy);
             }

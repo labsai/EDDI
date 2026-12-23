@@ -87,6 +87,38 @@ class MultimodalEmbeddingModelTest {
     }
 
     @Test
+    @DisplayName("each answered request is reported as it returns, also when a later one fails or is answered wrongly")
+    void answeredRequestsAreReported() throws Exception {
+        List<MediaSegment> two = List.of(image(), image());
+        List<Integer> answered = new ArrayList<>();
+        for (boolean fails : new boolean[]{true, false}) {
+            answered.clear();
+            int[] calls = {0};
+            EmbeddingModel secondGoesWrong = new EmbeddingModel() {
+                @Override
+                public EmbeddingResponse embed(EmbeddingRequest request) {
+                    boolean second = ++calls[0] == 2;
+                    if (second && fails) {
+                        throw new IllegalStateException("connection reset");
+                    }
+                    return EmbeddingResponse.builder()
+                            .embeddings(second ? List.of() : List.of(Embedding.from(new float[]{0.5f}))).build();
+                }
+
+                @Override
+                public Set<ContentType> supportedContentTypes() {
+                    return Set.of(ContentType.IMAGE);
+                }
+            };
+            var model = MultimodalEmbeddingModel.over(secondGoesWrong, answered::add);
+
+            assertThrows(IllegalStateException.class, () -> model.embedMedia(two));
+
+            assertEquals(fails ? List.of(1) : List.of(1, 1), answered);
+        }
+    }
+
+    @Test
     @DisplayName("an image request goes through the ingestion throttle: a 429 is waited out and repeated")
     void throttled() throws Exception {
         ImageModel delegate = new ImageModel(true, 1);

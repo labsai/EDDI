@@ -469,6 +469,35 @@ class PostgresUserMemoryStoreTest extends PostgresTestBase {
         }
 
         @Test
+        @DisplayName("most_accessed — entries that are both most accessed and most recent do not shorten the window")
+        void mostAccessedRefillsTheRecencySlotsWhenBothRankingsOverlap() throws Exception {
+            // entry_0 and entry_1 top both rankings; of the rest, entry_11 and entry_10
+            // are the most recent and the least accessed.
+            store.countEntries("user1"); // force schema creation before raw SQL
+            for (int i = 0; i < 12; i++) {
+                insertRow("user1", "entry_" + i, "agentA", 100 - i, i < 2 ? 10 + i : 1000 - 10 * i);
+            }
+
+            List<UserMemoryEntry> recalled = store.getVisibleEntries("user1", "agentA", null, "most_accessed", 10);
+
+            // 8 by access count, then the 2 most recent of the OTHERS
+            List<String> expected = List.of("entry_0", "entry_1", "entry_2", "entry_3", "entry_4", "entry_5", "entry_6", "entry_7", "entry_11",
+                    "entry_10");
+            assertEquals(expected, recalled.stream().map(UserMemoryEntry::key).toList());
+            assertEquals(101, accessCount("user1", "entry_0"), "an entry in both rankings is counted once");
+            assertEquals(90, accessCount("user1", "entry_11"), "an entry that refilled the window is counted");
+            assertEquals(92, accessCount("user1", "entry_8"), "an entry that was NOT recalled must not be incremented");
+
+            // The longest bind list: groups and a verifying reader. The ranking of the
+            // first eight is unchanged by the increments above.
+            assertEquals(expected, store.getVisibleEntriesForVerifyingReader("user1", "agentA", List.of("g1", "g2"), "most_accessed", 10).stream()
+                    .map(UserMemoryEntry::key).toList());
+
+            assertEquals(12, store.getVisibleEntries("user1", "agentA", null, "most_accessed", 50).size(), "a window larger than the store");
+            assertEquals(12, store.getVisibleEntries("user1", "agentA", null, "most_accessed", 0).size(), "no limit");
+        }
+
+        @Test
         @DisplayName("G5 — access_count is indexed so most_accessed is not a full scan + sort")
         void accessCountIsIndexed() throws Exception {
             store.countEntries("user1"); // force schema creation

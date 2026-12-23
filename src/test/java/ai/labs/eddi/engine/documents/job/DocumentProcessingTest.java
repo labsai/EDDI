@@ -70,6 +70,14 @@ class DocumentProcessingTest {
     }
 
     @Test
+    void aFailedIndexJobNeverStandsForTheReadingJob() {
+        // WP-6.2: an index job reads the structure too, but its failure is the index's.
+        when(jobs.statusOfRoot(ROOT)).thenReturn(List.of(job(State.FAILED, List.of(Stage.OUTLINE, Stage.STRUCTURE, Stage.INDEX), "x")));
+
+        assertEquals(Phase.NOT_STARTED, processing.status(ROOT).phase());
+    }
+
+    @Test
     void aFailedJobIsReportedAndNeverReopened() {
         when(jobs.statusOfRoot(ROOT)).thenReturn(List.of(job(State.FAILED, DocumentProcessing.STAGES, DocumentJob.REASON_ATTEMPTS_EXHAUSTED)));
 

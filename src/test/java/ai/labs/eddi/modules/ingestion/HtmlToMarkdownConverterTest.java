@@ -8,6 +8,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -659,5 +661,28 @@ class HtmlToMarkdownConverterTest {
         String result = converter.convert(html, "https://example.com");
 
         assertTrue(result.contains("Line 1\nLine 2"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"<progress value=1 max=2>half done</progress>", "<meter value=0.5>half full</meter>",
+            "<input list=l><datalist id=l>Pick one<option>half</option></datalist>"})
+    @DisplayName("what a browser shows as a control only is not read as text, in a page and in a mail")
+    void controlsWithFallbackText(String control) {
+        String html = "<body><p>Before</p>" + control + "<p>After</p></body>";
+
+        assertEquals("Before\n\nAfter", converter.convert(html, null));
+        assertEquals("Before\n\nAfter", converter.convertMail(html, 0));
+    }
+
+    // === Blank-line collapsing ===
+
+    @ParameterizedTest(name = "{0} line breaks")
+    @ValueSource(ints = {3, 1_500, 100_000})
+    @DisplayName("a run of line breaks of any length collapses to one blank line")
+    void collapsesLineBreakRuns(int count) {
+        String html = "x" + "<br>".repeat(count) + "y";
+
+        assertEquals("x\n\ny", converter.convert(html, null));
+        assertEquals("x\n\ny", converter.convertMail(html, Integer.MAX_VALUE));
     }
 }

@@ -839,8 +839,8 @@ public record EmailChannelSettings(
         if (at <= 0 || candidateAt <= 0 || !candidate.substring(candidateAt).equalsIgnoreCase(base.substring(at))) {
             return false;
         }
-        String local = base.substring(0, at).toLowerCase(Locale.ROOT);
-        String candidateLocal = candidate.substring(0, candidateAt).toLowerCase(Locale.ROOT);
+        String local = AddressNormalizer.lowerCase(base.substring(0, at));
+        String candidateLocal = AddressNormalizer.lowerCase(candidate.substring(0, candidateAt));
         return candidateLocal.startsWith(local + "+") && candidateLocal.length() > local.length() + 1;
     }
 
