@@ -8,6 +8,7 @@ import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.groups.IGroupConversationStore;
 import ai.labs.eddi.configs.hitl.HitlTimeoutPolicy;
 import ai.labs.eddi.configs.properties.IUserMemoryStore;
+import ai.labs.eddi.datastore.IResourceStore.ResourceStoreException;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
 import ai.labs.eddi.engine.api.IGroupConversationService;
 import ai.labs.eddi.engine.audit.AuditLedgerService;
@@ -74,8 +75,10 @@ import java.util.Optional;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
@@ -170,12 +173,18 @@ class ConversationHitlResumeRestartRaceTest {
         lenient().when(runtime.submitCallable(any(Callable.class), any(IRuntime.IFinishedExecution.class), any())).thenAnswer(invocation -> {
             Callable<Object> callable = invocation.getArgument(0);
             IRuntime.IFinishedExecution<Object> listener = invocation.getArgument(1);
+            Object result;
             try {
-                Object result = callable.call();
-                listener.onComplete(result);
-                return CompletableFuture.completedFuture(result);
+                result = callable.call();
             } catch (Exception e) {
                 listener.onFailure(e);
+                return CompletableFuture.failedFuture(e);
+            }
+            try {
+                listener.onComplete(result);
+                return CompletableFuture.completedFuture(result);
+            } catch (RuntimeException e) {
+                // As BaseRuntime: a failing completion never reaches onFailure.
                 return CompletableFuture.failedFuture(e);
             }
         });
@@ -873,6 +882,233 @@ class ConversationHitlResumeRestartRaceTest {
 
         assertTrue(deferred.isEmpty());
         assertFalse(conversationService.mayHaveLiveTurn(CONVERSATION_ID), "visible to the sweep");
+    }
+
+    // ─── the store fails under the resume's final write ───
+
+    /** The resumed turn finished and rendered its answer; the store is gone. */
+    private void stubFinishedTurn(ConversationState outcome, Pipeline atTheEnd) throws Exception {
+        stubPipeline((memory, renderer) -> {
+            memory.setConversationState(outcome);
+            if (outcome == ConversationState.AWAITING_HUMAN) {
+                memory.setHitlPausedAt(PAUSED_AT.plusSeconds(30));
+            }
+            storeDown.set(true);
+            atTheEnd.run(memory, renderer);
+            renderer.renderOutput(memory);
+        });
+    }
+
+    private void theFinalWriteThrows(Throwable failure) throws Exception {
+        doThrow(failure).when(conversationMemoryStore).storeConversationMemorySnapshotIfState(any(), any());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"false, false, READY", "false, true, READY", "true, false, READY", "true, true, READY", "false, false, AWAITING_HUMAN",
+            "false, false, ENDED", "false, false, ERROR"})
+    @DisplayName("an outage at the final write that also loses the ERROR: the pause comes back with its timeout, on a cluster under the fence")
+    void anOutageAtTheFinalWriteRestoresThePause(boolean fenced, boolean checked, ConversationState outcome) throws Exception {
+        statefulStore();
+        if (checked) {
+            theFinalWriteThrows(new ResourceStoreException("down", OUTAGE));
+        }
+        stubFinishedTurn(outcome, (memory, renderer) -> {
+        });
+        var handler = mock(ConversationResponseHandler.class);
+        conversationService.resumeConversation(CONVERSATION_ID, timeoutDecision(), handler);
+
+        (fenced ? fencedResume() : submittedResume()).call();
+
+        assertEquals(ConversationState.IN_PROGRESS, stored.get());
+        assertEquals(1, notApplied("store_failed"));
+        verify(handler, never()).onSkipped(any());
+        verify(scheduleStore, never()).createSchedule(any());
+        storeDown.set(false);
+        runDeferred();
+
+        assertEquals(List.of(ConversationState.IN_PROGRESS, ConversationState.AWAITING_HUMAN), history);
+        assertTrue(deferred.isEmpty());
+        ArgumentCaptor<ScheduleConfiguration> armed = ArgumentCaptor.captor();
+        verify(scheduleStore).createSchedule(armed.capture());
+        assertEquals("AUTO_REJECT", armed.getValue().getMetadata().get("policy"));
+        assertEquals(HitlDecision.pauseIdOf(PAUSED_AT), armed.getValue().getMetadata().get("pauseId"));
+        assertEquals(1, armed.getValue().getMetadata().get(ConversationHitlService.METADATA_UNAPPLIED_KEY));
+        if (fenced) {
+            verify(conversationMemoryStore, atLeastOnce()).compareAndSetStateFenced(CONVERSATION_ID, ConversationState.IN_PROGRESS,
+                    ConversationState.AWAITING_HUMAN, 7L);
+            verify(conversationMemoryStore, never()).compareAndSetState(CONVERSATION_ID, ConversationState.IN_PROGRESS,
+                    ConversationState.AWAITING_HUMAN);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    @DisplayName("an ERROR that could be recorded after the failed write stays ERROR, and the decision is not counted as not applied")
+    void aRecordedErrorIsKept(boolean checked) throws Exception {
+        statefulStore();
+        theFinalWriteThrows(checked ? new ResourceStoreException("too large") : OUTAGE);
+        stubFinishedTurn(ConversationState.READY, (memory, renderer) -> storeDown.set(false));
+        conversationService.resumeConversation(CONVERSATION_ID, timeoutDecision(), mock(ConversationResponseHandler.class));
+
+        submittedResume().call();
+
+        assertEquals(List.of(ConversationState.IN_PROGRESS, ConversationState.ERROR), history);
+        assertTrue(deferred.isEmpty());
+        assertEquals(0, notApplied("store_failed"));
+        verify(scheduleStore, never()).createSchedule(any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"READY", "AWAITING_HUMAN", "ENDED"})
+    @DisplayName("the write landed although it threw, or an end won: the retry leaves the stored state alone")
+    void aWriteThatLandedStands(ConversationState landed) throws Exception {
+        statefulStore();
+        doAnswer(inv -> {
+            stored.set(landed);
+            throw OUTAGE;
+        }).when(conversationMemoryStore).storeConversationMemorySnapshotIfState(any(), any());
+        stubFinishedTurn(landed, (memory, renderer) -> {
+        });
+        conversationService.resumeConversation(CONVERSATION_ID, timeoutDecision(), mock(ConversationResponseHandler.class));
+        submittedResume().call();
+        storeDown.set(false);
+
+        runDeferred();
+
+        assertEquals(landed, stored.get());
+        assertTrue(deferred.isEmpty());
+        verify(scheduleStore, never()).createSchedule(any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    @DisplayName("a cancel wins over the pause owed after a failed final write, during the write and before the retry")
+    void aCancelWinsAfterAFailedFinalWrite(boolean duringTheWrite) throws Exception {
+        statefulStore();
+        var live = new AtomicReference<IConversationMemory>();
+        stubFinishedTurn(ConversationState.READY, (memory, renderer) -> live.set(memory));
+        if (duringTheWrite) {
+            doAnswer(inv -> {
+                live.get().setCancelled(true);
+                throw OUTAGE;
+            }).when(conversationMemoryStore).storeConversationMemorySnapshotIfState(any(), any());
+        }
+        conversationService.resumeConversation(CONVERSATION_ID, timeoutDecision(), mock(ConversationResponseHandler.class));
+        submittedResume().call();
+        if (!duringTheWrite) {
+            assertEquals(CancelOutcome.CANCELLED, conversationService.cancelLocalTurn(CONVERSATION_ID, live.get(), "user"));
+        }
+        storeDown.set(false);
+
+        runDeferred();
+
+        assertEquals(List.of(ConversationState.IN_PROGRESS, ConversationState.EXECUTION_INTERRUPTED), history);
+        verify(scheduleStore, never()).createSchedule(any());
+    }
+
+    @Test
+    @DisplayName("the time limit runs out during the final write: the pause is put back once that write has failed")
+    void theTimeLimitDuringTheFinalWrite() throws Exception {
+        statefulStore();
+        var writing = new CountDownLatch(1);
+        doAnswer(inv -> {
+            writing.countDown();
+            try {
+                new CountDownLatch(1).await();
+            } catch (InterruptedException e) {
+                // The write takes a moment to notice, longer than the waiting task needs to
+                // look.
+                Thread.sleep(300);
+            }
+            throw OUTAGE;
+        }).when(conversationMemoryStore).storeConversationMemorySnapshotIfState(any(), any());
+        stubFinishedTurn(ConversationState.READY, (memory, renderer) -> {
+        });
+        when(runtime.submitCallable(any(Callable.class), any(IRuntime.IFinishedExecution.class), any())).thenAnswer(inv -> {
+            Callable<Object> body = inv.getArgument(0);
+            IRuntime.IFinishedExecution<Object> listener = inv.getArgument(1);
+            var turn = new FutureTask<>(() -> {
+                Object result = body.call();
+                listener.onComplete(result);
+                return result;
+            });
+            Thread.ofPlatform().daemon().start(turn);
+            return new FutureTask<Object>(() -> null) {
+                @Override
+                public Object get(long timeout, TimeUnit unit) throws InterruptedException, TimeoutException {
+                    assertTrue(writing.await(10, TimeUnit.SECONDS));
+                    throw new TimeoutException();
+                }
+
+                @Override
+                public boolean cancel(boolean mayInterruptIfRunning) {
+                    return turn.cancel(mayInterruptIfRunning);
+                }
+            };
+        });
+        conversationService.resumeConversation(CONVERSATION_ID, timeoutDecision(), mock(ConversationResponseHandler.class));
+
+        submittedResume().call();
+        storeDown.set(false);
+        runDeferred();
+
+        assertEquals(List.of(ConversationState.IN_PROGRESS, ConversationState.AWAITING_HUMAN), history);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    @DisplayName("a second cancel that is stored settles the first: a decision on the next pause is accepted before the retry is due")
+    void aConfirmedCancelSettlesTheOwedOne(boolean pausedOnly) throws Exception {
+        statefulStore();
+        stubOutage((memory, renderer) -> memory.setCancelled(true));
+        conversationService.resumeConversation(CONVERSATION_ID, timeoutDecision(), mock(ConversationResponseHandler.class));
+        submittedResume().call();
+        assertEquals(1, deferred.size());
+        storeDown.set(false);
+        if (pausedOnly) {
+            // A recovery pass of another node reopened the pause.
+            stored.set(ConversationState.AWAITING_HUMAN);
+            assertEquals(CancelOutcome.CANCELLED, conversationService.cancelPausedConversation(CONVERSATION_ID, "approver"));
+        } else {
+            assertEquals(CancelOutcome.CANCELLED,
+                    conversationService.cancelConversation(CONVERSATION_ID, ControlSignal.CANCEL_GRACEFUL, "user"));
+        }
+        assertEquals(ConversationState.EXECUTION_INTERRUPTED, stored.get());
+        assertFalse(conversationService.mayHaveLiveTurn(CONVERSATION_ID));
+
+        stored.set(ConversationState.AWAITING_HUMAN);
+        conversationService.resumeConversation(CONVERSATION_ID, timeoutDecision(), null);
+        assertEquals(ConversationState.IN_PROGRESS, stored.get());
+        runDeferred();
+
+        assertEquals(ConversationState.IN_PROGRESS, stored.get(), "the old retry leaves the new resume alone");
+    }
+
+    @Test
+    @DisplayName("a cancel stored while a retry is under way settles it as well, though the failing retry had put its entry back")
+    void aConfirmedCancelDuringTheRetrySettlesIt() throws Exception {
+        statefulStore();
+        stubOutage((memory, renderer) -> memory.setCancelled(true));
+        conversationService.resumeConversation(CONVERSATION_ID, timeoutDecision(), mock(ConversationResponseHandler.class));
+        submittedResume().call();
+        storeDown.set(false);
+        var retrying = new AtomicBoolean(true);
+        doAnswer(inv -> {
+            if (retrying.compareAndSet(true, false)) {
+                conversationService.cancelConversation(CONVERSATION_ID, ControlSignal.CANCEL_GRACEFUL, "user");
+                throw OUTAGE;
+            }
+            return cas(inv.getArgument(1), inv.getArgument(2));
+        }).when(conversationMemoryStore).compareAndSetState(CONVERSATION_ID, ConversationState.IN_PROGRESS, ConversationState.EXECUTION_INTERRUPTED);
+
+        runDeferred();
+
+        assertEquals(ConversationState.EXECUTION_INTERRUPTED, stored.get());
+        assertFalse(conversationService.mayHaveLiveTurn(CONVERSATION_ID));
+        stored.set(ConversationState.AWAITING_HUMAN);
+        conversationService.resumeConversation(CONVERSATION_ID, timeoutDecision(), null);
+        runDeferred();
+        assertEquals(ConversationState.IN_PROGRESS, stored.get());
     }
 
     // ─── automatic decisions that cannot be applied ───

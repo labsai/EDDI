@@ -94,6 +94,7 @@ import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -231,7 +232,7 @@ class ConversationHitlService {
             return false;
         }
         OwedPause owed = owedPauseRestores.get(conversationId);
-        return resumeClaimsInProgress.containsKey(conversationId) || (owed != null && owed.cancelRequested());
+        return resumeClaimsInProgress.containsKey(conversationId) || (owed != null && owed.cancelOutstanding());
     }
 
     private void markResumeClaim(String conversationId) {
@@ -424,6 +425,9 @@ class ConversationHitlService {
             // Paused, but on another pause than the one this cancel was decided for.
             return IConversationService.CancelOutcome.NOTHING_TO_CANCEL;
         }
+        // Read before the compare-and-sets, so what they settle is never a later
+        // resume's.
+        OwedPause owed = owedPauseRestores.get(conversationId);
         boolean pauseCancelled = conversationMemoryStore.compareAndSetState(conversationId,
                 ConversationState.AWAITING_HUMAN, ConversationState.EXECUTION_INTERRUPTED);
         if (pauseCancelled && expectedPauseId != null) {
@@ -451,6 +455,12 @@ class ConversationHitlService {
                     ConversationState.IN_PROGRESS, ConversationState.EXECUTION_INTERRUPTED);
         }
         if (changed) {
+            if (owed != null) {
+                // The write an earlier cancel still owed is this one: a decision on the next
+                // pause must not be refused until its retry finds out.
+                owed.cancelSettled = true;
+                owedPauseRestores.remove(conversationId, owed);
+            }
             // MAJOR-3: drop the stale HITL timeout schedule — but only once a state
             // transition went through. Deleting it first meant a cancel whose CAS
             // failed (a store error) left the pause in place with no timeout at all:
@@ -841,7 +851,7 @@ class ConversationHitlService {
             // Read under the lock a cancel raises its flag under (cancelOwedPause), so no
             // cancel lands between this check and the claim that drops the owed entry.
             OwedPause unsettled = owedPauseRestores.get(conversationId);
-            if (unsettled != null && unsettled.cancelRequested()) {
+            if (unsettled != null && unsettled.cancelOutstanding()) {
                 // Cancelled, and only the write that says so is outstanding: a decision (an
                 // expired AUTO_APPROVE timeout above all) must not run what was cancelled.
                 throw new IllegalStateException("The conversation was cancelled and the cancel is still being recorded; "
@@ -1130,6 +1140,14 @@ class ConversationHitlService {
             // it could be carried out: nothing of it is stored and the pause is restored,
             // so the decision can be given again.
             final AtomicBoolean resumeNotApplied = new AtomicBoolean(false);
+            // Set when the resume ran and its outcome could not be stored: the write threw,
+            // or
+            // the body broke off. Usually ERROR is recorded then; when that fails too,
+            // nothing
+            // else moves the conversation off IN_PROGRESS.
+            final AtomicBoolean resumeOutcomeLost = new AtomicBoolean(false);
+            // Null until the resume's completion callback runs, open once it has returned.
+            final AtomicReference<CountDownLatch> resumeCompletion = new AtomicReference<>();
             // While the resumed pipeline runs, its answer waits until the pipeline has
             // returned: a state rendered before that may be one the resume never stores.
             final AtomicBoolean pipelineRunning = new AtomicBoolean(false);
@@ -1346,8 +1364,22 @@ class ConversationHitlService {
             // zombie resume can never overwrite state written after its timeout.
             IRuntime.IFinishedExecution<Void> resumeFinished = new IRuntime.IFinishedExecution<>() {
                 public void onComplete(Void result) {
+                    var completion = new CountDownLatch(1);
+                    resumeCompletion.set(completion);
+                    try {
+                        complete();
+                    } finally {
+                        completion.countDown();
+                    }
+                }
+
+                private void complete() {
                     try {
                         persistResumeOutcome();
+                    } catch (RuntimeException | Error e) {
+                        // The waiting task records ERROR for it (awaitTurn), then looks here.
+                        resumeOutcomeLost.set(true);
+                        throw e;
                     } finally {
                         // A re-pause is announced to the client only now, after the
                         // persist above succeeded or was discarded (see resumeDelivery).
@@ -1528,6 +1560,8 @@ class ConversationHitlService {
                         }
                     } catch (ResourceStoreException e) {
                         conversationService.logConversationError(loggingContext, conversationId, e);
+                        // After the attempt to record ERROR, which must not meet a restored pause.
+                        resumeOutcomeLost.set(true);
                     }
                 }
                 public void onFailure(Throwable t) {
@@ -1569,6 +1603,7 @@ class ConversationHitlService {
                                 conversationId, t.getMessage());
                     } else {
                         conversationService.logConversationError(loggingContext, conversationId, t);
+                        resumeOutcomeLost.set(true);
                     }
                 }
 
@@ -1613,6 +1648,7 @@ class ConversationHitlService {
                             memory.abandon();
                         });
                     }
+                    boolean outcomeLost = false;
                     try {
                         // The identities were captured on the REST request thread
                         // above, because this body already runs on a pool thread with
@@ -1622,19 +1658,26 @@ class ConversationHitlService {
                         // resolution principal — a PER_USER credential the resumed turn
                         // spends belongs to the user who asked, never to the
                         // administrator who approved on their behalf.
-                        conversationService.waitForExecutionFinishOrTimeout(loggingContext, conversationId, memory,
+                        boolean gaveUp = conversationService.waitForExecutionFinishOrTimeout(loggingContext, conversationId, memory,
                                 runtime.submitCallable(withConversationPrincipal(memory,
                                         bindResumeIdentities(memory, resumeWithheld, resumeCallerIdentity, approvedCallsIdentity,
                                                 resumeCallable)),
                                         resumeFinished, null),
                                 () -> committedResumeState.get() != null);
-                        if (resumeNotApplied.get() || lostUnderItsLease() || cancelNotYetRecorded()) {
+                        if (gaveUp) {
+                            awaitInterruptedCompletion();
+                        }
+                        boolean outcomeUnstored = resumeOutcomeLost.get() && committedResumeState.get() == null;
+                        if (resumeNotApplied.get() || lostUnderItsLease() || cancelNotYetRecorded() || outcomeUnstored) {
                             // While the resume is still registered in flight: a cancel that arrives
                             // now reaches its memory, and is read again around the write.
-                            if (resumeNotApplied.get() && isAutomaticTimeout(decision)) {
+                            if ((resumeNotApplied.get() || outcomeUnstored) && isAutomaticTimeout(decision)) {
                                 owedPause.timeout = owedPause.timeout.withUnapplied(owedPause.timeout.unapplied() + 1);
                             }
-                            settleOwedPause(owedPause);
+                            // The settlement expects IN_PROGRESS, so it changes nothing where ERROR was
+                            // recorded, the write landed after all, or the conversation was ended.
+                            boolean pauseKept = settleOwedPause(owedPause);
+                            outcomeLost = outcomeUnstored && pauseKept && !lostUnderItsLease();
                         }
                     } finally {
                         // Backstop: the runtime callbacks flush a deferred re-pause, but a
@@ -1654,6 +1697,10 @@ class ConversationHitlService {
                     if (resumeNotApplied.get()) {
                         recordDecisionNotApplied(owedPause, agentVersion, environment, decision, NOT_APPLIED_STORE);
                         reply.skipped(null);
+                    } else if (outcomeLost) {
+                        // The caller already has the turn's answer; the approval status shows the
+                        // pause again.
+                        recordDecisionNotApplied(owedPause, agentVersion, environment, decision, NOT_APPLIED_STORE);
                     }
                     if (held != null && lostUnderItsLease()) {
                         rethrowLostResume(held.fence());
@@ -1662,10 +1709,31 @@ class ConversationHitlService {
                 }
 
                 /**
+                 * The time limit ran out while the completion callback was storing the outcome
+                 * (one driver timeout can use up what the model call left of it). The wait
+                 * interrupted that write; how it ended decides whether the pause is owed, and
+                 * it must be over before the pause is put back.
+                 */
+                private void awaitInterruptedCompletion() {
+                    CountDownLatch completion = resumeCompletion.get();
+                    if (completion == null) {
+                        return;
+                    }
+                    try {
+                        if (!completion.await(INTERRUPTED_COMPLETION_WAIT_SECONDS, TimeUnit.SECONDS)) {
+                            LOGGER.warnf("The outcome of the resume of conversation %s is still being stored after its time limit",
+                                    sanitize(conversationId));
+                        }
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+
+                /**
                  * A caller's cancel of a resume that stored nothing is still to be recorded.
                  */
                 private boolean cancelNotYetRecorded() {
-                    return committedResumeState.get() == null && owedPause.cancelRequested() && !owedPause.cancelSettled
+                    return committedResumeState.get() == null && owedPause.cancelOutstanding()
                             && owedPauseRestores.get(conversationId) != owedPause;
                 }
 
@@ -1738,7 +1806,7 @@ class ConversationHitlService {
                 // submit failure — the callable will never run; restore the pause.
                 settleOwedPause(owedPause);
                 inFlightConversations.remove(conversationId, memory);
-                if (owedPause.cancelRequested() && !owedPause.cancelSettled && owedPauseRestores.get(conversationId) != owedPause) {
+                if (owedPause.cancelOutstanding() && owedPauseRestores.get(conversationId) != owedPause) {
                     settleOwedPause(owedPause);
                 }
                 throw new ResourceStoreException("Failed to enqueue resume for conversation " + conversationId
@@ -2801,6 +2869,11 @@ class ConversationHitlService {
             return cancelledAfterwards || (memory != null && memory.isCancelRequested());
         }
 
+        /** Whether such a cancel is still to be recorded. */
+        boolean cancelOutstanding() {
+            return cancelRequested() && !cancelSettled;
+        }
+
         boolean compareAndSet(ConversationState target) throws ResourceStoreException {
             return fence != null
                     ? conversationMemoryStore.compareAndSetStateFenced(conversationId, ConversationState.IN_PROGRESS, target, fence)
@@ -2838,15 +2911,18 @@ class ConversationHitlService {
     /**
      * Settles the pause of a resume that stored nothing, now or, when the store
      * does not let it, later.
+     *
+     * @return whether the pause was put back or is still owed; false when the
+     *         conversation had moved on
      */
-    private void settleOwedPause(OwedPause owed) {
+    private boolean settleOwedPause(OwedPause owed) {
         // Registered before the first attempt: a restore that commits and then throws
         // has already reopened the pause, and a resume that claims it from there must
         // find this token to cancel the retries.
         synchronized (pauseStateLock(owed.conversationId)) {
             try {
                 attemptSettlement(owed, 0);
-                return;
+                return owed.restored;
             } catch (Exception e) {
                 String conversationId = owed.conversationId;
                 if (owed.cancelRequested()) {
@@ -2857,6 +2933,7 @@ class ConversationHitlService {
             }
         }
         deferPauseRestore(owed, 0);
+        return true;
     }
 
     /**
@@ -2877,7 +2954,7 @@ class ConversationHitlService {
                 restorePause(owed);
             }
             owedPauseRestores.remove(owed.conversationId, owed);
-        } while (owed.cancelRequested() && !owed.cancelSettled);
+        } while (owed.cancelOutstanding());
     }
 
     /**
@@ -3036,6 +3113,12 @@ class ConversationHitlService {
                 LOGGER.infof("Not restoring the pause of conversation %s: a later resume claimed it", sanitize(conversationId));
                 return;
             }
+            if (owed.cancelSettled) {
+                // Another cancel moved the state meanwhile, while an attempt had put the entry
+                // back: an IN_PROGRESS stored now is a later turn's.
+                owedPauseRestores.remove(conversationId, owed);
+                return;
+            }
             if (inFlightConversations.containsKey(conversationId)) {
                 owedPauseRestores.remove(conversationId, owed);
                 LOGGER.infof("Not restoring the pause of conversation %s: a turn of it is running on this node", sanitize(conversationId));
@@ -3074,6 +3157,11 @@ class ConversationHitlService {
                     e.getMessage());
         }
     }
+
+    /**
+     * How long a resume whose time limit ran out waits for its interrupted write.
+     */
+    private static final long INTERRUPTED_COMPLETION_WAIT_SECONDS = 10;
 
     /** The store or the execution journal failed under the resume. */
     static final String NOT_APPLIED_STORE = "store_failed";
