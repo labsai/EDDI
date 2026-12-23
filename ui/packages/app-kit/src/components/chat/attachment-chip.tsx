@@ -3,14 +3,19 @@
  * remove or cancel. Shared between the chat panel and the operator chat — moved out of
  * chat-panel when the operator input gained attachments.
  */
+import { lazy, Suspense } from "react";
 import { useTranslation } from "react-i18next";
 import { AlertTriangle, FileText, Loader2, Paperclip, RotateCcw, X } from "lucide-react";
 import { readingDocument, type ReadingDocument } from "@eddi/core";
-import { DocumentReadingNote } from "@eddi/conversation";
 import { ManagerConversationText, useConversationTranslate } from "@eddi/conversation/i18next";
 import { formatBytes, getDocumentStatus, isImageMime } from "../../lib/api/attachments";
 import { attachmentName, type PendingAttachment } from "../../hooks/use-attachment-staging";
 import { cn } from "../../lib/utils";
+
+// Only a large document has one: not in an app's first load.
+const DocumentReadingNote = lazy(() =>
+  import("@eddi/conversation/reading-note").then((m) => ({ default: m.DocumentReadingNote })),
+);
 
 /**
  * Full-container overlay shown while a file drag hovers a chat drop zone.
@@ -48,13 +53,15 @@ export function AttachmentReadingNote({
 }) {
   return (
     <ManagerConversationText>
-      <DocumentReadingNote
-        document={document}
-        sent={sent}
-        read={getDocumentStatus}
-        className={cn("[&>svg]:inline-block", className)}
-        spinClassName="animate-spin"
-      />
+      <Suspense fallback={null}>
+        <DocumentReadingNote
+          document={document}
+          sent={sent}
+          read={getDocumentStatus}
+          className={cn("[&>svg]:inline-block", className)}
+          spinClassName="animate-spin"
+        />
+      </Suspense>
     </ManagerConversationText>
   );
 }
