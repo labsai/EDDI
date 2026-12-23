@@ -15,6 +15,7 @@ import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.Locale;
 import java.util.Set;
@@ -39,9 +40,10 @@ class PostgresEmailMessageLedgerIT extends PostgresTestBase
     static void createStore() throws SQLException {
         dataSource = createDataSource();
         store = new PostgresEmailMessageLedger(createDataSourceInstance());
-        store.indexBuildLauncher = task -> {
-        };
+        var launched = new ArrayList<Runnable>();
+        store.indexBuildLauncher = launched::add;
         store.countPending(); // creates the schema
+        assertEquals(1, launched.size(), "the schema init launches the late index build");
         // Built here, synchronously and once: the retrying build would hold up the
         // class for as long as an index cannot be built.
         store.buildLateIndexes();
