@@ -19,6 +19,8 @@ import ai.labs.eddi.configs.groups.model.WorkspaceHandoffs.SourceKind;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.serialization.JsonSerialization;
 import ai.labs.eddi.datastore.serialization.SerializationCustomizer;
+import ai.labs.eddi.engine.attachments.Derivation;
+import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.InMemoryAttachmentStore;
 import ai.labs.eddi.engine.attachments.LibraryEntry;
 import ai.labs.eddi.engine.attachments.OwnerScope;
@@ -53,6 +55,7 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
 import java.time.Duration;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -62,8 +65,11 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -80,6 +86,7 @@ class TeamHandoffAttachmentsTest {
     static final String CONV = "64b7f0c2a1d3e4f5a6b7c8d9";
     static final String AGENT = "6560a1b2c3d4e5f6a7b8ca01";
     static final String FILE = "6560a1b2c3d4e5f6a7b8c9d0";
+    static final String FILE_2 = "6560a1b2c3d4e5f6a7b8c9d1";
     static final String TARGET = "target-group";
     static final String OTHER = "other-group";
     static final TeamSpace ENG = TeamSpace.parse("team:engineering").orElseThrow();
@@ -92,6 +99,10 @@ class TeamHandoffAttachmentsTest {
     TeamHandoffService service;
     AcceptPolicy accept;
     List<HandoffTarget> targets;
+    /** Whether the user is a member of the receiving team when the call runs. */
+    boolean member = true;
+    /** The roots the approval was pinned to; {@code null}: to none. */
+    Set<String> pinnedRoots = Set.of(FILE);
 
     @BeforeEach
     @SuppressWarnings("unchecked")
@@ -139,7 +150,22 @@ class TeamHandoffAttachmentsTest {
     TeamHandoffFiles files() {
         Caller caller = new Caller(LibraryIdentity.verifiedUser(memory, false).orElseThrow(), AGENT, CONV);
         return new TeamHandoffFiles(memory, store, library, caller, Map.of(TARGET, ENG),
-                Map.of(OTHER, "that team's group is not filed in a team space."), 5, TurnCounter.onStep(memory, "documents:library:changes"), 10);
+                Map.of(OTHER, "that team's group is not filed in a team space."), 5, TurnCounter.onStep(memory, "documents:library:changes"), 10,
+                authority());
+    }
+
+    TeamHandoffFiles.Authority authority() {
+        return new TeamHandoffFiles.Authority() {
+            @Override
+            public boolean isApproved(String targetGroupId, TeamSpace team, List<String> rootRefs) {
+                return TARGET.equals(targetGroupId) && ENG.equals(team) && Set.copyOf(rootRefs).equals(pinnedRoots);
+            }
+
+            @Override
+            public boolean contributorIsMember(TeamSpace team) {
+                return member;
+            }
+        };
     }
 
     TeamHandoffTool tool(TeamHandoffFiles files) {
@@ -208,14 +234,81 @@ class TeamHandoffAttachmentsTest {
     }
 
     @Test
-    @DisplayName("confirmed by an administrator on the user's behalf: added, and recorded so")
-    void adminOnBehalf() throws Exception {
-        String result = approvedRun(tool(files()), call("eng", "Review the handbook", "[\"handbook.pdf\"]"),
-                new MandatoryApprovalAttribution("root-admin", "alice", ActingAs.ADMIN_ON_BEHALF));
-        assertTrue(result.contains("named in the handoff"), result);
-        LibraryEntry entry = store.getLibraryEntry(ENG.ownerKey(), FILE).orElseThrow();
-        assertEquals("root-admin", entry.approvedBy());
-        assertEquals("alice", entry.onBehalfOf());
+    @DisplayName("the user's membership cannot be established when the call runs (an administrator's approval, or they left): nothing happens")
+    void withoutCurrentMembershipNothingHappens() throws Exception {
+        member = false;
+        for (MandatoryApprovalAttribution by : List.of(byUser(),
+                new MandatoryApprovalAttribution("root-admin", "alice", ActingAs.ADMIN_ON_BEHALF))) {
+            String result = approvedRun(tool(files()), call("eng", "Review the handbook", "[\"handbook.pdf\"]"), by);
+            assertTrue(result.startsWith("Nothing was handed off: the user's current membership of engineering could not be established."),
+                    result);
+        }
+        assertEquals(OwnerScope.CONVERSATION, ownerScope());
+        assertEquals(0, workspace(TARGET).getBacklog().size());
+    }
+
+    @Test
+    @DisplayName("files other than the ones the approval was pinned to, or an approval pinned to none: nothing happens")
+    void onlyTheApprovedFiles() throws Exception {
+        for (Set<String> pinned : Arrays.asList(Set.of("6560a1b2c3d4e5f6a7b8c9ff"), Set.of(FILE, "6560a1b2c3d4e5f6a7b8c9ff"), null)) {
+            pinnedRoots = pinned;
+            String result = approvedRun(tool(files()), call("eng", "Review the handbook", "[\"handbook.pdf\"]"), byUser());
+            assertTrue(result.startsWith("Nothing was handed off: the files or the team are not"), result);
+        }
+        assertEquals(OwnerScope.CONVERSATION, ownerScope());
+        assertEquals(0, workspace(TARGET).getBacklog().size());
+    }
+
+    @Test
+    @DisplayName("withheld files are read again at the add itself: a file withheld since the call was checked, or an undeterminable set, does not go")
+    void withheldIsReadAgainAtTheAdd() throws Exception {
+        TeamHandoffFiles files = files();
+        var prepared = files.prepare(List.of("handbook.pdf"));
+        assertEquals(List.of(FILE), prepared.rootRefs());
+        store.putDerived(FILE_2, "figure.png", "image/png", FILE, Derivation.Kind.IMAGE);
+        memory.getCurrentStep().storeData(new Data<>(MemoryKeys.ATTACHMENTS.key(), List.of(new Attachment("image/png", "figure.png", 1, FILE_2))));
+        memory.getCurrentStep().storeData(new Data<>(MemoryKeys.LLM_INPUT_WITHHELD_PREFIX + "t", true));
+
+        var attacher = files.attacher(ENG, prepared, byUser());
+        assertEquals(List.of(), attacher.attach());
+        assertTrue(attacher.refused().get("handbook.pdf").contains("part of a message that was refused"), attacher.refused().toString());
+
+        store = spy(store);
+        doThrow(new IAttachmentStore.AttachmentStoreException("down")).when(store).rootOf(eq(FILE_2), any());
+        attacher = files().attacher(ENG, prepared, byUser());
+        assertEquals(List.of(), attacher.attach());
+        assertTrue(attacher.refused().get("handbook.pdf").startsWith("Which files of this conversation are withheld"),
+                attacher.refused().toString());
+        assertEquals(OwnerScope.CONVERSATION, ownerScope());
+    }
+
+    @Test
+    @DisplayName("the store fails on a file: the handoff is filed without it, and the result does not claim that the file stayed")
+    void storeFailureMayHaveMovedTheFile() throws Exception {
+        store = spy(store);
+        doThrow(new IAttachmentStore.AttachmentStoreException("down")).when(store).promote(any(), any(), any(), any());
+        library = new DocumentLibraryService(store, new SimpleMeterRegistry());
+        String result = approvedRun(tool(files()), call("eng", "Review the handbook", "[\"handbook.pdf\"]"), byUser());
+        assertTrue(result.startsWith("Handed off as"), result);
+        assertTrue(result.contains("Not attached: 'handbook.pdf' — The file could not be added to the team library right now. "
+                + "It may have moved there all the same"), result);
+        GroupWorkspace ws = workspace(TARGET);
+        assertEquals(List.of(), ws.getHandoffs().originOf(ws.getBacklog().getTasks().get(0).id()).documents());
+    }
+
+    @Test
+    @DisplayName("one of two files cannot be added: the handoff names the other one, and the result reports both")
+    void partialFailureIsReported() throws Exception {
+        store.put(FILE_2, "annex.pdf", "application/pdf", 800, CONV).libraryMaxDocuments(1);
+        pinnedRoots = Set.of(FILE, FILE_2);
+        String result = approvedRun(tool(files()), call("eng", "Review both", "[\"handbook.pdf\",\"annex.pdf\"]"), byUser());
+        assertTrue(result.startsWith("Handed off as \"Review both\""), result);
+        assertTrue(result.contains("named in the handoff: 'handbook.pdf' as team:engineering/handbook."), result);
+        assertTrue(result.contains("Not attached: 'annex.pdf'"), result);
+        assertEquals(OwnerScope.CONVERSATION, store.ownerOf(FILE_2, CONV).scope());
+        GroupWorkspace ws = workspace(TARGET);
+        assertEquals(List.of(new HandoffDocument("team:engineering/handbook", "handbook.pdf")),
+                ws.getHandoffs().originOf(ws.getBacklog().getTasks().get(0).id()).documents());
     }
 
     @Test
@@ -277,6 +370,7 @@ class TeamHandoffAttachmentsTest {
     @Test
     @DisplayName("a name that matches no file: the handoff goes, without it, and says so")
     void unknownFile() throws Exception {
+        pinnedRoots = Set.of();
         String result = approvedRun(tool(files()), call("eng", "Review the handbook", "[\"nope.pdf\"]"), byUser());
         assertTrue(result.startsWith("Handed off as"), result);
         assertTrue(result.contains("Not attached: no file named 'nope.pdf' was found in this conversation."), result);
@@ -310,7 +404,7 @@ class TeamHandoffAttachmentsTest {
         };
         Caller caller = new Caller(LibraryIdentity.verifiedUser(memory, false).orElseThrow(), AGENT, CONV);
         var files = new TeamHandoffFiles(memory, store, personal, caller, Map.of(TARGET, ENG), Map.of(), 5,
-                TurnCounter.onStep(memory, "documents:library:changes"), 10);
+                TurnCounter.onStep(memory, "documents:library:changes"), 10, authority());
         String result = approvedRun(tool(files), call("eng", "Review the handbook", "[\"handbook.pdf\"]"), byUser());
         assertTrue(result.contains("Not attached: 'handbook.pdf' — it did not end up in the team library."), result);
         GroupWorkspace ws = workspace(TARGET);

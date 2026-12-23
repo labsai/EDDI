@@ -12,6 +12,8 @@ import ai.labs.eddi.configs.groups.model.HandoffPolicies.HandoffTarget;
 import ai.labs.eddi.configs.groups.model.HandoffPolicies.TeamHandoffConfig;
 import ai.labs.eddi.configs.hitl.model.ToolApprovalsConfig;
 import ai.labs.eddi.datastore.IResourceStore;
+import ai.labs.eddi.engine.attachments.Derivation;
+import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.InMemoryAttachmentStore;
 import ai.labs.eddi.engine.attachments.OwnerScope;
 import ai.labs.eddi.engine.documents.DocumentSettings;
@@ -21,20 +23,29 @@ import ai.labs.eddi.engine.documents.library.audit.DocumentLibraryAudit.Surface;
 import ai.labs.eddi.engine.documents.library.team.TeamLibraryEnvironment;
 import ai.labs.eddi.engine.documents.library.team.TeamLibraryTurn.GroupFacts;
 import ai.labs.eddi.engine.documents.library.team.TeamSpace;
+import ai.labs.eddi.engine.hitl.tools.ApprovedCallScope;
 import ai.labs.eddi.engine.hitl.tools.ApproverRule;
+import ai.labs.eddi.engine.hitl.tools.ChatTranscriptCodec;
 import ai.labs.eddi.engine.hitl.tools.ClearedToolCalls;
+import ai.labs.eddi.engine.hitl.tools.IHitlToolJournalStore;
 import ai.labs.eddi.engine.hitl.tools.MandatoryApproval;
 import ai.labs.eddi.engine.hitl.tools.MandatoryApprovalAttribution;
+import ai.labs.eddi.engine.hitl.tools.MandatoryApprovalAttribution.ActingAs;
 import ai.labs.eddi.engine.hitl.tools.MandatoryApprovalRule;
+import ai.labs.eddi.engine.hitl.tools.SelfUngatingGuard.Protection;
 import ai.labs.eddi.engine.hitl.tools.ToolApprovalGate;
 import ai.labs.eddi.engine.internal.groups.LiveDiscussionRegistry;
 import ai.labs.eddi.engine.memory.ConversationMemory;
 import ai.labs.eddi.engine.memory.MemoryKeys;
 import ai.labs.eddi.engine.memory.model.Attachment;
 import ai.labs.eddi.engine.memory.model.Data;
+import ai.labs.eddi.engine.memory.model.PendingToolCallBatch;
+import ai.labs.eddi.engine.runtime.internal.handoff.HandoffRequest;
+import ai.labs.eddi.engine.runtime.internal.handoff.HandoffResult;
 import ai.labs.eddi.engine.runtime.internal.handoff.TeamHandoffService;
 import ai.labs.eddi.engine.security.CallerIdentity;
 import ai.labs.eddi.engine.security.ResolutionPrincipal.Provenance;
+import ai.labs.eddi.modules.llm.impl.orchestration.ToolApprovalGateSupport;
 import ai.labs.eddi.modules.llm.model.DocumentsConfig;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
 import ai.labs.eddi.modules.llm.tools.impl.LibraryTeamAddTool;
@@ -65,7 +76,13 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -82,6 +99,8 @@ class TeamHandoffFilesProviderTest {
     static final String CONV_2 = "64b7f0c2a1d3e4f5a6b7c8da";
     static final String AGENT = "6560a1b2c3d4e5f6a7b8ca01";
     static final String FILE = "6560a1b2c3d4e5f6a7b8c9d0";
+    static final String FILE_2 = "6560a1b2c3d4e5f6a7b8c9d1";
+    static final String VIEW = "6560a1b2c3d4e5f6a7b8c9d2";
     static final String TEAM = "team:engineering";
     static final TeamSpace ENG = TeamSpace.parse(TEAM).orElseThrow();
     static final String ENG_GROUP = "eng-group";
@@ -319,10 +338,10 @@ class TeamHandoffFilesProviderTest {
             env.identity = identity("root-admin");
             assertTrue(bind(memory, filesTask()).offered(), "the snapshot carries the resume");
 
-            // The user approving their own call: the approver binding carries no teams
-            // (WP-5b.0), so the token must not be re-read and the snapshot overwritten.
+            // An approver binding carries no teams (WP-5b.0): the token must not be
+            // re-read and the snapshot overwritten.
             env.identity = identity("alice");
-            assertTrue(bind(memory, filesTask()).offered(), "the user's own approval resumes on the snapshot");
+            assertTrue(bind(memory, filesTask()).offered(), "still offered, so that the call is told why it cannot run");
             assertEquals(List.of(TEAM), memory.getCurrentStep().getData(HandoffFileSupport.KEY_MEMBERSHIP).getResult());
 
             // A fresh step: no snapshot. An approver who IS in the team does not count.
@@ -415,6 +434,240 @@ class TeamHandoffFilesProviderTest {
                         String.valueOf(cfg));
                 assertEquals(ApproverRule.CONVERSATION_USER, result.mandatoryOf(result.gated().get(0)).approver());
             }
+        }
+    }
+
+    // ----------------------------------------------------------------- resume
+
+    @Nested
+    @DisplayName("what holds when the approved call runs")
+    class Resume {
+
+        final TeamHandoffService service = mock(TeamHandoffService.class);
+        final ToolLoopResumer resumer = new ToolLoopResumer(mock(AgentOrchestrator.class), mock(ToolLoopRunner.class),
+                mock(ToolApprovalGateSupport.class), mock(ChatTranscriptCodec.class), mock(IHitlToolJournalStore.class));
+        final MandatoryApprovalAttribution alice = new MandatoryApprovalAttribution("alice", null, ActingAs.USER);
+        LlmConfiguration.Task task = filesTask();
+
+        @BeforeEach
+        void filingAttachesTheFiles() {
+            when(service.file(any())).thenAnswer(inv -> {
+                HandoffRequest request = inv.getArgument(0);
+                if (request.attachments() != null) {
+                    request.attachments().attach();
+                }
+                return new HandoffResult(HandoffResult.Outcome.FILED, "h-1", "filed", "Handed off.");
+            });
+        }
+
+        TeamHandoffToolsProvider provider() {
+            return new TeamHandoffToolsProvider(new LiveDiscussionRegistry(), groupStore, service,
+                    new HandoffFileSupport(store, library, DocumentSettings.none(), env));
+        }
+
+        /** The paused call as the real gate and batch builder leave it. */
+        PendingToolCallBatch.PendingToolCall pause(ToolExecutionRequest call, ToolApprovalsConfig approvals) {
+            var provider = provider();
+            ToolAssemblyContext c = ctx(memory, task, null);
+            ToolContribution paused = provider.contribute(c);
+            var gated = new ToolApprovalGate().classify(List.of(call), paused.toolSources(), Map.of(), approvals, ClearedToolCalls.none(),
+                    provider.mandatoryApprovals(c));
+            return new ToolApprovalGateSupport(mock(ChatTranscriptCodec.class, RETURNS_DEEP_STUBS)).buildPendingBatch(List.of(), gated, task,
+                    memory, 0, List.of(), List.of(), 0, 0, paused.toolSources(), approvals, 1_000, Map.of(), null,
+                    paused.toolRequestResolvers()).getCalls().get(0);
+        }
+
+        PendingToolCallBatch.PendingToolCall pause(ToolExecutionRequest call) {
+            return pause(call, null);
+        }
+
+        /** The resume loop's own comparison, on a freshly assembled tool. */
+        String changed(PendingToolCallBatch.PendingToolCall pending) {
+            return resumer.requestChangedSinceApproval(pending, null, provider().contribute(ctx(memory, task, null)).toolRequestResolvers());
+        }
+
+        /** The approved call executed by a freshly assembled tool. */
+        String resume(PendingToolCallBatch.PendingToolCall pending, String amended, MandatoryApprovalAttribution by) {
+            ToolContribution resumed = provider().contribute(ctx(memory, task, null));
+            var approved = new ApprovedCallScope.ApprovedCall(pending.getToolName(), pending.getCallId(), pending.getArgumentsRaw(),
+                    pending.getRequestFingerprint(), amended != null);
+            var request = ToolLoopResumer.rebuiltRequest(pending, amended != null ? amended : pending.getArgumentsRaw());
+            return ApprovedCallScope.run(Protection.ofAgent(AGENT), CONV, by, approved, true,
+                    () -> resumed.executors().get(TeamHandoffTool.TOOL_NAME).execute(request, null));
+        }
+
+        OwnerScope scopeOf(String ref) throws Exception {
+            return store.ownerOf(ref, CONV).scope();
+        }
+
+        @Test
+        @DisplayName("the user confirms, still a member, same files: the files move; the preview shows team, library and files, no reference")
+        void sameFilesMove() throws Exception {
+            var pending = pause(call("eng", "[\"handbook.pdf\"]"));
+            assertNotNull(pending.getRequestFingerprint(), "the gate pinned the files");
+            assertEquals(Map.of("Team", "eng", "Library", "engineering", "File 1", "handbook.pdf (1200 bytes)"),
+                    pending.getRequestPreview().getHeaders());
+            assertNull(changed(pending));
+            String result = resume(pending, null, alice);
+            assertTrue(result.contains("Added to the document library of team engineering"), result);
+            assertEquals(OwnerScope.TEAM, store.getLibraryEntry(ENG.ownerKey(), FILE).orElseThrow().scope());
+        }
+
+        @Test
+        @DisplayName("the name means another file by then: the resume refuses it, and so does the tool itself")
+        void anotherFileUnderTheName() throws Exception {
+            var pending = pause(call("eng", "[\"handbook.pdf\"]"));
+            store = new InMemoryAttachmentStore().put(FILE_2, "handbook.pdf", "application/pdf", 900, CONV);
+            library = new DocumentLibraryService(store, new SimpleMeterRegistry());
+            assertNotNull(changed(pending));
+            String result = resume(pending, null, alice);
+            assertTrue(result.startsWith("Nothing was handed off: the files or the team are not"), result);
+            assertEquals(OwnerScope.CONVERSATION, scopeOf(FILE_2));
+            verify(service, never()).file(any());
+        }
+
+        @Test
+        @DisplayName("a name that matched nothing at the pause and names a file later: refused")
+        void fileAppearsLater() {
+            var pending = pause(call("eng", "[\"handbook.pdf\",\"annex.pdf\"]"));
+            store.put(FILE_2, "annex.pdf", "application/pdf", 900, CONV);
+            assertNotNull(changed(pending));
+            assertTrue(resume(pending, null, alice).startsWith("Nothing was handed off"));
+        }
+
+        @Test
+        @DisplayName("amended arguments: other text goes ahead; another file or another receiving group does not")
+        void amendedArguments() throws Exception {
+            env.spaces.put("eng-2-group", TEAM);
+            task.setTeamHandoff(new TeamHandoffConfig(List.of(new HandoffTarget("eng", ENG_GROUP, "Engineering", null),
+                    new HandoffTarget("eng2", "eng-2-group", "Second engineering group", null)), 0, 0, 0));
+            store.put(FILE_2, "annex.pdf", "application/pdf", 900, CONV);
+            var pending = pause(call("eng", "[\"handbook.pdf\"]"));
+            for (ToolExecutionRequest other : List.of(call("eng", "[\"annex.pdf\"]"), call("eng", "[\"handbook.pdf\",\"annex.pdf\"]"),
+                    call("eng2", "[\"handbook.pdf\"]"))) {
+                String result = resume(pending, other.arguments(), alice);
+                assertTrue(result.startsWith("Nothing was handed off: the files or the team are not"), other.arguments() + ": " + result);
+            }
+            assertEquals(OwnerScope.CONVERSATION, scopeOf(FILE));
+            assertEquals(OwnerScope.CONVERSATION, scopeOf(FILE_2));
+            String result = resume(pending, call("eng", "[\"handbook.pdf\"]").arguments().replace("\"D\"", "\"Other text\""), alice);
+            assertTrue(result.contains("Added to the document library"), result);
+        }
+
+        @Test
+        @DisplayName("an administrator's approval, or one without the user's token: the pin holds, the tool refuses for want of membership")
+        void needsTheUsersOwnToken() throws Exception {
+            var pending = pause(call("eng", "[\"handbook.pdf\"]"));
+            env.approverBound = true;
+            env.identity = identity("root-admin", TEAM);
+            assertNull(changed(pending));
+            String byAdmin = resume(pending, null, new MandatoryApprovalAttribution("root-admin", "alice", ActingAs.ADMIN_ON_BEHALF));
+            assertTrue(byAdmin.startsWith("Nothing was handed off: the user's current membership of engineering"), byAdmin);
+            env.approverBound = false;
+            env.identity = null;
+            String tokenless = resume(pending, null, alice);
+            assertTrue(tokenless.startsWith("Nothing was handed off: the user's current membership of engineering"), tokenless);
+            assertEquals(OwnerScope.CONVERSATION, scopeOf(FILE));
+            verify(service, never()).file(any());
+        }
+
+        @Test
+        @DisplayName("the user left the team during the pause: the pinned call no longer resolves, and no file moves")
+        void leftTheTeam() throws Exception {
+            var pending = pause(call("eng", "[\"handbook.pdf\"]"));
+            env.identity = identity("alice", "team:finance");
+            assertNotNull(changed(pending));
+            // Another target still takes files: the resolver is there and has nothing to
+            // pin.
+            env.identity = identity("alice", "team:sales");
+            task = task(true, List.of(TEAM, "team:sales"), List.of("self", "team"));
+            assertEquals("the request could no longer be resolved for comparison", changed(pending));
+            resume(pending, null, alice);
+            assertEquals(OwnerScope.CONVERSATION, scopeOf(FILE));
+        }
+
+        @Test
+        @DisplayName("an approval that was pinned to nothing moves no file")
+        void unpinned() throws Exception {
+            var pending = pause(call("eng", "[\"handbook.pdf\"]"));
+            pending.setRequestFingerprint(null);
+            assertTrue(resume(pending, null, alice).startsWith("Nothing was handed off: the files or the team are not"));
+            assertEquals(OwnerScope.CONVERSATION, scopeOf(FILE));
+        }
+
+        @Test
+        @DisplayName("a file withheld at the pause is not shown and not moved; one withheld during the pause does not go either")
+        void withheldFileCannotTravel() throws Exception {
+            var before = pause(call("eng", "[\"handbook.pdf\"]"));
+            memory.getCurrentStep().storeData(new Data<>(MemoryKeys.LLM_INPUT_WITHHELD_PREFIX + "t", true));
+            assertNotNull(changed(before));
+            assertTrue(resume(before, null, alice).startsWith("Nothing was handed off"));
+
+            var during = pause(call("eng", "[\"handbook.pdf\"]"));
+            assertFalse(during.getMandatorySummary().contains("handbook.pdf"), during.getMandatorySummary());
+            assertFalse(resume(during, null, alice).contains("Added to"));
+            assertEquals(OwnerScope.CONVERSATION, scopeOf(FILE));
+        }
+
+        @Test
+        @DisplayName("a file whose extracted view a refused turn carried is withheld too")
+        void rootOfAWithheldViewCannotTravel() throws Exception {
+            refusedTurnWithAViewOf(FILE);
+            var pending = pause(call("eng", "[\"handbook.pdf\"]"));
+            assertFalse(pending.getMandatorySummary().contains("handbook.pdf"), pending.getMandatorySummary());
+            assertFalse(resume(pending, null, alice).contains("Added to"));
+            assertEquals(OwnerScope.CONVERSATION, scopeOf(FILE));
+        }
+
+        @Test
+        @DisplayName("which files are withheld cannot be determined: no file goes")
+        void unresolvedWithholding() throws Exception {
+            refusedTurnWithAViewOf(FILE);
+            var pending = pause(call("eng", "[\"handbook.pdf\"]"));
+            store = spy(store);
+            doThrow(new IAttachmentStore.AttachmentStoreException("down")).when(store).rootOf(eq(VIEW), any());
+            String result = resume(pending, null, alice);
+            assertTrue(result.startsWith("Which files of this conversation are withheld could not be determined"), result);
+            assertEquals(OwnerScope.CONVERSATION, scopeOf(FILE));
+            verify(service, never()).file(any());
+        }
+
+        /**
+         * The first turn, refused by an input guardrail, recording a view without its
+         * lineage; no turn ever accepted the file itself.
+         */
+        private void refusedTurnWithAViewOf(String root) {
+            store.putDerived(VIEW, "figure.png", "image/png", root, Derivation.Kind.IMAGE);
+            memory.getCurrentStep().storeData(new Data<>(MemoryKeys.ATTACHMENTS.key(),
+                    List.of(new Attachment("image/png", "figure.png", 1, VIEW))));
+            memory.getCurrentStep().storeData(new Data<>(MemoryKeys.LLM_INPUT_WITHHELD_PREFIX + "t", true));
+            memory.startNextStep();
+        }
+
+        @Test
+        @DisplayName("a call that moves no file has nothing to pin: an agent's own approval of it works as before")
+        void noFilesNothingPinned() {
+            var approvals = new ToolApprovalsConfig();
+            approvals.setRequireApproval(List.of("team:*"));
+            for (ToolExecutionRequest call : List.of(call("eng", null), call("eng", "[]"), call("sales", "[\"handbook.pdf\"]"))) {
+                var pending = pause(call, approvals);
+                assertFalse(pending.isRequestPinned(), call.arguments());
+                assertNull(pending.getRequestPreview(), call.arguments());
+                assertNull(changed(pending), call.arguments());
+                // Checked on its arguments, like a call of a tool without a resolver.
+                assertNotNull(ToolLoopResumer.targetsOwnConversationLive(
+                        ToolExecutionRequest.builder().id("c1").name(call.name()).arguments(call.arguments().replace("\"D\"", "\"" + CONV + "\""))
+                                .build(),
+                        provider().contribute(ctx(memory, task, null)).toolRequestResolvers(), CONV));
+            }
+        }
+
+        @Test
+        @DisplayName("a file named twice is one file in the approver's sentence, not a missing one")
+        void namedTwice() {
+            String summary = pause(call("eng", "[\"handbook.pdf\",\"handbook.pdf\"]")).getMandatorySummary();
+            assertTrue(summary.contains("'eng'") && summary.contains("the team engineering"), summary);
+            assertFalse(summary.contains("match no file"), summary);
         }
     }
 

@@ -16,6 +16,7 @@ import ai.labs.eddi.engine.documents.library.QualifiedName;
 import ai.labs.eddi.engine.documents.library.team.TeamLibraryEnvironment;
 import ai.labs.eddi.engine.documents.library.team.TeamLibraryTurn;
 import ai.labs.eddi.engine.documents.library.team.TeamSpace;
+import ai.labs.eddi.engine.hitl.tools.ApprovedCallScope;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
 import ai.labs.eddi.modules.llm.tools.TurnCounter;
@@ -23,6 +24,7 @@ import ai.labs.eddi.modules.llm.tools.impl.LibraryTools;
 import ai.labs.eddi.modules.llm.tools.impl.TeamHandoffFiles;
 import org.jboss.logging.Logger;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -45,6 +47,13 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * {@code library.teams} naming the team, the {@code team} scope offered and
  * allowed). Anything less yields a refusal per target, which the tool reports.
  * <p>
+ * <b>What holds when the approved call runs</b> is the same as for
+ * {@code addToTeamLibrary}: the user's <em>current</em> membership, which only
+ * their own token shows (the step snapshot keeps the argument offered across
+ * the pause and admits nothing), and the approval's pin — this conversation,
+ * the receiving group, its team and exactly the files the user was shown
+ * ({@link #fingerprint}).
+ * <p>
  * Reads configuration, memory, the token and descriptors — never the attachment
  * store: the files are looked up only when a call names them.
  *
@@ -56,9 +65,10 @@ final class HandoffFileSupport {
 
     /**
      * Step-data key of the turn's membership snapshot for handoff files: written on
-     * the user's own turn, read back when the turn resumes after the approval (when
-     * the identity bound is the approver's, whose teams never count). Its own key —
-     * the library tools snapshot theirs, and run later in the same turn.
+     * the user's own turn, read back when the turn resumes without the user's
+     * token, only so that the approved call finds its argument and is told why it
+     * cannot run. Its own key — the library tools snapshot theirs, and run later in
+     * the same turn.
      */
     static final String KEY_MEMBERSHIP = "documents:handoff:teamMembership";
 
@@ -143,7 +153,30 @@ final class HandoffFileSupport {
         }
         return new TeamHandoffFiles(memory, attachmentStore, library, new Caller(user.get(), agentId, conversationId), eligible, refusals,
                 effective.sharing().maxFilesPerShare(), TurnCounter.onStep(memory, LibraryTools.KEY_CHANGES),
-                effectiveSettings.libraryMaxChangesPerTurn());
+                effectiveSettings.libraryMaxChangesPerTurn(), new TeamHandoffFiles.Authority() {
+                    @Override
+                    public boolean isApproved(String targetGroupId, TeamSpace team, List<String> rootRefs) {
+                        ApprovedCallScope.ApprovedCall call = ApprovedCallScope.approvedCall(conversationId);
+                        return call != null && call.requestFingerprint() != null
+                                && call.requestFingerprint().equals(fingerprint(conversationId, targetGroupId, team, rootRefs));
+                    }
+
+                    @Override
+                    public boolean contributorIsMember(TeamSpace team) {
+                        return teamEnvironment.isCurrentMember(memory, team);
+                    }
+                });
+    }
+
+    /**
+     * What an approval of files with a handoff is pinned to: the conversation, the
+     * receiving group, the team whose library the files go into, and the files'
+     * roots in any order.
+     */
+    static String fingerprint(String conversationId, String targetGroupId, TeamSpace team, List<String> rootRefs) {
+        List<String> fields = new ArrayList<>(List.of("handoff", conversationId, targetGroupId, team.ownerKey()));
+        rootRefs.stream().sorted().forEach(fields::add);
+        return LibraryToolsProvider.fingerprint(fields.toArray(String[]::new));
     }
 
     /** The most specific reason {@code team} cannot take files this turn. */

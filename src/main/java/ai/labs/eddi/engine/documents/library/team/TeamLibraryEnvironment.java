@@ -177,10 +177,30 @@ public class TeamLibraryEnvironment {
     }
 
     /**
+     * Whether the identity bound is the conversation user's own, with no approver
+     * bound: only then does the token say which teams the user is in <em>now</em>.
+     */
+    public boolean isUsersOwnTurn(IConversationMemory memory) {
+        CallerIdentity identity = identity();
+        return !approverBound() && identity != null && identity.userId() != null && Objects.equals(identity.userId(), memory.getUserId());
+    }
+
+    /**
+     * Whether the conversation's user is a member of {@code team} <em>now</em>, by
+     * the token bound to this thread. An approval by somebody else, or one that
+     * arrived without the user's token, leaves nothing to read: {@code false}. What
+     * every add to a team library needs when it runs.
+     */
+    public boolean isCurrentMember(IConversationMemory memory, TeamSpace team) {
+        return isUsersOwnTurn(memory) && TeamSpace.memberTeamFor(identity().teamSubjects(), team.ownerKey()).isPresent();
+    }
+
+    /**
      * The space ids of {@code candidates} the conversation's user is a member of.
-     * On the user's own turn — the identity bound is theirs and no approver is —
-     * from the current token's team subjects, kept on the current step under
-     * {@code snapshotKey}; on a resumed turn, the snapshot the user's turn wrote.
+     * On the user's own turn from the current token's team subjects, kept on the
+     * current step under {@code snapshotKey}; on any other turn, the snapshot the
+     * user's turn wrote, which may be out of date: it only keeps a tool offered
+     * across an approval pause and never admits an add ({@link #isCurrentMember}).
      * Never the directory, and never an approver's teams.
      *
      * @param snapshotKey
@@ -189,10 +209,8 @@ public class TeamLibraryEnvironment {
      */
     public List<String> memberSpaceIds(List<TeamSpace> candidates, IConversationMemory memory, String snapshotKey) {
         IWritableConversationStep step = memory.getCurrentStep();
-        CallerIdentity identity = identity();
-        boolean ownTurn = !approverBound() && identity != null && identity.userId() != null
-                && Objects.equals(identity.userId(), memory.getUserId());
-        if (ownTurn) {
+        if (isUsersOwnTurn(memory)) {
+            CallerIdentity identity = identity();
             Set<String> members = new LinkedHashSet<>();
             for (TeamSpace team : candidates) {
                 if (TeamSpace.memberTeamFor(identity.teamSubjects(), team.ownerKey()).isPresent()) {

@@ -55,8 +55,9 @@ import java.util.stream.Collectors;
  * {@value #ARG_ATTACHMENTS} argument; without one the spec is exactly the
  * pre-7.4 spec. A file goes with a handoff only into the receiving team's
  * library, with the user's own confirmation (the provider's mandatory approval,
- * checked again here); to any other target the handoff is filed without it and
- * the result says why.
+ * checked again here together with the user's current membership and the files
+ * the approval was pinned to); to any other target the handoff is filed without
+ * it and the result says why.
  *
  * @since 6.7.0
  */
@@ -285,13 +286,13 @@ public class TeamHandoffTool {
                 if (space.isEmpty()) {
                     filesNote = " No file went with it: " + files.refusalFor(target);
                 } else {
-                    if (!LibraryTeamAddTool.confirmedByUser(files.conversationId(), files.userId())) {
-                        return "Nothing was handed off: files go with a handoff only into the receiving team's document library, with "
-                                + "the user's own confirmation, which this call does not carry. Hand off without the files, or ask the user.";
-                    }
                     TeamHandoffFiles.Prepared prepared = files.prepare(names);
                     if (prepared.refusal() != null) {
                         return prepared.refusal() + " Nothing was handed off.";
+                    }
+                    String notMoved = files.refusalToMove(target, space.get(), prepared);
+                    if (notMoved != null) {
+                        return "Nothing was handed off: " + notMoved;
                     }
                     filesNote = notFoundNote(prepared.notFound());
                     if (!prepared.roots().isEmpty()) {

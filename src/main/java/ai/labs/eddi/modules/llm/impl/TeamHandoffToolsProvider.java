@@ -15,6 +15,7 @@ import ai.labs.eddi.configs.groups.model.HandoffPolicies.TeamHandoffConfig;
 import ai.labs.eddi.configs.groups.model.HandoffRunState;
 import ai.labs.eddi.configs.groups.model.SharedArtifact;
 import ai.labs.eddi.configs.groups.model.WorkspaceHandoffs.SourceKind;
+import ai.labs.eddi.engine.attachments.ConversationListing;
 import ai.labs.eddi.engine.internal.GroupConversationService;
 import ai.labs.eddi.engine.internal.groups.LiveDiscussionRegistry;
 import ai.labs.eddi.engine.memory.IConversationMemory;
@@ -27,11 +28,14 @@ import ai.labs.eddi.engine.documents.library.team.TeamSpace;
 import ai.labs.eddi.engine.hitl.tools.ApproverRule;
 import ai.labs.eddi.engine.hitl.tools.MandatoryApproval;
 import ai.labs.eddi.engine.hitl.tools.MandatoryApprovalRule;
+import ai.labs.eddi.modules.apicalls.impl.ResolvedRequest;
 import ai.labs.eddi.modules.llm.tools.impl.LibraryTeamAddTool;
 import ai.labs.eddi.modules.llm.tools.impl.TeamHandoffFiles;
+import ai.labs.eddi.modules.llm.tools.impl.TeamHandoffFiles.Prepared;
 import ai.labs.eddi.modules.llm.tools.impl.TeamHandoffTool;
 import ai.labs.eddi.modules.llm.tools.spi.ToolAssemblyContext;
 import ai.labs.eddi.modules.llm.tools.spi.ToolContribution;
+import ai.labs.eddi.modules.llm.tools.spi.ToolRequestResolver;
 import ai.labs.eddi.modules.llm.tools.spi.ToolSourceProvider;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -39,9 +43,11 @@ import dev.langchain4j.agent.tool.ToolExecutionRequest;
 import org.jboss.logging.Logger;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 
@@ -76,8 +82,10 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * that carries files to such a target for the conversation user's own
  * confirmation (reason {@value LibraryTeamAddTool#REASON_TEAM_LIBRARY_ADD},
  * {@code CONVERSATION_USER}) — whatever the agent's {@code exempt} patterns
- * say. A group member's turn never pauses for a person, so a handoff from a
- * discussion carries no files.
+ * say. The approval is pinned to the receiving group, its team and the files
+ * themselves ({@link #resolveFiles}): a resume whose names now mean other files
+ * hands nothing off. A group member's turn never pauses for a person, so a
+ * handoff from a discussion carries no files.
  *
  * @since 6.7.0
  */
@@ -89,6 +97,10 @@ class TeamHandoffToolsProvider implements ToolSourceProvider {
     public static final String WHITELIST_SLUG = "team_handoff";
     /** Step-data key counting a standalone conversation's filed handoffs. */
     static final String FILED_KEY = "handoff:filed";
+
+    /** How the approver's preview spells a handoff that carries files. */
+    private static final String REQUEST_METHOD = "HANDOFF";
+    private static final String REQUEST_URI = "eddi:team-handoff";
 
     private static final ObjectMapper JSON = new ObjectMapper();
 
@@ -103,7 +115,21 @@ class TeamHandoffToolsProvider implements ToolSourceProvider {
      */
     private volatile FilesOffer filesOffer;
 
-    record FilesOffer(TeamHandoffFiles files, List<HandoffTarget> targets) {
+    /**
+     * @param prepared
+     *            the files each call named, looked up once per call, so the
+     *            approver's sentence and the pinned fingerprint are one resolution.
+     *            An instance lives for one assembly: a resume resolves anew, and
+     *            compares
+     */
+    record FilesOffer(TeamHandoffFiles files, List<HandoffTarget> targets, Map<CallKey, Prepared> prepared) {
+
+        Prepared prepare(ToolExecutionRequest request, List<String> names) {
+            return prepared.computeIfAbsent(new CallKey(request.id(), request.arguments()), key -> files.preview(names));
+        }
+    }
+
+    private record CallKey(String callId, String arguments) {
     }
 
     TeamHandoffToolsProvider(LiveDiscussionRegistry liveDiscussionRegistry, IAgentGroupStore groupStore, TeamHandoffService service) {
@@ -148,11 +174,52 @@ class TeamHandoffToolsProvider implements ToolSourceProvider {
         }
         TeamHandoffTool tool = new TeamHandoffTool(service, toolContext);
         if (toolContext.files() != null && toolContext.files().offered()) {
-            filesOffer = new FilesOffer(toolContext.files(), toolContext.targets());
+            filesOffer = new FilesOffer(toolContext.files(), toolContext.targets(), new ConcurrentHashMap<>());
         }
+        FilesOffer offer = filesOffer;
+        Map<String, ToolRequestResolver> resolvers = offer == null
+                ? Map.of()
+                : Map.of(TeamHandoffTool.TOOL_NAME, request -> resolveFiles(offer, request));
         return new ToolContribution(List.of(tool.specification()), Map.of(TeamHandoffTool.TOOL_NAME, tool.executor()),
                 Map.of(TeamHandoffTool.TOOL_NAME, TeamHandoffTool.SOURCE_TAG), Map.of(), List.of(),
-                Map.of(TeamHandoffTool.TOOL_NAME, TeamHandoffTool.TOOL_NAME));
+                Map.of(TeamHandoffTool.TOOL_NAME, TeamHandoffTool.TOOL_NAME), resolvers);
+    }
+
+    /**
+     * What an approval of a call that carries files is pinned to: the conversation,
+     * the receiving group, its team and the files' roots. The preview names the
+     * team and the files, never a reference. {@code null} for a call that moves no
+     * file (none named, or a target that takes none): nothing to pin. <b>Never
+     * throws</b>: files that cannot be resolved get a fixed fingerprint, so the
+     * call is pinned all the same and never matches a file that appears later.
+     */
+    static ResolvedRequest resolveFiles(FilesOffer offer, ToolExecutionRequest request) {
+        try {
+            List<String> names = TeamHandoffTool.fileNames(request.arguments());
+            if (names.isEmpty()) {
+                return null;
+            }
+            HandoffTarget target = HandoffPolicies.findTarget(offer.targets(), aliasOf(request.arguments()));
+            Optional<TeamSpace> space = offer.files().spaceFor(target);
+            if (space.isEmpty()) {
+                return null;
+            }
+            Prepared prepared = offer.prepare(request, names);
+            if (prepared.refusal() == null) {
+                Map<String, String> shown = new LinkedHashMap<>();
+                shown.put("Team", LibraryToolsProvider.bounded(target.alias()));
+                shown.put("Library", space.get().path());
+                int number = 1;
+                for (ConversationListing.Entry root : prepared.roots()) {
+                    shown.put("File " + number++, LibraryToolsProvider.bounded(root.displayName()) + " (" + root.sizeBytes() + " bytes)");
+                }
+                return new ResolvedRequest(REQUEST_METHOD, REQUEST_URI, Map.of(), shown, null, HandoffFileSupport
+                        .fingerprint(offer.files().conversationId(), target.groupId(), space.get(), prepared.rootRefs()));
+            }
+        } catch (RuntimeException e) {
+            LOGGER.debugf("Could not resolve a handoff's files: %s", e.getClass().getSimpleName());
+        }
+        return new ResolvedRequest(REQUEST_METHOD, REQUEST_URI, Map.of(), Map.of(), null, LibraryToolsProvider.fingerprint("unresolved"));
     }
 
     /**
@@ -179,7 +246,7 @@ class TeamHandoffToolsProvider implements ToolSourceProvider {
         try {
             names = TeamHandoffTool.fileNames(request.arguments());
         } catch (IllegalArgumentException e) {
-            return Optional.of(approval(null, List.of(), 0));
+            return Optional.of(approval(null, null, List.of(), 0));
         }
         if (names.isEmpty()) {
             return Optional.empty();
@@ -189,31 +256,32 @@ class TeamHandoffToolsProvider implements ToolSourceProvider {
         if (space.isEmpty()) {
             return Optional.empty();
         }
-        List<String> resolved = offer.files().resolvedNames(names);
-        return Optional.of(approval(space.get(), resolved, names.size()));
+        Prepared prepared = offer.prepare(request, names);
+        return Optional.of(approval(target.alias(), space.get(), prepared.roots().stream().map(ConversationListing.Entry::displayName).toList(),
+                prepared.notFound().size()));
     }
 
     /**
-     * The approver's sentence, from server-resolved values only: the team the
-     * receiving group is filed in, the files as this conversation lists them. Model
-     * text never reaches it.
+     * The approver's sentence, from server-resolved values only: the target as the
+     * agent's configuration names it, the team its group is filed in, the files as
+     * this conversation lists them. Model text never reaches it.
      */
-    static MandatoryApproval approval(TeamSpace team, List<String> resolvedFiles, int named) {
+    static MandatoryApproval approval(String alias, TeamSpace team, List<String> resolvedFiles, int unresolved) {
+        String targetText = alias != null ? "'" + LibraryToolsProvider.bounded(alias) + "'" : "another team";
         String teamText = team != null ? "the team " + team.path() : "a team";
         String fileText;
         if (resolvedFiles.isEmpty()) {
             fileText = "files of this conversation";
         } else {
             fileText = resolvedFiles.stream().map(name -> "'" + LibraryToolsProvider.bounded(name) + "'").collect(Collectors.joining(", "));
-            int unresolved = named - resolvedFiles.size();
             if (unresolved > 0) {
                 fileText += " (and " + unresolved + " name(s) that match no file here)";
             }
         }
         return new MandatoryApproval(LibraryTeamAddTool.REASON_TEAM_LIBRARY_ADD, ApproverRule.CONVERSATION_USER,
-                "Hands work off to " + teamText + " and adds " + fileText + " to that team's document library, where every member of the team "
-                        + "can read them; they move out of this conversation into the team library. Only the user of this conversation (or "
-                        + "an administrator for them, with a reason) can confirm this.");
+                "Hands work off to " + targetText + " and adds " + fileText + " to the document library of " + teamText + ", where every "
+                        + "member of the team can read them. Only the user of this conversation can confirm this, signed in themselves: "
+                        + "nothing is handed off unless their own membership of the team can be read.");
     }
 
     private static String aliasOf(String arguments) {

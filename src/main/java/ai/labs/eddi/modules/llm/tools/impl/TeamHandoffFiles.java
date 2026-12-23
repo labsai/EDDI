@@ -14,10 +14,12 @@ import ai.labs.eddi.engine.attachments.OwnerScope;
 import ai.labs.eddi.engine.documents.library.DocumentLibraryService;
 import ai.labs.eddi.engine.documents.library.DocumentLibraryService.Caller;
 import ai.labs.eddi.engine.documents.library.DocumentLibraryService.LibraryRefusal;
+import ai.labs.eddi.engine.documents.library.DocumentLibraryService.Reason;
 import ai.labs.eddi.engine.documents.library.audit.DocumentLibraryAudit.Surface;
 import ai.labs.eddi.engine.documents.library.team.TeamSpace;
 import ai.labs.eddi.engine.hitl.tools.MandatoryApprovalAttribution;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
+import ai.labs.eddi.engine.memory.AttachmentContextExtractor.WithheldFiles;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.runtime.internal.handoff.HandoffRequest;
 import ai.labs.eddi.modules.llm.tools.TurnCounter;
@@ -30,7 +32,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.Set;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
@@ -47,7 +48,9 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * agent whose {@code library.teams} names the team, the {@code team} scope, a
  * 1:1 conversation), the same consent
  * ({@link LibraryTeamAddTool#confirmedByUser}, behind the provider's mandatory
- * approval), the same store operation and audit record
+ * approval), the same two checks when the approved call runs — the user's
+ * current membership and the files the approval was pinned to
+ * ({@link Authority}) —, the same store operation and audit record
  * ({@link DocumentLibraryService#saveToTeam}). The handoff then records the
  * document's owner-qualified name, nothing else. There is no handoff-owned
  * storage, and no run "acting as the filer".
@@ -62,6 +65,15 @@ public final class TeamHandoffFiles {
 
     private static final Logger LOGGER = Logger.getLogger(TeamHandoffFiles.class);
 
+    /**
+     * A failed add is not always one that did nothing: a store without transactions
+     * may have moved the file before it failed.
+     */
+    static final String MAY_HAVE_MOVED = " It may have moved there all the same; the user can check that library.";
+
+    static final String WITHHELD_UNKNOWN = "Which files of this conversation are withheld could not be determined just now, so no file can "
+            + "go with a handoff. Try again.";
+
     private final IConversationMemory memory;
     private final IAttachmentStore store;
     private final DocumentLibraryService library;
@@ -72,6 +84,20 @@ public final class TeamHandoffFiles {
     private final int maxFiles;
     private final TurnCounter changes;
     private final int maxChanges;
+    private final Authority authority;
+
+    /** What the assembling provider knows about the call executing now. */
+    public interface Authority {
+
+        /**
+         * Whether the approved call executing now was pinned to exactly this group,
+         * team and set of files; {@code false} when it was pinned to none.
+         */
+        boolean isApproved(String targetGroupId, TeamSpace team, List<String> rootRefs);
+
+        /** Whether the conversation's user is a member of {@code team} now. */
+        boolean contributorIsMember(TeamSpace team);
+    }
 
     /**
      * @param eligible
@@ -85,9 +111,13 @@ public final class TeamHandoffFiles {
      *            the turn's library change count, shared with the library tools
      * @param maxChanges
      *            the most library changes one turn may make
+     * @param authority
+     *            what the approval was pinned to, and the user's membership now
      */
     public TeamHandoffFiles(IConversationMemory memory, IAttachmentStore store, DocumentLibraryService library, Caller caller,
-            Map<String, TeamSpace> eligible, Map<String, String> refusals, int maxFiles, TurnCounter changes, int maxChanges) {
+            Map<String, TeamSpace> eligible, Map<String, String> refusals, int maxFiles, TurnCounter changes, int maxChanges,
+            Authority authority) {
+        this.authority = Objects.requireNonNull(authority, "authority");
         this.memory = Objects.requireNonNull(memory, "memory");
         this.store = Objects.requireNonNull(store, "store");
         this.library = Objects.requireNonNull(library, "library");
@@ -101,6 +131,7 @@ public final class TeamHandoffFiles {
     }
 
     private TeamHandoffFiles(String reason) {
+        this.authority = null;
         this.memory = null;
         this.store = null;
         this.library = null;
@@ -155,8 +186,36 @@ public final class TeamHandoffFiles {
         return caller == null ? null : caller.user().userId();
     }
 
+    /**
+     * Why the call executing now may not move {@code prepared}'s files to
+     * {@code target}, or {@code null}: the user's own confirmation, their
+     * membership of the team now, and the files being the ones that confirmation
+     * named. Nothing is handed off otherwise.
+     */
+    public String refusalToMove(HandoffTarget target, TeamSpace team, Prepared prepared) {
+        if (!LibraryTeamAddTool.confirmedByUser(conversationId(), userId())) {
+            return "files go with a handoff only into the receiving team's document library, with the user's own confirmation, which this "
+                    + "call does not carry. Hand off without the files, or ask the user.";
+        }
+        if (!authority.contributorIsMember(team)) {
+            return "the user's current membership of " + team.path() + " could not be established. It is read from their own sign-in when "
+                    + "they confirm, so an approval by somebody else, or one without their sign-in, cannot move a file. Hand off without "
+                    + "the files, or tell the user.";
+        }
+        if (!authority.isApproved(target.groupId(), team, prepared.rootRefs())) {
+            return "the files or the team are not, or could not be shown to be, the ones the approval named. Call handoff_to_team again so "
+                    + "the user can confirm them.";
+        }
+        return null;
+    }
+
     /** The files a call names, resolved in this conversation. */
     public record Prepared(List<ConversationListing.Entry> roots, Map<String, String> notFound, String refusal) {
+
+        /** The storage references of {@link #roots()}; never shown to anyone. */
+        public List<String> rootRefs() {
+            return roots.stream().map(ConversationListing.Entry::rootRef).toList();
+        }
     }
 
     /**
@@ -181,8 +240,12 @@ public final class TeamHandoffFiles {
         if (names.size() > maxFiles) {
             return new Prepared(List.of(), Map.of(), "At most " + maxFiles + " file(s) can go with one handoff.");
         }
-        Set<String> withheld = AttachmentContextExtractor.withheldStorageRefsIncludingCurrentStep(memory);
-        ConversationListing listing = ConversationListing.of(memory.getConversationId(), store, withheld,
+        WithheldFiles withheld = AttachmentContextExtractor.withheldFiles(memory, store);
+        if (withheld.unresolved()) {
+            // The root of a refused view is unknown, so no file is known to be clear of it.
+            return new Prepared(List.of(), Map.of(), WITHHELD_UNKNOWN);
+        }
+        ConversationListing listing = ConversationListing.of(memory.getConversationId(), store, withheld.refs(),
                 AttachmentContextExtractor.recordedDerived(memory));
         Map<String, ConversationListing.Entry> roots = new LinkedHashMap<>();
         Map<String, String> notFound = new LinkedHashMap<>();
@@ -198,18 +261,15 @@ public final class TeamHandoffFiles {
     }
 
     /**
-     * The display names {@code names} resolve to here, for the approver's summary:
-     * server-resolved text only. A name that resolves to nothing is left out.
+     * What {@code names} resolve to here, for the approver and the approval's pin:
+     * as {@link #prepare(List)}, but counting no refusal. Never throws; what cannot
+     * be looked up resolves to nothing, with a refusal.
      */
-    public List<String> resolvedNames(List<String> names) {
-        if (caller == null || names == null) {
-            return List.of();
-        }
+    public Prepared preview(List<String> names) {
         try {
-            return prepare(names.size() > maxFiles ? names.subList(0, maxFiles) : names, null).roots().stream()
-                    .map(ConversationListing.Entry::displayName).toList();
+            return prepare(names, null);
         } catch (RuntimeException e) {
-            return List.of();
+            return new Prepared(List.of(), Map.of(), "The files could not be looked up right now.");
         }
     }
 
@@ -257,8 +317,12 @@ public final class TeamHandoffFiles {
                 return documents;
             }
             List<HandoffDocument> out = new ArrayList<>();
-            Set<String> withheld = AttachmentContextExtractor.withheldStorageRefsIncludingCurrentStep(memory);
+            WithheldFiles withheld = AttachmentContextExtractor.withheldFiles(memory, store);
             for (ConversationListing.Entry root : roots) {
+                if (withheld.unresolved()) {
+                    refused.put(root.displayName(), WITHHELD_UNKNOWN);
+                    continue;
+                }
                 if (changes.get() >= maxChanges) {
                     refused.put(root.displayName(), "at most " + maxChanges + " library changes (saves, adds and removals) can be made per turn");
                     continue;
@@ -266,14 +330,14 @@ public final class TeamHandoffFiles {
                 changes.increment();
                 LibraryEntry entry;
                 try {
-                    entry = library.saveToTeam(caller, team, root.rootRef(), withheld, null, root.displayName(), approval, Surface.TOOL);
+                    entry = library.saveToTeam(caller, team, root.rootRef(), withheld.refs(), null, root.displayName(), approval, Surface.TOOL);
                 } catch (LibraryRefusal e) {
-                    refused.put(root.displayName(), e.getMessage());
+                    refused.put(root.displayName(), e.reason() == Reason.UNAVAILABLE ? e.getMessage() + MAY_HAVE_MOVED : e.getMessage());
                     continue;
                 } catch (RuntimeException e) {
                     LOGGER.warnf("A handoff file of conversation '%s' could not be added to a team library: %s",
                             sanitize(caller.conversationId()), e.getClass().getSimpleName());
-                    refused.put(root.displayName(), "it could not be added to the team library right now");
+                    refused.put(root.displayName(), "The file could not be added to the team library right now." + MAY_HAVE_MOVED);
                     continue;
                 }
                 // Only a document of this team's library is ever recorded on a handoff.

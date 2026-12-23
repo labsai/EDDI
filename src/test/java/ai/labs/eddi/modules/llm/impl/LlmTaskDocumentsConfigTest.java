@@ -77,7 +77,7 @@ class LlmTaskDocumentsConfigTest {
     void deployWarningNamesTheConfiguration() throws Exception {
         var config = MAPPER.readValue("""
                 {"tasks":[{"actions":["help"],"id":"openai","type":"openai",
-                  "documents":{"sharing":{"handoff":true}}}]}
+                  "documents":{"embeddedFiles":{"mimeTypes":["application/xml"]}}}]}
                 """, LlmConfiguration.class);
 
         List<String> logged = LlmTask.warnOnDocumentsConfig(config, null, "eddi://ai.labs.llm/llmstore/llms/6560a1b2c3d4e5f6a7b8c9d0?version=3");
