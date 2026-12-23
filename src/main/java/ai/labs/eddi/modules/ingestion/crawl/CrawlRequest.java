@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.ingestion.crawl;
 
+import ai.labs.eddi.configs.rag.model.IngestionSource;
 import java.time.Duration;
 import java.util.List;
 
@@ -127,7 +128,7 @@ public record CrawlRequest(String seedUrl, Scope scope, Limits limits, Politenes
             Duration requestTimeout) {
 
         public Limits {
-            maxPages = maxPages > 0 ? maxPages : 200;
+            maxPages = maxPages > 0 ? maxPages : IngestionSource.WebSource.DEFAULT_MAX_PAGES;
             maxFetchAttempts = maxFetchAttempts > 0 ? maxFetchAttempts : Math.max(maxPages * 3, maxPages);
             maxBytesPerPage = maxBytesPerPage > 0 ? Math.min(maxBytesPerPage, MAX_BYTES_PER_PAGE) : 5L * 1024 * 1024;
             maxTotalBytes = maxTotalBytes > 0 ? maxTotalBytes : 512L * 1024 * 1024;
@@ -146,7 +147,7 @@ public record CrawlRequest(String seedUrl, Scope scope, Limits limits, Politenes
         public static final long MAX_BYTES_PER_PAGE = 50L * 1024 * 1024;
 
         public static Limits defaults() {
-            return new Limits(200, 600, 5L * 1024 * 1024, 512L * 1024 * 1024,
+            return new Limits(IngestionSource.WebSource.DEFAULT_MAX_PAGES, 600, 5L * 1024 * 1024, 512L * 1024 * 1024,
                     Duration.ofMinutes(10), Duration.ofSeconds(15));
         }
     }

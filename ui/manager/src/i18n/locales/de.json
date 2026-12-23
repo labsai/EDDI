@@ -2828,13 +2828,15 @@
       "stopTimeLimit": "Am Zeitbudget gestoppt – nichts wurde als gelöscht gewertet",
       "stopCancelled": "Vorzeitig gestoppt – abgebrochen, abgelöst oder Chunk-Budget erreicht",
       "throttled": "Wartend (Ratenlimit)",
+      "waitingBudget": "Wartend (Budget)",
       "throttledCount": "{{waiting}} wartend",
       "stopThrottled": "Durch ein Ratenlimit der Quelle oder des Embedding-Anbieters pausiert. Die restliche Arbeit wird später nachgeholt und nichts gilt deshalb als fehlgeschlagen. Eine vollständige Auflistung hat trotzdem Dokumente entfernt, die für die eingestellte Zahl von Läufen fehlten oder außerhalb eines geänderten Bereichs liegen",
       "stopThrottledUntil": "Durch ein Ratenlimit pausiert — die Quelle oder der Embedding-Anbieter nimmt ab {{time}} wieder Anfragen an. Die restliche Arbeit wird später nachgeholt und nichts gilt deshalb als fehlgeschlagen. Eine vollständige Auflistung hat trotzdem Dokumente entfernt, die für die eingestellte Zahl von Läufen fehlten oder außerhalb eines geänderten Bereichs liegen",
+      "stopBudgetUntil": "An einem Budget pausiert, das bis {{time}} aufgebraucht ist. Eingereihte Dokumente warten bis dahin; noch nicht aufgelistete Dokumente erfasst eine spätere Auflistung (nach Zeitplan oder über „Jetzt ausführen“). Nichts gilt deshalb als fehlgeschlagen",
       "hoursMinutes": "{{hours}} Std. {{minutes}} Min.",
       "minutesSeconds": "{{minutes}} Min. {{seconds}} Sek.",
       "seconds": "{{seconds}} Sek.",
-      "stopBudgetExhausted": "Pausiert – eine monatliche Kostenobergrenze wurde erreicht; der Rest wartet auf einen späteren Lauf. Eine vollständige Auflistung hat trotzdem Dokumente entfernt, die für die eingestellte Zahl von Läufen fehlten oder außerhalb eines geänderten Bereichs liegen"
+      "stopBudgetExhausted": "Pausiert – eine Kostenobergrenze wurde erreicht (die der Quelle pro Lauf oder pro Monat, oder die des Mandanten); der Rest wartet auf einen späteren Lauf. Eine vollständige Auflistung hat trotzdem Dokumente entfernt, die für die eingestellte Zahl von Läufen fehlten oder außerhalb eines geänderten Bereichs liegen"
     },
     "schedule": {
       "presetCustom": "Eigener Cron…",

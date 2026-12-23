@@ -101,6 +101,8 @@ class ReservedPrincipalsTest {
             Map.entry("agent:", "tool-cache scope tag"),
             Map.entry("context:", "cache/template key"),
             Map.entry("file:", "URL scheme"),
+            Map.entry("rag:",
+                    "SpendEvent detail of an ingestion run's spend, rag:<knowledge base id>:<source id> (IngestionPipeline), a label and never a principal"),
             Map.entry("md5:", "Google Drive stored-file version token (GoogleDriveSourceConnector), a validator and never a principal"),
             Map.entry("rev:", "Google Drive stored-file revision token (GoogleDriveSourceConnector), a validator and never a principal"),
             Map.entry("v:", "Google Drive native-file version token (GoogleDriveSourceConnector), a validator and never a principal"),

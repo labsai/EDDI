@@ -690,15 +690,16 @@ const BODY_KNOWLEDGE_BASES_RUNS = `- To answer "did the documents actually land?
   \`name\` when it has no id) and the knowledge base VERSION are all required.
   Each run reports documents seen, ingested, unchanged, failed and removed,
   segments stored, cost and any error. No runs means it was never run.
-- A run with \`stopReason: THROTTLED\` was paused by a rate limit (embedding
+- A run with \`stopReason: THROTTLED\` was rate-limited (embedding
   provider or source): not a failure, what is queued waits for a later run
   (\`documentsThrottled\` may be 0), and \`resumeAfter\` is when calls are taken
   again (say the date unless it is today). A \`trigger: CONTINUATION\` run drains
   queued work.
-  A FAILED run with an \`insufficient_quota\` error is billing, not a throttle.
-  See docs/rag.md, "The work table".
-- \`stopReason: BUDGET_EXHAUSTED\`: a source or tenant monthly cost ceiling: not
-  a failure; resumes next month (UTC), or on a run once raised.`;
+  FAILED with \`insufficient_quota\` is billing, not a throttle.
+  (docs/rag.md, "The work table")
+- \`stopReason: BUDGET_EXHAUSTED\`: a cost or Drive-unit ceiling: not a
+  failure. \`resumeAfter\` (monthly: next UTC month) frees budget; only
+  queued work resumes itself.`;
 
 const BODY_KNOWLEDGE_BASES_FILES = `- For a source of type \`upload\`, you can also list the files it holds.`;
 
