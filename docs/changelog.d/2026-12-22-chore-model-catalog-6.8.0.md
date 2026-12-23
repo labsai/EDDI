@@ -1,6 +1,6 @@
 ## Model lists, rules and prices brought up to date for 6.8.0 (2026-12-22)
 
-**Repo:** EDDI · **Branch:** `chore/model-catalog-6.8.0`
+**Repo:** EDDI · **Branch:** `chore/release-6.8.0-prep`
 
 The model suggestions, parameter rules, reference prices and documentation examples were checked against the vendors'
 documentation. No provider call was made: everything here follows what the vendors publish.
