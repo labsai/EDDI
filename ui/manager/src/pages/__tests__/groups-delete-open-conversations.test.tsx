@@ -140,6 +140,7 @@ describe("GroupsPage — members with active conversations", () => {
 
     await waitFor(() => expect(toast.warning).toHaveBeenCalledTimes(1));
     expect(String(vi.mocked(toast.warning).mock.calls[0]![0])).toMatch(/Ben \(agent-busy\).*POST \/conversationstore\/conversations\/end/s);
+    expect(vi.mocked(toast.warning).mock.calls[0]![1]).toMatchObject({ duration: Infinity });
     expect(toast.success).toHaveBeenCalled();
   });
 

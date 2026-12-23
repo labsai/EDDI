@@ -53,7 +53,7 @@ Ending after the delete keeps the caller's authority: the delete keeps the agent
 deleted, so the `EDIT` check on the agent still answers for its owner, both inside the delete and for
 `GET /conversationstore/conversations/active/{agentId}` and `POST …/end` afterwards. The parity test
 now covers the second case too. The Manager warnings name those two calls (the Conversations page can
-only delete), and a permanent group delete that fails after its members are gone still reports the
+only delete) and stay open until they are closed, and a permanent group delete that fails after its members are gone still reports the
 members whose conversations were left open.
 
 ```decision-log

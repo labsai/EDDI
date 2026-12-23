@@ -622,6 +622,8 @@ export function AgentDetailPage() {
                 "The agent was deleted, but some of its conversations could not be ended. End them with the API: list them with GET /conversationstore/conversations/active/{{id}} and send that list to POST /conversationstore/conversations/end. Leave out entries in state AWAITING_HUMAN to keep them waiting for approval.",
                 { id: agentId },
               ),
+              // It names the calls to make: it stays until it is closed.
+              { duration: Infinity, closeButton: true },
             );
           }
           // Finished after the page moved to another agent: that one's dialog and

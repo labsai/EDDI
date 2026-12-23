@@ -249,6 +249,7 @@ describe("Agent detail — a save that conflicts", () => {
     expect(toast.warning).toHaveBeenCalledTimes(warnings);
     if (warnings > 0) {
       expect(String(vi.mocked(toast.warning).mock.calls[0]![0])).toContain("could not be ended");
+      expect(vi.mocked(toast.warning).mock.calls[0]![1]).toMatchObject({ duration: Infinity });
     }
   });
 
