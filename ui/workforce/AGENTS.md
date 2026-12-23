@@ -168,6 +168,14 @@ router takes it from there. The hashed chunks sit under `/assets/` beside the Ma
 - **Turn notes (T2.7).** The member thread feeds `cascade_escalation` / `llm_retry` into a
   `TurnNotesLog` and renders `TurnNotes` and the reply's guardrail notices (`GuardrailNote`); the
   chat gets the same from `ChatPanel` (`chatTurnNotes`).
+- **Documents (WP-5a.6).** `pages/workforce/workforce-documents.tsx` at `/workforce/documents`
+  (`WORKFORCE_SUBPAGES`; sidebar footer, phone tabs, quick switcher) shows the person's library and
+  their teams' over `/documentlibrary`. The browser, dialogs, hooks and texts are shared with the
+  Manager's Team libraries page through `@eddi/app-kit` (`components/library`,
+  `hooks/use-document-library`, `lib/document-library-text`). **There is no upload**: the API only
+  takes a file of one of the person's own chats, so `add-document-dialog.tsx` picks a chat and its
+  file, and `chat-library-actions.tsx` offers the same in a chat. `useLibraryAvailable` hides the
+  chat actions where the person has no library.
 - **"What I remember about you" (T2.4, phase 8).** `pages/workforce/workforce-memory.tsx` at
   `/workforce/memory` (in `WORKFORCE_SUBPAGES`; linked from the sidebar footer, "My memory",
   and the quick switcher). It reads the person's own entries with

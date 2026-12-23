@@ -9,7 +9,7 @@ import { enumLabel } from "./format";
  * Which of the agent's actions end sessions, with the outcome each probably
  * means. Applying a mapping is out of scope here: it lives in the agent's
  * `healthConfig.outcomes`, which is versioned configuration — the dialog
- * explains that and links to the agent's configuration.
+ * links to the agent page's Conversation outcomes section, which edits it.
  */
 export function OutcomeSuggestionsDialog({ open, onClose, agentId }: { open: boolean; onClose: () => void; agentId: string }) {
   const { t } = useTranslation();
@@ -65,12 +65,12 @@ export function OutcomeSuggestionsDialog({ open, onClose, agentId }: { open: boo
             <p>
               {t(
                 "health.suggestions.how",
-                "Add each action under healthConfig.outcomes in the agent's configuration, for example \"order_confirmed\": \"RESOLVED\", then save and deploy the new version.",
+                "Add each action under Conversation outcomes on the agent's page and choose what it means, then save and deploy the new version.",
               )}
             </p>
-            <Link to={`/manage/studio/${encodeURIComponent(agentId)}`} onClick={onClose} className="mt-2 inline-flex items-center gap-1 text-brand-700 hover:underline dark:text-brand-300" data-testid="health-suggestions-config-link">
+            <Link to={`/manage/agentview/${encodeURIComponent(agentId)}#outcomes`} onClick={onClose} className="mt-2 inline-flex items-center gap-1 text-brand-700 hover:underline dark:text-brand-300" data-testid="health-suggestions-config-link">
               <Settings className="h-3 w-3" aria-hidden="true" />
-              {t("health.suggestions.openConfig", "Open the agent in Agent Studio")}
+              {t("health.suggestions.openConfig", "Open Conversation outcomes")}
             </Link>
           </div>
         </div>

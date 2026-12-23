@@ -325,6 +325,49 @@ def wait_ready_everywhere(agent, version=1, timeout=60):
                                   .get("status") == "READY" for n in NODES), timeout)
 
 
+def last_errors(infra, i):
+    errors = [l for l in infra.logs(i).splitlines() if " ERROR " in l or "Exception: " in l]
+    return f"Last errors of node {i + 1}:\n" + "\n".join(l[:600] for l in errors[-8:])
+
+
+def not_ready(infra, agent, version=1):
+    """Which nodes have not deployed the agent, with their last errors."""
+    out = []
+    for i, node in enumerate(NODES):
+        status = jl(http(node, "GET", f"/administration/production/deploymentstatus/{agent}?version={version}")[2]).get("status")
+        if status != "READY":
+            out.append(f"Node {i + 1} reports {status}. {last_errors(infra, i)}")
+    return "\n".join(out)
+
+
+def require_llm(infra, agent):
+    """One turn has to reach the mock LLM and leave its conversation READY, or the run stops here.
+    A turn whose LLM task failed still answers 200, so against nodes that cannot call the mock the
+    ordering, NATS and restart scenarios would pass or fail without a single LLM call behind them."""
+    for i, node in enumerate(NODES):
+        conv = None
+        s, state, calls, b = None, None, 0, ""
+        for attempt in range(3):  # Docker Desktop's path to the host stalls at times; a refusal fails all three
+            conv = conv or start_conv(node, agent)
+            if not conv:
+                time.sleep(2)
+                continue
+            # one tag per attempt: a call whose answer got lost must not count for the next attempt
+            tag = f"[pre-{conv[-6:]}-{attempt}]"
+            s, _, b, _ = say(node, conv, f"{tag} hello {attempt}")
+            state = wait_until(lambda: conv_state(conv, node) == "READY" and "READY", 5) or conv_state(conv, node)
+            calls = len(mock_entries(tag))
+            if s == 200 and state == "READY" and calls:
+                break
+        if not conv:
+            raise SystemExit(f"preflight: node {i + 1} did not start a conversation in three attempts.\n"
+                             + last_errors(infra, i))
+        if s != 200 or state != "READY" or calls < 1:
+            raise SystemExit(f"preflight: a turn on node {i + 1} answered {s}, left its conversation {state} and made {calls} "
+                             f"mock LLM call(s); the LLM scenarios would prove nothing.\n"
+                             + last_errors(infra, i) + f"\nResponse: {b[:500]}")
+
+
 def start_conv(base, agent, user="demo-user"):
     s, h, b, _ = http(base, "POST", f"/agents/{agent}/start?userId={user}")
     m = re.search(r"conversations/([0-9a-f-]+)", h.get("Location", "") or "")
@@ -409,12 +452,17 @@ def s1_ordering(infra, ctx):
     stored2 = stored_after(conv2, [t for t, r in res2 if r[0] == 200])
     ok2 = [t for t, r in res2 if r[0] == 200]
     chained2 = all(b.get("prev_user") == a["user"] for a, b in zip(entries2, entries2[1:]))
+    # Every check on `entries` holds for an empty list, so the calls themselves are a condition:
+    # each turn answered 200 has to be one the mock LLM saw.
+    no_call = sorted(set(ok_inputs) - {e["user"] for e in entries}) + sorted(set(ok2) - {e["user"] for e in entries2})
     record("1", "strict ordering across nodes (18 concurrent 2 s turns + 120 instant turns)",
-           overlaps == 0 and increasing and chained and not dupes and not lost and overlaps2 == 0
+           bool(ok_inputs) and bool(ok2) and not no_call
+           and overlaps == 0 and increasing and chained and not dupes and not lost and overlaps2 == 0
            and chained2 and not (set(ok2) - set(stored2)),
            slow={"statuses": dict(statuses), "llm_calls": len(entries), "overlaps": overlaps, "message_counts": counts,
                  "grows_until_window": increasing, "each_turn_saw_previous": chained, "stored": len(stored), "duplicates": dupes, "lost": lost,
                  "wall_s": round(wall, 1)},
+           turns_without_llm_call=no_call[:5],
            fast={"statuses": dict(collections.Counter(r[0] for _, r in res2)), "llm_calls": len(entries2), "overlaps": overlaps2,
                  "each_turn_saw_previous": chained2,
                  "stored": len(stored2), "lost": sorted(set(ok2) - set(stored2))[:5],
@@ -631,6 +679,13 @@ def s8_nonce(infra, ctx):
                 "degraded store fails closed)."))
 
 
+def tool_payload(result):
+    """What the tool returned, without the provenance lines EDDI puts around it. Their block id is hex,
+    so looking for "42" in the whole text also finds it in some ids."""
+    m = re.search(r"\]\n(.*)\n\[end of tool result ", result, re.S)
+    return (m.group(1) if m else result).strip()
+
+
 def s9_ratelimit(infra, ctx):
     """Global tool limit 10/min: 15 calls spread over nodes, exactly 10 allowed."""
     agent = ctx["llm"]
@@ -640,9 +695,9 @@ def s9_ratelimit(infra, ctx):
     convs = [start_conv(NODES[i % 3], agent) for i in range(15)]
     for i, c in enumerate(convs):
         say(NODES[i % 3], c, '[s9] usetool:calculate:{"expression":"6*7"}')
-    results = [e["tool_result"] or "" for e in mock_entries("[s9]", since=t0) if e.get("role") == "tool"]
+    results = [tool_payload(e["tool_result"] or "") for e in mock_entries("[s9]", since=t0) if e.get("role") == "tool"]
     ctx["ratelimit_window_used"] = time.time()
-    allowed = sum(1 for r in results if "42" in r)
+    allowed = sum(1 for r in results if r == "42")
     denied = sum(1 for r in results if "Rate limit exceeded" in r)
     elapsed = time.time() - t0
     refilled = int(elapsed * limit / 60)
@@ -650,8 +705,9 @@ def s9_ratelimit(infra, ctx):
     # one bucket for the cluster: never more than the burst plus what refilled meanwhile,
     # where three node-local buckets would have admitted all 15
     record("9", "global tool rate limit (10/min) enforced cluster-wide, calls spread over three nodes",
-           len(results) == 15 and allowed <= limit + refilled and denied >= 15 - limit - refilled and denied > 0,
-           tool_calls=len(results), allowed=allowed, denied=denied, elapsed_s=round(elapsed, 1),
+           len(results) == 15 and allowed + denied == 15 and allowed <= limit + refilled and denied >= 15 - limit - refilled and denied > 0,
+           tool_calls=len(results), allowed=allowed, denied=denied,
+           unexpected=[r[:200] for r in results if r != "42" and "Rate limit exceeded" not in r][:3], elapsed_s=round(elapsed, 1),
            refilled_during_run=refilled, global_decisions_per_node=decisions)
 
 
@@ -878,7 +934,10 @@ def main():
         if not args.reuse:
             infra.up()
         ctx = {"llm": setup_llm_agent(NODES[0], f"p11-llm-{int(time.time())}", "sk-demo-0123456789")}
-        wait_ready_everywhere(ctx["llm"])
+        if not wait_ready_everywhere(ctx["llm"]):
+            raise SystemExit("preflight: the LLM agent was not READY on every node within 60 s.\n"
+                             + not_ready(infra, ctx["llm"]))
+        require_llm(infra, ctx["llm"])
         if args.baseline:
             s14_baseline(infra, ctx)
         else:
@@ -908,6 +967,13 @@ def main():
                     f.write(infra.logs(i))
             except Exception as e:  # best effort: a node that is gone has no log to save
                 print(f"could not save the log of eddi-{i + 1}: {e!r}", file=sys.stderr)
+        try:
+            # why the proxy answered 502: its error log names the upstream and the reason
+            with open(os.path.join(logdir, "nginx.log"), "w", encoding="utf-8") as f:
+                lb = sh("docker", "logs", f"{P}-lb")
+                f.write(lb.stdout + lb.stderr)
+        except Exception as e:  # best effort, as above
+            print(f"could not save the log of the load balancer: {e!r}", file=sys.stderr)
         if args.summary_md:
             write_summary_md(args.summary_md, args, crashed)
         if not args.keep and not args.reuse:

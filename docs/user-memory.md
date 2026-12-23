@@ -80,6 +80,8 @@ Attaching the memory tools is a three-way conjunction across the two configurati
 
 > **Note:** `enableMemoryTools` gates exactly one thing: attaching the LLM `UserMemoryTool` (and with it the `guardrails`, which only that tool enforces). Everything else in `userMemoryConfig` applies whenever the block is declared, with or without the flag — `defaultVisibility` and the recall settings govern the `longTerm` property path that **every** agent uses, and Dream is switched on by `dream.enabled` plus a schedule. Earlier releases ignored the whole block unless `enableMemoryTools` was on, so a rule-based agent's `"defaultVisibility": "self"` silently persisted as `global`.
 
+In the Manager these settings are on the agent's page under **User Memory**. An agent without memory tools can declare them there too (*Set rules for what this agent remembers without the tools*). `autoRecallCategories` has no field, because it is not applied.
+
 ### Configuration Reference
 
 | Field | Type | Default | Description |

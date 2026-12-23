@@ -1,8 +1,15 @@
 import { useId } from "react";
 import { useTranslation } from "react-i18next";
+import { EditorSection } from "@eddi/app-kit/components/editors/editor-section";
 import { Input } from "@eddi/app-kit/components/ui/input";
 import { SecretKeyPicker } from "@eddi/app-kit/components/shared/secret-key-picker";
 import { WEBHOOK_SIGNATURE_SCHEMES, type ChannelIntegrationConfiguration } from "@/lib/api/channels";
+import {
+  DEFAULT_MAX_DELIVERIES,
+  defaultEventIdHeader,
+  webhookDeliveryProblems,
+  webhookDeliveryProblemText,
+} from "@/lib/webhook-channel";
 
 const selectClass =
   "flex h-9 w-full rounded-lg border border-border bg-background px-3 text-sm text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary";
@@ -42,6 +49,9 @@ export function WebhookPlatformFields({
   };
   const scheme = pc.signatureScheme || "eddi-v1";
   const strategy = pc.conversationStrategy || "new";
+  const problems = webhookDeliveryProblems(pc);
+  const headerInvalid = problems.includes("eventIdHeader");
+  const budgetInvalid = problems.includes("maxDeliveriesPerWindow");
 
   return (
     <div className="space-y-3" data-testid="webhook-platform-fields">
@@ -111,6 +121,56 @@ export function WebhookPlatformFields({
           <Input id={`${uid}-evt-path`} value={pc.eventTypePath ?? ""} onChange={(e) => set("eventTypePath", e.target.value)} placeholder={t("webhook.eventTypePath", "Event type JSON pointer (e.g. /action)")} />
         </div>
       </div>
+      <EditorSection
+        label={t("webhook.deliveries", "Repeated and busy deliveries")}
+        defaultOpen={Boolean(pc.eventIdHeader || pc.maxDeliveriesPerWindow)}
+        toggleTestId="webhook-deliveries"
+      >
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div className="space-y-1">
+            <label htmlFor={`${uid}-evt-id`} className="text-xs font-medium">{t("webhook.eventIdHeader", "Delivery ID header")}</label>
+            <Input
+              id={`${uid}-evt-id`}
+              data-testid="webhook-event-id-header"
+              value={pc.eventIdHeader ?? ""}
+              onChange={(e) => set("eventIdHeader", e.target.value)}
+              placeholder={defaultEventIdHeader(scheme)}
+              aria-invalid={headerInvalid || undefined}
+              aria-describedby={`${uid}-evt-id-hint`}
+            />
+            <p id={`${uid}-evt-id-hint`} className={headerInvalid ? "text-[10px] text-destructive" : "text-[10px] text-muted-foreground"}>
+              {headerInvalid
+                ? webhookDeliveryProblemText(t, "eventIdHeader")
+                : t(
+                    "webhook.eventIdHeaderHint",
+                    "The header in which the sender numbers each delivery, so that a repeated one is not answered twice. Used for plain JSON. Empty means {{header}}.",
+                    { header: defaultEventIdHeader(scheme) },
+                  )}
+            </p>
+          </div>
+          <div className="space-y-1">
+            <label htmlFor={`${uid}-max-deliveries`} className="text-xs font-medium">{t("webhook.maxDeliveries", "Most deliveries in 10 minutes")}</label>
+            <Input
+              id={`${uid}-max-deliveries`}
+              data-testid="webhook-max-deliveries"
+              inputMode="numeric"
+              value={pc.maxDeliveriesPerWindow ?? ""}
+              onChange={(e) => set("maxDeliveriesPerWindow", e.target.value)}
+              placeholder={String(DEFAULT_MAX_DELIVERIES)}
+              aria-invalid={budgetInvalid || undefined}
+              aria-describedby={`${uid}-max-deliveries-hint`}
+            />
+            <p id={`${uid}-max-deliveries-hint`} className={budgetInvalid ? "text-[10px] text-destructive" : "text-[10px] text-muted-foreground"}>
+              {budgetInvalid
+                ? webhookDeliveryProblemText(t, "maxDeliveriesPerWindow")
+                : t(
+                    "webhook.maxDeliveriesHint",
+                    "Per server node. Further deliveries are asked to try again later. Empty means 3000; raise it only for a sender that really is that busy.",
+                  )}
+            </p>
+          </div>
+        </div>
+      </EditorSection>
     </div>
   );
 }

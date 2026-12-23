@@ -798,3 +798,14 @@ describe.each([
     }
   });
 });
+
+describe("document library", () => {
+  it("grants the two listings in both scopes, and nothing else under the area", () => {
+    for (const scope of ["read_only", "read_write"] as const) {
+      expect(endpointsForScope(scope).filter((e) => e.includes("/documentlibrary"))).toEqual([
+        "GET /documentlibrary/documents",
+        "GET /documentlibrary/documents/{ref}",
+      ]);
+    }
+  });
+});

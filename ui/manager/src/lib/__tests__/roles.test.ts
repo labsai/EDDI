@@ -33,6 +33,8 @@ describe("rolesForScreen", () => {
     ["/manage/quotas", [ROLE_ADMIN]],
     ["/manage/orphans", [ROLE_ADMIN]],
     ["/manage/gdpr", [ROLE_ADMIN]],
+    // IRestDocumentLibrary admits eddi-user too, who has Workforce for it.
+    ["/manage/team-libraries", [ROLE_ADMIN, ROLE_EDITOR]],
     // IRestBrandingAdmin: eddi-admin only.
     ["/manage/branding", [ROLE_ADMIN]],
     // IRestConnectionStore: descriptors and reads admit eddi-editor too.

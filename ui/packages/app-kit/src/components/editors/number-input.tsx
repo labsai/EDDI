@@ -73,7 +73,7 @@ export function NumberInput({
       {...rest}
       type="number"
       step={rest.step ?? (integer ? 1 : undefined)}
-      aria-invalid={invalid || undefined}
+      aria-invalid={invalid || rest["aria-invalid"]}
       value={draft}
       onChange={(e) => {
         const raw = e.target.value;

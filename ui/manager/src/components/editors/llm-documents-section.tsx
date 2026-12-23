@@ -14,6 +14,7 @@ import {
   type DocumentsNumberPath,
 } from "@/lib/documents/documents-config";
 import { useEditorSaveError } from "./editor-save-error";
+import { LLM_LIBRARY_PATHS, LlmLibraryFields } from "./llm-library-fields";
 import type { TaskSectionProps } from "./llm/task-section-props";
 
 export interface LlmDocumentsSectionProps extends TaskSectionProps {
@@ -47,6 +48,8 @@ const SHARING_NUMBERS: readonly DocumentsNumberPath[] = [
   "sharing.maxDepth",
 ];
 
+const LIBRARY_NUMBERS: readonly DocumentsNumberPath[] = ["library.maxCardsRecalled", "library.retentionDays"];
+
 const selectCls =
   "h-7 w-full rounded border border-input bg-background px-2 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring disabled:opacity-70";
 const numberCls =
@@ -75,7 +78,7 @@ interface EnumField {
  * - **A field the author did not touch stays absent.** Nothing is written for a
  *   default: an absent key takes the deployment's default, which may differ from
  *   the built-in one, and an untouched task must save byte-identical. Keys the
- *   form does not render (a stored `library` block) are carried through as they are.
+ *   form does not render (a stored `index` block) are carried through as they are.
  *
  * A refusal from the server that names one of these fields is shown next to it.
  */
@@ -103,6 +106,7 @@ export function LlmDocumentsSection({ task, onChange, readOnly, taskIndex }: Llm
     ...(showPageRender ? ["images.pageRender"] : []),
     ...(showTablesImage ? ["tables.image"] : []),
   ];
+  const libraryPaths = LLM_LIBRARY_PATHS.filter((p) => isLiveDocumentsKey(p));
   const advancedPaths: string[] = [
     ...(showStrategy ? ["split.strategy"] : []),
     ...splitNumbers,
@@ -115,6 +119,7 @@ export function LlmDocumentsSection({ task, onChange, readOnly, taskIndex }: Llm
     ...(showUnitForm ? ["unitForm"] : []),
     ...(showDelegation ? ["sharing.delegation"] : []),
     ...advancedPaths,
+    ...libraryPaths,
   ]);
   const otherErrors = errors.filter((e) => !renderedPaths.has(e.path));
 
@@ -125,7 +130,7 @@ export function LlmDocumentsSection({ task, onChange, readOnly, taskIndex }: Llm
   );
   const showAdvanced = advancedOpen || advancedPaths.some((p) => errorFor(p) !== undefined);
 
-  const negative = [...splitNumbers, ...imageNumbers, ...sharingNumbers].some((p) => {
+  const negative = [...splitNumbers, ...imageNumbers, ...sharingNumbers, ...LIBRARY_NUMBERS].some((p) => {
     const v = documentsValue(documents, p);
     return typeof v === "number" && v < 0;
   });
@@ -150,6 +155,8 @@ export function LlmDocumentsSection({ task, onChange, readOnly, taskIndex }: Llm
     "sharing.maxFilesPerShare": t("llmEditor.documents.maxFilesPerShare", "Max files per share"),
     "sharing.maxSharesPerTurn": t("llmEditor.documents.maxSharesPerTurn", "Max shared files per turn"),
     "sharing.maxDepth": t("llmEditor.documents.maxDepth", "Max hops a file may travel"),
+    "library.maxCardsRecalled": t("llmEditor.documents.libraryMaxCards", "Max documents it is reminded of"),
+    "library.retentionDays": t("llmEditor.documents.libraryRetention", "Keep a document for (days)"),
   };
 
   const fieldError = (path: string) => {
@@ -414,6 +421,17 @@ export function LlmDocumentsSection({ task, onChange, readOnly, taskIndex }: Llm
             </div>
           )}
         </div>
+
+        {libraryPaths.length > 0 && (
+          <LlmLibraryFields
+            documents={documents}
+            set={set}
+            readOnly={readOnly}
+            errorFor={errorFor}
+            fieldError={fieldError}
+            numberField={numberField}
+          />
+        )}
 
         {advancedPaths.length > 0 && (
           <div className="rounded-md border border-border bg-card/30 p-3 space-y-3">
