@@ -471,10 +471,12 @@ describe("MailControlTab — a 409 conflict", () => {
     await user.click(screen.getByTestId("mail-control-approval-apply"));
     await waitFor(() => expect(onChanged).toHaveBeenCalledWith(7));
     expect(await screen.findByTestId("mail-control-approval-unmatched")).toBeInTheDocument();
-    captureWholeSaves();
+    const saves = captureWholeSaves();
     await user.selectOptions(screen.getByTestId("target-approval-policy-0"), "firstContact");
     await user.click(screen.getByTestId("mail-control-approval-apply"));
     await waitFor(() => expect(onChanged).toHaveBeenCalledWith(5));
+    expect(saves).toHaveLength(1);
+    expect(saves[0]!.body.targets).toEqual([{ ...moved, approvalPolicy: "firstContact" }, STORED.targets[1]]);
     await waitFor(() => expect(screen.queryByTestId("mail-control-approval-unmatched")).toBeNull());
     expect(screen.queryByTestId("mail-control-approval-apply")).toBeNull();
   });
@@ -492,10 +494,12 @@ describe("MailControlTab — a 409 conflict", () => {
     await user.click(screen.getByTestId("mail-control-approval-apply"));
     await waitFor(() => expect(onChanged).toHaveBeenCalledWith(7));
     expect(await screen.findByTestId("mail-control-approval-unmatched")).toBeInTheDocument();
-    captureWholeSaves();
+    const saves = captureWholeSaves();
     await user.selectOptions(screen.getByTestId("target-approval-policy-0"), "firstContact");
     await user.click(screen.getByTestId("mail-control-approval-apply"));
     await waitFor(() => expect(onChanged).toHaveBeenCalledWith(5));
+    expect(saves).toHaveLength(1);
+    expect(saves[0]!.body.targets).toEqual([{ ...targets[0]!, approvalPolicy: "firstContact" }, targets[1]]);
     expect(await screen.findByTestId("mail-control-approval-unmatched")).toHaveTextContent("support");
   });
 
@@ -511,10 +515,12 @@ describe("MailControlTab — a 409 conflict", () => {
     await user.click(screen.getByTestId("mail-control-approval-apply"));
     await waitFor(() => expect(onChanged).toHaveBeenCalledWith(7));
     expect(await screen.findByTestId("mail-control-approval-unmatched")).toBeInTheDocument();
-    captureWholeSaves();
+    const saves = captureWholeSaves();
     await user.selectOptions(screen.getByTestId("target-approval-policy-0"), "firstContact");
     await user.click(screen.getByTestId("mail-control-approval-apply"));
     await waitFor(() => expect(onChanged).toHaveBeenCalledWith(5));
+    expect(saves).toHaveLength(1);
+    expect(saves[0]!.body.targets).toEqual([{ ...other, approvalPolicy: "firstContact" }]);
     expect(await screen.findByTestId("mail-control-approval-unmatched")).toHaveTextContent("support");
   });
 

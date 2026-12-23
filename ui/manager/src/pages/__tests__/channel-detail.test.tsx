@@ -1061,6 +1061,28 @@ describe("ChannelDetailPage — email integration", () => {
     expect(screen.getByText("alice@partner.com")).toBeInTheDocument();
   });
 
+  it("lets a switch to another channel type be saved while a hidden section still holds an edit", async () => {
+    let saved: Record<string, unknown> | undefined;
+    useEmailChannel();
+    server.use(
+      http.put("*/channelstore/channels/:id", async ({ request }) => {
+        saved = (await request.json()) as Record<string, unknown>;
+        return new HttpResponse(null, { status: 200, headers: { Location: "/channelstore/channels/mail1?version=2" } });
+      }),
+    );
+    renderChannelDetail("mail1", 1);
+    const user = userEvent.setup();
+    await user.click(await screen.findByTestId("channel-tab-mail-control"));
+    await user.type(await screen.findByTestId("mail-control-gate-budget"), "3");
+    await waitFor(() => expect(guard.dirty).toHaveBeenLastCalledWith(true));
+    await user.click(screen.getByTestId("channel-tab-settings"));
+    await user.selectOptions(screen.getByTestId("channel-type-select"), "webhook");
+    await user.click(screen.getByTestId("save-channel-btn"));
+    await waitFor(() => expect(saved).toBeDefined());
+    expect(saved).toMatchObject({ channelType: "webhook" });
+    expect(saved).not.toHaveProperty("emailControl");
+  });
+
   it("unblocks Save when a version newer than the sender change loads", async () => {
     let failedVersionReads = 0;
     installHandlers(

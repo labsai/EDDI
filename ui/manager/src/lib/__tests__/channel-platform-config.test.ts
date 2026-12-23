@@ -389,6 +389,29 @@ describe("adoptionConflicts", () => {
     expect(adoptionConflicts(draft, [a, b], stored, keys, true)).toEqual({ removed: ["a"], replaced: [] });
   });
 
+  it("does not take another target's policy when both were renamed to the same new name", () => {
+    // The user renamed a to c. The store removed a and renamed b, on the same agent, to c.
+    const strict = target("a", { targetId: "shared", approvalPolicy: "everyTurn", allowedSenders: ["bob@x.com"] });
+    const loose = target("b", { targetId: "shared", approvalPolicy: "none" });
+    const config = { name: "n", channelType: "email", platformConfig: {} as Record<string, string> };
+    const draft = [{ ...strict, name: "c" }, loose];
+    const stored = [{ ...loose, name: "c" }];
+    const merged = adoptStoredVersion({ ...config, targets: draft }, { ...config, targets: [strict, loose] }, { ...config, targets: stored }, keys);
+    expect(merged.targets[0]).toEqual(draft[0]);
+    expect(adoptionConflicts(draft, [strict, loose], stored, keys, true)).toEqual({ removed: ["c", "b"], replaced: [] });
+  });
+
+  it("does not take the policy of a target added under the card's new name while the card's own is still stored", () => {
+    const strict = target("a", { targetId: "shared", approvalPolicy: "everyTurn" });
+    const added = target("c", { targetId: "shared", approvalPolicy: "none" });
+    const config = { name: "n", channelType: "email", platformConfig: {} as Record<string, string> };
+    const identity = { draftKeys: ["k1"], baseKeys: ["k1"] };
+    const draft = [{ ...strict, name: "c" }];
+    const merged = adoptStoredVersion({ ...config, targets: draft }, { ...config, targets: [strict] }, { ...config, targets: [strict, added] }, identity);
+    expect(merged.targets).toEqual(draft);
+    expect(adoptionConflicts(draft, [strict], [strict, added], identity, true)).toEqual({ removed: ["c"], replaced: [] });
+  });
+
   it("takes the policy stored with the same agent change, and names one that replaced the user's", () => {
     const moved = { ...target("b"), targetId: "agent-new" };
     const stored = [target("a"), { ...moved, approvalPolicy: "everyTurn" as const }];

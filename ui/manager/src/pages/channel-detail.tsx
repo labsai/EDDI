@@ -596,7 +596,8 @@ export function ChannelDetailPage() {
 
   const handleSave = async (confirmOpen = false) => {
     if (!draft || !id || pendingSenderVersion !== null) return;
-    if (mailControlDirty) {
+    // Switched to another type, the draft hides that tab and carries none of its settings.
+    if (mailControlDirty && isEmail) {
       toast.error(
         t(
           "mailControl.unappliedBlocksSave",

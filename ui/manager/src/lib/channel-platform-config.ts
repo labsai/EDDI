@@ -139,6 +139,9 @@ function withStoredApproval(draftTargets: unknown, baseTargets: unknown, storedT
       // reach the card is not the agent's: that list still follows the store.
       if (!seeded) return target;
       const renamed = sameChange(target, baseTargets as Row[], storedTargets as Row[]);
+      // Not certain to be this card: another target's policy may be looser, so the card keeps the
+      // one the user sees, and adoptionConflicts names it.
+      if (renamed && mayBeAnother(seeded, renamed, baseTargets as Row[], storedTargets as Row[])) return target;
       if (renamed) return mergeApproval(target, seeded, renamed);
       const own = find(storedTargets, seeded);
       if (seeded.type !== target.type || seeded.targetId !== target.targetId) return mergeAllowedSenders(target, seeded, own);
@@ -168,6 +171,16 @@ type ApprovalRow = Record<string, unknown>;
 function sameChange<R extends { name?: unknown; type?: unknown; targetId?: unknown }>(card: R, baseTargets: readonly R[], storedTargets: readonly R[]): R | undefined {
   const isCard = (row: R) => row.name === card.name && row.type === card.type && row.targetId === card.targetId;
   return baseTargets.some(isCard) ? undefined : storedTargets.find(isCard);
+}
+
+/**
+ * Whether the stored row `now` may be another target than the seeded one: that one is still stored
+ * under its old name, or another seeded target with the same agent or name is gone and could be it.
+ */
+function mayBeAnother<R extends { name?: unknown; type?: unknown; targetId?: unknown }>(seeded: R, now: R, baseTargets: readonly R[], storedTargets: readonly R[]): boolean {
+  const isStored = (row: R) => storedTargets.some((other) => other.name === row.name && other.type === row.type && other.targetId === row.targetId);
+  return isStored(seeded)
+    || baseTargets.some((row) => row !== seeded && row.type === now.type && (row.targetId === now.targetId || row.name === now.name) && !isStored(row));
 }
 
 /** Which draft card is which seeded target: the page's per-card keys, then and now. */
@@ -236,7 +249,8 @@ export function carriedBaseKeys(
 /**
  * What {@link adoptStoredVersion} decides without the editor seeing it, by target:
  * `removed`, targets their edited routing keeps although the stored version removed, renamed
- * or re-agented them (the next Save writes the draft's back), and `replaced`, targets whose
+ * or re-agented them (the next Save writes the draft's back), or whose stored counterpart may be
+ * another target with a different policy, and `replaced`, targets whose
  * approval value they changed in Settings gave way to another one stored meanwhile (`email` drafts only: another
  * type carries no approval).
  */
@@ -258,6 +272,11 @@ export function adoptionConflicts(
     const now = renamed ?? storedTargets.find((row) => row.name === seeded.name && row.type === seeded.type && row.targetId === seeded.targetId);
     if (!now) {
       removed.push(target.name);
+      return;
+    }
+    if (renamed && mayBeAnother(seeded, renamed, baseTargets, storedTargets)) {
+      const differs = changedApprovalFields(target, renamed).length > 0 || !same(target.allowedSenders ?? [], renamed.allowedSenders ?? []);
+      if (email && differs) removed.push(target.name);
       return;
     }
     if (!email || (!renamed && (seeded.type !== target.type || seeded.targetId !== target.targetId))) return;

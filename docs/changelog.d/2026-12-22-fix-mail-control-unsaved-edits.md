@@ -15,9 +15,12 @@
 - **A stored restriction is not loosened by an unsaved routing edit.** After another editor removed a target, the ones
   behind it were no longer recognised on a second load, so the draft's older approval policy came back on save. Targets
   are now matched by name, type and agent, not by position, and a card renamed to the name of a target that was already
-  there does not take over that target's policy. A target's own `allowedSenders` also follow the stored
+  there does not take over that target's policy. When it is unclear whether a stored target is the card or another one
+  given the same new name, the card keeps the policy on screen, and the notice names it. A target's own `allowedSenders` also follow the stored
   version unless they were edited in Settings, so a revoked sender does not return while the target
   is still found in the stored version, and the card shows the list that applies now.
+- **A changed channel type can be saved while Mail control holds an unapplied edit.** The tab is hidden then, so the edit
+  could be neither applied nor discarded, and another type carries none of its settings.
 - **The exemption of a send-out answer is named where the rule is stated:** a target's `allowedSenders` do not apply to a
   recipient's answer. The policy summary says it with its send-out statements, and so do the hint on the target card (11
   languages) and the channel MCP tools' description, as the guide and the mail pipeline already did.
