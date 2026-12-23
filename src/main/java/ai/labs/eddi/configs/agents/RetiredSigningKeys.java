@@ -214,10 +214,11 @@ public class RetiredSigningKeys {
     /**
      * Looks at the deployments again now that {@code withdrawn} is out of the
      * vault, and puts back each key a version deployed since the first look signs
-     * with. A deployment is on this node's runtime from its first step, before it
-     * loads anything, so the two looks leave none on this node unseen that began
-     * before the delete. When the second look cannot be taken, everything is put
-     * back.
+     * with. A deployment requested here counts from its registration, and any
+     * deployment is on this node's runtime from its first step, before it loads
+     * anything, so the two looks leave none on this node unseen that registered or
+     * started before the delete. When the second look cannot be taken, everything
+     * is put back.
      * <p>
      * Except a key that must be gone: one revoked meanwhile, or any key of an agent
      * deleted meanwhile. Nothing would remove those later.
