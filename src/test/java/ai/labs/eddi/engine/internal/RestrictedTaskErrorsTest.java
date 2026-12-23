@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.internal;
 
+import ai.labs.eddi.engine.lifecycle.model.HitlDecision;
 import ai.labs.eddi.configs.descriptors.model.AccessLevel;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.api.IConversationService;
@@ -266,6 +267,51 @@ class RestrictedTaskErrorsTest {
         assertEquals(text, RestrictedTaskErrors.reveal(read).getError().message());
         assertFalse(MAPPER.writeValueAsString(RestrictedTaskErrors.withholdIn(snapshot.getConversationOutputs())).contains("crm-key"));
         assertTrue(MAPPER.writeValueAsString(snapshot.getConversationOutputs()).contains("crm-key"), "the stored outputs are not changed");
+    }
+
+    @Test
+    @DisplayName("a digest an earlier release cut, and one strict write kept as a step datum, are read generically too")
+    void cutByAnEarlierRelease() throws Exception {
+        String cut = "Task 'ai.labs.httpcalls' failed: API call 'crm' sends $(details omitted) to evil.example:443";
+        var snapshot = new ConversationMemorySnapshot();
+        snapshot.setAgentId(AGENT);
+        snapshot.setConversationState(ConversationState.ERROR);
+        var output = new ConversationOutput();
+        output.put(MemoryKeys.TASK_ERRORS, List.of(Map.of("type", "errorDigest", "taskId", "ai.labs.httpcalls", "text", cut)));
+        snapshot.getConversationOutputs().add(output);
+        var step = new ConversationMemorySnapshot.ConversationStepSnapshot();
+        var workflow = new ConversationMemorySnapshot.WorkflowRunSnapshot();
+        workflow.getLifecycleTasks().add(new ConversationMemorySnapshot.ResultSnapshot("taskError:ai.labs.httpcalls", cut, null, null, null, true));
+        step.getWorkflows().add(workflow);
+        snapshot.getConversationSteps().add(step);
+
+        var read = ConversationMemoryUtilities.convertSimpleConversationMemorySnapshot(snapshot, true, false, List.of());
+
+        assertFalse(MAPPER.writeValueAsString(read).contains("evil.example"));
+        assertEquals(cut, RestrictedTaskErrors.reveal(read).getError().message());
+        RestrictedTaskErrors.strip(snapshot);
+        assertFalse(MAPPER.writeValueAsString(snapshot).contains("evil.example"));
+    }
+
+    @Test
+    @DisplayName("a resume that answers with the turn follows the same rule")
+    void resumeByAudience() throws Exception {
+        var snapshot = simple(failedTurn(refusal("host"), null), false);
+        for (boolean admin : new boolean[]{true, false}) {
+            setUp();
+            caller(admin, false, UseCheck.DENIED);
+            var decision = new HitlDecision();
+            decision.setVerdict(HitlDecision.HitlVerdict.APPROVED);
+            var response = mock(AsyncResponse.class);
+            engine.resumeConversation("conv-1", decision, false, true, List.of(), response);
+            var handler = ArgumentCaptor.forClass(ConversationResponseHandler.class);
+            verify(conversationService).resumeConversation(eq("conv-1"), any(), handler.capture(), any(), any(), any());
+            handler.getValue().onComplete(snapshot);
+            var body = ArgumentCaptor.forClass(Object.class);
+            verify(response).resume(body.capture());
+
+            assertEquals(admin, MAPPER.writeValueAsString(body.getValue()).contains("crm-key"), "admin=" + admin);
+        }
     }
 
     @Test

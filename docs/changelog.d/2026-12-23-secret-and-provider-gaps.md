@@ -16,7 +16,8 @@ reference was meant. A conversation *start* already answers by audience; a turn 
   resume, the stream, the conversation read, the conversation store and the MCP tools put it back for an
   `eddi-admin`, or an `eddi-editor` with VIEW on the agent, the rule of `RestAgentEngine`. It is in the server log
   either way.
-- Turns stored before this change are made generic when they are read.
+- Turns stored before this change are made generic when they are read. An earlier release cut the reference out of the
+  text, so any stored entry with `$(details omitted)` counts as one, whichever kind of reference it was.
 
 ### Decisions
 

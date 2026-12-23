@@ -165,8 +165,23 @@ public final class RestrictedTaskErrors {
         return kept;
     }
 
+    /**
+     * What a digest stored by an earlier release holds in place of a reference: it
+     * cut everything between the braces and left the dollar sign. Which kind of
+     * reference it was is no longer known, so any of them is taken for one.
+     */
+    private static final String CUT_REFERENCE = "$(details omitted)";
+
+    /**
+     * Whether a stored digest came from a reference, whole or cut by an earlier
+     * release.
+     */
+    private static boolean storedReference(String text) {
+        return namesVaultReference(text) || text != null && text.contains(CUT_REFERENCE);
+    }
+
     private static boolean quotesReference(Map<?, ?> entry) {
-        return namesVaultReference(text(entry.get(TurnError.KEY_TEXT))) || namesVaultReference(text(entry.get(TurnError.KEY_MESSAGE)));
+        return storedReference(text(entry.get(TurnError.KEY_TEXT))) || storedReference(text(entry.get(TurnError.KEY_MESSAGE)));
     }
 
     private static Map<String, Object> genericCopy(Map<?, ?> entry) {
@@ -194,7 +209,7 @@ public final class RestrictedTaskErrors {
      * when it quotes a reference.
      */
     static Object withholdDatum(String key, Object value) {
-        return key != null && key.startsWith(TASK_ERROR_DATUM_PREFIX) && value instanceof String text && namesVaultReference(text)
+        return key != null && key.startsWith(TASK_ERROR_DATUM_PREFIX) && value instanceof String text && storedReference(text)
                 ? genericDigest(key.substring(TASK_ERROR_DATUM_PREFIX.length()))
                 : value;
     }
