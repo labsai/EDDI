@@ -762,7 +762,7 @@ export interface TranscriptEntry {
   timestamp: string;
   errorReason: string | null;
   targetAgentId: string | null;
-  /** Base64 Ed25519 signature when the speaker has `signInterAgentMessages`. */
+  /** Base64 signature when the speaker has `signInterAgentMessages`. */
   signature?: string | null;
   /** Replay-protection nonce; null on unsigned entries. */
   signatureNonce?: string | null;

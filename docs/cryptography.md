@@ -140,7 +140,7 @@ The JSSE system property `jdk.tls.namedGroups` **replaces** the default list, fo
   X25519MLKEM768,SecP384r1MLKEM1024,secp384r1,secp521r1,ffdhe3072,ffdhe4096
   ```
 
-  The image's JSSE accepts `SecP384r1MLKEM1024` (it stays in the effective list; an unknown name is dropped). Every LLM provider and mail host in the table above connected with it. A peer that offers neither hybrid group nor P-384 or P-521 will fail the handshake. **PostgreSQL with its default settings is such a peer** (see the table above): set `ssl_groups` (PostgreSQL 18) or `ssl_ecdh_curve = 'secp384r1'` (before 18) on the server first, or EDDI cannot open a TLS connection to its database. Check the other endpoints you depend on (managed databases, MCP servers) before using it in production.
+  The image's JSSE accepts `SecP384r1MLKEM1024` (it stays in the effective list; an unknown name is dropped). Every LLM provider and mail host in the table above connected with it. A peer that offers neither hybrid group nor P-384 or P-521 will fail the handshake. **PostgreSQL with its default settings is such a peer** (see the table above): set `ssl_groups` (PostgreSQL 18) or `ssl_ecdh_curve = 'secp384r1'` (before 18, not tested) on the server first, or EDDI cannot open a TLS connection to its database. Check the other endpoints you depend on (managed databases, MCP servers) before using it in production.
 
 **Keep `X25519MLKEM768` first in any list.** Two traps, both silent apart from EDDI's startup WARN:
 

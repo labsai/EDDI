@@ -73,10 +73,19 @@ describe("SecurityIdentitySection — signature algorithm of a new key", () => {
     expect(optionNamed(select, "Ed25519").disabled).toBe(true);
     expect(optionNamed(select, "ML-DSA-65").disabled).toBe(false);
     expect(optionNamed(select, "ML-DSA-87").disabled).toBe(false);
-    // The default follows: a click generates the weakest algorithm still allowed.
     expect(select).toHaveValue("ML-DSA-65");
     await user.click(screen.getByTestId("generate-signing-key"));
     expect(action.onGenerate).toHaveBeenLastCalledWith("ML-DSA-65");
+  });
+
+  it("moves the preselection up when the agent's newest key is stronger than the default", async () => {
+    const user = userEvent.setup();
+    const action = actions();
+    renderSection({ identity: { keys: [ED25519, { ...ML_DSA_65, algorithm: "ML-DSA-87" }] } }, action);
+
+    expect(await screen.findByTestId("signing-key-algorithm-select")).toHaveValue("ML-DSA-87");
+    await user.click(screen.getByTestId("generate-signing-key"));
+    expect(action.onGenerate).toHaveBeenLastCalledWith("ML-DSA-87");
   });
 
   it("does not offer an algorithm weaker than the agent's minimum", async () => {

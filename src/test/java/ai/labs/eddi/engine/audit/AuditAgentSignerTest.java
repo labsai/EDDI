@@ -38,8 +38,8 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * {@link AuditAgentSigner} with real Ed25519 keys over an in-memory vault, and
- * the agent's versions from a stubbed store read through the real
+ * {@link AuditAgentSigner} with real keys over an in-memory vault, and the
+ * agent's versions from a stubbed store read through the real
  * {@link AgentConfigurationCache}: sign, verify, and the ways a stored
  * signature can be wrong.
  */
@@ -123,8 +123,8 @@ class AuditAgentSignerTest {
     }
 
     /**
-     * The stored form an external verifier needs: {@code v<n>:} and an Ed25519
-     * signature over {@code eddi-audit-entry:} followed by the HMAC.
+     * The stored form an external verifier needs: {@code v<n>:} and a signature
+     * over {@code eddi-audit-entry:} followed by the HMAC.
      */
     @Test
     void theSignedBytesAreTheDomainPrefixAndTheHmac() throws Exception {

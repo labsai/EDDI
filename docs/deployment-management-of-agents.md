@@ -608,7 +608,7 @@ This will:
 The agent is deleted **before** the schedules and workflows. A failure in step 5 is logged as a warning and does not roll the agent deletion back, so the agent can be gone while some of its workflows remain.
 
 > **`permanent=true` never cascades.** It applies to the resource named in the request — every
-> version and every history row of that agent, plus its Ed25519 signing keys in the secrets vault.
+> version and every history row of that agent, plus its signing keys in the secrets vault.
 > Those keys are destroyed for good: an agent restored from a backup afterwards cannot sign until an
 > admin generates it a new key with `POST /agentstore/agents/{id}/signing-keys` (`eddi-admin`) and
 > turns `security.signInterAgentMessages` back on. Cascaded resources are always **soft-deleted**,

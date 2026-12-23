@@ -1,6 +1,6 @@
 ## Hybrid TLS verified for the database, NATS and Vert.x clients (2026-12-22)
 
-**Repo:** labsai/EDDI · **Branch:** `docs/pqc-driver-handshakes`
+**Repo:** labsai/EDDI · **Branch:** `feat/pqc-ml-dsa-default`
 
 Closes the last open item of PQ-3 in [the post-quantum plan](../../planning/pqc-readiness-plan.md). Documentation only, no runtime change.
 

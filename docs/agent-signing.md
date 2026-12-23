@@ -55,7 +55,7 @@ The ML-DSA keys are pure ML-DSA, not a hybrid with Ed25519. Strength order, weak
 - **Nothing else changes.** A signature names its key version, and a key version is one key, so neither the signed message nor the audit entry format had to change. Everything signed before still verifies exactly as it did.
 - **Size.** An ML-DSA signature is 50 to 70 times the size of an Ed25519 one, on every signed transcript entry and every signed audit entry (about three per turn of a signing agent). See [Storage](#storage).
 
-> **Upgrade every node before generating the first ML-DSA key**, which is what a new key is unless you ask for Ed25519. A node on a release that does not know ML-DSA reads such a key as malformed and refuses to save the agent at all, with `400`. It also drops what it does not know when it rewrites an agent: a key's `supersededAtMs` and the agent's `minimumSignatureAlgorithm`. In a cluster, finish the rolling upgrade first, then generate ML-DSA keys, supersede keys or set a minimum.
+> **Upgrade every node to 6.8 before you generate, supersede or revoke a key, or set a minimum.** A 6.7 node cannot sign with an ML-DSA key: it sends the agent's messages unsigned and logs a warning. When it rewrites an agent, it also drops the fields it does not know: a key's `revoked`, `supersededAtMs` and `algorithm`, and the agent's `minimumSignatureAlgorithm`. A revoked key is then no longer marked as revoked. See [Upgrading from 6.5](upgrading-from-6.5.md#new-agent-signing-keys-are-ml-dsa-65-generate-them-only-after-every-node-runs-68).
 
 ### Moving an agent from Ed25519 to ML-DSA
 
@@ -186,7 +186,7 @@ Member display names must be unique within the group. An agent member may not be
 | Generating a key fails with `400` naming the newest key or the minimum | The algorithm asked for (ML-DSA-65 when none was) is weaker than the agent's newest key or its minimum: pass `algorithm` |
 | Superseding a key fails with `409` | No newer key is current: generate the replacement first; or the key is revoked |
 | A save of a signing agent fails with `400` naming the minimum signature algorithm | Its newest key is weaker than the agent's or the deployment's minimum: generate a stronger key, or turn signing off |
-| A save of an agent fails with `400` "is not a Base64 X.509 Ed25519 public key" on a node, for an agent with an ML-DSA key | That node runs an older release: finish the upgrade |
+| An agent with an ML-DSA key sends unsigned messages from one node, or a save there fails with `400` naming an unknown field such as `revoked` or `algorithm` | That node runs 6.7 or older: finish the upgrade |
 | Audit verify reports `AGENT_KEY_LEGACY` | Not a problem: the key was superseded, or is below the minimum now in force |
 | Entries of a deployed agent version are `AGENT_SIGNATURE_MISSING` after a supersession | That version signs with the superseded key and its private half is gone: deploy a version that declares the newer key |
 | "The vote could not run: only 0 option(s) were available" | A verifying member, moderator or facilitator, and a writer that does not sign |
