@@ -352,6 +352,11 @@ describe("MailControlTab — one section's save and the others' edits", () => {
     await user.click(screen.getByTestId("mail-control-approval-apply"));
     await waitFor(() => expect(screen.getByTestId("mail-control-gate-max-turns")).toBeDisabled());
     expect(screen.getByTestId("email-senders-allow-input")).toBeDisabled();
+    // A Discard now would be undone when the save returns.
+    expect(screen.getByTestId("mail-control-approval-discard")).toBeDisabled();
+    for (const notice of ["mail-control-save-first", "email-senders-disabled", "email-roles-disabled", "email-send-out-disabled"]) {
+      expect(screen.queryByTestId(notice)).toBeNull();
+    }
     release();
     await waitFor(() => expect(screen.getByTestId("mail-control-gate-max-turns")).toBeEnabled());
   });
@@ -427,6 +432,96 @@ describe("MailControlTab — a 409 conflict", () => {
     expect(saves[1]!.version).toBe("7");
     expect(saves[1]!.body.targets[0]).toMatchObject({ approvalPolicy: "firstContact", readOnlyTools: ["lookup_order"] });
     expect(saves[1]!.body.platformConfig.maxTurnsPerSenderPerDay).toBe("20");
+  });
+
+  it("approval gate: an edit whose target got another agent stays unresolved, and is never put on that agent", async () => {
+    captureWholeSaves(409);
+    server.use(http.get("*/channelstore/channels/:id/currentversion", () => HttpResponse.json(7)));
+    const v7: ChannelIntegrationConfiguration = { ...STORED, targets: [{ ...STORED.targets[0]!, targetId: "agent9" }, STORED.targets[1]!] };
+    const onChanged = renderVersioned({ 4: STORED, 7: v7, 5: { ...v7, targets: [{ ...v7.targets[0]!, approvalPolicy: "firstContact" }, v7.targets[1]!] } });
+    const user = userEvent.setup();
+    await user.selectOptions(screen.getByTestId("target-approval-policy-0"), "everyTurn");
+    await user.click(screen.getByTestId("mail-control-approval-apply"));
+    await waitFor(() => expect(onChanged).toHaveBeenCalledWith(7));
+    expect(await screen.findByTestId("mail-control-approval-unmatched")).toHaveTextContent("support");
+    expect(screen.getByTestId("target-approval-policy-0")).toHaveValue("actions");
+    expect(screen.getByTestId("mail-control-approval-apply")).toBeDisabled();
+    expect(screen.getByTestId("mail-control-approval-unmatched")).toHaveTextContent("support – Approval before acting");
+    // Applying another field does not settle it.
+    captureWholeSaves();
+    await user.click(screen.getByTestId("target-send-out-0"));
+    await user.click(screen.getByTestId("mail-control-approval-apply"));
+    await waitFor(() => expect(onChanged).toHaveBeenCalledWith(5));
+    expect(await screen.findByTestId("mail-control-approval-unmatched")).toHaveTextContent("support");
+    await user.click(screen.getByTestId("mail-control-approval-discard"));
+    expect(screen.queryByTestId("mail-control-approval-unmatched")).toBeNull();
+  });
+
+  it.each([
+    ["another agent", { targetId: "agent9" }],
+    ["another name", { name: "helpdesk" }],
+  ])("approval gate: setting the field again on the target that got %s settles the edit", async (_, change) => {
+    captureWholeSaves(409);
+    server.use(http.get("*/channelstore/channels/:id/currentversion", () => HttpResponse.json(7)));
+    const moved = { ...STORED.targets[0]!, ...change };
+    const v7: ChannelIntegrationConfiguration = { ...STORED, defaultTargetName: moved.name, targets: [moved, STORED.targets[1]!] };
+    const onChanged = renderVersioned({ 4: STORED, 7: v7, 5: { ...v7, targets: [{ ...moved, approvalPolicy: "firstContact" }, STORED.targets[1]!] } });
+    const user = userEvent.setup();
+    await user.selectOptions(screen.getByTestId("target-approval-policy-0"), "everyTurn");
+    await user.click(screen.getByTestId("mail-control-approval-apply"));
+    await waitFor(() => expect(onChanged).toHaveBeenCalledWith(7));
+    expect(await screen.findByTestId("mail-control-approval-unmatched")).toBeInTheDocument();
+    const saves = captureWholeSaves();
+    await user.selectOptions(screen.getByTestId("target-approval-policy-0"), "firstContact");
+    await user.click(screen.getByTestId("mail-control-approval-apply"));
+    await waitFor(() => expect(onChanged).toHaveBeenCalledWith(5));
+    expect(saves).toHaveLength(1);
+    expect(saves[0]!.body.targets).toEqual([{ ...moved, approvalPolicy: "firstContact" }, STORED.targets[1]]);
+    await waitFor(() => expect(screen.queryByTestId("mail-control-approval-unmatched")).toBeNull());
+    expect(screen.queryByTestId("mail-control-approval-apply")).toBeNull();
+  });
+
+  it("approval gate: settles nothing when two targets could be the one that was edited", async () => {
+    captureWholeSaves(409);
+    server.use(http.get("*/channelstore/channels/:id/currentversion", () => HttpResponse.json(7)));
+    const support = STORED.targets[0]!;
+    // Renamed to helpdesk, and its old name given to another agent.
+    const targets = [{ ...support, targetId: "agent2" }, { ...support, name: "helpdesk" }];
+    const v7: ChannelIntegrationConfiguration = { ...STORED, targets };
+    const onChanged = renderVersioned({ 4: STORED, 7: v7, 5: { ...v7, targets: [{ ...targets[0]!, approvalPolicy: "firstContact" }, targets[1]!] } });
+    const user = userEvent.setup();
+    await user.selectOptions(screen.getByTestId("target-approval-policy-0"), "everyTurn");
+    await user.click(screen.getByTestId("mail-control-approval-apply"));
+    await waitFor(() => expect(onChanged).toHaveBeenCalledWith(7));
+    expect(await screen.findByTestId("mail-control-approval-unmatched")).toBeInTheDocument();
+    const saves = captureWholeSaves();
+    await user.selectOptions(screen.getByTestId("target-approval-policy-0"), "firstContact");
+    await user.click(screen.getByTestId("mail-control-approval-apply"));
+    await waitFor(() => expect(onChanged).toHaveBeenCalledWith(5));
+    expect(saves).toHaveLength(1);
+    expect(saves[0]!.body.targets).toEqual([{ ...targets[0]!, approvalPolicy: "firstContact" }, targets[1]]);
+    expect(await screen.findByTestId("mail-control-approval-unmatched")).toHaveTextContent("support");
+  });
+
+  it("approval gate: an edit on another target of the same agent does not settle the one that was removed", async () => {
+    captureWholeSaves(409);
+    server.use(http.get("*/channelstore/channels/:id/currentversion", () => HttpResponse.json(7)));
+    const other = { ...STORED.targets[0]!, name: "billing" };
+    const v4: ChannelIntegrationConfiguration = { ...STORED, defaultTargetName: "billing", targets: [STORED.targets[0]!, other] };
+    const v7: ChannelIntegrationConfiguration = { ...v4, targets: [other] };
+    const onChanged = renderVersioned({ 4: v4, 7: v7, 5: { ...v7, targets: [{ ...other, approvalPolicy: "firstContact" }] } });
+    const user = userEvent.setup();
+    await user.selectOptions(screen.getByTestId("target-approval-policy-0"), "everyTurn");
+    await user.click(screen.getByTestId("mail-control-approval-apply"));
+    await waitFor(() => expect(onChanged).toHaveBeenCalledWith(7));
+    expect(await screen.findByTestId("mail-control-approval-unmatched")).toBeInTheDocument();
+    const saves = captureWholeSaves();
+    await user.selectOptions(screen.getByTestId("target-approval-policy-0"), "firstContact");
+    await user.click(screen.getByTestId("mail-control-approval-apply"));
+    await waitFor(() => expect(onChanged).toHaveBeenCalledWith(5));
+    expect(saves).toHaveLength(1);
+    expect(saves[0]!.body.targets).toEqual([{ ...other, approvalPolicy: "firstContact" }]);
+    expect(await screen.findByTestId("mail-control-approval-unmatched")).toHaveTextContent("support");
   });
 
   it("gate settings: re-applies only the keys the user changed to the current version", async () => {

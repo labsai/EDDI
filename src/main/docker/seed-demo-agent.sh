@@ -199,7 +199,7 @@ seed_llm_agent() {
 # plaintext in one encrypted place and hands the config a reference, which
 # SecretRedactionFilter then redacts wherever it is printed.
     LLM_TYPE="${EDDI_DEMO_LLM_TYPE:-openai}"
-    LLM_MODEL="${EDDI_DEMO_LLM_MODEL:-gpt-4o-mini}"
+    LLM_MODEL="${EDDI_DEMO_LLM_MODEL:-gpt-6-luna}"
 
     echo "[seed] Adding an LLM agent ($LLM_TYPE/$LLM_MODEL)…"
     LLM_RULES=$(create /rulestore/rulesets '{

@@ -1227,10 +1227,10 @@
     "strategyTruncate": "Truncar (corte estricto)",
     "summarizationPrompt": "Prompt de resumen personalizado (opcional)",
     "summarizationPromptPlaceholder": "Deje vacío para usar el prompt estructurado predeterminado que conserva objetivos, decisiones, razonamiento y tono.",
-    "summarizeInfoBanner": "El resumidor usa el mismo proveedor y clave API que esta tarea. Solo se cambia el nombre del modelo por una variante más económica (p. ej., gpt-4o-mini).",
+    "summarizeInfoBanner": "El resumidor usa el mismo proveedor y clave API que esta tarea. Solo se cambia el nombre del modelo por una variante más económica (p. ej., gpt-6-luna).",
     "summarizerModel": "Modelo de resumen",
     "summarizerModelHint": "(recurre a truncar si está vacío)",
-    "summarizerModelPlaceholder": "p. ej. gpt-4o-mini",
+    "summarizerModelPlaceholder": "p. ej. gpt-6-luna",
     "summaryModel": "Modelo del resumen",
     "summaryProvider": "Proveedor del resumen",
     "summaryProviderHint": "Use un modelo económico/rápido para el resumen",
@@ -2826,7 +2826,7 @@
       "media": "Medios",
       "mediaCounts": "{{segments}} imágenes indexadas, {{companionFailed}} sin descripción, {{skipped}} omitidas",
       "mediaCallsLabel": "Llamadas de medios",
-      "mediaCalls": "{{nativeEmbeds}} embeddings de imagen y {{captionCalls}} llamadas de descripción, no incluidos en el coste estimado; {{captionsPending}} descripciones pendientes para la próxima ejecución",
+      "mediaCalls": "{{nativeEmbeds}} embeddings de imagen y {{captionCalls}} llamadas de descripción; {{captionsPending}} descripciones pendientes para la próxima ejecución",
       "feedStarted": "Se listó toda la fuente y se empezaron a leer sus cambios desde antes del listado",
       "feedNotStarted": "Se listó toda la fuente, pero no se pudo fijar un punto de partida para leer sus cambios; la próxima ejecución lo intentará de nuevo",
       "feedApplied": "Solo se leyó lo que cambió desde la última ejecución ({{changes}} en el feed); no se listó nada",
@@ -2858,13 +2858,15 @@
       "stopTimeLimit": "Se detuvo en su presupuesto de tiempo: nada se consideró eliminado",
       "stopCancelled": "Se detuvo antes: cancelada, reemplazada o alcanzó su presupuesto de fragmentos",
       "throttled": "En espera (límite de frecuencia)",
+      "waitingBudget": "En espera (presupuesto)",
       "throttledCount": "{{waiting}} en espera",
       "stopThrottled": "En pausa por un límite de tasa de la fuente o del proveedor de incrustaciones. El trabajo restante se retoma después y nada falla por ello. Un listado completo eliminó igualmente los documentos ausentes durante el número de ejecuciones configurado o fuera de un ámbito modificado",
       "stopThrottledUntil": "En pausa por un límite de tasa — la fuente o el proveedor de incrustaciones acepta solicitudes de nuevo desde {{time}}. El trabajo restante se retoma después y nada falla por ello. Un listado completo eliminó igualmente los documentos ausentes durante el número de ejecuciones configurado o fuera de un ámbito modificado",
+      "stopBudgetUntil": "En pausa por un presupuesto agotado hasta {{time}}. Los documentos en cola esperan hasta entonces; los que aún no se han listado los recogerá un listado posterior (según la programación o con «Ejecutar ahora»). Nada se cuenta como fallido por ello",
       "hoursMinutes": "{{hours}} h {{minutes}} min",
       "minutesSeconds": "{{minutes}} min {{seconds}} s",
       "seconds": "{{seconds}} s",
-      "stopBudgetExhausted": "En pausa: se alcanzó un límite de coste mensual; el resto espera a una ejecución posterior. Un listado completo eliminó igualmente los documentos ausentes durante el número de ejecuciones configurado o fuera de un ámbito modificado"
+      "stopBudgetExhausted": "En pausa: se alcanzó un límite de coste (el de la fuente por ejecución o mensual, o el del inquilino); el resto espera a una ejecución posterior. Un listado completo eliminó igualmente los documentos ausentes durante el número de ejecuciones configurado o fuera de un ámbito modificado"
     },
     "schedule": {
       "presetCustom": "Cron personalizado…",
@@ -3785,7 +3787,6 @@
     "duplicated": "Canal duplicado"
   },
   "channelDetail": {
-    "targetsBroughtBack": "La integración guardada ya no tiene el destino {{targets}}, pero su enrutamiento sin guardar todavía lo tiene: al guardar volvería. Revise los destinos antes de guardar.",
     "saveSuccess": "Canal guardado",
     "addTarget": "Agregar destino",
     "addTrigger": "Agregar activador…",
@@ -4574,7 +4575,7 @@
     "keyPlaceholder": "p. ej., default-model",
     "keyError": "Solo letras, dígitos, puntos, guiones bajos y guiones.",
     "valueLabel": "Valor",
-    "valuePlaceholder": "p. ej., gpt-4.1",
+    "valuePlaceholder": "p. ej., gpt-6.2-sol",
     "valueWarning": "Los valores son visibles en la interfaz y en los registros. Usa la bóveda de secretos para datos sensibles.",
     "descriptionLabel": "Descripción (opcional)",
     "descriptionPlaceholder": "Descripción opcional…",
@@ -6413,7 +6414,7 @@
     "targetAddresses": "Direcciones",
     "targetAddressesHint": "El correo a una de estas en Para o Cc se envía aquí primero. Cada una debe ser un alias de la integración o una dirección con + de su buzón (invoices+finance@…).",
     "targetAllowedSenders": "Remitentes permitidos para este destino",
-    "targetAllowedSendersHint": "Si se define, solo los remitentes autenticados que coincidan con alguno llegan a este destino, sin importar cómo se enrutó el correo. Los demás se rechazan; nunca se envían al destino predeterminado en su lugar.",
+    "targetAllowedSendersHint": "Si se define, solo los remitentes autenticados que coincidan con alguno llegan a este destino, sin importar cómo se enrutó el correo. Los demás se rechazan; nunca se envían al destino predeterminado en su lugar. La respuesta del destinatario de un envío a terceros queda exenta.",
     "approval": {
       "policyLabel": "Aprobación antes de actuar",
       "policy": {
@@ -6590,6 +6591,8 @@
     "saveFirst": "Guarde o descarte primero los cambios de la vista Configuración; cada sección de aquí se aplica por separado.",
     "saved": "Guardado como versión {{version}}.",
     "conflict": "Alguien cambió esta integración mientras tanto. Se ha recargado conservando sus cambios; revíselos y vuelva a aplicarlos.",
+    "targetsRemoved": "Eliminados, renombrados o asignados a otro agente en la versión guardada, pero aún presentes en su Configuración sin guardar: {{targets}}. Al guardar se restablece su versión; compruébelos antes.",
+    "approvalReplaced": "Un valor de aprobación guardado entretanto reemplazó el valor distinto que usted había puesto en Configuración para: {{targets}}. Compruébelos en la pestaña Control de correo.",
     "discard": "Descartar",
     "senders": {
       "title": "Listas de remitentes",
@@ -6603,6 +6606,7 @@
       "title": "Aprobación antes de actuar",
       "description": "Por destino de agente: qué turnos de correo esperan a una persona antes de que el agente actúe.",
       "apply": "Aplicar cambios de aprobación",
+      "unmatched": "Sus cambios de aprobación sin aplicar ya no corresponden a un destino guardado, porque se renombró, se eliminó o se asignó a otro agente: {{targets}}. Repita el cambio en el destino actual o descártelo.",
       "noTargets": "Aún no hay destinos: añada uno en la vista Configuración.",
       "unnamed": "Destino sin nombre",
       "groupTarget": "Un destino de grupo no tiene control de aprobación de correo; se aplican las aprobaciones de sus miembros."
@@ -6691,13 +6695,13 @@
         "sendOut": {
           "off": "Ningún correo sale hacia terceros.",
           "unreachable": "El envío a terceros está activado, pero ningún rol puede pedirlo o ningún destino es de envío, así que no se envía nada.",
-          "repliesToEarlier": "Una respuesta autenticada a un correo enviado antes, dentro del plazo de respuesta, sigue llegando a una conversación aparte sin herramientas y espera aprobación antes de que se ejecute el agente. El agente que lo envió debe seguir siendo un destino de esta integración.",
+          "repliesToEarlier": "Una respuesta autenticada a un correo enviado antes, dentro del plazo de respuesta y mientras el agente que lo envió siga siendo un destino, sigue llegando a una conversación aparte sin herramientas y espera aprobación antes de que se ejecute el agente. La lista de remitentes propia de un destino no se le aplica.",
           "on": "Los agentes de envío solo pueden escribir a direcciones de la lista de destinatarios, a petición de {{roles}}; cada envío fuera de los dominios internos lo aprueba una persona.",
           "internalEvery": "Cada envío interno también se aprueba.",
           "internalNever": "Los envíos internos no necesitan aprobación.",
           "internalNew": "El primer envío a una dirección interna se aprueba.",
           "cap": "Límite diario de envíos: {{n}}.",
-          "replies": "La respuesta de un destinatario llega a una conversación aparte sin herramientas, también desde fuera de la lista de permitidos, y espera aprobación antes de que el agente se ejecute."
+          "replies": "La respuesta de un destinatario llega a una conversación aparte sin herramientas, también desde fuera de la lista de permitidos, y espera aprobación antes de que el agente se ejecute. La lista de remitentes propia de un destino no se le aplica."
         }
       }
     },

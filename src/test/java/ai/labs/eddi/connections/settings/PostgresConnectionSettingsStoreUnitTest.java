@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.connections.settings;
 
+import ai.labs.eddi.engine.org.OrgSqlMocks;
 import ai.labs.eddi.connections.settings.IConnectionSettingsStore.StoredConnectionSettings;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
@@ -56,6 +57,7 @@ class PostgresConnectionSettingsStoreUnitTest {
         when(dataSource.getConnection()).thenReturn(connection);
         when(connection.createStatement()).thenReturn(ddl);
         when(connection.prepareStatement(anyString())).thenReturn(statement);
+        OrgSqlMocks.answerOrgColumnPresent(connection);
         when(statement.executeQuery()).thenReturn(row);
         store = new PostgresConnectionSettingsStore(dataSources);
     }

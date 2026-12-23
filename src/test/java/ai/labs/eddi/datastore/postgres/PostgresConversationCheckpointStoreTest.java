@@ -52,6 +52,7 @@ class PostgresConversationCheckpointStoreTest {
         when(connection.createStatement()).thenReturn(statement);
         when(connection.prepareStatement(anyString())).thenReturn(preparedStatement);
         when(preparedStatement.executeQuery()).thenReturn(resultSet);
+        PostgresResourceStorageTest.answerOrgColumnPresent(connection);
 
         sut = new PostgresConversationCheckpointStore(dataSourceInstance, jsonSerialization);
     }

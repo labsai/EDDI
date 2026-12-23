@@ -25,6 +25,7 @@ import { useDeleteGroup, useDeleteGroupWithMembers, useUpdateGroup } from "../..
 import { offerEndMemberConversations } from "../../hooks/use-end-member-conversations";
 import { CatalogListingToggle } from "../shared/catalog-listing-toggle";
 import { GroupAdvancedEditor } from "./group-advanced-editor";
+import { DOCUMENT_SPLIT_DEFAULTS, MEMBER_SHARING_DEFAULT_MAX } from "../../lib/group-document-split";
 import { GroupHitlEditor } from "./group-hitl-editor";
 import { GroupPhaseEditor } from "./group-phase-editor";
 import { useAppNavigate } from "../../hooks/use-app-navigate";
@@ -123,6 +124,8 @@ export function GroupConfigPanel({
     !!config.contextWindow?.enabled ||
     !!config.facilitator?.enabled ||
     !!config.artifactConfig?.allowArtifactTools ||
+    config.documentSplit?.enabled === true ||
+    config.attachmentConfig?.allowMemberSharing === true ||
     config.taskListConfig?.assignmentMode === "BID";
   const canEditHitl = !!groupId && groupVersion != null;
   const deleteGroupMutation = useDeleteGroup();
@@ -821,6 +824,24 @@ export function GroupConfigPanel({
                 })}
               />
             )}
+            {config.documentSplit?.enabled === true && (
+              <InfoRow
+                testId="group-summary-document-split"
+                label={t("groups.documentSplit.title", "Split a document across the team")}
+                value={t("groups.documentSplit.summary", "one task per chapter, {{perMember}} per member", {
+                  perMember: config.documentSplit.maxUnitsPerMember ?? DOCUMENT_SPLIT_DEFAULTS.maxUnitsPerMember,
+                })}
+              />
+            )}
+            {config.attachmentConfig?.allowMemberSharing === true && (
+              <InfoRow
+                testId="group-summary-member-sharing"
+                label={t("groups.attachmentConfig.title", "Members may share files")}
+                value={t("groups.attachmentConfig.summary", "max {{n}} files/discussion", {
+                  n: config.attachmentConfig.maxSharedPerDiscussion ?? MEMBER_SHARING_DEFAULT_MAX,
+                })}
+              />
+            )}
             {/* Only BID is worth a row — ROLE is the default every group already has. */}
             {config.taskListConfig?.assignmentMode === "BID" && (
               <InfoRow
@@ -924,9 +945,9 @@ export function GroupConfigPanel({
   );
 }
 
-function InfoRow({ label, value }: { label: string; value: string }) {
+function InfoRow({ label, value, testId }: { label: string; value: string; testId?: string }) {
   return (
-    <div className="flex items-center justify-between text-xs">
+    <div className="flex items-center justify-between text-xs" data-testid={testId}>
       <span className="text-muted-foreground">{label}</span>
       <span className="font-medium text-foreground">{value}</span>
     </div>

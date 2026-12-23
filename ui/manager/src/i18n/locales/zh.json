@@ -1213,10 +1213,10 @@
     "strategyTruncate": "截断（硬切）",
     "summarizationPrompt": "自定义摘要提示（可选）",
     "summarizationPromptPlaceholder": "留空则使用默认的结构化提示，该提示会保留目标、决策、推理和语气。",
-    "summarizeInfoBanner": "摘要器使用与此任务相同的提供商和 API 密钥。仅将模型名称替换为更便宜的变体（例如 gpt-4o-mini）。",
+    "summarizeInfoBanner": "摘要器使用与此任务相同的提供商和 API 密钥。仅将模型名称替换为更便宜的变体（例如 gpt-6-luna）。",
     "summarizerModel": "摘要器模型",
     "summarizerModelHint": "（留空则回退到截断）",
-    "summarizerModelPlaceholder": "例如 gpt-4o-mini",
+    "summarizerModelPlaceholder": "例如 gpt-6-luna",
     "summaryModel": "摘要模型",
     "summaryProvider": "摘要提供商",
     "summaryProviderHint": "使用低成本/快速模型进行摘要",
@@ -2798,7 +2798,7 @@
       "media": "媒体",
       "mediaCounts": "已索引图片：{{segments}}，无描述：{{companionFailed}}，已跳过：{{skipped}}",
       "mediaCallsLabel": "媒体调用",
-      "mediaCalls": "图片嵌入：{{nativeEmbeds}}，描述调用：{{captionCalls}}，未计入估算成本；留待下次运行的描述：{{captionsPending}}",
+      "mediaCalls": "图片嵌入：{{nativeEmbeds}}，描述调用：{{captionCalls}}；留待下次运行的描述：{{captionsPending}}",
       "feedStarted": "已列出整个来源，并从列出之前的时间点开始读取其变更",
       "feedNotStarted": "已列出整个来源，但未能获取读取其更改的起点；下次运行将重试",
       "feedApplied": "只读取了上次运行以来的变更（源中 {{changes}} 条）；未进行列出",
@@ -2830,13 +2830,15 @@
       "stopTimeLimit": "在时间预算处停止——未将任何内容视为已删除",
       "stopCancelled": "提前停止——已取消、被取代或达到分块预算",
       "throttled": "等待中（速率限制）",
+      "waitingBudget": "等待中（预算）",
       "throttledCount": "{{waiting}} 个等待中",
       "stopThrottled": "因来源或嵌入提供商的速率限制而暂停。其余工作稍后处理，不会因此被算作失败。完整的列举仍会移除连续缺失达到设定运行次数的文档，或已不在更改后范围内的文档",
       "stopThrottledUntil": "因速率限制而暂停 — 来源或嵌入提供商将从 {{time}} 起重新接受请求。其余工作稍后处理，不会因此被算作失败。完整的列举仍会移除连续缺失达到设定运行次数的文档，或已不在更改后范围内的文档",
+      "stopBudgetUntil": "已因预算用完而暂停，预算在 {{time}} 之前不可用。队列中的文档会等到那时；尚未列出的文档由之后的列表扫描（按计划或“立即运行”）处理。不会因此计为失败",
       "hoursMinutes": "{{hours}} 小时 {{minutes}} 分钟",
       "minutesSeconds": "{{minutes}} 分 {{seconds}} 秒",
       "seconds": "{{seconds}} 秒",
-      "stopBudgetExhausted": "已暂停——已达到每月费用上限；其余内容等待之后的运行。完整的列举仍会移除连续缺失达到设定运行次数的文档，或已不在更改后范围内的文档"
+      "stopBudgetExhausted": "已暂停 — 已达到费用上限（来源的单次运行或每月上限，或租户上限）；其余部分等待之后的运行。完整的列举仍会移除连续缺失达到设定运行次数的文档，或已不在更改后范围内的文档"
     },
     "schedule": {
       "presetCustom": "自定义 cron…",
@@ -3753,7 +3755,6 @@
     "duplicated": "已复制频道"
   },
   "channelDetail": {
-    "targetsBroughtBack": "已保存的集成中已没有目标 {{targets}}，但您未保存的路由中仍然包含它：保存会将其恢复。保存前请检查目标。",
     "saveSuccess": "频道已保存",
     "addTarget": "添加目标",
     "addTrigger": "添加触发器…",
@@ -4533,7 +4534,7 @@
     "keyPlaceholder": "例如 default-model",
     "keyError": "仅限字母、数字、点、下划线和连字符。",
     "valueLabel": "值",
-    "valuePlaceholder": "例如 gpt-4.1",
+    "valuePlaceholder": "例如 gpt-6.2-sol",
     "valueWarning": "值会显示在界面和日志中。敏感数据请使用密钥保管库。",
     "descriptionLabel": "描述（可选）",
     "descriptionPlaceholder": "可选描述…",
@@ -6357,7 +6358,7 @@
     "targetAddresses": "地址",
     "targetAddressesHint": "“收件人”或“抄送”中含有其中某个地址的邮件会优先路由到这里。每个地址必须是此集成的别名，或其邮箱的加号地址（invoices+finance@…）。",
     "targetAllowedSenders": "此目标允许的发件人",
-    "targetAllowedSendersHint": "设置后，无论邮件如何路由，只有与其中之一匹配的已认证发件人才能到达此目标。其他人会被拒绝，绝不会改为发送到默认目标。",
+    "targetAllowedSendersHint": "设置后，无论邮件如何路由，只有与其中之一匹配的已认证发件人才能到达此目标。其他人会被拒绝，绝不会改为发送到默认目标。向第三方外发的收件人的回复不受此限制。",
     "approval": {
       "policyLabel": "执行前审批",
       "policy": {
@@ -6534,6 +6535,8 @@
     "saveFirst": "请先保存或放弃“设置”视图中的更改；此处每个部分单独应用。",
     "saved": "已保存为版本 {{version}}。",
     "conflict": "在此期间有人更改了此集成。已重新加载并保留了您的更改；请检查后再次应用。",
+    "targetsRemoved": "在存储的版本中已被删除、重命名或改用其他智能体，但仍在您未保存的设置中：{{targets}}。保存会写回您的版本；请先检查。",
+    "approvalReplaced": "期间存储的审批值替换了您在设置中为以下目标设定的不同值：{{targets}}。请在“邮件控制”标签页中检查。",
     "discard": "放弃",
     "senders": {
       "title": "发件人名单",
@@ -6547,6 +6550,7 @@
       "title": "执行前审批",
       "description": "按智能体目标：哪些邮件轮次在智能体执行前需等待人工。",
       "apply": "应用审批更改",
+      "unmatched": "您未应用的审批更改不再对应任何已存储的目标，因为该目标已被重命名、删除或改用其他智能体：{{targets}}。请在当前目标上重新更改，或放弃更改。",
       "noTargets": "尚无目标：请在“设置”视图中添加。",
       "unnamed": "未命名目标",
       "groupTarget": "群组目标没有邮件审批关口；适用其成员自己的审批。"
@@ -6635,13 +6639,13 @@
         "sendOut": {
           "off": "不会向第三方发送邮件。",
           "unreachable": "已开启发送给第三方，但没有角色可以请求它或没有发送目标，因此不会发送任何内容。",
-          "repliesToEarlier": "对此前已发送邮件的已认证回复,在回复窗口内仍会进入一个没有工具的独立对话,并在代理运行前等待批准。发送该邮件的代理必须仍是此集成的目标。",
+          "repliesToEarlier": "对此前已发送邮件的已认证回复,在回复窗口内且发送该邮件的智能体仍是目标时,仍会进入一个没有工具的独立对话,并在智能体运行前等待批准。目标自己的发件人列表不适用于该回复。",
           "on": "发送智能体只能在 {{roles}} 请求时给收件人列表中的地址发邮件；每次发往内部域之外的发送都由人审批。",
           "internalEvery": "每次内部发送也需审批。",
           "internalNever": "内部发送无需审批。",
           "internalNew": "首次发往某个内部地址的发送需审批。",
           "cap": "每日发送上限：{{n}}。",
-          "replies": "收件人的回复会进入一个没有工具的单独对话，即使来自允许列表之外，并在智能体运行前等待审批。"
+          "replies": "收件人的回复会进入一个没有工具的单独对话，即使来自允许列表之外，并在智能体运行前等待审批。目标自己的发件人列表不适用于该回复。"
         }
       }
     },

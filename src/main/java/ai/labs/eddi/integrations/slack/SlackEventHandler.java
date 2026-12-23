@@ -545,6 +545,28 @@ public class SlackEventHandler {
     }
 
     /**
+     * Whether the channel still offers the target a thread is locked to. The lock
+     * keeps the target the thread started with and every message renews it, so an
+     * agent or group that was removed from the channel would go on answering in its
+     * active threads. A DM's lock is matched with the targets of the app that
+     * signed the reply instead ({@code threadCredentialsForDm}).
+     */
+    private boolean isStillServed(ResolvedTarget locked, String channelId) {
+        var integration = locked.integration();
+        if (integration != null) {
+            return integration.getTargets() != null
+                    && integration.getTargets().stream().anyMatch(target -> isSameTarget(target, locked.target()));
+        }
+        // A channel only a legacy connector serves: that connector's one target.
+        ChannelTarget legacyTarget = channelTargetRouter.legacyTargetFor("slack", channelId);
+        return legacyTarget == null || isSameTarget(legacyTarget, locked.target());
+    }
+
+    private static boolean isSameTarget(ChannelTarget a, ChannelTarget b) {
+        return a != null && b != null && a.getType() == b.getType() && Objects.equals(a.getTargetId(), b.getTargetId());
+    }
+
+    /**
      * Whether {@code type} appears anywhere in the throwable's cause chain.
      * {@code sendAndWait}'s {@link TimeoutException} is wrapped by the layers
      * between it and the handler, so a top-level {@code instanceof} would miss it.
@@ -717,6 +739,12 @@ public class SlackEventHandler {
                             + "serve — ignoring", sanitize(parentTs), sanitize(channelId));
                     return;
                 }
+            } else if (resolved != null && !isStillServed(resolved, channelId)) {
+                // Resolved afresh below, as a new message would be; the thread is then
+                // locked to that target.
+                LOGGER.warnf("[SLACK] Thread %s in channel %s is locked to a target the channel no longer offers — choosing its "
+                        + "target again", sanitize(parentTs), sanitize(channelId));
+                resolved = null;
             }
         }
 
@@ -761,8 +789,23 @@ public class SlackEventHandler {
             return;
         }
 
-        // Lock target for this thread
-        if (threadTs != null) {
+        // A trigger word with nothing after it ("architect:") names a target and asks
+        // nothing. It gets the help text, like a mention without text, and before the
+        // lock: the question that follows chooses the thread's target.
+        if (resolved.strippedMessage() != null && resolved.strippedMessage().isBlank()) {
+            postHelp(channelId, threadTs, resolved.botToken());
+            return;
+        }
+
+        // A reply in a thread that does not mention the bot (Slack sends a mention as
+        // app_mention) continues the thread's discussion rather than starting one.
+        boolean discussionReply = unmentionedReply && parentTs != null
+                && resolved.target().getType() == ChannelTarget.TargetType.GROUP;
+
+        // Lock target for this thread. For a reply to a discussion this waits until it
+        // is known whose discussion it is: a reply that is ignored must not renew the
+        // lock.
+        if (threadTs != null && !discussionReply) {
             channelTargetRouter.lockThreadTarget("slack", channelId, threadTs, resolved.target());
         }
 
@@ -770,10 +813,7 @@ public class SlackEventHandler {
         String botToken = resolved.botToken();
         switch (resolved.target().getType()) {
             case AGENT -> handleAgentConversation(resolved, channelId, user, threadTs, text, botToken);
-            // A reply in a thread that does not mention the bot (Slack sends a mention as
-            // app_mention) continues the thread's discussion rather than starting one.
-            case GROUP -> handleGroupDiscussion(resolved, channelId, user.eddiUserId(), threadTs, text, botToken,
-                    unmentionedReply && parentTs != null);
+            case GROUP -> handleGroupDiscussion(resolved, channelId, user.eddiUserId(), threadTs, text, botToken, discussionReply);
             default -> LOGGER.warnf("Unsupported target type: %s", resolved.target().getType());
         }
     }
@@ -1550,31 +1590,28 @@ public class SlackEventHandler {
             }
             return;
         }
-        String auth = "Bearer " + botToken;
-        try {
-            // Conversation text on the card: no link or media preview of anything a model
-            // wrote.
-            String ts = contextShown
-                    ? slackApi.postBlocksMessage(auth, approvalChannel, null, blocks, fallback, false)
-                    : slackApi.postBlocksMessage(auth, approvalChannel, null, blocks, fallback);
-            if (recorded && ts != null) {
-                // Remembered so the card is updated when its pause ends somewhere else. A
-                // storage failure must not turn a delivered card into a failed delivery.
-                try {
-                    approvalRecords.markPosted(integrationName, conversationId, pauseEpoch, ts);
-                } catch (RuntimeException e) {
-                    LOGGER.warnf("Could not store the Slack timestamp of the HITL approval card for %s: %s",
-                            sanitize(conversationId), e.getMessage());
-                }
-            }
-        } catch (SlackDeliveryException e) {
-            // F12: delivery failed — drop the record so a later retry can re-attempt
-            // instead of being suppressed until the record expires.
+        String ts = SlackApprovalCardPoster.post(slackApi, slackConfig, "Bearer " + botToken, approvalChannel, blocks, fallback, contextShown,
+                conversationId);
+        if (ts == null) {
+            // Refused with ok:false (the bot is not in the approval channel, say), or not
+            // delivered after the retries: there is no card, so the record must not mark
+            // this pause as announced.
+            LOGGER.warnf("No HITL approval card was posted for %s. Once the reason is fixed, another message in the paused thread posts it",
+                    sanitize(conversationId));
             if (recorded) {
                 forgetApprovalRecord(integrationName, conversationId, pauseEpoch);
             }
-            LOGGER.warnf("Failed to post HITL approval notification for %s: %s",
-                    sanitize(conversationId), e.getMessage());
+            return;
+        }
+        if (recorded) {
+            // Remembered so the card is updated when its pause ends somewhere else. A
+            // storage failure must not turn a delivered card into a failed delivery.
+            try {
+                approvalRecords.markPosted(integrationName, conversationId, pauseEpoch, ts);
+            } catch (RuntimeException e) {
+                LOGGER.warnf("Could not store the Slack timestamp of the HITL approval card for %s: %s", sanitize(conversationId),
+                        e.getMessage());
+            }
         }
     }
 
@@ -1608,6 +1645,11 @@ public class SlackEventHandler {
             + "so your message was not added to it. Reply again once it has answered, or mention me to start a new discussion.";
 
     /**
+     * Answer to a reply whose thread's discussion could not be read or continued.
+     */
+    private static final String DISCUSSION_FAILED_TEXT = "⚠️ Sorry, I couldn't continue the group discussion. Please try again.";
+
+    /**
      * The key of a thread's discussion. Prefixed: in cluster mode the cache shares
      * its bucket with the thread locks, whose keys start with the channel type.
      */
@@ -1628,6 +1670,8 @@ public class SlackEventHandler {
      * @param unmentionedReply
      *            a reply in an existing thread that does not mention the bot: it
      *            continues the discussion started in that thread, when one is known
+     *            and the replying user started it. The caller has not locked the
+     *            thread for it
      */
     private void handleGroupDiscussion(ResolvedTarget resolved, String channelId,
                                        String userId, String threadTs, String originalText,
@@ -1659,13 +1703,17 @@ public class SlackEventHandler {
         var listener = new SlackGroupDiscussionListener(slackApi, token, channelId, threadTs,
                 hitlApprovalChannel, hitlApproverUserIds, integrationName, approvalRecords);
         listener.setShowApprovalContext(SlackApprovalContextBlocks.enabled(integration != null ? integration.getPlatformConfig() : null));
+        listener.deliverApprovalCardsWith(slackConfig, executorService);
 
         String question = resolved.strippedMessage() != null ? resolved.strippedMessage() : originalText;
         String threadKey = threadTs != null ? threadDiscussionKey(integrationName, groupId, channelId, threadTs) : null;
         String existing = unmentionedReply && threadKey != null ? threadDiscussions.get(threadKey) : null;
         if (existing != null) {
-            continueThreadDiscussion(existing, threadKey, resolved, channelId, threadTs, question, botToken, listener);
+            continueThreadDiscussion(existing, threadKey, resolved, channelId, threadTs, userId, question, botToken, listener);
             return;
+        }
+        if (unmentionedReply && threadTs != null) {
+            channelTargetRouter.lockThreadTarget("slack", channelId, threadTs, resolved.target());
         }
         try {
             // The question is end-user message content — log its length, not its text.
@@ -1699,24 +1747,60 @@ public class SlackEventHandler {
      * {@code max-concurrent-events} instead of running beside it. A discussion that
      * cannot take a follow-up now (still running, paused for an approval, closed)
      * gets a notice in the thread, never a new discussion.
+     * <p>
+     * Only the user who started the discussion continues it: every further round
+     * runs the member agents under the starter's identity, with their memory and at
+     * their cost. A reply by anyone else is ignored without a post. With
+     * {@code message.channels} every message of the thread arrives here, so a
+     * notice would answer each comment two people make to one another. An ignored
+     * reply renews neither the discussion's record nor the thread lock; the lock
+     * alone must not live on, because the first comment after the record's end
+     * would then start a new discussion.
      */
     private void continueThreadDiscussion(String groupConversationId, String threadKey, ResolvedTarget resolved, String channelId,
-                                          String threadTs, String question, String botToken, SlackGroupDiscussionListener listener) {
-        // Written again on every continuation, as the thread lock is on every message:
-        // an active thread must not outlive the record of its discussion. Only while
-        // the
-        // mapping still holds this discussion: a mention that started a newer one in
-        // the
-        // meantime must not be overwritten by this older work.
+                                          String threadTs, String userId, String question, String botToken,
+                                          SlackGroupDiscussionListener listener) {
+        String owner;
+        try {
+            GroupConversation discussion = groupConversationService.readGroupConversation(groupConversationId);
+            owner = discussion != null ? discussion.getUserId() : null;
+        } catch (IResourceStore.ResourceNotFoundException e) {
+            forgetDeletedDiscussion(groupConversationId, threadKey, channelId);
+            String successor = successorOf(groupConversationId, threadKey, channelId);
+            if (successor != null) {
+                continueThreadDiscussion(successor, threadKey, resolved, channelId, threadTs, userId, question, botToken, listener);
+            } else {
+                postMessage(channelId, threadTs, DISCUSSION_NOT_CONTINUABLE_TEXT, botToken);
+            }
+            return;
+        } catch (Exception e) {
+            LOGGER.errorf(e, "Failed to read group discussion %s: %s", sanitize(groupConversationId), e.getMessage());
+            postMessage(channelId, threadTs, DISCUSSION_FAILED_TEXT, botToken);
+            return;
+        }
+        if (owner == null || !owner.equals(userId)) {
+            // Not theirs, but the thread may have moved on to one that is: a mention
+            // stores its discussion after the reply that follows it was routed.
+            String successor = successorOf(groupConversationId, threadKey, channelId);
+            if (successor != null) {
+                continueThreadDiscussion(successor, threadKey, resolved, channelId, threadTs, userId, question, botToken, listener);
+            } else {
+                LOGGER.infof("Ignoring a reply in the thread of group discussion %s in channel %s: another user started it",
+                        sanitize(groupConversationId), sanitize(channelId));
+            }
+            return;
+        }
+        // Written again on every continuation, as the thread lock is: an active thread
+        // must not outlive the record of its discussion. Only while the mapping still
+        // holds this discussion: a mention that started a newer one in the meantime
+        // must not be overwritten by this older work.
         if (!threadDiscussions.replace(threadKey, groupConversationId, groupConversationId)) {
             // The mapping no longer holds this discussion: a mention stored a successor
             // (or the record ended) since the reply was routed. Continuing the
             // predecessor would start a round on a discussion the thread has left.
-            String current = threadDiscussions.get(threadKey);
-            if (current != null && !current.equals(groupConversationId)) {
-                LOGGER.infof("Group discussion %s was superseded in channel %s by %s; continuing the current one",
-                        sanitize(groupConversationId), sanitize(channelId), sanitize(current));
-                continueThreadDiscussion(current, threadKey, resolved, channelId, threadTs, question, botToken, listener);
+            String successor = successorOf(groupConversationId, threadKey, channelId);
+            if (successor != null) {
+                continueThreadDiscussion(successor, threadKey, resolved, channelId, threadTs, userId, question, botToken, listener);
             } else {
                 LOGGER.infof("Group discussion %s of a thread in channel %s is no longer the thread's discussion",
                         sanitize(groupConversationId), sanitize(channelId));
@@ -1724,6 +1808,7 @@ public class SlackEventHandler {
             }
             return;
         }
+        channelTargetRouter.lockThreadTarget("slack", channelId, threadTs, resolved.target());
         LOGGER.infof("Continuing group discussion %s in channel %s (question_len=%d)", sanitize(groupConversationId),
                 sanitize(channelId), question.length());
         try {
@@ -1736,17 +1821,38 @@ public class SlackEventHandler {
                     sanitize(channelId), sanitize(e.getMessage()));
             postMessage(channelId, threadTs, DISCUSSION_NOT_CONTINUABLE_TEXT, botToken);
         } catch (IResourceStore.ResourceNotFoundException e) {
-            // Deleted: the thread no longer has a discussion to continue, and the next
-            // reply must not try again.
-            // Only this discussion's own mapping: a newer discussion stored since stays.
-            threadDiscussions.remove(threadKey, groupConversationId);
-            LOGGER.infof("Group discussion %s of a thread in channel %s no longer exists", sanitize(groupConversationId),
-                    sanitize(channelId));
+            forgetDeletedDiscussion(groupConversationId, threadKey, channelId);
             postMessage(channelId, threadTs, DISCUSSION_NOT_CONTINUABLE_TEXT, botToken);
         } catch (Exception e) {
             LOGGER.errorf(e, "Failed to continue group discussion %s: %s", sanitize(groupConversationId), e.getMessage());
-            postMessage(channelId, threadTs, "⚠️ Sorry, I couldn't continue the group discussion. Please try again.", botToken);
+            postMessage(channelId, threadTs, DISCUSSION_FAILED_TEXT, botToken);
         }
+    }
+
+    /**
+     * The thread no longer has this discussion to continue, and the next reply must
+     * not try again. Only the discussion's own mapping goes: a newer discussion
+     * stored since stays.
+     */
+    private void forgetDeletedDiscussion(String groupConversationId, String threadKey, String channelId) {
+        threadDiscussions.remove(threadKey, groupConversationId);
+        LOGGER.infof("Group discussion %s of a thread in channel %s no longer exists", sanitize(groupConversationId),
+                sanitize(channelId));
+    }
+
+    /**
+     * The discussion a mention stored for the thread since
+     * {@code groupConversationId} was read from its mapping, or {@code null} when
+     * there is none.
+     */
+    private String successorOf(String groupConversationId, String threadKey, String channelId) {
+        String current = threadDiscussions.get(threadKey);
+        if (current == null || current.equals(groupConversationId)) {
+            return null;
+        }
+        LOGGER.infof("Group discussion %s was superseded in channel %s by %s; the reply goes to the current one",
+                sanitize(groupConversationId), sanitize(channelId), sanitize(current));
+        return current;
     }
 
     /**
@@ -2598,11 +2704,7 @@ public class SlackEventHandler {
                 return slackApi.postMessage(auth, channelId, threadTs, text) != null;
             } catch (SlackDeliveryException e) {
                 if (attempt < maxRetries) {
-                    long backoff = slackConfig.getApiRetryBaseMs() * (1L << (attempt - 1));
-                    // A rate-limited call (HTTP 429) says how long Slack wants callers to
-                    // wait. Honour it — retrying sooner is refused again — but bounded: the
-                    // sender is a worker holding an event, so the wait is capped.
-                    backoff = Math.max(backoff, Math.min(e.getRetryAfterMillis(), MAX_RETRY_AFTER_MILLIS));
+                    long backoff = retryDelayMillis(slackConfig.getApiRetryBaseMs(), attempt, e);
                     LOGGER.warnf("Slack API call failed (attempt %d/%d), retrying in %dms: %s",
                             attempt, maxRetries, backoff, e.getMessage());
                     try {
@@ -2619,6 +2721,17 @@ public class SlackEventHandler {
             }
         }
         return false;
+    }
+
+    /**
+     * How long to wait after a post failed before trying it again: the backoff,
+     * which doubles with every attempt, or the time Slack asked for on a
+     * rate-limited call (HTTP 429, {@code Retry-After}) when that is longer —
+     * retrying sooner is refused again. Bounded, since the sender is a worker
+     * holding an event.
+     */
+    static long retryDelayMillis(long baseMillis, int attempt, SlackDeliveryException failure) {
+        return Math.max(baseMillis * (1L << (attempt - 1)), Math.min(failure.getRetryAfterMillis(), MAX_RETRY_AFTER_MILLIS));
     }
 
     /**

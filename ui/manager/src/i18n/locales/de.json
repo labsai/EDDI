@@ -1213,10 +1213,10 @@
     "strategyTruncate": "Abschneiden (harter Schnitt)",
     "summarizationPrompt": "Benutzerdefinierter Zusammenfassungs-Prompt (optional)",
     "summarizationPromptPlaceholder": "Leer lassen, um den strukturierten Standard-Prompt zu verwenden, der Ziele, Entscheidungen, Begründungen und Tonfall bewahrt.",
-    "summarizeInfoBanner": "Der Summarizer verwendet denselben Anbieter und API-Schlüssel wie diese Aufgabe. Nur der Modellname wird gegen eine günstigere Variante ausgetauscht (z. B. gpt-4o-mini).",
+    "summarizeInfoBanner": "Der Summarizer verwendet denselben Anbieter und API-Schlüssel wie diese Aufgabe. Nur der Modellname wird gegen eine günstigere Variante ausgetauscht (z. B. gpt-6-luna).",
     "summarizerModel": "Summarizer-Modell",
     "summarizerModelHint": "(fällt bei leerem Feld auf Abschneiden zurück)",
-    "summarizerModelPlaceholder": "z. B. gpt-4o-mini",
+    "summarizerModelPlaceholder": "z. B. gpt-6-luna",
     "summaryModel": "Zusammenfassungs-Modell",
     "summaryProvider": "Zusammenfassungs-Anbieter",
     "summaryProviderHint": "Verwenden Sie ein günstiges/schnelles Modell für die Zusammenfassung",
@@ -2798,7 +2798,7 @@
       "media": "Medien",
       "mediaCounts": "{{segments}} Bilder indexiert, {{companionFailed}} ohne Beschreibung, {{skipped}} übersprungen",
       "mediaCallsLabel": "Medienaufrufe",
-      "mediaCalls": "{{nativeEmbeds}} Bild-Embeddings und {{captionCalls}} Beschreibungsaufrufe, nicht in den geschätzten Kosten; {{captionsPending}} Beschreibungen stehen für den nächsten Lauf aus",
+      "mediaCalls": "{{nativeEmbeds}} Bild-Embeddings und {{captionCalls}} Beschreibungsaufrufe; {{captionsPending}} Beschreibungen stehen für den nächsten Lauf aus",
       "feedStarted": "Die ganze Quelle wurde aufgelistet, und ihre Änderungen werden ab einem Zeitpunkt vor der Auflistung gelesen",
       "feedNotStarted": "Die gesamte Quelle wurde aufgelistet, aber es konnte kein Ausgangspunkt zum Lesen ihrer Änderungen festgelegt werden; der nächste Lauf versucht es erneut",
       "feedApplied": "Nur die Änderungen seit dem letzten Lauf gelesen ({{changes}} im Feed); nichts wurde aufgelistet",
@@ -2830,13 +2830,15 @@
       "stopTimeLimit": "Am Zeitbudget gestoppt – nichts wurde als gelöscht gewertet",
       "stopCancelled": "Vorzeitig gestoppt – abgebrochen, abgelöst oder Chunk-Budget erreicht",
       "throttled": "Wartend (Ratenlimit)",
+      "waitingBudget": "Wartend (Budget)",
       "throttledCount": "{{waiting}} wartend",
       "stopThrottled": "Durch ein Ratenlimit der Quelle oder des Embedding-Anbieters pausiert. Die restliche Arbeit wird später nachgeholt und nichts gilt deshalb als fehlgeschlagen. Eine vollständige Auflistung hat trotzdem Dokumente entfernt, die für die eingestellte Zahl von Läufen fehlten oder außerhalb eines geänderten Bereichs liegen",
       "stopThrottledUntil": "Durch ein Ratenlimit pausiert — die Quelle oder der Embedding-Anbieter nimmt ab {{time}} wieder Anfragen an. Die restliche Arbeit wird später nachgeholt und nichts gilt deshalb als fehlgeschlagen. Eine vollständige Auflistung hat trotzdem Dokumente entfernt, die für die eingestellte Zahl von Läufen fehlten oder außerhalb eines geänderten Bereichs liegen",
+      "stopBudgetUntil": "An einem Budget pausiert, das bis {{time}} aufgebraucht ist. Eingereihte Dokumente warten bis dahin; noch nicht aufgelistete Dokumente erfasst eine spätere Auflistung (nach Zeitplan oder über „Jetzt ausführen“). Nichts gilt deshalb als fehlgeschlagen",
       "hoursMinutes": "{{hours}} Std. {{minutes}} Min.",
       "minutesSeconds": "{{minutes}} Min. {{seconds}} Sek.",
       "seconds": "{{seconds}} Sek.",
-      "stopBudgetExhausted": "Pausiert – eine monatliche Kostenobergrenze wurde erreicht; der Rest wartet auf einen späteren Lauf. Eine vollständige Auflistung hat trotzdem Dokumente entfernt, die für die eingestellte Zahl von Läufen fehlten oder außerhalb eines geänderten Bereichs liegen"
+      "stopBudgetExhausted": "Pausiert – eine Kostenobergrenze wurde erreicht (die der Quelle pro Lauf oder pro Monat, oder die des Mandanten); der Rest wartet auf einen späteren Lauf. Eine vollständige Auflistung hat trotzdem Dokumente entfernt, die für die eingestellte Zahl von Läufen fehlten oder außerhalb eines geänderten Bereichs liegen"
     },
     "schedule": {
       "presetCustom": "Eigener Cron…",
@@ -3753,7 +3755,6 @@
     "duplicated": "Kanal dupliziert"
   },
   "channelDetail": {
-    "targetsBroughtBack": "Die gespeicherte Integration hat das Ziel {{targets}} nicht mehr, Ihr ungespeichertes Routing enthält es aber noch: Speichern würde es wiederherstellen. Prüfen Sie vor dem Speichern die Ziele.",
     "saveSuccess": "Kanal gespeichert",
     "addTarget": "Ziel hinzufügen",
     "addTrigger": "Trigger hinzufügen…",
@@ -4533,7 +4534,7 @@
     "keyPlaceholder": "z. B. default-model",
     "keyError": "Nur Buchstaben, Ziffern, Punkte, Unterstriche und Bindestriche.",
     "valueLabel": "Wert",
-    "valuePlaceholder": "z. B. gpt-4.1",
+    "valuePlaceholder": "z. B. gpt-6.2-sol",
     "valueWarning": "Werte sind in der Oberfläche und in Logs sichtbar. Verwenden Sie für sensible Daten den Secrets-Vault.",
     "descriptionLabel": "Beschreibung (optional)",
     "descriptionPlaceholder": "Optionale Beschreibung …",
@@ -6357,7 +6358,7 @@
     "targetAddresses": "Adressen",
     "targetAddressesHint": "E-Mails an eine dieser Adressen in An oder Cc gehen zuerst hierher. Jede muss ein Alias der Integration oder eine Plus-Adresse ihres Postfachs sein (invoices+finance@…).",
     "targetAllowedSenders": "Erlaubte Absender für dieses Ziel",
-    "targetAllowedSendersHint": "Wenn gesetzt, erreichen nur authentifizierte Absender, die einem dieser Muster entsprechen, dieses Ziel — gleich, wie die E-Mail geleitet wurde. Alle anderen werden abgewiesen, nie stattdessen an das Standardziel geleitet.",
+    "targetAllowedSendersHint": "Wenn gesetzt, erreichen nur authentifizierte Absender, die einem dieser Muster entsprechen, dieses Ziel — gleich, wie die E-Mail geleitet wurde. Alle anderen werden abgewiesen, nie stattdessen an das Standardziel geleitet. Ausgenommen ist die Antwort des Empfängers eines Versands an Dritte.",
     "approval": {
       "policyLabel": "Freigabe vor dem Handeln",
       "policy": {
@@ -6534,6 +6535,8 @@
     "saveFirst": "Speichern oder verwerfen Sie zuerst die Änderungen in der Ansicht Einstellungen; jeder Abschnitt hier wird für sich angewendet.",
     "saved": "Als Version {{version}} gespeichert.",
     "conflict": "Jemand hat diese Integration inzwischen geändert. Sie wurde neu geladen, Ihre Änderungen blieben erhalten; prüfen Sie sie und wenden Sie sie erneut an.",
+    "targetsRemoved": "In der gespeicherten Version entfernt, umbenannt oder einem anderen Agenten zugewiesen, aber noch in Ihren ungespeicherten Einstellungen: {{targets}}. Speichern schreibt Ihre Fassung zurück; prüfen Sie sie vorher.",
+    "approvalReplaced": "Ein inzwischen gespeicherter Freigabewert hat den abweichenden Wert ersetzt, den Sie in den Einstellungen gesetzt hatten, für: {{targets}}. Prüfen Sie sie im Tab Mail-Steuerung.",
     "discard": "Verwerfen",
     "senders": {
       "title": "Absenderlisten",
@@ -6547,6 +6550,7 @@
       "title": "Freigabe vor dem Handeln",
       "description": "Pro Agenten-Ziel: welche Mail-Durchläufe auf eine Person warten, bevor der Agent handelt.",
       "apply": "Freigabe-Änderungen anwenden",
+      "unmatched": "Ihre nicht angewendeten Freigabe-Änderungen passen zu keinem gespeicherten Ziel mehr, weil es umbenannt, entfernt oder einem anderen Agenten zugewiesen wurde: {{targets}}. Nehmen Sie die Änderung am aktuellen Ziel erneut vor oder verwerfen Sie sie.",
       "noTargets": "Noch keine Ziele: Fügen Sie eines in der Ansicht Einstellungen hinzu.",
       "unnamed": "Unbenanntes Ziel",
       "groupTarget": "Ein Gruppenziel hat kein E-Mail-Freigabetor; es gelten die Freigaben seiner Mitglieder."
@@ -6635,13 +6639,13 @@
         "sendOut": {
           "off": "Keine Mail geht an Dritte.",
           "unreachable": "Der Versand an Dritte ist an, aber keine Rolle darf ihn anfordern oder kein Ziel ist ein Versandziel, daher wird nichts gesendet.",
-          "repliesToEarlier": "Eine authentifizierte Antwort auf eine früher gesendete Mail erreicht innerhalb des Antwortfensters weiterhin eine eigene Konversation ohne Werkzeuge und wartet auf Freigabe, bevor der Agent läuft. Der Agent, der sie gesendet hat, muss noch ein Ziel dieser Integration sein.",
+          "repliesToEarlier": "Eine authentifizierte Antwort auf eine früher gesendete Mail erreicht innerhalb des Antwortfensters, solange der sendende Agent noch ein Ziel ist, weiterhin eine eigene Konversation ohne Werkzeuge und wartet auf Freigabe, bevor der Agent läuft. Die eigene Absenderliste eines Ziels gilt dafür nicht.",
           "on": "Versand-Agenten dürfen nur Adressen der Empfängerliste anschreiben, auf Bitte von {{roles}}; jeder Versand außerhalb der internen Domains wird von einer Person freigegeben.",
           "internalEvery": "Auch jeder interne Versand wird freigegeben.",
           "internalNever": "Interne Sendungen brauchen keine Freigabe.",
           "internalNew": "Die erste Sendung an eine interne Adresse wird freigegeben.",
           "cap": "Tageslimit für Sendungen: {{n}}.",
-          "replies": "Die Antwort eines Empfängers erreicht eine eigene Unterhaltung ohne Werkzeuge, auch von außerhalb der Positivliste, und wartet auf Freigabe, bevor der Agent läuft."
+          "replies": "Die Antwort eines Empfängers erreicht eine eigene Unterhaltung ohne Werkzeuge, auch von außerhalb der Positivliste, und wartet auf Freigabe, bevor der Agent läuft. Die eigene Absenderliste eines Ziels gilt dafür nicht."
         }
       }
     },

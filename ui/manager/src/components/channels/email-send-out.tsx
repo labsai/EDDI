@@ -20,12 +20,15 @@ export function EmailSendOutEditor({
   integrationId,
   canEdit = true,
   disabled = false,
+  versionLoading = false,
   onChanged,
   onDirtyChange,
 }: {
   integrationId: string;
   canEdit?: boolean;
   disabled?: boolean;
+  /** Disabled only while a saved version loads: there is nothing for the user to save first. */
+  versionLoading?: boolean;
   onChanged: (version: number) => void;
   /** Whether the form holds an edit not applied yet. */
   onDirtyChange?: (dirty: boolean) => void;
@@ -239,7 +242,7 @@ export function EmailSendOutEditor({
               onChange={(e) => update({ allowReplies: e.target.checked })} />
             {t("emailSendOut.allowReplies", "Accept the recipient's answer (in its own conversation, without tools, held for approval)")}
           </label>
-          {disabled && (
+          {disabled && !versionLoading && (
             <p className="text-[10px] text-muted-foreground" data-testid="email-send-out-disabled">
               {t("emailSendOut.saveFirst", "Save or discard your other changes first; the send-out settings are applied on their own.")}
             </p>

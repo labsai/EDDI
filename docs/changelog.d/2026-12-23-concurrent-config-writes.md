@@ -56,6 +56,10 @@ now covers the second case too. The Manager warnings name those two calls (the C
 only delete) and stay open until they are closed, and a permanent group delete that fails after its members are gone still reports the
 members whose conversations were left open.
 
+Merged with organization scoping (#1771): the conditional update and the archive-on-delete read,
+write and delete only the caller's org and stamp the rows they write, on MongoDB and PostgreSQL
+([`ResourceStorageOrgIsolationTest`](../../src/test/java/ai/labs/eddi/datastore/ResourceStorageOrgIsolationTest.java)).
+
 ```decision-log
 | 2026-12-23 | An agent delete with `endAllActiveConversations=true` deletes first and ends the conversations after | Ending first could not be undone when the delete was then refused for a version saved meanwhile (issue 1571) | A cluster-wide lock on the agent for the length of the delete |
 ```

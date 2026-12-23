@@ -29,6 +29,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import javax.sql.DataSource;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.sql.Statement;
 import java.util.List;
 
@@ -37,6 +38,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -86,6 +88,12 @@ class MalformedIdContractTest {
             when(dataSource.getConnection()).thenReturn(connection);
             when(connection.createStatement()).thenReturn(mock(Statement.class));
             when(connection.prepareStatement(anyString())).thenReturn(mock(PreparedStatement.class));
+            // the org-column probe at construction answers "present"
+            PreparedStatement probe = mock(PreparedStatement.class);
+            ResultSet present = mock(ResultSet.class);
+            when(present.next()).thenReturn(true);
+            when(probe.executeQuery()).thenReturn(present);
+            when(connection.prepareStatement(contains("pg_attribute"))).thenReturn(probe);
         }
 
         @ParameterizedTest

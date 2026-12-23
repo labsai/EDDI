@@ -37,6 +37,13 @@ class ModelCapabilityServiceTest {
         @CsvSource({
                 "openai,gpt-4o,true",
                 "openai,gpt-4.1,true",
+                "openai,gpt-6.3-astra,true",
+                "openai,gpt-6-luna,true",
+                "azure-openai,gpt6-prod,true",
+                "bedrock,global.openai.gpt-6.2-sol,true",
+                "zhipu,glm-5.4,true",
+                "zhipu,glm-5.3,false",
+                "minimax,MiniMax-M4,true",
                 "openai,gpt-3.5-turbo,false",
                 "openai,text-embedding-3-small,false",
                 "azure-openai,gpt-4o,true",

@@ -357,4 +357,16 @@ describe("EmailPlatformFields — sending and S/MIME", () => {
     expect(onEmailControlChange).toHaveBeenLastCalledWith({ smime: { sign: false, connection: "cert" } });
     expect(screen.getByTestId("email-smime-connection")).toBeDisabled();
   });
+
+  it("follows a list changed underneath it and keeps the separator just typed", async () => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    const { rerender } = renderWithProviders(<EmailTargetRules target={{ mentions: ["Finance"] }} index={0} onChange={onChange} />);
+    const mentions = screen.getByTestId("email-target-mentions-0");
+    await user.type(mentions, ", ");
+    rerender(<EmailTargetRules target={{ mentions: ["finance"] }} index={0} onChange={onChange} />);
+    expect(mentions).toHaveValue("finance, ");
+    await user.type(mentions, "legal");
+    expect(onChange).toHaveBeenLastCalledWith({ mentions: ["finance", "legal"] });
+  });
 });

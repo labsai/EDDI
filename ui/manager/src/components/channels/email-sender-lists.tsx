@@ -30,6 +30,7 @@ export function EmailSenderListsEditor({
   integrationId,
   canEdit = true,
   disabled = false,
+  versionLoading = false,
   onChanged,
   pending,
   onPendingChange,
@@ -40,6 +41,8 @@ export function EmailSenderListsEditor({
   canEdit?: boolean;
   /** The page has unsaved changes; applying is not offered. */
   disabled?: boolean;
+  /** Disabled only while a saved version loads: there is nothing for the user to save first. */
+  versionLoading?: boolean;
   /** Called with the new version after a change was stored. */
   onChanged: (version: number) => void;
   /** Held by the page, so a save or a type switch that unmounts this keeps them. */
@@ -251,7 +254,7 @@ export function EmailSenderListsEditor({
           "Prefer exact addresses. Each applied change is a new version of this integration and is recorded, best effort, in the audit log with its reason. A conversation that an email started can never change these lists.",
         )}
       </p>
-      {canEdit && disabled && (
+      {canEdit && disabled && !versionLoading && (
         <p className="text-[10px] text-muted-foreground" data-testid="email-senders-disabled">
           {t("emailSenders.saveFirst", "Save or discard your other changes first; the sender lists are applied on their own.")}
         </p>

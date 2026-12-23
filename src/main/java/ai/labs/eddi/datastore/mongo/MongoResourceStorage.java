@@ -6,6 +6,9 @@ package ai.labs.eddi.datastore.mongo;
 
 import ai.labs.eddi.datastore.IResourceFilter;
 import ai.labs.eddi.datastore.IResourceStorage;
+import ai.labs.eddi.engine.org.OrgCollections;
+import ai.labs.eddi.engine.org.OrgCollisionException;
+import ai.labs.eddi.engine.org.OrgLayout;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.serialization.IDocumentBuilder;
 import ai.labs.eddi.utils.StringUtilities;
@@ -54,6 +57,8 @@ public class MongoResourceStorage<T> implements IResourceStorage<T> {
     static final int INDEX_OPTIONS_CONFLICT_ERROR_CODE = 85;
     /** MongoDB {@code IndexKeySpecsConflict}. */
     static final int INDEX_KEY_SPECS_CONFLICT_ERROR_CODE = 86;
+    /** MongoDB {@code DuplicateKey}. */
+    private static final int DUPLICATE_KEY_ERROR_CODE = 11000;
 
     public static final String VERSION_FIELD = "_version";
     public static final String ID_FIELD = "_id";
@@ -417,10 +422,16 @@ public class MongoResourceStorage<T> implements IResourceStorage<T> {
     public void store(IResource<T> currentResource) {
         Resource resource = checkInternalResource(currentResource);
         if (resource.getId() == null) {
-            currentCollection.insertOne(resource.getMongoDocument());
+            currentCollection.insertOne(stamped(resource.getMongoDocument()));
         } else {
-            currentCollection.replaceOne(Filters.eq(ID_FIELD, new ObjectId(resource.getId())), resource.getMongoDocument(),
-                    new ReplaceOptions().upsert(true));
+            ObjectId id = new ObjectId(resource.getId());
+            try {
+                currentCollection.replaceOne(scoped(Filters.eq(ID_FIELD, id)), stamped(resource.getMongoDocument()),
+                        new ReplaceOptions().upsert(true));
+            } catch (MongoWriteException e) {
+                refuseAnotherOrgs(currentCollection, id, e);
+                throw e;
+            }
         }
     }
 
@@ -439,7 +450,7 @@ public class MongoResourceStorage<T> implements IResourceStorage<T> {
         Document keepOrRaise = new Document("$cond", List.of(
                 new Document("$and", List.of(new Document("$isNumber", current), new Document("$gt", List.of(current, value)))),
                 current, value));
-        return currentCollection.updateOne(Filters.eq(ID_FIELD, new ObjectId(id)),
+        return currentCollection.updateOne(scoped(Filters.eq(ID_FIELD, new ObjectId(id))),
                 List.of(new Document("$set", new Document(fieldName, keepOrRaise)))).getMatchedCount() > 0;
     }
 
@@ -462,7 +473,7 @@ public class MongoResourceStorage<T> implements IResourceStorage<T> {
         fields.forEach((name, value) -> updates.add(Updates.set(name, value)));
         // One updateOne on the live row: the condition and the write are one atomic
         // step.
-        return currentCollection.updateOne(filter, Updates.combine(updates)).getMatchedCount() > 0;
+        return currentCollection.updateOne(scoped(filter), Updates.combine(updates)).getMatchedCount() > 0;
     }
 
     @Override
@@ -470,10 +481,10 @@ public class MongoResourceStorage<T> implements IResourceStorage<T> {
             throws IResourceStore.ResourceModifiedException {
         Resource resource = checkInternalResource(newResource);
         var result = currentCollection.replaceOne(
-                Filters.and(
+                scoped(Filters.and(
                         Filters.eq(ID_FIELD, new ObjectId(resource.getId())),
-                        Filters.eq(VERSION_FIELD, expectedCurrentVersion)),
-                resource.getMongoDocument());
+                        Filters.eq(VERSION_FIELD, expectedCurrentVersion))),
+                stamped(resource.getMongoDocument()));
         if (result.getMatchedCount() == 0) {
             throw new IResourceStore.ResourceModifiedException(
                     String.format("Resource was modified concurrently (id=%s, expected version=%d)",
@@ -517,14 +528,14 @@ public class MongoResourceStorage<T> implements IResourceStorage<T> {
             throws IResourceStore.ResourceModifiedException, IResourceStore.ResourceNotFoundException {
         Resource resource = checkInternalResource(newResource);
         var result = currentCollection.replaceOne(
-                Filters.and(
+                scoped(Filters.and(
                         Filters.eq(ID_FIELD, new ObjectId(resource.getId())),
-                        fieldFilter),
-                resource.getMongoDocument());
+                        fieldFilter)),
+                stamped(resource.getMongoDocument()));
         if (result.getMatchedCount() == 0) {
             // Distinguish "deleted" (404) from "field mismatch" (409) — a bare
             // matchedCount==0 conflates them and misleads callers/operators.
-            long exists = currentCollection.countDocuments(Filters.eq(ID_FIELD, new ObjectId(resource.getId())));
+            long exists = currentCollection.countDocuments(scoped(Filters.eq(ID_FIELD, new ObjectId(resource.getId()))));
             if (exists == 0) {
                 throw new IResourceStore.ResourceNotFoundException(
                         String.format("Resource no longer exists (id=%s)", resource.getId()));
@@ -541,12 +552,12 @@ public class MongoResourceStorage<T> implements IResourceStorage<T> {
         // Typed BSON equality — the String overload's Filters.eq(field, "3") never
         // matches an int64 3, which is exactly why this overload exists.
         var result = currentCollection.replaceOne(
-                Filters.and(
+                scoped(Filters.and(
                         Filters.eq(ID_FIELD, new ObjectId(resource.getId())),
-                        Filters.eq(fieldName, expectedValue)),
-                resource.getMongoDocument());
+                        Filters.eq(fieldName, expectedValue))),
+                stamped(resource.getMongoDocument()));
         if (result.getMatchedCount() == 0) {
-            long exists = currentCollection.countDocuments(Filters.eq(ID_FIELD, new ObjectId(resource.getId())));
+            long exists = currentCollection.countDocuments(scoped(Filters.eq(ID_FIELD, new ObjectId(resource.getId()))));
             if (exists == 0) {
                 throw new IResourceStore.ResourceNotFoundException(
                         String.format("Resource no longer exists (id=%s)", resource.getId()));
@@ -559,7 +570,46 @@ public class MongoResourceStorage<T> implements IResourceStorage<T> {
     @Override
     public void createNew(IResource<T> currentResource) {
         Resource resource = checkInternalResource(currentResource);
-        currentCollection.insertOne(resource.getMongoDocument());
+        try {
+            currentCollection.insertOne(stamped(resource.getMongoDocument()));
+        } catch (MongoWriteException e) {
+            refuseAnotherOrgs(currentCollection, resource.getMongoDocument().get(ID_FIELD), e);
+            throw e;
+        }
+    }
+
+    /**
+     * Tells, from the marker on, a duplicate {@code _id} of this org from one that
+     * another org's document holds. The first is returned from, for the caller to
+     * treat as it always has. The second is refused: nothing was written, and
+     * taking it for the caller's own row would lose the write silently.
+     */
+    private static void refuseAnotherOrgs(MongoCollection<Document> collection, Object rowId, MongoWriteException e) {
+        if (e.getError().getCode() != DUPLICATE_KEY_ERROR_CODE || !OrgLayout.predicatesActive()) {
+            return;
+        }
+        if (collection.withReadPreference(ReadPreference.primary()).countDocuments(scoped(Filters.eq(ID_FIELD, rowId))) == 0) {
+            throw OrgCollisionException.refused(rowId + " of " + collection.getNamespace().getCollectionName());
+        }
+    }
+
+    /**
+     * Every filter on this storage's collections goes through
+     * {@link OrgCollections#filter}: unchanged before the marker, limited to the
+     * bound org after it.
+     */
+    private static Bson scoped(Bson filter) {
+        return OrgCollections.filter(filter);
+    }
+
+    /**
+     * Every document this storage inserts or replaces, current or history, carries
+     * the bound org (plan §8.1). A history row is stamped where it is written, not
+     * where it is copied: a document written before Phase 1 has no {@code orgId} to
+     * copy.
+     */
+    private static Document stamped(Document document) {
+        return OrgCollections.stamp(document);
     }
 
     /**
@@ -585,7 +635,7 @@ public class MongoResourceStorage<T> implements IResourceStorage<T> {
         Document query = new Document(ID_FIELD, new ObjectId(id));
         query.put(VERSION_FIELD, version);
 
-        Document document = currentCollection.find(query).first();
+        Document document = currentCollection.find(scoped(query)).first();
         if (document == null) {
             return null;
         }
@@ -600,7 +650,7 @@ public class MongoResourceStorage<T> implements IResourceStorage<T> {
         Document query = new Document(ID_FIELD, new ObjectId(id));
         query.put(VERSION_FIELD, version);
 
-        Document document = currentCollection.withReadPreference(ReadPreference.primary()).find(query).first();
+        Document document = currentCollection.withReadPreference(ReadPreference.primary()).find(scoped(query)).first();
         return document == null ? null : new Resource(document);
     }
 
@@ -625,7 +675,7 @@ public class MongoResourceStorage<T> implements IResourceStorage<T> {
         }
 
         Map<String, Resource> byId = new HashMap<>();
-        currentCollection.find(Filters.in(ID_FIELD, objectIds)).forEach(doc -> byId.put(doc.get(ID_FIELD).toString(), new Resource(doc)));
+        currentCollection.find(scoped(Filters.in(ID_FIELD, objectIds))).forEach(doc -> byId.put(doc.get(ID_FIELD).toString(), new Resource(doc)));
 
         // Request order is the caller's sort order — a Mongo cursor is not.
         List<IResource<T>> resources = new ArrayList<>(ids.size());
@@ -643,7 +693,7 @@ public class MongoResourceStorage<T> implements IResourceStorage<T> {
         if (!isStorableId(id)) {
             return;
         }
-        currentCollection.deleteOne(new Document(ID_FIELD, new ObjectId(id)));
+        currentCollection.deleteOne(scoped(new Document(ID_FIELD, new ObjectId(id))));
     }
 
     /**
@@ -660,20 +710,33 @@ public class MongoResourceStorage<T> implements IResourceStorage<T> {
             throws IResourceStore.ResourceModifiedException {
         HistoryResource historyResource = checkInternalHistoryResource(history);
         Resource resource = checkInternalResource(newResource);
+        if (OrgLayout.predicatesActive() && !liveInThisOrg(resource.getId())) {
+            // Without a transaction the row archived below would stay behind when the
+            // update matches nothing. On a resource of another org it would then hold the
+            // key that org needs to archive its own version.
+            throw new IResourceStore.ResourceModifiedException(
+                    String.format("Resource was modified concurrently (id=%s, expected version=%d)",
+                            resource.getId(), expectedCurrentVersion));
+        }
 
         durableInsertHistory(historyResource);
 
         var result = currentCollection.withWriteConcern(WriteConcern.MAJORITY).replaceOne(
-                Filters.and(
+                scoped(Filters.and(
                         Filters.eq(ID_FIELD, new ObjectId(resource.getId())),
-                        Filters.eq(VERSION_FIELD, expectedCurrentVersion)),
-                resource.getMongoDocument());
+                        Filters.eq(VERSION_FIELD, expectedCurrentVersion))),
+                stamped(resource.getMongoDocument()));
         if (result.getMatchedCount() == 0) {
             throw new IResourceStore.ResourceModifiedException(
                     String.format("Resource was modified concurrently (id=%s, expected version=%d)",
                             resource.getId(), expectedCurrentVersion));
         }
         clearStaleTombstone(historyResource.getMongoDocument().get(ID_FIELD));
+    }
+
+    private boolean liveInThisOrg(String id) {
+        return currentCollection.withReadPreference(ReadPreference.primary())
+                .countDocuments(scoped(Filters.eq(ID_FIELD, new ObjectId(id)))) > 0;
     }
 
     /**
@@ -689,18 +752,26 @@ public class MongoResourceStorage<T> implements IResourceStorage<T> {
         Document read = checkInternalResource(expected).getMongoDocument();
         HistoryResource archive = checkInternalHistoryResource(newHistoryResourceFor(expected, false));
         Document archived = archive.getMongoDocument();
-        Bson historyRow = Filters.eq(ID_FIELD, archived.get(ID_FIELD));
+        Object historyRowId = archived.get(ID_FIELD);
+        if (OrgLayout.predicatesActive() && !liveInThisOrg(newResource.getId())) {
+            // As in storeHistoryAndUpdate: a row archived for another org's resource would
+            // stay behind and hold the key that org needs.
+            return false;
+        }
 
+        // Stamps archived in place, so it compares with the stored row below. read is
+        // left as it is: it has to equal the stored document.
         durableInsertHistory(archive);
-        Document found = historyCollection.withReadPreference(ReadPreference.primary()).find(historyRow).first();
+        Document found = historyCollection.withReadPreference(ReadPreference.primary()).find(scoped(Filters.eq(ID_FIELD, historyRowId))).first();
 
-        if (currentCollection.withWriteConcern(WriteConcern.MAJORITY).replaceOne(unchangedSince(read), successor).getMatchedCount() == 0) {
+        if (currentCollection.withWriteConcern(WriteConcern.MAJORITY).replaceOne(scoped(unchangedSince(read)), stamped(successor))
+                .getMatchedCount() == 0) {
             return false;
         }
         if (found != null && !found.equals(archived)) {
-            historyCollection.withWriteConcern(WriteConcern.MAJORITY).replaceOne(unchangedSince(found), archived);
+            historyCollection.withWriteConcern(WriteConcern.MAJORITY).replaceOne(scoped(unchangedSince(found)), stamped(archived));
         }
-        clearStaleTombstone(archived.get(ID_FIELD));
+        clearStaleTombstone(historyRowId);
         return true;
     }
 
@@ -718,7 +789,7 @@ public class MongoResourceStorage<T> implements IResourceStorage<T> {
     private void clearStaleTombstone(Object historyRowId) {
         try {
             historyCollection.updateOne(
-                    Filters.and(Filters.eq(ID_FIELD, historyRowId), Filters.eq(DELETED_FIELD, true)),
+                    scoped(Filters.and(Filters.eq(ID_FIELD, historyRowId), Filters.eq(DELETED_FIELD, true))),
                     Updates.unset(DELETED_FIELD));
         } catch (MongoException e) {
             LOGGER.warnf("Could not clear a stale deleted flag on history row %s: %s", sanitize(String.valueOf(historyRowId)),
@@ -755,20 +826,34 @@ public class MongoResourceStorage<T> implements IResourceStorage<T> {
     public void storeHistoryAndRemove(IHistoryResource<T> history, String id, int expectedCurrentVersion)
             throws IResourceStore.ResourceModifiedException {
         HistoryResource historyResource = checkInternalHistoryResource(history);
-        Bson historyRow = Filters.eq(ID_FIELD, historyResource.getMongoDocument().get(ID_FIELD));
+        if (OrgLayout.predicatesActive() && !liveInThisOrg(id)) {
+            // Nothing of this org to delete: gone already, or another org's. A tombstone
+            // written now would stay, and on another org's resource hold the key that org
+            // needs for its own.
+            return;
+        }
+        Object historyRowId = historyResource.getMongoDocument().get(ID_FIELD);
+        Bson historyRow = scoped(Filters.eq(ID_FIELD, historyRowId));
         var durableHistory = historyCollection.withWriteConcern(WriteConcern.MAJORITY);
-        durableHistory.replaceOne(historyRow, historyResource.getMongoDocument(), new ReplaceOptions().upsert(true));
+        try {
+            // org-scoped: historyRow is scoped where it is built
+            durableHistory.replaceOne(historyRow, stamped(historyResource.getMongoDocument()), new ReplaceOptions().upsert(true));
+        } catch (MongoWriteException e) {
+            // Before the delete, so the live resource stays.
+            refuseAnotherOrgs(historyCollection, historyRowId, e);
+            throw e;
+        }
 
         try {
             Document removed = currentCollection.withWriteConcern(WriteConcern.MAJORITY).findOneAndDelete(
-                    Filters.and(
+                    scoped(Filters.and(
                             Filters.eq(ID_FIELD, new ObjectId(id)),
-                            Filters.eq(VERSION_FIELD, expectedCurrentVersion)));
+                            Filters.eq(VERSION_FIELD, expectedCurrentVersion))));
             if (removed != null) {
                 archiveWhatWasRemoved(durableHistory, removed, historyResource.getMongoDocument());
                 return;
             }
-            if (currentCollection.countDocuments(Filters.eq(ID_FIELD, new ObjectId(id))) == 0) {
+            if (currentCollection.countDocuments(scoped(Filters.eq(ID_FIELD, new ObjectId(id)))) == 0) {
                 // Already gone — a concurrent delete of the same version won. Deleted, as
                 // asked.
                 return;
@@ -792,9 +877,11 @@ public class MongoResourceStorage<T> implements IResourceStorage<T> {
      * rewritten it already.
      */
     private void archiveWhatWasRemoved(MongoCollection<Document> durableHistory, Document removed, Document tombstone) {
-        Document archived = checkInternalHistoryResource(newHistoryResourceFor(new Resource(removed), true)).getMongoDocument();
+        // Stamped before the comparison: the tombstone was stamped when it was written,
+        // and a row from before organizations carries no orgId.
+        Document archived = stamped(checkInternalHistoryResource(newHistoryResourceFor(new Resource(removed), true)).getMongoDocument());
         if (!archived.equals(tombstone)) {
-            durableHistory.replaceOne(unchangedSince(tombstone), archived);
+            durableHistory.replaceOne(scoped(unchangedSince(tombstone)), stamped(archived));
         }
     }
 
@@ -811,6 +898,7 @@ public class MongoResourceStorage<T> implements IResourceStorage<T> {
     private void untombstoneMovedOnVersion(MongoCollection<Document> durableHistory, Bson historyRow, String id, int version) {
         for (int attempt = 1;; attempt++) {
             try {
+                // org-scoped: historyRow is scoped by storeHistoryAndRemove
                 durableHistory.updateOne(historyRow, Updates.unset(DELETED_FIELD));
                 return;
             } catch (MongoException e) {
@@ -826,8 +914,9 @@ public class MongoResourceStorage<T> implements IResourceStorage<T> {
     private void untombstoneIfStillLive(Bson historyRow, String id, int version) {
         try {
             long live = currentCollection.countDocuments(
-                    Filters.and(Filters.eq(ID_FIELD, new ObjectId(id)), Filters.eq(VERSION_FIELD, version)));
+                    scoped(Filters.and(Filters.eq(ID_FIELD, new ObjectId(id)), Filters.eq(VERSION_FIELD, version))));
             if (live > 0) {
+                // org-scoped: historyRow is scoped by storeHistoryAndRemove
                 historyCollection.withWriteConcern(WriteConcern.MAJORITY).updateOne(historyRow, Updates.unset(DELETED_FIELD));
             }
         } catch (MongoException e) {
@@ -842,21 +931,21 @@ public class MongoResourceStorage<T> implements IResourceStorage<T> {
     public boolean replaceHistory(IHistoryResource<T> history) {
         HistoryResource historyResource = checkInternalHistoryResource(history);
         Document row = historyResource.getMongoDocument();
-        return historyCollection.replaceOne(Filters.eq(ID_FIELD, row.get(ID_FIELD)), row).getMatchedCount() > 0;
+        return historyCollection.replaceOne(scoped(Filters.eq(ID_FIELD, row.get(ID_FIELD))), stamped(row)).getMatchedCount() > 0;
     }
 
     @Override
     public boolean replaceIfUnchanged(IResource<T> replacement, IResource<T> expected) {
         Document row = checkInternalResource(replacement).getMongoDocument();
         Document read = checkInternalResource(expected).getMongoDocument();
-        return currentCollection.replaceOne(unchangedSince(read), row).getMatchedCount() > 0;
+        return currentCollection.replaceOne(scoped(unchangedSince(read)), stamped(row)).getMatchedCount() > 0;
     }
 
     @Override
     public boolean replaceHistoryIfUnchanged(IHistoryResource<T> history, IHistoryResource<T> expected) {
         Document row = checkInternalHistoryResource(history).getMongoDocument();
         Document read = checkInternalHistoryResource(expected).getMongoDocument();
-        return historyCollection.replaceOne(unchangedSince(read), row).getMatchedCount() > 0;
+        return historyCollection.replaceOne(scoped(unchangedSince(read)), stamped(row)).getMatchedCount() > 0;
     }
 
     /**
@@ -871,12 +960,13 @@ public class MongoResourceStorage<T> implements IResourceStorage<T> {
 
     private void durableInsertHistory(HistoryResource historyResource) {
         try {
-            historyCollection.withWriteConcern(WriteConcern.MAJORITY).insertOne(historyResource.getMongoDocument());
+            historyCollection.withWriteConcern(WriteConcern.MAJORITY).insertOne(stamped(historyResource.getMongoDocument()));
         } catch (MongoWriteException e) {
-            if (e.getError().getCode() != 11000) {
+            if (e.getError().getCode() != DUPLICATE_KEY_ERROR_CODE) {
                 throw e;
             }
-            // Duplicate key — another thread already archived this exact version.
+            refuseAnotherOrgs(historyCollection, historyResource.getMongoDocument().get(ID_FIELD), e);
+            // Another thread of this org already archived this exact version.
         }
     }
 
@@ -908,7 +998,7 @@ public class MongoResourceStorage<T> implements IResourceStorage<T> {
             return;
         }
         remove(id);
-        historyCollection.deleteMany(historyRowsOf(id));
+        historyCollection.deleteMany(scoped(historyRowsOf(id)));
     }
 
     /**
@@ -924,7 +1014,7 @@ public class MongoResourceStorage<T> implements IResourceStorage<T> {
         if (primaryReads().getCurrentVersion(id) != -1) {
             return false;
         }
-        historyCollection.deleteMany(historyRowsOf(id));
+        historyCollection.deleteMany(scoped(historyRowsOf(id)));
         return true;
     }
 
@@ -936,7 +1026,7 @@ public class MongoResourceStorage<T> implements IResourceStorage<T> {
         Document objectId = new Document(ID_FIELD, new ObjectId(id));
         objectId.put(VERSION_FIELD, version);
 
-        Document doc = historyCollection.find(Filters.eq(ID_FIELD, objectId)).first();
+        Document doc = historyCollection.find(scoped(Filters.eq(ID_FIELD, objectId))).first();
         if (doc == null) {
             return null;
         }
@@ -950,7 +1040,7 @@ public class MongoResourceStorage<T> implements IResourceStorage<T> {
             return null;
         }
         // The limit-1 find answers null on its own when there is no history row.
-        Document doc = historyCollection.find(historyRowsOf(id)).sort(new Document(HISTORY_NESTED_VERSION_FIELD, -1)).limit(1).first();
+        Document doc = historyCollection.find(scoped(historyRowsOf(id))).sort(new Document(HISTORY_NESTED_VERSION_FIELD, -1)).limit(1).first();
         if (doc == null) {
             return null;
         }
@@ -979,7 +1069,7 @@ public class MongoResourceStorage<T> implements IResourceStorage<T> {
             return -1;
         }
         Document query = new Document(ID_FIELD, new ObjectId(id));
-        Document one = currentCollection.find(query).projection(Projections.include(VERSION_FIELD)).first();
+        Document one = currentCollection.find(scoped(query)).projection(Projections.include(VERSION_FIELD)).first();
         if (one == null) {
             return -1;
         }
@@ -990,14 +1080,14 @@ public class MongoResourceStorage<T> implements IResourceStorage<T> {
     public void store(IHistoryResource<T> resource) {
         HistoryResource historyResource = checkInternalHistoryResource(resource);
         try {
-            historyCollection.insertOne(historyResource.getMongoDocument());
+            historyCollection.insertOne(stamped(historyResource.getMongoDocument()));
         } catch (MongoWriteException e) {
-            if (e.getError().getCode() == 11000) {
-                // Duplicate key — another thread already archived this version.
-                // Safe to ignore: the history row is identical (same id + version).
-                return;
+            if (e.getError().getCode() != DUPLICATE_KEY_ERROR_CODE) {
+                throw e;
             }
-            throw e;
+            refuseAnotherOrgs(historyCollection, historyResource.getMongoDocument().get(ID_FIELD), e);
+            // Another thread of this org already archived this version. Safe to ignore: the
+            // history row is identical (same id + version).
         }
     }
 
@@ -1007,7 +1097,7 @@ public class MongoResourceStorage<T> implements IResourceStorage<T> {
 
         List<IResourceStore.IResourceId> results = new LinkedList<>();
         // _id is returned unless excluded, so these two fields are all that is fetched.
-        currentCollection.find(filter).projection(Projections.include(VERSION_FIELD)).forEach(doc -> {
+        currentCollection.find(scoped(filter)).projection(Projections.include(VERSION_FIELD)).forEach(doc -> {
             String docId = doc.getObjectId(ID_FIELD).toString();
             Integer version = doc.getInteger(VERSION_FIELD);
             results.add(createResourceId(docId, version));
@@ -1024,7 +1114,7 @@ public class MongoResourceStorage<T> implements IResourceStorage<T> {
         // index (where one exists on the path) serves it.
         Document filter = new Document(jsonPath, new Document("$in", new ArrayList<>(values)));
         List<IResourceStore.IResourceId> results = new LinkedList<>();
-        currentCollection.find(filter).projection(Projections.include(VERSION_FIELD))
+        currentCollection.find(scoped(filter)).projection(Projections.include(VERSION_FIELD))
                 .forEach(doc -> results.add(createResourceId(doc.getObjectId(ID_FIELD).toString(), doc.getInteger(VERSION_FIELD))));
         return results;
     }
@@ -1036,7 +1126,7 @@ public class MongoResourceStorage<T> implements IResourceStorage<T> {
         }
         Document filter = new Document(jsonPath, new Document("$in", new ArrayList<>(values)));
         List<IResourceStore.IResourceId> results = new LinkedList<>();
-        historyCollection.find(filter).projection(Projections.include(ID_FIELD)).forEach(doc -> {
+        historyCollection.find(scoped(filter)).projection(Projections.include(ID_FIELD)).forEach(doc -> {
             if (doc.get(ID_FIELD) instanceof Document idDoc) {
                 results.add(createResourceId(idDoc.getObjectId(ID_FIELD).toString(), idDoc.getInteger(VERSION_FIELD)));
             }
@@ -1050,7 +1140,7 @@ public class MongoResourceStorage<T> implements IResourceStorage<T> {
 
         List<IResourceStore.IResourceId> results = new LinkedList<>();
         // The composite _id holds both the id and the version.
-        historyCollection.find(filter).projection(Projections.include(ID_FIELD)).forEach(doc -> {
+        historyCollection.find(scoped(filter)).projection(Projections.include(ID_FIELD)).forEach(doc -> {
             Object idObject = doc.get(ID_FIELD);
             if (idObject instanceof Document idDoc) {
                 String docId = idDoc.getObjectId(ID_FIELD).toString();
@@ -1119,7 +1209,8 @@ public class MongoResourceStorage<T> implements IResourceStorage<T> {
         // by id and the erasure loops need only the ids, so fetching whole documents
         // here sent every match over the wire for nothing. Filter and sort still run
         // on the full documents, on the server.
-        var iterable = currentCollection.find(query.toBsonDocument()).projection(Projections.include(VERSION_FIELD)).sort(sort).limit(effectiveLimit)
+        var iterable = currentCollection.find(scoped(query).toBsonDocument()).projection(Projections.include(VERSION_FIELD)).sort(sort)
+                .limit(effectiveLimit)
                 .skip(skip > 0 ? skip : 0);
 
         List<IResourceStore.IResourceId> results = new LinkedList<>();

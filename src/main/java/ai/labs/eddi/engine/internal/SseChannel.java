@@ -129,6 +129,7 @@ final class SseChannel {
     private volatile long lastWriteMillis;
     private volatile long lastEventMillis;
     private volatile boolean eventSent;
+    private volatile boolean admitted;
     private volatile ScheduledFuture<?> tick;
     private volatile Runnable onClientGoneNow;
 
@@ -151,8 +152,12 @@ final class SseChannel {
      * Starts the shared tick for this stream, unless keep-alive is off. The tick
      * runs every quarter interval and writes a comment only after a whole silent
      * interval, so the longest gap is about 1.25 intervals.
+     * <p>
+     * Called once the caller passed its checks, so it also marks the stream
+     * {@link #admitted()}.
      */
     void startKeepAlive() {
+        admitted = true;
         if (keepAliveMillis <= 0 || released.get()) {
             return;
         }
@@ -205,6 +210,15 @@ final class SseChannel {
      */
     boolean eventSent() {
         return eventSent;
+    }
+
+    /**
+     * Whether the stream may be written to by something other than its request: its
+     * caller passed the access checks, or its request already wrote an event. Until
+     * then a write would commit the response as 200 and hide a 403.
+     */
+    boolean admitted() {
+        return admitted || eventSent;
     }
 
     /** Events handed to the sink whose write has not completed. */

@@ -10,6 +10,7 @@ import ai.labs.eddi.engine.attachments.InMemoryAttachmentStore;
 import ai.labs.eddi.engine.attachments.LibraryEntry;
 import ai.labs.eddi.engine.attachments.OwnerScope;
 import ai.labs.eddi.engine.documents.DocumentSettings;
+import ai.labs.eddi.engine.documents.index.DocumentIndexJobs;
 import ai.labs.eddi.engine.documents.job.DocumentJob;
 import ai.labs.eddi.engine.documents.job.DocumentJobService;
 import ai.labs.eddi.engine.documents.library.DocumentLibraryService;
@@ -589,6 +590,15 @@ class RestDocumentLibraryTest {
             when(jobs.isResolvable()).thenReturn(true);
             when(jobs.get()).thenReturn(service);
             assertEquals("running", rest.readDocument(PDF, null).processingState());
+
+            // A failed semantic index, newest, says nothing about the document.
+            DocumentJob index = mock(DocumentJob.class);
+            when(index.stages()).thenReturn(DocumentIndexJobs.STAGES);
+            when(index.state()).thenReturn(DocumentJob.State.FAILED);
+            when(service.statusOfRoot(PDF)).thenReturn(List.of(index, job));
+            assertEquals("running", rest.readDocument(PDF, null).processingState());
+            when(service.statusOfRoot(PDF)).thenReturn(List.of(index));
+            assertEquals("none", rest.readDocument(PDF, null).processingState());
         }
 
         @Test

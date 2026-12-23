@@ -43,6 +43,7 @@ public final class RecordingEmbeddingStore implements EmbeddingStore<TextSegment
     private boolean removalSupported = true;
     private boolean removalFails;
     private boolean removalRefused;
+    private int removalsToFail;
     private boolean metadataUpdatesSupported = true;
     private int metadataUpdates;
     private int metadataFailuresLeft;
@@ -53,9 +54,21 @@ public final class RecordingEmbeddingStore implements EmbeddingStore<TextSegment
         return this;
     }
 
+    /** Ends {@link #withoutRemovalSupport}. */
+    public RecordingEmbeddingStore withRemovalSupport() {
+        this.removalSupported = true;
+        return this;
+    }
+
     /** Simulates a store that accepts deletes and fails them — a sick backend. */
     public RecordingEmbeddingStore withFailingRemoval() {
         this.removalFails = true;
+        return this;
+    }
+
+    /** Fails the next {@code count} removals only. */
+    public RecordingEmbeddingStore withFailingRemovals(int count) {
+        this.removalsToFail = count;
         return this;
     }
 
@@ -227,6 +240,10 @@ public final class RecordingEmbeddingStore implements EmbeddingStore<TextSegment
         }
         if (removalRefused) {
             throw new SecretResolver.SecretNotGrantedException("not granted");
+        }
+        if (removalsToFail > 0) {
+            removalsToFail--;
+            throw new IllegalStateException("vector store is unwell");
         }
         if (removalFails) {
             throw new IllegalStateException("vector store is unwell");

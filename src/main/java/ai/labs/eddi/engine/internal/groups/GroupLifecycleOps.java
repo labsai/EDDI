@@ -41,6 +41,7 @@ import ai.labs.eddi.engine.internal.GroupConversationService;
 import ai.labs.eddi.engine.lifecycle.model.ControlSignal;
 import ai.labs.eddi.engine.lifecycle.model.DiscussionControlToken;
 import ai.labs.eddi.engine.memory.MemoryKeys;
+import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
 import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.engine.model.Deployment.Environment;
@@ -50,6 +51,7 @@ import ai.labs.eddi.engine.runtime.IAgentFactory;
 import ai.labs.eddi.modules.llm.impl.pendingdelete.PendingSubAgentDeletes;
 import ai.labs.eddi.modules.llm.tools.SubAgentLocks;
 import ai.labs.eddi.utils.LogSanitizer;
+import ai.labs.eddi.engine.security.EmailApprovalGate;
 import ai.labs.eddi.engine.security.TurnOrigin;
 import io.micrometer.core.instrument.Counter;
 import org.jboss.logging.Logger;
@@ -442,6 +444,7 @@ public class GroupLifecycleOps {
                 List<AttachmentSelector> pendingMarks = new ArrayList<>();
                 groupConversationService.deliverMemberShares(gc, privateConvId, context, pendingMarks);
                 GroupAttachmentBinder.putShareHops(gc, privateConvId, context);
+                EmailApprovalGate.putGate(context, gc.getEmailApprovalGate());
                 inputData.setContext(TurnOrigin.withOrigin(context, gc.getOrigin()));
 
                 CompletableFuture<String> responseFuture = new CompletableFuture<>();
@@ -453,6 +456,9 @@ public class GroupLifecycleOps {
                 // The turn was dropped without consuming the question (the member was busy
                 // or paused): there is no answer, and the shared files are still owed.
                 final boolean[] memberSkipped = {false};
+                // Under the discussion's email approval gate the member asked for approval:
+                // the group rejects it below, as in a phase turn.
+                final SimpleConversationMemorySnapshot[] gatedPause = {null};
                 // As a phase turn (MemberTurnExecutor.executeAgentTurn): the member carries
                 // the chatting user's credentials only when an author saved the group.
                 boolean withhold = !groupConversationService.releasesCallerTokensOutsideLeg(gc);
@@ -467,6 +473,12 @@ public class GroupLifecycleOps {
                                         // The turn was processed: only now are the shared files delivered.
                                         GroupAttachmentBinder.markMemberSharesDelivered(followUpGc, memberConversationId, pendingMarks);
                                         book(snapshot);
+                                        if (followUpGc.getEmailApprovalGate() != null && snapshot != null
+                                                && snapshot.getConversationState() == ConversationState.AWAITING_HUMAN) {
+                                            gatedPause[0] = snapshot;
+                                            responseFuture.complete(null);
+                                            return;
+                                        }
                                         String response = groupConversationService.extractResponse(snapshot);
                                         if (MemberTurnExecutor.endedInErrorWithoutAnswer(snapshot, response)) {
                                             memberErrored[0] = true;
@@ -548,10 +560,24 @@ public class GroupLifecycleOps {
 
                 // Record the agent's response on the transcript, signed if the agent signs,
                 // so a peer that verifies sees it in a later continuation
-                TranscriptEntry answer = new TranscriptEntry(
-                        resolvedAgentId, displayName, response, -1, "Follow-up",
-                        TranscriptEntryType.FOLLOW_UP, Instant.now(), null, null);
-                gc.getTranscript().add(signingGuard != null ? signingGuard.sign(gc, answer) : answer);
+                if (gatedPause[0] != null) {
+                    // Nobody decides a gated discussion's calls: rejected at once, and the
+                    // answer the member gives without the tool is the follow-up's (signed).
+                    TranscriptEntry toolless = CallerIdentityContext.withCredentialsWithheldIf(withhold,
+                            () -> groupConversationService.rejectGatedFollowUpPause(followUpGc, memberAgentId, displayName,
+                                    memberConversationId, gatedPause[0], timeoutSeconds));
+                    if (toolless == null) {
+                        throw new GroupExecutionException(
+                                "Follow-up failed for agent '%s': it asked for an approval, which a discussion under the email approval gate refuses, and gave no answer without it"
+                                        .formatted(resolvedAgentId));
+                    }
+                    gc.getTranscript().add(toolless);
+                } else {
+                    TranscriptEntry answer = new TranscriptEntry(
+                            resolvedAgentId, displayName, response, -1, "Follow-up",
+                            TranscriptEntryType.FOLLOW_UP, Instant.now(), null, null);
+                    gc.getTranscript().add(signingGuard != null ? signingGuard.sign(gc, answer) : answer);
+                }
 
                 // Transition back to COMPLETED — atomically (CAS on IN_PROGRESS) so a
                 // follow-up that races a cancel cannot resurrect a CANCELLED terminal
