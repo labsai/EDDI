@@ -49,7 +49,6 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -160,14 +159,18 @@ class RestrictedTaskErrorsTest {
     @DisplayName("every projection of the turn withholds the reference, by default and detailed")
     void projectionsAreGeneric(String kind) throws Exception {
         var memory = failedTurn(refusal(kind), null);
+        String generic = switch (kind) {
+            case "notGranted" -> RestrictedTaskErrors.GENERIC_NOT_GRANTED_MESSAGE;
+            case "changing" -> RestrictedTaskErrors.GENERIC_CHANGING_MESSAGE;
+            default -> RestrictedTaskErrors.GENERIC_MISCONFIGURED_MESSAGE;
+        };
 
         for (boolean detailed : new boolean[]{false, true}) {
             var snapshot = simple(memory, detailed);
             String json = MAPPER.writeValueAsString(snapshot);
             assertFalse(json.contains("crm-key"), json);
             assertTrue(json.contains("Task 'eddi://ai.labs.httpcalls' failed: "), json);
-            assertNotNull(snapshot.getError());
-            assertFalse(snapshot.getError().message().contains("vault"), snapshot.getError().message());
+            assertEquals("Task 'eddi://ai.labs.httpcalls' failed: " + generic, snapshot.getError().message());
         }
         String turnError = String.valueOf(ConversationService.turnErrorOf(memory));
         assertFalse(turnError.contains("crm-key"), turnError);

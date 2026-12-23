@@ -4,6 +4,10 @@
  */
 package ai.labs.eddi.engine.memory.rest;
 
+import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import ai.labs.eddi.engine.memory.RestrictedTaskErrors;
+import ai.labs.eddi.engine.memory.MemoryKeys;
 import ai.labs.eddi.configs.changes.ChangeKind;
 import ai.labs.eddi.engine.gdpr.erasure.AsyncErasureWriter;
 import ai.labs.eddi.engine.gdpr.erasure.ErasureGuard;
@@ -179,6 +183,30 @@ class RestConversationStoreTest {
         private List<String> stepKeys(ConversationMemorySnapshot snapshot) {
             return snapshot.getConversationSteps().getFirst().getWorkflows().getFirst().getLifecycleTasks().stream()
                     .map(ConversationMemorySnapshot.ResultSnapshot::getKey).toList();
+        }
+
+        @Test
+        @DisplayName("why a vault reference stopped a turn: both reads tell an administrator, not a chat user (#1744)")
+        void restrictedTaskErrorsByAudience() throws Exception {
+            String full = "Task 'x' failed: header references ${vault:crm-key}";
+            when(conversationMemoryStore.loadConversationMemorySnapshot("conv-1")).thenAnswer(call -> {
+                var memory = new ConversationMemory("conv-1", "agent-1", 1, "user-1");
+                memory.setConversationState(ConversationState.ERROR);
+                var step = memory.getCurrentStep();
+                step.addConversationOutputList(MemoryKeys.TASK_ERRORS, List.of(Map.of("type", "errorDigest", "taskId", "x", "text", "generic")));
+                step.set(MemoryKeys.RESTRICTED_TASK_ERRORS, List.of(RestrictedTaskErrors.stored(0, full, full)));
+                return ConversationMemoryUtilities.convertConversationMemory(memory);
+            });
+            var mapper = new ObjectMapper().registerModule(new JavaTimeModule());
+            for (boolean admin : new boolean[]{true, false}) {
+                when(resourceAccessGuard.isAdmin()).thenReturn(admin);
+
+                String raw = mapper.writeValueAsString(restConversationStore.readRawConversationLog("conv-1"));
+                String simple = mapper.writeValueAsString(restConversationStore.readSimpleConversationLog("conv-1", true, false, List.of()));
+
+                assertEquals(admin, raw.contains("crm-key"), raw);
+                assertEquals(admin, simple.contains("crm-key"), simple);
+            }
         }
 
         @Test
