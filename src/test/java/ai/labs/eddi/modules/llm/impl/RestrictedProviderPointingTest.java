@@ -4,6 +4,14 @@
  */
 package ai.labs.eddi.modules.llm.impl;
 
+import ai.labs.eddi.modules.ingestion.extract.document.ImageBlock;
+import ai.labs.eddi.modules.ingestion.extract.document.AudioBlock;
+import ai.labs.eddi.engine.documents.spend.DocumentSpendGate;
+import ai.labs.eddi.engine.documents.DocumentSettings;
+import ai.labs.eddi.engine.attachments.IAttachmentStore;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import ai.labs.eddi.engine.documents.EffectiveDocumentsConfig;
+import ai.labs.eddi.engine.memory.ConversationMemory;
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.engine.security.spaces.WorkspaceSettings;
 import ai.labs.eddi.modules.llm.impl.builder.ILanguageModelBuilder;
@@ -23,6 +31,7 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -93,6 +102,28 @@ class RestrictedProviderPointingTest {
 
         assertTrue(refusal.getMessage().contains("modelId"), refusal.getMessage());
         assertFalse(refusal.getMessage().contains("steered"), refusal.getMessage());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    @DisplayName("the document bridge expands variables before the build, so it is refused before it expands them")
+    void documentBridge(boolean image) throws Exception {
+        var store = mock(IAttachmentStore.class);
+        when(store.rootOf(any(), any())).thenReturn("root");
+        var bridge = new DocumentModalityBridge(store, mock(DocumentSpendGate.class), registry, DocumentSettings.none(), new SimpleMeterRegistry(),
+                null);
+        var steered = new EffectiveDocumentsConfig.Bridge.Model("bedrock", Map.of("modelId", "${vars:steered}"), 1.0, 1.0, 300, 0.01);
+        var memory = new ConversationMemory("64b7f0c2a1d3e4f5a6b7c8d9", "64b7f0c2a1d3e4f5a6b7c8e0", 1, "user-1");
+        var part = bridge.open(memory, new EffectiveDocumentsConfig.Bridge(steered, steered, 0.25), true).forPart("ref", memory.getConversationId());
+
+        var answer = image
+                ? part.describe(new ImageBlock(3, 100f, 1, "i-1", 200, 100, "Revenue", ImageBlock.Origin.EMBEDDED), id -> null)
+                : part.transcribe(new AudioBlock(3, 100f, 1, "a-1", "audio/mpeg", 10L, 5.0, "clip.mp3"), id -> null);
+
+        assertNull(answer.text());
+        assertEquals("the bridge model's configuration is not allowed", answer.refusal());
+        verify(variables, never()).resolveAll(any());
+        assertEquals(0, builds.get());
     }
 
     @Test

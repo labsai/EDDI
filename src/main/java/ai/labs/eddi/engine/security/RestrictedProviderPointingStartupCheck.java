@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.engine.security;
 
+import ai.labs.eddi.configs.rag.IRestRagStore;
+import ai.labs.eddi.configs.rag.IRagStore;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.agents.IRestAgentStore;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
@@ -37,9 +39,10 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * learns of them from the log of the upgrade rather than from a failed turn
  * (#1621).
  * <p>
- * The current version of every LLM, agent and group configuration is read: the
- * three kinds of document that name a chat provider. Advisory and never fatal;
- * it runs off the startup thread and changes nothing.
+ * The current version of every LLM, agent, group and knowledge-base (RAG)
+ * configuration is read: the four kinds of document that name a chat provider,
+ * a knowledge base through its {@code companionText} model. Advisory and never
+ * fatal; it runs off the startup thread and changes nothing.
  */
 @ApplicationScoped
 public class RestrictedProviderPointingStartupCheck {
@@ -60,16 +63,19 @@ public class RestrictedProviderPointingStartupCheck {
     private final ILlmStore llmStore;
     private final IAgentStore agentStore;
     private final IAgentGroupStore groupStore;
+    private final IRagStore ragStore;
 
     @Inject
     public RestrictedProviderPointingStartupCheck(LlmProviderAuthorPolicy policy, WorkspaceSettings workspaceSettings,
-            IDocumentDescriptorStore descriptorStore, ILlmStore llmStore, IAgentStore agentStore, IAgentGroupStore groupStore) {
+            IDocumentDescriptorStore descriptorStore, ILlmStore llmStore, IAgentStore agentStore, IAgentGroupStore groupStore,
+            IRagStore ragStore) {
         this.policy = policy;
         this.workspaceSettings = workspaceSettings;
         this.descriptorStore = descriptorStore;
         this.llmStore = llmStore;
         this.agentStore = agentStore;
         this.groupStore = groupStore;
+        this.ragStore = ragStore;
     }
 
     // CDI requires the @Observes parameter for event discovery; not read directly
@@ -90,7 +96,8 @@ public class RestrictedProviderPointingStartupCheck {
         List<String> affected = new ArrayList<>();
         int unreadable = scan("LLM configuration", IRestLlmStore.resourceURI, llmStore, affected)
                 + scan("agent", IRestAgentStore.resourceURI, agentStore, affected)
-                + scan("group", IRestAgentGroupStore.resourceURI, groupStore, affected);
+                + scan("group", IRestAgentGroupStore.resourceURI, groupStore, affected)
+                + scan("knowledge base", IRestRagStore.resourceURI, ragStore, affected);
         if (!affected.isEmpty()) {
             List<String> named = affected.size() > MAX_NAMED ? affected.subList(0, MAX_NAMED) : affected;
             String more = affected.size() > MAX_NAMED ? " and " + (affected.size() - MAX_NAMED) + " more" : "";

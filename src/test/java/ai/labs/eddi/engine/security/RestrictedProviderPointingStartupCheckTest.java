@@ -4,6 +4,9 @@
  */
 package ai.labs.eddi.engine.security;
 
+import ai.labs.eddi.configs.rag.model.RagConfiguration;
+import ai.labs.eddi.configs.rag.IRestRagStore;
+import ai.labs.eddi.configs.rag.IRagStore;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.agents.IRestAgentStore;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
@@ -51,6 +54,7 @@ class RestrictedProviderPointingStartupCheckTest {
     private IDocumentDescriptorStore descriptorStore;
     private ILlmStore llmStore;
     private IAgentStore agentStore;
+    private IRagStore ragStore;
     private RestrictedProviderPointingStartupCheck check;
 
     @BeforeEach
@@ -63,9 +67,10 @@ class RestrictedProviderPointingStartupCheckTest {
         descriptorStore = mock(IDocumentDescriptorStore.class);
         llmStore = mock(ILlmStore.class);
         agentStore = mock(IAgentStore.class);
+        ragStore = mock(IRagStore.class);
         when(descriptorStore.readDescriptors(anyString(), anyString(), anyInt(), anyInt(), anyBoolean())).thenReturn(List.of());
         check = new RestrictedProviderPointingStartupCheck(policy, workspaces, descriptorStore, llmStore, agentStore,
-                mock(IAgentGroupStore.class));
+                mock(IAgentGroupStore.class), ragStore);
     }
 
     private static IResourceStore.IResourceId version(String id, int version) {
@@ -107,6 +112,33 @@ class RestrictedProviderPointingStartupCheckTest {
 
         when(workspaces.isEnforcing()).thenReturn(true);
         assertEquals(List.of(), check.check(), "only an administrator writes the default tenant then");
+    }
+
+    @Test
+    @DisplayName("a knowledge base's companionText model is scanned; its embedding provider, which is not refused, is not named")
+    void knowledgeBase() throws Exception {
+        var rag = MAPPER.readValue("""
+                {"embeddingProvider":"bedrock","embeddingParameters":{"model":"${vars:e}"},
+                 "multimodal":{"companionText":{"provider":"bedrock","parameters":{"modelId":"${vars:m}"}}}}""", RagConfiguration.class);
+        var current = version(STEERED, 4);
+        when(ragStore.getCurrentResourceId(STEERED)).thenReturn(current);
+        when(ragStore.read(STEERED, 4)).thenReturn(rag);
+        when(descriptorStore.readDescriptors(eq(RestUtilities.extractDescriptorType(IRestRagStore.resourceURI)), anyString(), eq(0), anyInt(),
+                eq(false))).thenReturn(List.of(descriptor(IRestRagStore.resourceURI, STEERED, "Manuals")));
+
+        assertEquals(List.of("knowledge base Manuals (" + STEERED + " v4): bedrock modelId=${vars:m}"), check.check());
+    }
+
+    @Test
+    @DisplayName("a task's document bridge model is scanned")
+    void documentBridge() throws Exception {
+        llm(STEERED, """
+                {"tasks":[{"id":"t","actions":["a"],"type":"openai","parameters":{"modelName":"m"},
+                 "documents":{"bridge":{"images":{"type":"bedrock","parameters":{"modelId":"${vars:m}"}}}}}]}""");
+        when(descriptorStore.readDescriptors(eq(RestUtilities.extractDescriptorType(IRestLlmStore.resourceURI)), anyString(), eq(0), anyInt(),
+                eq(false))).thenReturn(List.of(descriptor(IRestLlmStore.resourceURI, STEERED, "Reader")));
+
+        assertEquals(List.of("LLM configuration Reader (" + STEERED + " v3): bedrock modelId=${vars:m}"), check.check());
     }
 
     @Test

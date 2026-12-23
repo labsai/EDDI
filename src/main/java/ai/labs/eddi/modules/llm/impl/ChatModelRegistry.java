@@ -291,7 +291,7 @@ public class ChatModelRegistry {
      * somewhere. On the parameters as written, before the expansion hides where a
      * value came from, and before the cache lookup.
      */
-    private void requireNotSteerable(String type, Map<String, String> filteredParams) throws UnsupportedLlmTaskException {
+    private void requireNotSteerable(String type, Map<String, String> filteredParams) throws RestrictedProviderPointing.SteerableException {
         RestrictedProviderPointing.require(type, filteredParams, workspaceSettings != null && workspaceSettings.isEnforcing());
     }
 
@@ -300,8 +300,16 @@ public class ChatModelRegistry {
      * ({@link #expandVariables}), vault references left as references: for a caller
      * that prices or keys on the model before it is built (the modality bridge).
      * Pass the parameters that name the model and its endpoint, never a credential.
+     * <p>
+     * The one place an expansion leaves the registry, so it asks first what a build
+     * asks: once expanded, a value no longer shows that a variable held it.
+     *
+     * @throws RestrictedProviderPointing.SteerableException
+     *             when {@code type} is restricted and a variable an editor can
+     *             write points it
      */
-    Map<String, String> withVariablesExpanded(Map<String, String> params) {
+    Map<String, String> withVariablesExpanded(String type, Map<String, String> params) throws RestrictedProviderPointing.SteerableException {
+        requireNotSteerable(type, params);
         return expandVariables(params);
     }
 
