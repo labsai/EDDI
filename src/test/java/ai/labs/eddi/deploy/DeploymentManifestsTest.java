@@ -3635,6 +3635,8 @@ class DeploymentManifestsTest {
             assertGuarded(deployment, "{{- if $documentsVolume }}", "- name: documents\\s+mountPath: /opt/eddi/documents");
 
             String configMap = stripGoComments(read(HELM_TEMPLATES.resolve("configmap.yaml")));
+            assertTrue(Pattern.compile("EDDI_UPDATE_CHECK_ENABLED: [^\\n]*\\s+\\{\\{- end }}").matcher(configMap).find(),
+                    "the updateCheck condition must close before the large-upload settings: values without updateCheck would drop them");
             assertGuarded(configMap, "{{- with include \"eddi.largeUploadBytes\" . }}",
                     "EDDI_ATTACHMENTS_LARGE_MAX_SIZE_BYTES: \\{\\{ \\. \\| quote }}");
             assertGuarded(configMap, "{{- with include \"eddi.largeUploadBodyBytes\" . }}",
