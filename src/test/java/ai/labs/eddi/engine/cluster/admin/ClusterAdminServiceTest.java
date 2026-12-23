@@ -7,6 +7,8 @@ package ai.labs.eddi.engine.cluster.admin;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.api.IConversationService.ConversationResponseHandler;
 import ai.labs.eddi.engine.internal.TurnIdempotencyService;
+import ai.labs.eddi.engine.org.OrgContext;
+import ai.labs.eddi.engine.org.OrgId;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
 import ai.labs.eddi.engine.audit.AuditLedgerService;
@@ -45,6 +47,7 @@ import ai.labs.eddi.engine.model.ClusterAdminModels.StreamView;
 import ai.labs.eddi.engine.model.DeadLetterEntry;
 import ai.labs.eddi.engine.model.InputData;
 import ai.labs.eddi.engine.security.TurnOrigin;
+import ai.labs.eddi.engine.a2a.A2AConversations;
 import ai.labs.eddi.engine.runtime.IAgentDeploymentManagement;
 import ai.labs.eddi.engine.runtime.IConversationCoordinator;
 import ai.labs.eddi.engine.runtime.internal.ClusterConversationCoordinator;
@@ -571,6 +574,27 @@ class ClusterAdminServiceTest {
     class Bulk {
 
         @Test
+        @DisplayName("a replayed turn binds as a background entry point: its platform-plane caller binds no org (plan §8.9)")
+        void replayedTurnRunsBound() throws Exception {
+            when(coordinator.getDeadLetter("ok")).thenReturn(Optional.of(entry("ok", "fenced", "n1", turn("a1", "hi"))));
+            AtomicLong revision = new AtomicLong(3);
+            when(memoryStore.getRevision(anyString())).thenAnswer(i -> revision.get());
+            AtomicReference<Optional<OrgId>> bound = new AtomicReference<>();
+            doAnswer(i -> {
+                bound.set(OrgContext.current());
+                revision.incrementAndGet();
+                ConversationResponseHandler handler = i.getArgument(6);
+                handler.onComplete(new SimpleConversationMemorySnapshot());
+                return null;
+            }).when(conversationService).say(anyString(), any(), any(), any(), any(), anyBoolean(), any());
+
+            service.replay(List.of("ok"), "admin-1");
+
+            assertEquals(Optional.of(OrgId.DEFAULT), bound.get());
+            assertEquals(Optional.empty(), OrgContext.current());
+        }
+
+        @Test
         @DisplayName("reports every id's outcome; a secret entry is NOT_REPLAYABLE with its reason; one audit entry for the batch")
         void replayOutcomes() throws Exception {
             Map<String, Object> secret = turn("a1", null);
@@ -622,6 +646,25 @@ class ClusterAdminServiceTest {
             ArgumentCaptor<InputData> input = ArgumentCaptor.forClass(InputData.class);
             verify(conversationService).say(eq("conv-m"), any(), any(), any(), input.capture(), eq(false), any());
             assertEquals(TurnOrigin.EMAIL, TurnOrigin.fromContext(input.getValue().getContext()));
+        }
+
+        @Test
+        @DisplayName("a dead letter of an A2A peer's turn is replayed as a peer turn, so it still gets no library; others are not")
+        void replayKeepsTheA2aPeerMark() throws Exception {
+            Map<String, Object> peerTurn = turn("a1", "hi");
+            peerTurn.put(A2AConversations.CONTEXT_PEER, true);
+            when(coordinator.getDeadLetter("p")).thenReturn(Optional.of(entry("p", "failed", "n1", peerTurn)));
+            when(coordinator.getDeadLetter("o")).thenReturn(Optional.of(entry("o", "failed", "n1", turn("a1", "hi"))));
+            replayedTurnsCommit();
+
+            service.replay(List.of("p", "o"), "admin-1");
+
+            ArgumentCaptor<InputData> peer = ArgumentCaptor.forClass(InputData.class);
+            verify(conversationService).say(eq("conv-p"), any(), any(), any(), peer.capture(), eq(false), any());
+            assertTrue(A2AConversations.isPeerContext(peer.getValue().getContext()));
+            ArgumentCaptor<InputData> other = ArgumentCaptor.forClass(InputData.class);
+            verify(conversationService).say(eq("conv-o"), any(), any(), any(), other.capture(), eq(false), any());
+            assertFalse(A2AConversations.isPeerContext(other.getValue().getContext()));
         }
 
         @Test

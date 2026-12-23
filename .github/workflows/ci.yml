@@ -1426,11 +1426,35 @@ jobs:
         # the UIs are built. They have their own ui-* jobs, and the image is built
         # once, by Build Image. The resource tests that read the SPA shells use the
         # stand-ins under src/test/resources.
-        # -Dsurefire.forkCount=3: the ~37k unit tests ran in one JVM on a 4-vCPU
-        # runner (13.5 min of pure test time). Three forks share the classes between
-        # them; tests that touch <working dir>/tmp are serialised across forks by
+        # -Dsurefire.forkCount=2: the ~37k unit tests ran in one JVM on a 4-vCPU
+        # runner (13.5 min of pure test time). Two forks share the classes between
+        # them (three no longer fit in memory, see below); tests that touch <working dir>/tmp are serialised across forks by
         # @SharedWorkingDirTmp (see the surefire.forkCount property in pom.xml).
-        run: ./mvnw clean test -DskipUi=true -B -Dsurefire.forkCount=3
+        # -Dsurefire.heapArgs=-XX:MaxRAMPercentage=22: a JVM's default maximum heap is
+        # a quarter of the machine, so each of the three forks was allowed 4 GB of a
+        # 16 GB runner that also hosts Maven, the Docker daemon and the Testcontainers
+        # databases; the sampler below measured forks at 3.5-4.4 GB RSS and 278 MB
+        # left before the runner was killed. Three forks at 15% (2.4 GB) then ran one
+        # out of heap under the Jazzer fuzz agent with 868 MB of the runner still
+        # left, so it is two forks at 22% each, about 3.5 GB of heap.
+        # pom.xml adds the property to surefire's argLine after JaCoCo's agent. A
+        # command-line -DargLine does not work: jacoco:prepare-agent rebuilds argLine
+        # from the project's value and the flag never reached the forks.
+        # The `RUNNER-MON` lines are a sampler: "The runner has received a shutdown
+        # signal" killed this step on 2026-12-17, 10-16 minutes in, at a different
+        # test each time (five attempts, four PRs and a merge-group run), with no
+        # OutOfMemoryError, "forked VM terminated" or "No space left" before it. The
+        # runner agent itself was taken down, which is what a hosted runner out of
+        # memory looks like, but nothing in the log said so. A step that is killed
+        # leaves no later step to print anything, so the samples go to this step's own
+        # output: the last RUNNER-MON line before a kill is the runner's state.
+        # mem_avail and swap are in MB, disk_avail in GB, rss_top in MB.
+        run: |
+          (while true; do
+            echo "RUNNER-MON $(date -u +%H:%M:%S) mem_avail=$(free -m | awk '/^Mem:/{print $7}') swap_used=$(free -m | awk '/^Swap:/{print $3}') disk_avail=$(df -BG --output=avail / | tail -1 | tr -dc 0-9) rss_top=$(ps -eo rss=,comm= --sort=-rss | head -4 | awk '{printf "%s:%d ", $2, $1/1024}')"
+            sleep 10
+          done) &
+          ./mvnw clean test -DskipUi=true -B -Dsurefire.forkCount=2 -Dsurefire.heapArgs=-XX:MaxRAMPercentage=22
 
       # Coverage Gate restores this instead of running the unit tests again: the
       # merged 90/80 coverage gate needs their execution data, not a second run.
@@ -1963,6 +1987,11 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          # Two commits: the pull_request merge ref and its first parent (the PR's
+          # base), for the operator revision check below; the merge-queue and push
+          # variant fetches its base commit itself.
+          fetch-depth: 2
 
       - name: Set up Node ${{ env.NODE_VERSION }}
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -1999,6 +2028,82 @@ jobs:
 
       - name: Type check
         run: npm run typecheck
+
+      # A change to what operator provisioning builds (prompt, allow-list, approval
+      # gate) must add a note under src/lib/operator/revisions/, or no deployed
+      # operator is told to upgrade. Renders the provisioning source at HEAD^1 and
+      # HEAD out of git; see scripts/check-operator-revision.mjs and the README there.
+      # On a pull request HEAD is GitHub's merge commit and HEAD^1 the PR's base.
+      # After a rebase merge HEAD^1 is not a PR's base, so the integration boundary
+      # below compares explicit shas instead.
+      - name: Operator revision note
+        if: github.event_name == 'pull_request'
+        run: node scripts/check-operator-revision.mjs HEAD^1 HEAD
+
+      # The integration boundary: the merge queue's entry (main plus the queued PRs)
+      # and every push to main, over the whole range that landed. Each PR passed
+      # alone against the main it was written on; this is the check on what they
+      # produce together (a change that renders differently with no note, a note
+      # or fragment lost in a merge, or a path that bypassed the PR step). Only the
+      # base commit is fetched, shallow: the check reads its tree, not its history.
+      - name: Operator revision note (integrated)
+        if: github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+        env:
+          BASE_SHA: ${{ github.event.merge_group.base_sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.merge_group.head_sha || github.sha }}
+        run: |
+          if [ -z "$BASE_SHA" ] || [ "$BASE_SHA" = "0000000000000000000000000000000000000000" ]; then
+            echo "No base commit for this event; nothing to compare."
+            exit 0
+          fi
+          git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          node scripts/check-operator-revision.mjs "$BASE_SHA" "$HEAD_SHA" --integrated
+
+      # A release tag: the range since the previous release tag reachable from it.
+      # A maintainer can tag an RC on one commit and the release on a later one;
+      # the queue and push checks above see each landed range, not what lies between
+      # two tags, so a change to the provisioning source after the RC that brought no
+      # note of its own would ship with no revision bump. (A range check, not one per
+      # commit: a render costs about 15 s, and a release range can hold hundreds.)
+      # Needs history and tags, so unshallow first; tag runs are rare and full anyway.
+      - name: Operator revision note (since the previous release tag)
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git fetch --no-tags --unshallow --quiet origin || true
+          git fetch --tags --quiet origin
+          # Same shape as RELEASE_TAG_PATTERN in the docker job.
+          PATTERN='^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z][0-9A-Za-z.-]*)?$'
+          if ! [[ "$TAG" =~ $PATTERN ]]; then
+            echo "Not a release tag; nothing to compare."
+            exit 0
+          fi
+          # The predecessor is the nearest reachable release tag that was PUBLISHED: a
+          # GitHub Release exists (the pipeline creates it last, after every gate), not
+          # merely a tag. A tag this very check rejected has no release, so it cannot
+          # become the baseline of the next attempt. A lookup that fails for any
+          # reason but "not found" fails the step rather than guessing.
+          PREV=""
+          for T in $(git tag --merged "${TAG}^" --list '[0-9]*.[0-9]*.[0-9]*' --sort=-creatordate | head -40); do
+            [ "$T" = "$TAG" ] && continue
+            [[ "$T" =~ $PATTERN ]] || continue
+            if OUT=$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${T}" --jq '.draft' 2>&1); then
+              if [ "$OUT" = "false" ]; then PREV="$T"; break; fi
+            elif [[ "$OUT" == *"HTTP 404"* ]]; then
+              echo "$T has no published release (skipped as a baseline)."
+            else
+              echo "Cannot look up the release of $T: $OUT"
+              exit 1
+            fi
+          done
+          if [ -z "$PREV" ]; then
+            echo "No published release tag reachable from $TAG; nothing to compare."
+            exit 0
+          fi
+          echo "Comparing $PREV..$TAG"
+          node scripts/check-operator-revision.mjs "$(git rev-parse "$PREV^{commit}")" "$(git rev-parse "$TAG^{commit}")" --integrated
 
       # The Vitest suite runs in ui-manager-unit (three shards) and
       # ui-manager-unit-merge (coverage thresholds), beside this job.

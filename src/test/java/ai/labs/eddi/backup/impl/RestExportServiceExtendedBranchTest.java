@@ -1035,7 +1035,7 @@ class RestExportServiceExtendedBranchTest {
         @Test
         @DisplayName("the sweep is fired by the scheduler, not only from the export path")
         void sweepIsScheduledIndependentlyOfExports() throws Exception {
-            Method scheduled = RestExportService.class.getDeclaredMethod("sweepExpiredArchivesOnSchedule");
+            Method scheduled = ExportArchiveRetentionJob.class.getDeclaredMethod("sweepExpiredArchivesOnSchedule");
             Scheduled annotation = scheduled.getAnnotation(Scheduled.class);
 
             assertNotNull(annotation, "the retention sweep must run on a timer, not only when an export happens");

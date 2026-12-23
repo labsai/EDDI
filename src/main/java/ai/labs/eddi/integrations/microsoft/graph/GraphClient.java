@@ -64,10 +64,8 @@ import java.util.concurrent.TimeUnit;
  * {@code Retry-After} (seconds or an HTTP date), never earlier, within a small
  * budget per call ({@code eddi.microsoft.graph.max-retries},
  * {@code eddi.microsoft.graph.max-retry-wait}); past it the call fails with
- * {@link GraphException.Kind#THROTTLED} carrying the wait
- * ({@link GraphException#retryAfter()}), a transient failure the caller backs
- * off from. A caller that honours a longer wait reads it from there; the mail
- * poller does not, and backs off on its own schedule.</li>
+ * {@link GraphException.Kind#THROTTLED} carrying the wait, so a poller backs
+ * off instead of failing the run.</li>
  * <li><b>Concurrency per key.</b> Calls with the same
  * {@link GraphCall#concurrencyKey()} share
  * {@code eddi.microsoft.graph.max-concurrent-per-key} permits (default 3, under
@@ -208,6 +206,138 @@ public class GraphClient {
         return send(raw, "GET", pathOrLink, RequestBody.EMPTY, null, BodyMode.bytes(Math.max(1, maxBytes), BodyMode.OnOverflow.FAIL)).body();
     }
 
+    /**
+     * GET a file's content, following the one redirect Graph answers it with.
+     *
+     * <p>
+     * {@code /drives/{d}/items/{i}/content} answers 302 to a pre-authenticated
+     * download URL on another host (a SharePoint CDN). That hop is followed here,
+     * once, and only it: with no {@code Authorization} header, since the URL
+     * carries its own short-lived grant and the token is for Graph alone; with no
+     * header of the call but {@code Accept}; over https only; and under the same
+     * outbound SSRF policy as every other request, which refuses a private,
+     * loopback or metadata address. Redirects of that hop are not followed. Graph
+     * answering 200 directly is accepted too.
+     *
+     * @param maxBytes
+     *            the body cap, for both answers
+     */
+    public byte[] downloadContent(GraphCall call, String pathOrLink, long maxBytes) throws GraphException {
+        URI target = target(pathOrLink);
+        // One permit for the whole download, the redirected transfer included: released
+        // after the first request, a second download for the same drive would start
+        // while this one's bytes are still arriving, past the configured bound.
+        Semaphore semaphore = acquirePermit(call);
+        try {
+            return downloadContent(call, target, maxBytes);
+        } finally {
+            if (semaphore != null) {
+                semaphore.release();
+            }
+        }
+    }
+
+    private byte[] downloadContent(GraphCall call, URI target, long maxBytes) throws GraphException {
+        GraphCall raw = hasHeader(call, "Accept") ? call : call.withHeader("Accept", "*/*");
+        BodyMode<byte[]> mode = BodyMode.bytes(Math.max(1, maxBytes), BodyMode.OnOverflow.FAIL);
+        OutboundResponse<byte[]> first;
+        try {
+            // The download deadline from the first request on: from 2027-04-01 Graph
+            // returns the bytes on this request itself instead of redirecting, and
+            // already does for an app the tenant opted in early.
+            first = sendWithRetries(raw, "GET", target, RequestBody.EMPTY, null, mode, true, downloadTimeout(maxBytes));
+        } catch (GraphException e) {
+            if (e.kind() == GraphException.Kind.CURSOR_INVALID) {
+                // A 410 from /content is the file, not a delta token.
+                throw new GraphException(GraphException.Kind.NOT_FOUND, e.status(), e.graphCode(), null,
+                        "The content of " + call.operation() + " is gone (" + e.status() + ").", e);
+            }
+            throw e;
+        }
+        if (first.status() >= 200 && first.status() < 300) {
+            return first.body();
+        }
+        URI hop = downloadTarget(call, first);
+        OutboundRequest request = OutboundRequest.builder(Profile.DEFAULT, hop)
+                .method("GET", RequestBody.EMPTY)
+                .timeout(downloadTimeout(maxBytes))
+                .redirects(RedirectPolicy.NEVER)
+                .header("User-Agent", userAgent)
+                .header("Accept", headerValue(raw, "Accept"))
+                .build();
+        OutboundResponse<byte[]> response = exchange(call, request, mode);
+        int status = response.status();
+        if (status >= 200 && status < 300) {
+            count(call, "success");
+            return response.body();
+        }
+        if (status == 429 || status == 503) {
+            throttled(call);
+            count(call, "throttled");
+            Duration wait = retryAfter(response.firstHeader("Retry-After").orElse(null), Instant.now());
+            throw new GraphException(GraphException.Kind.THROTTLED, status, null, wait,
+                    "The download of " + call.operation() + " was throttled (" + status + ").", null);
+        }
+        if (status == 404 || status == 410) {
+            // Graph itself just said the file exists, so a download URL that is not found
+            // or gone has expired or hiccupped: worth another try (the queued row is
+            // retried;
+            // a file fetched while listing holds the cursor), never "the file is gone",
+            // which would settle a changed file as deleted.
+            count(call, "server");
+            throw new GraphException(GraphException.Kind.SERVER, status, null, null,
+                    "The download URL of " + call.operation() + " answered " + status + "; the next run asks Graph again.", null);
+        }
+        if (status == 401 || status == 403) {
+            // The hop carries no credential on purpose. A download host that wants one is
+            // most likely the retirement of pre-authenticated (tempauth) URLs, from
+            // 2027-04-01: Graph is then expected to return the content directly instead.
+            count(call, "policy");
+            throw new GraphException(GraphException.Kind.POLICY, status, null, null,
+                    "The download host refused " + call.operation() + " without credentials (" + status + "). Pre-authenticated "
+                            + "download URLs are retiring (from 2027-04-01); the Graph token is never sent to another host.",
+                    null);
+        }
+        throw failure(call, response);
+    }
+
+    /**
+     * The whole-exchange deadline of a download: the request timeout, plus a second
+     * for every 256 KB the body may be. A 25 MB file then has 130 seconds, about
+     * 200 KB/s, instead of the 30 a JSON call gets.
+     */
+    static Duration downloadTimeout(long maxBytes) {
+        return REQUEST_TIMEOUT.plusSeconds(Math.max(0, maxBytes) / (256 * 1024));
+    }
+
+    /**
+     * Where a download redirect points, refused unless it is an absolute https URL
+     * with no user info.
+     */
+    private static URI downloadTarget(GraphCall call, OutboundResponse<?> redirect) throws GraphException {
+        String location = redirect.firstHeader("Location").orElse(null);
+        if (location == null || location.isBlank()) {
+            throw new GraphException(GraphException.Kind.SERVER, redirect.status(), null, null,
+                    "Graph redirected " + call.operation() + " without a Location.", null);
+        }
+        URI hop;
+        try {
+            hop = URI.create(location.strip());
+        } catch (IllegalArgumentException e) {
+            throw new GraphException(GraphException.Kind.POLICY, "Graph redirected " + call.operation() + " to a Location that is not a URI.", e);
+        }
+        if (!"https".equalsIgnoreCase(hop.getScheme()) || hop.getHost() == null || hop.getRawUserInfo() != null) {
+            throw new GraphException(GraphException.Kind.POLICY,
+                    "Refused the download redirect of " + call.operation() + " to " + OutboundHttp.withoutQuery(hop) + ": https only.", null);
+        }
+        return hop;
+    }
+
+    private static String headerValue(GraphCall call, String name) {
+        return call.headers().entrySet().stream().filter(header -> header.getKey().equalsIgnoreCase(name)).map(Map.Entry::getValue).findFirst()
+                .orElse(null);
+    }
+
     private JsonNode json(GraphCall call, OutboundResponse<String> response) throws GraphException {
         String body = response.body();
         if (body == null || body.isBlank()) {
@@ -249,29 +379,16 @@ public class GraphClient {
         return link;
     }
 
+    /**
+     * One call under its concurrency-key permit. {@link #downloadContent} holds the
+     * permit itself, across its redirect, and calls {@link #sendWithRetries}.
+     */
     private <T> OutboundResponse<T> send(GraphCall call, String method, String pathOrLink, RequestBody body, String contentType, BodyMode<T> mode)
             throws GraphException {
         URI target = target(pathOrLink);
-        Semaphore semaphore = call.concurrencyKey() == null
-                ? null
-                : permits.computeIfAbsent(call.concurrencyKey().toLowerCase(Locale.ROOT), k -> new Semaphore(permitsPerKey, true));
-        if (semaphore != null) {
-            boolean acquired;
-            try {
-                acquired = semaphore.tryAcquire(permitWait.toMillis(), TimeUnit.MILLISECONDS);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new GraphException(GraphException.Kind.TRANSPORT, "Interrupted waiting to call Graph.", e);
-            }
-            if (!acquired) {
-                count(call, "throttled");
-                throttled(call);
-                throw new GraphException(GraphException.Kind.THROTTLED, -1, null, null,
-                        "Too many concurrent Graph calls for one mailbox (" + call.operation() + "); try again later.", null);
-            }
-        }
+        Semaphore semaphore = acquirePermit(call);
         try {
-            return sendWithRetries(call, method, target, body, contentType, mode);
+            return sendWithRetries(call, method, target, body, contentType, mode, false, REQUEST_TIMEOUT);
         } finally {
             if (semaphore != null) {
                 semaphore.release();
@@ -279,14 +396,52 @@ public class GraphClient {
         }
     }
 
-    private <T> OutboundResponse<T> sendWithRetries(GraphCall call, String method, URI target, RequestBody body, String contentType, BodyMode<T> mode)
+    /**
+     * Takes one of the call's concurrency-key permits, waiting at most
+     * {@code permitWait}.
+     *
+     * @return the semaphore to release, or null for a call without a key
+     */
+    private Semaphore acquirePermit(GraphCall call) throws GraphException {
+        if (call.concurrencyKey() == null) {
+            return null;
+        }
+        Semaphore semaphore = permits.computeIfAbsent(call.concurrencyKey().toLowerCase(Locale.ROOT), k -> new Semaphore(permitsPerKey, true));
+        boolean acquired;
+        try {
+            acquired = semaphore.tryAcquire(permitWait.toMillis(), TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new GraphException(GraphException.Kind.TRANSPORT, "Interrupted waiting to call Graph.", e);
+        }
+        if (!acquired) {
+            count(call, "throttled");
+            throttled(call);
+            throw new GraphException(GraphException.Kind.THROTTLED, -1, null, null,
+                    "Too many concurrent Graph calls for one mailbox or drive (" + call.operation() + "); try again later.", null);
+        }
+        return semaphore;
+    }
+
+    /**
+     * @param redirectIsAnswer
+     *            hand a 3xx back to the caller instead of failing on it — only
+     *            {@link #downloadContent} asks
+     * @param timeout
+     *            the whole-exchange deadline of each attempt
+     */
+    private <T> OutboundResponse<T> sendWithRetries(GraphCall call, String method, URI target, RequestBody body, String contentType, BodyMode<T> mode,
+                                                    boolean redirectIsAnswer, Duration timeout)
             throws GraphException {
         Duration waited = Duration.ZERO;
         for (int attempt = 0;; attempt++) {
-            OutboundResponse<T> response = sendOnce(call, method, target, body, contentType, mode);
+            OutboundResponse<T> response = sendOnce(call, method, target, body, contentType, mode, timeout);
             int status = response.status();
             if (status >= 200 && status < 300) {
                 count(call, "success");
+                return response;
+            }
+            if (redirectIsAnswer && (status == 301 || status == 302 || status == 303 || status == 307 || status == 308)) {
                 return response;
             }
             if (status == 429 || status == 503) {
@@ -312,12 +467,13 @@ public class GraphClient {
         }
     }
 
-    private <T> OutboundResponse<T> sendOnce(GraphCall call, String method, URI target, RequestBody body, String contentType, BodyMode<T> mode)
+    private <T> OutboundResponse<T> sendOnce(GraphCall call, String method, URI target, RequestBody body, String contentType, BodyMode<T> mode,
+                                             Duration timeout)
             throws GraphException {
         ResolvedCredential credential = credential(call, target);
         OutboundRequest.Builder request = OutboundRequest.builder(Profile.DEFAULT, target)
                 .method(method, body)
-                .timeout(REQUEST_TIMEOUT)
+                .timeout(timeout)
                 .redirects(RedirectPolicy.NEVER)
                 .header(credential.headerName(), credential.headerValue())
                 .header("User-Agent", userAgent);
@@ -330,8 +486,13 @@ public class GraphClient {
         for (var header : call.headers().entrySet()) {
             request.header(header.getKey(), header.getValue());
         }
+        return exchange(call, request.build(), mode);
+    }
+
+    /** One request, its transport failures translated. */
+    private <T> OutboundResponse<T> exchange(GraphCall call, OutboundRequest request, BodyMode<T> mode) throws GraphException {
         try {
-            return http.send(request.build(), mode);
+            return http.send(request, mode);
         } catch (BodyTooLargeException e) {
             count(call, "too_large");
             throw new GraphException(GraphException.Kind.TOO_LARGE, "The response of " + call.operation() + " is larger than " + e.maxBytes()
@@ -351,14 +512,18 @@ public class GraphClient {
         }
     }
 
+    private static final SecretAccess PER_USER_SECRET_ACCESS = SecretAccess.withoutAgent("Microsoft Graph per-user call");
+
     private ResolvedCredential credential(GraphCall call, URI target) throws GraphException {
         if (connectionResolver == null || !connectionResolver.isResolvable()) {
             throw new GraphException(GraphException.Kind.CREDENTIAL, "Connections are not available in this deployment.", null);
         }
         try {
             ConnectionResolver resolver = connectionResolver.get();
+            // No per-user caller exists yet, and none knows its agent: until one does, its
+            // vault references resolve only where the grant is open to every agent.
             return call.perUser()
-                    ? resolver.resolve(call.reference(), target, call.principal(), SecretAccess.agent(call.agentId()))
+                    ? resolver.resolve(call.reference(), target, call.principal(), PER_USER_SECRET_ACCESS)
                     : resolver.resolveService(call.reference(), target, SERVICE_AUTH_TYPES);
         } catch (ConnectionException e) {
             count(call, "credential");
@@ -401,7 +566,8 @@ public class GraphClient {
         }
         String lowered = code.toLowerCase(Locale.ROOT);
         return lowered.equals("resyncrequired") || lowered.equals("syncstatenotfound") || lowered.equals("syncstateinvalid")
-                || lowered.equals("invalidsyncstate");
+                || lowered.equals("invalidsyncstate") || lowered.equals("resyncchangesapplydifferences")
+                || lowered.equals("resyncchangesuploaddifferences");
     }
 
     record ErrorBody(String code, String message) {

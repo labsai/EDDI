@@ -100,6 +100,10 @@ class ConversationListingRecordedTest {
     void partName_formats() {
         assertEquals("a.pdf — u3, p.4–9", ConversationListing.partName("a.pdf", new AttachmentSelector("r", "4-9", "u3", "s")));
         assertEquals("a.pdf — p.4–9", ConversationListing.partName("a.pdf", new AttachmentSelector("r", "4-9", null, null)));
+        // One page is named as one page, not p.7–7.
+        assertEquals("a.pdf — p.7", ConversationListing.partName("a.pdf", new AttachmentSelector("r", "7-7", null, null)));
+        assertEquals("a.pdf — u2, p.7", ConversationListing.partName("a.pdf", new AttachmentSelector("r", "7-7", "u2", "s")));
+        assertEquals("a.pdf — p.17–71", ConversationListing.partName("a.pdf", new AttachmentSelector("r", "17-71", null, null)));
         assertEquals("a.pdf", ConversationListing.partName("a.pdf", AttachmentSelector.wholeFile("r")));
         assertEquals(ConversationListing.UNNAMED + " — u1", ConversationListing.partName(" ", new AttachmentSelector("r", null, "u1", null)));
     }

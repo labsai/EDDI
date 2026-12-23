@@ -82,6 +82,15 @@ public interface IGroupConversationService {
             throws IResourceStore.ResourceNotFoundException, IResourceStore.ResourceStoreException;
 
     /**
+     * {@link #readGroupConversation} from the authoritative copy, for a decision
+     * that must not act on a stale replica read. Defaults to the plain read.
+     */
+    default GroupConversation readGroupConversationFromPrimary(String groupConversationId)
+            throws IResourceStore.ResourceNotFoundException, IResourceStore.ResourceStoreException {
+        return readGroupConversation(groupConversationId);
+    }
+
+    /**
      * Delete a group conversation and cascade-delete member conversations.
      *
      * @throws GroupDiscussionException
@@ -436,6 +445,39 @@ public interface IGroupConversationService {
 
         public GroupExecutionException(String message, Throwable cause) {
             super(message, cause);
+        }
+    }
+
+    /**
+     * The discussion was refused by a deterministic rule before any member turn —
+     * today the document split's pre-flight cost estimate above
+     * {@code protocol.maxCostPerDiscussion}. Its message is written for the caller
+     * (both amounts, no request text); the discussion ends with that message in an
+     * ERROR transcript entry, and {@link #getGroupConversationId()} names it. REST
+     * answers {@code 409} and MCP {@code CONFLICT}, with the id, the stream sends
+     * the message as its {@code group_error}.
+     * <p>
+     * A {@link GroupExecutionException} so every caller that does not know this
+     * type (a parent group running this one as a member, the follow-up paths) keeps
+     * treating it exactly as before.
+     */
+    class DiscussionRefusedException extends GroupExecutionException {
+        private final String groupConversationId;
+
+        public DiscussionRefusedException(String groupConversationId, String message) {
+            super(message);
+            this.groupConversationId = groupConversationId;
+        }
+
+        public String getGroupConversationId() {
+            return groupConversationId;
+        }
+
+        /** The refusal with the stored discussion's id, as the caller is told it. */
+        public String callerMessage() {
+            // Names no state: a first leg is stored FAILED, a continuation or HITL resume
+            // whose earlier round answered is stored COMPLETED (failConversation).
+            return getMessage() + ". See group conversation " + groupConversationId + ".";
         }
     }
 

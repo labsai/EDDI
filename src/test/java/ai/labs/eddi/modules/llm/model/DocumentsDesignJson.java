@@ -12,8 +12,8 @@ import java.util.List;
  * {@code docs/langchain.md}, "Documents"), written out literally — <b>not</b>
  * derived from {@link DocumentsConfig} — so that a key missing from the class,
  * or a default that drifts, fails a test instead of being agreed with.
- * {@code "bridge": null} is the design's value (off); {@link #BRIDGE_SET} is
- * the one block that has no fields yet.
+ * {@code "bridge": null} is the design's value (off); {@link #BRIDGE_SET} is a
+ * bridge block with every field set (WP-8.2), {@link #BRIDGE_KEYS} its keys.
  */
 public final class DocumentsDesignJson {
 
@@ -42,14 +42,31 @@ public final class DocumentsDesignJson {
             }
             """;
 
-    /** The bridge block, which the design names but does not yet give fields. */
-    public static final String BRIDGE_SET = "{\"bridge\": {}}";
+    /**
+     * A bridge block with every field set (the sample of
+     * docs/document-handover.md).
+     */
+    public static final String BRIDGE_SET = """
+            {"bridge": {
+              "images": { "type": "openai", "parameters": { "modelName": "gpt-4o-mini", "apiKey": "${vault:openai-api-key}" },
+                          "inputPricePer1M": 0.15, "outputPricePer1M": 0.60, "maxOutputTokens": 300 },
+              "audio":  { "type": "openai", "parameters": { "modelName": "whisper-1", "apiKey": "${vault:openai-api-key}" },
+                          "pricePerMinute": 0.006 },
+              "maxCostPerTurn": 0.25 }}
+            """;
+
+    /**
+     * The keys of {@link #BRIDGE_SET}; a model's {@code parameters} map is one key.
+     */
+    public static final List<String> BRIDGE_KEYS = List.of("bridge.images.type", "bridge.images.parameters", "bridge.images.inputPricePer1M",
+            "bridge.images.outputPricePer1M", "bridge.images.maxOutputTokens", "bridge.audio.type", "bridge.audio.parameters",
+            "bridge.audio.pricePerMinute", "bridge.maxCostPerTurn");
 
     /**
      * Every leaf key of {@link #FULL} that carries a value (the three design
      * {@code null}s — {@code library.retentionDays}, {@code index.rag},
-     * {@code large.summary.llm} — are listed in {@link #NULL_IN_DESIGN}), plus
-     * {@code bridge}.
+     * {@code large.summary.llm} — are listed in {@link #NULL_IN_DESIGN}). The
+     * bridge's keys are {@link #BRIDGE_KEYS}.
      */
     public static final List<String> LEAF_KEYS = List.of("structure", "split.strategy", "split.pagesPerUnit", "split.maxUnitTokens",
             "split.minUnitTokens", "split.maxUnits", "unitForm", "images.mode", "images.pageRender", "images.maxPerUnit",

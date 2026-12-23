@@ -14,8 +14,10 @@ import jakarta.ws.rs.core.Response;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 
 import java.io.IOException;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Decides who may store a configuration that contains {@code ${caller:token}}.
@@ -115,14 +117,64 @@ public class CallerTokenAuthorPolicy {
                 + "administrator to run this import, or import it as a new agent.");
     }
 
-    private static ForbiddenException forbidden(String message) {
+    /**
+     * Whether the policy applies at all: off with
+     * {@code authorization.enabled=false}, where every caller is an administrator
+     * anyway.
+     */
+    public boolean isActive() {
+        return authorizationEnabled;
+    }
+
+    /** The configured author roles, for messages that name them. */
+    public List<String> authorRoles() {
+        return authorRoles;
+    }
+
+    /**
+     * Whether the caller of the current request holds one of the author roles.
+     * {@code false} outside a request, for an anonymous caller, and whenever the
+     * policy is inactive — there is then nobody to vouch for anything.
+     */
+    public boolean callerMayAuthor() {
+        return authorizationEnabled && callerHoldsAuthorRole();
+    }
+
+    static ForbiddenException forbidden(String message) {
         return new ForbiddenException(message, Response.status(Response.Status.FORBIDDEN)
                 .entity(Map.of("error", message))
                 .type(MediaType.APPLICATION_JSON)
                 .build());
     }
 
-    boolean containsCallerToken(Object configuration) {
+    /**
+     * {@code document} as a JSON tree without the {@code ignored} top-level fields,
+     * for comparing two documents by content; {@code null} when it cannot be
+     * serialized, which callers treat as "not comparable".
+     */
+    Object treeWithout(Object document, Set<String> ignored) {
+        if (document == null) {
+            return null;
+        }
+        try {
+            Object tree = jsonSerialization.deserialize(jsonSerialization.serialize(document));
+            if (tree instanceof Map<?, ?> map) {
+                Map<Object, Object> copy = new LinkedHashMap<>(map);
+                ignored.forEach(copy::remove);
+                return copy;
+            }
+            return tree;
+        } catch (IOException | RuntimeException e) {
+            return null;
+        }
+    }
+
+    /**
+     * Whether {@code configuration} — a document, or its serialized text — contains
+     * a {@code ${caller:token}} reference. A document that cannot be serialized
+     * counts as containing one.
+     */
+    public boolean containsCallerToken(Object configuration) {
         if (configuration instanceof String text) {
             return CallerIdentityResolver.containsTokenReference(text);
         }

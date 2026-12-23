@@ -1082,7 +1082,7 @@ real capabilities, change `type` to `openai-compatible`, keep `baseUrl`, `modelN
 | `ragDefaults`              | object   | `maxResults` / `minScore` applied under `enableWorkflowRag`; falls back to each KB's own defaults | (KB defaults) |
 | `httpCallRag`              | string   | Name of an httpCall to execute as a search, injecting its response as `## Search Results:`. Needs no vector store and no workflow step, but calls an **external** search API — it cannot query an EDDI knowledge base | (none) |
 | `maxRagContextChars`       | int      | Ceiling on the assembled RAG context, in characters, per retrieval block (vector-store RAG and `httpCallRag` are capped independently). `-1` or `0` disables it and restores the older unbounded behaviour | 20000 |
-| `markRagProvenance`        | boolean  | Wrap retrieved context in a `[retrieved context <id> — source '…' …]` … `[end of retrieved context <id>]` envelope that marks it as data, not instructions, before it joins the system prompt. `<id>` is 12 random hex characters drawn afresh for every block, and the header tells the model that only the closing line with that id ends it, so a retrieved document cannot close the envelope by spelling the closing line some other way. Only what the model sees changes: the stored `rag:context:*` value and what a guardrail is given stay unwrapped. The envelope adds about 300 characters on top of `maxRagContextChars` | true |
+| `markRagProvenance`        | boolean  | Wrap retrieved context in a `[retrieved context <id> — source '…' …]` … `[end of retrieved context <id>]` envelope that marks it as data, not instructions, before it joins the system prompt. `<id>` is 12 hex characters of a keyed hash of the block's source and text, under a key drawn at random once per process and never exposed: a retrieved document cannot know it, and the same block gets the same id on every turn of that process, which keeps a provider's prompt cache warm. The header tells the model that only the closing line with that id ends it, so a retrieved document cannot close the envelope by spelling the closing line some other way. Only what the model sees changes: the stored `rag:context:*` value and what a guardrail is given stay unwrapped. The envelope adds about 300 characters on top of `maxRagContextChars` | true |
 | **Prompt & History Limits** |         |                                                  |                        |
 | `maxSystemPromptChars`     | int      | Hard ceiling on the whole assembled system prompt, applied after RAG context, counterweight, identity masking and response-format blocks are appended. `-1` leaves it untouched | -1 |
 | `conversationSummary`      | object   | Rolling conversation summary — see [Rolling Conversation Summary](#rolling-conversation-summary) | (none) |
@@ -1223,8 +1223,9 @@ These tools are assembled from the conversation or the group rather than from th
 | `team_handoff` | `handoff_to_team` | The task's `teamHandoff` (or the group's handoff policy) names at least one target; see [Cross-Team Handoff](team-handoff.md) |
 | `team_scorecard`, `propose_team_budget`, `schedule_followup` | Agent-operations tools | Only when the whitelist names them — an omitted whitelist does not include them; see [Agent-ops tools](agent-ops-tools.md) |
 | `create_sub_agent`, `converse_with_agent`, `find_agents_by_capability`, `recruit_agent`, `teardown_agent` | Dynamic agents | Only under a governing group policy, even when the whitelist is omitted. `converse_with_agent` takes an `attachments` argument when [`documents.sharing.delegation`](#handing-files-to-a-delegated-agent) is on |
+| `delegate_to_group` | `delegateToGroup` — start another group's discussion and wait for its answer | Only under a governing group policy whose `dynamicAgents.enabled` and `allowDelegation` are on and whose `dynamicAgents.allowedGroupTargets` names at least one group, and only while one more nesting level fits `eddi.groups.max-depth`; takes an `attachments` argument under the same rule as `converse_with_agent`. See [Group Conversations](group-conversations.md#delegating-to-a-group-delegate_to_group) |
 
-An omitted whitelist therefore means the standard built-in tools plus user memory and recall, and also the artifact, group-task and handoff tools when their policy enables them (and dynamic-agent tools under a governing group policy); never the agent-operations tools. If you must exclude any of those, set an explicit whitelist. `listAttachments` and `readAttachment` are never gated by the whitelist or by `enableBuiltInTools`; see the [Attachments Guide](attachments-guide.md). Neither are `describeDocument`, `readDocumentUnit` and `extractDocumentImages`, which exist only with `documents.structure: ON_DEMAND` or `AUTO_EXPAND` and a stored PDF in the conversation (`extractDocumentImages` also needs `documents.images.mode`); see [Document Handover](document-handover.md).
+An omitted whitelist therefore means the standard built-in tools plus user memory and recall, and also the artifact, group-task and handoff tools when their policy enables them (and dynamic-agent tools under a governing group policy); never the agent-operations tools. If you must exclude any of those, set an explicit whitelist. `listAttachments` and `readAttachment` are never gated by the whitelist or by `enableBuiltInTools`; see the [Attachments Guide](attachments-guide.md). Neither are `describeDocument`, `readDocumentUnit` and `extractDocumentImages`, which exist only with `documents.structure: ON_DEMAND` or `AUTO_EXPAND` and a stored PDF in the conversation (`extractDocumentImages` also needs `documents.images.mode`, or `images.pageRender` or `tables.image` other than `NEVER`); see [Document Handover](document-handover.md).
 
 ### Tool response limits
 
@@ -1271,7 +1272,9 @@ marked required. They used to be described by their own names and all marked req
 download) reports the failure to the model as `Error: …` and the result is not cached. Any other
 unexpected exception inside a tool reaches the model only as
 `Error: tool '<name>' failed with an internal error (reference <id>)`; the full exception is in
-the server log under that reference, never in the transcript.
+the server log under that reference, never in the transcript. An MCP server's own error result
+(`isError: true`) is not such an exception: its text reaches the model, screened and wrapped like any
+tool result (see [MCP Client → What is governed](mcp-client.md#what-is-governed)).
 
 ### Tool Configuration (Server-Side)
 
@@ -1580,7 +1583,7 @@ A value substituted into `quickReplyExpressions` is data: `(`, `)` and `,` are r
 
 An LLM task can carry a `documents` block that says how the agent treats PDF documents: their structure, splitting them into chapters ("units"), handing files to other agents, a personal or team library, and documents too large to forward whole. It ships one capability at a time.
 
-**Available so far:** the delegation-sharing keys ([Handing files to a delegated agent](#handing-files-to-a-delegated-agent)), `structure` (`OFF`, `ON_DEMAND` or `AUTO_EXPAND`) with the `split.*` keys, which give the agent the document tools ([Document Handover](document-handover.md)), `unitForm`, the four `images.*` keys ([Images in a document's parts](#images-in-a-documents-parts)), and the personal library's `library.enabled`, `library.promote` and `library.scopes` (`self`, `global`) ([The personal library](document-handover.md#the-personal-library)). The block exists in full in the configuration model so that the shape is stable, but every other key is refused when the configuration is saved:
+**Available so far:** the delegation-sharing keys ([Handing files to a delegated agent](#handing-files-to-a-delegated-agent)), `structure` (`OFF`, `ON_DEMAND` or `AUTO_EXPAND`) with the `split.*` keys, which give the agent the document tools ([Document Handover](document-handover.md)), `unitForm`, the four `images.*` keys ([Images in a document's parts](#images-in-a-documents-parts)), the page-render keys `images.pageRender`, `images.renderDpi` and `tables.image` ([Document Handover](document-handover.md)), the table keys `tables.format` and `tables.maxInlineRows` ([Tables](document-handover.md#tables)), and the personal library's `library.enabled`, `library.promote`, `library.scopes` (`self`, `global`) and `library.retentionDays` ([The personal library](document-handover.md#the-personal-library)). The block exists in full in the configuration model so that the shape is stable, but every other key is refused when the configuration is saved:
 
 ```
 langchain.task[0].documents.sharing.handoff is not available in this version
@@ -1591,7 +1594,7 @@ An absent block, `{}` and empty nested blocks (`"split": {}`) are accepted and c
 How values resolve, once keys become available:
 
 - **Every key is optional.** Unset means the deployment default, `eddi.documents.defaults.<path>` (for example `eddi.documents.defaults.split.maxUnitTokens=8000`), and without one the built-in default.
-- **Operator bounds.** Some numbers (counts, bytes, depth, dollars) have an operator bound. A value above it is refused when the configuration is saved, with the bound named. A stored value above it (a bound tightened after the save) is clamped with a warning when the agent is deployed: a bound never un-deploys an agent.
+- **Operator bounds.** Some numbers (counts, bytes, depth, dollars) have an operator bound. A value above it is refused when the configuration is saved, with the bound named. A stored value above it (a bound tightened after the save) is clamped with a warning when the agent is deployed — the WARN names the LLM configuration (its id and version) and the task: a bound never un-deploys an agent.
 - **Stored keys that are not available do not stop a deploy.** Every save path — the REST API, JSON patch, ZIP import, agent setup and upgrade — refuses them, so they reach a stored configuration only by being written directly to the database or saved by a newer EDDI. At deploy such a key is ignored, and the deploy log names it at WARN.
 
 The full shape, with every key at its default — except `images.mode`, which is shown set: absent, the default, no image is taken from a document:
@@ -1619,19 +1622,29 @@ The full shape, with every key at its default — except `images.mode`, which is
 
 | Key | Available since |
 |---|---|
-| `sharing.delegation`, `sharing.maxFilesPerShare`, `sharing.maxSharesPerTurn`, `sharing.maxDepth` | 6.7.0 |
-| `structure` (`OFF`, `ON_DEMAND`), `split.strategy`, `split.pagesPerUnit`, `split.maxUnitTokens`, `split.minUnitTokens`, `split.maxUnits` | 6.7.0 |
-| `images.mode`, `images.maxPerUnit`, `images.maxEdgePx`, `images.minEdgePx` | 6.7.0 |
-| `structure` (`AUTO_EXPAND`), `unitForm` | 6.7.0 |
+| `sharing.delegation`, `sharing.maxFilesPerShare`, `sharing.maxSharesPerTurn`, `sharing.maxDepth` | 6.8.0 |
+| `structure` (`OFF`, `ON_DEMAND`), `split.strategy`, `split.pagesPerUnit`, `split.maxUnitTokens`, `split.minUnitTokens`, `split.maxUnits` | 6.8.0 |
+| `images.mode`, `images.maxPerUnit`, `images.maxEdgePx`, `images.minEdgePx` | 6.8.0 |
+| `structure` (`AUTO_EXPAND`), `unitForm` | 6.8.0 |
+| `images.pageRender`, `images.renderDpi`, `tables.image` | 6.8.0 |
+| `tables.format`, `tables.maxInlineRows` | 6.8.0 |
 | `library.enabled`, `library.promote` (`TOOL`, `NEVER`), `library.scopes` (`self`, `global`) | 6.8.0 |
+| `library.retentionDays` | 6.8.0 |
+| `large.thresholdPages`, `large.thresholdBytes`, `large.processOnUpload`, `large.onReady` (`NONE`, `NOTE`) | 6.8.0 |
+| `audio.extract`, `audio.maxFiles`, `audio.maxPerUnit`, `audio.maxDurationSeconds` | 6.8.0 |
+| `bridge` (`images`, `audio`, `maxCostPerTurn`) | 6.8.0 |
 
 ### Document tools (`structure: ON_DEMAND`)
 
-With `structure: ON_DEMAND` (or `AUTO_EXPAND`), and while the conversation holds a stored PDF, the agent gets two tools: `describeDocument(file)` lists the PDF's chapters (units) with their pages, and `readDocumentUnit(file, unit)` returns one unit's text and records the unit so that `converse_with_agent` can hand it on (`report.pdf#u3`). With `images.mode` set as well, a third, `extractDocumentImages(file, unitOrPages)`, records a unit's figures as files of the conversation, to hand on by name; the model does not see them in the same turn. The `split.*` keys say how a PDF is cut into units. Like `readAttachment`, the tools are not governed by `enableBuiltInTools` or the whitelist. See [Document Handover](document-handover.md).
+With `structure: ON_DEMAND` (or `AUTO_EXPAND`), and while the conversation holds a stored PDF, the agent gets two tools: `describeDocument(file)` lists the PDF's chapters (units) with their pages, and `readDocumentUnit(file, unit)` returns one unit's text and records the unit so that `converse_with_agent` can hand it on (`report.pdf#u3`). With `images.mode` set as well, or `images.pageRender` or `tables.image` other than `NEVER`, a third, `extractDocumentImages(file, unitOrPages)`, records a unit's figures as files of the conversation, to hand on by name; the model does not see them in the same turn. `exportTable(file, table, format)` stores one table (`t12.1`, or the table of page `p12`) as a CSV, JSON or Markdown file of the conversation ([Tables](document-handover.md#tables)). The `split.*` keys say how a PDF is cut into units. Like `readAttachment`, the tools are not governed by `enableBuiltInTools` or the whitelist. See [Document Handover](document-handover.md).
 
 ### How a part of a PDF reaches the model (`unitForm`, `AUTO_EXPAND`)
 
-A part of a PDF goes to a model that reads PDFs as a PDF of its pages, and otherwise as its text. With `images.mode` set, a model that reads no PDFs (or a part whose PDF is too large) gets the part's **text and figures in reading order** instead: one message whose contents alternate text and images, each figure announced with its caption; without vision, figures are named, not sent. `unitForm: BLOCKS` sends every part that way, whatever the model reads. `structure: AUTO_EXPAND` sends a whole PDF that cannot go natively as its units in that form, the first ones that fit and a note naming the rest. The figures are capped per part (`images.maxPerUnit`), per request and provider (`eddi.documents.max-images-per-request.<provider>`) and by the forward byte limits. A task with `maxContextTokens` set gets units no larger than it. See [Document Handover → How a part reaches the model](document-handover.md#how-a-part-reaches-the-model).
+A part of a PDF goes to a model that reads PDFs as a PDF of its pages, and otherwise as its text. With `images.mode` set, or `audio.extract` on, a model that reads no PDFs (or a part whose PDF is too large) gets the part's **text and figures in reading order** instead: one message whose contents alternate text and images, each figure announced with its caption; without vision, figures are named, not sent. `unitForm: BLOCKS` sends every part that way, whatever the model reads. `structure: AUTO_EXPAND` sends a whole PDF that cannot go natively as its units in that form, the first ones that fit and a note naming the rest. The figures are capped per part (`images.maxPerUnit`), per request and provider (`eddi.documents.max-images-per-request.<provider>`) and by the forward byte limits. With `audio.extract: true`, the audio files a PDF embeds join that form too: an audio part after its announcement (`[Audio 'x.mp3', 0:05]`) for a model that hears audio, the announcement alone (`…, not transcribed`) otherwise; only files that are audio by their own bytes are ever stored ([Embedded audio files](document-handover.md#embedded-audio-files)). With `bridge` naming a vision or transcription model, a model that cannot take the medium reads a description or a transcript in its place instead, cached on the file and charged to its owner ([The modality bridge](document-handover.md#the-modality-bridge)). A task with `maxContextTokens` set gets units no larger than it. See [Document Handover → How a part reaches the model](document-handover.md#how-a-part-reaches-the-model).
+
+### Large documents (`large.*`)
+
+A whole stored PDF that is too large to send reaches the model as a **card** — its name, size, pages, the state of its background reading, its outline and the document tools — and is never loaded: for every agent when the file is above `eddi.attachments.max-size-bytes` (an agent without the document tools gets a fixed note that names no tool), and for an agent with `structure` not `OFF` when it is over `large.thresholdPages` or `large.thresholdBytes` (80 pages, 10 MB; a designer may only lower them). `large.processOnUpload: true` starts the background reading on the first turn; otherwise the document tools start it on first use. `large.onReady: NOTE` (default) tells the next turn in one line when it is done; `NONE` does not; `CONTINUE` is refused at save. An agent that configured nothing sends an ordinary PDF as before. See [Document Handover → Large documents](document-handover.md#large-documents-cards-and-status).
 
 ### The personal library (`library.enabled`)
 
@@ -1656,10 +1669,12 @@ With `sharing.delegation: true`, `converse_with_agent` gains a fourth, optional 
 
 The three counts have operator bounds (`eddi.documents.sharing.*`, see the [configuration reference](configuration-reference.md#documents)); a higher value is refused at save. `sharing.delegation` is an extra switch on top of the delegation policy: delegation itself (`allowDelegation`, the allowed targets, depth and per-task limits) is unchanged, and refuses before anything is shared.
 
+In a group discussion, the same switch and limits also govern `shareWithGroup`, which a member is offered only when its group sets [`attachmentConfig.allowMemberSharing`](group-conversations.md#members-sharing-files-attachmentconfig) as well; its shares count against the same per-turn total.
+
 The rules the tool follows:
 
 - **The argument appears only when it can be used.** The four-argument tool is assembled when `sharing.delegation` is on, delegation is allowed, and the conversation's memory shows a stored file on this or an earlier turn; otherwise the tool and its specification are exactly the three-argument one. A turn without files never reads the attachment store.
-- **The model names files, never references.** Names resolve against the conversation's own files (owned or granted, minus files of a turn an input guardrail refused — including the current turn, when an earlier LLM task of it blocked the input or did not screen it; a redaction alone does not withhold the current turn's files), by exact name — a 1-based number is accepted as well, but `listAttachments` does not number its files, so use one only where a refusal for an ambiguous name offers it, with each candidate's type and size — as described in [Sharing between agents — the rule](attachments-guide.md#sharing-between-agents--the-rule). A name that matches nothing is `not found`, whether the file exists elsewhere or not.
+- **The model names files, never references.** Names resolve against the conversation's own files (owned or granted, minus files of a turn an input guardrail refused — including the current turn, when an earlier LLM task of it blocked the input or did not screen it; a redaction alone does not withhold the current turn's files), by exact name — a 1-based number is accepted as well — the number `listAttachments` shows, which tells two files of the same name apart (an exact name wins over a number: a file named `2` is selected by `2`, whatever stands second in the list); a refusal for an ambiguous name offers the numbers, with each candidate's type and size, or, when every candidate's number is itself the exact name of a file, asks to rename one — as described in [Sharing between agents — the rule](attachments-guide.md#sharing-between-agents--the-rule). A name that matches nothing is `not found`, whether the file exists elsewhere or not.
 - **Only to a conversation this one started.** Files go to the conversation the call starts, or to one this conversation started earlier with `converse_with_agent` (recorded on its own steps under `delegation:started` while `sharing.delegation` is on). Continuing any other conversation — even one of the same user — delivers the message but no file, and the result says why.
 - **The result says what happened**: which files were shared, which were refused and why, then the delegate's answer.
 - **Depth travels with the files** in the reserved context key `attachmentShareDepth`, and the hop limit with it in `attachmentShareDepthMax` (the sharing agent's effective `maxDepth`; the receiver takes the stricter of it and its own, and the strictest a conversation ever received), which clients cannot set ([reserved context keys](passing-context-information.md#reserved-context-keys)). An operator who lists it in `eddi.conversation.client-context.permitted-reserved-keys` lets clients reset it — the warning on that property applies.
@@ -1700,6 +1715,8 @@ A **caption** is the nearest line within half an inch below or above the image, 
 **When an image cannot be taken**, a placeholder stands where it would have been — `[Image on page 14 (Figure 3: Revenue) not included: …]` — saying why: a format that is not read (JPEG 2000, or JBIG2 other than generic-region coding), an image over the pixel or decode limits, the part's `maxPerUnit`, the document's image limit, the PDF's limit on derived files, or the owner's quota. The last three — an image decoded but not stored — are also returned for the turn's `attachments:errors`. Every reason except `maxPerUnit` is counted in `eddi_document_refused_total{reason}` ([metrics](metrics.md#attachment-metrics)); a part over its own limit is a choice of the agent, not a refusal.
 
 The operator sets defaults for these keys like any other (`eddi.documents.defaults.images.mode=EMBEDDED` turns images on for every agent that leaves the key unset) and caps images per document with `eddi.documents.images.max-per-document` ([configuration reference](configuration-reference.md#documents)).
+
+**Rendered pages, figures and tables.** `images.pageRender` (`NEVER` | `SCANNED` | `VECTOR` | `ALWAYS`), `images.renderDpi` (110, at most `eddi.documents.render.max-dpi`) and `tables.image` (`NEVER` | `LOW_CONFIDENCE` | `ALWAYS`) draw scanned pages, vector charts and ruled tables as images, at their reading position, for a model with vision. They work with or without `images.mode`. See [document-handover.md → Rendered pages, figures and tables](document-handover.md#rendered-pages-figures-and-tables).
 
 ## Conversation Window Management
 
@@ -2114,8 +2131,9 @@ turn 5 · 2026-11-24T20:05Z · get_api_parents_parentId_items {"search":"Onboard
 [end of retrieved context 3f9c2a7d41e0]
 ```
 
-The id (`3f9c2a7d41e0` here) is 12 random hex characters drawn afresh every time the block is built, as for any
-retrieved context; everything else in the block is the same on every build from the same stored traces.
+The id (`3f9c2a7d41e0` here) is a keyed hash of the block under a per-process secret key, as for any
+retrieved context, so the id is the same on every build from the same stored traces within one process (the block
+itself also carries the current turn number, so it is identical only while that number and the traces are unchanged); a restart draws a new key and so new ids.
 
 **Shape: off by absence.** Without `toolContext` the block is absent and nothing it adds changes the prompt, byte for byte (the one other prompt change in this release is the recall-advert fix below: a task with a rolling summary that is not offered `conversationRecall` no longer carries the advert line, with or without `toolContext`). A present object is
 on unless `"enabled": false`, and every field in it is a default: `"toolContext": {}` turns it on with
@@ -2806,9 +2824,10 @@ reset what a conversation has spent.
 
 #### Daily document spend ceilings
 
-Document work that runs **outside a conversation turn** — the background summary of a large
-document, and later the modality bridge — is not covered by the per-conversation ceiling above,
-because no turn pays for it. It is charged to the document's owner instead, and two operator
+Document work charged to a document's owner rather than to a conversation — the background
+summary of a large document, and the [modality bridge](document-handover.md#the-modality-bridge)
+(figure descriptions and audio transcripts for a model that cannot take the medium) — is not
+covered by the per-conversation ceiling above, because no conversation pays for it. It is charged to the document's owner instead, and two operator
 properties bound it per UTC day:
 
 | Property | Bounds |
@@ -2831,9 +2850,8 @@ the hold back once the work is charged. Every charge also reaches the tenant's m
 budget and the spend sinks as a `DOCUMENT` event ([model-pricing.md](model-pricing.md)).
 
 The day buckets are kept for `eddi.documents.spend.retention-days` (35) and erased with the user
-([GDPR](gdpr-compliance.md)); team buckets hold no user id. **Nothing charges these counters
-yet**: the summary job that does lands with large-document summaries, so in this version the
-properties can be set but have no effect.
+([GDPR](gdpr-compliance.md)); team buckets hold no user id. In this version the modality bridge
+is what charges these counters; the summary job lands with large-document summaries.
 
 #### Tool cache scoping
 

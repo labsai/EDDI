@@ -5,6 +5,7 @@
 package ai.labs.eddi.modules.ingestion.connector;
 
 import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 
 /**
@@ -72,6 +73,45 @@ public interface DiscoveryContext {
     void reportFailure(String documentId, String location, SourceError error);
 
     /**
+     * Records the cursor discovery would resume from if it stopped now — after a
+     * listing or change-feed page, once every document of that page has gone
+     * through {@link #accept}.
+     *
+     * <p>
+     * What makes a backfill larger than one run resumable: the next run starts from
+     * the last checkpoint instead of from the beginning. The framework stores it
+     * only while everything accepted for this partition so far is durably settled.
+     * Once a document could not be recorded (a transient failure, an embedding that
+     * did not land, a document deferred to the next run), the stored cursor stays
+     * where it was for the rest of the run, because a change feed never reports
+     * that document again. The next run replays from there; documents already
+     * ingested come back unchanged and cost no embedding.
+     *
+     * <p>
+     * Never call it with a cursor that covers documents not yet handed over. The
+     * value returned in {@link DiscoveryResult#nextCursor()} is a final checkpoint
+     * under the same rule. A preview stores nothing.
+     */
+    default void checkpoint(String cursor) {
+        // A framework that stores no cursors has nothing to do.
+    }
+
+    /**
+     * Whether the knowledge base holds anything this source ingested before,
+     * tombstoned documents included.
+     *
+     * <p>
+     * For a connector that can start a change feed "from now" instead of listing
+     * (Graph's {@code token=latest}). That is only safe for a source that never
+     * ingested anything. Once it has, a missing cursor means a reset, an expired
+     * token or a full resync, and starting from now would silently skip every
+     * change since the last good cursor.
+     */
+    default boolean hasIngestedDocuments() {
+        return true;
+    }
+
+    /**
      * Reports a document discovery found and deliberately did not hand over — a
      * format nothing can read, a name the source excludes, a file over the size
      * limit. Counted as skipped, not as failed: a drive full of images is not a
@@ -102,6 +142,91 @@ public interface DiscoveryContext {
      */
     default void recordResolvedScope(String resolvedScope) {
         // A framework that keeps no state resolves again on every run.
+    }
+
+    /**
+     * Whether this framework keeps a change-feed cursor for the source: a real run
+     * whose discovered documents go to a durable work queue. False for a preview,
+     * which writes nothing, and wherever a document could be processed in place — a
+     * cursor that moved past a document whose processing then failed would lose it.
+     * A connector with a change feed takes a starting point only when this is true.
+     */
+    default boolean keepsCursor() {
+        return false;
+    }
+
+    /**
+     * Makes everything accepted so far durable, then records {@code cursor} as the
+     * point the next discovery reads on from. Call it after the last document of a
+     * change-feed page has been accepted, never before: the cursor is the promise
+     * that nothing before it needs reading again.
+     *
+     * @return whether the cursor was recorded; false when this framework keeps
+     *         none, the run no longer owns the source, or another run moved the
+     *         cursor — then discovery should stop reading the feed
+     */
+    default boolean commitCursor(String cursor) {
+        return false;
+    }
+
+    /**
+     * Whether the framework holds anything for a document — vectors, or queued work
+     * — so a change feed's "it is gone" or "it left the scope" has something to
+     * remove. True when the framework cannot tell, which only costs a removal of
+     * nothing.
+     */
+    default boolean isKnown(String documentId) {
+        return true;
+    }
+
+    /**
+     * The folder chain a document was last listed under, as the connector handed it
+     * over in its citation; empty when none was recorded.
+     */
+    default Optional<String> folderChainOf(String documentId) {
+        return Optional.empty();
+    }
+
+    /**
+     * Documents recorded under a folder, with the folder chain each was listed
+     * under — for a change feed that reports a folder moved or removed but not the
+     * files below it. Paged by document id.
+     *
+     * @param afterDocumentId
+     *            null for the first page
+     */
+    default List<FolderMember> documentsUnderFolder(String folderId, String afterDocumentId, int limit) {
+        return List.of();
+    }
+
+    /**
+     * A document recorded under a folder, its folder chain, and whether the work it
+     * has queued is a deletion — a folder that comes back must list such members
+     * again, or the deletion lands.
+     */
+    record FolderMember(String documentId, String folderChain, boolean deletionPending) {
+
+        public FolderMember(String documentId, String folderChain) {
+            this(documentId, folderChain, false);
+        }
+    }
+
+    /**
+     * Whether a stored cursor exists that {@link #cursor()} withholds — every
+     * document must be embedded again — so the connector can say it reset the feed
+     * rather than started it.
+     */
+    default boolean cursorWithheld() {
+        return false;
+    }
+
+    /**
+     * Reports that the source's own API throttled discovery, with the provider's
+     * delay when it gave one: the run is reported throttled with a resume time, not
+     * failed. The default reports it as a failure of the source as a whole.
+     */
+    default void reportSourceThrottled(SourceError error) {
+        reportFailure(null, null, error);
     }
 
     /**

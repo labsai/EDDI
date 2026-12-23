@@ -593,6 +593,18 @@ public class MongoResourceStorage<T> implements IResourceStorage<T> {
     }
 
     @Override
+    public IResource<T> readFromPrimary(String id, Integer version) {
+        if (!isStorableId(id)) {
+            return null;
+        }
+        Document query = new Document(ID_FIELD, new ObjectId(id));
+        query.put(VERSION_FIELD, version);
+
+        Document document = currentCollection.withReadPreference(ReadPreference.primary()).find(query).first();
+        return document == null ? null : new Resource(document);
+    }
+
+    @Override
     public List<IResource<T>> readMany(List<IResourceStore.IResourceId> ids) {
         if (ids.isEmpty()) {
             return List.of();
@@ -789,6 +801,30 @@ public class MongoResourceStorage<T> implements IResourceStorage<T> {
         HistoryResource historyResource = checkInternalHistoryResource(history);
         Document row = historyResource.getMongoDocument();
         return historyCollection.replaceOne(Filters.eq(ID_FIELD, row.get(ID_FIELD)), row).getMatchedCount() > 0;
+    }
+
+    @Override
+    public boolean replaceIfUnchanged(IResource<T> replacement, IResource<T> expected) {
+        Document row = checkInternalResource(replacement).getMongoDocument();
+        Document read = checkInternalResource(expected).getMongoDocument();
+        return currentCollection.replaceOne(unchangedSince(read), row).getMatchedCount() > 0;
+    }
+
+    @Override
+    public boolean replaceHistoryIfUnchanged(IHistoryResource<T> history, IHistoryResource<T> expected) {
+        Document row = checkInternalHistoryResource(history).getMongoDocument();
+        Document read = checkInternalHistoryResource(expected).getMongoDocument();
+        return historyCollection.replaceOne(unchangedSince(read), row).getMatchedCount() > 0;
+    }
+
+    /**
+     * Matches the row only while the whole stored document equals {@code read}:
+     * every field, an added one included, and the deleted flag of a history row.
+     * {@code $literal}, so that no stored text is taken for an expression.
+     */
+    private static Bson unchangedSince(Document read) {
+        return Filters.and(Filters.eq(ID_FIELD, read.get(ID_FIELD)),
+                Filters.expr(new Document("$eq", List.of("$$ROOT", new Document("$literal", read)))));
     }
 
     private void durableInsertHistory(HistoryResource historyResource) {

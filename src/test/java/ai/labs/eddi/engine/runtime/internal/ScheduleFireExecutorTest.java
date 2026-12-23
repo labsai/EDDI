@@ -12,6 +12,8 @@ import ai.labs.eddi.engine.alerts.AlertSchedules;
 import ai.labs.eddi.engine.documents.job.DocumentJobSchedules;
 import ai.labs.eddi.engine.documents.job.DocumentJobStoreException;
 import ai.labs.eddi.engine.documents.job.DocumentJobSweeper;
+import ai.labs.eddi.engine.documents.library.DocumentLibraryReaper;
+import ai.labs.eddi.engine.documents.library.DocumentLibrarySchedules;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
@@ -48,6 +50,7 @@ import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.engine.model.InputData;
 import ai.labs.eddi.engine.model.TurnError;
 import ai.labs.eddi.modules.llm.tools.ToolCostTracker;
+import ai.labs.eddi.modules.llm.tools.impl.FollowUpTools;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -226,6 +229,32 @@ class ScheduleFireExecutorTest {
         verify(conversationService, never()).say(any(), any(), any(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
     }
 
+    @Test
+    void documentLibraryReapRunsAsASystemJobBeforeTheCreatorCheckAndLogsOnlyWhenItDidSomething() throws Exception {
+        DocumentLibraryReaper reaper = mock(DocumentLibraryReaper.class);
+        setField(executor, "documentLibraryReaper", reaper);
+        var schedule = new ScheduleConfiguration();
+        schedule.setId("document-library");
+        schedule.setName(DocumentLibrarySchedules.SCHEDULE_NAME);
+        schedule.setMetadata(DocumentLibrarySchedules.reaperMetadata());
+
+        when(reaper.reap()).thenReturn(new DocumentLibraryReaper.Result(0, 0, 0, 0));
+        ScheduleFireLog idle = executor.fire(schedule, "node-1", 1);
+        assertEquals(FireStatus.COMPLETED.name(), idle.status());
+        verify(scheduleStore, never()).logFire(any());
+
+        when(reaper.reap()).thenReturn(new DocumentLibraryReaper.Result(2, 1, 0, 0));
+        assertEquals(FireStatus.COMPLETED.name(), executor.fire(schedule, "node-1", 1).status());
+        verify(scheduleStore).logFire(any());
+
+        when(reaper.reap()).thenReturn(new DocumentLibraryReaper.Result(1, 0, 0, 1));
+        assertEquals(FireStatus.FAILED.name(), executor.fire(schedule, "node-1", 1).status(), "a failed deletion or step");
+
+        when(reaper.reap()).thenThrow(new IllegalStateException("db down"));
+        assertEquals(FireStatus.FAILED.name(), executor.fire(schedule, "node-1", 1).status());
+        verify(conversationService, never()).say(any(), any(), any(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+    }
+
     /**
      * The startup workflow of a conversation the fire starts runs under the fire's
      * allowance, and the turn gets only what is left of it — one budget, not two.
@@ -371,6 +400,129 @@ class ScheduleFireExecutorTest {
     void fire_gateWithoutTheTaint_isNotArmed() throws Exception {
         assertFalse(fireNewConversationWithMetadata(Map.of(EmailApprovalGate.SCHEDULE_METADATA_KEY, Map.of("policy", "everyTurn"))).getValue()
                 .containsKey(EmailApprovalGate.CONTEXT_KEY), "the gate is armed only for a tainted turn");
+    }
+
+    /**
+     * A schedule a mail-tainted request created over the API carries the
+     * fail-closed gate; its new conversation starts under exactly that gate.
+     */
+    @Test
+    void fire_apiCreatedTaintedSchedule_startsUnderTheFailClosedGate() throws Exception {
+        var startContext = fireNewConversationWithMetadata(
+                Map.of(TurnOrigin.CONTEXT_KEY, TurnOrigin.EMAIL, EmailApprovalGate.SCHEDULE_METADATA_KEY, EmailApprovalGate.failClosedCarried()));
+
+        @SuppressWarnings("unchecked")
+        Map<String, Object> gate = (Map<String, Object>) startContext.getValue().get(EmailApprovalGate.CONTEXT_KEY).getValue();
+        assertEquals("actions", gate.get("policy"));
+        assertEquals(List.of(), gate.get("readOnlyTools"));
+    }
+
+    /**
+     * A persistent schedule whose conversation was started before the schedule
+     * carried its gate (an edit by a tainted request gated it later): continuing
+     * that conversation would run the scheduled message under the conversation's
+     * gate - none. The fire starts a new conversation under the schedule's gate.
+     */
+    @Test
+    void fire_persistentConversationThatDoesNotRecordTheSchedulesGate_isReplacedByOneStartedUnderIt() throws Exception {
+        ArgumentCaptor<Map<String, Context>> startContext = firePersistentGated("conv-ungated", null);
+
+        @SuppressWarnings("unchecked")
+        Map<String, Object> gate = (Map<String, Object>) startContext.getValue().get(EmailApprovalGate.CONTEXT_KEY).getValue();
+        assertEquals("everyTurn", gate.get("policy"));
+        assertEquals(List.of("lookup"), gate.get("readOnlyTools"));
+        verify(scheduleStore).recordPersistentConversation("sched-pgate", "conv-new", schedule.getFireId());
+        verify(conversationService).say(any(), any(), eq("conv-new"), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+    }
+
+    /**
+     * A retry may not swap the conversation: an earlier attempt that timed out can
+     * still commit in the old one, and the occurrence key is scoped to one
+     * conversation, so a new one would run the input a second time.
+     */
+    @Test
+    void fire_retryOfAnOccurrence_neverReplacesTheConversationOnAGateMismatch() throws Exception {
+        firePersistentGated("conv-ungated", null, 2);
+
+        verify(conversationService, never()).startConversation(any(), any(), any(), any());
+        verify(conversationService, never()).say(any(), any(), any(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+    }
+
+    @Test
+    void fire_persistentConversationRecordingANoneGate_isReplacedToo() throws Exception {
+        firePersistentGated("conv-none", Map.of("policy", "none"));
+
+        verify(conversationService).say(any(), any(), eq("conv-new"), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+    }
+
+    @Test
+    void fire_persistentConversationRecordingTheSchedulesGate_isContinued() throws Exception {
+        firePersistentGated("conv-gated", Map.of("policy", "everyTurn", "readOnlyTools", List.of("lookup")));
+
+        verify(conversationService, never()).startConversation(any(), any(), any(), any());
+        verify(conversationService).say(any(), any(), eq("conv-gated"), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+    }
+
+    @Test
+    void recordsScheduleGate_onlyAnArmedGateOfATaintedScheduleThatIsNotABookersCheckBackNeedsRecording() {
+        var conversation = new ConversationMemorySnapshot();
+        Map<String, Object> gate = Map.of("policy", "actions", "readOnlyTools", List.of());
+        var schedule = makeCronSchedule("s", "persistent");
+
+        schedule.setMetadata(Map.of(EmailApprovalGate.SCHEDULE_METADATA_KEY, gate));
+        assertTrue(ScheduleFireExecutor.recordsScheduleGate(schedule, conversation), "untainted: the gate is not armed");
+        schedule.setMetadata(Map.of(TurnOrigin.CONTEXT_KEY, TurnOrigin.EMAIL, EmailApprovalGate.SCHEDULE_METADATA_KEY, Map.of("policy", "none")));
+        assertTrue(ScheduleFireExecutor.recordsScheduleGate(schedule, conversation), "an explicit none arms nothing");
+        schedule.setMetadata(Map.of(TurnOrigin.CONTEXT_KEY, TurnOrigin.EMAIL, EmailApprovalGate.SCHEDULE_METADATA_KEY, gate));
+        assertFalse(ScheduleFireExecutor.recordsScheduleGate(schedule, conversation));
+        schedule.setMetadata(Map.of(TurnOrigin.CONTEXT_KEY, TurnOrigin.EMAIL, EmailApprovalGate.SCHEDULE_METADATA_KEY, "garbage"));
+        assertFalse(ScheduleFireExecutor.recordsScheduleGate(schedule, conversation), "an unreadable gate is the fail-closed one");
+        conversation.setEmailApprovalGate(new HashMap<>(Map.of("policy", "actions", "readOnlyTools", List.of())));
+        assertTrue(ScheduleFireExecutor.recordsScheduleGate(schedule, conversation));
+
+        // A check-back continuing its booker's conversation: that conversation's own
+        // (latest mail's) gate governs, by design.
+        var checkBack = makeCronSchedule("cb", "persistent");
+        checkBack.setPersistentConversationId("conv-booker");
+        checkBack.setMetadata(Map.of(TurnOrigin.CONTEXT_KEY, TurnOrigin.EMAIL, EmailApprovalGate.SCHEDULE_METADATA_KEY, gate,
+                FollowUpTools.METADATA_TYPE_KEY, FollowUpTools.METADATA_TYPE_VALUE, "conversationId", "conv-booker"));
+        assertTrue(ScheduleFireExecutor.recordsScheduleGate(checkBack, new ConversationMemorySnapshot()));
+    }
+
+    private ScheduleConfiguration schedule;
+
+    private ArgumentCaptor<Map<String, Context>> firePersistentGated(String conversationId, Map<String, Object> recorded) throws Exception {
+        return firePersistentGated(conversationId, recorded, 1);
+    }
+
+    private ArgumentCaptor<Map<String, Context>> firePersistentGated(String conversationId, Map<String, Object> recorded, int attempt)
+            throws Exception {
+        schedule = makeCronSchedule("sched-pgate", "persistent");
+        schedule.setPersistentConversationId(conversationId);
+        schedule.setMetadata(new HashMap<>(Map.of(TurnOrigin.CONTEXT_KEY, TurnOrigin.EMAIL, EmailApprovalGate.SCHEDULE_METADATA_KEY,
+                Map.of("policy", "everyTurn", "readOnlyTools", List.of("lookup")))));
+        var existing = new ConversationMemorySnapshot();
+        existing.setConversationId(conversationId);
+        existing.setAgentId("agent-1");
+        existing.setConversationState(ConversationState.READY);
+        existing.getConversationSteps().add(new ConversationMemorySnapshot.ConversationStepSnapshot());
+        existing.setEmailApprovalGate(recorded == null ? null : new HashMap<>(recorded));
+        when(conversationMemoryStore.loadConversationMemorySnapshot(conversationId)).thenReturn(existing);
+        when(conversationService.startConversation(any(), eq("agent-1"), eq("system:scheduler"), any()))
+                .thenReturn(new IConversationService.ConversationResult("conv-new", null));
+        var done = new SimpleConversationMemorySnapshot();
+        done.setConversationState(ConversationState.READY);
+        doAnswer(inv -> {
+            ((IConversationService.ConversationResponseHandler) inv.getArgument(8)).onComplete(done);
+            return null;
+        }).when(conversationService).say(any(), any(), any(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+
+        executor.fire(schedule, "instance-1", attempt);
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, Context>> startContext = ArgumentCaptor.forClass(Map.class);
+        verify(conversationService, atMost(1)).startConversation(any(), eq("agent-1"), eq("system:scheduler"), startContext.capture());
+        return startContext;
     }
 
     @Test

@@ -17,6 +17,7 @@ import ai.labs.eddi.engine.mail.MailLimits;
 import ai.labs.eddi.engine.mail.MailSendException;
 import ai.labs.eddi.engine.mail.MimeMessageParser;
 import ai.labs.eddi.engine.mail.SenderAuthenticator;
+import ai.labs.eddi.engine.mail.SmimeIdentity;
 import ai.labs.eddi.engine.mail.SmimeSigner;
 import ai.labs.eddi.engine.mail.SmimeTestCertificates;
 import ai.labs.eddi.integrations.email.EmailInboundProcessor.Disposition;
@@ -45,6 +46,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.security.cert.X509Certificate;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -87,6 +89,7 @@ class EmailSelfTestTest {
     static final class RecordingTransport implements MailTransport {
         final List<byte[]> sent = new ArrayList<>();
         MailSendException failure;
+        RuntimeException crash;
 
         @Override
         public String id() {
@@ -102,6 +105,9 @@ class EmailSelfTestTest {
         public Sent sendSelfTest(String integrationId, EmailChannelSettings settings, byte[] mime) throws MailSendException {
             if (failure != null) {
                 throw failure;
+            }
+            if (crash != null) {
+                throw crash;
             }
             sent.add(mime);
             return new Sent("250 ok", false);
@@ -235,6 +241,18 @@ class EmailSelfTestTest {
             var result = selfTest.start(INTEGRATION, settings(WITH_SMTP));
             assertEquals(EmailSelfTestResult.SEND_FAILED, result.status());
             assertTrue(result.findings().get(0).text().contains("rejected the SMTP credential"));
+        }
+
+        @Test
+        @DisplayName("an unexpected failure ends the row FAILED instead of leaving it PENDING for the retention")
+        void unexpectedFailure() {
+            transport.crash = new IllegalStateException("vault down: secret detail");
+            var result = selfTest.start(INTEGRATION, settings(WITH_SMTP));
+            assertEquals(EmailSelfTestResult.SEND_FAILED, result.status());
+            assertFalse(result.findings().get(0).text().contains("secret detail"), "no exception text reaches the caller");
+            var row = ledger.findByIdempotencyKey("self-test:" + EmailSelfTest.hash(result.token())).orElseThrow();
+            assertEquals(State.FAILED, row.state());
+            assertEquals(0, ledger.countPending(), "nothing left counted as pending");
         }
     }
 
@@ -467,6 +485,20 @@ class EmailSelfTestTest {
                     .anyMatch(f -> f.code().equals("smime.untrusted-root") && f.level().equals("warning")));
             var other = SmimeTestCertificates.issue(SmimeTestCertificates.Leaf.valid("ceo@contoso.com"));
             assertEquals("wrong_signer", selfTest.evaluate(settings(WITH_SMTP), SmimeSigner.sign(mail, other.identity()), null, now).smime());
+        }
+
+        @Test
+        @DisplayName("a returned signature carrying more certificates than a signing connection may hold is not walked: chain_broken")
+        void tooManyCarriedCertificates() throws Exception {
+            var issued = SmimeTestCertificates.issue(SmimeTestCertificates.Leaf.valid(ADDRESS));
+            List<X509Certificate> carried = new ArrayList<>(issued.chain());
+            assertEquals("verified_untrusted_root",
+                    EmailSelfTest.trust(new SmimeSigner.VerificationResult(SmimeSigner.Verification.VERIFIED, List.of(ADDRESS), carried), now));
+            while (carried.size() <= SmimeIdentity.MAX_CERTIFICATES) {
+                carried.add(issued.chain().getLast());
+            }
+            assertEquals("chain_broken",
+                    EmailSelfTest.trust(new SmimeSigner.VerificationResult(SmimeSigner.Verification.VERIFIED, List.of(ADDRESS), carried), now));
         }
 
         @Test

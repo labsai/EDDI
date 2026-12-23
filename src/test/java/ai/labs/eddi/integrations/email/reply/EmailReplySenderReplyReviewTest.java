@@ -438,6 +438,44 @@ class EmailReplySenderReplyReviewTest {
         assertTrue(EmailReplySender.mayCarryAgentText(settings(), inbound(), output(DRAFT, mail())), "without a review it does");
     }
 
+    /**
+     * The approval gate held a new conversation before CONVERSATION_START. The
+     * approved start turn wrote some text and paused on a tool call. The start step
+     * carries the held mail but is never armed for reply review, and under
+     * firstContact the current settings do not ask for a review by themselves:
+     * whether the mail is a first contact is decided when its own turn runs. The
+     * notices used to mail the start turn's text unreviewed.
+     */
+    @Test
+    @DisplayName("under firstContact, the pause and resume notices of a held conversation start carry no agent text")
+    void heldStartNoticesCarryNoAgentTextUnderFirstContact() throws Exception {
+        var configuration = new ChannelIntegrationConfiguration();
+        configuration.setChannelType("email");
+        configuration.setPlatformConfig(new HashMap<>(conversationConfig(Map.of())));
+        EmailChannelSettings firstContact = reviewSettings(EmailControl.ReplyReview.FIRST_CONTACT);
+        when(directory.find(INTEGRATION)).thenReturn(Optional.of(new EmailIntegration(INTEGRATION, configuration, firstContact)));
+        String startText = "Hello, I am checking your refund.";
+
+        // The start step: no input, and the held mail in its context.
+        conversation(ConversationState.AWAITING_HUMAN, output(startText, mail()));
+        assertTrue(sender.onPauseCommitted(CONVERSATION, "1762077600000", NOW).isPresent());
+        conversation(ConversationState.READY, output(startText, mail()));
+        assertTrue(sender.onResumeCompleted(CONVERSATION, HitlVerdict.APPROVED, NOW).isPresent());
+
+        assertEquals(2, transport.messages.size());
+        assertTrue(sentText(0).contains("waiting for a person to approve"), sentText(0));
+        for (int i = 0; i < 2; i++) {
+            assertFalse(sentText(i).contains(startText), "no unreviewed agent text: " + sentText(i));
+        }
+        // The mail's own turn is not a start step: under firstContact it is armed when
+        // it is a first contact, and carries its text when it is not.
+        ConversationOutput ownTurn = output(DRAFT, mail());
+        ownTurn.put("input", "Where is my refund?");
+        assertTrue(EmailReplySender.mayCarryAgentText(firstContact, inbound(), List.of(output("Hello.", null), ownTurn), 1));
+        // Without a reply review the notice of a held start carries the output so far.
+        assertTrue(EmailReplySender.mayCarryAgentText(settings(), inbound(), List.of(output(startText, mail())), 0));
+    }
+
     @Test
     @DisplayName("an approved reply whose resume event was missed is recovered from the conversation, once")
     void approvedReplyRecovered() throws Exception {

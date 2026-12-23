@@ -47,7 +47,30 @@ public final class ApprovedCallScope {
      * conversation, and whether a person (not a timeout or another automated
      * decider) approved it.
      */
-    private record Binding(Protection protection, String conversationId, MandatoryApprovalAttribution attribution, boolean byPerson) {
+    private record Binding(Protection protection, String conversationId, MandatoryApprovalAttribution attribution, boolean byPerson,
+            ApprovedCall call) {
+    }
+
+    /**
+     * The one call a person approved, as the pause recorded it — so a tool that
+     * binds its approval to its own request (email send-out, email plan v3 §10.3)
+     * can check that what runs is what was approved.
+     *
+     * @param toolName
+     *            the approved call's tool
+     * @param callId
+     *            its call id
+     * @param approvedArguments
+     *            the arguments the approver was shown (before any amendment)
+     * @param requestFingerprint
+     *            the fingerprint pinned at gate time, or {@code null} when the call
+     *            was not pinned
+     * @param amended
+     *            whether the approver amended the arguments; the call then runs
+     *            with the amended ones
+     */
+    public record ApprovedCall(String toolName, String callId, String approvedArguments, String requestFingerprint, boolean amended) {
+
     }
 
     private static final ThreadLocal<Binding> ACTING_AGENT = new ThreadLocal<>();
@@ -105,7 +128,7 @@ public final class ApprovedCallScope {
      * {@code conversationId} — the conversation the approved call runs in.
      */
     public static <T> T run(Protection protection, String conversationId, Supplier<T> work) {
-        return run(protection, conversationId, null, work);
+        return run(protection, conversationId, (MandatoryApprovalAttribution) null, work);
     }
 
     /**
@@ -114,7 +137,7 @@ public final class ApprovedCallScope {
      * no mandatory rule gated.
      */
     public static <T> T run(Protection protection, String conversationId, MandatoryApprovalAttribution attribution, Supplier<T> work) {
-        return run(protection, conversationId, attribution, true, work);
+        return run(protection, conversationId, attribution, null, true, work);
     }
 
     /**
@@ -126,8 +149,20 @@ public final class ApprovedCallScope {
      */
     public static <T> T run(Protection protection, String conversationId, MandatoryApprovalAttribution attribution, boolean byPerson,
                             Supplier<T> work) {
+        return run(protection, conversationId, attribution, null, byPerson, work);
+    }
+
+    /**
+     * As
+     * {@link #run(Protection, String, MandatoryApprovalAttribution, boolean, Supplier)},
+     * also naming the approved call itself ({@link #approvedCall}) — so a tool that
+     * binds its approval to its own request can check what runs is what was
+     * approved.
+     */
+    public static <T> T run(Protection protection, String conversationId, MandatoryApprovalAttribution attribution, ApprovedCall call,
+                            boolean byPerson, Supplier<T> work) {
         Binding previous = ACTING_AGENT.get();
-        ACTING_AGENT.set(new Binding(protection == null ? Protection.ofAgent(null) : protection, conversationId, attribution, byPerson));
+        ACTING_AGENT.set(new Binding(protection == null ? Protection.ofAgent(null) : protection, conversationId, attribution, byPerson, call));
         try {
             return work.get();
         } finally {
@@ -184,6 +219,24 @@ public final class ApprovedCallScope {
     public static boolean isApprovedByPerson() {
         Binding binding = ACTING_AGENT.get();
         return binding != null && binding.byPerson();
+    }
+
+    /**
+     * The approved call executing on this thread for conversation
+     * {@code conversationId}, or {@code null}: none, or one of another conversation
+     * (a conversation the approved call runs inline never borrows its approval).
+     */
+    public static ApprovedCall approvedCall(String conversationId) {
+        Binding binding = ACTING_AGENT.get();
+        if (binding == null || !binding.byPerson() || binding.call() == null || conversationId == null
+                || !conversationId.equals(binding.conversationId())) {
+            return null;
+        }
+        Executing executing = EXECUTING_CONVERSATION.get();
+        if (executing != null && !conversationId.equals(executing.conversationId())) {
+            return null;
+        }
+        return binding.call();
     }
 
     /**

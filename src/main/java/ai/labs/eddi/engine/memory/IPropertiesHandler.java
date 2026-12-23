@@ -52,6 +52,18 @@ public interface IPropertiesHandler {
     String getUserId();
 
     /**
+     * Whether this conversation's user may have a document library
+     * ({@code LibraryIdentity}: verified, or self-asserted only where the operator
+     * allows it), so that {@code Conversation.init} may recall the library's memory
+     * cards. Decided where the conversation starts, from the principal that starts
+     * it: the memory carries no provenance yet while {@code init} runs.
+     * {@code false} by default: no cards.
+     */
+    default boolean isLibraryUser() {
+        return false;
+    }
+
+    /**
      * Attachment blob store, used at conversation init to resolve server-side
      * metadata for {@code storageRef}-only attachment references. {@code null} when
      * no store is configured.

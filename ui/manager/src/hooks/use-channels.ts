@@ -18,12 +18,23 @@ import {
   decideHeldEmail,
   type HeldEmailDecision,
   type HeldEmailQueue,
+  getEmailSendOut,
+  getEmailPolicy,
+  updateEmailSendOut,
   type ChannelIntegrationConfiguration,
+  type EmailSendOutChange,
   type EmailSenderChange,
   type EmailRolesChange,
 } from "@/lib/api/channels";
 
 const CHANNELS_KEY = ["channels"] as const;
+
+/**
+ * The key of every mutation that writes a new version of an integration (a save,
+ * a targeted email edit): the Mail control tab disables its other sections while
+ * one is in flight, so a second apply cannot 409 against the first.
+ */
+export const CHANNEL_WRITE_KEY = ["channels", "write"] as const;
 
 // ─── Channel Config Hooks ────────────────────────────────────────
 
@@ -91,6 +102,7 @@ export function useCreateChannel() {
 export function useUpdateChannel() {
   const queryClient = useQueryClient();
   return useMutation({
+    mutationKey: CHANNEL_WRITE_KEY,
     mutationFn: ({
       id,
       version,
@@ -186,6 +198,43 @@ export function useEmailRoles(id: string, enabled = true) {
   });
 }
 
+// ─── Email policy summary ────────────────────────────────────────
+
+/**
+ * The plain-words policy of an email integration. Keyed on the version the
+ * page shows, so a section that stores a new version also refreshes the
+ * summary (and the channel-store invalidation after every write covers the rest).
+ */
+export function useEmailPolicy(id: string, version: number | undefined, enabled = true) {
+  return useQuery({
+    queryKey: [...CHANNELS_KEY, id, "email-policy", version],
+    queryFn: () => getEmailPolicy(id),
+    enabled: !!id && enabled,
+  });
+}
+
+// ─── Email send-out ──────────────────────────────────────────────
+
+export function useEmailSendOut(id: string, enabled = true) {
+  return useQuery({
+    queryKey: [...CHANNELS_KEY, id, "email-send-out"],
+    queryFn: () => getEmailSendOut(id),
+    enabled: !!id && enabled,
+  });
+}
+
+/** A targeted send-out change: a new version of the integration, as for the roles. */
+export function useUpdateEmailSendOut() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationKey: CHANNEL_WRITE_KEY,
+    mutationFn: ({ id, change }: { id: string; change: EmailSendOutChange }) => updateEmailSendOut(id, change),
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: CHANNELS_KEY });
+    },
+  });
+}
+
 /**
  * A targeted sender-role change: a new version of the integration, so every
  * channel query is stale afterwards (as for the sender lists).
@@ -193,6 +242,7 @@ export function useEmailRoles(id: string, enabled = true) {
 export function useUpdateEmailRoles() {
   const queryClient = useQueryClient();
   return useMutation({
+    mutationKey: CHANNEL_WRITE_KEY,
     mutationFn: ({ id, change }: { id: string; change: EmailRolesChange }) => updateEmailRoles(id, change),
     onSettled: () => {
       queryClient.invalidateQueries({ queryKey: CHANNELS_KEY });

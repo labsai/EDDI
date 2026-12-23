@@ -5,6 +5,8 @@
 package ai.labs.eddi.modules.llm.tools;
 
 import java.util.concurrent.atomic.AtomicReference;
+import ai.labs.eddi.engine.model.Context;
+import ai.labs.eddi.engine.a2a.A2AConversations;
 import ai.labs.eddi.configs.changes.ConfigChangeContext;
 import ai.labs.eddi.configs.changes.ChangeOrigin;
 import ai.labs.eddi.configs.changes.ChangeContext;
@@ -118,6 +120,24 @@ class CreateSubAgentToolHitlTest {
     private CreateSubAgentTool budgeted(RecordingBudget budget) {
         return new CreateSubAgentTool(agentSetupService, conversationService, "parent-1", "user-1", config, new ArrayList<>(),
                 new HashSet<>(), null, null, budget);
+    }
+
+    @Test
+    void subAgentOfAPeerConversationIsStartedAsAPeerConversation() throws Exception {
+        tool.markPeerOrigin(() -> true);
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, Context>> context = ArgumentCaptor.forClass(Map.class);
+
+        doAnswer(invocation -> {
+            ConversationResponseHandler handler = invocation.getArgument(8);
+            handler.onComplete(new SimpleConversationMemorySnapshot());
+            return null;
+        }).when(conversationService).say(any(), eq("sub-1"), eq("conv-init"), any(), any(), any(), any(), anyBoolean(), any());
+
+        tool.createSubAgent("helper", "You help.", null, null, "bootstrap context", false);
+
+        verify(conversationService).startConversation(any(), eq("sub-1"), any(), context.capture());
+        assertTrue(context.getValue().containsKey(A2AConversations.CONTEXT_PEER), context.getValue().keySet().toString());
     }
 
     @Test

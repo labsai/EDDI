@@ -17,6 +17,7 @@ import ai.labs.eddi.engine.mail.MessageIds;
 import ai.labs.eddi.engine.mail.OutboundMail;
 import ai.labs.eddi.engine.mail.PlainTextMailRenderer;
 import ai.labs.eddi.engine.mail.SmimeCertificateCheck;
+import ai.labs.eddi.engine.mail.SmimeIdentity;
 import ai.labs.eddi.engine.mail.SmimeSigner;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.Direction;
@@ -197,6 +198,14 @@ public class EmailSelfTest {
             metrics.selfTest(e.getCategory() == MailSendException.Category.SIGNING ? "held" : "failed", false);
             LOGGER.warnf("Email integration %s: self-test %s could not be sent: %s", sanitize(integrationId), row.id(), e.getCategory());
             return EmailSelfTestResult.sendFailed(token, e.getCategory().name().toLowerCase(Locale.ROOT), truncate(e.getMessage()));
+        } catch (RuntimeException e) {
+            // Nothing sweeps a self-test row: one left PENDING would stay until
+            // retention, counted by the pending-rows gauge. Its text is not shown.
+            ledger.complete(row.id(), row.claimToken(), State.FAILED, null, "unexpected: " + e.getClass().getSimpleName(), false, now);
+            metrics.selfTest("failed", false);
+            LOGGER.warnf(e, "Email integration %s: self-test %s failed unexpectedly", sanitize(integrationId), row.id());
+            return EmailSelfTestResult.sendFailed(token, "unexpected", "an internal error (" + e.getClass().getSimpleName()
+                    + "); see the server log");
         }
     }
 
@@ -226,7 +235,7 @@ public class EmailSelfTest {
     /** The idempotency-key prefix of a slot row. */
     static final String SLOT_PREFIX = "self-test-slot:";
     /** The {@code sourceRef} of a slot row (a test row holds a token hash). */
-    static final String SLOT_SOURCE = "slot";
+    static final String SLOT_SOURCE = IEmailMessageLedger.SELF_TEST_SLOT_SOURCE;
 
     /** The test mail, with the token in its header (never in its body). */
     static byte[] render(EmailChannelSettings settings, String messageId, String token, Instant now) {
@@ -352,7 +361,10 @@ public class EmailSelfTest {
      * {@code chain_broken}.
      */
     static String trust(SmimeSigner.VerificationResult smime, Instant now) {
-        if (smime.certificates().isEmpty()) {
+        if (smime.certificates().isEmpty() || smime.certificates().size() > SmimeIdentity.MAX_CERTIFICATES) {
+            // More than a signing connection may hold: not walked. The chain search
+            // tries every candidate issuer, so a returned mail carrying hundreds of
+            // crafted CA certificates would keep the poll thread busy.
             return "chain_broken";
         }
         SmimeCertificateCheck.Chain chain = SmimeCertificateCheck.chainOf(smime.certificates(), now);

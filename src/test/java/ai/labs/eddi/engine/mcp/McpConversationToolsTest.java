@@ -33,6 +33,7 @@ import ai.labs.eddi.engine.runtime.BoundedLogStore;
 import ai.labs.eddi.engine.runtime.client.factory.IRestInterfaceFactory;
 import ai.labs.eddi.engine.triggermanagement.model.UserConversation;
 import java.util.LinkedHashMap;
+import ai.labs.eddi.secrets.SecretResolver;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -161,6 +162,19 @@ class McpConversationToolsTest {
     }
 
     // --- createConversation ---
+
+    @Test
+    void createConversation_unwrappedVaultRefusal_isNotEchoed() throws Exception {
+        var refusal = new SecretResolver.MisconfiguredVaultReferenceException("API call 'weather': header references ${vault:acme/api-key}",
+                new IllegalStateException("x"));
+        when(conversationService.startConversation(any(), any(), any(), any())).thenThrow(refusal);
+
+        String result = tools.createConversation(AGENT_ID, "production");
+
+        assertTrue(result.contains("configuration cannot run"), result);
+        assertFalse(result.contains("vault:"), result);
+        assertFalse(result.contains("weather"), result);
+    }
 
     @Test
     void createConversation_returnsConversationId() throws Exception {

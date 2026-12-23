@@ -1,0 +1,1 @@
+Knows that agent signing keys can be superseded as well as revoked, the ML-DSA signature algorithms and the minimum signature algorithm floor, and the symptoms of a key below the floor.

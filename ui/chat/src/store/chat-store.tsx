@@ -37,8 +37,8 @@ import {
   type ConversationAction,
 } from "@eddi/conversation";
 import type { ChatConfig } from "@/types";
-import { agentAppearanceLayer, brandConfigLayer } from "@/api/brand";
-import type { RatingProfile } from "@eddi/core";
+import { brandConfigLayer } from "@/api/brand";
+import type { AgentAppearance, RatingProfile } from "@eddi/core";
 import { t } from "@/i18n";
 
 /* ─── State ───────────────────────────────────── */
@@ -46,6 +46,15 @@ import { t } from "@/i18n";
 /** What the widget keeps beside the conversation. */
 export interface ChatHostState {
   agentName: string | null;
+  /**
+   * The agent's own presentation from its profile (`appearance`), or null
+   * before the profile answered and for an agent that sets none. Kept apart
+   * from `config`: it ranks below the embedder's config and the URL, which
+   * were applied before it arrived (precedence in src/api/brand.ts).
+   */
+  agentAppearance: AgentAppearance | null;
+  /** Whether the embedder's config or the URL set the accent: then the agent's accent does not apply. */
+  accentOverridden: boolean;
   /**
    * Shown before the first message when the agent's maintainers may read this
    * conversation. Null when they may not.
@@ -95,6 +104,8 @@ const defaultConfig: ChatConfig = {
 export const initialState: ChatState = {
   ...initialConversationState,
   agentName: null,
+  agentAppearance: null,
+  accentOverridden: false,
   reviewNotice: null,
   ratingProfile: null,
   config: defaultConfig,
@@ -104,6 +115,7 @@ export const initialState: ChatState = {
 
 type HostAction =
   | { type: "SET_AGENT_NAME"; name: string | null }
+  | { type: "SET_AGENT_APPEARANCE"; appearance: AgentAppearance | null }
   | { type: "SET_REVIEW_NOTICE"; notice: string | null }
   | { type: "SET_RATING_PROFILE"; profile: RatingProfile | null }
   | { type: "SET_CONFIG"; config: Partial<ChatConfig> };
@@ -114,12 +126,19 @@ function hostReducer<S extends ChatHostState>(state: S, action: HostAction): S {
   switch (action.type) {
     case "SET_AGENT_NAME":
       return { ...state, agentName: action.name };
+    case "SET_AGENT_APPEARANCE":
+      return { ...state, agentAppearance: action.appearance };
     case "SET_REVIEW_NOTICE":
       return { ...state, reviewNotice: action.notice };
     case "SET_RATING_PROFILE":
       return { ...state, ratingProfile: action.profile };
     case "SET_CONFIG":
-      return { ...state, config: { ...state.config, ...action.config } };
+      // SET_CONFIG carries the URL's parameters: an accent there outranks the agent's.
+      return {
+        ...state,
+        config: { ...state.config, ...action.config },
+        accentOverridden: state.accentOverridden || !!action.config.accentColor,
+      };
     default:
       return state;
   }
@@ -165,14 +184,17 @@ export function ChatProvider({
       }),
   );
   const conversation = useAgentConversation(controller);
-  // Lowest to highest: built-in defaults, the deployment brand, the agent's
-  // appearance (a seam, empty today), the embedder's config. URL parameters
-  // come last, dispatched by ChatWidget on mount. Computed once, at mount.
+  // Lowest to highest: built-in defaults, the deployment brand, the embedder's
+  // config. URL parameters come last, dispatched by ChatWidget on mount.
+  // Computed once, at mount. The agent's appearance (between the brand and the
+  // embedder) arrives later with its profile and is kept in `agentAppearance`.
   const [host, hostDispatch] = useReducer(hostReducer<ChatHostState>, config, (embedderConfig) => ({
     agentName: null,
+    agentAppearance: null,
+    accentOverridden: !!embedderConfig?.accentColor,
     reviewNotice: null,
     ratingProfile: null,
-    config: { ...defaultConfig, ...brandConfigLayer(), ...agentAppearanceLayer(), ...embedderConfig },
+    config: { ...defaultConfig, ...brandConfigLayer(), ...embedderConfig },
   }));
   const state = useMemo<ChatState>(() => ({ ...conversation, ...host }), [conversation, host]);
   const dispatch = useCallback<Dispatch<ChatAction>>(

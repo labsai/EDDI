@@ -99,7 +99,8 @@ describe("email channel rules", () => {
   });
 
   it("always writes the transport and a mode, trigger unless conversation is chosen", () => {
-    expect(initialEmailPlatformConfig()).toEqual({ mode: "trigger", actWhen: "addressed", transport: "imap" });
+    // actWhen is not preselected: "addressed" depends on the sender's provider signing To.
+    expect(initialEmailPlatformConfig()).toEqual({ mode: "trigger", transport: "imap" });
     // A transport the Manager does not know is written as IMAP; "graph" is kept (email-channel-graph.test.ts).
     expect(withEmailFixedKeys({ ...VALID, transport: "pop3" })).toEqual({ ...VALID, mode: "trigger", ...EMAIL_FIXED_KEYS });
     expect(withEmailFixedKeys({ ...VALID, mode: "whatever" }).mode).toBe("trigger");
@@ -107,9 +108,25 @@ describe("email channel rules", () => {
   });
 
   it("drops the other mode's keys, so the backend never refuses a hidden value", () => {
-    const trigger = withEmailFixedKeys({ ...VALID, smtpHost: "smtp.example.com", aiDisclosure: "", correlateThreads: "true" });
-    // smtpHost is a common key now: trigger mode keeps it for the self-test.
-    expect(trigger).toEqual({ ...VALID, mode: "trigger", transport: "imap", smtpHost: "smtp.example.com", correlateThreads: "true" });
+    const trigger = withEmailFixedKeys({
+      ...VALID,
+      smtpHost: "smtp.example.com",
+      smtpPort: "465",
+      fromName: "Invoices",
+      aiDisclosure: "",
+      replyTemplate: "{output}",
+      correlateThreads: "true",
+    });
+    // The relay stays: a trigger integration sends its self-test through it.
+    expect(trigger).toEqual({
+      ...VALID,
+      mode: "trigger",
+      transport: "imap",
+      smtpHost: "smtp.example.com",
+      smtpPort: "465",
+      fromName: "Invoices",
+      correlateThreads: "true",
+    });
     const conversation = withEmailFixedKeys({
       ...VALID,
       mode: "conversation",
@@ -247,8 +264,27 @@ describe("email addressing rules", () => {
     expect(emailTargetProblems([{ allowedSenders: ["supplier.com"] }], pc)).toEqual(["targetAllowedSendersInvalid"]);
   });
 
+  it("checks the targets' consultable lists as the backend does", () => {
+    const finance = { name: "finance", type: "AGENT", targetId: "a1", consultable: ["Legal"] };
+    const legal = { name: "legal", type: "AGENT", targetId: "a2" };
+    const panel = { name: "panel", type: "GROUP", targetId: "g1" };
+    expect(emailTargetProblems([finance, legal], VALID)).toEqual([]);
+    expect(emailTargetProblems([{ ...finance, consultable: ["hr"] }, legal], VALID)).toEqual(["consultableUnknown"]);
+    expect(emailTargetProblems([{ ...finance, consultable: ["twin"] }, { name: "twin", type: "AGENT", targetId: "a1" }], VALID)).toEqual([
+      "consultableSelf",
+    ]);
+    expect(emailTargetProblems([{ ...finance, consultable: ["panel"] }, panel], VALID)).toEqual(["consultableNotAgent"]);
+    expect(emailTargetProblems([{ ...panel, consultable: ["legal"] }, legal], VALID)).toEqual(["consultableNotAgent"]);
+    expect(emailTargetProblems([{ ...finance, consultable: Array.from({ length: 11 }, () => "legal") }, legal], VALID)).toEqual([
+      "consultableTooMany",
+      "consultableDuplicate",
+    ]);
+    expect(emailTargetProblems([{ ...finance, consultable: ["legal", "LEGAL"] }, legal], VALID)).toEqual(["consultableDuplicate"]);
+    expect(emailTargetProblems([finance, { ...legal, observeMode: true }], VALID)).toEqual(["consultableObserver"]);
+  });
+
   it("strips the email-only target fields for any other channel type", () => {
-    const target = { name: "a", mentions: ["x"], addresses: ["y@example.com"], allowedSenders: ["*@example.com"] };
+    const target = { name: "a", mentions: ["x"], addresses: ["y@example.com"], allowedSenders: ["*@example.com"], consultable: ["b"] };
     expect(withoutEmailTargetRules(target)).toEqual({ name: "a" });
     expect(target.mentions).toEqual(["x"]);
   });
@@ -267,6 +303,27 @@ describe("emailControl.smime", () => {
     expect(emailControlProblems({ smime: { sign: "required" } })).toEqual(["smimeConnectionRequired"]);
     expect(emailControlProblems({ smime: { sign: "required", connection: "mailbox-smime" } })).toEqual([]);
     expect(emailControlProblems({ smime: { connection: "bad name/x" } })).toEqual(["smimeConnectionInvalid"]);
+  });
+
+  it("accepts the ${connection:name} form the backend accepts, and refuses an empty or malformed one", () => {
+    const open = "$" + "{connection:";
+    expect(emailControlProblems({ smime: { connection: `${open}mailbox-smime}` } })).toEqual([]);
+    expect(emailControlProblems({ smime: { connection: `  ${open} mailbox-smime }  ` } })).toEqual([]);
+    expect(emailControlProblems({ smime: { sign: "required", connection: `${open}mailbox-smime}` } })).toEqual([]);
+    expect(emailControlProblems({ smime: { connection: `${open}}` } })).toEqual(["smimeConnectionInvalid"]);
+    expect(emailControlProblems({ smime: { connection: `${open}bad name}` } })).toEqual(["smimeConnectionInvalid"]);
+    expect(emailControlProblems({ smime: { connection: `${open}mailbox-smime` } })).toEqual(["smimeConnectionInvalid"]);
+  });
+
+  it("a signing connection needs an SMTP host, trigger mode included, unless signing is off", () => {
+    expect(emailControlProblems({ smime: { connection: "mailbox-smime" } }, "")).toEqual(["smimeNeedsSmtpHost"]);
+    expect(emailControlProblems({ smime: { sign: "required", connection: "mailbox-smime" } }, "  ")).toEqual(["smimeNeedsSmtpHost"]);
+    expect(emailControlProblems({ smime: { connection: "mailbox-smime" } }, "smtp.example.com")).toEqual([]);
+    expect(emailControlProblems({ smime: { sign: false, connection: "mailbox-smime" } }, "")).toEqual([]);
+    // no connection: nothing to sign with, so no host is needed
+    expect(emailControlProblems(null, "")).toEqual([]);
+    // a caller that does not know the host does not raise it
+    expect(emailControlProblems({ smime: { connection: "mailbox-smime" } })).toEqual([]);
   });
 
   it("writes only what differs from the defaults, and keeps other sections", () => {

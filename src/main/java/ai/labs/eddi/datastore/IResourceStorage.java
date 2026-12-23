@@ -95,6 +95,15 @@ public interface IResourceStorage<T> {
     IResource<T> read(String id, Integer version);
 
     /**
+     * {@link #read} from the authoritative copy: a storage that reads from replicas
+     * answers from the primary, so a change another node just stored is not missed.
+     * Defaults to {@link #read} for a storage that has no replicas to lag.
+     */
+    default IResource<T> readFromPrimary(String id, Integer version) {
+        return read(id, version);
+    }
+
+    /**
      * Batch counterpart of {@link #read(String, Integer)}.
      * <p>
      * Exists so listing code does not have to issue one round trip per id. The
@@ -418,6 +427,35 @@ public interface IResourceStorage<T> {
     default boolean replaceHistory(IHistoryResource<T> history) {
         throw new UnsupportedOperationException(
                 "replaceHistory is not implemented by " + getClass().getName());
+    }
+
+    /**
+     * Replaces the current row only while what is stored is still exactly what
+     * {@code expected} - a row returned by {@link #read} - holds, evaluated inside
+     * the one atomic write.
+     * <p>
+     * For a rewrite that changes neither the version nor any revision stamp, such
+     * as GDPR erasure: two of them reading the same row both pass a version or
+     * stamp check, and the second write would put back what the first removed.
+     *
+     * @return {@code false} when the row changed or is gone; nothing was written
+     */
+    default boolean replaceIfUnchanged(IResource<T> replacement, IResource<T> expected) {
+        throw new UnsupportedOperationException(
+                "replaceIfUnchanged is not implemented by " + getClass().getName());
+    }
+
+    /**
+     * {@link #replaceHistory}, made conditional like {@link #replaceIfUnchanged}:
+     * the history row is replaced only while its content and deleted flag are still
+     * those of {@code expected}, a row returned by {@link #readHistory}. It never
+     * creates a row.
+     *
+     * @return {@code false} when the row changed or is gone; nothing was written
+     */
+    default boolean replaceHistoryIfUnchanged(IHistoryResource<T> history, IHistoryResource<T> expected) {
+        throw new UnsupportedOperationException(
+                "replaceHistoryIfUnchanged is not implemented by " + getClass().getName());
     }
 
     /**

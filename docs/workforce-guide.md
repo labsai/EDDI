@@ -310,6 +310,9 @@ which your organisation built, often from those templates.
 
 - An agent or team appears in Workforce only when it is deployed, the person may use it, and it is
   **listed** ([End-User Catalog](catalog.md)).
+- Workforce needs `eddi-user`, `eddi-editor` or `eddi-admin` (it reads the catalog, which admits only
+  those). A person who holds only `eddi-viewer` or `eddi-approver` — the shipped realm's `viewer` is one —
+  is not offered Workforce, and a link to it takes them to the Manager screen their role is for.
 - An agent's name, picture, colour and starters come from its `appearance`, and the controls from
   its `conversationControls` ([Agent presentation](agent-config-authoring.md#agent-presentation-appearance-conversationcontrols)).
   A picture hosted on another site shows only if the Manager's content security policy allows that

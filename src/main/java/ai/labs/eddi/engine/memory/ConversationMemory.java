@@ -88,6 +88,8 @@ public class ConversationMemory implements IConversationMemory {
     private String origin;
     /** The tool ceiling (TurnToolCeiling), sticky and only narrowing. */
     private Set<String> toolCeiling;
+    /** Whether an A2A peer started or continued this conversation; sticky. */
+    private boolean a2aPeer;
     /** The email approval gate of the latest mail turn, sticky once set. */
     private Map<String, Object> emailApprovalGate;
     /** Raised by compare-and-set, so the listeners run exactly once. */
@@ -579,6 +581,16 @@ public class ConversationMemory implements IConversationMemory {
     @Override
     public Set<String> getToolCeiling() {
         return this.toolCeiling;
+    }
+
+    @Override
+    public boolean isA2aPeer() {
+        return this.a2aPeer;
+    }
+
+    @Override
+    public void setA2aPeer(boolean a2aPeer) {
+        this.a2aPeer = this.a2aPeer || a2aPeer;
     }
 
     @Override

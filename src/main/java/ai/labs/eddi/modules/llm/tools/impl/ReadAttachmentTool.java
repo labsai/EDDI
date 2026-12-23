@@ -7,6 +7,8 @@ package ai.labs.eddi.modules.llm.tools.impl;
 import ai.labs.eddi.engine.attachments.ConversationListing;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.Attachment;
+import ai.labs.eddi.engine.documents.DocumentCard;
+import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.modules.llm.tools.impl.AttachmentTextExtractor.AttachmentExtractionException;
 import ai.labs.eddi.utils.LogSanitizer;
 import dev.langchain4j.agent.tool.P;
@@ -14,9 +16,11 @@ import dev.langchain4j.agent.tool.Tool;
 import jakarta.enterprise.inject.Vetoed;
 import org.jboss.logging.Logger;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
 /**
@@ -51,6 +55,14 @@ public class ReadAttachmentTool {
     private final String conversationId;
     private final Set<String> withheldRefs;
     private final Supplier<ConversationListing> listing;
+    /**
+     * {@code eddi.attachments.max-size-bytes}: a PDF larger than this is answered
+     * with its card instead of being loaded.
+     */
+    private long memoryGuardBytes = DocumentSettings.DEFAULT_ATTACHMENT_MAX_SIZE_BYTES;
+    /** Whether the agent has the document tools, which the card then names. */
+    private boolean documentTools;
+    private BooleanSupplier filesCanBeHandedOn = () -> false;
 
     public ReadAttachmentTool(IAttachmentStore attachmentStore, AttachmentTextExtractor textExtractor,
             String conversationId) {
@@ -88,6 +100,32 @@ public class ReadAttachmentTool {
                 : () -> ConversationListing.of(this.conversationId, this.attachmentStore, this.withheldRefs, List.of());
     }
 
+    /**
+     * How a file too large to load is answered: its card, naming the document tools
+     * when the agent has them, else the fixed "too large" note. Returns this tool.
+     *
+     * @param memoryGuardBytes
+     *            {@code eddi.attachments.max-size-bytes}; not positive keeps the
+     *            default
+     */
+    public ReadAttachmentTool withLargeDocuments(long memoryGuardBytes, boolean documentTools) {
+        if (memoryGuardBytes > 0) {
+            this.memoryGuardBytes = memoryGuardBytes;
+        }
+        this.documentTools = documentTools;
+        return this;
+    }
+
+    /**
+     * Whether this task can hand a file to another agent this turn
+     * ({@code FileHandOn}): only then does {@code listAttachments} offer it. Read
+     * at each call. Returns this tool.
+     */
+    public ReadAttachmentTool withFileHandOn(BooleanSupplier filesCanBeHandedOn) {
+        this.filesCanBeHandedOn = filesCanBeHandedOn != null ? filesCanBeHandedOn : () -> false;
+        return this;
+    }
+
     /** The conversation's attachments, minus the withheld ones. */
     private List<Attachment> accessible() {
         List<Attachment> attachments = attachmentStore.listAccessible(conversationId);
@@ -108,37 +146,58 @@ public class ReadAttachmentTool {
             return "No attachments are available in this conversation.";
         }
         StringBuilder sb = new StringBuilder("Attachments in this conversation:\n");
+        // Handing on is offered only when this task has converseWithAgent with files.
+        boolean handOn = filesCanBeHandedOn.getAsBoolean();
         int number = 0;
         for (ConversationListing.Entry e : entries) {
             sb.append(++number).append(". ").append(e.displayName());
-            if (e.derived()) {
+            if (e.derived() && isImage(e.mimeType())) {
+                // A figure extractDocumentImages recorded: no tool reads it as text. It is
+                // shown to a model on a delegate's turn or a later turn of this one.
+                sb.append(" [image from a file of this conversation (").append(e.mimeType()).append("); no tool reads it as text")
+                        .append(handOn ? ": hand it to another agent by this name; it" : "; it")
+                        .append(" may be shown to you on a later turn]\n");
+            } else if (e.derived()) {
                 // A recorded part: its label and pages are in its name. No reference: it
                 // is the source file's, which has its own line.
                 sb.append(" [part of a file of this conversation (").append(e.mimeType())
-                        .append("); read it with readDocumentUnit, or hand it to another agent by this name]\n");
+                        .append("); read it with readDocumentUnit").append(handOn ? ", or hand it to another agent by this name" : "")
+                        .append("]\n");
             } else {
-                sb.append(" [").append(e.mimeType()).append(", ").append(e.sizeBytes()).append(" bytes]")
-                        .append(" ref=").append(e.selector().storageRef()).append("\n");
+                // No reference: a model names files (share rule 1); the number resolves a
+                // name two files share.
+                sb.append(" [").append(e.mimeType()).append(", ").append(e.sizeBytes()).append(" bytes]\n");
             }
         }
         return sb.toString();
     }
 
-    @Tool("Reads the text content of one attachment in this conversation. Identify it by file name or "
-            + "reference. For PDFs, pass a 1-based page number to read just that page, or 0 for the whole "
+    @Tool("Reads the text content of one attachment in this conversation. Identify it by file name or by the "
+            + "number listAttachments shows. For PDFs, pass a 1-based page number to read just that page, or 0 for the whole "
             + "document. Returns extracted text, or a note if the attachment has no extractable text.")
     public String readAttachment(
-                                 @P("The attachment's file name or storage reference") String nameOrRef,
+                                 @P("The attachment's file name, or the number listAttachments shows for it") String nameOrRef,
                                  @P("For PDFs: 1-based page to read, or 0 for the whole document. Ignored for other types.") int page) {
 
-        Attachment match = resolve(nameOrRef);
+        Lookup lookup = resolve(nameOrRef);
+        if (lookup.ambiguity() != null) {
+            return lookup.ambiguity();
+        }
+        Attachment match = lookup.match();
         if (match == null) {
             return "No attachment named '" + nameOrRef + "' was found in this conversation. "
                     + "Call listAttachments to see what is available.";
         }
+        String mime = match.mimeType() == null ? "" : match.mimeType().toLowerCase(Locale.ROOT);
+        boolean pdf = mime.startsWith("application/pdf");
+        if (pdf && match.sizeBytes() > memoryGuardBytes) {
+            // A PDF too large to load: the card, without reading a byte of the file — the
+            // same answer the forwarder gives it. Other files keep the streamed read up
+            // to MAX_READ_BYTES below.
+            return largeCard(match, mime);
+        }
         try {
             byte[] bytes = IAttachmentStore.loadUpTo(attachmentStore, match.storageRef(), conversationId, MAX_READ_BYTES);
-            String mime = match.mimeType() == null ? "" : match.mimeType().toLowerCase(Locale.ROOT);
 
             String text;
             if (mime.startsWith("application/pdf") && page > 0) {
@@ -165,6 +224,15 @@ public class ReadAttachmentTool {
                 return "Attachment '" + display(match) + "' contains no extractable text.";
             }
             return "Content of '" + display(match) + "' (" + match.mimeType() + "):\n" + text;
+        } catch (IAttachmentStore.AttachmentTooLargeForMemoryException e) {
+            // Too large to read whole after all: above this tool's own read cap
+            // (MAX_READ_BYTES), as the store measures it. A PDF gets its card; any other
+            // file the refusal below.
+            if (pdf) {
+                return largeCard(match, mime);
+            }
+            LOGGER.debugf("readAttachment load failed for '%s': %s", LogSanitizer.sanitize(nameOrRef), LogSanitizer.sanitize(e.getMessage()));
+            return "Could not read attachment '" + nameOrRef + "': " + e.getMessage();
         } catch (IAttachmentStore.AttachmentStoreException e) {
             LOGGER.debugf("readAttachment load failed for '%s': %s", LogSanitizer.sanitize(nameOrRef), LogSanitizer.sanitize(e.getMessage()));
             return "Could not read attachment '" + nameOrRef + "': " + e.getMessage();
@@ -174,46 +242,92 @@ public class ReadAttachmentTool {
         }
     }
 
-    private Attachment resolve(String nameOrRef) {
+    /**
+     * The card of a file too large to load: for a PDF and an agent with the
+     * document tools, the card that names them; otherwise the fixed note.
+     */
+    private String largeCard(Attachment match, String mime) {
+        boolean tools = documentTools && mime.startsWith("application/pdf");
+        return DocumentCard.of(display(match), match.mimeType(), match.sizeBytes()).tools(tools).text();
+    }
+
+    /**
+     * What the model's argument names: a file, or why none was picked
+     * ({@code ambiguity}); both {@code null} when nothing matches.
+     */
+    private record Lookup(Attachment match, String ambiguity) {
+    }
+
+    /**
+     * An exact storage reference, then a file name as the listing shows it (exact,
+     * then ignoring case), then the listing number. A name several files share is
+     * refused with their numbers, never answered with the first of them.
+     */
+    private Lookup resolve(String nameOrRef) {
         if (nameOrRef == null || nameOrRef.isBlank()) {
-            return null;
+            return new Lookup(null, null);
         }
         List<Attachment> attachments = accessible();
-        // Prefer an exact storageRef match, then an exact file-name match, then
-        // case-insensitive name.
         for (Attachment a : attachments) {
             if (nameOrRef.equals(a.storageRef())) {
-                return a;
+                return new Lookup(a, null);
             }
         }
-        for (Attachment a : attachments) {
-            if (nameOrRef.equals(a.filename())) {
-                return a;
-            }
+        // The listing shows a file name with its surrounding white space removed, so
+        // both sides are compared the same way.
+        String wanted = nameOrRef.strip();
+        List<Attachment> named = attachments.stream().filter(a -> a.filename() != null && wanted.equals(a.filename().strip())).toList();
+        if (named.isEmpty()) {
+            named = attachments.stream().filter(a -> a.filename() != null && a.filename().strip().equalsIgnoreCase(wanted)).toList();
         }
-        for (Attachment a : attachments) {
-            if (a.filename() != null && a.filename().equalsIgnoreCase(nameOrRef)) {
-                return a;
-            }
+        if (named.size() > 1) {
+            return new Lookup(null, ambiguity(wanted, named));
+        }
+        if (named.size() == 1) {
+            return new Lookup(named.get(0), null);
         }
         // The number listAttachments shows; a recorded part's number reads its file.
-        String number = nameOrRef.strip();
-        if (!number.isEmpty() && number.length() <= 9 && number.chars().allMatch(Character::isDigit)) {
+        if (wanted.length() <= 9 && wanted.chars().allMatch(Character::isDigit)) {
             List<ConversationListing.Entry> entries = listing.get().entries();
-            int n = Integer.parseInt(number);
+            int n = Integer.parseInt(wanted);
             if (n >= 1 && n <= entries.size()) {
                 String root = entries.get(n - 1).rootRef();
                 for (Attachment a : attachments) {
                     if (a.storageRef().equals(root)) {
-                        return a;
+                        return new Lookup(a, null);
                     }
                 }
             }
         }
-        return null;
+        return new Lookup(null, null);
+    }
+
+    /**
+     * The refusal for a name several files share. A number that is itself a file
+     * name is not offered: the name would win over it.
+     */
+    private String ambiguity(String wanted, List<Attachment> named) {
+        List<ConversationListing.Entry> entries = listing.get().entries();
+        List<String> displayNames = listing.get().displayNames();
+        List<String> candidates = new ArrayList<>();
+        for (int i = 0; i < entries.size(); i++) {
+            ConversationListing.Entry entry = entries.get(i);
+            if (!entry.derived() && named.stream().anyMatch(a -> a.storageRef().equals(entry.rootRef()))
+                    && !displayNames.contains(String.valueOf(i + 1))) {
+                candidates.add((i + 1) + ": " + entry.mimeType() + ", " + entry.sizeBytes() + " bytes");
+            }
+        }
+        return "'" + wanted + "' is ambiguous: " + named.size() + " files have this name"
+                + (candidates.isEmpty()
+                        ? "; they cannot be told apart here, so ask the user to rename one."
+                        : ". Call readAttachment with the number of the one you want (" + String.join("; ", candidates) + ").");
     }
 
     private static String display(Attachment a) {
         return a.filename() != null ? a.filename() : a.storageRef();
+    }
+
+    private static boolean isImage(String mimeType) {
+        return mimeType != null && mimeType.strip().toLowerCase(Locale.ROOT).startsWith("image/");
     }
 }

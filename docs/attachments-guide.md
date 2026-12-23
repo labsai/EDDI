@@ -159,6 +159,7 @@ Content-Type: multipart/form-data
 | --- | --- | --- |
 | `GET` | `` | List the conversation's attachments |
 | `GET` | `/{storageRef}` | Download one blob |
+| `GET` | `/{storageRef}/structure` | A PDF's background-processing state and, once stored, its outline and units ([Large documents: cards](#large-documents-cards)) |
 | `DELETE` | `/{storageRef}` | Delete one blob |
 | `DELETE` | `` | Delete all of the conversation's attachments |
 
@@ -351,6 +352,7 @@ what the configured provider/model can actually accept, and emits accordingly:
 | `image/*` | `ImageContent` — the URL is passed through when the provider fetches URLs itself, otherwise the bytes are downloaded and inlined as base64 | Metadata note |
 | `application/pdf` | Native `PdfFileContent` | PDFBox text extraction, inlined as `TextContent` |
 | `application/pdf`, a part of a stored file ([Sending part of a file](#sending-part-of-a-file)) | A header `TextContent`, then a `PdfFileContent` of only those pages | Those pages' text, inlined as `TextContent` |
+| `application/pdf`, a whole stored file too large to send ([Large documents: cards](#large-documents-cards)) | A card: name, size, pages, processing state, outline, the document tools — the file is never loaded | The same |
 | `audio/*` | `AudioContent` | Metadata note |
 | text-like (`text/*`, JSON, XML, CSV, YAML) | Decoded and inlined as `TextContent` — **no capability required**, so this works on every model | — |
 | Anything else | Metadata note pointing the model at the `readAttachment` tool | Metadata note |
@@ -473,14 +475,14 @@ Every path that hands a stored file from one conversation to another follows one
 
 | Metric | Tag | Meaning |
 |---|---|---|
-| `eddi_attachment_shared_total` | `path` (`delegation`, `group_task`, `group_share`, `handoff`, `a2a_outbound`, `mcp`, `nested_group`) | Files shared |
+| `eddi_attachment_shared_total` | `path` (`delegation`, `group_task`, `group_share`, `handoff`, `a2a_outbound`, `mcp`, `nested_group`, `group_delegation`) | Files shared |
 | `eddi_attachment_share_refused_total` | `reason` (`not_found`, `ambiguous`, `part`, `part_invalid`, `mime_type`, `depth`, `files_per_share`, `shares_per_turn`, `target`, `grant_failed`, `unavailable`) | Share requests refused |
 
 Granting is idempotent on both stores (MongoDB adds to a set, PostgreSQL appends only when absent), so sharing the same file twice leaves one grant.
 
 ## Handing files to a delegated agent
 
-An agent whose LLM task sets `documents.sharing.delegation: true` can hand files of its conversation — whole, or a part such as `report.pdf#u3` — to another agent: `converse_with_agent(agentId, message, conversationId, attachments)`, where `attachments` lists the file names of the conversation's files, as `listAttachments` shows them. (Numbers are accepted too, but `listAttachments` does not number its files: name a file by number only where a refusal for an ambiguous name offers the numbers.) The delegate's conversation is granted each file and receives it on the message turn as `attachment_<n>` = `{storageRef, fileName}` (a part also carries `pages`, `unit` and `split`) — the stored-reference form a client uses — so from there everything on this page applies to it unchanged: MIME and size come from the store, `eddi.attachments.max-per-turn` and the forward caps apply, and the delegate gets `readAttachment`.
+An agent whose LLM task sets `documents.sharing.delegation: true` can hand files of its conversation — whole, or a part such as `report.pdf#u3` — to another agent: `converse_with_agent(agentId, message, conversationId, attachments)`, where `attachments` lists the file names of the conversation's files, as `listAttachments` shows them. (Numbers are accepted too: `listAttachments` numbers its files, and a number is how two files of the same name are told apart; a refusal for an ambiguous name offers the numbers. An exact file name wins over a number: if a file is itself named `3`, the argument `3` selects that file, not the third entry, so two files of the same name cannot be told apart by number while a file is named with that number.) The delegate's conversation is granted each file and receives it on the message turn as `attachment_<n>` = `{storageRef, fileName}` (a part also carries `pages`, `unit` and `split`) — the stored-reference form a client uses — so from there everything on this page applies to it unchanged: MIME and size come from the store, `eddi.attachments.max-per-turn` and the forward caps apply, and the delegate gets `readAttachment`.
 
 Files go only to the conversation the call starts, or to one this conversation started earlier; a file the delegate received can be handed on again until `documents.sharing.maxDepth` hops — the stricter of the delegate's own limit and the one the file arrived with, so no delegate carries a file further than the agent that first shared it allowed. The configuration, the limits and the rules are in [langchain.md → Handing files to a delegated agent](langchain.md#handing-files-to-a-delegated-agent).
 
@@ -514,6 +516,24 @@ What the stores guarantee once large files arrive:
 
 A node of an earlier release reads a file stored in a blob backend as empty. That cannot happen before large uploads are switched on, which needs every node on this release or later.
 
+
+## Large documents: cards
+
+A whole stored PDF is sent as a **card** instead of the file when it is larger than `eddi.attachments.max-size-bytes` (any agent), or when the agent has the document tools (`documents.structure` not `OFF`) and the PDF is over its `documents.large` threshold (80 pages or 10 MB by default; the operator sets both with `eddi.documents.large.threshold-pages` and `.threshold-bytes`, and a designer may only lower them). An agent without the document tools gets a fixed note for a file too large to load, naming no tool; for any other file an agent that configured nothing keeps today's forms. `readAttachment` answers a PDF too large to load with the same card; other files keep its streamed read up to 32 MB. The forwarder decides on the stored size and the recorded page count only, so a card never loads or opens the file. Details, the status step data and the `attachment_progress` event: [document-handover.md → Large documents: cards and status](document-handover.md#large-documents-cards-and-status).
+
+`GET /conversations/{conversationId}/attachments/{storageRef}/structure` returns where the document's background reading stands:
+
+```json
+{
+  "fileName": "manual.pdf", "mimeType": "application/pdf", "sizeBytes": 31457280, "pageCount": 1200,
+  "state": "running", "message": "being read in the background: 300 of 1200 pages read.",
+  "pagesDone": 300, "pagesTotal": 1200, "failedWindows": [],
+  "outline": [{ "title": "Introduction", "firstPage": 1, "lastPage": 12 }],
+  "units": []
+}
+```
+
+`state` is `not_started`, `queued`, `running`, `ready`, `partial`, `failed`, `cancelled` or `unavailable`; `units` (under the deployment's split) are filled once the structure is stored. The endpoint reads only what is stored and never opens the file, carries no storage reference of the file or its parts, answers `404` (`ATTACHMENT_NOT_FOUND`) to a conversation that may not read the file exactly as for a missing one, and `400` (`NOT_A_PDF`) for another type.
 
 ## Large documents: how they are read
 

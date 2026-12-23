@@ -159,6 +159,23 @@ class AttachmentForwarderBlocksTest {
         }
 
         @Test
+        @DisplayName("pageRender without vision renders nothing; with vision each page is rendered, stored and sent")
+        void renderingNeedsVision() {
+            attach(pages("3-4"));
+            String rendering = "{\"structure\":\"ON_DEMAND\",\"images\":{\"pageRender\":\"ALWAYS\",\"renderDpi\":36}}";
+
+            List<Content> blind = send(forwarder(), false, false, config(rendering));
+
+            assertEquals(List.of("T"), types(blind));
+            assertTrue(store.derivedRefs(REF, Derivation.Kind.IMAGE).isEmpty(), "a model without vision gets no renderings, none are made");
+
+            List<Content> seeing = send(forwarder(), false, true, config(rendering));
+
+            assertEquals(2, types(seeing).stream().filter("I"::equals).count(), types(seeing).toString());
+            assertEquals(2, store.derivedRefs(REF, Derivation.Kind.IMAGE).size());
+        }
+
+        @Test
         @DisplayName("no vision: one text, figures named by caption")
         void noVision() {
             attach(pages("3-4"));

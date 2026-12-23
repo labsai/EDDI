@@ -445,6 +445,13 @@ class EmailChannelSettingsTest {
     @DisplayName("the open-trigger warning: no allowlist and no authentication requirement")
     void openTriggerWarning() {
         assertEquals(List.of(), EmailChannelSettings.warnings(EmailChannelSettings.from(minimal())));
+        // actWhen: addressed depends on the sender's provider signing To: said at save.
+        Map<String, String> addressed = new HashMap<>(minimal());
+        addressed.put("actWhen", "addressed");
+        assertEquals(List.of(EmailChannelSettings.WARNING_ADDRESSED_NEEDS_SIGNED_TO),
+                EmailChannelSettings.warnings(EmailChannelSettings.from(addressed)));
+        addressed.put("actWhen", "always");
+        assertEquals(List.of(), EmailChannelSettings.warnings(EmailChannelSettings.from(addressed)));
         Map<String, String> open = with("requireAuthentication", "false");
         assertEquals(List.of(EmailChannelSettings.WARNING_OPEN_TRIGGER, EmailChannelSettings.WARNING_ANONYMOUS_TOOLS),
                 EmailChannelSettings.warnings(EmailChannelSettings.from(open)));

@@ -18,6 +18,7 @@ import { Badge } from "@eddi/ui";
 import { Button } from "@eddi/ui";
 import type { IngestionRun, SourceWork } from "@/lib/api/ingestion-sources";
 import { formatUpcomingTime } from "@/lib/date-format";
+import { hasMediaActivity, mediaCallsText, mediaCountsText } from "@/lib/media-status";
 
 /** How many runs the history shows before "Show more". */
 const COLLAPSED_RUNS = 5;
@@ -231,6 +232,27 @@ function RunDetails({ run, testId }: { run: IngestionRun; testId: string }) {
             label={t("ragEditor.runs.stopReason", "How it ended")}
             value={stopReasonText(t, run.stopReason, run.resumeAfter)}
             testId={`${testId}-stop-reason`}
+          />
+        )}
+        {hasMediaActivity(run.media) && (
+          <Detail
+            label={t("ragEditor.runs.media", "Media")}
+            value={mediaCountsText(t, run.media)}
+            testId={`${testId}-media`}
+          />
+        )}
+        {hasMediaActivity(run.media) && mediaCallsText(t, run.media) && (
+          <Detail
+            label={t("ragEditor.runs.mediaCallsLabel", "Media calls")}
+            value={mediaCallsText(t, run.media) ?? ""}
+            testId={`${testId}-media-calls`}
+          />
+        )}
+        {run.changeFeed && (
+          <Detail
+            label={t("ragEditor.runs.changeFeed", "Change feed")}
+            value={changeFeedText(t, run.changeFeed, run.changesSeen ?? 0)}
+            testId={`${testId}-change-feed`}
           />
         )}
       </dl>
@@ -476,16 +498,62 @@ function stopReasonText(t: TFunction, reason: string, resumeAfter?: string | nul
       return Number.isFinite(resume)
         ? t(
             "ragEditor.runs.stopThrottledUntil",
-            "Paused by the provider's rate limit — it takes requests again from {{time}}. The throttle only stops embedding; the rest is picked up later and nothing is failed for it. If the listing was complete, documents that left the source or its scope were removed",
+            "Paused by a rate limit — the source or the embedding provider takes requests again from {{time}}. The remaining work is picked up later and nothing is failed for it. A complete listing still removed documents missing for the configured number of runs, or outside a changed scope",
             { time: formatUpcomingTime(resume) },
           )
         : t(
             "ragEditor.runs.stopThrottled",
-            "Paused by the provider's quota. The throttle only stops embedding; the rest is picked up later and nothing is failed for it. If the listing was complete, documents that left the source or its scope were removed",
+            "Paused by a rate limit of the source or the embedding provider. The remaining work is picked up later and nothing is failed for it. A complete listing still removed documents missing for the configured number of runs, or outside a changed scope",
           );
     }
+    case "BUDGET_EXHAUSTED":
+      return t(
+        "ragEditor.runs.stopBudgetExhausted",
+        "Paused — a monthly cost ceiling was reached; the rest waits for a later run. A complete listing still removed documents missing for the configured number of runs, or outside a changed scope",
+      );
     default:
       return reason;
+  }
+}
+
+/** What a run did with its source's change feed, said as what it means. */
+function changeFeedText(t: TFunction, feed: string, changes: number): string {
+  switch (feed) {
+    case "STARTED":
+      return t(
+        "ragEditor.runs.feedStarted",
+        "Listed the whole source, and started reading its changes from before the listing",
+      );
+    case "NOT_STARTED":
+      return t(
+        "ragEditor.runs.feedNotStarted",
+        "Listed the whole source, but could not take a starting point for reading its changes; the next run tries again",
+      );
+    case "APPLIED":
+      return t(
+        "ragEditor.runs.feedApplied",
+        "Read only what changed since the last run ({{changes}} in the feed); nothing was listed",
+        { changes },
+      );
+    case "APPLIED_THEN_LISTED":
+      return t(
+        "ragEditor.runs.feedAppliedThenListed",
+        "Read the changes ({{changes}} in the feed), then listed the whole source: a listing was still owed, or the periodic one was due",
+        { changes },
+      );
+    case "RESET":
+      return t(
+        "ragEditor.runs.feedReset",
+        "The change cursor had expired or no longer matched the scope, so the whole source was listed from a new starting point",
+      );
+    case "STOPPED":
+      return t(
+        "ragEditor.runs.feedStopped",
+        "Stopped reading changes after {{changes}} entries; the next run reads on from there, and nothing was treated as deleted",
+        { changes },
+      );
+    default:
+      return feed;
   }
 }
 

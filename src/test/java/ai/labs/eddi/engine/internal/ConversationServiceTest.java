@@ -4,8 +4,12 @@
  */
 package ai.labs.eddi.engine.internal;
 
+import ai.labs.eddi.engine.a2a.A2AConversations;
 import ai.labs.eddi.engine.continuation.ConversationContinuations;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
+import ai.labs.eddi.engine.security.ResolutionPrincipal;
+import ai.labs.eddi.engine.security.ResolutionPrincipal.Provenance;
+import ai.labs.eddi.engine.security.ResolutionPrincipalContext;
 import java.security.Principal;
 import jakarta.enterprise.inject.Instance;
 import io.quarkus.security.identity.SecurityIdentity;
@@ -338,6 +342,47 @@ class ConversationServiceTest {
             // Assert
             assertNotNull(result);
             assertEquals(CONVERSATION_ID, result.conversationId());
+        }
+
+        /**
+         * WP-5a.3: the memory has no provenance while {@code init} runs (it is set
+         * after {@code startConversation} returns), so the start path must hand the
+         * principal's provenance to {@code init} through the properties handler —
+         * otherwise a verified user never sees a document card, or a self-asserted one
+         * always does.
+         */
+        @Test
+        @DisplayName("the start path tells init whether the user is a library user, from the principal that starts it")
+        void startPassesLibraryUser() throws Exception {
+            IAgent agent = mock(IAgent.class);
+            IConversation conversation = mock(IConversation.class);
+            IConversationMemory memory = mock(IConversationMemory.class);
+            doReturn(USER_ID).when(conversationSetup).computeAnonymousUserIdIfEmpty(eq(USER_ID), isNull());
+            doReturn(false).when(gdprComplianceService).isProcessingRestricted(USER_ID);
+            doReturn(agent).when(agentFactory).getLatestReadyAgent(ENV, AGENT_ID);
+            doReturn(new QuotaCheckResult(true, null)).when(tenantQuotaService).acquireConversationSlot();
+            ArgumentCaptor<IPropertiesHandler> handlers = ArgumentCaptor.forClass(IPropertiesHandler.class);
+            doReturn(conversation).when(agent).startConversation(eq(USER_ID), anyMap(), handlers.capture(), isNull());
+            doReturn(memory).when(conversation).getConversationMemory();
+            doReturn(ConversationState.READY).when(memory).getConversationState();
+            doReturn(new Stack<>()).when(memory).getRedoCache();
+            doReturn(mock(IConversationMemory.IConversationStepStack.class)).when(memory).getAllSteps();
+            doReturn(new ConversationProperties(memory)).when(memory).getConversationProperties();
+            doReturn(CONVERSATION_ID).when(conversationMemoryStore).storeConversationMemorySnapshot(any());
+
+            var principals = mock(ResolutionPrincipalContext.class);
+            when(principals.current()).thenReturn(new ResolutionPrincipal(USER_ID, Provenance.VERIFIED));
+            conversationService.resolutionPrincipalContext = principals;
+            conversationService.startConversation(ENV, AGENT_ID, USER_ID, null);
+            assertTrue(handlers.getValue().isLibraryUser(), "a verified user");
+
+            conversationService.startConversation(ENV, AGENT_ID, USER_ID,
+                    Map.of(A2AConversations.CONTEXT_PEER, new Context(Context.ContextType.string, "true")));
+            assertFalse(handlers.getValue().isLibraryUser(), "a verified user's conversation started for an A2A peer");
+
+            when(principals.current()).thenReturn(new ResolutionPrincipal(USER_ID, Provenance.SELF_ASSERTED));
+            conversationService.startConversation(ENV, AGENT_ID, USER_ID, null);
+            assertFalse(handlers.getValue().isLibraryUser(), "a self-asserted user");
         }
 
         @Test
@@ -1062,6 +1107,18 @@ class ConversationServiceTest {
 
             assertNull(handler.getUserMemoryStore());
             assertTrue(handler.isMemoryToolsEnabled(), "the tool surface under test stays the same");
+        }
+
+        @Test
+        @DisplayName("WP-5a.3: only a verified user is a library user, whose first turn may recall document cards")
+        void libraryUserFollowsProvenance() {
+            assertTrue(conversationService.createPropertiesHandler(USER_ID, null, false, Provenance.VERIFIED).isLibraryUser());
+            assertFalse(conversationService.createPropertiesHandler(USER_ID, null, false, Provenance.SELF_ASSERTED).isLibraryUser());
+            assertFalse(conversationService.createPropertiesHandler(USER_ID, null, false, null).isLibraryUser());
+            assertFalse(conversationService.createPropertiesHandler(USER_ID, null, false).isLibraryUser(), "no provenance, no cards");
+            assertFalse(conversationService
+                    .createPropertiesHandler(AgentTestConversations.userIdFor("0123456789abcdef01234567", 0, 1), null, false, Provenance.VERIFIED)
+                    .isLibraryUser(), "no memory store, no cards");
         }
 
         @Test

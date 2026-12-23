@@ -77,17 +77,21 @@ class EmailTriggerModeSendsNothingTest {
             "EmailReplySender.java",
             // The sending-health self-test (v3 plan 6.5): one mail from the mailbox to
             // itself, never to a sender.
-            "EmailSelfTest.java");
+            "EmailSelfTest.java",
+            // Send-out (v3 plan 10): the approved sendMail of a send-out agent, to an
+            // address of the integration's own outbound list, in conversation mode.
+            "EmailSendOutService.java");
 
     /** Handing bytes to a channel transport. */
     private static final Pattern TRANSPORT_SEND = Pattern.compile("transport\\.send\\w*\\s*\\(");
     /**
      * The reply sender ({@code sendMail}), the self-test ({@code sendSelfTest}, to
-     * the mailbox itself only), and the router both hold:
-     * {@code MailTransports.routing()} only hands their calls to the integration's
-     * transport.
+     * the mailbox itself only), the send-out service (an approved {@code sendMail}
+     * tool call), and the router they all hold: {@code MailTransports.routing()}
+     * only hands their calls to the integration's transport.
      */
-    private static final Set<String> TRANSPORT_SEND_ALLOWED = Set.of("EmailReplySender.java", "EmailSelfTest.java", "MailTransports.java");
+    private static final Set<String> TRANSPORT_SEND_ALLOWED = Set.of("EmailReplySender.java", "EmailSelfTest.java", "EmailSendOutService.java",
+            "MailTransports.java");
 
     private static List<String> offenders(Pattern pattern, Set<String> allowed) throws IOException {
         List<String> offenders = new ArrayList<>();

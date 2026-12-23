@@ -50,6 +50,7 @@ import {
   extractOutputImages,
   extractOutputTexts,
   lastStepIndex,
+  stepTimestamp,
   type ApprovalStatus,
   type AttachmentResult,
   type ConversationSnapshot,
@@ -1255,12 +1256,15 @@ function snapshotToMessages(snapshot: SimpleConversationMemorySnapshot): ChatMes
     const step = snapshot.conversationSteps[i];
     const input = displayedUserInput(step, outputs[i], i > 0 ? outputs[i - 1] : undefined);
     const parts = extractOutputParts(outputs[i]);
+    // When the turn happened, not when it was read (a reload showed every
+    // message at the minute the page was opened).
+    const at = stepTimestamp(step);
     if (input) {
       messages.push({
         id: `user-${messages.length}-${Date.now()}`,
         role: "user",
         content: input,
-        timestamp: Date.now(),
+        timestamp: at,
         stepIndex: i,
       });
     }
@@ -1269,7 +1273,7 @@ function snapshotToMessages(snapshot: SimpleConversationMemorySnapshot): ChatMes
         id: `agent-${messages.length}-${Date.now()}-${Math.random()}`,
         role: "agent",
         content: part,
-        timestamp: Date.now(),
+        timestamp: at,
         stepIndex: i,
       });
     }
@@ -1280,7 +1284,7 @@ function snapshotToMessages(snapshot: SimpleConversationMemorySnapshot): ChatMes
         id: `agent-${messages.length}-${Date.now()}-${Math.random()}`,
         role: "agent",
         content: "",
-        timestamp: Date.now(),
+        timestamp: at,
         stepIndex: i,
         images,
       });
@@ -1314,10 +1318,17 @@ export function undoRedoFlags(
  * The caller's own conversations with an agent — what the chat panel lists and
  * resumes from. Own only (`mine`), for an admin too: an admin's listing holds
  * every user's, and the resume below continues the newest one it is handed.
- * Browsing everybody's conversations is the Conversations page's job.
+ * Browsing everybody's conversations is the Conversations page's job. Team
+ * members' threads are left out too (`excludeGroupMembers`): an agent that sat
+ * on a team holds one conversation per team session, started by the same user,
+ * and resuming the newest of those put the user's next message into the team
+ * discussion.
  */
 function getOwnConversationHistory(agentId: string) {
-  return getConversationDescriptors(50, 0, "", agentId, undefined, undefined, undefined, { mine: true });
+  return getConversationDescriptors(50, 0, "", agentId, undefined, undefined, undefined, {
+    mine: true,
+    excludeGroupMembers: true,
+  });
 }
 
 /** Fetch the caller's conversation history with the selected agent. */

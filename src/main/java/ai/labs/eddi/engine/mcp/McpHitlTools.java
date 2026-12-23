@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 package ai.labs.eddi.engine.mcp;
+import ai.labs.eddi.configs.hitl.HitlTimeoutPolicy;
 import ai.labs.eddi.configs.descriptors.model.AccessLevel;
 import ai.labs.eddi.configs.groups.IGroupConversationStore;
 
@@ -265,7 +266,11 @@ public class McpHitlTools {
             summary.put("planHash", planHash != null ? planHash : "");
             summary.put("pauseReason", paused && snapshot.getHitlPauseReason() != null ? snapshot.getHitlPauseReason() : "");
             summary.put("timeoutPolicy", paused && snapshot.getHitlTimeoutPolicy() != null ? snapshot.getHitlTimeoutPolicy().name() : "");
-            summary.put("approvalTimeout", paused && snapshot.getHitlApprovalTimeout() != null ? snapshot.getHitlApprovalTimeout() : "");
+            // Only under a finite policy: a deadline that never fires is not one to render.
+            String reportedTimeout = paused && snapshot.getHitlTimeoutPolicy() != null
+                    ? HitlTimeoutPolicy.reportedTimeout(snapshot.getHitlTimeoutPolicy().name(), snapshot.getHitlApprovalTimeout())
+                    : null;
+            summary.put("approvalTimeout", reportedTimeout != null ? reportedTimeout : "");
             // The same view REST serves: rendered once at pause commit, re-redacted now.
             summary.put("approvalContext", paused ? ApprovalContextViews.toView(snapshot.getHitlApprovalContext()) : null);
             // Email reply review (email plan v3 §8.2): the pause holds a reply; its text is

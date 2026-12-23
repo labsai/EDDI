@@ -20,6 +20,7 @@ import ai.labs.eddi.engine.net.SocketPolicyException;
 import ai.labs.eddi.engine.mail.AddressNormalizer;
 import ai.labs.eddi.engine.mail.MessageIds;
 import ai.labs.eddi.engine.mail.SmimeCertificateCheck;
+import ai.labs.eddi.integrations.channels.ChannelConnectionCredentials;
 import ai.labs.eddi.integrations.email.EmailIntegrationDirectory.EmailIntegration;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger;
 import ai.labs.eddi.integrations.email.ledger.IEmailSuppressionStore;
@@ -40,6 +41,7 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 
@@ -108,6 +110,28 @@ public class EmailChannelSupport {
     Instance<EmailSelfTest> selfTest;
 
     /**
+     * Whether the saving caller may use a connection it names; field-injected like
+     * {@link #suppressions}.
+     */
+    @Inject
+    Instance<ChannelConnectionCredentials> connectionCredentials;
+
+    /**
+     * The refusal when the caller may not use the connection {@code value} names in
+     * {@code field}, else null. Fails closed when the check is not available on a
+     * running node; a support built by hand in a unit test has none to ask.
+     */
+    private String useRefusal(String field, String value) {
+        if (connectionCredentials == null) {
+            return null;
+        }
+        if (!connectionCredentials.isResolvable()) {
+            return field + " could not be checked right now. Please retry.";
+        }
+        return connectionCredentials.get().useRefusal(field, value);
+    }
+
+    /**
      * The ledger retention: held mail cannot wait longer than its row lives
      * ({@code emailControl.review.expiry}, plan §7.1).
      */
@@ -147,22 +171,33 @@ public class EmailChannelSupport {
      * target, such as tightening the sender lists, therefore stays possible for
      * exactly the integration whose agent gained such a tool since it was saved;
      * the runtime refusal is the boundary either way.
+     * <p>
+     * The same holds for the connections: one the stored version already used the
+     * same way (the mailbox login to the same origins, the signing connection with
+     * signing on and through the same relay) is not checked for USE again, so an
+     * editor without USE on it can still change the sender lists or the sender
+     * roles, or allow a held mail's sender. A connection the save names anew, or
+     * puts to a new use, is checked.
      *
      * @param previous
      *            the stored version this save replaces; null on create or when it
-     *            could not be read, and then every target is inspected
+     *            could not be read, and then every target and connection is
+     *            inspected
      */
     public void validateAgainstDeployment(ChannelIntegrationConfiguration configuration, String excludeId, ChannelIntegrationConfiguration previous) {
         EmailChannelSettings settings = EmailChannelSettings.from(configuration);
+        EmailChannelSettings before = previous == null ? null : EmailChannelSettings.from(previous);
         List<String> errors = new ArrayList<>();
+        // Naming a connection is using it, as for every connection-backed channel type:
+        // checked first, with the one answer a missing and a forbidden connection
+        // share, so no later error describes a connection this caller may not use.
+        String loginRefusal = mailLoginKept(settings, before) ? null : useRefusal("platformConfig.connection", settings.connection());
         if (settings.usesGraph()) {
-            validateGraph(settings, errors);
+            validateGraph(settings, loginRefusal, errors);
         } else {
-            validateImap(settings, errors);
+            validateImap(settings, loginRefusal, errors);
         }
-        // S/MIME signs the reply's MIME before any transport sends it, so it applies to
-        // Graph as well.
-        validateSmime(settings, errors);
+        validateSmime(settings, before, errors);
         validateReviewExpiry(configuration, errors);
         List<EmailIntegration> others;
         try {
@@ -173,7 +208,11 @@ public class EmailChannelSupport {
             throw new ServiceUnavailableException("Could not verify that the mailbox address is unique. Please retry.");
         }
         Set<String> mine = mailboxesOf(settings);
-        boolean passwordLogin = isPasswordLogin(settings);
+        // Not for a connection the caller may not use: the auth type of a forbidden
+        // connection must not
+        // show up as a duplicate-login error (it would tell a caller without USE that
+        // it exists).
+        boolean passwordLogin = loginRefusal == null && isPasswordLogin(settings);
         for (EmailIntegration other : others) {
             if (other.id().equals(excludeId)) {
                 continue;
@@ -232,8 +271,16 @@ public class EmailChannelSupport {
      * Graph: the connection is a SERVICE client-credentials connection allowed to
      * reach the Graph origin, and its app can read the configured folder of the
      * mailbox (one live read).
+     *
+     * @param loginRefusal
+     *            why the caller may not use the connection, or null; reported
+     *            alone, and then nothing is read with it
      */
-    private void validateGraph(EmailChannelSettings settings, List<String> errors) {
+    private void validateGraph(EmailChannelSettings settings, String loginRefusal, List<String> errors) {
+        if (loginRefusal != null) {
+            errors.add(loginRefusal);
+            return;
+        }
         if (graphTransport == null || !graphTransport.isResolvable()) {
             errors.add("The Graph mail transport is not available in this deployment.");
             return;
@@ -257,7 +304,7 @@ public class EmailChannelSupport {
         transport.checkReadable(settings).ifPresent(problem -> errors.add("platformConfig.mailbox: " + problem));
     }
 
-    private void validateImap(EmailChannelSettings settings, List<String> errors) {
+    private void validateImap(EmailChannelSettings settings, String loginRefusal, List<String> errors) {
         try {
             connector.resolve(settings.host(), settings.port(), SafeSocketConnector.Protocol.IMAP);
         } catch (SocketPolicyException e) {
@@ -276,7 +323,9 @@ public class EmailChannelSupport {
                 errors.add("platformConfig.smtpHost: " + e.getMessage());
             }
         }
-        if (connectionResolver == null || !connectionResolver.isResolvable()) {
+        if (loginRefusal != null) {
+            errors.add(loginRefusal);
+        } else if (connectionResolver == null || !connectionResolver.isResolvable()) {
             errors.add("Connections are not available in this deployment, so platformConfig.connection cannot be checked.");
         } else {
             List<String> origins = replies ? List.of(settings.imapOrigin(), settings.smtpOrigin()) : List.of(settings.imapOrigin());
@@ -309,6 +358,40 @@ public class EmailChannelSupport {
             mailboxes.add(settings.graphMailbox().toLowerCase(Locale.ROOT));
         }
         return mailboxes;
+    }
+
+    /**
+     * Whether {@code before} (the stored version, or null) already logged in with
+     * the connection {@code settings} names, to the same IMAP and SMTP origins. A
+     * Graph integration has no such origins: there the connection's app reads
+     * whatever mailbox the settings name, so the mailbox must be the same one, and
+     * a canary mailbox (which the save reads with the connection) must not be new.
+     */
+    static boolean mailLoginKept(EmailChannelSettings settings, EmailChannelSettings before) {
+        if (before == null || settings.connection() == null || !settings.connection().equals(before.connection())
+                || settings.usesGraph() != before.usesGraph()) {
+            return false;
+        }
+        if (settings.usesGraph()) {
+            return sameMailbox(settings.graphMailbox(), before.graphMailbox())
+                    && (settings.canaryMailbox() == null || sameMailbox(settings.canaryMailbox(), before.canaryMailbox()));
+        }
+        return Objects.equals(settings.imapOrigin(), before.imapOrigin()) && Objects.equals(settings.smtpOrigin(), before.smtpOrigin());
+    }
+
+    private static boolean sameMailbox(String one, String other) {
+        return one != null && one.equalsIgnoreCase(other);
+    }
+
+    /**
+     * Whether {@code before} (the stored version, or null) already signed with the
+     * signing connection {@code settings} names, through the same relay. A
+     * connection stored while signing was off was never checked, so switching
+     * signing on is a new use.
+     */
+    static boolean signingKept(EmailChannelSettings settings, EmailChannelSettings before) {
+        return before != null && before.smimeSign() != EmailControl.SignMode.FALSE && settings.smimeConnection() != null
+                && settings.smimeConnection().equals(before.smimeConnection()) && Objects.equals(settings.smtpOrigin(), before.smtpOrigin());
     }
 
     /**
@@ -383,6 +466,16 @@ public class EmailChannelSupport {
     }
 
     /**
+     * Records a change of the integration's send-out settings in the audit ledger
+     * ({@link EmailSenderListAudit#sendOutChanged}). Never throws.
+     */
+    public void auditSendOutChange(String integrationId, Integer previousVersion, Integer newVersion, List<String> changes, String reason) {
+        if (senderListAudit != null && senderListAudit.isResolvable()) {
+            senderListAudit.get().sendOutChanged(integrationId, previousVersion, newVersion, changes, reason);
+        }
+    }
+
+    /**
      * A pattern made only of wildcards ({@code *}, {@code **}) matches every tool
      * name. A prefix such as {@code eddi*} does not: it is restricted, so it is not
      * reported as universal.
@@ -425,6 +518,16 @@ public class EmailChannelSupport {
      * certificate problem is a warning ({@link #warnings}).
      */
     void validateSmime(EmailChannelSettings settings, List<String> errors) {
+        validateSmime(settings, null, errors);
+    }
+
+    /**
+     * {@link #validateSmime(EmailChannelSettings, List)} for an update:
+     * {@code before} holds the stored version's settings, or null. A signing
+     * connection it already signed with through the same relay is not checked for
+     * USE again ({@link #signingKept}).
+     */
+    void validateSmime(EmailChannelSettings settings, EmailChannelSettings before, List<String> errors) {
         String connection = settings.smimeConnection();
         if (connection == null || settings.smimeSign() == EmailControl.SignMode.FALSE) {
             return;
@@ -434,6 +537,11 @@ public class EmailChannelSupport {
             // integration has no relay: refused here rather than told to set smtpHost.
             errors.add("emailControl.smime: S/MIME signing is not available for transport 'graph' yet (a signing connection is bound to "
                     + "an SMTP relay's origin). Remove emailControl.smime.connection, or use transport 'imap'.");
+            return;
+        }
+        String refusal = signingKept(settings, before) ? null : useRefusal("emailControl.smime.connection", connection);
+        if (refusal != null) {
+            errors.add(refusal);
             return;
         }
         if (settings.smtpOrigin() == null) {
@@ -461,8 +569,19 @@ public class EmailChannelSupport {
         if (outcome.unavailable() != null) {
             errors.add("emailControl.smime.sign is 'required', but the signing certificate cannot be used: " + outcome.unavailable() + ".");
         } else if (outcome.result() != null && !outcome.result().usable()) {
-            errors.add("emailControl.smime.sign is 'required', but " + outcome.result().describe());
+            errors.add("emailControl.smime.sign is 'required', but " + lowerFirst(outcome.result().describe()));
         }
+    }
+
+    /**
+     * {@code text} with its first letter in lower case, to continue a sentence ("…,
+     * but the signing certificate …"); an acronym such as {@code RSA} is kept.
+     */
+    static String lowerFirst(String text) {
+        if (text == null || text.length() < 2 || !Character.isUpperCase(text.charAt(0)) || Character.isUpperCase(text.charAt(1))) {
+            return text;
+        }
+        return Character.toLowerCase(text.charAt(0)) + text.substring(1);
     }
 
     /**
@@ -593,6 +712,20 @@ public class EmailChannelSupport {
             LOGGER.warnf("Email integration '%s': target(s) %s run an agent with tools but no toolApprovals. Mail is untrusted input; "
                     + "consider hitlConfig.toolApprovals for tools that change things.", sanitize(configuration.getName()),
                     sanitize(String.join(", ", ungated)));
+        }
+        List<String> foreign = toolsInspector.targetsWithGuardedPathsOnForeignHosts(configuration.getTargets());
+        if (foreign != null && !foreign.isEmpty()) {
+            warnings.add(EmailChannelSettings.WARNING_GUARDED_PATH_FOREIGN_HOST);
+            LOGGER.warnf("Email integration '%s': %s write(s) to a path the email escalation guard protects, on a host that is not this "
+                    + "deployment. A turn a mail started is refused that call at run time, whatever the host.",
+                    sanitize(configuration.getName()), sanitize(String.join("; ", foreign)));
+        }
+        List<String> noConsult = toolsInspector.targetsWithoutConsultTool(configuration.getTargets());
+        if (!noConsult.isEmpty()) {
+            warnings.add(EmailChannelSettings.WARNING_CONSULT_NOT_ENABLED);
+            LOGGER.warnf("Email integration '%s': target(s) %s name consultable targets, but their agent has no LLM task with "
+                    + "enableBuiltInTools and converse_with_agent in builtInToolsWhitelist, so it can never consult them.",
+                    sanitize(configuration.getName()), sanitize(String.join(", ", noConsult)));
         }
         // Email plan v3 §8.1: a target that can act but has no email approval gate,
         // and a gated target whose rule-driven calls a mail turn will refuse.
@@ -736,7 +869,8 @@ public class EmailChannelSupport {
     }
 
     private static boolean isMarker(IEmailMessageLedger.LedgerEntry row) {
-        return IEmailMessageLedger.MARKER_REASON.equals(row.lastError());
+        // Signature markers and self-test slots: bookkeeping rows, not mail.
+        return IEmailMessageLedger.isBookkeeping(row);
     }
 
     private IEmailMessageLedger requireLedger() {

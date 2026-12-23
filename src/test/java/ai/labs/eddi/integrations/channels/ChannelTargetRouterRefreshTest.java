@@ -7,8 +7,10 @@ package ai.labs.eddi.integrations.channels;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration.ChannelConnector;
+import ai.labs.eddi.configs.channels.ChannelIntegrationsChanged;
 import ai.labs.eddi.configs.channels.IChannelIntegrationStore;
 import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
+import ai.labs.eddi.configs.channels.model.ChannelKeyProof;
 import ai.labs.eddi.configs.channels.model.ChannelTarget;
 import ai.labs.eddi.configs.channels.model.EmailControl;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
@@ -30,6 +32,7 @@ import org.mockito.ArgumentCaptor;
 
 import java.net.URI;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
@@ -109,6 +112,21 @@ class ChannelTargetRouterRefreshTest {
         }).when(descriptorStore).readDescriptors(eq("ai.labs.channel"), anyString(), anyInt(), anyInt(), anyBoolean());
 
         router.resolveTarget("slack", CHANNEL_ID, "hello");
+        router.resolveTarget("slack", CHANNEL_ID, "hello");
+
+        verify(descriptorStore, times(2)).readDescriptors(eq("ai.labs.channel"), anyString(), anyInt(), anyInt(), anyBoolean());
+    }
+
+    @Test
+    @DisplayName("a channel integration saved on this node is served at once, not after the 60 s refresh (rt681 channels L2)")
+    void integrationChangeMarksTheCacheStale() throws Exception {
+        setupNewStyleConfig(CHANNEL_ID, "xoxb-original", "signing-original");
+
+        router.resolveTarget("slack", CHANNEL_ID, "hello");
+        router.resolveTarget("slack", CHANNEL_ID, "hello");
+        verify(descriptorStore, times(1)).readDescriptors(eq("ai.labs.channel"), anyString(), anyInt(), anyInt(), anyBoolean());
+
+        router.onIntegrationsChanged(new ChannelIntegrationsChanged(CHANNEL_CONFIG_ID));
         router.resolveTarget("slack", CHANNEL_ID, "hello");
 
         verify(descriptorStore, times(2)).readDescriptors(eq("ai.labs.channel"), anyString(), anyInt(), anyInt(), anyBoolean());
@@ -565,6 +583,17 @@ class ChannelTargetRouterRefreshTest {
 
             assertTrue(result.isPresent());
             assertEquals("resolved-bot-token", result.get().getPlatformConfig().get("botToken"));
+        }
+
+        @Test
+        @DisplayName("the copy keeps the proof a save recorded, so a saved binding is accepted with an empty cache")
+        void copiesKeyProof() throws Exception {
+            var original = setupNewStyleConfig(CHANNEL_ID, "token", "secret");
+            original.setKeyProof(new ChannelKeyProof("digest", Instant.EPOCH));
+
+            ChannelIntegrationConfiguration copy = router.getIntegration("slack", CHANNEL_ID).orElseThrow();
+
+            assertEquals(original.getKeyProof(), copy.getKeyProof());
         }
 
         @Test

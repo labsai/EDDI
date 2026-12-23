@@ -22,6 +22,7 @@ import ai.labs.eddi.engine.attachments.MimeValidator;
 import ai.labs.eddi.engine.attachments.OwnerScope;
 import ai.labs.eddi.engine.attachments.QuotaMode;
 import ai.labs.eddi.engine.attachments.QuotaReservation;
+import ai.labs.eddi.engine.attachments.TeamLibraryPolicy;
 import ai.labs.eddi.engine.attachments.blob.BlobBackend;
 import ai.labs.eddi.engine.attachments.blob.BlobBackendSelector;
 import ai.labs.eddi.engine.attachments.blob.BlobKeys;
@@ -56,6 +57,7 @@ import io.micrometer.core.instrument.MeterRegistry;
 import io.quarkus.arc.DefaultBean;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Event;
+import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.bson.Document;
 import org.bson.conversions.Bson;
@@ -84,6 +86,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
@@ -190,6 +193,15 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
     static final String META_SAVED_AT = "savedAt";
     static final String META_REMOVED_AT = "removedAt";
     static final String META_RETENTION_DAYS = "retentionDays";
+    /** Who confirmed a team add that needed a mandatory approval. */
+    static final String META_APPROVED_BY = "approvedBy";
+    /** The user an administrator confirmed a team add for. */
+    static final String META_ON_BEHALF_OF = "onBehalfOf";
+    /**
+     * On a team document only, from the move of its root until the rest of the team
+     * add is done: the owner key it moved from. See {@link #unfinishedTeamAdd}.
+     */
+    static final String META_UNFINISHED_ADD_FROM = "unfinishedAddFrom";
     /** The scopes of a library owner, as stored. */
     private static final List<String> LIBRARY_SCOPES = List.of(OwnerScope.USER.name(), OwnerScope.TEAM.name());
     /**
@@ -345,6 +357,20 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
     @ConfigProperty(name = "eddi.documents.library.max-grants-per-document",
                     defaultValue = "" + LibraryStoreSupport.DEFAULT_MAX_GRANTS_PER_DOCUMENT)
     int libraryMaxGrantsPerDocument = LibraryStoreSupport.DEFAULT_MAX_GRANTS_PER_DOCUMENT;
+
+    @ConfigProperty(name = "eddi.documents.team-library.max-per-team", defaultValue = "" + LibraryStoreSupport.DEFAULT_MAX_PER_TEAM)
+    long teamLibraryMaxPerTeam = LibraryStoreSupport.DEFAULT_MAX_PER_TEAM;
+
+    @ConfigProperty(name = "eddi.documents.team-library.max-total-bytes-per-team",
+                    defaultValue = "" + LibraryStoreSupport.DEFAULT_MAX_TOTAL_BYTES_PER_TEAM)
+    long teamLibraryMaxTotalBytesPerTeam = LibraryStoreSupport.DEFAULT_MAX_TOTAL_BYTES_PER_TEAM;
+
+    /**
+     * A team's own settings, which tighten its quota; {@code null} outside CDI
+     * (tests).
+     */
+    @Inject
+    Instance<TeamLibraryPolicy> teamLibraryPolicy;
 
     /**
      * The longest a streamed upload may take: the reservation the store takes for
@@ -1334,8 +1360,25 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
      * still stored. A retry that finds no files reaches the same check.
      */
     private void requireNoPendingBlobs(String ownerKey) {
-        if (tombstonesCollection.countDocuments(Filters.eq(TOMBSTONE_OWNER_KEY, ownerKey)) == 0) {
+        if (!sweepOwnerTombstones(ownerKey)) {
             return;
+        }
+        long pending = tombstonesCollection.countDocuments(Filters.eq(TOMBSTONE_OWNER_KEY, ownerKey));
+        if (pending > 0) {
+            throw new IllegalStateException(
+                    "Erasure of the attachments of '%s' is incomplete: %d blob(s) could not yet be deleted from their blob backend; retry"
+                            .formatted(sanitize(ownerKey), pending));
+        }
+    }
+
+    /**
+     * Makes the owner's blob tombstones due and sweeps them, batch by batch.
+     *
+     * @return whether the owner had any tombstone to begin with
+     */
+    private boolean sweepOwnerTombstones(String ownerKey) {
+        if (tombstonesCollection.countDocuments(Filters.eq(TOMBSTONE_OWNER_KEY, ownerKey)) == 0) {
+            return false;
         }
         tombstonesCollection.updateMany(
                 Filters.and(Filters.eq(TOMBSTONE_OWNER_KEY, ownerKey), Filters.exists(TOMBSTONE_CLAIMED_UNTIL, false)),
@@ -1344,12 +1387,7 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
             // The owner's markers only, so those of others cannot use up the batch; until
             // it comes back short.
         }
-        long pending = tombstonesCollection.countDocuments(Filters.eq(TOMBSTONE_OWNER_KEY, ownerKey));
-        if (pending > 0) {
-            throw new IllegalStateException(
-                    "Erasure of the attachments of '%s' is incomplete: %d blob(s) could not yet be deleted from their blob backend; retry"
-                            .formatted(sanitize(ownerKey), pending));
-        }
+        return true;
     }
 
     /** Sweep batches an erasure runs to reach its own tombstones. */
@@ -1523,7 +1561,42 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
     }
 
     @Override
+    public void grantAccessIfOwnedBy(String storageRef, String conversationId, String expectedOwnerKey) throws AttachmentStoreException {
+        Objects.requireNonNull(expectedOwnerKey, "expectedOwnerKey");
+        GridFSFile found = primaryReadBucket.find(refFilter(storageRef)).first();
+        if (found == null) {
+            throw new AttachmentNotFoundException("Attachment not found: " + storageRef);
+        }
+        String rootRef = meta(found, META_ROOT_REF) != null ? meta(found, META_ROOT_REF) : canonicalRef(found);
+        // The root's source lock, which moveOwner holds while it rewrites the owner:
+        // the owner read under it is the owner the grant is written under.
+        List<String[]> held = new ArrayList<>();
+        try {
+            lockAll(List.of(new Lock(AttachmentLockOrder.Scope.SOURCE, rootRef)), held);
+            GridFSFile root = primaryReadBucket.find(Filters.and(refFilter(rootRef), ROOTS_ONLY)).first();
+            if (root == null || !expectedOwnerKey.equals(meta(root, META_OWNER_KEY))) {
+                throw new AttachmentNotFoundException("Attachment not found: " + storageRef);
+            }
+            requireHolding(held);
+            // The lease can still lapse from here on and another node move the document,
+            // so the grant's own write carries the owner condition.
+            grant(rootRef, conversationId, expectedOwnerKey);
+        } finally {
+            releaseAll(held);
+        }
+    }
+
+    @Override
     public void grantAccess(String storageRef, String conversationId) throws AttachmentStoreException {
+        grant(storageRef, conversationId, null);
+    }
+
+    /**
+     * @param expectedOwnerKey
+     *            {@code null} for an unconditional grant; otherwise the grant is
+     *            written only while the root belongs to this library
+     */
+    private void grant(String storageRef, String conversationId, String expectedOwnerKey) throws AttachmentStoreException {
         // From the PRIMARY: a grant follows the upload it shares by milliseconds, and
         // a lagging secondary would answer "not found".
         GridFSFile file = primaryReadBucket.find(refFilter(storageRef)).first();
@@ -1539,10 +1612,24 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
             }
         }
         String canonicalRef = canonicalRef(file);
-        upsertGrant(canonicalRef, conversationId);
-        // The legacy shape too, for one release: a node of the previous release
-        // reads only this array.
-        filesCollection.updateOne(Filters.eq("_id", file.getObjectId()), Updates.addToSet("metadata." + META_GRANTS, conversationId));
+        Bson legacyGrant = Updates.addToSet("metadata." + META_GRANTS, conversationId);
+        if (expectedOwnerKey == null) {
+            upsertGrant(canonicalRef, conversationId);
+            // The legacy shape too, for one release: a node of the previous release
+            // reads only this array.
+            filesCollection.updateOne(Filters.eq("_id", file.getObjectId()), legacyGrant);
+        } else {
+            // The fence: one write on the root that tests the owner and grants, so no
+            // move fits between the two. Reads honour this array, so it is the grant;
+            // the row follows. A release that drops the array has to keep a
+            // conditional write on the root here.
+            var fenced = filesCollection.updateOne(
+                    Filters.and(Filters.eq("_id", file.getObjectId()), Filters.eq("metadata." + META_OWNER_KEY, expectedOwnerKey)), legacyGrant);
+            if (fenced.getMatchedCount() == 0) {
+                throw new AttachmentNotFoundException("Attachment not found: " + storageRef);
+            }
+            upsertGrant(canonicalRef, conversationId);
+        }
         // A delete that ran between the lookup and the grant row leaves a row with
         // no blob; take it back, so a grant never outlives its blob.
         GridFSFile current = primaryReadBucket.find(Filters.eq("_id", file.getObjectId())).first();
@@ -2139,7 +2226,7 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
         boolean media = DerivedCaps.countsTowardOwnerQuota(kind);
         boolean conversationQuota = media && !library && maxTotalBytesPerConversation > 0;
         boolean userQuota = media && !library && userId != null && maxTotalBytesPerUser > 0;
-        boolean libraryQuota = media && library && libraryMaxTotalBytesPerUser > 0;
+        boolean libraryQuota = media && library;
         // Lock order: conversation → user → team → source, as every writer takes them;
         // a library's bucket locks in its owner's place.
         List<Lock> locks = bucketLocks(conversationQuota ? conversationId : null, userQuota ? userId : null);
@@ -2230,7 +2317,7 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
                         bytes.length, 0, maxTotalBytesPerUser);
             }
             if (libraryQuota) {
-                LibraryStoreSupport.checkQuota(0, libraryUsage(scope, ownerKey)[1], 0, bytes.length, libraryLimits());
+                LibraryStoreSupport.checkQuota(0, libraryUsage(scope, ownerKey, supersededIds)[1], 0, bytes.length, libraryLimits(scope, ownerKey));
             }
             String storageRef = UUID.randomUUID().toString();
             Document metadata = new Document()
@@ -2513,8 +2600,18 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
 
     // ------------------------------------------------------------------ library
 
-    private LibraryStoreSupport.Limits libraryLimits() {
-        return new LibraryStoreSupport.Limits(libraryMaxPerUser, libraryMaxTotalBytesPerUser, libraryRetentionDays, libraryMaxGrantsPerDocument);
+    /**
+     * The limits of the library {@code ownerKey}: a personal library's are the
+     * per-user properties, a team library's the per-team ones, tightened by the
+     * team's settings.
+     */
+    private LibraryStoreSupport.Limits libraryLimits(OwnerScope scope, String ownerKey) {
+        TeamLibraryPolicy policy = teamLibraryPolicy != null && teamLibraryPolicy.isResolvable() ? teamLibraryPolicy.get() : null;
+        return LibraryStoreSupport.limitsFor(scope, ownerKey,
+                new LibraryStoreSupport.Limits(libraryMaxPerUser, libraryMaxTotalBytesPerUser, libraryRetentionDays, libraryMaxGrantsPerDocument),
+                new LibraryStoreSupport.Limits(teamLibraryMaxPerTeam, teamLibraryMaxTotalBytesPerTeam, libraryRetentionDays,
+                        libraryMaxGrantsPerDocument),
+                policy);
     }
 
     /** The roots a library owns, soft-removed ones included. */
@@ -2531,6 +2628,14 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
      * an index: the roots by owner key, their views by root.
      */
     private long[] libraryUsage(OwnerScope scope, String ownerKey) {
+        return libraryUsage(scope, ownerKey, Set.of());
+    }
+
+    /**
+     * {@link #libraryUsage(OwnerScope, String)} without the views {@code without}
+     * names: the ones a write is about to replace, which must not be charged twice.
+     */
+    private long[] libraryUsage(OwnerScope scope, String ownerKey, Set<ObjectId> without) {
         long count = 0;
         long totalBytes = 0;
         List<String> refs = new ArrayList<>();
@@ -2542,7 +2647,9 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
         }
         if (!refs.isEmpty()) {
             for (GridFSFile view : primaryReadBucket.find(Filters.and(Filters.in("metadata." + META_ROOT_REF, refs), MEDIA_KINDS))) {
-                totalBytes += sizeOf(view);
+                if (!without.contains(view.getObjectId())) {
+                    totalBytes += sizeOf(view);
+                }
             }
         }
         return new long[]{count, totalBytes};
@@ -2582,7 +2689,7 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
     @Override
     public LibraryEntry promote(String storageRef, String owningConversationId, OwnerRef newOwner, LibraryMeta meta)
             throws AttachmentStoreException {
-        LibraryStoreSupport.requireLibraryOwner(newOwner);
+        LibraryStoreSupport.requirePromotionOwner(newOwner);
         if (meta == null) {
             throw new IllegalArgumentException("A library document needs its title and slug");
         }
@@ -2596,6 +2703,8 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
         String rootRef = canonicalRef(found);
         String oldOwnerKey;
         LibraryEntry entry;
+        // Read before the locks, as moveOwner does.
+        LibraryStoreSupport.Limits limits = libraryLimits(newOwner.scope(), newOwner.ownerKey());
         List<String[]> held = new ArrayList<>();
         try {
             lockAll(List.of(LibraryStoreSupport.bucketLock(newOwner.scope(), newOwner.ownerKey()),
@@ -2605,33 +2714,25 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
                 throw new AttachmentNotFoundException("Attachment not found: " + storageRef);
             }
             if (OwnerScope.fromStored(meta(root, META_OWNER_SCOPE)) != OwnerScope.CONVERSATION) {
-                throw new AttachmentAccessDeniedException("This file is in a library already");
+                oldOwnerKey = unfinishedAddFrom(root, owningConversationId, newOwner);
+                if (oldOwnerKey == null) {
+                    throw new AttachmentAccessDeniedException("This file is in a library already");
+                }
+                // No rekey: the views were rekeyed before the move that set the marker.
+                requireHolding(held);
+            } else {
+                oldOwnerKey = moveIntoLibrary(root, rootRef, storageRef, owningConversationId, newOwner, meta, limits, held);
             }
-            String conversationId = meta(root, META_CONVERSATION_ID);
-            if (conversationId == null || !conversationId.equals(owningConversationId)) {
-                throw new AttachmentAccessDeniedException("Only the conversation a file was uploaded to can put it into a library");
-            }
-            oldOwnerKey = meta(root, META_OWNER_KEY) != null ? meta(root, META_OWNER_KEY) : conversationId;
-            long[] usage = libraryUsage(newOwner.scope(), newOwner.ownerKey());
-            LibraryStoreSupport.checkQuota(usage[0], usage[1], 1, sizeOf(root) + mediaBytesOfLineage(rootRef), libraryLimits());
-            String slug = LibraryStoreSupport.uniqueSlug(meta.slug(), candidate -> slugTaken(newOwner.ownerKey(), candidate));
-            rekeyLineage(rootRef, newOwner);
-            Date now = new Date();
-            var moved = filesCollection.updateOne(Filters.and(Filters.eq("_id", root.getObjectId()), CONVERSATION_OWNED), Updates.combine(
-                    Updates.set("metadata." + META_OWNER_SCOPE, newOwner.scope().name()),
-                    Updates.set("metadata." + META_OWNER_KEY, newOwner.ownerKey()),
-                    Updates.set("metadata." + META_LIBRARY_TITLE, meta.title()),
-                    Updates.set("metadata." + META_LIBRARY_SLUG, slug),
-                    Updates.set("metadata." + META_AGENT_SCOPE, meta.agentScope()),
-                    Updates.set("metadata." + META_CONTRIBUTED_BY, newOwner.ownerUserId()),
-                    Updates.set("metadata." + META_RETENTION_DAYS, meta.retentionDays()),
-                    Updates.set("metadata." + META_SAVED_AT, now),
-                    Updates.set("metadata." + META_LAST_ACCESSED_AT, now),
-                    Updates.unset("metadata." + META_REMOVED_AT),
-                    // The promoting conversation reads it through a grant from now on, in
-                    // both shapes, like any grantee.
-                    Updates.addToSet("metadata." + META_GRANTS, owningConversationId)));
-            if (moved.getMatchedCount() == 0) {
+            // The rest of the move, safe to run again when an earlier attempt failed here.
+            // The lease can lapse and the document be moved or removed: the write on the
+            // root carries that test, and nothing follows when it matches no document.
+            Bson stillThisOwner = Filters.and(Filters.eq("_id", root.getObjectId()),
+                    Filters.eq("metadata." + META_OWNER_KEY, newOwner.ownerKey()));
+            Bson stillThisAdd = newOwner.scope() == OwnerScope.TEAM
+                    ? Filters.and(stillThisOwner, Filters.ne("metadata." + META_UNFINISHED_ADD_FROM, null))
+                    : stillThisOwner;
+            var fenced = filesCollection.updateOne(stillThisAdd, Updates.addToSet("metadata." + META_GRANTS, owningConversationId));
+            if (fenced.getMatchedCount() == 0) {
                 throw new AttachmentNotFoundException("Attachment not found: " + storageRef);
             }
             upsertGrant(rootRef, owningConversationId);
@@ -2640,15 +2741,65 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
                 grantsCollection.deleteMany(Filters.eq(GRANT_STORAGE_REF, rootRef));
                 throw new AttachmentNotFoundException("Attachment not found: " + storageRef);
             }
+            if (!newOwner.ownerKey().equals(meta(promoted, META_OWNER_KEY))) {
+                // Moved since the write above: its grants are the new owner's to cap.
+                throw new AttachmentNotFoundException("Attachment not found: " + storageRef);
+            }
             evictGrants(promoted, rootRef, owningConversationId);
             entry = readEntry(newOwner.ownerKey(), rootRef)
                     .orElseThrow(() -> new AttachmentStoreException("A promoted library document could not be read back"));
+            // Last: whatever failed before leaves the add open to be finished.
+            filesCollection.updateOne(stillThisOwner, Updates.unset("metadata." + META_UNFINISHED_ADD_FROM));
         } finally {
             releaseAll(held);
         }
         DerivedBlobs.fireOwnerChanged(ownerChangedEvent, new AttachmentOwnerChanged(rootRef, oldOwnerKey, newOwner.ownerKey(), newOwner.scope()));
         LOGGER.debugf("Put attachment %s into a %s library", rootRef, newOwner.scope());
         return entry;
+    }
+
+    /**
+     * The checks and writes that move a conversation-owned root into a library,
+     * under the locks {@code held}; returns the owner key it moved from.
+     */
+    private String moveIntoLibrary(GridFSFile root, String rootRef, String storageRef, String owningConversationId, OwnerRef newOwner,
+                                   LibraryMeta meta, LibraryStoreSupport.Limits limits, List<String[]> held)
+            throws AttachmentStoreException {
+        String conversationId = meta(root, META_CONVERSATION_ID);
+        if (conversationId == null || !conversationId.equals(owningConversationId)) {
+            throw new AttachmentAccessDeniedException("Only the conversation a file was uploaded to can put it into a library");
+        }
+        String oldOwnerKey = meta(root, META_OWNER_KEY) != null ? meta(root, META_OWNER_KEY) : conversationId;
+        long[] usage = libraryUsage(newOwner.scope(), newOwner.ownerKey());
+        LibraryStoreSupport.checkQuota(usage[0], usage[1], 1, sizeOf(root) + mediaBytesOfLineage(rootRef), limits);
+        String slug = LibraryStoreSupport.uniqueSlug(meta.slug(), candidate -> slugTaken(newOwner.ownerKey(), candidate));
+        requireHolding(held);
+        rekeyLineage(rootRef, newOwner);
+        requireHolding(held);
+        Date now = new Date();
+        var moved = filesCollection.updateOne(Filters.and(Filters.eq("_id", root.getObjectId()), CONVERSATION_OWNED), Updates.combine(
+                Updates.set("metadata." + META_OWNER_SCOPE, newOwner.scope().name()),
+                Updates.set("metadata." + META_OWNER_KEY, newOwner.ownerKey()),
+                Updates.set("metadata." + META_LIBRARY_TITLE, meta.title()),
+                Updates.set("metadata." + META_LIBRARY_SLUG, slug),
+                Updates.set("metadata." + META_AGENT_SCOPE, meta.agentScope()),
+                Updates.set("metadata." + META_CONTRIBUTED_BY, newOwner.ownerUserId()),
+                Updates.set("metadata." + META_RETENTION_DAYS, meta.retentionDays()),
+                Updates.set("metadata." + META_APPROVED_BY, meta.approvedBy()),
+                Updates.set("metadata." + META_ON_BEHALF_OF, meta.onBehalfOf()),
+                Updates.set("metadata." + META_SAVED_AT, now),
+                Updates.set("metadata." + META_LAST_ACCESSED_AT, now),
+                Updates.unset("metadata." + META_REMOVED_AT),
+                newOwner.scope() == OwnerScope.TEAM
+                        ? Updates.set("metadata." + META_UNFINISHED_ADD_FROM, oldOwnerKey)
+                        : Updates.unset("metadata." + META_UNFINISHED_ADD_FROM),
+                // The promoting conversation reads it through a grant from now on, in
+                // both shapes, like any grantee.
+                Updates.addToSet("metadata." + META_GRANTS, owningConversationId)));
+        if (moved.getMatchedCount() == 0) {
+            throw new AttachmentNotFoundException("Attachment not found: " + storageRef);
+        }
+        return oldOwnerKey;
     }
 
     @Override
@@ -2663,6 +2814,9 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
         }
         String rootRef = canonicalRef(found);
         LibraryEntry entry;
+        // The team's settings come from another store: read before the locks, so a slow
+        // read does not eat into the lease the writes below depend on.
+        LibraryStoreSupport.Limits limits = libraryLimits(newOwner.scope(), newOwner.ownerKey());
         List<String[]> held = new ArrayList<>();
         try {
             lockAll(List.of(LibraryStoreSupport.bucketLock(newOwner.scope(), newOwner.ownerKey()),
@@ -2672,14 +2826,22 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
                 throw new AttachmentNotFoundException("Library document not found: " + storageRef);
             }
             long[] usage = libraryUsage(newOwner.scope(), newOwner.ownerKey());
-            LibraryStoreSupport.checkQuota(usage[0], usage[1], 1, sizeOf(root) + mediaBytesOfLineage(rootRef), libraryLimits());
+            LibraryStoreSupport.checkQuota(usage[0], usage[1], 1, sizeOf(root) + mediaBytesOfLineage(rootRef), limits);
             String slug = LibraryStoreSupport.uniqueSlug(meta(root, META_LIBRARY_SLUG), candidate -> slugTaken(newOwner.ownerKey(), candidate));
+            // Still the holder of both locks? The usage above is only true while they are
+            // held: a mover that stalled past its lease may have been taken over by one
+            // that filled the team since. Checked again before the root is rewritten, so
+            // neither the lineage rekey nor the root update runs on a lapsed claim.
+            requireHolding(held);
             rekeyLineage(rootRef, newOwner);
+            requireHolding(held);
             var moved = filesCollection.updateOne(Filters.and(Filters.eq("_id", root.getObjectId()), libraryRoots(oldOwnerKey)), Updates.combine(
                     Updates.set("metadata." + META_OWNER_SCOPE, newOwner.scope().name()),
                     Updates.set("metadata." + META_OWNER_KEY, newOwner.ownerKey()),
                     Updates.set("metadata." + META_LIBRARY_SLUG, slug),
-                    Updates.set("metadata." + META_SAVED_AT, new Date())));
+                    Updates.set("metadata." + META_SAVED_AT, new Date()),
+                    // A document that moved on is nobody's half-done add any more.
+                    Updates.unset("metadata." + META_UNFINISHED_ADD_FROM)));
             if (moved.getMatchedCount() == 0) {
                 throw new AttachmentNotFoundException("Library document not found: " + storageRef);
             }
@@ -2690,6 +2852,32 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
         }
         DerivedBlobs.fireOwnerChanged(ownerChangedEvent, new AttachmentOwnerChanged(rootRef, oldOwnerKey, newOwner.ownerKey(), newOwner.scope()));
         return entry;
+    }
+
+    @Override
+    public Optional<Attachment> unfinishedTeamAdd(String storageRef, String conversationId, OwnerRef newOwner) {
+        GridFSFile root = primaryReadBucket.find(Filters.and(refFilter(storageRef), ROOTS_ONLY)).first();
+        return root != null && unfinishedAddFrom(root, conversationId, newOwner) != null
+                ? Optional.of(toAttachment(root, storageRef))
+                : Optional.empty();
+    }
+
+    /**
+     * The owner key the root moved from, when it is the half-done team add of
+     * exactly this conversation, team and adding user, and not removed; else
+     * {@code null}.
+     */
+    private static String unfinishedAddFrom(GridFSFile root, String conversationId, OwnerRef newOwner) {
+        Document metadata = root.getMetadata();
+        if (metadata == null || newOwner.scope() != OwnerScope.TEAM || newOwner.ownerUserId() == null || conversationId == null) {
+            return null;
+        }
+        boolean same = OwnerScope.fromStored(metadata.getString(META_OWNER_SCOPE)) == OwnerScope.TEAM
+                && newOwner.ownerKey().equals(metadata.getString(META_OWNER_KEY))
+                && newOwner.ownerUserId().equals(metadata.getString(META_CONTRIBUTED_BY))
+                && conversationId.equals(metadata.getString(META_CONVERSATION_ID))
+                && metadata.get(META_REMOVED_AT) == null;
+        return same ? metadata.getString(META_UNFINISHED_ADD_FROM) : null;
     }
 
     private Optional<LibraryEntry> readEntry(String ownerKey, String storageRef) {
@@ -2704,7 +2892,8 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
                 metadata.getString(META_CONTRIBUTED_BY), file.getFilename(),
                 metadata.getString(META_MIME_TYPE) != null ? metadata.getString(META_MIME_TYPE) : "application/octet-stream", sizeOf(file),
                 metadata.getInteger(META_PAGE_COUNT), instant(metadata, META_SAVED_AT), instant(metadata, META_LAST_ACCESSED_AT),
-                instant(metadata, META_REMOVED_AT), metadata.getInteger(META_RETENTION_DAYS));
+                instant(metadata, META_REMOVED_AT), metadata.getInteger(META_RETENTION_DAYS), metadata.getString(META_APPROVED_BY),
+                metadata.getString(META_ON_BEHALF_OF));
     }
 
     private static Instant instant(Document metadata, String field) {
@@ -2760,7 +2949,10 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
             return false;
         }
         return filesCollection.updateOne(Filters.and(refFilter(storageRef), libraryRoots(ownerKey), Filters.eq("metadata." + META_REMOVED_AT, null)),
-                Updates.set("metadata." + META_REMOVED_AT, Date.from(when))).getModifiedCount() > 0;
+                // A removal ends a half-done add: restoring does not bring it back.
+                Updates.combine(Updates.set("metadata." + META_REMOVED_AT, Date.from(when)),
+                        Updates.unset("metadata." + META_UNFINISHED_ADD_FROM)))
+                .getModifiedCount() > 0;
     }
 
     @Override
@@ -2806,37 +2998,59 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
         // owner condition, so a document moved to another owner meanwhile is skipped,
         // not deleted by the old owner's sweep. One lock at a time: no ordering to
         // keep.
-        for (GridFSFile candidate : primaryReadBucket.find(filter)) {
-            List<String[]> held = new ArrayList<>();
+        try {
+            for (GridFSFile candidate : primaryReadBucket.find(filter)) {
+                List<String[]> held = new ArrayList<>();
+                try {
+                    lockAll(List.of(new Lock(AttachmentLockOrder.Scope.SOURCE, canonicalRef(candidate))), held);
+                    GridFSFile root = primaryReadBucket.find(Filters.and(Filters.eq("_id", candidate.getObjectId()), libraryRoots(ownerKey)))
+                            .first();
+                    if (root == null) {
+                        continue;
+                    }
+                    String ref = canonicalRef(root);
+                    // The views first, the root last: a view that fails to delete leaves the
+                    // root, which this sweep and the reaper still find, instead of views
+                    // nothing points to.
+                    for (GridFSFile derived : primaryReadBucket.find(Filters.eq("metadata." + META_ROOT_REF, ref))) {
+                        deleteFile(derived, retired);
+                    }
+                    deleteFile(root, retired);
+                    // Recorded before the grants go: with the root gone a retry no longer
+                    // finds it, so a failure there must not lose the announcement.
+                    roots.add(rootDeleted(root, ref));
+                    grantsCollection.deleteMany(Filters.eq(GRANT_STORAGE_REF, ref));
+                } catch (AttachmentStoreException e) {
+                    throw new RuntimeException("Failed to delete library documents", e);
+                } finally {
+                    releaseAll(held);
+                }
+            }
+        } finally {
+            // Also when a later document failed: what was already deleted still gets its
+            // blobs discarded and its memory cards and views told, so an erasure that
+            // stops part way leaves nothing behind for the documents it did remove.
+            if (!roots.isEmpty()) {
+                LOGGER.debugf("Deleted %d library documents", roots.size());
+            }
+            discardAll(retired);
+            DerivedBlobs.fireRootDeleted(rootDeletedEvent, roots);
+            // A retry of an erasure whose blobs a backend could not delete yet reaches its
+            // own tombstones here, so the bytes do not wait for another write to sweep
+            // them on an otherwise idle deployment.
             try {
-                lockAll(List.of(new Lock(AttachmentLockOrder.Scope.SOURCE, canonicalRef(candidate))), held);
-                GridFSFile root = primaryReadBucket.find(Filters.and(Filters.eq("_id", candidate.getObjectId()), libraryRoots(ownerKey))).first();
-                if (root == null) {
-                    continue;
+                if (storageRef == null) {
+                    sweepOwnerTombstones(ownerKey);
                 }
-                String ref = canonicalRef(root);
-                deleteFile(root, retired);
-                for (GridFSFile derived : primaryReadBucket.find(Filters.eq("metadata." + META_ROOT_REF, ref))) {
-                    deleteFile(derived, retired);
-                }
-                grantsCollection.deleteMany(Filters.eq(GRANT_STORAGE_REF, ref));
-                roots.add(rootDeleted(root, ref));
-            } catch (AttachmentStoreException e) {
-                throw new RuntimeException("Failed to delete library documents", e);
-            } finally {
-                releaseAll(held);
+            } catch (RuntimeException e) {
+                LOGGER.debugf("Sweeping the library owner's tombstones failed: %s", e.getClass().getSimpleName());
             }
         }
-        if (!roots.isEmpty()) {
-            LOGGER.debugf("Deleted %d library documents", roots.size());
-        }
-        discardAll(retired);
-        DerivedBlobs.fireRootDeleted(rootDeletedEvent, roots);
         return roots.size();
     }
 
     @Override
-    public List<LibraryEntry> expired(Instant now, int limit) {
+    public List<LibraryEntry> expired(Instant now, int offset, int limit) {
         if (now == null) {
             throw new IllegalArgumentException("Expiry is decided at a given time");
         }
@@ -2848,17 +3062,22 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
                 List.of("$metadata." + META_LAST_ACCESSED_AT, new Document("$multiply", List.of(retention, 86_400_000L))));
         Bson due = Filters.expr(new Document("$and", List.of(new Document("$gt", List.of(retention, 0)),
                 new Document("$lte", List.of(expiresAt, Date.from(now))))));
-        return entries(Filters.and(LIBRARY_OWNED, ROOTS_ONLY, Filters.exists("metadata." + META_SAVED_AT), due),
-                Sorts.orderBy(Sorts.ascending("metadata." + META_LAST_ACCESSED_AT), Sorts.ascending("metadata." + META_STORAGE_REF)), 0, limit);
+        // A soft-removed document is the purge's (removedBefore): its grace period
+        // keeps it restorable whatever its retention. A team's document is not expired
+        // here: its retention is the team's, which the store does not know.
+        Bson userOwned = Filters.eq("metadata." + META_OWNER_SCOPE, OwnerScope.USER.name());
+        return entries(Filters.and(userOwned, ROOTS_ONLY, Filters.exists("metadata." + META_SAVED_AT),
+                Filters.eq("metadata." + META_REMOVED_AT, null), due),
+                Sorts.orderBy(Sorts.ascending("metadata." + META_LAST_ACCESSED_AT), Sorts.ascending("metadata." + META_STORAGE_REF)), offset, limit);
     }
 
     @Override
-    public List<LibraryEntry> removedBefore(Instant cutoff, int limit) {
+    public List<LibraryEntry> removedBefore(Instant cutoff, int offset, int limit) {
         if (cutoff == null) {
             throw new IllegalArgumentException("A purge needs its cutoff");
         }
         return entries(Filters.and(LIBRARY_OWNED, ROOTS_ONLY, Filters.lt("metadata." + META_REMOVED_AT, Date.from(cutoff))),
-                Sorts.orderBy(Sorts.ascending("metadata." + META_REMOVED_AT), Sorts.ascending("metadata." + META_STORAGE_REF)), 0, limit);
+                Sorts.orderBy(Sorts.ascending("metadata." + META_REMOVED_AT), Sorts.ascending("metadata." + META_STORAGE_REF)), offset, limit);
     }
 
     @Override
@@ -2889,6 +3108,27 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
         } catch (IOException e) {
             throw new AttachmentStoreException("Failed to open the attachment's bytes", e);
         }
+    }
+
+    @Override
+    public List<ViewSummary> libraryViews(String ownerKey, String storageRef) {
+        if (ownerKey == null || storageRef == null) {
+            return List.of();
+        }
+        Optional<LibraryEntry> entry = readEntry(ownerKey, storageRef);
+        if (entry.isEmpty()) {
+            return List.of();
+        }
+        Map<String, long[]> byKind = new TreeMap<>();
+        for (GridFSFile view : primaryReadBucket.find(Filters.eq("metadata." + META_ROOT_REF, entry.get().storageRef()))) {
+            String kind = meta(view, META_KIND);
+            long[] sums = byKind.computeIfAbsent(kind != null ? kind : "UNKNOWN", k -> new long[2]);
+            sums[0]++;
+            sums[1] += sizeOf(view);
+        }
+        List<ViewSummary> views = new ArrayList<>();
+        byKind.forEach((kind, sums) -> views.add(new ViewSummary(kind, sums[0], sums[1])));
+        return views;
     }
 
     // ------------------------------------------------------- quota reservations
@@ -3090,6 +3330,16 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
         }
     }
 
+    /**
+     * Refuses a write whose locks have lapsed: another writer may have taken them
+     * over.
+     */
+    private void requireHolding(List<String[]> held) throws AttachmentStoreException {
+        if (!holdsAll(held)) {
+            throw new AttachmentStoreException("The library was being changed concurrently. Please retry.");
+        }
+    }
+
     /** Whether every one of these locks is still held by the token that took it. */
     boolean holdsAll(List<String[]> held) {
         for (String[] lock : held) {
@@ -3162,6 +3412,10 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
             return;
         }
         if (OwnerScope.fromStored(meta(file, META_OWNER_SCOPE)) != OwnerScope.CONVERSATION) {
+            if (isRemovedLibraryRoot(file)) {
+                // Hidden while removed, from the conversations that opened it too.
+                throw new AttachmentNotFoundException("Attachment not found: " + storageRef);
+            }
             throw new AttachmentAccessDeniedException("Access denied: this library document has not been opened in this conversation");
         }
         // The owner is deliberately not named: this text reaches clients, and an owning
@@ -3170,8 +3424,22 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
         throw new AttachmentAccessDeniedException("Cross-conversation access denied: requested from '%s'".formatted(requester));
     }
 
-    /** Owner or grantee of a root file, in either grant shape. */
+    /** A soft-removed library document: no grant reads it until it is restored. */
+    private static boolean isRemovedLibraryRoot(GridFSFile root) {
+        Document metadata = root.getMetadata();
+        return metadata != null && metadata.get(META_REMOVED_AT) != null
+                && OwnerScope.fromStored(metadata.getString(META_OWNER_SCOPE)) != OwnerScope.CONVERSATION;
+    }
+
+    /**
+     * Owner or grantee of a root file, in either grant shape. A soft-removed
+     * library document is read by nobody through its grants, which stay, so a
+     * restore gives the conversations that opened it their access back.
+     */
     private boolean mayRead(GridFSFile root, String requester) {
+        if (isRemovedLibraryRoot(root)) {
+            return false;
+        }
         Document metadata = root.getMetadata();
         // Fails closed, as the PostgreSQL store does: a blob with no recorded owner
         // (a pre-ownership legacy blob) used to be readable by any conversation that

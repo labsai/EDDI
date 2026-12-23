@@ -10,6 +10,7 @@ import ai.labs.eddi.configs.channels.model.EmailControl;
 import ai.labs.eddi.connections.ConnectionException;
 import ai.labs.eddi.connections.ConnectionResolver;
 import ai.labs.eddi.engine.net.SafeSocketConnector;
+import ai.labs.eddi.integrations.channels.ChannelConnectionCredentials;
 import ai.labs.eddi.integrations.email.EmailIntegrationDirectory.EmailIntegration;
 import ai.labs.eddi.integrations.email.transport.GraphMailTransport;
 import ai.labs.eddi.integrations.microsoft.graph.GraphClient;
@@ -26,12 +27,14 @@ import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -161,5 +164,60 @@ class EmailChannelSupportGraphTest {
         List<String> warnings = support.warnings(integration(Map.of()));
         assertTrue(warnings.contains(EmailChannelSettings.WARNING_GRAPH_NO_CANARY));
         verify(graph, never()).checkCanary(any());
+    }
+
+    /** The graph-mail connection exists, and the caller may not use it. */
+    @SuppressWarnings("unchecked")
+    private void callerMayNotUseTheConnection() {
+        ChannelConnectionCredentials refusing = mock(ChannelConnectionCredentials.class);
+        when(refusing.useRefusal(eq("platformConfig.connection"), any())).thenReturn("platformConfig.connection: no usable connection");
+        Instance<ChannelConnectionCredentials> credentials = mock(Instance.class);
+        when(credentials.isResolvable()).thenReturn(true);
+        when(credentials.get()).thenReturn(refusing);
+        support.connectionCredentials = credentials;
+    }
+
+    private void refusedForUse(ChannelIntegrationConfiguration changed, ChannelIntegrationConfiguration stored) {
+        BadRequestException e = assertThrows(BadRequestException.class, () -> support.validateAgainstDeployment(changed, "int-1", stored));
+        assertEquals("platformConfig.connection: no usable connection", e.getMessage());
+    }
+
+    @Test
+    void aConnectionTheCallerMayNotUseIsRefusedBeforeAnythingIsReadWithIt() {
+        callerMayNotUseTheConnection();
+        refusedForUse(integration(Map.of()), null);
+        verify(resolver, never()).requireServiceTarget(anyString(), any(), any());
+        verify(resolver, never()).authTypeOf(anyString());
+        verify(graph, never()).checkReadable(any());
+    }
+
+    @Test
+    void anEditThatKeepsTheMailboxNeedsNoUse() {
+        callerMayNotUseTheConnection();
+        ChannelIntegrationConfiguration stored = integration(Map.of("mailbox", "shared@example.com", "canaryMailbox", "ceo@example.com"));
+        assertDoesNotThrow(() -> support.validateAgainstDeployment(
+                integration(Map.of("mailbox", "Shared@example.com", "canaryMailbox", "ceo@example.com")), "int-1", stored));
+        // Dropping the canary reads nothing new.
+        assertDoesNotThrow(() -> support.validateAgainstDeployment(integration(Map.of("mailbox", "shared@example.com")), "int-1", stored));
+    }
+
+    @Test
+    void theSameConnectionOnAnotherMailboxIsANewUse() {
+        callerMayNotUseTheConnection();
+        ChannelIntegrationConfiguration stored = integration(Map.of("mailbox", "shared@example.com"));
+        refusedForUse(integration(Map.of("mailbox", "ceo@example.com")), stored);
+        // Without a mailbox the address is the one read.
+        refusedForUse(integration(Map.of()), stored);
+        refusedForUse(integration(Map.of("mailbox", "shared@example.com", "canaryMailbox", "ceo@example.com")), stored);
+        verify(graph, never()).checkReadable(any());
+    }
+
+    @Test
+    void switchingTheSameConnectionToGraphIsANewUse() {
+        callerMayNotUseTheConnection();
+        ChannelIntegrationConfiguration imap = integration(Map.of());
+        imap.setPlatformConfig(Map.of("mode", "trigger", "transport", "imap", "connection", "graph-mail", "host", "imap.example.com", "address",
+                "support@example.com"));
+        refusedForUse(integration(Map.of()), imap);
     }
 }

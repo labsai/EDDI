@@ -7,6 +7,7 @@ package ai.labs.eddi.engine.schedule.rest;
 import ai.labs.eddi.engine.alerts.AlertSchedules;
 import ai.labs.eddi.engine.audit.checkpoint.AuditCheckpointSchedules;
 import ai.labs.eddi.engine.documents.job.DocumentJobSchedules;
+import ai.labs.eddi.engine.documents.library.DocumentLibrarySchedules;
 import ai.labs.eddi.engine.health.HealthSchedules;
 import ai.labs.eddi.engine.hitl.oversight.autonomy.HitlAutonomySchedules;
 import ai.labs.eddi.engine.exception.ErrorResponses;
@@ -323,6 +324,12 @@ public class RestScheduleStore implements IRestScheduleStore {
             // creates — over httpcalls, MCP or the loopback — fires tainted. Added to
             // what the body says, never taken away by it.
             schedule.setMetadata(TurnOrigin.stampMetadata(schedule.getMetadata(), TurnOrigin.current()));
+            // ... and it fires under the email gate of the turn that created it, so the
+            // mail cannot book work that later runs ungated. A gate the body names is
+            // dropped (only EDDI writes one), and a tainted schedule whose turn's gate
+            // is unknown gets the fail-closed one. Decided on the resulting metadata: a
+            // body (an imported archive) that says it is tainted is gated too.
+            schedule.setMetadata(EmailApprovalGate.gateCreatedSchedule(schedule.getMetadata(), requestEmailGate()));
 
             // Compute initial nextFire
             computeInitialNextFire(schedule);
@@ -516,6 +523,15 @@ public class RestScheduleStore implements IRestScheduleStore {
             // The email gate a check-back carries is as sticky as the origin it travels
             // with.
             schedule.setMetadata(EmailApprovalGate.keepStoredGate(schedule.getMetadata(), stored != null ? stored.getMetadata() : null));
+            // An edit from a tainted request of a schedule without an armed gate gates
+            // it, as a create from that request would: the edit can rewrite the message.
+            // So does an edit whose body brings a taint the stored row did not have (an
+            // import over an existing id): it is gated exactly as the same body created
+            // anew would be.
+            boolean newlyOrStillTaintedByThisEdit = TurnOrigin.current() != null
+                    || TurnOrigin.fromMetadata(stored != null ? stored.getMetadata() : null) == null;
+            schedule.setMetadata(
+                    EmailApprovalGate.gateEditedSchedule(schedule.getMetadata(), newlyOrStillTaintedByThisEdit, requestEmailGate()));
 
             // Recompute nextFire from the edited timing, and hand it to the store as it
             // is. A row on an unresolved run keeps the due time that names that run
@@ -651,6 +667,12 @@ public class RestScheduleStore implements IRestScheduleStore {
                 // manage checks below pass for an unowned system row, so an editor would
                 // otherwise reach that operation through here.
                 return Response.status(Response.Status.FORBIDDEN).entity("Firing the audit checkpoint schedule requires eddi-admin.").build();
+            }
+            if (DocumentLibrarySchedules.isReaper(schedule != null ? schedule.getMetadata() : null) && !resourceAccessGuard.isAdmin()) {
+                // A fire runs a deployment-wide retention pass that deletes documents of
+                // every user: the same authority as recovering its schedule.
+                return Response.status(Response.Status.FORBIDDEN).entity("Firing the document library reaper schedule requires eddi-admin.")
+                        .build();
             }
 
             if (isHitlSchedule(schedule)) {
@@ -941,6 +963,16 @@ public class RestScheduleStore implements IRestScheduleStore {
             return;
         }
         scheduleStore.setTurnOrigin(scheduleId, origin);
+    }
+
+    /**
+     * The email gate of the turn behind a tainted request, in its sticky form, or
+     * null when it is not known — the caller then gates fail-closed. Only the
+     * origin taint crosses the HTTP hop into this resource (as the sender-role tool
+     * ceiling does not), so the gate itself is unknown here.
+     */
+    private static Map<String, Object> requestEmailGate() {
+        return null;
     }
 
     /**
@@ -1316,6 +1348,9 @@ public class RestScheduleStore implements IRestScheduleStore {
         } else if (AuditCheckpointSchedules.claims(schedule)) {
             name = AuditCheckpointSchedules.SCHEDULE_NAME;
             key = AuditCheckpointSchedules.METADATA_TYPE_KEY;
+        } else if (DocumentLibrarySchedules.claims(schedule)) {
+            name = DocumentLibrarySchedules.SCHEDULE_NAME;
+            key = DocumentLibrarySchedules.METADATA_TYPE_KEY;
         } else if (AlertSchedules.claimsAlertType(schedule.getMetadata()) || AlertSchedules.isReservedName(schedule.getName())) {
             name = AlertSchedules.SCHEDULE_NAME;
             key = AlertSchedules.METADATA_TYPE_KEY;
@@ -1343,6 +1378,9 @@ public class RestScheduleStore implements IRestScheduleStore {
         }
         if (AuditCheckpointSchedules.SCHEDULE_NAME.equals(systemScheduleName)) {
             return "it writes the audit ledger's checkpoints; to stop them, set eddi.audit.checkpoints.enabled=false";
+        }
+        if (DocumentLibrarySchedules.SCHEDULE_NAME.equals(systemScheduleName)) {
+            return "it deletes expired and soft-removed personal library documents";
         }
         return "it runs alert retries, digests and retention";
     }
@@ -1411,6 +1449,9 @@ public class RestScheduleStore implements IRestScheduleStore {
         if (AuditCheckpointSchedules.isSystem(stored)) {
             return AuditCheckpointSchedules.SCHEDULE_NAME;
         }
+        if (DocumentLibrarySchedules.isSystem(stored)) {
+            return DocumentLibrarySchedules.SCHEDULE_NAME;
+        }
         return AlertSchedules.SCHEDULE_NAME;
     }
 
@@ -1422,7 +1463,8 @@ public class RestScheduleStore implements IRestScheduleStore {
         return schedule != null && (AlertSchedules.claimsAlertType(schedule.getMetadata())
                 || AlertSchedules.SCHEDULE_NAME.equals(schedule.getName()) && schedule.getAgentId() == null
                 || HitlAutonomySchedules.isSystem(schedule) || HealthSchedules.isSystem(schedule)
-                || DocumentJobSchedules.isSystem(schedule) || AuditCheckpointSchedules.isSystem(schedule));
+                || DocumentJobSchedules.isSystem(schedule) || AuditCheckpointSchedules.isSystem(schedule)
+                || DocumentLibrarySchedules.isSystem(schedule));
     }
 
     /**
@@ -1743,13 +1785,17 @@ public class RestScheduleStore implements IRestScheduleStore {
                 return systemGuard;
             }
         }
-        if (AuditCheckpointSchedules.isCheckpoint(stored.getMetadata()) && !resourceAccessGuard.isAdmin()) {
-            // Recovery stays open, but to eddi-admin: enabling an enabled schedule moves
+        boolean checkpoint = AuditCheckpointSchedules.isCheckpoint(stored.getMetadata());
+        boolean libraryReaper = DocumentLibrarySchedules.isReaper(stored.getMetadata());
+        if ((checkpoint || libraryReaper) && !resourceAccessGuard.isAdmin()) {
+            // Recovery stays open, but to eddi-admin (the audit checkpoint and the library
+            // retention reaper alike): enabling an enabled schedule moves
             // its next fire to a full interval from now, so an editor could keep pushing
             // the deployment-wide checkpoint back. With workspace restrictions off the
             // owner and manage checks below pass for an unowned system row.
             return Response.status(Response.Status.FORBIDDEN)
-                    .entity("Changing the audit checkpoint schedule (" + operation + ") requires eddi-admin.")
+                    .entity("Changing the " + (checkpoint ? "audit checkpoint" : "document library reaper") + " schedule (" + operation
+                            + ") requires eddi-admin.")
                     .build();
         }
         Response hitlGuard = requireAdminForHitl(stored, operation);

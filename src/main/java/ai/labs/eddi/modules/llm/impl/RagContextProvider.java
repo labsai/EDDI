@@ -24,17 +24,20 @@ import ai.labs.eddi.modules.llm.model.LlmConfiguration.RagDefaults;
 import dev.langchain4j.data.segment.TextSegment;
 import dev.langchain4j.model.embedding.EmbeddingModel;
 import dev.langchain4j.model.embedding.request.EmbeddingInputType;
+import dev.langchain4j.data.embedding.Embedding;
 import dev.langchain4j.rag.content.Content;
-import dev.langchain4j.rag.content.retriever.ContentRetriever;
-import dev.langchain4j.rag.content.retriever.EmbeddingStoreContentRetriever;
-import dev.langchain4j.rag.query.Query;
+import dev.langchain4j.rag.content.ContentMetadata;
+import dev.langchain4j.store.embedding.EmbeddingMatch;
+import dev.langchain4j.store.embedding.EmbeddingSearchRequest;
 import dev.langchain4j.store.embedding.EmbeddingStore;
 import ai.labs.eddi.modules.ingestion.FolderScopeRetrievalFilter;
+import ai.labs.eddi.modules.ingestion.RetrievalMerger;
 import dev.langchain4j.store.embedding.filter.Filter;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.utils.RestUtilities;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
 
 import java.net.URI;
@@ -44,6 +47,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Discovers RAG configurations from the workflow, performs retrieval, and
@@ -96,6 +100,13 @@ public class RagContextProvider {
      */
     @Inject
     FolderScopeRetrievalFilter folderScopes;
+
+    /**
+     * The most matches one retrieval asks the store for, while grouping and the
+     * folder scope leave fewer than wanted. Field-injected with its default.
+     */
+    @ConfigProperty(name = "eddi.rag.retrieval.max-fetch", defaultValue = "400")
+    int maxFetch = 400;
 
     @Inject
     public RagContextProvider(IAgentStore agentStore, IWorkflowStore workflowStore, IResourceClientLibrary resourceClientLibrary,
@@ -269,32 +280,47 @@ public class RagContextProvider {
                         ? null
                         : folderScopes.forKnowledgeBase(ragConfigId, current != null ? current : ragConfig);
                 int fetch = scopes == null ? maxResults : scopes.fetchSize(maxResults);
-                var retrieverBuilder = EmbeddingStoreContentRetriever.builder().embeddingStore(store).embeddingModel(embeddingModel)
-                        .maxResults(fetch).minScore(minScore);
                 // Isolation at read time as well as at write time: a knowledge base in
                 // the per-id layout only ever sees chunks tagged with its own id, even
                 // in a physical table it shares.
                 Filter isolation = EmbeddingStoreFactory.retrievalFilter(ragConfigId, ragConfig);
-                if (isolation != null) {
-                    retrieverBuilder.filter(isolation);
-                }
-                ContentRetriever retriever = retrieverBuilder.build();
 
-                // Step 5: Retrieve
-                List<Content> relevant = retriever.retrieve(Query.from(userQuery));
-                if (vectorSpaceGuard != null && !relevant.isEmpty()) {
-                    // Chunks came back, so the store holds vectors: a knowledge base with no
+                // Step 5: Retrieve — one hit per media segment, each entry judged by its
+                // own threshold, the folder scope applied, then cut to maxResults.
+                Embedding queryVector = embeddingModel.embed(userQuery).content();
+                double mediaMinScore = RetrievalMerger.mediaMinScore(ragConfig, minScore);
+                boolean scoped = scopes != null && scopes.active();
+                var storeAnswered = new AtomicBoolean();
+                List<EmbeddingMatch<TextSegment>> matches = RetrievalMerger.retrieve(
+                        (size, threshold) -> {
+                            var found = store.search(EmbeddingSearchRequest.builder()
+                                    // As EmbeddingStoreContentRetriever sent it: a store that
+                                    // reads the query text (hybrid search) still gets it.
+                                    .query(userQuery)
+                                    .queryEmbedding(queryVector)
+                                    .maxResults(size)
+                                    .minScore(threshold)
+                                    .filter(isolation)
+                                    .build()).matches();
+                            if (!found.isEmpty()) {
+                                storeAnswered.set(true);
+                            }
+                            return found;
+                        },
+                        maxResults, minScore, mediaMinScore, RetrievalMerger.initialFetch(ragConfig, fetch, maxResults),
+                        scoped ? scopes::admits : null, maxFetch);
+                List<Content> relevant = matches.stream()
+                        .filter(match -> match.embedded() != null)
+                        .map(match -> Content.from(match.embedded(), Map.of(ContentMetadata.SCORE, match.score(),
+                                ContentMetadata.EMBEDDING_ID, String.valueOf(match.embeddingId()))))
+                        .toList();
+                if (vectorSpaceGuard != null && storeAnswered.get()) {
+                    // Chunks came back (before the folder scope and the merge drop any), so the
+                    // store holds vectors: a knowledge base with no
                     // recorded model is pinned to the configured one now, not before.
                     // The space the query model was built in, not the configuration
                     // resolved again now (see VectorSpaceGuard#requireCompatibleForWrite).
                     vectorSpaceGuard.adoptAfterRetrieval(ragConfigId, ragConfig, embeddingModelFactory.spaceOf(embeddingModel));
-                }
-                if (scopes != null && scopes.active()) {
-                    relevant = relevant.stream()
-                            .filter(content -> content.textSegment() == null
-                                    || scopes.admits(content.textSegment().metadata()))
-                            .limit(maxResults)
-                            .toList();
                 }
 
                 LOGGER.debugf("RAG retrieval from KB '%s': %d results (maxResults=%d, minScore=%.2f)", kbName, relevant.size(), maxResults, minScore);

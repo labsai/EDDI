@@ -12,6 +12,7 @@ import ai.labs.eddi.configs.connections.model.StaticAuth;
 import ai.labs.eddi.connections.model.ConnectionReference;
 import ai.labs.eddi.engine.security.CallerIdentity;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
+import ai.labs.eddi.engine.security.CallerTokenChainPolicy;
 import ai.labs.eddi.engine.security.ResolutionPrincipal;
 import ai.labs.eddi.engine.security.ResolutionPrincipalContext;
 import ai.labs.eddi.secrets.SecretAccess;
@@ -846,15 +847,16 @@ public class ConnectionResolver {
     /**
      * A digest of everything that decides which application a connection's token
      * belongs to: tenant, name, auth type, client id, token endpoint, scopes, the
-     * client authentication method and the secret, key and thumbprint (as stored,
-     * normally vault references). Any edit of one of them yields a new fingerprint
-     * and so needs a new proof.
+     * client authentication method, the client assertion algorithm and the secret,
+     * key and thumbprint (as stored, normally vault references). Any edit of one of
+     * them yields a new fingerprint and so needs a new proof.
      */
     static String identityFingerprint(ConnectionConfiguration connection) {
         var oauth = connection.getOauth();
         String joined = String.join("\u0000", String.valueOf(connection.getTenantId()), String.valueOf(connection.getName()),
                 String.valueOf(connection.getAuthType()), String.valueOf(oauth.getClientId()), String.valueOf(oauth.getTokenUrl()),
-                String.valueOf(oauth.getScopes()), String.valueOf(oauth.getClientAuthMethod()), String.valueOf(oauth.getClientSecret()),
+                String.valueOf(oauth.getScopes()), String.valueOf(oauth.getClientAuthMethod()), String.valueOf(oauth.getClientAssertionAlgorithm()),
+                String.valueOf(oauth.getClientSecret()),
                 String.valueOf(oauth.getPrivateKey()), String.valueOf(oauth.getPrivateKeyId()), String.valueOf(oauth.getCertificateThumbprint()));
         try {
             return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(joined.getBytes(StandardCharsets.UTF_8)));
@@ -1382,6 +1384,7 @@ public class ConnectionResolver {
         copy.setAudience(source.getAudience());
         copy.setCertificateThumbprint(source.getCertificateThumbprint());
         copy.setCertificateThumbprintHeader(source.getCertificateThumbprintHeader());
+        copy.setClientAssertionAlgorithm(source.getClientAssertionAlgorithm());
         copy.setAccountCheck(source.getAccountCheck());
         return copy;
     }
@@ -1702,6 +1705,11 @@ public class ConnectionResolver {
                                 + CallerIdentityContext.CONNECTION_CREDENTIAL_HEADER + "' header is dropped as unauthenticated input. "
                                 + "Enable OIDC (authorization.enabled=true) so the calling system is authenticated, or bind the "
                                 + "connection to a SERVICE credential instead.");
+            }
+            if (caller != null && caller.credentialsWithheld()) {
+                // The calling system may well have sent it; this turn is not allowed to use it.
+                throw new ConnectionException(ConnectionException.Reason.NO_CALLER_CREDENTIAL, "Connection '" + connection.getName()
+                        + "' is CALLER_SUPPLIED, but " + CallerTokenChainPolicy.WITHHELD_EXPLANATION);
             }
             throw new ConnectionException(ConnectionException.Reason.NO_CALLER_CREDENTIAL,
                     "Connection '" + connection.getName() + "' is CALLER_SUPPLIED, but this request carried no credential for it. "

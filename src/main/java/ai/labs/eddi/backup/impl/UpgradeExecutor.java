@@ -5,6 +5,7 @@
 package ai.labs.eddi.backup.impl;
 
 import ai.labs.eddi.configs.changes.ChangeKind;
+import ai.labs.eddi.engine.audit.rest.AdminActionRecorder;
 import ai.labs.eddi.engine.runtime.rest.interceptors.DocumentDescriptorFilter;
 import ai.labs.eddi.engine.runtime.service.WorkflowStoreService;
 import ai.labs.eddi.engine.security.spaces.DescriptorAccess;
@@ -203,6 +204,14 @@ public class UpgradeExecutor {
     @Inject
     void useOversightGuard(AgentCallOversightGuard guard) {
         this.oversightGuard = guard;
+    }
+
+    /** Field-injected; null in tests that build this executor by hand. */
+    private AdminActionRecorder signingAudit;
+
+    @Inject
+    void useSigningAudit(AdminActionRecorder recorder) {
+        this.signingAudit = recorder;
     }
 
     @Inject
@@ -461,16 +470,25 @@ public class UpgradeExecutor {
                                         AdoptionCheck precondition) {
         // Configs from another instance or an older release keep importing: every
         // write of this run, its compensations included, is the write of an existing
-        // configuration, so the stores' save-time checks only log. What they find is
-        // collected before each write (Outcome.addFindings) into the result's warnings.
+        // configuration, so the stores' save-time checks only log. What they find in a
+        // document that was written is collected into the result's warnings
+        // (recordWritten); for a refused write it goes into the failure's reason.
         return LenientConfigWrite.call(() -> runUpgrade(source, targetAgentId, selectedSourceIds, workflowOrder, compatible, precondition));
     }
 
     /**
-     * What the save-time checks find in a document about to be written: LLM
-     * configurations and workflows have them; every other type has none here.
+     * How a warning names a document: its name, which may be missing or shared with
+     * another document, and its id.
      */
-    private static List<String> saveFindings(Object content) {
+    private static String documentIdentity(String name, String id) {
+        return name == null || name.isBlank() ? id : name + ", " + id;
+    }
+
+    /**
+     * What the save-time checks find in a document: LLM configurations and
+     * workflows have them.
+     */
+    private static List<String> validatorFindings(Object content) {
         if (content instanceof LlmConfiguration llm) {
             return LlmConfigSaveValidator.problems(llm);
         }
@@ -478,6 +496,37 @@ public class UpgradeExecutor {
             return WorkflowConfigSaveValidator.problems(workflow);
         }
         return List.of();
+    }
+
+    /**
+     * Collects the warnings of a document the store has accepted: what the
+     * save-time checks find, and where it carries the export placeholder. Only
+     * after the write, so that a warning is never about content the target did not
+     * take.
+     *
+     * @param identity
+     *            names the document on this instance: the created resource's URI,
+     *            or the updated resource's name and id
+     */
+    private static void recordWritten(Outcome outcome, Object content, String identity) {
+        outcome.addFindings(validatorFindings(content));
+        // Every type: the export placeholder ${vault:REDACTED} names no secret of this
+        // instance, in an HTTP call's path as much as in an LLM key.
+        try {
+            outcome.addFindings(ImportRedactedPlaceholders.labelled(ImportRedactedPlaceholders.findIn(content, Set.of()), identity));
+        } catch (Exception e) {
+            LOGGER.warnf("Could not check an upgraded document for export placeholders (${vault:REDACTED}): %s",
+                    LogSanitizer.sanitize(e.getMessage()));
+        }
+    }
+
+    /**
+     * The reason of a failed write, with what the save-time checks found in the
+     * document that was not written: they may explain the refusal.
+     */
+    private static String withValidatorFindings(String reason, Object content) {
+        List<String> found = validatorFindings(content);
+        return found.isEmpty() ? reason : reason + " (the save checks on that document found: " + String.join("; ", found) + ")";
     }
 
     private UpgradeResult runUpgrade(IResourceSource source,
@@ -785,11 +834,14 @@ public class UpgradeExecutor {
          */
         private final Map<String, Integer> versionsWritten = new HashMap<>();
 
-        void failed(String sourceId, String resourceType, String name, Throwable cause) {
-            String reason = cause.getMessage() != null
+        static String reasonOf(Throwable cause) {
+            return cause.getMessage() != null
                     ? cause.getClass().getSimpleName() + ": " + cause.getMessage()
                     : cause.getClass().getSimpleName();
-            failures.add(new ResourceFailure(sourceId, resourceType, name, reason));
+        }
+
+        void failed(String sourceId, String resourceType, String name, Throwable cause) {
+            failures.add(new ResourceFailure(sourceId, resourceType, name, reasonOf(cause)));
         }
 
         void failed(String sourceId, String resourceType, String name, String reason) {
@@ -797,9 +849,9 @@ public class UpgradeExecutor {
         }
 
         /**
-         * What the stores' save-time checks find in the documents this run writes —
-         * they only log inside {@link LenientConfigWrite}, so they are collected here,
-         * before each write, and reported whether or not the agent moved.
+         * What the stores' save-time checks find in the documents this run wrote (they
+         * only log inside {@link LenientConfigWrite}), and the export placeholders
+         * those documents carry. Reported whether or not the agent moved.
          */
         private final List<String> findings = new ArrayList<>();
 
@@ -834,6 +886,7 @@ public class UpgradeExecutor {
                             "the store did not accept the update");
                     return;
                 }
+                recordWritten(outcome, sourceSnippet.snippet(), documentIdentity(sourceSnippet.name(), diff.targetId()));
                 if (bumpDescriptorOrFail(diff.targetId(), diff.targetVersion(), "snippet",
                         sourceSnippet.sourceId(), sourceSnippet.name(), outcome)) {
                     outcome.updated++;
@@ -852,6 +905,10 @@ public class UpgradeExecutor {
                             "the store did not accept the create");
                     return;
                 }
+                String createdSnippet = created.getHeaderString("X-Resource-URI");
+                recordWritten(outcome, sourceSnippet.snippet(), createdSnippet != null
+                        ? createdSnippet
+                        : documentIdentity(sourceSnippet.name(), sourceSnippet.sourceId()));
                 if (createDescriptorFor(created, "snippet", sourceSnippet.sourceId(), sourceSnippet.name(), outcome)) {
                     outcome.created++;
                 }
@@ -1097,9 +1154,6 @@ public class UpgradeExecutor {
                                 LogSanitizer.sanitize(sourceExt.type()), LogSanitizer.sanitize(sourceExt.name()),
                                 LogSanitizer.sanitize(extDiff.targetId()), written.previousVersion(),
                                 written.previousVersion() + 1);
-                    } else {
-                        outcome.failed(sourceExt.sourceId(), sourceExt.type(), sourceExt.name(),
-                                "the store did not accept the update");
                     }
                 } else if (action == DiffAction.CREATE) {
                     URI created = null;
@@ -1294,6 +1348,8 @@ public class UpgradeExecutor {
      *            what will reference it, for the log
      */
     private URI createExtension(ExtensionSourceData source, String why, Outcome outcome) {
+        // Set while there is a decoded document that the store has not taken.
+        Object unwritten = null;
         try {
             ExtensionStoreOps<Object> ops = resolveExtensionOps(source.type());
             IResourceStore<Object> store = getStore(ops.storeClass());
@@ -1303,6 +1359,7 @@ public class UpgradeExecutor {
             // deserialization then turned
             // into a live one.
             Object content = jsonSerialization.deserialize(source.contentJson(), ops.configClass());
+            unwritten = content;
             // Inside the per-resource try on purpose: an upgrade is not transactional
             // and reports each resource's outcome, so a refusal is recorded as that
             // resource failing (nothing is written), exactly as the same refusal from
@@ -1331,7 +1388,6 @@ public class UpgradeExecutor {
                     sourceConnectionAccess.requireMayUseAll(rag);
                 }
             }
-            outcome.addFindings(saveFindings(content));
             // The REST stores refuse a document carrying the read-redaction marker; this
             // direct create must too, for the five types whose reads produce it. A sync
             // source read through a non-admin peer credential carries it, and storing
@@ -1348,7 +1404,9 @@ public class UpgradeExecutor {
             // save-time LLM config checks and the graph and timesOccurred checks of a save
             // only warn.
             IResourceId created = ExistingRuleSetWrite.call(() -> LenientConfigWrite.call(() -> store.create(content)));
+            unwritten = null;
             URI createdUri = URI.create(ops.resourceUri() + created.getId() + ops.versionQueryParam() + created.getVersion());
+            recordWritten(outcome, content, createdUri.toString());
             DocumentDescriptor descriptor = createDocumentDescriptor(createdUri);
             descriptor.setName(source.name());
             descriptor.setSyncedVersion(created.getVersion());
@@ -1361,7 +1419,7 @@ public class UpgradeExecutor {
         } catch (Exception e) {
             LOGGER.warnf(e, "Failed to create %s '%s'", LogSanitizer.sanitize(source.type()),
                     LogSanitizer.sanitize(source.name()));
-            outcome.failed(source.sourceId(), source.type(), source.name(), e);
+            outcome.failed(source.sourceId(), source.type(), source.name(), withValidatorFindings(Outcome.reasonOf(e), unwritten));
             return null;
         }
     }
@@ -1503,9 +1561,10 @@ public class UpgradeExecutor {
     private WrittenExtension updateExtension(ExtensionSourceData source, String targetId, Integer targetVersion,
                                              String targetContentJson, Outcome outcome) {
         ExtensionStoreOps<?> ops = resolveExtensionOps(source.type());
+        Object content = null;
         try {
             String contentJson = restoreRedactedSecrets(source, source.contentJson(), targetContentJson);
-            outcome.addFindings(saveFindings(jsonSerialization.deserialize(contentJson, ops.configClass())));
+            content = jsonSerialization.deserialize(contentJson, ops.configClass());
             Integer version = targetVersion;
             Response resp;
             try {
@@ -1536,8 +1595,11 @@ public class UpgradeExecutor {
                 resp = dispatchUpdate(ops, contentJson, targetId, version);
             }
             if (resp == null || resp.getStatus() != 200) {
+                outcome.failed(source.sourceId(), source.type(), source.name(),
+                        withValidatorFindings("the store did not accept the update", content));
                 return null;
             }
+            recordWritten(outcome, content, documentIdentity(source.name(), targetId));
             outcome.versionsWritten.put(targetId, version + 1);
             return new WrittenExtension(
                     URI.create(ops.resourceUri() + targetId + ops.versionQueryParam() + (version + 1)), version);
@@ -1546,6 +1608,8 @@ public class UpgradeExecutor {
         } catch (Exception e) {
             LOGGER.warnf(e, "Failed to update %s '%s' (target=%s)", LogSanitizer.sanitize(source.type()), LogSanitizer.sanitize(source.name()),
                     LogSanitizer.sanitize(targetId));
+            outcome.failed(source.sourceId(), source.type(), source.name(),
+                    withValidatorFindings("the store did not accept the update", content));
             return null;
         }
     }
@@ -1753,9 +1817,11 @@ public class UpgradeExecutor {
             }
         }
 
+        WorkflowConfiguration unwritten = null;
         try {
             WorkflowConfiguration config = jsonSerialization.deserialize(
                     jsonSerialization.serialize(sourceWf.config()), WorkflowConfiguration.class);
+            unwritten = config;
             for (WorkflowExtensions.ExtensionRef ref : WorkflowExtensions.scan(config)) {
                 URI created = createdByKey.get(ref.key());
                 if (created == null) {
@@ -1770,10 +1836,11 @@ public class UpgradeExecutor {
             }
 
             IWorkflowStore store = CDI.current().select(IWorkflowStore.class).get();
-            outcome.addFindings(WorkflowConfigSaveValidator.problems(config));
             IResourceId resourceId = store.create(config);
+            unwritten = null;
             URI createdUri = RestUtilities.createURI(IRestWorkflowStore.resourceURI, resourceId.getId(),
                     IRestWorkflowStore.versionQueryParam, resourceId.getVersion());
+            recordWritten(outcome, config, createdUri.toString());
 
             // Create the DocumentDescriptor that the DocumentDescriptorFilter would
             // normally create on a 201 response — ownership stamp included.
@@ -1786,7 +1853,7 @@ public class UpgradeExecutor {
             return createdUri;
         } catch (Exception e) {
             LOGGER.warnf(e, "Failed to create workflow '%s'", LogSanitizer.sanitize(sourceWf.name()));
-            outcome.failed(sourceWf.sourceId(), "workflow", sourceWf.name(), e);
+            outcome.failed(sourceWf.sourceId(), "workflow", sourceWf.name(), withValidatorFindings(Outcome.reasonOf(e), unwritten));
             return null;
         }
     }
@@ -1822,6 +1889,8 @@ public class UpgradeExecutor {
                                       Set<String> placedKeys, Outcome outcome) {
         String workflowId = wfDiff.targetId();
         Integer workflowVersion = wfDiff.targetVersion();
+        // Set while there is a workflow document that the store has not taken.
+        WorkflowConfiguration unwritten = null;
         try {
             WorkflowConfiguration targetConfig = workflowStore.readWorkflow(workflowId, workflowVersion);
 
@@ -1881,9 +1950,11 @@ public class UpgradeExecutor {
             }
 
             if (changed) {
-                outcome.addFindings(WorkflowConfigSaveValidator.problems(configToWrite));
+                unwritten = configToWrite;
                 Response resp = workflowStore.updateWorkflow(workflowId, workflowVersion, configToWrite);
                 if (resp != null && resp.getStatus() == 200) {
+                    unwritten = null;
+                    recordWritten(outcome, configToWrite, documentIdentity(sourceWf.name(), workflowId));
                     // A workflow is the one resource a deployment resolves through its
                     // DESCRIPTOR (WorkflowStoreService.getWorkflowDocumentDescriptor), so
                     // pointing the agent at a version whose descriptor did not move
@@ -1898,13 +1969,13 @@ public class UpgradeExecutor {
                             + IRestWorkflowStore.versionQueryParam + (workflowVersion + 1));
                 }
                 outcome.failed(workflowId, "workflow", null,
-                        "the workflow store did not accept the updated workflow");
+                        withValidatorFindings("the workflow store did not accept the updated workflow", unwritten));
             }
 
             return null;
         } catch (Exception e) {
             LOGGER.warnf(e, "Failed to update workflow %s", LogSanitizer.sanitize(workflowId));
-            outcome.failed(workflowId, "workflow", null, e);
+            outcome.failed(workflowId, "workflow", null, withValidatorFindings(Outcome.reasonOf(e), unwritten));
             return null;
         }
     }
@@ -2190,6 +2261,7 @@ public class UpgradeExecutor {
             AgentConfiguration adopted = adoptedSettings != null
                     ? jsonSerialization.deserialize(adoptedSettings, AgentConfiguration.class)
                     : null;
+            boolean signedBefore = current.getSecurity() != null && current.getSecurity().isSignInterAgentMessages();
             boolean settingsChanged = false;
             if (adopted != null) {
                 // Bound to this instance whatever the source says — see
@@ -2220,8 +2292,16 @@ public class UpgradeExecutor {
             // conversations running here until the operator says so.
             Response resp = agentStore.updateAgent(agentId, currentVersion, agentConfig, compatible);
             if (resp != null && resp.getStatus() == 200) {
+                recordWritten(outcome, agentConfig, agentId);
                 bumpDescriptorOrFail(agentId, currentVersion, "agent", agentId, null, outcome);
                 URI updatedUri = URI.create(IRestAgentStore.resourceURI + agentId + "?version=" + (currentVersion + 1));
+                if (signedBefore && signingAudit != null
+                        && (agentConfig.getSecurity() == null || !agentConfig.getSecurity().isSignInterAgentMessages())) {
+                    // In the ledger too, not only in this run's result: a later reader could
+                    // not tell unsigned audit entries from those of an agent that never signed.
+                    signingAudit.record("SIGNING_OFF", "/agentstore/agents/" + agentId, Map.of(), "UpgradeExecutor#sync", 200,
+                            updatedUri.toString(), null);
+                }
                 outcome.compatible = compatible;
                 outcome.compatibilityGeneration = generationOfWritten(agentId, currentVersion + 1);
                 LOGGER.infof("Agent '%s' upgraded successfully (v%d→v%d)", LogSanitizer.sanitize(agentId), currentVersion,

@@ -102,13 +102,28 @@ router now forwards the envelope (list) forms of `send` and `sendMail` too — t
 cannot sign, so every thread reply, IMAP's included, would have been refused through the router; the Graph transport
 sends to an envelope and checks that the MIME's `To`, `Cc` and `Bcc` name exactly its addresses, each once (Graph
 delivers to the MIME headers); `GONE` sits beside `INCOMPLETE`; mailbox uniqueness keeps both the Graph mailbox set and
-`main`'s same-login check; the Manager's Sending section hides the relay and S/MIME for Graph. `main`'s
-resolution-time agent grants (#1179) made the resolver name its caller: a per-user Graph call now carries the agent
-whose turn it is (`GraphCall.agentId`) and resolves its connection for that agent (`SecretAccess.agent`), so the
-secret's `allowedAgents` must name it; app-only calls stay on `resolveService`, which resolves as the channel
-integration (outside agent grants). Operator revision 130
-(129 is claimed by another branch). The prompt lineage keeps every line of `main`'s list and adds this branch's,
-and is marked through revision 130 (the generator, run in this shallow clone, found no line the union lacked); dashboard panels 501 and 502.
+`main`'s same-login check; the Manager's Sending section hides the relay and S/MIME for Graph. Mail uses
+app-only calls, which resolve as the channel integration (outside agent grants, #1179).
+
+### Merged with `main` a third time (2026-12-23)
+
+`main` had moved 47 commits and brought its own copy of the Graph client with the SharePoint source (#1716), the
+send-out service (#1710), connection USE checks for email integrations, and per-PR operator revision notes.
+
+- **Graph client**: `main`'s version is kept whole; this branch no longer changes it, and its Graph metrics,
+  dashboard panels and settings are already on `main`.
+- **Send-out works over Graph.** `EmailSendOutService` held the IMAP transport directly, so every approved send of a
+  Graph integration would have failed for want of an `smtpHost`. It now goes through `MailTransports`. Graph delivers to
+  the addresses the headers name, so the mail and the requester's `Cc` copy are **one** submission there (both go out or
+  neither does); over SMTP they stay two envelopes, and a failed copy does not undo the send.
+- **USE on the connection covers the mailbox.** An edit that keeps a stored connection needs no USE on it. "Keeps" was
+  decided by the IMAP and SMTP origins, which are the same for any two Graph integrations, so an editor without USE could
+  have pointed the connection's app at another mailbox. For Graph it now means the same mailbox, and no new
+  `canaryMailbox`; a refused connection is reported before anything is read with it.
+- **Held group replies** are bound to the transport they were composed for; for Graph that now includes the mailbox, not
+  only the address.
+- **Operator**: `main` used up the prompt's size budget, so the Graph paragraph is now a pointer to `email-providers`,
+  which already explains the symptoms. The change is a revision note and a prompt-lineage fragment instead of a number.
 
 ### Held mail over Graph (2026-12-18)
 

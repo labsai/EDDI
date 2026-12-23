@@ -48,12 +48,18 @@
         <skipUTs>${skipTests}</skipUTs>
         <!-- How many JVMs run the unit tests in parallel. 1 locally, where other
              worktrees' builds share the machine; CI's Build & Test passes
-             -Dsurefire.forkCount=3 on its 4-vCPU runner. A dedicated property, not
+             -Dsurefire.forkCount=2 on its 4-vCPU runner. A dedicated property, not
              surefire's own `forkCount`, because failsafe reads that one too and the
              integration tests must stay in one JVM (fixed Quarkus test ports).
              Tests that share <working dir>/tmp are serialised across forks by
              @SharedWorkingDirTmp (src/test/java/ai/labs/eddi/backup/impl). -->
         <surefire.forkCount>1</surefire.forkCount>
+        <!-- Extra heap flags for the unit-test forks, empty locally. CI's Build & Test
+             passes -Dsurefire.heapArgs=-XX:MaxRAMPercentage=22 so two forks fit on its
+             16 GB runner next to Maven, Docker and the Testcontainers databases. Not
+             -DargLine: jacoco:prepare-agent rebuilds that property from the project's own
+             value, and a command-line argLine never reached the forks. -->
+        <surefire.heapArgs></surefire.heapArgs>
         <!-- The three UIs (ui/manager, ui/workforce, ui/chat) are built by Maven in
              prepare-package and copied into target/classes just before the jar is
              assembled. compile, test and quarkus:dev therefore never run npm, while
@@ -81,6 +87,7 @@
              takes whatever its default lifecycle binding says, which moves with the
              Maven wrapper. -->
         <maven-resources-plugin.version>3.5.0</maven-resources-plugin.version>
+        <maven-antrun-plugin.version>3.1.0</maven-antrun-plugin.version>
         <maven-clean-plugin.version>3.5.0</maven-clean-plugin.version>
     </properties>
     <dependencyManagement>
@@ -764,11 +771,12 @@
                     <exclude>META-INF/resources/img/**</exclude>
                 </excludes>
             </resource>
-            <!-- The Platform Operator's provisioning revision, owned by the Manager
+            <!-- The Platform Operator's base provisioning revision, owned by the Manager
                  (ui/manager/src/lib/operator/operator-revision.json). Copied onto the
                  backend classpath on EVERY build, -DskipUi included, so
                  OperatorRevisionCheck can warn at startup when the deployed operator
-                 predates the Manager this jar ships. One file, read by both halves. -->
+                 predates the Manager this jar ships. The revision is this base plus the
+                 revision notes, which maven-antrun-plugin lists (list-operator-revision-notes). -->
             <resource>
                 <directory>ui/manager/src/lib/operator</directory>
                 <targetPath>eddi-manager</targetPath>
@@ -871,7 +879,7 @@
                          the Vector API is actually reachable here, so dropping the flag
                          fails the build rather than silently un-testing Jlama's SIMD
                          path. -->
-                    <argLine>@{argLine} -ea -XX:+EnableDynamicAgentLoading -Xshare:off --enable-native-access=ALL-UNNAMED --add-modules=jdk.incubator.vector</argLine>
+                    <argLine>@{argLine} ${surefire.heapArgs} -ea -XX:+EnableDynamicAgentLoading -Xshare:off --enable-native-access=ALL-UNNAMED --add-modules=jdk.incubator.vector</argLine>
                     <!-- **/*$* restores surefire's default exclude, which declaring
                          <excludes> at all replaces. Without it every @Nested class whose
                          name matches an include pattern (…$ReplayTests) is also scanned
@@ -1397,6 +1405,38 @@
                     </execution>
                 </executions>
             </plugin>
+            <!-- Lists the Platform Operator's revision notes
+                 (ui/manager/src/lib/operator/revisions/*.txt) onto the
+                 classpath, one file name per line, for OperatorRevisionCheck: the revision is
+                 operator-revision.json's baseRevision plus their count, exactly as
+                 operator-revision.ts computes it. A count of files rather than a stored number
+                 because every operator PR used to edit that number, and they all conflicted.
+                 process-resources, so compile, -DskipUi and `compile quarkus:dev` have it too. -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-antrun-plugin</artifactId>
+                <version>${maven-antrun-plugin.version}</version>
+                <executions>
+                    <execution>
+                        <id>list-operator-revision-notes</id>
+                        <phase>process-resources</phase>
+                        <goals>
+                            <goal>run</goal>
+                        </goals>
+                        <configuration>
+                            <target>
+                                <fileset id="operator.revision.notes" dir="${project.basedir}/ui/manager/src/lib/operator/revisions"
+                                         includes="*.txt"/>
+                                <pathconvert property="operator.revision.notes.list" refid="operator.revision.notes" pathsep="&#10;">
+                                    <flattenmapper/>
+                                </pathconvert>
+                                <echo file="${project.build.outputDirectory}/eddi-manager/operator-revision-notes.txt"
+                                      message="${operator.revision.notes.list}&#10;" encoding="UTF-8"/>
+                            </target>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-resources-plugin</artifactId>
@@ -1504,6 +1544,8 @@
                                     <useMissingFile>true</useMissingFile>
                                     <missingFile>${project.basedir}/src/license/THIRD-PARTY.properties
                                     </missingFile>
+                                    <!-- Off: it asks Central for third-party descriptors that do not exist (e.g. ch.obermuhlner:big-math) on every full build, and Central's HTTP 429 fails the build. -->
+                                    <useRepositoryMissingFiles>false</useRepositoryMissingFiles>
                                 </configuration>
                             </execution>
                             <!-- Download actual license text files for each dependency -->

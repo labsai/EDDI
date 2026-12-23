@@ -62,7 +62,7 @@ class ReadAttachmentToolTest {
         assertTrue(out.contains("report.pdf"));
         assertTrue(out.contains("application/pdf"));
         assertTrue(out.contains("notes.txt"));
-        assertTrue(out.contains("r2"));
+        assertFalse(out.contains("r1") || out.contains("r2"), "no storage reference (share rule 1): " + out);
     }
 
     @Test
@@ -75,10 +75,51 @@ class ReadAttachmentToolTest {
         String out = tool.listAttachments();
 
         // Sorted by name, numbered as the name-taking tools count them.
-        assertTrue(out.contains("1. a.txt [text/plain, 5 bytes] ref=r1"), out);
-        assertTrue(out.contains("2. notes.txt [text/plain, 12 bytes] ref=r2"), out);
+        assertTrue(out.contains("1. a.txt [text/plain, 5 bytes]\n"), out);
+        assertTrue(out.contains("2. notes.txt [text/plain, 12 bytes]\n"), out);
+        assertFalse(out.contains("ref=") || out.contains("r1") || out.contains("r2"), "a model never holds a reference: " + out);
         assertTrue(tool.readAttachment("2", 0).contains("the notes"));
         assertTrue(tool.readAttachment("3", 0).startsWith("No attachment named"));
+    }
+
+    @Test
+    void aFileNameIsMatchedAsTheListingShowsIt_withoutSurroundingWhiteSpace() throws Exception {
+        when(store.listAccessible(CONV)).thenReturn(List.of(att("r1", "notes.txt ", "text/plain", 12)));
+        when(store.load("r1", CONV)).thenReturn("the notes".getBytes(StandardCharsets.UTF_8));
+
+        assertTrue(tool.listAttachments().contains("1. notes.txt ["), "listed without the trailing space");
+        assertTrue(tool.readAttachment("notes.txt", 0).contains("the notes"));
+        assertTrue(tool.readAttachment("  NOTES.txt", 0).contains("the notes"));
+    }
+
+    @Test
+    void aNameTwoFilesShare_isRefusedWithTheirNumbers_andEachNumberReadsItsFile() throws Exception {
+        when(store.listAccessible(CONV)).thenReturn(List.of(
+                att("r1", "notes.txt", "text/plain", 5),
+                att("r2", "notes.txt ", "text/plain", 12)));
+        when(store.load("r1", CONV)).thenReturn("first".getBytes(StandardCharsets.UTF_8));
+        when(store.load("r2", CONV)).thenReturn("second".getBytes(StandardCharsets.UTF_8));
+
+        String refused = tool.readAttachment("notes.txt", 0);
+
+        assertTrue(refused.contains("ambiguous"), refused);
+        assertTrue(refused.contains("1: text/plain, 5 bytes"), refused);
+        assertTrue(refused.contains("2: text/plain, 12 bytes"), refused);
+        assertFalse(refused.contains("r1") || refused.contains("r2"), "no storage reference: " + refused);
+        verify(store, never()).load(any(), any());
+        assertTrue(tool.readAttachment("1", 0).contains("first"));
+        assertTrue(tool.readAttachment("2", 0).contains("second"));
+    }
+
+    @Test
+    void namesThatDifferOnlyInCase_anExactOneWins_anotherSpellingIsRefused() throws Exception {
+        when(store.listAccessible(CONV)).thenReturn(List.of(
+                att("r1", "Notes.txt", "text/plain", 5),
+                att("r2", "notes.txt", "text/plain", 12)));
+        when(store.load("r2", CONV)).thenReturn("second".getBytes(StandardCharsets.UTF_8));
+
+        assertTrue(tool.readAttachment("NOTES.TXT", 0).contains("ambiguous"));
+        assertTrue(tool.readAttachment("notes.txt", 0).contains("second"));
     }
 
     @Test

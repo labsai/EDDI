@@ -33,6 +33,7 @@ import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.engine.security.OwnershipValidator;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.engine.security.TurnOrigin;
+import ai.labs.eddi.utils.RestUtilities;
 import io.quarkus.security.ForbiddenException;
 import io.quarkus.security.identity.SecurityIdentity;
 import io.smallrye.common.annotation.RunOnVirtualThread;
@@ -248,6 +249,20 @@ public class RestGroupConversation implements IRestGroupConversation {
         return message == null || message.isBlank() ? "The team's budget does not allow new work right now." : message;
     }
 
+    /**
+     * 409 for a {@link IGroupConversationService.DiscussionRefusedException}: the
+     * refusal's own text (written by the engine for the caller, no request text)
+     * with the id of the discussion it ended, which {@code Location} also names.
+     */
+    static Response discussionRefused(String groupId, IGroupConversationService.DiscussionRefusedException e) {
+        var response = Response.status(Response.Status.CONFLICT).type(TEXT_PLAIN).entity(e.callerMessage());
+        String gcId = e.getGroupConversationId();
+        if (gcId != null && RestUtilities.isValidId(gcId) && RestUtilities.isValidId(groupId)) {
+            response.location(URI.create("/groups/" + groupId + "/conversations/" + gcId));
+        }
+        return response.build();
+    }
+
     private static Response badRequest(String reason) {
         return Response.status(Response.Status.BAD_REQUEST).type(TEXT_PLAIN).entity(reason).build();
     }
@@ -276,6 +291,12 @@ public class RestGroupConversation implements IRestGroupConversation {
                     : groupConversationService.discuss(groupId, request.question(), userId, 0, null, attachments);
             URI location = URI.create("/groups/" + groupId + "/conversations/" + gc.getId());
             return Response.created(location).entity(gc).build();
+        } catch (IGroupConversationService.DiscussionRefusedException e) {
+            // A deterministic refusal before any member turn (the document split's cost
+            // estimate): its message is written for the caller, with both amounts, and
+            // the discussion it ended is named in the body and in Location.
+            LOGGER.infof("Group discussion refused for group %s: %s", sanitize(groupId), sanitize(e.getMessage()));
+            return discussionRefused(groupId, e);
         } catch (IGroupConversationService.GroupAttachmentRejectedException e) {
             LOGGER.infof("Group discussion rejected (attachment %s quota) for group %s", e.getScope(), sanitize(groupId));
             return badRequest(quotaRejection(e));
@@ -791,6 +812,12 @@ public class RestGroupConversation implements IRestGroupConversation {
             return Response.ok(result).build();
         } catch (ForbiddenException e) {
             throw e;
+        } catch (IGroupConversationService.DiscussionRefusedException e) {
+            // A continuation re-runs the PLAN phase, which can refuse on the cumulative
+            // cost: the same deterministic refusal as discuss(), with both amounts. It
+            // precedes GroupExecutionException, which it extends.
+            LOGGER.infof("Continue on %s refused: %s", sanitize(gcId), sanitize(e.getMessage()));
+            return discussionRefused(groupId, e);
         } catch (IGroupConversationService.GroupTimeoutException e) {
             LOGGER.warn("Continue on " + sanitize(gcId) + " timed out", e);
             return Response.status(Response.Status.GATEWAY_TIMEOUT).type(TEXT_PLAIN)

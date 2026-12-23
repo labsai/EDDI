@@ -173,6 +173,7 @@ leak.
     "privateKey": "${vault:graph-app-key}",
     "certificateThumbprint": "AB:CD:…",
     "certificateThumbprintHeader": "x5t#S256",
+    "clientAssertionAlgorithm": "PS256",
     "scopes": ["https://graph.microsoft.com/.default"]
   },
   "baseUrlAllowlist": ["https://graph.microsoft.com"]
@@ -196,16 +197,48 @@ header and no `client_secret` are sent.
   show it) or base64url. It is public. Name the digest when you compute it, because
   `openssl` defaults to SHA-1: `openssl x509 -in cert.pem -noout -fingerprint -sha256` for
   `x5t#S256`, `-sha1` for `x5t`. **`certificateThumbprintHeader`** picks the JOSE
-  header: `x5t#S256` (SHA-256, the default and what Entra documents today) or `x5t`
-  (SHA-1, still accepted by Entra and AD FS). The digest length must match the header —
-  a SHA-1 thumbprint under `x5t#S256` is refused at save time with a message saying so.
-  Leave the thumbprint out for a provider that identifies the key by `privateKeyId`
-  (`kid`) instead.
+  header: `x5t#S256` (SHA-256, the default and the header Entra's certificate-credentials
+  page documents) or `x5t` (SHA-1, still accepted by Entra and AD FS). The digest length
+  must match the header — a SHA-1 thumbprint under `x5t#S256` is refused at save time with
+  a message saying so. Leave the thumbprint out for a provider that identifies the key by
+  `privateKeyId` (`kid`) instead.
+* **`clientAssertionAlgorithm`** picks how the assertion is signed: `RS256`
+  (RSASSA-PKCS1-v1_5 with SHA-256, the default) or `PS256` (RSASSA-PSS with SHA-256,
+  MGF1 with SHA-256 and a 32-byte salt, as RFC 7518 §3.5 defines it). Both use the same
+  RSA key of at least 2048 bits, so switching needs no new certificate. Leaving the field
+  out, or `null`, means `RS256`, so existing connections sign as before. Any other value
+  is refused at save time, and so is `PS256` on a connection that signs no client
+  assertion (a client-secret flow, or `OAUTH2_JWT_BEARER`, whose grant assertion is
+  always `RS256`). Microsoft Entra's
+  [certificate-credentials page](https://learn.microsoft.com/en-us/entra/identity-platform/certificate-credentials)
+  (updated 2026-12-05) names `PS256` with PSS padding for the client assertion, while its
+  client-credentials page still shows an `RS256` sample. A new Entra connection made from
+  the Manager's template therefore starts on `PS256`; an existing one keeps `RS256` until
+  someone changes it. If a tenant refuses one algorithm with an error naming it, switch to
+  the other. Both are RSA, so neither is post-quantum safe; no identity provider we know
+  of accepts an ML-DSA assertion yet. [Cryptography → OAuth client assertions](cryptography.md#oauth-client-assertions)
+  **Mixed versions:** a build from before this field existed drops it when it reads and writes a
+  connection back, or imports an archive holding one, so the connection comes back on `RS256`.
+  Do not edit or import PS256 connections with a pre-upgrade server or Manager; after a rollback
+  or a mixed-version window, check that each PS256 connection still says `PS256` and set it again
+  if not.
+  has the threat model.
+* **The key size.** Any RSA key of at least 2048 bits signs; below 3072 bits EDDI logs a
+  WARN once per connection. To refuse shorter keys, set
+  `eddi.connections.jwt.min-rsa-bits=3072` ([Configuration Reference](configuration-reference.md)).
+  It applies to every signed assertion, Google service-account keys included, and Google
+  issues those as RSA-2048, so raise it only where none is in use. For a certificate you
+  generate yourself, choose the size when you create it
+  (`openssl req -x509 -newkey rsa:3072 -nodes -keyout key.pem -out cert.pem -days 365 -subj "/CN=eddi"`;
+  OpenSSL 3 writes `key.pem` as the unencrypted PKCS#8 the vault expects). Entra's
+  certificate-credentials page states no key size, so check that your tenant accepts it.
 
 The Manager's **New connection** dialog offers both shapes as templates
 ("Google service account (JSON key)", "Microsoft Entra app with a certificate"). They
 are JSON files under `ui/manager/src/lib/connection-presets/`, not code — a template
-only pre-fills the form, and the document it produces is validated like any other.
+only pre-fills the form, and the document it produces is validated like any other. The
+Entra template sets `clientAssertionAlgorithm` to `PS256` and the thumbprint header to
+`x5t#S256`.
 
 ### An S/MIME signing certificate
 
@@ -229,7 +262,9 @@ a server — the key signs inside EDDI, and only the public certificate travels 
 - `smimeSigning.certificate` is a `${vault:…}` reference to either a **PKCS#12 keystore, base64-encoded**, or **PEM
   text** with the private key (PKCS#8, PKCS#1 or SEC1, optionally encrypted) followed by the certificate chain.
   `smimeSigning.password` (optional, also a reference) unlocks the keystore or an encrypted key. Literals are refused,
-  as for every secret-bearing field.
+  as for every secret-bearing field. PEM text keeps its line breaks: in the Manager's **Add Secret** dialog (and
+  the S/MIME form's "Create new secret") pasting a multi-line value switches the field to a text area, or tick
+  **Multi-line value**; over REST send the value with its `\n`s.
 - `binding` is `SERVICE` only: the certificate belongs to a mailbox, and the email transport uses it outside any
   conversation.
 - `baseUrlAllowlist` names the **SMTP relays** whose mail it may sign (`smtps://<host>` or `smtp://<host>:587`); an
@@ -953,8 +988,8 @@ stored expired, so it is never served unverified and the next request refreshes 
 again.
 
 **When the grant goes bad.** A missing grant and one Google rejected (`invalid_grant`, so the
-grant reads `REFRESH_FAILED`) both reach the mail poll as `NOT_CONNECTED`: the poll backs off,
-the integration's owners are told once a day (`mailbox_not_linked`), and the Manager marks the
+grant reads `REFRESH_FAILED`) both reach the mail poll as `NOT_CONNECTED`: the poll waits one
+poll interval (never an escalated backoff, so a re-link is picked up by the next poll), the integration's owners are told once a day (`mailbox_not_linked`), and the Manager marks the
 mailbox for re-linking. Re-linking replaces the grant.
 
 **What it is not.** Not a person's mailbox, and not domain-wide delegation. Deleting an email
@@ -1604,3 +1639,4 @@ Three of those are worth knowing by name:
 - `mcpcalls` configurations — connecting to somebody else's MCP server, whose `apiKey` accepts a connection reference
 - [HITL](hitl.md) — approving a connection-backed call before it runs
 - [Google Workspace](google-workspace.md) — a worked `PER_USER` recipe: Gmail and Drive as LLM tools on each user's own account
+- [OneDrive tools](onedrive-tools.md) — the same pattern against Microsoft Graph: read-only file search on each user's own OneDrive

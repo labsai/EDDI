@@ -376,7 +376,7 @@ follow the deployed version, like the rest of the profile.
 | `appearance.starters` | `[]` | ≤ 6 one-click starters of ≤ 200 characters, sent as the user's message exactly as written |
 | `conversationControls.undo` · `redo` · `attachments` · `quickReplies` · `streaming` | shown | `false` hides the control; absent keeps it |
 | `conversationControls.rating` | shown | `false` hides the rating controls `ratingConfig` enables; it cannot switch ratings on |
-| `conversationControls.rawHtml` | **`false`** | The configured default, as the profile reports it: `true` asks clients to render HTML in the agent's replies (through their sanitizer), absent or `false` to show it as text. **The Chat UI widget does not apply it yet** and still renders HTML for every agent; see the upgrade note |
+| `conversationControls.rawHtml` | **`false`** | The configured default, as the profile reports it: `true` asks clients to render HTML in the agent's replies (through their sanitizer), absent or `false` to show it as text. The Chat UI widget and the Manager follow it; see the upgrade note |
 
 The profile returns `conversationControls` with every default applied
 (booleans, never absent), and `appearance` as stored or `null`. These are
@@ -384,14 +384,12 @@ presentation switches: hiding undo does not disable the undo endpoint. A save
 with an invalid value answers 400 naming the field — on every write path,
 including ZIP import and agent sync, which carry both blocks unchanged.
 
-> **Upgrade note — `rawHtml` defaults to off.** From 6.7.0 the profile reports
-> `rawHtml: false` for every agent that does not set it. That is the configured
-> default, not yet what the widget does: the Chat UI keeps rendering HTML in
-> every agent's replies until the release whose widget reads
-> `conversationControls`, so leaving `rawHtml` off changes nothing visible today.
-> An agent whose replies are meant to contain HTML should get
-> `"conversationControls": { "rawHtml": true }` now, so it keeps rendering once
-> the widget follows the setting; see
+> **Upgrade note — `rawHtml` defaults to off.** `conversationControls` is new in 6.8,
+> and the profile reports `rawHtml: false` for every agent that does not set it.
+> Up to 6.7.1 the Chat UI widget rendered HTML in every agent's replies; from 6.8 it
+> follows the setting, so HTML in a reply of such an agent appears as literal text.
+> An agent whose replies are meant to contain HTML needs
+> `"conversationControls": { "rawHtml": true }`; see
 > [chat-ui-embedding.md](chat-ui-embedding.md#upgrading-html-in-replies-is-off-by-default).
 
 ## Conversation Titles (`titleGeneration`)
@@ -540,6 +538,6 @@ Always use v6 canonical URIs in new configs:
 - Output with quick replies
 - Provider-aware branching (local vs. cloud LLM providers). Its provider chooser is a worked example, not a provider catalogue — [LLM Integration](langchain.md) is the source of truth for what EDDI supports, so don't "complete" the fixture to match it.
 
-`docs/agent-configs/google-workspace-tools/` is the LLM-agent counterpart: a `PER_USER` OAuth connection under `connections/` and two httpcalls configurations used as LLM tools, each with an `argumentSchema`. It is the worked example for `${connection:…}` headers and for building a value Gmail wants base64url-encoded with `{encoder:base64Url(...)}` — see [Google Workspace](google-workspace.md).
+`docs/agent-configs/google-workspace-tools/` is the LLM-agent counterpart: a `PER_USER` OAuth connection under `connections/` and two httpcalls configurations used as LLM tools, each with an `argumentSchema`. It is the worked example for `${connection:…}` headers and for building a value Gmail wants base64url-encoded with `{encoder:base64Url(...)}` — see [Google Workspace](google-workspace.md). `docs/agent-configs/onedrive-tools/` is the same shape against Microsoft Graph, with a path-templated OData search call — see [OneDrive tools](onedrive-tools.md).
 
 **For contributors:** two unit tests sweep `docs/agent-configs`, so breaking this config fails the plain unit run — but mind what they actually check. `StrictBoundaryShippedConfigsTest` parses only files whose suffix is in its `BY_SUFFIX` map (descriptors, patches and unmapped names are counted as *skipped*, not passed), and `RuleSetStoreShippedRulesetsTest` validates only documents containing `behaviorGroups`. Neither opens a ZIP. So a green sweep means "the config documents this fixture supplies still parse and still save", not "every file here is valid".
