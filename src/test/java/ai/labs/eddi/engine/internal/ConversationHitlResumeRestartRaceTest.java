@@ -747,21 +747,25 @@ class ConversationHitlResumeRestartRaceTest {
     }
 
     @ParameterizedTest
-    @ValueSource(booleans = {false, true})
+    @ValueSource(strings = {"write fails", "read fails", "turn"})
     @DisplayName("cancelled between the failed restore and its retry: the retry records the cancel instead of the pause")
-    void aCancelBeforeTheDeferredRetryWins(boolean byTurn) throws Exception {
+    void aCancelBeforeTheDeferredRetryWins(String cancel) throws Exception {
         statefulStore();
         var live = new AtomicReference<IConversationMemory>();
         stubOutage((memory, renderer) -> live.set(memory));
         conversationService.resumeConversation(CONVERSATION_ID, timeoutDecision(), mock(ConversationResponseHandler.class));
         submittedResume().call();
         assertEquals(1, deferred.size());
-        doAnswer(inv -> stored.get()).when(conversationMemoryStore).getConversationState(CONVERSATION_ID);
+        if (cancel.equals("read fails")) {
+            doThrow(OUTAGE).when(conversationMemoryStore).getConversationState(CONVERSATION_ID);
+        } else {
+            doAnswer(inv -> stored.get()).when(conversationMemoryStore).getConversationState(CONVERSATION_ID);
+        }
 
-        if (byTurn) {
+        if (cancel.equals("turn")) {
             conversationService.cancelLocalTurn(CONVERSATION_ID, live.get(), "user");
         } else {
-            // The cancel reads the state, then its own write meets the outage.
+            // The outage meets the cancel's own write, or already its read of the state.
             assertThrows(RuntimeException.class,
                     () -> conversationService.cancelConversation(CONVERSATION_ID, ControlSignal.CANCEL_GRACEFUL, "user"));
         }
@@ -771,6 +775,42 @@ class ConversationHitlResumeRestartRaceTest {
         assertEquals(ConversationState.EXECUTION_INTERRUPTED, stored.get());
         assertFalse(history.contains(ConversationState.AWAITING_HUMAN), history.toString());
         verify(scheduleStore, never()).createSchedule(any());
+    }
+
+    @Test
+    @DisplayName("cancelled while the resume runs and the state cannot be read: the pause does not come back")
+    void aCancelOfARunningResumeThatCannotReadTheStateWins() throws Exception {
+        statefulStore();
+        stubOutage((memory, renderer) -> {
+            doThrow(OUTAGE).when(conversationMemoryStore).getConversationState(CONVERSATION_ID);
+            assertThrows(RuntimeException.class,
+                    () -> conversationService.cancelConversation(CONVERSATION_ID, ControlSignal.CANCEL_GRACEFUL, "user"));
+        });
+        conversationService.resumeConversation(CONVERSATION_ID, timeoutDecision(), mock(ConversationResponseHandler.class));
+        submittedResume().call();
+        storeDown.set(false);
+
+        runDeferred();
+
+        assertEquals(ConversationState.EXECUTION_INTERRUPTED, stored.get());
+        assertFalse(history.contains(ConversationState.AWAITING_HUMAN), history.toString());
+    }
+
+    @Test
+    @DisplayName("an approver's cancel that cannot read the state does not touch the running resume")
+    void aFailedPausedOnlyCancelStopsNothing() throws Exception {
+        statefulStore();
+        var live = new AtomicReference<IConversationMemory>();
+        stubPipeline((memory, renderer) -> {
+            live.set(memory);
+            doThrow(OUTAGE).when(conversationMemoryStore).getConversationState(CONVERSATION_ID);
+            assertThrows(RuntimeException.class, () -> conversationService.cancelPausedConversation(CONVERSATION_ID, "approver"));
+        });
+        conversationService.resumeConversation(CONVERSATION_ID, timeoutDecision(), mock(ConversationResponseHandler.class));
+
+        submittedResume().call();
+
+        assertFalse(live.get().isCancelRequested());
     }
 
     @Test

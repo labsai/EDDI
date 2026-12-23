@@ -81,6 +81,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.mockito.MockitoAnnotations.openMocks;
 
@@ -412,6 +413,18 @@ class LlmTaskResumeRecoveryTest {
 
         verify(memory, never()).setHitlPendingToolCalls(null);
         assertTrue(visibleTexts().isEmpty(), visibleTexts().toString());
+    }
+
+    @Test
+    @DisplayName("journal down: the resume stops before it reads or builds anything else, so the outage costs one timeout and not several")
+    void theJournalIsAskedBeforeAnythingElse() throws Exception {
+        var journal = journalOfAnEarlierAttempt();
+        when(journal.find(any(), any(), any())).thenThrow(new RuntimeException("down"));
+
+        assertThrows(JournalFailedException.class, () -> run(task(onErrorFallback())));
+
+        verify(journal, times(1)).find(any(), any(), any());
+        verifyNoInteractions(agentOrchestrator, chatModelRegistry);
     }
 
     @Test

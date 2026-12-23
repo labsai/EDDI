@@ -2674,6 +2674,8 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
                                IWritableConversationStep currentStep, Map<String, Object> templateDataObjects, TextObservingEventSink textObserver)
             throws ITemplatingEngine.TemplateEngineException, ChatModelRegistry.UnsupportedLlmTaskException, IOException, LifecycleException {
 
+        ToolLoopResumer.requireJournal(hitlToolJournal, memory.getConversationId(), batch);
+
         // === Task-identity binding (config-drift guard) ===
         // The batch records the task index AND id at pause time. If the workflow/llm
         // config was redeployed while awaiting approval, the task at that index may be

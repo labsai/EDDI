@@ -79,12 +79,16 @@ marked below.
     `ERROR`, as before without a fallback.
   - No `OrgSecurityException` is answered with a fallback any more, on a live turn either.
   - *The client is answered even when the database is gone.* The answer used to need a read of the
-    conversation; when that failed, the client waited for the agent timeout. It now comes from memory, after
-    about 5 seconds at the latest, and holds nothing of the discarded resume. A resume dropped before it
+    conversation; when that failed, the client waited for the agent timeout. It now comes from memory, about
+    5 seconds after the failure, and holds nothing of the discarded resume. The journal is asked before
+    anything else, so an outage costs one driver timeout (30 seconds with MongoDB) and not several, which
+    used up the turn's time limit and lost the approval. A resume dropped before it
     ran, or one that lost its cluster lease, answers in the same way.
   - *A cancel is not undone.* A conversation cancelled while the journal failed could get its pause back,
     timeout included, so an `AUTO_APPROVE` could have run the cancelled tool. The cancel is now read again
-    around every write that restores the pause, and is retried until it is stored. It is kept in memory only:
+    around every write that restores the pause, and is retried until it is stored. It also counts
+    when the service could not read the conversation's state; the caller still gets the error. A REST
+    cancel whose owner check cannot reach the database is refused and changes nothing. It is kept in memory only:
     if the process dies first, recovery restores the pause.
   - *Recording a result is retried* for up to about 5 seconds. A call whose result still cannot be recorded
     is reported as "outcome unknown" at the next decision.

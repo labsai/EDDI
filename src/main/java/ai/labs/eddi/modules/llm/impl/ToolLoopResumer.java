@@ -233,6 +233,22 @@ class ToolLoopResumer {
     }
 
     /**
+     * Asked before anything else of the resume. A database that does not answer can
+     * hold each read for the driver's full timeout (30 s with MongoDB), and what is
+     * read on the way to the tool loop would add up to the turn's time limit: the
+     * resume would then end as interrupted instead of giving the approval back.
+     *
+     * @throws JournalFailedException
+     *             when the journal cannot be asked
+     */
+    static void requireJournal(IHitlToolJournalStore journalStore, String conversationId, PendingToolCallBatch batch) {
+        if (journalStore != null && batch.getCalls() != null && !batch.getCalls().isEmpty()) {
+            var first = batch.getCalls().getFirst();
+            journal("look up", first, () -> journalStore.find(conversationId, batch.getPauseEpoch(), first.getCallId()));
+        }
+    }
+
+    /**
      * For a resume that ends before the tool loop (a spending limit, a changed
      * configuration): accounts for every call of the batch, so that one an earlier
      * attempt at this pause already ran is not reported as never executed, and an

@@ -367,7 +367,20 @@ class ConversationHitlService {
     private IConversationService.CancelOutcome cancel(String conversationId, ControlSignal mode, String cancelledBy, boolean pausedOnly,
                                                       String expectedPauseId)
             throws ResourceStoreException {
-        ConversationState currentState = conversationMemoryStore.getConversationState(conversationId);
+        ConversationState currentState;
+        try {
+            currentState = conversationMemoryStore.getConversationState(conversationId);
+        } catch (RuntimeException e) {
+            // Not confirmed, but a turn of this node must not go on, or get its pause
+            // back, because the store could not be asked.
+            var running = pausedOnly ? null : inFlightConversations.get(conversationId);
+            if (running != null) {
+                running.setCancelled(true);
+            } else if (!pausedOnly) {
+                cancelOwedPause(conversationId, null);
+            }
+            throw e;
+        }
         if (currentState == null) {
             return IConversationService.CancelOutcome.NOT_FOUND;
         }
