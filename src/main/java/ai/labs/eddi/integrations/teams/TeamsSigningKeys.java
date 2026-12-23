@@ -58,7 +58,12 @@ public class TeamsSigningKeys {
     static final String KEYS_HOST = "login.botframework.com";
     static final Duration REFRESH_INTERVAL = Duration.ofHours(24);
     static final Duration UNKNOWN_KID_REFETCH_INTERVAL = Duration.ofMinutes(1);
-    static final long MAX_DOCUMENT_BYTES = 256L * 1024;
+    /**
+     * The keys document was 765 KB on 2026-12-23: it holds a few hundred keys, each
+     * with its certificate chain. Too low a cap means no key loads and every
+     * message is refused.
+     */
+    static final long MAX_DOCUMENT_BYTES = 4L * 1024 * 1024;
 
     /** A signing key and the channels it is endorsed for. */
     public record SigningKey(RSAPublicKey publicKey, Set<String> endorsements) {
