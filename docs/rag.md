@@ -1936,7 +1936,8 @@ explanation.
   fire is skipped and the server log says why. A fire that does run spends under the newest version's
   `maxCostPerRunUsd`, `maxCostPerDayUsd` and Drive `maxQuotaUnitsPerDay`. It embeds with the models
   of the version it was made for, so of the two versions' prices (per million tokens, and
-  `mediaCostPerItemUsd`) it takes the higher one, and of their Drive `maxFiles` the lower one. Nothing
+  `mediaCostPerItemUsd`) it takes the higher one (a version with no price of its own takes the newest
+  one only when both name the same embedding model), and of their Drive `maxFiles` the lower one. Nothing
   else of the newest version is applied, so it can stop a fire or change what one may spend, never
   widen what it reads; if it cannot be read, the scheduled version runs as before.
 - **A citation rewrite by a superseded run.** The rewrite matches the fingerprint the run read, so it

@@ -71,7 +71,7 @@ windows that were still missing, as part of the same mechanism rather than besid
   their price.
 - `folders: [null]` with a unit ceiling is a 400, not a 500.
 - A retired page a crawl meets again after a dollar stop stays retired until it is embedded. Seeing it
-  used to lift the tombstone, and its old validator then made the server answer 304 for ever.
+  used to lift the tombstone, so a page holding nothing read as a known one.
 - A failing Drive unit ledger, or a run history that cannot be read for the run chain, ends the run
   and counts no attempt against a document.
 - The bulk deferral after a budget stop is fenced on the run, on all stores: a superseded run moves

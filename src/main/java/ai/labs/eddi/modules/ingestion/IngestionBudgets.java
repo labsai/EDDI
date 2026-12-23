@@ -53,7 +53,11 @@ public class IngestionBudgets {
     /** The ledger counts dollars in millionths. */
     static final long MICROS_PER_USD = 1_000_000L;
 
-    /** How long a run chain's counter is kept. */
+    /**
+     * How long a run chain's counter is kept after its last reservation: one wait
+     * for a monthly ceiling, 31 days, with room for the run that resumes it. A
+     * chain that reserves nothing for longer starts over.
+     */
     static final Duration RUN_CHAIN_RETENTION = Duration.ofDays(45);
 
     static final String USD = "usd";

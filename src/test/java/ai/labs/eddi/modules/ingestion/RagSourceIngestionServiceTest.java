@@ -866,6 +866,10 @@ class RagSourceIngestionServiceTest {
         private IngestionSource firedSource(IngestionSource scheduled, IngestionSource newest) throws Exception {
             when(ragStore.read(KB_ID, 1)).thenReturn(knowledgeBase(scheduled));
             newestVersionIs(knowledgeBase(newest));
+            return fire();
+        }
+
+        private IngestionSource fire() throws Exception {
             var ran = ArgumentCaptor.forClass(IngestionSource.class);
             when(pipeline.run(anyString(), any(), any(), eq(Mode.INGEST), anyString(), any()))
                     .thenReturn(IngestionReport.skipped(SOURCE_ID, "stub"));
@@ -897,6 +901,24 @@ class RagSourceIngestionServiceTest {
         @DisplayName("a stale fire whose newest version names no price keeps the older one")
         void aStaleFireKeepsItsPriceWhenTheNewestHasNone() throws Exception {
             assertEquals(1.0, firedSource(priced(1.0, 0.05), priced(null, 0.05)).settings().getCostPerMillionTokens());
+        }
+
+        @Test
+        @DisplayName("an unpriced older model is not given the price of the newest version's other model")
+        void aStaleFireDoesNotPriceAnOlderModelAtAnothersPrice() throws Exception {
+            when(ragStore.read(KB_ID, 1)).thenReturn(knowledgeBase(priced(null, 0.05)));
+            var otherModel = knowledgeBase(priced(0.01, 0.05));
+            otherModel.setEmbeddingParameters(Map.of("model", "text-embedding-3-small"));
+            otherModel.setEmbeddingProvider("openai");
+            newestVersionIs(otherModel);
+
+            assertNull(fire().settings().getCostPerMillionTokens(), "left unpriced, as the older version was");
+        }
+
+        @Test
+        @DisplayName("an unpriced older version takes the newest price of the same model")
+        void aStaleFireTakesTheSameModelsNewPrice() throws Exception {
+            assertEquals(0.01, firedSource(priced(null, 0.05), priced(0.01, 0.05)).settings().getCostPerMillionTokens());
         }
 
         @Test

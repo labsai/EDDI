@@ -1145,8 +1145,14 @@ public class RagSourceIngestionService {
                                             RagConfiguration newestKnowledgeBase, IngestionSource newest) {
         // Each version's price is read with its own knowledge base, before anything
         // is overwritten.
-        Double price = higher(IngestionBudgets.pricePerMillionTokens(scheduledKnowledgeBase, scheduled),
-                IngestionBudgets.pricePerMillionTokens(newestKnowledgeBase, newest));
+        Double own = IngestionBudgets.pricePerMillionTokens(scheduledKnowledgeBase, scheduled);
+        Double newer = IngestionBudgets.pricePerMillionTokens(newestKnowledgeBase, newest);
+        // An older version with no price of its own takes the newest one only for the
+        // same model; another model's price says nothing about it, and it stays
+        // unpriced, so that a run with a dollar ceiling is refused.
+        Double price = own != null
+                ? higher(own, newer)
+                : sameEmbeddingModel(scheduledKnowledgeBase, newestKnowledgeBase) ? newer : null;
         double mediaPrice = Math.max(scheduled.settings().mediaCostPerItemUsdOrDefault(),
                 newest.settings().mediaCostPerItemUsdOrDefault());
         if (scheduled.getSettings() == null) {
@@ -1168,10 +1174,12 @@ public class RagSourceIngestionService {
     }
 
     private static Double higher(Double one, Double other) {
-        if (one == null) {
-            return other;
-        }
         return other == null || one >= other ? one : other;
+    }
+
+    private static boolean sameEmbeddingModel(RagConfiguration one, RagConfiguration other) {
+        return Objects.equals(one.getEmbeddingProvider(), other.getEmbeddingProvider())
+                && Objects.equals(IngestionPipeline.embeddingModelName(one), IngestionPipeline.embeddingModelName(other));
     }
 
     /**
