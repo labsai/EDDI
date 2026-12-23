@@ -486,7 +486,10 @@ each of their conversations, and every node drains its asynchronous writers — 
     buckets are deleted when the store next writes a charge, after
     `eddi.documents.spend.retention-days` (35); MongoDB also has a TTL index that removes them on its
     own, PostgreSQL has none, so while no charge is written an old bucket stays and is still exported.
-    Team buckets hold a team space id
+    A charge that a counter could not take yet waits in the `spend_outbox` collection or table; erasure
+    deletes the user's waiting daily charges and removes the user id from tenant charges attributed to
+    them, which keep their amount because the tenant still owes it. The export lists both under
+    `pendingCharges`. Team buckets hold a team space id
     and amounts, no user id, and are kept. The participant has no in-flight work of its own to stop.
     Nothing charges the buckets yet; once the background document jobs do, a job still running when the
     user is erased could write a new bucket for the erased id, so those jobs ship with their own

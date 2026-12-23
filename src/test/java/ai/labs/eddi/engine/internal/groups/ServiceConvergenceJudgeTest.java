@@ -23,10 +23,12 @@ import ai.labs.eddi.configs.shared.RetryConfiguration;
 import ai.labs.eddi.engine.api.IGroupConversationService.GroupDiscussionEventListener;
 import ai.labs.eddi.engine.lifecycle.GroupConversationEventSink.CostUpdatedEvent;
 import ai.labs.eddi.engine.pricing.SpendEvent;
+import ai.labs.eddi.engine.pricing.SpendOutbox;
 import ai.labs.eddi.engine.pricing.SpendSinks;
 import ai.labs.eddi.engine.pricing.SystemSpendMeter;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.engine.tenancy.TenantQuotaService;
+import ai.labs.eddi.engine.tenancy.model.CostPosting;
 import ai.labs.eddi.engine.tenancy.model.QuotaCheckResult;
 import ai.labs.eddi.modules.llm.impl.SummarizationService;
 import ai.labs.eddi.modules.llm.impl.SummarizationService.SummarizationResult;
@@ -39,6 +41,7 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
+import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -393,14 +396,16 @@ class ServiceConvergenceJudgeTest {
 
         private final List<SpendEvent> spend = new ArrayList<>();
         private TenantQuotaService quota;
+        private SpendOutbox outbox;
 
         @BeforeEach
         void installMeter() {
             quota = mock(TenantQuotaService.class);
             when(quota.getDefaultTenantId()).thenReturn("default");
             when(quota.checkCostBudget(anyString(), anyDouble())).thenReturn(QuotaCheckResult.OK);
-            when(quota.recordCost(anyString(), anyDouble())).thenReturn(QuotaCheckResult.OK);
-            SystemSpendMeter.install(new SystemSpendMeter(quota, new SpendSinks(List.of(spend::add))));
+            when(quota.recordCostOnce(anyString(), anyString(), any(), anyDouble())).thenReturn(CostPosting.RECORDED);
+            outbox = new SpendOutbox(quota, null, new SpendSinks(List.of(spend::add)), null, Clock.systemUTC());
+            SystemSpendMeter.install(new SystemSpendMeter(quota, outbox, null));
             gc.setId(GC_ID);
             gc.setGroupId(GROUP_ID);
             gc.setRound(3);
@@ -418,7 +423,7 @@ class ServiceConvergenceJudgeTest {
 
             check(serviceConvergence(SERVICE), 2, null);
 
-            verify(quota).recordCost(eq("default"), eq(4.0));
+            verify(quota).recordCostOnce(eq("default"), anyString(), any(), eq(4.0));
             assertEquals(4.0, gc.getMemberCosts().get("system:judge:3:0:2"), 1e-9, "the group ledger still holds the charge");
             assertEquals(1, spend.size());
             SpendEvent event = spend.getFirst();
@@ -440,7 +445,7 @@ class ServiceConvergenceJudgeTest {
             check(serviceConvergence(SERVICE), 1, null);
             check(serviceConvergence(SERVICE), 2, null);
 
-            verify(quota, times(2)).recordCost(eq("default"), eq(4.0));
+            verify(quota, times(2)).recordCostOnce(eq("default"), anyString(), any(), eq(4.0));
             assertEquals(2, spend.size());
         }
 
@@ -454,7 +459,7 @@ class ServiceConvergenceJudgeTest {
 
             assertTrue(outcome.isContinue(), "a refused judge is not converged");
             verify(summarizer, never()).summarizeWithUsage(anyString(), anyString(), anyString(), anyString(), any(), any(), any());
-            verify(quota, never()).recordCost(anyString(), anyDouble());
+            verify(quota, never()).recordCostOnce(anyString(), anyString(), any(), anyDouble());
             assertTrue(gc.getMemberCosts().isEmpty());
             assertEquals(1, meters.get(ServiceConvergenceJudge.METRIC_DURATION).tag("outcome", "error").timers().size());
         }
@@ -473,9 +478,9 @@ class ServiceConvergenceJudgeTest {
         }
 
         @Test
-        @DisplayName("accounting unavailable at charge time: the verdict stands, the ledger keeps it, and the next charge carries it")
+        @DisplayName("accounting unavailable at charge time: the verdict stands, the ledger keeps it, and the outbox posts it later")
         void unavailableAccountingIsCarried() {
-            when(quota.recordCost(anyString(), anyDouble())).thenReturn(QuotaCheckResult.unavailable("store down"), QuotaCheckResult.OK);
+            when(quota.recordCostOnce(anyString(), anyString(), any(), anyDouble())).thenReturn(CostPosting.UNAVAILABLE, CostPosting.RECORDED);
             judgeReplies("{\"agreementScore\":0.95,\"converged\":true,\"summary\":\"agreed\"}", 1_000_000, 500_000);
 
             PhaseOutcome first = check(serviceConvergence(SERVICE), 1, null);
@@ -484,9 +489,10 @@ class ServiceConvergenceJudgeTest {
             assertEquals(4.0, gc.getMemberCosts().get("system:judge:3:0:1"), 1e-9);
             assertTrue(spend.isEmpty(), "the tenant counter did not take it, so no sink sees it");
 
+            outbox.sweep();
             check(serviceConvergence(SERVICE), 2, null);
 
-            verify(quota).recordCost(eq("default"), eq(8.0));
+            verify(quota, times(3)).recordCostOnce(eq("default"), anyString(), any(), eq(4.0));
             assertEquals(2, spend.size(), "the carried charge and the new one");
             assertEquals("system:judge:3:0:1", spend.get(0).detail());
             assertEquals("system:judge:3:0:2", spend.get(1).detail());

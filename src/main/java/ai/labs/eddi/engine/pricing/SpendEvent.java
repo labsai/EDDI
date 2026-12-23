@@ -43,7 +43,8 @@ import java.time.Instant;
  * @param outputTokens
  *            output tokens in this charge, 0 when unknown
  * @param at
- *            when it was charged
+ *            when it was charged; for a system charge that had to wait for the
+ *            quota store, when the spend was incurred
  */
 public record SpendEvent(String tenantId, String conversationId, String agentId, Integer agentVersion, String userId, String groupId,
         String groupConversationId, Kind kind, String detail, double usd, int unpricedCalls, long inputTokens, long outputTokens, Instant at) {

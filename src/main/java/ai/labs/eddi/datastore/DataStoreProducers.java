@@ -58,6 +58,9 @@ import ai.labs.eddi.engine.documents.library.team.PostgresTeamLibrarySettingsSto
 import ai.labs.eddi.engine.documents.spend.IDocumentSpendStore;
 import ai.labs.eddi.engine.documents.spend.MongoDocumentSpendStore;
 import ai.labs.eddi.engine.documents.spend.PostgresDocumentSpendStore;
+import ai.labs.eddi.engine.pricing.ISpendOutboxStore;
+import ai.labs.eddi.engine.pricing.MongoSpendOutboxStore;
+import ai.labs.eddi.engine.pricing.PostgresSpendOutboxStore;
 import ai.labs.eddi.engine.audit.IAuditStore;
 import ai.labs.eddi.engine.audit.checkpoint.IAuditCheckpointPublicationStore;
 import ai.labs.eddi.engine.audit.checkpoint.IAuditCheckpointStore;
@@ -436,6 +439,12 @@ public class DataStoreProducers {
     @Produces
     @ApplicationScoped
     public IDocumentSpendStore documentSpendStore(Instance<MongoDocumentSpendStore> mongo, Instance<PostgresDocumentSpendStore> postgres) {
+        return isPostgres() ? postgres.get() : mongo.get();
+    }
+
+    @Produces
+    @ApplicationScoped
+    public ISpendOutboxStore spendOutboxStore(Instance<MongoSpendOutboxStore> mongo, Instance<PostgresSpendOutboxStore> postgres) {
         return isPostgres() ? postgres.get() : mongo.get();
     }
 

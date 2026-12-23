@@ -5,6 +5,7 @@
 package ai.labs.eddi.engine.documents.spend;
 
 import java.util.List;
+import java.util.UUID;
 
 /**
  * Day-bucketed document spend: one counter per (subject kind, subject, UTC
@@ -13,7 +14,9 @@ import java.util.List;
  * <b>Every write is one atomic increment</b> on the database ({@code $inc}
  * upsert on MongoDB, {@code INSERT … ON CONFLICT DO UPDATE} on PostgreSQL), so
  * concurrent charges on any node add up exactly; nothing reads a counter to
- * write it back. Reads ({@link #spent}) serve the admission check only.
+ * write it back. The charge's id is part of that write, so posting a charge
+ * again ({@code SpendOutbox}) does not count it twice. Reads ({@link #spent})
+ * serve the admission check only.
  * <p>
  * <b>Retention</b> is applied by the store on write: {@link #add} deletes the
  * same subject's buckets older than the oldest retained day and, at most every
@@ -47,16 +50,42 @@ public interface IDocumentSpendStore {
     }
 
     /**
-     * Adds {@code usd} and one call to the subject's bucket for {@code epochDay},
-     * creating it if needed, and deletes the subject's buckets before
-     * {@code oldestRetainedDay}.
+     * The answer to {@link #addOnce}.
      *
+     * @param after
+     *            the bucket after the call
+     * @param added
+     *            whether this call added the charge; false when an earlier one had
+     */
+    record DayPosting(DaySpend after, boolean added) {
+    }
+
+    /**
+     * How many of the newest charge ids a bucket remembers on MongoDB, where they
+     * live in the bucket's own document. A charge is posted again only after its
+     * first posting failed, within a sweep or two, so the id is still there unless
+     * more charges than this hit the same bucket in between.
+     */
+    int REMEMBERED_CHARGES = 1_000;
+
+    /** {@link #addOnce} for a charge that is never posted again. */
+    default DaySpend add(SubjectKind kind, String subject, long epochDay, double usd, long oldestRetainedDay) {
+        return addOnce(UUID.randomUUID().toString(), kind, subject, epochDay, usd, oldestRetainedDay).after();
+    }
+
+    /**
+     * Adds {@code usd} and one call to the subject's bucket for {@code epochDay},
+     * creating it if needed — unless the bucket already took {@code chargeId}, in
+     * which case nothing changes. The id and the amount are written atomically.
+     * Also deletes the subject's buckets before {@code oldestRetainedDay}.
+     *
+     * @param chargeId
+     *            identifies the charge across retries and nodes
      * @param usd
      *            dollars to add; a non-finite or negative value adds nothing (the
      *            call is still counted)
-     * @return the bucket after the increment
      */
-    DaySpend add(SubjectKind kind, String subject, long epochDay, double usd, long oldestRetainedDay);
+    DayPosting addOnce(String chargeId, SubjectKind kind, String subject, long epochDay, double usd, long oldestRetainedDay);
 
     /** Dollars charged to the subject on {@code epochDay}; 0 without a bucket. */
     double spent(SubjectKind kind, String subject, long epochDay);

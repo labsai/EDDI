@@ -9,6 +9,8 @@ import ai.labs.eddi.engine.documents.spend.IDocumentSpendStore.SubjectKind;
 import ai.labs.eddi.engine.gdpr.IGdprParticipant;
 import ai.labs.eddi.engine.gdpr.UserDataExport;
 import ai.labs.eddi.engine.gdpr.UserErasureParticipant;
+import ai.labs.eddi.engine.pricing.SpendCharge;
+import ai.labs.eddi.engine.pricing.SpendOutbox;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
@@ -32,8 +34,10 @@ import java.util.Map;
  * participant.
  * <p>
  * The export carries the user's buckets — UTC day, dollars, calls — under
- * {@code days}, at most {@link #MAX_EXPORTED_DAYS}; past that the section is
- * marked {@link UserDataExport#SECTION_TRUNCATED}.
+ * {@code days}, and the user's charges that still wait in the
+ * {@link SpendOutbox} under {@code pendingCharges}, each at most
+ * {@link #MAX_EXPORTED_DAYS}; past that the section is marked
+ * {@link UserDataExport#SECTION_TRUNCATED}.
  */
 @ApplicationScoped
 public class DocumentSpendGdprParticipant implements IGdprParticipant, UserErasureParticipant {
@@ -45,10 +49,17 @@ public class DocumentSpendGdprParticipant implements IGdprParticipant, UserErasu
     static final int MAX_EXPORTED_DAYS = 1_000;
 
     private final IDocumentSpendStore store;
+    private final SpendOutbox outbox;
+
+    /** Without charges still waiting to be posted (tests). */
+    public DocumentSpendGdprParticipant(IDocumentSpendStore store) {
+        this(store, null);
+    }
 
     @Inject
-    public DocumentSpendGdprParticipant(IDocumentSpendStore store) {
+    public DocumentSpendGdprParticipant(IDocumentSpendStore store, SpendOutbox outbox) {
         this.store = store;
+        this.outbox = outbox;
     }
 
     @Override
@@ -71,7 +82,11 @@ public class DocumentSpendGdprParticipant implements IGdprParticipant, UserErasu
         if (userId == null || userId.isEmpty()) {
             return 0L;
         }
-        return store.deleteBySubject(SubjectKind.USER, userId);
+        // The waiting charges first: posted after the buckets are gone, one would
+        // create
+        // a bucket for the erased user again.
+        long pending = outbox != null ? outbox.eraseUser(userId) : 0L;
+        return pending + store.deleteBySubject(SubjectKind.USER, userId);
     }
 
     @Override
@@ -81,7 +96,8 @@ public class DocumentSpendGdprParticipant implements IGdprParticipant, UserErasu
         }
         // One more than the cap, to know whether the cap cut anything off.
         List<DaySpend> held = store.findBySubject(SubjectKind.USER, userId, MAX_EXPORTED_DAYS + 1);
-        if (held.isEmpty()) {
+        List<SpendCharge> pending = outbox != null ? outbox.findByUser(userId, MAX_EXPORTED_DAYS + 1) : List.of();
+        if (held.isEmpty() && pending.isEmpty()) {
             return null;
         }
         boolean truncated = held.size() > MAX_EXPORTED_DAYS;
@@ -95,7 +111,19 @@ public class DocumentSpendGdprParticipant implements IGdprParticipant, UserErasu
         }
         Map<String, Object> section = new LinkedHashMap<>();
         section.put("days", days);
+        if (!pending.isEmpty()) {
+            section.put("pendingCharges", pending.stream().limit(MAX_EXPORTED_DAYS).map(DocumentSpendGdprParticipant::pendingRow).toList());
+            truncated |= pending.size() > MAX_EXPORTED_DAYS;
+        }
         section.put(UserDataExport.SECTION_TRUNCATED, truncated);
         return section;
+    }
+
+    private static Map<String, Object> pendingRow(SpendCharge charge) {
+        Map<String, Object> row = new LinkedHashMap<>();
+        row.put("counter", charge.target().name());
+        row.put("incurredAt", charge.incurredAt().toString());
+        row.put("usd", charge.usd());
+        return row;
     }
 }

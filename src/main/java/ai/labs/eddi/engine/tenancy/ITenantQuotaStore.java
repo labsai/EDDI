@@ -4,10 +4,12 @@
  */
 package ai.labs.eddi.engine.tenancy;
 
+import ai.labs.eddi.engine.tenancy.model.CostPosting;
 import ai.labs.eddi.engine.tenancy.model.QuotaCheckResult;
 import ai.labs.eddi.engine.tenancy.model.TenantQuota;
 import ai.labs.eddi.engine.tenancy.model.UsageSnapshot;
 
+import java.time.YearMonth;
 import java.util.List;
 import java.util.Objects;
 
@@ -182,6 +184,22 @@ public interface ITenantQuotaStore {
      *         denied result if the budget was exceeded
      */
     QuotaCheckResult tryAddCost(String tenantId, double cost, double limit);
+
+    /**
+     * How many of the newest charge ids a tenant's counter remembers where they
+     * live beside it (MongoDB, in memory). A charge is posted again only after its
+     * first posting failed, within a sweep or two, so the id is still there unless
+     * more charges than this reached the same tenant in between.
+     */
+    int REMEMBERED_CHARGES = 1_000;
+
+    /**
+     * {@link #tryAddCost} for a charge that may be posted again: adds {@code cost}
+     * to the counter of {@code month} exactly once per {@code chargeId}. The id and
+     * the amount are written atomically. A counter still in an earlier month is
+     * rolled to {@code month}; one already in a later month is left alone.
+     */
+    CostPosting tryAddCostOnce(String tenantId, String chargeId, YearMonth month, double cost, double limit);
 
     /**
      * Atomically holds {@code amountUsd} of the monthly budget for a call that has

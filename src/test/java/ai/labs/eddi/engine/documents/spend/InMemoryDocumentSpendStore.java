@@ -8,6 +8,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -20,14 +21,19 @@ public class InMemoryDocumentSpendStore implements IDocumentSpendStore {
     }
 
     private final Map<Key, DaySpend> buckets = new ConcurrentHashMap<>();
+    private final Map<Key, Set<String>> charges = new ConcurrentHashMap<>();
 
     @Override
-    public DaySpend add(SubjectKind kind, String subject, long epochDay, double usd, long oldestRetainedDay) {
+    public synchronized DayPosting addOnce(String chargeId, SubjectKind kind, String subject, long epochDay, double usd, long oldestRetainedDay) {
         double amount = Double.isFinite(usd) && usd > 0.0 ? usd : 0.0;
+        Key bucket = new Key(kind, subject, epochDay);
+        if (!charges.computeIfAbsent(bucket, key -> ConcurrentHashMap.newKeySet()).add(chargeId) && buckets.containsKey(bucket)) {
+            return new DayPosting(buckets.get(bucket), false);
+        }
         DaySpend after = buckets.merge(new Key(kind, subject, epochDay), new DaySpend(kind, subject, epochDay, amount, 1L),
                 (held, added) -> new DaySpend(kind, subject, epochDay, held.spentUsd() + added.spentUsd(), held.calls() + 1L));
         buckets.keySet().removeIf(key -> key.kind() == kind && key.subject().equals(subject) && key.day() < oldestRetainedDay);
-        return after;
+        return new DayPosting(after, true);
     }
 
     @Override

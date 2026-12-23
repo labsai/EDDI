@@ -6,6 +6,7 @@ package ai.labs.eddi.engine.tenancy;
 
 import ai.labs.eddi.datastore.mongo.MongoTestBase;
 import ai.labs.eddi.datastore.postgres.PostgresTestBase;
+import ai.labs.eddi.engine.tenancy.model.CostPosting;
 import ai.labs.eddi.engine.tenancy.model.QuotaCheckResult;
 import ai.labs.eddi.engine.tenancy.model.TenantQuota;
 import org.junit.jupiter.api.DisplayName;
@@ -24,6 +25,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.YearMonth;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.function.Function;
@@ -369,5 +371,27 @@ class TenantQuotaStoreParityTest extends MongoTestBase {
         clock.advance(Duration.ofMinutes(11));
         assertTrue(store.tryReserveCost(tenant, 10.0, 10.0, TTL).granted(),
                 storeName + ": an unreleased hold is dropped once its newest hold is stale");
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("steppingStores")
+    @DisplayName("a charge id is added once, into its own month, and never into a later one")
+    void aChargeIsPostedOnceIntoItsMonth(String storeName, Function<Clock, ITenantQuotaStore> factory) {
+        SteppingClock clock = new SteppingClock(Instant.parse("2026-06-30T23:00:00Z"));
+        ITenantQuotaStore store = factory.apply(clock);
+        String tenant = freshTenant(storeName);
+        YearMonth june = YearMonth.of(2026, 6);
+        YearMonth july = YearMonth.of(2026, 7);
+
+        assertEquals(CostPosting.RECORDED, store.tryAddCostOnce(tenant, "a", june, 2.0, 5.0), storeName);
+        assertEquals(CostPosting.ALREADY_RECORDED, store.tryAddCostOnce(tenant, "a", june, 2.0, 5.0), storeName);
+        assertEquals(CostPosting.RECORDED_OVER_BUDGET, store.tryAddCostOnce(tenant, "b", june, 3.0, 5.0), storeName);
+        assertEquals(5.0, store.getMonthlyCost(tenant), 1e-9, storeName);
+
+        clock.advance(Duration.ofHours(2));
+        assertEquals(CostPosting.RECORDED, store.tryAddCostOnce(tenant, "c", july, 1.0, 5.0), storeName + ": a new month starts at 0");
+        assertEquals(CostPosting.PERIOD_CLOSED, store.tryAddCostOnce(tenant, "d", june, 4.0, 5.0), storeName);
+        assertEquals(CostPosting.ALREADY_RECORDED, store.tryAddCostOnce(tenant, "a", june, 2.0, 5.0), storeName);
+        assertEquals(1.0, store.getMonthlyCost(tenant), 1e-9, storeName + ": June's charges did not reach July");
     }
 }

@@ -8,6 +8,7 @@ import ai.labs.eddi.engine.caching.CacheFactory;
 import ai.labs.eddi.engine.caching.ICache;
 import ai.labs.eddi.engine.caching.ICacheFactory;
 import ai.labs.eddi.engine.memory.TenantCostHolds;
+import ai.labs.eddi.engine.tenancy.model.CostPosting;
 import ai.labs.eddi.engine.tenancy.model.QuotaCheckResult;
 import ai.labs.eddi.engine.tenancy.model.TenantQuota;
 import ai.labs.eddi.engine.tenancy.model.UsageSnapshot;
@@ -20,6 +21,7 @@ import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
 
 import java.time.Duration;
+import java.time.YearMonth;
 import java.util.OptionalDouble;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.List;
@@ -555,6 +557,39 @@ public class TenantQuotaService {
         }
 
         return result;
+    }
+
+    /**
+     * {@link #recordCost} for a charge that may be posted more than once: the
+     * tenant's counter for {@code month} takes {@code chargeId} once. A month the
+     * counter has already left takes nothing ({@link CostPosting#PERIOD_CLOSED}). A
+     * tenant without an enabled quota has no counter, so there is nothing to add.
+     */
+    public CostPosting recordCostOnce(String tenantId, String chargeId, YearMonth month, double cost) {
+        TenantQuota quota;
+        try {
+            quota = quotaFor(tenantId);
+        } catch (QuotaAccountingUnavailableException e) {
+            quotaUnreadable(tenantId, "cost");
+            return CostPosting.UNAVAILABLE;
+        }
+        if (quota == null || !quota.enabled()) {
+            return CostPosting.RECORDED;
+        }
+        CostPosting posting = quotaStore.tryAddCostOnce(tenantId, chargeId, month, cost, quota.maxMonthlyCostUsd());
+        switch (posting) {
+            case RECORDED, RECORDED_OVER_BUDGET -> {
+                meterRegistry.counter("eddi.tenant.usage.cost", "tenant", tenantId).increment(cost);
+                if (posting == CostPosting.RECORDED_OVER_BUDGET) {
+                    recordDenial(QuotaCheckResult.denied("Monthly cost budget exceeded"), tenantId, "cost");
+                }
+            }
+            case UNAVAILABLE -> recordDenial(ITenantQuotaStore.accountingUnavailable(), tenantId, "cost");
+            case ALREADY_RECORDED, PERIOD_CLOSED -> {
+                // nothing was added
+            }
+        }
+        return posting;
     }
 
     // ─── Hard ceiling: cost reservations ───

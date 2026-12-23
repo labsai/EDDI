@@ -6,6 +6,7 @@ package ai.labs.eddi.engine.tenancy;
 
 import ai.labs.eddi.datastore.postgres.PostgresSanitizingDataSource;
 import ai.labs.eddi.datastore.postgres.PostgresSchema;
+import ai.labs.eddi.engine.tenancy.model.CostPosting;
 import ai.labs.eddi.engine.tenancy.model.QuotaCheckResult;
 import ai.labs.eddi.engine.tenancy.model.TenantQuota;
 import ai.labs.eddi.engine.tenancy.model.UsageSnapshot;
@@ -21,12 +22,14 @@ import org.jboss.logging.Logger;
 import javax.sql.DataSource;
 import java.sql.*;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.YearMonth;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * PostgreSQL-backed tenant quota store. Uses
@@ -205,6 +208,16 @@ public class PostgresTenantQuotaStore implements ITenantQuotaStore {
             WHERE tenant_usage.minute_start < ?
             """;
 
+    /** The ids of the charges {@link #tryAddCostOnce} has added. */
+    private static final String CREATE_CHARGES_TABLE = """
+            CREATE TABLE IF NOT EXISTS tenant_cost_charges (
+                tenant_id TEXT NOT NULL,
+                charge_id TEXT NOT NULL,
+                applied_at BIGINT NOT NULL,
+                PRIMARY KEY (tenant_id, charge_id)
+            )
+            """;
+
     /** See {@link #ROLL_MONTH} for why a later month is kept. */
     private static final String ADD_COST = """
             UPDATE tenant_usage SET
@@ -257,7 +270,7 @@ public class PostgresTenantQuotaStore implements ITenantQuotaStore {
     /**
      * Test-only constructor taking the clock, so a test can pin "now".
      */
-    PostgresTenantQuotaStore(Instance<DataSource> dataSourceInstance, Clock clock) {
+    public PostgresTenantQuotaStore(Instance<DataSource> dataSourceInstance, Clock clock) {
         this.dataSourceInstance = PostgresSanitizingDataSource.wrap(dataSourceInstance);
         this.defaultTenantId = null;
         this.defaultQuota = null;
@@ -282,6 +295,7 @@ public class PostgresTenantQuotaStore implements ITenantQuotaStore {
                 // one round trip: a table created before cost reservations existed gets its two
                 // columns
                 stmt.execute(CREATE_USAGE_TABLE + ";\n" + ADD_RESERVATION_COLUMNS);
+                stmt.execute(CREATE_CHARGES_TABLE);
             });
             LOGGER.info("PostgresTenantQuotaStore initialized (tables=tenant_quotas, tenant_usage)");
 
@@ -616,6 +630,105 @@ public class PostgresTenantQuotaStore implements ITenantQuotaStore {
         }
 
         return QuotaCheckResult.denied("API rate limit reached (" + limit + "/min)");
+    }
+
+    /** Every charge id is kept this long; a retry comes within minutes. */
+    private static final long CHARGE_ID_RETENTION_MS = Duration.ofDays(7).toMillis();
+
+    private static final long CHARGE_ID_SWEEP_MS = Duration.ofMinutes(10).toMillis();
+
+    private final AtomicLong nextChargeSweepAt = new AtomicLong();
+
+    @Override
+    public CostPosting tryAddCostOnce(String tenantId, String chargeId, YearMonth month, double cost, double limit) {
+        try {
+            ensureSchema();
+            try (Connection conn = dataSourceInstance.get().getConnection()) {
+                boolean autoCommit = conn.getAutoCommit();
+                conn.setAutoCommit(false);
+                CostPosting posting;
+                try {
+                    posting = addCostOnce(conn, tenantId, chargeId, month.toString(), cost, limit);
+                    conn.commit();
+                } catch (SQLException e) {
+                    conn.rollback();
+                    throw e;
+                } finally {
+                    conn.setAutoCommit(autoCommit);
+                }
+                forgetOldCharges(conn);
+                return posting;
+            }
+        } catch (SQLException | QuotaAccountingUnavailableException e) {
+            LOGGER.errorf("Failed to add a charge for tenant '%s': %s", sanitize(tenantId), sanitize(e.getMessage()));
+            return CostPosting.UNAVAILABLE;
+        }
+    }
+
+    /** In one transaction; the usage row's lock serialises postings per tenant. */
+    private CostPosting addCostOnce(Connection conn, String tenantId, String chargeId, String monthKey, double cost, double limit)
+            throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement(ENSURE_USAGE_ROW)) {
+            ps.setString(1, tenantId);
+            ps.setLong(2, clock.instant().truncatedTo(ChronoUnit.DAYS).toEpochMilli());
+            ps.setLong(3, clock.instant().truncatedTo(ChronoUnit.MINUTES).toEpochMilli());
+            ps.executeUpdate();
+        }
+        String counterMonth;
+        try (PreparedStatement ps = conn.prepareStatement("SELECT cost_month FROM tenant_usage WHERE tenant_id = ? FOR UPDATE")) {
+            ps.setString(1, tenantId);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    // resetUsage or deleteQuota removed it in between; posted again later.
+                    return CostPosting.UNAVAILABLE;
+                }
+                counterMonth = rs.getString(1);
+            }
+        }
+        try (PreparedStatement ps = conn.prepareStatement("SELECT 1 FROM tenant_cost_charges WHERE tenant_id = ? AND charge_id = ?")) {
+            ps.setString(1, tenantId);
+            ps.setString(2, chargeId);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) {
+                    return CostPosting.ALREADY_RECORDED;
+                }
+            }
+        }
+        if (counterMonth != null && counterMonth.compareTo(monthKey) > 0) {
+            return CostPosting.PERIOD_CLOSED;
+        }
+        try (PreparedStatement ps = conn
+                .prepareStatement("INSERT INTO tenant_cost_charges (tenant_id, charge_id, applied_at) VALUES (?, ?, ?)")) {
+            ps.setString(1, tenantId);
+            ps.setString(2, chargeId);
+            ps.setLong(3, clock.millis());
+            ps.executeUpdate();
+        }
+        try (PreparedStatement ps = conn.prepareStatement(ADD_COST)) {
+            ps.setString(1, monthKey);
+            ps.setDouble(2, cost);
+            ps.setDouble(3, cost);
+            ps.setString(4, monthKey);
+            ps.setString(5, tenantId);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() && limit >= 0 && rs.getDouble(1) >= limit ? CostPosting.RECORDED_OVER_BUDGET : CostPosting.RECORDED;
+            }
+        }
+    }
+
+    /** After the posting has committed: a failure is only logged. */
+    private void forgetOldCharges(Connection conn) {
+        long now = clock.millis();
+        long due = nextChargeSweepAt.get();
+        if (now < due || !nextChargeSweepAt.compareAndSet(due, now + CHARGE_ID_SWEEP_MS)) {
+            return;
+        }
+        try (PreparedStatement ps = conn.prepareStatement("DELETE FROM tenant_cost_charges WHERE applied_at < ?")) {
+            ps.setLong(1, now - CHARGE_ID_RETENTION_MS);
+            ps.executeUpdate();
+        } catch (SQLException e) {
+            LOGGER.debugf("Could not delete old charge ids; retried later: %s", sanitize(e.getMessage()));
+        }
     }
 
     @Override

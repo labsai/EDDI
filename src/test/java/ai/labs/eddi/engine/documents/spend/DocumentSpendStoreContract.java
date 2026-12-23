@@ -20,6 +20,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -58,6 +59,31 @@ public interface DocumentSpendStoreContract {
         assertEquals(0.0, store().spent(SubjectKind.USER, user, TODAY - 1), "another day is another bucket");
         assertEquals(0.0, store().spent(SubjectKind.TEAM, user, TODAY), "another kind is another bucket");
         assertEquals(0.0, store().spent(SubjectKind.USER, fresh("user-"), TODAY), "no bucket reads as 0");
+    }
+
+    @Test
+    @DisplayName("a charge posted again under its id changes nothing, in that bucket only")
+    default void aChargeIdCountsOnce() {
+        String user = fresh("user-");
+        String id = UUID.randomUUID().toString();
+        store().add(SubjectKind.USER, user, TODAY, 1.0, TODAY - 34);
+        assertTrue(store().addOnce(id, SubjectKind.USER, user, TODAY, 0.25, TODAY - 34).added());
+        var again = store().addOnce(id, SubjectKind.USER, user, TODAY, 0.25, TODAY - 34);
+        assertFalse(again.added());
+        assertEquals(1.25, again.after().spentUsd(), 1e-12);
+        assertEquals(2L, again.after().calls());
+        assertEquals(1.25, store().spent(SubjectKind.USER, user, TODAY), 1e-12);
+        assertTrue(store().addOnce(id, SubjectKind.TEAM, user, TODAY, 0.25, TODAY - 34).added(), "another counter takes the same id");
+    }
+
+    @Test
+    @DisplayName("a charge that creates its bucket is remembered too")
+    default void theFirstChargeCountsOnce() {
+        String user = fresh("user-");
+        String id = UUID.randomUUID().toString();
+        assertTrue(store().addOnce(id, SubjectKind.USER, user, TODAY, 0.25, TODAY - 34).added());
+        assertFalse(store().addOnce(id, SubjectKind.USER, user, TODAY, 0.25, TODAY - 34).added());
+        assertEquals(0.25, store().spent(SubjectKind.USER, user, TODAY), 1e-12);
     }
 
     @Test

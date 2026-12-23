@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.tenancy;
 
+import ai.labs.eddi.engine.tenancy.model.CostPosting;
 import ai.labs.eddi.engine.tenancy.model.UsageSnapshot;
 
 import java.time.Clock;
@@ -11,6 +12,8 @@ import java.time.Instant;
 import java.time.YearMonth;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
+import java.util.LinkedHashSet;
+import java.util.Set;
 
 /**
  * Mutable per-tenant usage counters. Package-private — used only by
@@ -37,6 +40,8 @@ class TenantUsageCounters {
     private Instant minuteWindowStart;
     private Instant dayStart;
     private YearMonth costMonth;
+    /** The newest charge ids {@link #addCostOnce} took, oldest first. */
+    private final Set<String> chargeIds = new LinkedHashSet<>();
     private double reservedUsd;
     /** Epoch millis the held total started (0 = nothing held). */
     private long reservedSince;
@@ -90,6 +95,25 @@ class TenantUsageCounters {
 
     void addCost(double cost) {
         monthlyCostUsd += cost;
+    }
+
+    /**
+     * Adds {@code cost} to {@code month} once per {@code chargeId}. Call
+     * {@link #resetExpiredWindows} first.
+     */
+    CostPosting addCostOnce(String chargeId, YearMonth month, double cost) {
+        if (chargeIds.contains(chargeId)) {
+            return CostPosting.ALREADY_RECORDED;
+        }
+        if (month.isBefore(costMonth)) {
+            return CostPosting.PERIOD_CLOSED;
+        }
+        chargeIds.add(chargeId);
+        if (chargeIds.size() > ITenantQuotaStore.REMEMBERED_CHARGES) {
+            chargeIds.remove(chargeIds.iterator().next());
+        }
+        monthlyCostUsd += cost;
+        return CostPosting.RECORDED;
     }
 
     /**
@@ -157,6 +181,7 @@ class TenantUsageCounters {
     }
 
     void resetAll() {
+        chargeIds.clear();
         conversationsToday = 0;
         apiCallsThisMinute = 0;
         monthlyCostUsd = 0.0;

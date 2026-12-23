@@ -6,6 +6,7 @@ package ai.labs.eddi.engine.tenancy;
 
 import static ai.labs.eddi.engine.tenancy.ITenantQuotaStore.accountingUnavailable;
 
+import ai.labs.eddi.engine.tenancy.model.CostPosting;
 import ai.labs.eddi.engine.tenancy.model.QuotaCheckResult;
 import ai.labs.eddi.engine.tenancy.model.TenantQuota;
 import ai.labs.eddi.engine.tenancy.model.UsageSnapshot;
@@ -18,6 +19,7 @@ import com.mongodb.client.MongoDatabase;
 import com.mongodb.client.model.Filters;
 import com.mongodb.client.model.FindOneAndUpdateOptions;
 import com.mongodb.client.model.IndexOptions;
+import com.mongodb.client.model.PushOptions;
 import com.mongodb.client.model.ReturnDocument;
 import com.mongodb.client.model.UpdateOptions;
 import com.mongodb.client.model.Updates;
@@ -75,6 +77,8 @@ public class MongoTenantQuotaStore implements ITenantQuotaStore {
     private static final String FIELD_MINUTE_START = "minuteStart";
     private static final String FIELD_MONTHLY_COST = "monthlyCostUsd";
     private static final String FIELD_COST_MONTH = "costMonth";
+    /** The ids of the newest charges {@link #tryAddCostOnce} added. */
+    private static final String FIELD_CHARGES = "chargeIds";
     private static final String FIELD_RESERVED_USD = "reservedUsd";
     private static final String FIELD_RESERVED_SINCE = "reservedSince";
     private static final String FIELD_RESERVED_LAST_AT = "reservedLastAt";
@@ -156,7 +160,7 @@ public class MongoTenantQuotaStore implements ITenantQuotaStore {
      * stored {@code dayStart}/{@code minuteStart} to a stale value directly, which
      * is both deterministic and closer to what the rollover path actually reads.
      */
-    MongoTenantQuotaStore(MongoDatabase database, Clock clock) {
+    public MongoTenantQuotaStore(MongoDatabase database, Clock clock) {
         this.quotas = database.getCollection(QUOTAS_COLLECTION);
         this.usage = database.getCollection(USAGE_COLLECTION);
         this.clock = clock;
@@ -422,6 +426,56 @@ public class MongoTenantQuotaStore implements ITenantQuotaStore {
                     LogSanitizer.sanitize(tenantId), LogSanitizer.sanitize(e.getMessage()));
             return ITenantQuotaStore.accountingUnavailable();
         }
+    }
+
+    @Override
+    public CostPosting tryAddCostOnce(String tenantId, String chargeId, YearMonth month, double cost, double limit) {
+        try {
+            return addCostOnce(tenantId, chargeId, month.toString(), cost, limit);
+        } catch (MongoException e) {
+            LOGGER.errorf("Failed to add a charge for tenant '%s': %s",
+                    LogSanitizer.sanitize(tenantId), LogSanitizer.sanitize(e.getMessage()));
+            return CostPosting.UNAVAILABLE;
+        }
+    }
+
+    /** How often a posting is tried when others change the document meanwhile. */
+    private static final int POSTING_ATTEMPTS = 3;
+
+    private CostPosting addCostOnce(String tenantId, String chargeId, String monthKey, double cost, double limit) {
+        for (int attempt = 0; attempt < POSTING_ATTEMPTS; attempt++) {
+            Document updated = usage.findOneAndUpdate(
+                    Filters.and(
+                            Filters.eq(FIELD_TENANT_ID, tenantId),
+                            Filters.eq(FIELD_COST_MONTH, monthKey),
+                            Filters.ne(FIELD_CHARGES, chargeId)),
+                    Updates.combine(
+                            Updates.inc(FIELD_MONTHLY_COST, cost),
+                            Updates.pushEach(FIELD_CHARGES, List.of(chargeId), new PushOptions().slice(-REMEMBERED_CHARGES))),
+                    new FindOneAndUpdateOptions().returnDocument(ReturnDocument.AFTER));
+            if (updated != null) {
+                return limit >= 0 && updated.get(FIELD_MONTHLY_COST) instanceof Number total && total.doubleValue() >= limit
+                        ? CostPosting.RECORDED_OVER_BUDGET
+                        : CostPosting.RECORDED;
+            }
+            if (usage.countDocuments(Filters.and(Filters.eq(FIELD_TENANT_ID, tenantId), Filters.eq(FIELD_CHARGES, chargeId))) > 0) {
+                return CostPosting.ALREADY_RECORDED;
+            }
+            if (usage.countDocuments(Filters.and(Filters.eq(FIELD_TENANT_ID, tenantId), Filters.gt(FIELD_COST_MONTH, monthKey))) > 0) {
+                return CostPosting.PERIOD_CLOSED;
+            }
+            ensureUsageDocument(tenantId);
+            usage.updateOne(
+                    Filters.and(
+                            Filters.eq(FIELD_TENANT_ID, tenantId),
+                            monthBefore(monthKey)),
+                    Updates.combine(
+                            Updates.set(FIELD_MONTHLY_COST, 0.0),
+                            Updates.set(FIELD_COST_MONTH, monthKey)));
+        }
+        // The document kept disappearing (resetUsage / deleteQuota); posted again
+        // later.
+        return CostPosting.UNAVAILABLE;
     }
 
     private QuotaCheckResult addCostWithinBudget(String tenantId, double cost, double limit) {
