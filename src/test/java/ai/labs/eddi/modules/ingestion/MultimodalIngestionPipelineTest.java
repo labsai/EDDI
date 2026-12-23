@@ -55,6 +55,7 @@ import java.time.YearMonth;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -92,6 +93,8 @@ class MultimodalIngestionPipelineTest {
         final boolean images;
         /** Thrown at the next native media request, then cleared. */
         RuntimeException mediaFailure;
+        /** Vectors each native media answer carries; one is right. */
+        int vectorsPerImage = 1;
         final List<EmbeddingRequest> mediaRequests = new ArrayList<>();
         final List<String> texts = new ArrayList<>();
 
@@ -118,7 +121,8 @@ class MultimodalIngestionPipelineTest {
                 throw new UnsupportedFeatureException("This model does not embed images");
             }
             mediaRequests.add(request);
-            return EmbeddingResponse.builder().embeddings(List.of(Embedding.from(new float[]{0.9f}))).build();
+            return EmbeddingResponse.builder()
+                    .embeddings(Collections.nCopies(vectorsPerImage, Embedding.from(new float[]{0.9f}))).build();
         }
 
         @Override
@@ -145,6 +149,10 @@ class MultimodalIngestionPipelineTest {
 
     private FakeDrive drive;
     private InMemoryIngestionStateStore stateStore;
+    /**
+     * The fenced clear is refused, as when another run has taken the source over.
+     */
+    private boolean cursorClearRefused;
     private RecordingEmbeddingStore embeddingStore;
     private IngestionPipeline pipeline;
     private IngestionSource source;
@@ -161,7 +169,12 @@ class MultimodalIngestionPipelineTest {
 
     private void build(boolean nativeImages) throws Exception {
         drive = new FakeDrive(DRIVE);
-        stateStore = new InMemoryIngestionStateStore();
+        stateStore = new InMemoryIngestionStateStore() {
+            @Override
+            public synchronized boolean clearCursorsOwnedBy(String sourceId, String runId) {
+                return !cursorClearRefused && super.clearCursorsOwnedBy(sourceId, runId);
+            }
+        };
         embeddingStore = new RecordingEmbeddingStore();
         model = new FakeEmbeddingModel(nativeImages);
         companion = new FakeCompanion();
@@ -529,7 +542,8 @@ class MultimodalIngestionPipelineTest {
     }
 
     private double spent() {
-        return stateStore.monthlySpend(IngestionPipeline.stateKey(KB_RESOURCE_ID, source), YearMonth.now(ZoneOffset.UTC));
+        return stateStore.monthlySpend(IngestionPipeline.stateKey(KB_RESOURCE_ID, source),
+                YearMonth.from(pipeline.clock.get().atZone(ZoneOffset.UTC)));
     }
 
     @Test
@@ -588,6 +602,42 @@ class MultimodalIngestionPipelineTest {
 
         assertEquals(2, imageEntries().size(), "it is wanted again");
         assertEquals(1, companion.described.size(), "and was not paid for a second time");
+    }
+
+    @Test
+    @DisplayName("media off, on for a continuation only, then off again: the dropped withdrawal is listed anew")
+    void droppedWithdrawalIsQueuedAgainWhenMediaGoesOffAgain() {
+        source.getGoogleDrive().setChangeFeed(true);
+        source.settings().setTombstoneAfterMissedRuns(100);
+        run();
+        var media = source.settings().getMedia();
+        source.settings().setMedia(null);
+        embeddingStore.withFailingRemoval();
+        run();
+        assertEquals(2, imageEntries().size(), "the store failed: nothing was removed");
+
+        source.settings().setMedia(media);
+        embeddingStore.withWorkingRemoval();
+        pipeline.clock = () -> Instant.now().plus(Duration.ofDays(1));
+        String key = IngestionPipeline.stateKey(KB_RESOURCE_ID, source);
+        cursorClearRefused = true;
+        pipeline.run(KB_RESOURCE_ID, knowledgeBase(), source, Mode.INGEST, null,
+                IngestionRun.Trigger.CONTINUATION);
+        assertEquals(1, stateStore.workCounts(key, pipeline.clock.get()).outstanding(),
+                "a run that no longer owns the source settles nothing");
+
+        cursorClearRefused = false;
+        pipeline.clock = () -> Instant.now().plus(Duration.ofDays(2));
+        pipeline.run(KB_RESOURCE_ID, knowledgeBase(), source, Mode.INGEST, null,
+                IngestionRun.Trigger.CONTINUATION);
+        assertEquals(0, stateStore.workCounts(key, pipeline.clock.get()).outstanding());
+        assertEquals(2, imageEntries().size(), "it is wanted while media is on");
+
+        source.settings().setMedia(null);
+        run();
+
+        assertTrue(imageEntries().isEmpty(), "what the source no longer indexes is not retrievable");
+        assertFalse(embeddingStore.segmentsOf("txt1").isEmpty(), "the text document is untouched");
     }
 
     @Test
@@ -713,6 +763,23 @@ class MultimodalIngestionPipelineTest {
         run();
 
         assertTrue(imageEntries().isEmpty());
+        assertEquals(0.01, spent(), 1e-9);
+    }
+
+    @Test
+    @DisplayName("a native call answered with the wrong number of vectors is charged, one that broke off is not")
+    void answeredNativeCallIsChargedThoughItsAnswerIsRefused() {
+        source.settings().setMediaCostPerItemUsd(0.01);
+        model.mediaFailure = new IllegalStateException("connection reset");
+        run();
+        assertEquals(0.0, spent(), 1e-9, "no answer, no charge");
+
+        model.vectorsPerImage = 2;
+        pipeline.clock = () -> Instant.now().plus(Duration.ofDays(1));
+        run();
+
+        assertTrue(imageEntries().isEmpty());
+        assertEquals(1, model.mediaRequests.size());
         assertEquals(0.01, spent(), 1e-9);
     }
 

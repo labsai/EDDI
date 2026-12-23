@@ -8,13 +8,14 @@
   carries its reason. It is dropped when the source reads images again, and a real deletion of the
   same file replaces it, on MongoDB and PostgreSQL alike; an image that its name or size excludes as
   well is a real deletion. On a vector store that cannot delete, the document's record stays, because
-  its entries are still there.
+  its entries are still there. Dropping a queued removal makes the next run list the source in
+  full, so that switching media off again removes the image even if only a continuation ran between.
 - **An edit made while media was off is not lost** when that run fails between two pages of the
   change feed: every page committed under changed filters owes a full listing. An image moved to
   another folder is no longer removed with the folder it left.
 - **Cost.** Only media calls the provider answered are charged, including the native vector when the
-  caption then fails. A caption call that was rejected or broke off is not. Native entries are left
-  out of `costPerThousandSegments`.
+  caption then fails, and a native call answered with the wrong number of vectors. A caption call
+  that was rejected or broke off is not. Native entries are left out of `costPerThousandSegments`.
 - **Limits.** On Drive the smaller of `settings.media.maxMediaBytes` and `googleDrive.maxFileBytes`
   caps a download, and changing `maxMediaBytes` lists the source in full. An image whose listed size
   is over either limit is counted as skipped media with its own reason. The size check at upload is

@@ -2724,7 +2724,8 @@ connector reports.
   `removal_pending` (a complete listing could not remove a deleted document, or a vault grant
   refused the store key while it did; the next *listing* starts in full and retries the removal —
   if queued work triggers a continuation run first, that run skips discovery and does not retry it), `drain-failure` (a queued document
-  could not be settled after the feed moved past it), or `operator`.
+  could not be settled after the feed moved past it, or a queued image removal was dropped because
+  media is on again), or `operator`.
 - **A resumed listing is `INCREMENTAL`, not `FULL_LISTING`**, whatever the connector reports: the
   framework downgrades it. A backfill that spans runs saw only part of the partition in any one of
   them, so it reconciles deletions through explicit `DELETE` items only. Absence is reconciled only

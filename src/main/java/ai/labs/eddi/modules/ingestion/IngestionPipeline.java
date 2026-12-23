@@ -4712,8 +4712,11 @@ public class IngestionPipeline {
             if (withdrawnModality != null
                     && mediaModalities().stream().anyMatch(read -> read.id().equals(withdrawnModality))) {
                 // Queued while media was off, and it is on again: the file is still at the
-                // source and what it has indexed is wanted.
-                workOutcome = WorkOutcome.DONE_OUTCOME;
+                // source and what it has indexed is wanted. The cursor may still say that
+                // the listing for media off is done, and then switching it off again would
+                // read only the feed and leave the file searchable: so the next run lists in
+                // full. A run that no longer owns the source leaves the work queued.
+                workOutcome = oweListing() ? WorkOutcome.DONE_OUTCOME : WorkOutcome.RELEASE;
                 return;
             }
             if (!stillOwnsRun(true)) {
@@ -5937,7 +5940,7 @@ public class IngestionPipeline {
          */
         private MultimodalEmbeddingModel mediaModel() {
             if (mediaModel == null) {
-                mediaModel = MultimodalEmbeddingModel.over(model());
+                mediaModel = MultimodalEmbeddingModel.over(model(), (modality, answered) -> billedMediaCalls += answered);
             }
             return mediaModel;
         }
@@ -5951,8 +5954,8 @@ public class IngestionPipeline {
         }
 
         /**
-         * The native embedder, counting what it is asked for: every request is paid,
-         * whether or not the document is stored in the end.
+         * The native embedder, counting what it is asked for. What was answered, and so
+         * is paid, {@link #mediaModel()} counts per request.
          */
         private MultimodalEmbeddingModel countingMediaModel() {
             MultimodalEmbeddingModel delegate = mediaModel();
@@ -5968,9 +5971,7 @@ public class IngestionPipeline {
                     // native client is built once a run and would go on with a withdrawn key.
                     model();
                     nativeEmbeds += segments.size();
-                    List<Embedding> vectors = delegate.embedMedia(segments);
-                    billedMediaCalls += segments.size();
-                    return vectors;
+                    return delegate.embedMedia(segments);
                 }
             };
         }
