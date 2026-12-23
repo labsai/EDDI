@@ -4,13 +4,19 @@
  */
 package ai.labs.eddi.engine.mcp;
 
+import ai.labs.eddi.engine.attachments.IAttachmentStore;
+import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.org.OrgNeutral;
 import io.quarkiverse.mcp.server.FilterContext;
 import io.quarkiverse.mcp.server.ToolFilter;
 import io.quarkiverse.mcp.server.ToolManager.ToolInfo;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.inject.Instance;
+import jakarta.inject.Inject;
+import org.eclipse.microprofile.config.inject.ConfigProperty;
 
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 
 /**
  * Filters MCP tool visibility to only expose the intended EDDI MCP tools.
@@ -25,6 +31,14 @@ import java.util.Set;
  * on.
  * <p>
  * This whitelist ensures only the intended MCP tools are visible.
+ * <p>
+ * <b>The document library tools</b> ({@link McpDocumentLibraryTools#TOOLS}) are
+ * listed only where a document library can exist for an MCP caller at all: an
+ * attachment store is deployed, and the caller can be a verified user
+ * (authorization enforced) — or the operator let a self-asserted user have a
+ * library ({@code eddi.documents.library.allow-self-asserted=true}). Elsewhere
+ * every call would answer the library's one "not found", so the five tools
+ * would only cost every client prompt tokens.
  *
  * @author ginccc
  */
@@ -48,8 +62,42 @@ public class McpToolFilter implements ToolFilter {
      */
     static final Set<String> MCP_TOOLS = McpToolTiers.TIERS.keySet();
 
+    /**
+     * Whether a document library can exist for an MCP caller, asked per listing.
+     */
+    private final BooleanSupplier libraryAvailable;
+
+    /** Every whitelisted tool, the library tools included. Test seam. */
+    public McpToolFilter() {
+        this(() -> true);
+    }
+
+    /** Test seam: library availability as given. */
+    McpToolFilter(BooleanSupplier libraryAvailable) {
+        this.libraryAvailable = libraryAvailable;
+    }
+
+    @Inject
+    public McpToolFilter(Instance<IAttachmentStore> attachmentStore, DocumentSettings documentSettings,
+            @ConfigProperty(name = "authorization.enabled", defaultValue = "false") boolean authEnabled) {
+        this(() -> libraryAvailable(attachmentStore.isResolvable(), authEnabled, documentSettings.libraryAllowSelfAsserted()));
+    }
+
+    /**
+     * Whether a library can exist for an MCP caller: a store, and a caller who can
+     * be verified or may be self-asserted — the conditions without which
+     * {@code RestDocumentLibrary} answers every caller with its one 404.
+     */
+    static boolean libraryAvailable(boolean storeDeployed, boolean authEnabled, boolean allowSelfAsserted) {
+        return storeDeployed && (authEnabled || allowSelfAsserted);
+    }
+
     @Override
     public boolean test(ToolInfo toolInfo, FilterContext filterContext) {
-        return MCP_TOOLS.contains(toolInfo.name());
+        String name = toolInfo.name();
+        if (!MCP_TOOLS.contains(name)) {
+            return false;
+        }
+        return !McpDocumentLibraryTools.TOOLS.contains(name) || libraryAvailable.getAsBoolean();
     }
 }
