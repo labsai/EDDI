@@ -1,0 +1,240 @@
+/*
+ * Copyright EDDI contributors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package ai.labs.eddi.configs.agents;
+
+import ai.labs.eddi.configs.agents.model.AgentConfiguration;
+import ai.labs.eddi.configs.agents.model.AgentConfiguration.AgentIdentity;
+import ai.labs.eddi.configs.deployment.IDeploymentStore;
+import ai.labs.eddi.configs.deployment.model.DeploymentInfo;
+import ai.labs.eddi.datastore.IResourceStore.IResourceId;
+import ai.labs.eddi.datastore.IResourceStore.ResourceNotFoundException;
+import ai.labs.eddi.engine.cluster.TransientDeployments;
+import ai.labs.eddi.engine.model.Deployment;
+import ai.labs.eddi.engine.runtime.IAgent;
+import ai.labs.eddi.engine.runtime.IAgentFactory;
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.inject.Inject;
+import org.eclipse.microprofile.config.inject.ConfigProperty;
+import org.jboss.logging.Logger;
+
+import java.util.HashSet;
+import java.util.Set;
+import java.util.TreeSet;
+
+import static ai.labs.eddi.utils.LogSanitizer.sanitize;
+
+/**
+ * Deletes the private half of an agent's <em>superseded</em> signing keys from
+ * the vault, once no deployed version of the agent signs with them.
+ *
+ * <p>
+ * <strong>Why the delete is deferred.</strong> Superseding records the state at
+ * once, in a new agent version. But an agent's audit entries are signed by the
+ * version a conversation runs, with the newest key <em>that version</em>
+ * declares, and a deployed version is a stored document that keeps declaring
+ * the old key until something newer is deployed. Deleting the private half
+ * straight away would repeat revocation's outage on a key nobody suspects:
+ * every entry of the deployed version unsigned until the redeploy. So the key
+ * stays while a deployed version signs with it (its entries then verify as
+ * signed with a legacy key), and goes as soon as none does.
+ * </p>
+ *
+ * <p>
+ * <strong>When it runs.</strong> When a key is superseded (and again whenever
+ * that call is repeated), on every signing-key change of the agent, and after a
+ * version of the agent is deployed or undeployed through the administration
+ * API: those are the moments the answer can change. There is no timer: a sweep
+ * over every agent on a schedule would read every agent and the vault to find
+ * what a redeploy already tells us.
+ * </p>
+ *
+ * <p>
+ * <strong>It fails safe.</strong> If the deployment records, a deployed
+ * version, a cluster record or the running agents cannot be read, nothing is
+ * deleted: a key kept too long can still be removed on the next run, a key
+ * deleted too early cannot be brought back. Deployments are read from the
+ * shared records, which every node sees, and from this node's own runtime,
+ * which also knows a deployment made with {@code autoDeploy=false} (never
+ * recorded).
+ * </p>
+ *
+ * <p>
+ * <strong>In a cluster</strong> an undeploy reaches the other nodes after the
+ * record says undeployed, so they can still serve that version. The shared
+ * {@link TransientDeployments} records close that gap: a version with a record
+ * there, the tombstone of an undeploy included, keeps its key. A tombstone
+ * lives for {@code eddi.cluster.deployments.transient-ttl}, so the key is
+ * deleted by the first run after that, not by the undeploy itself. The same
+ * records show a {@code autoDeploy=false} deployment on another node. The bound
+ * is the lifetime: a node that keeps serving for longer than that after an
+ * undeploy is not seen, and its entries then go unsigned and verify as
+ * {@code AGENT_SIGNATURE_MISSING}. The same holds for a version older than the
+ * supersession that is deployed after the key is gone.
+ * </p>
+ *
+ * <p>
+ * Stateless. A revoked key is not this class's business: revoking deletes the
+ * private half itself, at once.
+ * </p>
+ *
+ * @since 6.8.0
+ */
+@ApplicationScoped
+public class RetiredSigningKeys {
+
+    private static final Logger LOGGER = Logger.getLogger(RetiredSigningKeys.class);
+
+    private final IAgentStore agentStore;
+    private final IDeploymentStore deploymentStore;
+    private final IAgentFactory agentFactory;
+    private final AgentSigningService agentSigningService;
+    private final String defaultTenantId;
+
+    /**
+     * Cluster mode: what other nodes may still serve. Field-injected; null in tests
+     * that build this class by hand, and disabled on a single node.
+     */
+    @Inject
+    TransientDeployments transientDeployments;
+
+    @Inject
+    public RetiredSigningKeys(IAgentStore agentStore, IDeploymentStore deploymentStore, IAgentFactory agentFactory,
+            AgentSigningService agentSigningService,
+            @ConfigProperty(name = "eddi.tenant.default-id", defaultValue = "default") String defaultTenantId) {
+        this.agentStore = agentStore;
+        this.deploymentStore = deploymentStore;
+        this.agentFactory = agentFactory;
+        this.agentSigningService = agentSigningService;
+        this.defaultTenantId = defaultTenantId;
+    }
+
+    /**
+     * Deletes from the vault every superseded key of {@code agentId} that no
+     * deployed version signs with. Never throws: it runs after a key change or a
+     * deployment that has already succeeded, and must not turn that into a failure.
+     *
+     * @return the key versions whose private half was asked to be deleted (0 is the
+     *         legacy unversioned key); empty when the agent has no superseded key,
+     *         a deployed version still signs with each of them, or something could
+     *         not be read
+     */
+    public Set<Integer> discardUnused(String agentId) {
+        try {
+            IResourceId current = agentStore.getCurrentResourceId(agentId);
+            if (current == null) {
+                return Set.of();
+            }
+            // The newest version says which keys are superseded, as for revocation: older
+            // versions are stored documents that still declare them as current.
+            Set<Integer> superseded = supersededKeys(agentStore.read(agentId, current.getVersion()));
+            if (superseded.isEmpty()) {
+                return Set.of();
+            }
+            Set<Integer> stillSigning = keysDeployedVersionsSignWith(agentId);
+            Set<Integer> discarded = new TreeSet<>();
+            for (int keyVersion : superseded) {
+                if (stillSigning.contains(keyVersion)) {
+                    LOGGER.infof("Superseded signing key v%d of agent '%s' stays in the vault: a version that is deployed, or was"
+                            + " undeployed a moment ago in a cluster, signs with it. It is deleted by a later run", keyVersion, sanitize(agentId));
+                    continue;
+                }
+                agentSigningService.discardKey(defaultTenantId, agentId, keyVersion);
+                discarded.add(keyVersion);
+            }
+            return discarded;
+        } catch (ResourceNotFoundException e) {
+            // No current version: deleted since. A permanent delete sweeps its keys.
+            return Set.of();
+        } catch (Exception e) {
+            LOGGER.warnf("Could not tell which superseded signing keys of agent '%s' are still in use (%s): none was deleted from the"
+                    + " vault. The next deployment, undeployment or key change of the agent tries again", sanitize(agentId),
+                    sanitize(e.getMessage()));
+            return Set.of();
+        }
+    }
+
+    /**
+     * The key versions {@code newest} records as superseded and not revoked; 0 is
+     * the legacy unversioned key.
+     */
+    private static Set<Integer> supersededKeys(AgentConfiguration newest) {
+        Set<Integer> superseded = new TreeSet<>();
+        AgentIdentity identity = newest != null ? newest.getIdentity() : null;
+        if (identity == null) {
+            return superseded;
+        }
+        if (identity.getPublicKeySupersededAtMs() != null) {
+            superseded.add(0);
+        }
+        if (identity.getKeys() != null) {
+            identity.getKeys().stream().filter(key -> key.superseded() && key.version() >= 0 && !identity.revoked(key.version()))
+                    .forEach(key -> superseded.add(key.version()));
+        }
+        return superseded;
+    }
+
+    /**
+     * The key version each deployed version of {@code agentId} signs with, for
+     * those that sign at all. Anything that cannot be read is thrown, so that the
+     * caller deletes nothing.
+     */
+    private Set<Integer> keysDeployedVersionsSignWith(String agentId) throws Exception {
+        Set<Integer> deployedVersions = new HashSet<>();
+        // The primary: a key is deleted because a record is absent, and a lagging
+        // secondary may not have seen it yet.
+        for (DeploymentInfo info : deploymentStore.readDeploymentInfosFromPrimary(DeploymentInfo.DeploymentStatus.deployed)) {
+            if (agentId.equals(info.getAgentId()) && info.getAgentVersion() != null) {
+                deployedVersions.add(info.getAgentVersion());
+            }
+        }
+        for (Deployment.Environment environment : Deployment.Environment.values()) {
+            for (IAgent agent : agentFactory.getAllDeployedAgents(environment)) {
+                if (agentId.equals(agent.getAgentId()) && agent.getAgentVersion() != null) {
+                    deployedVersions.add(agent.getAgentVersion());
+                }
+            }
+        }
+        // After the records: a version they no longer call deployed has its tombstone
+        // here. Throws when the answer is unknown, so that nothing is deleted.
+        if (transientDeployments != null) {
+            for (TransientDeployments.Entry entry : transientDeployments.listOfAgent(agentId)) {
+                deployedVersions.add(entry.version());
+            }
+        }
+        Set<Integer> keyVersions = new HashSet<>();
+        for (int agentVersion : deployedVersions) {
+            AgentConfiguration deployed = readRunningVersion(agentId, agentVersion);
+            var security = deployed.getSecurity();
+            AgentIdentity identity = deployed.getIdentity();
+            if (security != null && security.isSignInterAgentMessages() && identity != null) {
+                keyVersions.add(identity.signingKeyVersion());
+            }
+        }
+        return keyVersions;
+    }
+
+    /**
+     * A version that is deployed, or may be. A soft delete removes the current row
+     * before the runtime is undeployed, so it is read including deleted ones. One
+     * that cannot be read at all may still be serving: that is thrown, and no key
+     * is deleted.
+     */
+    private AgentConfiguration readRunningVersion(String agentId, int agentVersion) throws Exception {
+        try {
+            return agentStore.read(agentId, agentVersion);
+        } catch (ResourceNotFoundException notCurrent) {
+            AgentConfiguration deleted;
+            try {
+                deleted = agentStore.readIncludingDeleted(agentId, agentVersion);
+            } catch (ResourceNotFoundException gone) {
+                deleted = null;
+            }
+            if (deleted == null) {
+                throw new IllegalStateException("version " + agentVersion + " is or may be running and cannot be read");
+            }
+            return deleted;
+        }
+    }
+}

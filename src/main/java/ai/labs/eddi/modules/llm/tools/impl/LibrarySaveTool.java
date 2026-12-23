@@ -57,6 +57,7 @@ public class LibrarySaveTool {
     private final int maxChangesPerTurn;
     private final boolean memoryCard;
     private final String origin;
+    private final Integer retentionDays;
 
     /**
      * @param offeredScopes
@@ -84,6 +85,18 @@ public class LibrarySaveTool {
      */
     public LibrarySaveTool(IConversationMemory memory, IAttachmentStore store, DocumentLibraryService library, Caller caller,
             Set<Scope> offeredScopes, TurnCounter changes, int maxChangesPerTurn, boolean memoryCard, String origin) {
+        this(memory, store, library, caller, offeredScopes, changes, maxChangesPerTurn, memoryCard, origin, null);
+    }
+
+    /**
+     * @param retentionDays
+     *            the retention a saved document gets
+     *            ({@code DocumentSettings#libraryRetentionFor} of the agent's
+     *            {@code library.retentionDays}); {@code null} for the deployment's
+     */
+    public LibrarySaveTool(IConversationMemory memory, IAttachmentStore store, DocumentLibraryService library, Caller caller,
+            Set<Scope> offeredScopes, TurnCounter changes, int maxChangesPerTurn, boolean memoryCard, String origin, Integer retentionDays) {
+        this.retentionDays = retentionDays;
         this.memoryCard = memoryCard;
         this.origin = origin == null || origin.isBlank() ? null : origin;
         this.memory = Objects.requireNonNull(memory, "memory");
@@ -130,7 +143,7 @@ public class LibrarySaveTool {
         ConversationListing.Entry root = lookup.root();
         LibraryEntry saved;
         try {
-            saved = library.save(caller, root.rootRef(), withheld, chosen, title, root.displayName(), memoryCard, origin);
+            saved = library.save(caller, root.rootRef(), withheld, chosen, title, root.displayName(), memoryCard, origin, retentionDays);
         } catch (LibraryRefusal e) {
             return "Not saved: " + e.getMessage();
         }

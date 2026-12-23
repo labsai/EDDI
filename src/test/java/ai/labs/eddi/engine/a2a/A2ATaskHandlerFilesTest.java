@@ -64,6 +64,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -173,6 +174,59 @@ class A2ATaskHandlerFilesTest {
     }
 
     @Test
+    @DisplayName("the conversation is marked as a peer's before any of the message's files is stored")
+    void markedBeforeFilesAreStored() throws Exception {
+        List<Integer> filesAtMark = new ArrayList<>();
+        doAnswer(invocation -> filesAtMark.add(store.blobs.size())).when(conversationService).markA2aPeer(anyString());
+        // A conversation the peer id already owns, never marked: started over REST.
+        var own = new SimpleConversationMemorySnapshot();
+        own.setUserId(PEER);
+        own.setAgentId(AGENT);
+        own.setConversationState(ConversationState.READY);
+        stored.put("own1", own);
+
+        handler(InboundFileMode.INLINE, 5).send(AGENT, withFiles("read", "own1", null, List.of(pdf("a.pdf"))));
+
+        assertEquals(List.of(0), filesAtMark);
+        assertEquals("own1", store.blobs.get(refOf(turns.getLast(), "attachment_0")).conversationId());
+        verify(conversationService).markA2aPeer("own1");
+    }
+
+    @Test
+    @DisplayName("a mark that cannot be stored refuses the message before any file is stored")
+    void unmarkableConversationStoresNoFile() {
+        doThrow(new IllegalStateException("store down")).when(conversationService).markA2aPeer(anyString());
+
+        assertThrows(Exception.class, () -> handler(InboundFileMode.INLINE, 5).send(AGENT, withFiles("x", null, null, List.of(pdf("a.pdf")))));
+
+        assertTrue(store.blobs.isEmpty());
+        assertTrue(turns.isEmpty());
+    }
+
+    @Test
+    @DisplayName("a text-only message marks the conversation too, before its turn: a cancelled turn leaves no mark otherwise")
+    void textOnlyMessageIsMarkedBeforeItsTurn() throws Exception {
+        List<Integer> turnsAtMark = new ArrayList<>();
+        doAnswer(invocation -> turnsAtMark.add(turns.size())).when(conversationService).markA2aPeer(anyString());
+
+        handler(InboundFileMode.INLINE, 5).send(AGENT, withFiles("hello", null, null, List.of()));
+
+        assertEquals(List.of(0), turnsAtMark);
+        verify(conversationService).markA2aPeer("conv1");
+    }
+
+    @Test
+    @DisplayName("a conversation the message started is ended when the mark cannot be stored")
+    void startedConversationIsEndedWhenTheMarkFails() throws Exception {
+        doThrow(new IllegalStateException("store down")).when(conversationService).markA2aPeer(anyString());
+
+        assertThrows(Exception.class, () -> handler(InboundFileMode.INLINE, 5).send(AGENT, withFiles("x", null, null, List.of())));
+
+        verify(conversationService).endConversation(eq("conv1"), eq("a2a:" + PEER), anyString());
+        assertTrue(turns.isEmpty());
+    }
+
+    @Test
     @DisplayName("a refused file leaves no task, no bound context, no turn and no blob")
     void refusedFileLeavesNothing() throws Exception {
         A2ATaskHandler handler = handler(InboundFileMode.INLINE, 5);
@@ -269,6 +323,7 @@ class A2ATaskHandlerFilesTest {
 
         assertEquals("conv1", store.blobs.get(refOf(turns.getLast(), "attachment_0")).conversationId());
         assertEquals(1, conversations.get(), "no new conversation for a continued task");
+        verify(conversationService, times(2)).markA2aPeer("conv1");
     }
 
     @Test

@@ -281,7 +281,7 @@ class GroupSigningRoundTripTest {
     void anEntrySignedWithARevokedKeyIsWithheldWhenItWasSigned() throws Exception {
         provisionKeyAndEnableSigning();
         var signedBeforeRevocation = guard.sign(gc, entry("approve the budget", 0));
-        assertEquals(200, restAgentStore.createSigningKey(SPEAKER, currentVersion(SPEAKER)).getStatus());
+        assertEquals(200, restAgentStore.createSigningKey(SPEAKER, currentVersion(SPEAKER), null).getStatus());
 
         assertEquals(200, restAgentStore.revokeSigningKey(SPEAKER, 1, currentVersion(SPEAKER)).getStatus());
 
@@ -354,7 +354,7 @@ class GroupSigningRoundTripTest {
         provisionKeyAndEnableSigning();
         var beforeRotation = guard.sign(gc, entry("first", 0));
 
-        restAgentStore.createSigningKey(SPEAKER, currentVersion(SPEAKER));
+        restAgentStore.createSigningKey(SPEAKER, currentVersion(SPEAKER), null);
         var afterRotation = guard.sign(gc, entry("second", 0));
 
         assertEquals(1, beforeRotation.signatureKeyVersion());
@@ -607,7 +607,7 @@ class GroupSigningRoundTripTest {
      * verification if {@code alsoVerify}, through a save.
      */
     private void provisionKeyAndEnableSigning(boolean alsoVerify) throws Exception {
-        assertEquals(200, restAgentStore.createSigningKey(SPEAKER, currentVersion(SPEAKER)).getStatus());
+        assertEquals(200, restAgentStore.createSigningKey(SPEAKER, currentVersion(SPEAKER), null).getStatus());
         int version = currentVersion(SPEAKER);
         AgentConfiguration config = snapshot(agents.get(SPEAKER).get(version - 1));
         var security = new AgentConfiguration.SecurityConfig();

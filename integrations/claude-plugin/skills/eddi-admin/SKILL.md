@@ -269,6 +269,14 @@ audit trail → server log → the configuration that produced it. Follow
   with roles active, unauthenticated mail is "anonymous" and gets no tools (with no roles or
   policies configured it has no tool ceiling at all). Same `CONFLICT` and email-origin rules
   as the sender lists.
+  Send-out to third parties: `list_email_send_out` gives the version, `sendOut` and
+  `internalDomains`; `update_email_send_out` merges a patch (omitted fields kept, `[]` clears) with that
+  `expectedVersion`, a `sendOut` JSON and a `reason`. A send-out agent (a target with
+  `sendOutTarget: true`) can mail only addresses on `outboundRecipients` — prefer exact
+  addresses — and every send outside `internalDomains` waits for a person's approval of the
+  exact recipient, subject and body (`list_pending_approvals`, `resume_conversation`). Only a
+  sender whose role has `sendOut: true` gets the `sendMail` tool. Never widen
+  `outboundRecipients` unless the user asked for exactly that address or domain.
   Reply review (conversation mode, `emailControl.replyReview`: `never`, `always`, `firstContact`,
   `external` with `emailControl.internalDomains`) holds a reply before it is sent. `get_approval_status`
   shows it as a top-level `replyReview: true` and the reply as the first `approvalContext` item,

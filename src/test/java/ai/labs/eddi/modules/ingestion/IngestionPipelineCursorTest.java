@@ -45,6 +45,9 @@ import io.micrometer.prometheusmetrics.PrometheusMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -90,9 +93,40 @@ class IngestionPipelineCursorTest {
         boolean failCancelWork;
         /** Fails this many withdrawals, then recovers. */
         int cancelWorkFailures;
+        /** The run is reaped while its withdrawal fails, as after a stall. */
+        boolean reapOnCancelWork;
+        /** Fails the enqueue of a page that carries a deletion. */
+        boolean failDeleteEnqueue;
         /** The run is reaped while a deleted document's content version is cleared. */
         boolean reapOnClear;
         private boolean reaped;
+        boolean failSeen;
+        /** A successor took the source over: the run's fenced clear matches nothing. */
+        boolean runLost;
+        /** Makes every stored cursor read as a listing begun long ago. */
+        boolean cursorsAged;
+
+        @Override
+        public synchronized List<PartitionCursor> cursors(String sourceId) {
+            var stored = super.cursors(sourceId);
+            return !cursorsAged
+                    ? stored
+                    : stored.stream().map(cursor -> new PartitionCursor(cursor.partitionId(), cursor.cursor(), Instant.EPOCH,
+                            cursor.updatedAt())).toList();
+        }
+
+        @Override
+        public synchronized boolean clearCursorOwnedBy(String sourceId, String partitionId, String runId) {
+            return !runLost && super.clearCursorOwnedBy(sourceId, partitionId, runId);
+        }
+
+        @Override
+        public synchronized void recordSeen(String sourceId, String documentId, String runId) {
+            if (failSeen) {
+                throw new IllegalStateException("state store unavailable");
+            }
+            super.recordSeen(sourceId, documentId, runId);
+        }
         /** The outstanding work rows of the source at each cursor save, in order. */
         final List<Long> outstandingAtSave = new ArrayList<>();
         /** Documents whose enqueue answers FENCED, as for a row another run owns. */
@@ -107,6 +141,10 @@ class IngestionPipelineCursorTest {
         @Override
         public synchronized List<EnqueueOutcome> enqueueWork(String sourceId, String runId, List<WorkRequest> requests,
                                                              Instant now) {
+            if (failDeleteEnqueue
+                    && requests.stream().anyMatch(r -> IngestionWorkQueue.DELETE_TOKEN.equals(r.versionToken()))) {
+                throw new IllegalStateException("work table down");
+            }
             List<WorkRequest> owned = requests.stream().filter(r -> !fencedIds.contains(r.documentId())).toList();
             List<EnqueueOutcome> outcomes = new ArrayList<>(super.enqueueWork(sourceId, runId, owned, now));
             for (int i = owned.size(); i < requests.size(); i++) {
@@ -137,6 +175,9 @@ class IngestionPipelineCursorTest {
         @Override
         public synchronized boolean saveCursor(String sourceId, String partitionId, String cursor, Instant listingStartedAt,
                                                String runId) {
+            if (runLost) {
+                return false;
+            }
             outstandingAtSave.add(workCounts(sourceId, Instant.now()).outstanding());
             if (refuseSaveCursor) {
                 return false;
@@ -146,7 +187,8 @@ class IngestionPipelineCursorTest {
 
         @Override
         public synchronized boolean cancelWork(String sourceId, String documentId, String runId) {
-            if (failCancelWork || cancelWorkFailures-- > 0) {
+            reaped = reaped || reapOnCancelWork;
+            if (reapOnCancelWork || failCancelWork || cancelWorkFailures-- > 0) {
                 throw new IllegalStateException("work table down");
             }
             return super.cancelWork(sourceId, documentId, runId);
@@ -232,6 +274,12 @@ class IngestionPipelineCursorTest {
         final Map<String, List<List<Entry>>> pages = new HashMap<>();
         List<Partition> partitions = List.of(Partition.IMPLICIT);
         final Set<String> transientIds = new HashSet<>();
+        /** Documents whose download now has no text at all. */
+        final Set<String> blankIds = new HashSet<>();
+        /** Items too large to queue: processed where they are found. */
+        final Set<String> hugeIds = new HashSet<>();
+        /** Documents whose text changed since the first run. */
+        final Set<String> changedIds = new HashSet<>();
         final Set<String> failingPartitions = new HashSet<>();
         /** Partitions whose stored cursor the provider no longer accepts. */
         final Set<String> expiredCursors = new HashSet<>();
@@ -317,7 +365,8 @@ class IngestionPipelineCursorTest {
                     try {
                         context.accept(entry.delete()
                                 ? WorkItem.delete(entry.id(), context.partition())
-                                : WorkItem.upsert(entry.id(), null, context.partition(), null));
+                                : WorkItem.upsert(entry.id(), null, context.partition(),
+                                        hugeIds.contains(entry.id()) ? Map.of("name", "x".repeat(20_000)) : null));
                     } catch (RuntimeException e) {
                         if (!swallowItemErrors) {
                             throw e;
@@ -345,8 +394,12 @@ class IngestionPipelineCursorTest {
             if (transientIds.contains(item.documentId())) {
                 throw new SourceException(new SourceError.Transient("timeout"));
             }
+            if (blankIds.contains(item.documentId())) {
+                return new SourceDocument(item.documentId(), new Content.Text(""), null, null, false, Map.of());
+            }
             return new SourceDocument(item.documentId(),
-                    new Content.FileBytes(("Text of " + item.documentId()).getBytes(StandardCharsets.UTF_8),
+                    new Content.FileBytes(((changedIds.contains(item.documentId()) ? "New text of " : "Text of ") + item.documentId())
+                            .getBytes(StandardCharsets.UTF_8),
                             "text/plain"),
                     null, null, false,
                     Map.of(SourceMetadataKeys.TITLE, "Title " + item.documentId(),
@@ -493,6 +546,51 @@ class IngestionPipelineCursorTest {
         run(feed, source(1));
         assertEquals("default=1", feed.cursorsSeen.get(2), "the third run resumes from the checkpoint");
         assertFalse(embeddingStore.segmentsOf("c").isEmpty());
+    }
+
+    @Test
+    @DisplayName("a change feed's cursor does not pass a document the budget deferred where it was found")
+    void budgetDeferralHoldsACommittedCursor() {
+        List<Boolean> committed = new ArrayList<>();
+        var connector = new Feed() {
+            @Override
+            public DiscoveryResult discover(DiscoveryContext context) {
+                for (String id : List.of("a", "b")) {
+                    context.accept(WorkItem.prefetched(new SourceDocument(id, new Content.Text("Text of " + id), "v1",
+                            null, false, Map.of(SourceMetadataKeys.CITATION_URL, "doc:" + id)), context.partition()));
+                }
+                committed.add(context.commitCursor("1"));
+                return new DiscoveryResult(StopReason.COMPLETED, Coverage.INCREMENTAL, null, null, null);
+            }
+        };
+
+        run(connector, source(1));
+
+        assertEquals(List.of(false), committed, "b was deferred, and a change feed reports it only once");
+        assertNull(storedCursor("default"));
+    }
+
+    @Test
+    @DisplayName("a change feed's cursor does not pass a document whose processing threw and was swallowed")
+    void aSwallowedItemErrorHoldsACommittedCursor() {
+        List<Boolean> committed = new ArrayList<>();
+        var connector = new Feed() {
+            @Override
+            public DiscoveryResult discover(DiscoveryContext context) {
+                try {
+                    context.accept(WorkItem.unchanged("a", context.partition()));
+                } catch (RuntimeException ignored) {
+                    // A lenient connector carries on.
+                }
+                committed.add(context.commitCursor("1"));
+                return new DiscoveryResult(StopReason.COMPLETED, Coverage.INCREMENTAL, null, null, null);
+            }
+        };
+        stateStore.failSeen = true;
+
+        run(connector, source());
+
+        assertEquals(List.of(false), committed);
     }
 
     @Test
@@ -704,6 +802,9 @@ class IngestionPipelineCursorTest {
     @Test
     @DisplayName("a state store failing inside accept holds the cursor, even when the connector carries on")
     void failureInsideAcceptHoldsTheCursor() {
+        // Inline, not queued: a queued deletion is durable and the drain retries it, so
+        // the cursor may pass it.
+        queueWork = false;
         var feed = new Feed().page("default", Entry.upsert("a"));
         run(feed);
 
@@ -760,6 +861,76 @@ class IngestionPipelineCursorTest {
 
         assertNull(storedCursor("default"));
         assertEquals(1, meters.find("eddi.ingestion.cursor.held").counter().count());
+    }
+
+    @Test
+    @DisplayName("an oversized cursor from a run that lost the source leaves the successor's checkpoint")
+    void oversizedCursorOfALostRunClearsNothing() {
+        var feed = new Feed().page("default", Entry.upsert("a"));
+        run(feed);
+        feed.oversizedCursors = true;
+        feed.page("default", Entry.upsert("b"));
+        stateStore.runLost = true;
+
+        run(feed);
+
+        assertEquals("1", storedCursor("default"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"partition removed", "resync due", "cursor no longer valid"})
+    @DisplayName("a run that lost the source clears nothing of its successor's checkpoint")
+    void aLostRunKeepsTheSuccessorsCheckpoint(String reason) {
+        var feed = new Feed().page("default", Entry.upsert("a")).page("gone", Entry.upsert("g"));
+        feed.partitions = List.of(new Partition("default", null), new Partition("gone", null));
+        run(feed);
+        assertEquals("1", storedCursor("gone"));
+        switch (reason) {
+            case "partition removed" -> feed.partitions = List.of(new Partition("default", null));
+            case "resync due" -> stateStore.cursorsAged = true;
+            default -> feed.expiredCursors.add("gone");
+        }
+        stateStore.runLost = true;
+
+        run(feed);
+
+        assertEquals("1", storedCursor("gone"));
+    }
+
+    @Test
+    @DisplayName("a refused removal of a document that now has no text keeps its work queued")
+    void aRefusedWithdrawalKeepsTheWork() {
+        var feed = new Feed().page("default", Entry.upsert("a"));
+        run(feed);
+        feed.page("default", Entry.upsert("a"));
+        feed.blankIds.add("a");
+        embeddingStore.withRefusedRemoval();
+
+        run(feed);
+
+        assertEquals(1, stateStore.workCounts(key(), Instant.now()).outstanding());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"false,false", "false,true", "true,false", "true,true"})
+    @DisplayName("a live item too large to queue withdraws the deletion queued before it")
+    void anInlineLiveItemWithdrawsTheDeletion(boolean samePage, boolean changed) {
+        var feed = new Feed().page("default", Entry.upsert("a"));
+        run(feed);
+        if (samePage) {
+            feed.page("default", Entry.delete("a"), Entry.upsert("a"));
+        } else {
+            feed.page("default", Entry.delete("a")).page("default", Entry.upsert("a"));
+        }
+        feed.hugeIds.add("a");
+        if (changed) {
+            feed.changedIds.add("a");
+        }
+
+        run(feed);
+
+        assertFalse(embeddingStore.segmentsOf("a").isEmpty());
+        assertEquals(0, stateStore.workCounts(key(), Instant.now()).outstanding());
     }
 
     @Test
@@ -892,6 +1063,7 @@ class IngestionPipelineCursorTest {
         String before = storedCursor("default");
         feed.page("default", Entry.delete("x"));
         stateStore.failCancelWork = true;
+        queueWork = false;
 
         run(feed);
 
@@ -913,6 +1085,7 @@ class IngestionPipelineCursorTest {
         run(feed);
         feed.page("default", Entry.delete("x"));
         stateStore.failCancelWork = true;
+        queueWork = false;
         run(feed);
         stateStore.failCancelWork = false;
         // The feed reports only the latest state: x is back, with the same text.
@@ -931,9 +1104,11 @@ class IngestionPipelineCursorTest {
             String id = withdrawalFails ? "x" : "y";
             var feed = new Feed().page("default", Entry.upsert(id));
             stateStore.clearCursors(key());
+            queueWork = true;
             run(feed);
             feed.page("default", Entry.delete(id));
             stateStore.failCancelWork = withdrawalFails;
+            queueWork = false;
             stateStore.failMarkTombstoned = true;
             run(feed);
             stateStore.failCancelWork = false;
@@ -958,6 +1133,7 @@ class IngestionPipelineCursorTest {
         String before = storedCursor("default");
         feed.page("default", Entry.delete("x"));
         stateStore.failClearContentVersion = true;
+        queueWork = false;
 
         run(feed);
 
@@ -975,6 +1151,7 @@ class IngestionPipelineCursorTest {
         run(feed);
         feed.page("default", Entry.delete("x"));
         stateStore.failCancelWork = true;
+        queueWork = false;
         run(feed);
         assertEquals(1, stateStore.workCounts(key(), Instant.now()).outstanding(), "x is still queued");
 
@@ -1011,6 +1188,18 @@ class IngestionPipelineCursorTest {
         assertEquals(1, stateStore.workCounts(key(), Instant.now()).outstanding(), id + " is still queued");
     }
 
+    /** Leaves x and z queued, as a run that dies at its first download does. */
+    private void leaveXAndZQueued(Feed feed) {
+        feed.page("default", Entry.upsert("z"));
+        feed.crashes.put("x", new NodeDied());
+        stateStore.releaseFails = true;
+        assertThrows(NodeDied.class, () -> run(feed));
+        stateStore.releaseFails = false;
+        feed.crashes.clear();
+        feed.fetched.clear();
+        assertEquals(2, stateStore.workCounts(key(), Instant.now()).outstanding(), "x and z are still queued");
+    }
+
     @Test
     @DisplayName("queued work that cannot be withdrawn is not indexed again, and no continuation is armed for it")
     void queuedWorkOfADeletedDocumentIsNotDrained() {
@@ -1018,6 +1207,7 @@ class IngestionPipelineCursorTest {
         leaveQueued(feed, "x");
         feed.page("default", Entry.delete("x")).page("default", Entry.upsert("z"));
         stateStore.failCancelWork = true;
+        queueWork = false;
         List<String> wakes = new ArrayList<>();
         var pipeline = recordingWakes(feed, wakes);
 
@@ -1035,8 +1225,8 @@ class IngestionPipelineCursorTest {
         leaveQueued(feed, "x");
         feed.page("default", Entry.upsert("y")).page("default", Entry.delete("x")).page("default", Entry.upsert("z"));
         feed.crashes.put("z", new NodeDied());
-        feed.crashes.put("y", new NodeDied());
         stateStore.failCancelWork = true;
+        queueWork = false;
         List<String> wakes = new ArrayList<>();
         var pipeline = recordingWakes(feed, wakes);
 
@@ -1049,10 +1239,11 @@ class IngestionPipelineCursorTest {
     @DisplayName("a withdrawal that succeeds after the drain leaves the rest of the queue its continuation")
     void lateWithdrawalKeepsTheContinuation() {
         var feed = new Feed().page("default", Entry.upsert("x"));
-        leaveQueued(feed, "x");
-        feed.page("default", Entry.delete("x")).page("default", Entry.upsert("z"));
+        leaveXAndZQueued(feed);
+        feed.page("default", Entry.delete("x"));
         feed.transientIds.add("z");
         stateStore.cancelWorkFailures = 2;
+        queueWork = false;
         List<String> wakes = new ArrayList<>();
 
         recordingWakes(feed, wakes).run(KB_RESOURCE_ID, knowledgeBase(), source(), Mode.INGEST);
@@ -1066,10 +1257,11 @@ class IngestionPipelineCursorTest {
     @DisplayName("a deleted document stays held back when the run's claims could not be released")
     void keptClaimsKeepTheHold() {
         var feed = new Feed().page("default", Entry.upsert("x"));
-        leaveQueued(feed, "x");
-        feed.page("default", Entry.delete("x")).page("default", Entry.upsert("z"));
+        leaveXAndZQueued(feed);
+        feed.page("default", Entry.delete("x"));
         feed.transientIds.add("z");
         stateStore.cancelWorkFailures = 2;
+        queueWork = false;
         stateStore.releaseThrows = true;
         List<String> wakes = new ArrayList<>();
 
@@ -1086,6 +1278,7 @@ class IngestionPipelineCursorTest {
         leaveQueued(feed, "x");
         feed.page("default", Entry.delete("x"));
         stateStore.cancelWorkFailures = 1;
+        queueWork = false;
 
         run(feed);
 
@@ -1100,6 +1293,7 @@ class IngestionPipelineCursorTest {
         leaveQueued(feed, "x");
         feed.page("default", Entry.delete("x")).page("default", Entry.upsert("x"));
         stateStore.cancelWorkFailures = 1;
+        queueWork = false;
 
         run(feed);
 
@@ -1115,6 +1309,7 @@ class IngestionPipelineCursorTest {
         String before = storedCursor("default");
         feed.page("default", Entry.delete("x"));
         stateStore.reapOnClear = true;
+        queueWork = false;
 
         run(feed);
 
@@ -1147,6 +1342,7 @@ class IngestionPipelineCursorTest {
         run(feed);
         feed.page("default", Entry.delete("x"));
         stateStore.failCancelWork = true;
+        queueWork = false;
         var refusal = new SecretResolver.SecretNotGrantedException("Vault secret ${vault:store-key} is not resolved");
         doThrow(refusal).when(storeFactory).requireGranted(any(RagConfiguration.class), any(Map.class), any());
 
@@ -1156,6 +1352,85 @@ class IngestionPipelineCursorTest {
         assertFalse(embeddingStore.segmentsOf("x").isEmpty(), "the refused removal left the chunks");
         assertFalse(tombstoned("x"));
         assertNotNull(stateStore.lookup(key(), "x").orElseThrow().contentHash(), "the row describes them again");
+    }
+
+    @Test
+    @DisplayName("a queued deletion replaces the upsert still waiting in the work table, with no withdrawal")
+    void queuedDeletionReplacesAWaitingUpsert() {
+        var feed = new Feed().page("default", Entry.upsert("x"));
+        leaveQueued(feed, "x");
+        feed.page("default", Entry.delete("x"));
+        stateStore.failCancelWork = true;
+
+        run(feed);
+
+        assertEquals(List.of(), feed.fetched);
+        assertTrue(embeddingStore.segmentsOf("x").isEmpty());
+        assertEquals(0, stateStore.workCounts(key(), Instant.now()).outstanding());
+    }
+
+    @Test
+    @DisplayName("a stalled run does not withdraw the continuation of the run that took the source over")
+    void reapedRunKeepsTheSuccessorsContinuation() {
+        var feed = new Feed().page("default", Entry.upsert("x"));
+        run(feed);
+        feed.page("default", Entry.delete("x"));
+        queueWork = false;
+        stateStore.reapOnCancelWork = true;
+        List<String> wakes = new ArrayList<>();
+
+        recordingWakes(feed, wakes).run(KB_RESOURCE_ID, knowledgeBase(), source(), Mode.INGEST);
+
+        assertFalse(wakes.contains("disarm"), "the wake-up is the successor's: " + wakes);
+        assertFalse(embeddingStore.segmentsOf("x").isEmpty(), "and so are the chunks");
+    }
+
+    @Test
+    @DisplayName("a page that fails to queue a deletion leaves no continuation to index the deleted document")
+    void failedDeletionEnqueueLeavesNoContinuation() {
+        var feed = new Feed().page("default", Entry.upsert("x"));
+        leaveQueued(feed, "x");
+        feed.page("default", Entry.delete("x"));
+        stateStore.failDeleteEnqueue = true;
+        List<String> wakes = new ArrayList<>();
+
+        IngestionReport report = recordingWakes(feed, wakes).run(KB_RESOURCE_ID, knowledgeBase(), source(), Mode.INGEST);
+
+        assertEquals(IngestionReport.Outcome.FAILED, report.outcome(), report.message());
+        assertEquals("disarm", wakes.get(wakes.size() - 1), "x is still queued as an upsert: " + wakes);
+    }
+
+    @Test
+    @DisplayName("a queued deletion whose content version cannot be cleared is retried with a backoff")
+    void failedQueuedDeletionIsRetried() {
+        var feed = new Feed().page("default", Entry.upsert("x"));
+        run(feed);
+        feed.page("default", Entry.delete("x"));
+        stateStore.failClearContentVersion = true;
+
+        run(feed);
+
+        assertFalse(embeddingStore.segmentsOf("x").isEmpty());
+        var counts = stateStore.workCounts(key(), Instant.now());
+        assertEquals(1, counts.waiting(), "due after its backoff, not again at once");
+    }
+
+    @Test
+    @DisplayName("a document restored after a queued deletion whose tombstone write failed is embedded again")
+    void restoredAfterAFailedQueuedTombstoneIsEmbeddedAgain() {
+        var feed = new Feed().page("default", Entry.upsert("x"));
+        run(feed);
+        feed.page("default", Entry.delete("x"));
+        stateStore.failMarkTombstoned = true;
+        run(feed);
+        stateStore.failMarkTombstoned = false;
+        assertTrue(embeddingStore.segmentsOf("x").isEmpty(), "removed");
+        feed.page("default", Entry.upsert("x"));
+
+        run(feed);
+
+        assertFalse(embeddingStore.segmentsOf("x").isEmpty(), "the live report replaced the queued deletion");
+        assertFalse(tombstoned("x"));
     }
 
     /** Stands for the JVM going away: not caught as a document failure. */

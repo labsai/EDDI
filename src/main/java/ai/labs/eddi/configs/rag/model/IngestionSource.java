@@ -952,8 +952,33 @@ public class IngestionSource {
          */
         private Boolean captureAcl;
 
+        /**
+         * Read Drive's change feed between full listings ({@code changes.list}): a run
+         * reads only what changed since the last one. Absent or true means on; false
+         * lists the whole scope on every run, as before the feed existed.
+         */
+        private Boolean changeFeed;
+
+        /**
+         * Days after which a run lists the whole scope again even though the change
+         * feed is healthy — the safety net for anything the feed did not say. Absent
+         * means {@value #DEFAULT_FULL_RELIST_EVERY_DAYS}.
+         */
+        private Integer fullRelistEveryDays;
+
+        /** The full-listing interval when none is configured. */
+        public static final int DEFAULT_FULL_RELIST_EVERY_DAYS = 30;
+
+        /** The longest full-listing interval that can be saved. */
+        public static final int MAX_FULL_RELIST_EVERY_DAYS = 365;
+
         void validate(String sourceName) {
             String prefix = "googleDrive";
+            if (fullRelistEveryDays != null
+                    && (fullRelistEveryDays < 1 || fullRelistEveryDays > MAX_FULL_RELIST_EVERY_DAYS)) {
+                throw new IllegalArgumentException(prefix + ".fullRelistEveryDays of ingestion source '" + sourceName
+                        + "' must be between 1 and " + MAX_FULL_RELIST_EVERY_DAYS + ", got: " + fullRelistEveryDays);
+            }
             if (connection == null || connection.isBlank()) {
                 throw new IllegalArgumentException(prefix + ".connection of ingestion source '" + sourceName
                         + "' is required: name a SERVICE-bound connection (OAUTH2_JWT_BEARER with a Google service "
@@ -1223,6 +1248,31 @@ public class IngestionSource {
 
         public void setCaptureAcl(Boolean captureAcl) {
             this.captureAcl = captureAcl;
+        }
+
+        /** Whether runs read the change feed between full listings. */
+        public boolean changeFeedOrDefault() {
+            return changeFeed == null || changeFeed;
+        }
+
+        public int fullRelistEveryDaysOrDefault() {
+            return fullRelistEveryDays == null ? DEFAULT_FULL_RELIST_EVERY_DAYS : fullRelistEveryDays;
+        }
+
+        public Boolean getChangeFeed() {
+            return changeFeed;
+        }
+
+        public void setChangeFeed(Boolean changeFeed) {
+            this.changeFeed = changeFeed;
+        }
+
+        public Integer getFullRelistEveryDays() {
+            return fullRelistEveryDays;
+        }
+
+        public void setFullRelistEveryDays(Integer fullRelistEveryDays) {
+            this.fullRelistEveryDays = fullRelistEveryDays;
         }
     }
 

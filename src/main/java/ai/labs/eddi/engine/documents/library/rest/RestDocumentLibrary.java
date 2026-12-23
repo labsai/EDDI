@@ -247,6 +247,11 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
         if (isBlank(agentId)) {
             throw notFound();
         }
+        // A file an A2A peer sent, or any file of a conversation a peer reached, never
+        // reaches a library (a2a-protocol.md, File parts).
+        if (memory.isA2aPeer()) {
+            throw a2aConversation();
+        }
         // A turn that is still running may be deciding whether this file is withheld
         // (its refusal is recorded when it ends): a save now could move the file ahead
         // of that decision. The caller retries once the turn is over.
@@ -269,6 +274,16 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
             throw unavailable("Whether this file may be saved could not be checked right now. Try again.");
         }
         Attachment file = uploadOf(store, conversationId, storageRef);
+        // Asked again now that the file is known to exist: a peer's message may have
+        // stored it since the memory above was loaded, and marks the conversation
+        // first.
+        try {
+            if (library.reachedByA2aPeer(conversationId)) {
+                throw a2aConversation();
+            }
+        } catch (LibraryRefusal refusal) {
+            throw refused(refusal);
+        }
 
         LibraryEntry saved;
         try {
@@ -356,6 +371,11 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
             }
         }
         throw notFound();
+    }
+
+    private static WebApplicationException a2aConversation() {
+        return error(Response.Status.CONFLICT, "A2A_CONVERSATION",
+                "This conversation was started or continued by an A2A peer: its files cannot be saved to a library.");
     }
 
     private static WebApplicationException refused(LibraryRefusal refusal) {
@@ -628,10 +648,9 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
             }
             matched.add(entry);
         }
-        int retention = teamRetentionDays(space);
         List<LibraryDocumentView> items = new ArrayList<>();
         for (int i = from; i < matched.size() && items.size() < size; i++) {
-            items.add(teamView(caller, space, matched.get(i), retention));
+            items.add(teamView(caller, space, matched.get(i)));
         }
         return new LibraryDocumentPage(items, from, size, matched.size(), scanned.truncated());
     }
@@ -798,33 +817,16 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
         return entry;
     }
 
-    private LibraryDocumentView teamView(TeamCaller caller, TeamSpace space, LibraryEntry entry) {
-        return teamView(caller, space, entry, teamRetentionDays(space));
-    }
-
     /**
      * The view of a team document; the contributor's name only for a member of the
-     * team — an administrator who is not one sees none.
+     * team — an administrator who is not one sees none. {@code expiresAt} is the
+     * purge date of a removed document; an active team document is not expired by
+     * schedule, so it shows none.
      */
-    private LibraryDocumentView teamView(TeamCaller caller, TeamSpace space, LibraryEntry entry, int defaultRetentionDays) {
+    private LibraryDocumentView teamView(TeamCaller caller, TeamSpace space, LibraryEntry entry) {
         String contributedBy = caller.isMember(space) ? teams.contributorLabel(entry.contributedBy()) : null;
-        int days = entry.retentionDays() != null ? entry.retentionDays() : defaultRetentionDays;
-        Instant from = entry.lastAccessedAt() != null ? entry.lastAccessedAt() : entry.savedAt();
-        Instant expiresAt = days <= 0 || from == null ? null : from.plus(Duration.ofDays(days));
+        Instant expiresAt = entry.removedAt() != null ? purgeAt(entry) : null;
         return LibraryDocumentView.team(entry, space, processingState(entry.storageRef()), expiresAt, contributedBy);
-    }
-
-    /**
-     * The team's retention, its settings applied; the operator's when they cannot
-     * be read.
-     */
-    private int teamRetentionDays(TeamSpace space) {
-        try {
-            return teams.settings().effective(space).retentionDays();
-        } catch (RuntimeException e) {
-            LOGGER.debugf("Could not read a team library's settings: %s", e.getClass().getSimpleName());
-            return teams.settings().operatorLimits().retentionDays();
-        }
     }
 
     // ------------------------------------------------------------------ helpers
@@ -891,15 +893,26 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
 
     /**
      * The last opening plus the document's own retention, else the deployment's;
-     * {@code null} for none.
+     * {@code null} for none. A removed document is not deleted by its retention but
+     * purged after the grace period (WP-5a.4): its removal plus the grace days.
      */
     private Instant expiresAt(LibraryEntry entry) {
+        if (entry.removedAt() != null) {
+            return purgeAt(entry);
+        }
         int days = entry.retentionDays() != null ? entry.retentionDays() : settings.libraryLimits().defaultRetentionDays();
         Instant from = entry.lastAccessedAt() != null ? entry.lastAccessedAt() : entry.savedAt();
         if (days <= 0 || from == null) {
             return null;
         }
         return from.plus(Duration.ofDays(days));
+    }
+
+    /**
+     * When the purge deletes a removed document: its removal plus the grace days.
+     */
+    private Instant purgeAt(LibraryEntry entry) {
+        return entry.removedAt().plus(Duration.ofDays(settings.libraryRemovalGraceDays()));
     }
 
     private Scope parseScope(String text) {

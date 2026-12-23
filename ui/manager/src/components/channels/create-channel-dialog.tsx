@@ -96,7 +96,7 @@ export function CreateChannelDialog({
         // required (the backend refuses to save one without it).
         if (isWebhook) return signingSecret.trim().length > 0 && isEmptyOrReference(signingSecret);
         // The backend re-checks every rule; this only spares a round trip.
-        if (isEmail) return emailConfigProblems(emailConfig).length === 0 && emailControlProblems(emailControl).length === 0;
+        if (isEmail) return emailConfigProblems(emailConfig).length === 0 && emailControlProblems(emailControl, emailConfig.smtpHost ?? "").length === 0;
         if (isDiscord) return discordConfigProblems(discordConfig).length === 0;
         if (isTeams) return teamsConfigProblems(teamsConfig).length === 0;
         return channelId.trim().length > 0 && isEmptyOrReference(botToken) && isEmptyOrReference(signingSecret);

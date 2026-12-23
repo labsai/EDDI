@@ -340,6 +340,18 @@ public interface IConversationMemoryStore {
     void setConversationState(String conversationId, ConversationState conversationState);
 
     /**
+     * Marks a stored conversation as reached by an A2A peer
+     * ({@link IConversationMemory#isA2aPeer}), before the turn that would mark it:
+     * a narrow write that moves no revision. The mark only ever gets set, so a full
+     * write or an append of a snapshot loaded before it keeps it. An unknown
+     * conversation is ignored.
+     */
+    void markA2aPeer(String conversationId);
+
+    /** Whether the stored conversation carries the A2A peer mark. */
+    boolean isA2aPeer(String conversationId);
+
+    /**
      * {@link #setConversationState}, returning the state the conversation held
      * right before the write — one atomic operation in the stores EDDI ships, so no
      * write can land between the read and the set. Narrow like

@@ -86,6 +86,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
@@ -1350,8 +1351,25 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
      * still stored. A retry that finds no files reaches the same check.
      */
     private void requireNoPendingBlobs(String ownerKey) {
-        if (tombstonesCollection.countDocuments(Filters.eq(TOMBSTONE_OWNER_KEY, ownerKey)) == 0) {
+        if (!sweepOwnerTombstones(ownerKey)) {
             return;
+        }
+        long pending = tombstonesCollection.countDocuments(Filters.eq(TOMBSTONE_OWNER_KEY, ownerKey));
+        if (pending > 0) {
+            throw new IllegalStateException(
+                    "Erasure of the attachments of '%s' is incomplete: %d blob(s) could not yet be deleted from their blob backend; retry"
+                            .formatted(sanitize(ownerKey), pending));
+        }
+    }
+
+    /**
+     * Makes the owner's blob tombstones due and sweeps them, batch by batch.
+     *
+     * @return whether the owner had any tombstone to begin with
+     */
+    private boolean sweepOwnerTombstones(String ownerKey) {
+        if (tombstonesCollection.countDocuments(Filters.eq(TOMBSTONE_OWNER_KEY, ownerKey)) == 0) {
+            return false;
         }
         tombstonesCollection.updateMany(
                 Filters.and(Filters.eq(TOMBSTONE_OWNER_KEY, ownerKey), Filters.exists(TOMBSTONE_CLAIMED_UNTIL, false)),
@@ -1360,12 +1378,7 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
             // The owner's markers only, so those of others cannot use up the batch; until
             // it comes back short.
         }
-        long pending = tombstonesCollection.countDocuments(Filters.eq(TOMBSTONE_OWNER_KEY, ownerKey));
-        if (pending > 0) {
-            throw new IllegalStateException(
-                    "Erasure of the attachments of '%s' is incomplete: %d blob(s) could not yet be deleted from their blob backend; retry"
-                            .formatted(sanitize(ownerKey), pending));
-        }
+        return true;
     }
 
     /** Sweep batches an erasure runs to reach its own tombstones. */
@@ -2855,37 +2868,59 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
         // owner condition, so a document moved to another owner meanwhile is skipped,
         // not deleted by the old owner's sweep. One lock at a time: no ordering to
         // keep.
-        for (GridFSFile candidate : primaryReadBucket.find(filter)) {
-            List<String[]> held = new ArrayList<>();
+        try {
+            for (GridFSFile candidate : primaryReadBucket.find(filter)) {
+                List<String[]> held = new ArrayList<>();
+                try {
+                    lockAll(List.of(new Lock(AttachmentLockOrder.Scope.SOURCE, canonicalRef(candidate))), held);
+                    GridFSFile root = primaryReadBucket.find(Filters.and(Filters.eq("_id", candidate.getObjectId()), libraryRoots(ownerKey)))
+                            .first();
+                    if (root == null) {
+                        continue;
+                    }
+                    String ref = canonicalRef(root);
+                    // The views first, the root last: a view that fails to delete leaves the
+                    // root, which this sweep and the reaper still find, instead of views
+                    // nothing points to.
+                    for (GridFSFile derived : primaryReadBucket.find(Filters.eq("metadata." + META_ROOT_REF, ref))) {
+                        deleteFile(derived, retired);
+                    }
+                    deleteFile(root, retired);
+                    // Recorded before the grants go: with the root gone a retry no longer
+                    // finds it, so a failure there must not lose the announcement.
+                    roots.add(rootDeleted(root, ref));
+                    grantsCollection.deleteMany(Filters.eq(GRANT_STORAGE_REF, ref));
+                } catch (AttachmentStoreException e) {
+                    throw new RuntimeException("Failed to delete library documents", e);
+                } finally {
+                    releaseAll(held);
+                }
+            }
+        } finally {
+            // Also when a later document failed: what was already deleted still gets its
+            // blobs discarded and its memory cards and views told, so an erasure that
+            // stops part way leaves nothing behind for the documents it did remove.
+            if (!roots.isEmpty()) {
+                LOGGER.debugf("Deleted %d library documents", roots.size());
+            }
+            discardAll(retired);
+            DerivedBlobs.fireRootDeleted(rootDeletedEvent, roots);
+            // A retry of an erasure whose blobs a backend could not delete yet reaches its
+            // own tombstones here, so the bytes do not wait for another write to sweep
+            // them on an otherwise idle deployment.
             try {
-                lockAll(List.of(new Lock(AttachmentLockOrder.Scope.SOURCE, canonicalRef(candidate))), held);
-                GridFSFile root = primaryReadBucket.find(Filters.and(Filters.eq("_id", candidate.getObjectId()), libraryRoots(ownerKey))).first();
-                if (root == null) {
-                    continue;
+                if (storageRef == null) {
+                    sweepOwnerTombstones(ownerKey);
                 }
-                String ref = canonicalRef(root);
-                deleteFile(root, retired);
-                for (GridFSFile derived : primaryReadBucket.find(Filters.eq("metadata." + META_ROOT_REF, ref))) {
-                    deleteFile(derived, retired);
-                }
-                grantsCollection.deleteMany(Filters.eq(GRANT_STORAGE_REF, ref));
-                roots.add(rootDeleted(root, ref));
-            } catch (AttachmentStoreException e) {
-                throw new RuntimeException("Failed to delete library documents", e);
-            } finally {
-                releaseAll(held);
+            } catch (RuntimeException e) {
+                LOGGER.debugf("Sweeping the library owner's tombstones failed: %s", e.getClass().getSimpleName());
             }
         }
-        if (!roots.isEmpty()) {
-            LOGGER.debugf("Deleted %d library documents", roots.size());
-        }
-        discardAll(retired);
-        DerivedBlobs.fireRootDeleted(rootDeletedEvent, roots);
         return roots.size();
     }
 
     @Override
-    public List<LibraryEntry> expired(Instant now, int limit) {
+    public List<LibraryEntry> expired(Instant now, int offset, int limit) {
         if (now == null) {
             throw new IllegalArgumentException("Expiry is decided at a given time");
         }
@@ -2897,17 +2932,22 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
                 List.of("$metadata." + META_LAST_ACCESSED_AT, new Document("$multiply", List.of(retention, 86_400_000L))));
         Bson due = Filters.expr(new Document("$and", List.of(new Document("$gt", List.of(retention, 0)),
                 new Document("$lte", List.of(expiresAt, Date.from(now))))));
-        return entries(Filters.and(LIBRARY_OWNED, ROOTS_ONLY, Filters.exists("metadata." + META_SAVED_AT), due),
-                Sorts.orderBy(Sorts.ascending("metadata." + META_LAST_ACCESSED_AT), Sorts.ascending("metadata." + META_STORAGE_REF)), 0, limit);
+        // A soft-removed document is the purge's (removedBefore): its grace period
+        // keeps it restorable whatever its retention. A team's document is not expired
+        // here: its retention is the team's, which the store does not know.
+        Bson userOwned = Filters.eq("metadata." + META_OWNER_SCOPE, OwnerScope.USER.name());
+        return entries(Filters.and(userOwned, ROOTS_ONLY, Filters.exists("metadata." + META_SAVED_AT),
+                Filters.eq("metadata." + META_REMOVED_AT, null), due),
+                Sorts.orderBy(Sorts.ascending("metadata." + META_LAST_ACCESSED_AT), Sorts.ascending("metadata." + META_STORAGE_REF)), offset, limit);
     }
 
     @Override
-    public List<LibraryEntry> removedBefore(Instant cutoff, int limit) {
+    public List<LibraryEntry> removedBefore(Instant cutoff, int offset, int limit) {
         if (cutoff == null) {
             throw new IllegalArgumentException("A purge needs its cutoff");
         }
         return entries(Filters.and(LIBRARY_OWNED, ROOTS_ONLY, Filters.lt("metadata." + META_REMOVED_AT, Date.from(cutoff))),
-                Sorts.orderBy(Sorts.ascending("metadata." + META_REMOVED_AT), Sorts.ascending("metadata." + META_STORAGE_REF)), 0, limit);
+                Sorts.orderBy(Sorts.ascending("metadata." + META_REMOVED_AT), Sorts.ascending("metadata." + META_STORAGE_REF)), offset, limit);
     }
 
     @Override
@@ -2938,6 +2978,27 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
         } catch (IOException e) {
             throw new AttachmentStoreException("Failed to open the attachment's bytes", e);
         }
+    }
+
+    @Override
+    public List<ViewSummary> libraryViews(String ownerKey, String storageRef) {
+        if (ownerKey == null || storageRef == null) {
+            return List.of();
+        }
+        Optional<LibraryEntry> entry = readEntry(ownerKey, storageRef);
+        if (entry.isEmpty()) {
+            return List.of();
+        }
+        Map<String, long[]> byKind = new TreeMap<>();
+        for (GridFSFile view : primaryReadBucket.find(Filters.eq("metadata." + META_ROOT_REF, entry.get().storageRef()))) {
+            String kind = meta(view, META_KIND);
+            long[] sums = byKind.computeIfAbsent(kind != null ? kind : "UNKNOWN", k -> new long[2]);
+            sums[0]++;
+            sums[1] += sizeOf(view);
+        }
+        List<ViewSummary> views = new ArrayList<>();
+        byKind.forEach((kind, sums) -> views.add(new ViewSummary(kind, sums[0], sums[1])));
+        return views;
     }
 
     // ------------------------------------------------------- quota reservations
@@ -3221,6 +3282,10 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
             return;
         }
         if (OwnerScope.fromStored(meta(file, META_OWNER_SCOPE)) != OwnerScope.CONVERSATION) {
+            if (isRemovedLibraryRoot(file)) {
+                // Hidden while removed, from the conversations that opened it too.
+                throw new AttachmentNotFoundException("Attachment not found: " + storageRef);
+            }
             throw new AttachmentAccessDeniedException("Access denied: this library document has not been opened in this conversation");
         }
         // The owner is deliberately not named: this text reaches clients, and an owning
@@ -3229,8 +3294,22 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
         throw new AttachmentAccessDeniedException("Cross-conversation access denied: requested from '%s'".formatted(requester));
     }
 
-    /** Owner or grantee of a root file, in either grant shape. */
+    /** A soft-removed library document: no grant reads it until it is restored. */
+    private static boolean isRemovedLibraryRoot(GridFSFile root) {
+        Document metadata = root.getMetadata();
+        return metadata != null && metadata.get(META_REMOVED_AT) != null
+                && OwnerScope.fromStored(metadata.getString(META_OWNER_SCOPE)) != OwnerScope.CONVERSATION;
+    }
+
+    /**
+     * Owner or grantee of a root file, in either grant shape. A soft-removed
+     * library document is read by nobody through its grants, which stay, so a
+     * restore gives the conversations that opened it their access back.
+     */
     private boolean mayRead(GridFSFile root, String requester) {
+        if (isRemovedLibraryRoot(root)) {
+            return false;
+        }
         Document metadata = root.getMetadata();
         // Fails closed, as the PostgreSQL store does: a blob with no recorded owner
         // (a pre-ownership legacy blob) used to be readable by any conversation that

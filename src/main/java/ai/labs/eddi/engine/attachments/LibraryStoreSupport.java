@@ -165,13 +165,15 @@ public final class LibraryStoreSupport {
         long maxCount = limits.maxPerOwner();
         if (maxCount > 0 && incomingCount > 0 && (count >= maxCount || incomingCount > maxCount - count)) {
             throw new AttachmentQuotaExceededException(AttachmentQuotaExceededException.SCOPE_LIBRARY,
-                    "The library is full: %d of %d documents. Remove a document first.".formatted(count, maxCount));
+                    "The library is full: %d of %d documents. A removed document counts until it is purged, after the grace period.".formatted(count,
+                            maxCount));
         }
         long maxBytes = limits.maxTotalBytesPerOwner();
         if (maxBytes > 0 && (totalBytes > maxBytes || incomingBytes > maxBytes - totalBytes)) {
             throw new AttachmentQuotaExceededException(AttachmentQuotaExceededException.SCOPE_LIBRARY,
-                    "The library is full: %d + %d bytes exceeds its limit of %d bytes. Remove a document first.".formatted(totalBytes,
-                            incomingBytes, maxBytes));
+                    "The library is full: %d + %d bytes exceeds its limit of %d bytes. A removed document counts until it is purged, after the grace period."
+                            .formatted(totalBytes,
+                                    incomingBytes, maxBytes));
         }
     }
 

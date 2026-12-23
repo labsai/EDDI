@@ -4,23 +4,35 @@
  */
 package ai.labs.eddi.integrations.email;
 
+import ai.labs.eddi.configs.channels.IChannelIntegrationStore;
 import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
 import ai.labs.eddi.configs.channels.model.EmailChannelSettings;
 import ai.labs.eddi.configs.channels.model.EmailControl;
+import ai.labs.eddi.configs.channels.model.EmailSenderLists;
+import ai.labs.eddi.configs.channels.model.EmailSenderRoles;
+import ai.labs.eddi.configs.channels.rest.RestChannelIntegrationStore;
+import ai.labs.eddi.configs.connections.IConnectionStore;
 import ai.labs.eddi.configs.connections.model.Binding;
 import ai.labs.eddi.connections.ConnectionException;
 import ai.labs.eddi.connections.ConnectionResolver;
 import ai.labs.eddi.connections.MailboxGrants;
+import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
+import ai.labs.eddi.datastore.IResourceStore;
+import ai.labs.eddi.datastore.serialization.IDescriptorStore;
 import ai.labs.eddi.engine.gdpr.GdprPseudonymizer;
 import ai.labs.eddi.engine.mail.SmimeTestCertificates;
 import ai.labs.eddi.engine.net.SafeSocketConnector;
 import ai.labs.eddi.engine.net.SocketPolicyException;
+import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
+import ai.labs.eddi.integrations.channels.ChannelConnectionCredentials;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger;
 import ai.labs.eddi.integrations.email.ledger.IEmailSuppressionStore;
 import ai.labs.eddi.integrations.email.ledger.InMemoryEmailMessageLedger;
 import ai.labs.eddi.utils.LogCaptureSupport.CapturedRecord;
 import jakarta.enterprise.inject.Instance;
 import jakarta.ws.rs.BadRequestException;
+import jakarta.ws.rs.ForbiddenException;
+import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -29,6 +41,7 @@ import org.junit.jupiter.api.Test;
 import java.net.URI;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -265,6 +278,174 @@ class EmailChannelSupportTest {
                     .when(resolver).requireSmimeSigningTarget(eq("${connection:cert}"), any());
             var error = assertThrows(BadRequestException.class, () -> support.validateAgainstDeployment(signed(EmailControl.SignMode.TRUE), null));
             assertTrue(error.getMessage().contains("emailControl.smime.connection"), error.getMessage());
+        }
+
+        @SuppressWarnings("unchecked")
+        void caller(IConnectionStore connections, ResourceAccessGuard access) {
+            // Built before the stubbing below: mockResolvers() stubs too.
+            var real = new ChannelConnectionCredentials(mockResolvers(), null, connections, access);
+            Instance<ChannelConnectionCredentials> credentials = mock(Instance.class);
+            when(credentials.isResolvable()).thenReturn(true);
+            when(credentials.get()).thenReturn(real);
+            support.connectionCredentials = credentials;
+        }
+
+        @Test
+        @DisplayName("a signing connection the caller may not use is refused like a missing one, before anything describes it")
+        void signingConnectionNeedsUse() throws Exception {
+            var connections = mock(IConnectionStore.class);
+            when(connections.idOfName(anyString(), eq("mailbox"))).thenReturn("m1");
+            when(connections.idOfName(anyString(), eq("cert"))).thenReturn("c1");
+            var access = mock(ResourceAccessGuard.class);
+            doThrow(new ForbiddenException()).when(access).requireUseAccess("c1", "connection");
+            caller(connections, access);
+
+            var forbidden = assertThrows(BadRequestException.class,
+                    () -> support.validateAgainstDeployment(signed(EmailControl.SignMode.REQUIRED), null));
+            assertTrue(forbidden.getMessage().contains("emailControl.smime.connection: no usable connection 'cert'"), forbidden.getMessage());
+            verify(resolver, never()).requireSmimeSigningTarget(anyString(), any());
+            verify(resolver, never()).resolveSmimeSigning(anyString(), any(), any());
+
+            when(connections.idOfName(anyString(), eq("cert"))).thenReturn(null);
+            var missing = assertThrows(BadRequestException.class,
+                    () -> support.validateAgainstDeployment(signed(EmailControl.SignMode.REQUIRED), null));
+            assertTrue(missing.getMessage().equals(forbidden.getMessage()), "a missing and a forbidden connection read the same");
+        }
+
+        @Test
+        @DisplayName("the mail login connection needs use access too")
+        void mailLoginNeedsUse() throws Exception {
+            var connections = mock(IConnectionStore.class);
+            when(connections.idOfName(anyString(), eq("mailbox"))).thenReturn("m1");
+            var access = mock(ResourceAccessGuard.class);
+            doThrow(new ForbiddenException()).when(access).requireUseAccess("m1", "connection");
+            caller(connections, access);
+
+            var error = assertThrows(BadRequestException.class, () -> support.validateAgainstDeployment(conversation(), null));
+            assertTrue(error.getMessage().contains("platformConfig.connection: no usable connection 'mailbox'"), error.getMessage());
+            verify(resolver, never()).requireMailLoginTarget(anyString(), any());
+            // The auth type of a connection the caller may not use is not looked up either:
+            // it would
+            // show up as a duplicate-login error and tell a caller without USE that it
+            // exists.
+            verify(resolver, never()).authTypeOf(anyString());
+        }
+
+        /** Every connection exists, and the caller may use none of them. */
+        ResourceAccessGuard denyEveryConnection() throws Exception {
+            var connections = mock(IConnectionStore.class);
+            when(connections.idOfName(anyString(), eq("mailbox"))).thenReturn("m1");
+            when(connections.idOfName(anyString(), eq("cert"))).thenReturn("c1");
+            when(connections.idOfName(anyString(), eq("other"))).thenReturn("o1");
+            var access = mock(ResourceAccessGuard.class);
+            doThrow(new ForbiddenException()).when(access).requireUseAccess(anyString(), eq("connection"));
+            caller(connections, access);
+            return access;
+        }
+
+        ChannelIntegrationConfiguration withPlatformConfig(ChannelIntegrationConfiguration configuration, String key, String value) {
+            var platformConfig = new HashMap<>(configuration.getPlatformConfig());
+            platformConfig.put(key, value);
+            configuration.setPlatformConfig(platformConfig);
+            return configuration;
+        }
+
+        @Test
+        @DisplayName("an update that keeps the stored connections needs no USE on them; one that names another connection does")
+        void keptConnectionsNeedNoUse() throws Exception {
+            certificate("invoices@contoso.com");
+            var access = denyEveryConnection();
+            var stored = signed(EmailControl.SignMode.REQUIRED);
+
+            assertDoesNotThrow(() -> support.validateAgainstDeployment(signed(EmailControl.SignMode.REQUIRED), "int-1", stored),
+                    "an edit of the sender lists, the roles or a held-mail decision keeps both connections");
+            verify(access, never()).requireUseAccess(anyString(), anyString());
+
+            var otherMailbox = withPlatformConfig(signed(EmailControl.SignMode.REQUIRED), "connection", "other");
+            var mailbox = assertThrows(BadRequestException.class, () -> support.validateAgainstDeployment(otherMailbox, "int-1", stored));
+            assertTrue(mailbox.getMessage().contains("platformConfig.connection: no usable connection 'other'"), mailbox.getMessage());
+            assertFalse(mailbox.getMessage().contains("emailControl.smime.connection"), mailbox.getMessage());
+
+            var otherCertificate = conversation();
+            otherCertificate.setEmailControl(new EmailControl(new EmailControl.Smime(EmailControl.SignMode.REQUIRED, "other")));
+            var signing = assertThrows(BadRequestException.class, () -> support.validateAgainstDeployment(otherCertificate, "int-1", stored));
+            assertTrue(signing.getMessage().contains("emailControl.smime.connection: no usable connection 'other'"), signing.getMessage());
+            assertFalse(signing.getMessage().contains("platformConfig.connection"), signing.getMessage());
+
+            assertThrows(BadRequestException.class,
+                    () -> support.validateAgainstDeployment(signed(EmailControl.SignMode.REQUIRED), null, null),
+                    "a create, or an update whose stored version could not be read, checks every connection");
+        }
+
+        @Test
+        @DisplayName("the same connection put to a new use is checked: another mail host, or signing switched on")
+        void connectionPutToANewUseNeedsUse() throws Exception {
+            certificate("invoices@contoso.com");
+            denyEveryConnection();
+
+            var repointed = withPlatformConfig(signed(EmailControl.SignMode.REQUIRED), "host", "imap.fabrikam.com");
+            var login = assertThrows(BadRequestException.class,
+                    () -> support.validateAgainstDeployment(repointed, "int-1", signed(EmailControl.SignMode.REQUIRED)));
+            assertTrue(login.getMessage().contains("platformConfig.connection: no usable connection 'mailbox'"), login.getMessage());
+
+            var signingWasOff = signed(EmailControl.SignMode.FALSE);
+            var signing = assertThrows(BadRequestException.class,
+                    () -> support.validateAgainstDeployment(signed(EmailControl.SignMode.REQUIRED), "int-1", signingWasOff));
+            assertTrue(signing.getMessage().contains("emailControl.smime.connection: no usable connection 'cert'"), signing.getMessage());
+            assertFalse(signing.getMessage().contains("platformConfig.connection"), signing.getMessage());
+        }
+
+        @Test
+        @DisplayName("when the USE check is unavailable, a changed connection is refused and a kept one is not")
+        @SuppressWarnings("unchecked")
+        void useCheckUnavailable() {
+            Instance<ChannelConnectionCredentials> credentials = mock(Instance.class);
+            when(credentials.isResolvable()).thenReturn(false);
+            support.connectionCredentials = credentials;
+            var stored = conversation();
+
+            assertDoesNotThrow(() -> support.validateAgainstDeployment(conversation(), "int-1", stored));
+            var changed = withPlatformConfig(conversation(), "connection", "other");
+            var error = assertThrows(BadRequestException.class, () -> support.validateAgainstDeployment(changed, "int-1", stored));
+            assertTrue(error.getMessage().contains("platformConfig.connection could not be checked right now"), error.getMessage());
+        }
+
+        @Test
+        @DisplayName("a sender-list and a roles edit by an editor without USE on the integration's connections succeed")
+        @SuppressWarnings("unchecked")
+        void targetedEditsKeepTheirConnections() throws Exception {
+            certificate("invoices@contoso.com");
+            denyEveryConnection();
+            String id = "aabbccddee1122334455aabb";
+            var channelStore = mock(IChannelIntegrationStore.class);
+            when(channelStore.getCurrentResourceId(id)).thenReturn(new IResourceStore.IResourceId() {
+                @Override
+                public String getId() {
+                    return id;
+                }
+
+                @Override
+                public Integer getVersion() {
+                    return 3;
+                }
+            });
+            // A fresh copy per read, as a real store answers.
+            when(channelStore.read(id, 3)).thenAnswer(invocation -> signed(EmailControl.SignMode.REQUIRED));
+            when(channelStore.update(eq(id), eq(3), any())).thenReturn(4);
+            IDocumentDescriptorStore descriptors = mock(IDocumentDescriptorStore.class);
+            when(descriptors.readDescriptors(eq("ai.labs.channel"), eq(""), eq(0), eq(IDescriptorStore.NO_LIMIT), eq(false))).thenReturn(List.of());
+            Instance<EmailChannelSupport> supports = mock(Instance.class);
+            when(supports.isResolvable()).thenReturn(true);
+            when(supports.get()).thenReturn(support);
+            var rest = new RestChannelIntegrationStore(channelStore, descriptors, mock(ResourceAccessGuard.class), supports);
+
+            Response senders = rest.updateEmailSenders(id, new EmailSenderLists.UpdateRequest(3,
+                    new EmailSenderLists.Entries(List.of("bob@partner.com"), List.of()), null, "partner onboarding", null));
+            assertEquals(200, senders.getStatus());
+            Response roles = rest.updateEmailRoles(id, new EmailSenderRoles.UpdateRequest(3,
+                    List.of(new EmailControl.SenderRole("customer", List.of("*@customer-a.com"))),
+                    Map.of("customer", new EmailControl.RolePolicy(List.of("intake"), null, null, null, null)), "customer role"));
+            assertEquals(200, roles.getStatus());
         }
 
         @Test

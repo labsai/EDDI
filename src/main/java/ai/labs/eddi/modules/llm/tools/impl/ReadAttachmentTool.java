@@ -16,6 +16,7 @@ import dev.langchain4j.agent.tool.Tool;
 import jakarta.enterprise.inject.Vetoed;
 import org.jboss.logging.Logger;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -163,21 +164,26 @@ public class ReadAttachmentTool {
                         .append("); read it with readDocumentUnit").append(handOn ? ", or hand it to another agent by this name" : "")
                         .append("]\n");
             } else {
-                sb.append(" [").append(e.mimeType()).append(", ").append(e.sizeBytes()).append(" bytes]")
-                        .append(" ref=").append(e.selector().storageRef()).append("\n");
+                // No reference: a model names files (share rule 1); the number resolves a
+                // name two files share.
+                sb.append(" [").append(e.mimeType()).append(", ").append(e.sizeBytes()).append(" bytes]\n");
             }
         }
         return sb.toString();
     }
 
-    @Tool("Reads the text content of one attachment in this conversation. Identify it by file name or "
-            + "reference. For PDFs, pass a 1-based page number to read just that page, or 0 for the whole "
+    @Tool("Reads the text content of one attachment in this conversation. Identify it by file name or by the "
+            + "number listAttachments shows. For PDFs, pass a 1-based page number to read just that page, or 0 for the whole "
             + "document. Returns extracted text, or a note if the attachment has no extractable text.")
     public String readAttachment(
-                                 @P("The attachment's file name or storage reference") String nameOrRef,
+                                 @P("The attachment's file name, or the number listAttachments shows for it") String nameOrRef,
                                  @P("For PDFs: 1-based page to read, or 0 for the whole document. Ignored for other types.") int page) {
 
-        Attachment match = resolve(nameOrRef);
+        Lookup lookup = resolve(nameOrRef);
+        if (lookup.ambiguity() != null) {
+            return lookup.ambiguity();
+        }
+        Attachment match = lookup.match();
         if (match == null) {
             return "No attachment named '" + nameOrRef + "' was found in this conversation. "
                     + "Call listAttachments to see what is available.";
@@ -245,43 +251,76 @@ public class ReadAttachmentTool {
         return DocumentCard.of(display(match), match.mimeType(), match.sizeBytes()).tools(tools).text();
     }
 
-    private Attachment resolve(String nameOrRef) {
+    /**
+     * What the model's argument names: a file, or why none was picked
+     * ({@code ambiguity}); both {@code null} when nothing matches.
+     */
+    private record Lookup(Attachment match, String ambiguity) {
+    }
+
+    /**
+     * An exact storage reference, then a file name as the listing shows it (exact,
+     * then ignoring case), then the listing number. A name several files share is
+     * refused with their numbers, never answered with the first of them.
+     */
+    private Lookup resolve(String nameOrRef) {
         if (nameOrRef == null || nameOrRef.isBlank()) {
-            return null;
+            return new Lookup(null, null);
         }
         List<Attachment> attachments = accessible();
-        // Prefer an exact storageRef match, then an exact file-name match, then
-        // case-insensitive name.
         for (Attachment a : attachments) {
             if (nameOrRef.equals(a.storageRef())) {
-                return a;
+                return new Lookup(a, null);
             }
         }
-        for (Attachment a : attachments) {
-            if (nameOrRef.equals(a.filename())) {
-                return a;
-            }
+        // The listing shows a file name with its surrounding white space removed, so
+        // both sides are compared the same way.
+        String wanted = nameOrRef.strip();
+        List<Attachment> named = attachments.stream().filter(a -> a.filename() != null && wanted.equals(a.filename().strip())).toList();
+        if (named.isEmpty()) {
+            named = attachments.stream().filter(a -> a.filename() != null && a.filename().strip().equalsIgnoreCase(wanted)).toList();
         }
-        for (Attachment a : attachments) {
-            if (a.filename() != null && a.filename().equalsIgnoreCase(nameOrRef)) {
-                return a;
-            }
+        if (named.size() > 1) {
+            return new Lookup(null, ambiguity(wanted, named));
+        }
+        if (named.size() == 1) {
+            return new Lookup(named.get(0), null);
         }
         // The number listAttachments shows; a recorded part's number reads its file.
-        String number = nameOrRef.strip();
-        if (!number.isEmpty() && number.length() <= 9 && number.chars().allMatch(Character::isDigit)) {
+        if (wanted.length() <= 9 && wanted.chars().allMatch(Character::isDigit)) {
             List<ConversationListing.Entry> entries = listing.get().entries();
-            int n = Integer.parseInt(number);
+            int n = Integer.parseInt(wanted);
             if (n >= 1 && n <= entries.size()) {
                 String root = entries.get(n - 1).rootRef();
                 for (Attachment a : attachments) {
                     if (a.storageRef().equals(root)) {
-                        return a;
+                        return new Lookup(a, null);
                     }
                 }
             }
         }
-        return null;
+        return new Lookup(null, null);
+    }
+
+    /**
+     * The refusal for a name several files share. A number that is itself a file
+     * name is not offered: the name would win over it.
+     */
+    private String ambiguity(String wanted, List<Attachment> named) {
+        List<ConversationListing.Entry> entries = listing.get().entries();
+        List<String> displayNames = listing.get().displayNames();
+        List<String> candidates = new ArrayList<>();
+        for (int i = 0; i < entries.size(); i++) {
+            ConversationListing.Entry entry = entries.get(i);
+            if (!entry.derived() && named.stream().anyMatch(a -> a.storageRef().equals(entry.rootRef()))
+                    && !displayNames.contains(String.valueOf(i + 1))) {
+                candidates.add((i + 1) + ": " + entry.mimeType() + ", " + entry.sizeBytes() + " bytes");
+            }
+        }
+        return "'" + wanted + "' is ambiguous: " + named.size() + " files have this name"
+                + (candidates.isEmpty()
+                        ? "; they cannot be told apart here, so ask the user to rename one."
+                        : ". Call readAttachment with the number of the one you want (" + String.join("; ", candidates) + ").");
     }
 
     private static String display(Attachment a) {

@@ -472,7 +472,7 @@ conversation's user id is fixed at start). With `allowReplies`:
   aligned pass, within `replyWindow` (signed view, #1394). Resolution: every mail the integration sends into that
   conversation — the original and each later answer — is a ledger row carrying the original `SENDOUT` row's id
   (`sendoutRowId`), so a reply to the agent's answer maps back to the same send-out; the window counts from the
-  original send. This replaces only the allowlist check; loop, auto-reply, blocklist and suppression checks still run.
+  original send. This replaces the allowlist check, and the target's `allowedSenders` do not apply to the recipient (a third party); loop, auto-reply, blocklist and suppression checks still run.
 - It opens (or continues) a **separate conversation** keyed by the thread root, running as
   `email-sendout:<integrationId>:<sha256(threadRoot)>` (added to `ReservedPrincipals.PREFIXES`,
   `hasNoPersistentMemory`, `EmailUserIdentity.isEmailIdentity`), seeded only with the sent mail's text. `sendMail` is

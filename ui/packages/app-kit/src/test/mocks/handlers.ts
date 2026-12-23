@@ -1090,6 +1090,21 @@ function emailRolesState(id: string) {
   return state;
 }
 
+// Send-out settings per email integration, kept across a save so a re-read returns what was written.
+const emailSendOutByIntegration = new Map<string, { version: number; sendOut: Record<string, unknown>; internalDomains: string[] }>();
+function emailSendOutState(id: string) {
+  let state = emailSendOutByIntegration.get(id);
+  if (!state) {
+    state = {
+      version: 1,
+      sendOut: { enabled: true, outboundRecipients: ["jane@customer-a.com"], approveInternal: "new" },
+      internalDomains: ["contoso.com"],
+    };
+    emailSendOutByIntegration.set(id, state);
+  }
+  return state;
+}
+
 export const handlers = [
   // The server-side update-check switch: on by default, like the real backend.
   http.get("*/administration/update-check", () =>
@@ -1680,14 +1695,51 @@ export const handlers = [
   // with the new identity.keys entry, and Location names the agent version it
   // was saved as.
   http.post("*/agentstore/agents/:id/signing-keys", ({ request, params }) => {
-    const version = Number(new URL(request.url).searchParams.get("version") ?? "1");
+    const query = new URL(request.url).searchParams;
+    const version = Number(query.get("version") ?? "1");
     return HttpResponse.json(
-      { version: 1, publicKeyB64: "MCowBQYDK2VwAyEAmockPublicKeyForTestsOnly00000000000=", validFromMs: Date.now(), validUntilMs: 0, revoked: false },
+      {
+        version: 1,
+        publicKeyB64: "MCowBQYDK2VwAyEAmockPublicKeyForTestsOnly00000000000=",
+        validFromMs: Date.now(),
+        validUntilMs: 0,
+        revoked: false,
+        algorithm: query.get("algorithm") ?? "Ed25519",
+      },
       {
         status: 200,
         headers: { Location: `eddi://ai.labs.agent/agentstore/agents/${String(params.id)}?version=${version + 1}` },
       },
     );
+  }),
+
+  // Supersede a signing key: 200 with the superseded entry; Location names the
+  // agent version that records it.
+  http.post("*/agentstore/agents/:id/signing-keys/:keyVersion/supersede", ({ request, params }) => {
+    const version = Number(new URL(request.url).searchParams.get("version") ?? "1");
+    return HttpResponse.json(
+      {
+        version: Number(params.keyVersion),
+        publicKeyB64: "MCowBQYDK2VwAyEAmockPublicKeyForTestsOnly00000000000=",
+        validFromMs: 0,
+        validUntilMs: 0,
+        revoked: false,
+        algorithm: "Ed25519",
+        supersededAtMs: Date.now(),
+      },
+      { status: 200, headers: { Location: `eddi://ai.labs.agent/agentstore/agents/${String(params.id)}?version=${version + 1}` } },
+    );
+  }),
+
+  // Set the minimum signature algorithm ("none" removes it): 200 with the value
+  // now stored; Location names the agent version that records it.
+  http.post("*/agentstore/agents/:id/minimum-signature-algorithm/:algorithm", ({ request, params }) => {
+    const version = Number(new URL(request.url).searchParams.get("version") ?? "1");
+    const algorithm = String(params.algorithm);
+    return HttpResponse.json(algorithm === "none" ? {} : { minimumSignatureAlgorithm: algorithm }, {
+      status: 200,
+      headers: { Location: `eddi://ai.labs.agent/agentstore/agents/${String(params.id)}?version=${version + 1}` },
+    });
   }),
 
   // Revoke a signing key: 200 with the revoked entry; Location names the agent
@@ -5985,6 +6037,40 @@ export const backupSyncHandlers = [
   http.get("*/channelstore/channels/:id/email-roles", ({ params }) => {
     const state = emailRolesState(params.id as string);
     return HttpResponse.json({ version: state.version, senderRoles: state.senderRoles, rolePolicies: state.rolePolicies });
+  }),
+
+  // The send-out settings of an email integration (email plan v3 §10): read, and
+  // a replace that writes the next version.
+  http.get("*/channelstore/channels/:id/email-send-out", ({ params }) => {
+    const state = emailSendOutState(params.id as string);
+    return HttpResponse.json({ version: state.version, sendOut: state.sendOut, internalDomains: state.internalDomains });
+  }),
+
+  http.put("*/channelstore/channels/:id/email-send-out", async ({ request, params }) => {
+    const change = (await request.json()) as {
+      expectedVersion: number;
+      sendOut: Record<string, unknown> | null;
+      internalDomains: string[] | null;
+    };
+    const state = emailSendOutState(params.id as string);
+    if (change.expectedVersion !== state.version) {
+      // A stale writer: the real endpoint answers 409 with the current settings and keeps them.
+      return HttpResponse.json({ version: state.version, sendOut: state.sendOut, internalDomains: state.internalDomains }, { status: 409 });
+    }
+    const previousVersion = state.version;
+    // A merge patch: what the request omits keeps its stored value.
+    state.sendOut = { ...state.sendOut, ...(change.sendOut ?? {}) };
+    if (change.internalDomains) state.internalDomains = change.internalDomains;
+    state.version = previousVersion + 1;
+    return HttpResponse.json({
+      previousVersion,
+      version: state.version,
+      changed: true,
+      sendOut: state.sendOut,
+      internalDomains: state.internalDomains,
+      changes: ["sendOut.enabled"],
+      warnings: [],
+    });
   }),
 
   http.put("*/channelstore/channels/:id/email-roles", async ({ request, params }) => {
