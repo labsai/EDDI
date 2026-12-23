@@ -2830,9 +2830,11 @@ public class IngestionPipeline {
      * the tenant's), armed for the start of the next UTC month, when those ceilings
      * admit work again. A daily budget wakes it when its window is over. Not after
      * a stop at the segment budget or the run's dollar ceiling: that is the
-     * source's limit per run, and the next scheduled or manual run takes the rest.
-     * Nor while a deleted document's queued work could not be withdrawn, which only
-     * a listing settles. Best effort — the work stays queued either way.
+     * source's limit per run, and the next scheduled or manual run takes the rest —
+     * except that a run-ceiling stop keeps a wake-up for a row waiting for a retry,
+     * so that a deletion in its backoff is applied. Nor while a deleted document's
+     * queued work could not be withdrawn, which only a listing settles. Best effort
+     * — the work stays queued either way.
      */
     private void armContinuation(String ragConfigId, IngestionSource source, String sourceKey,
                                  Collector collector) {

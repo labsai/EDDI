@@ -523,6 +523,21 @@ class IngestionBudgetPipelineTest {
     }
 
     @Test
+    @DisplayName("rows a spent unit budget held, released by a listing run the same day, are held again")
+    void aSpentUnitBudgetHoldsReleasedRowsAgain() {
+        list("a", "b");
+        listing.budgetSpentOnFetch = Set.of("a", "b");
+        run(source(null, null));
+        assertEquals(0, counts().queued());
+
+        run(source(null, null));
+
+        assertEquals(0, counts().queued(), "nothing is left due");
+        assertEquals(2, counts().waiting());
+        assertTrue(armed.get(armed.size() - 1).isAfter(clock.plus(Duration.ofHours(1))), String.valueOf(armed));
+    }
+
+    @Test
     @DisplayName("a reservation whose call was refused by the provider is handed back")
     void aRefusedCallIsRefunded() {
         list("a", "b");

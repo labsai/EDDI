@@ -1940,7 +1940,8 @@ explanation.
   one only when both name the same embedding model), and of their Drive `maxFiles` the lower one. Nothing
   else of the newest version is applied, so it can stop a fire or change what one may spend, never
   widen what it reads. If the newest version cannot be read, a schedule of an older version is
-  skipped and its next fire tries again; a schedule of the current version runs.
+  skipped and its next fire tries again; a schedule of the current version runs, unless it cannot
+  even be told which version is current, which skips the fire too.
 - **A citation rewrite by a superseded run.** The rewrite matches the fingerprint the run read, so it
   changes nothing only while the chunks carry a different one. If the newer run left the citation as it
   was, or a later rename brought back the title the older run had read, the chunks carry that
