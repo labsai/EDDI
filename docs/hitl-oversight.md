@@ -17,6 +17,9 @@ approval categories it reads.
 
 ## Configuration
 
+In the Manager, open the agent and then **Review and oversight**. The form covers every field below, offers the tool
+calls the agent already gates as categories, and refuses what a save would refuse.
+
 Everything lives in the **agent's** `hitlConfig.oversight` — never in an LLM task, so an `llmstore` write can never touch
 it, and the self-ungating guard protects it like the rest of `hitlConfig`. Absent, nothing is sampled, nothing is
 recommended or suspended; decisions are still counted for analytics.

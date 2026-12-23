@@ -131,4 +131,9 @@ describe("NumberInput integer parsing", () => {
     fireEvent.blur(input);
     expect(input).toHaveValue(1000);
   });
+
+  it("keeps the caller's own aria-invalid, for a value only the page can refuse", () => {
+    renderWithProviders(<NumberInput value={800} onChange={() => {}} aria-invalid data-testid="num" />);
+    expect(screen.getByTestId("num")).toHaveAttribute("aria-invalid", "true");
+  });
 });

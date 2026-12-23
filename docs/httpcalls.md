@@ -787,6 +787,19 @@ A property instruction here runs on the same implementation as a `property.json`
 
 **A missing array is an empty loop.** Quick-reply and output build instructions iterate `pathToTargetArray` with `.orEmpty` appended (unless you already wrote it, or use `?:`, `??` or `or`), so a response that does not contain the array yields no quick replies or output items instead of failing the turn with `Iteration error ... not found`.
 
+### In the Manager
+
+The API calls editor sets these fields in its form. The less common ones are folded:
+
+- **Options**: save the response, fire and forget, `timeoutInMillis`, `maxResponseSizeInBytes`.
+- **Repeat for each item**: `forEach`.
+- **Pre-Request**: `batchRequests`, offered once Fire and Forget is on.
+- **Checks on a model's arguments**: `argumentSchema`, `unknownFields`, `escapeToolArguments`.
+- **Query Parameters**: tick a parameter to list it in `optionalQueryParams`.
+- **Post-Response, Retry & Backoff**: `maxBackoffDelayInMillis`.
+
+An empty field uses the default given above, and Save stays off while the server would refuse the call. The batch ceiling is a deployment setting, so a value above it is refused when you save.
+
 ### Argument schema (for LLM tools)
 
 An httpcall used as an LLM tool can declare the JSON Schema of its arguments in `argumentSchema`.

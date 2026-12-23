@@ -79,6 +79,8 @@ export interface Agent {
    * off. See `RatingConfigSection` and docs/conversation-ratings.md.
    */
   ratingConfig?: AgentRatingConfig;
+  /** How Agent Health judges this version's conversations. See docs/agent-health.md#conversation-outcomes. */
+  healthConfig?: AgentHealthConfig;
   /** How chat windows present the agent. All optional; validated on save. */
   appearance?: AgentAppearance;
   /**
@@ -103,6 +105,12 @@ export interface Agent {
    * Absent (or 0) = off. 0..10000. See docs/long-jobs.md.
    */
   maxContinuations?: number;
+  /** Wall-clock budget of one turn in ms. Absent or not positive: no limit; capped at 600000. */
+  turnDeadlineMs?: number;
+  /** Part of `turnDeadlineMs` kept for the fallback answer. Absent or negative: 1500; capped at 60000. */
+  turnDeadlineReserveMs?: number;
+  /** `cancel` or `finish`; absent follows `eddi.streaming.cancel-on-client-disconnect`. */
+  streamingClientDisconnect?: string;
   /**
    * The literal user input of every continuation turn — never a template.
    * Absent = empty input. At most 4096 characters.
@@ -230,18 +238,45 @@ export interface MemoryGuardrails {
   maxValueLength?: number;
   maxWritesPerTurn?: number;
   allowedCategories?: string[];
+  /** What `rememberFact` may write; `defaultVisibility` is always allowed too. Default `["self"]`. */
+  allowedVisibilities?: string[];
+  /** Whether a global write may replace a global key another agent owns. Default false. */
+  allowGlobalKeyOverwrite?: boolean;
 }
 
 export interface DreamConfig {
   enabled?: boolean;
+  /** A note: the engine runs Dream from schedules and never reads this. */
   schedule?: string;
   detectContradictions?: boolean;
+  /** `keep_newest` (default), `mark_contested` or `supersede_older`. */
   contradictionResolution?: string;
+  /** Default false. */
+  citeSources?: boolean;
+  /** `fallback_to_previous` (default), `retry_once` or `keep`; ignored without `citeSources`. */
+  onValidationFailure?: string;
   pruneStaleAfterDays?: number;
   summarizeInteractions?: boolean;
   llmProvider?: string;
   llmModel?: string;
   maxCostPerRun?: number;
+  /** Unset: an upper bound is assumed for the budget. */
+  inputPricePer1M?: number;
+  outputPricePer1M?: number;
+  /** Default 5. */
+  summarizeMinEntries?: number;
+  /** Default 2; a save refuses less than 1. */
+  summarizeTargetEntries?: number;
+  /** `category` (default) or `all`. */
+  summarizeGroupBy?: string;
+  preserveAgentProvenance?: boolean;
+  crossAgentMaintenance?: boolean;
+  /** Model parameters (`apiKey`, `baseUrl`, …); nothing is inherited from an LLM task. */
+  parameters?: Record<string, string>;
+  /** Blank or null: the built-in instructions. */
+  summarizationPrompt?: string | null;
+  /** Deprecated; the backend returns and enforces it only where it was set. */
+  maxSummarizationCalls?: number;
 }
 
 // Wave 6 — Session Management
@@ -832,6 +867,22 @@ export async function getDeploymentStatuses(
       ? r.value
       : { environment: ENVIRONMENTS[i]!, status: "NOT_FOUND" as const }
   );
+}
+
+/** `HealthConfig` in the backend. Every field is optional; absent ones take the backend defaults. */
+export interface AgentHealthConfig {
+  /** Action name → outcome (`RESOLVED`, `ESCALATED`, `DEFLECTED`, `FAILED`, `ABANDONED`). */
+  outcomes?: Record<string, string>;
+  /** Default true. */
+  assumeResolvedOnSilence?: boolean;
+  /** Origin → hours without a message after which a session is over (1..720). */
+  inactivityWindowHours?: Record<string, number>;
+  selfReportTool?: boolean;
+  /** Property names that identify the business object a conversation is about (at most 10). */
+  externalRefs?: string[];
+  /** Business event type → outcome, or `NONE` to only count it (at most 50). */
+  outcomeEvents?: Record<string, string>;
+  hashRefs?: boolean;
 }
 
 /** `AgentConfiguration.RatingConfig`. Every field is optional; absent ones take the backend defaults. */

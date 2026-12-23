@@ -39,7 +39,7 @@ export function AutonomyPanel({ states }: { states: UseQueryResult<CategoryView[
         title={t("oversight.autonomyEmptyTitle", "Nothing to decide")}
         description={t(
           "oversight.autonomyEmptyDescription",
-          "Recommendations appear when a category named in hitlConfig.oversight.autonomyPolicy has earned them; suspensions when a reviewer flags a sample.",
+          "Recommendations appear when a category has earned them; suspensions when a reviewer flags a sample. Choose the categories on the agent, under Review and oversight.",
         )}
       />
     );
