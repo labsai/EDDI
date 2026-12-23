@@ -14,6 +14,7 @@ import ai.labs.eddi.configs.properties.model.UserMemoryEntry;
 import ai.labs.eddi.engine.audit.AuditLedgerService;
 import ai.labs.eddi.engine.audit.IAuditStore;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
+import ai.labs.eddi.engine.delegation.DelegationLedger;
 import ai.labs.eddi.engine.documents.library.LibraryIdentity;
 import ai.labs.eddi.engine.documents.library.gdpr.LibraryDocumentsGdprParticipant;
 import ai.labs.eddi.engine.documents.library.gdpr.LibraryPendingDeletesGdprParticipant;
@@ -462,6 +463,25 @@ class GdprComplianceServiceTest {
         verify(conversationMemoryStore, never()).deleteConversationsByUserId(USER_ID);
         assertTrue(result.failedSteps().contains("conversationCheckpoints"), result.failedSteps().toString());
         assertTrue(result.failedSteps().contains("conversations"), result.failedSteps().toString());
+        assertFalse(result.complete());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void deleteUserData_deletesDelegationAllowances_andKeepsSnapshotsWhenThatFails() throws Exception {
+        when(conversationMemoryStore.getConversationIdsByUserId(USER_ID)).thenReturn(List.of("conv-1", "conv-2"));
+        DelegationLedger ledger = mock(DelegationLedger.class);
+        Instance<DelegationLedger> ledgers = mock(Instance.class);
+        when(ledgers.isResolvable()).thenReturn(true);
+        when(ledgers.get()).thenReturn(ledger);
+        service.delegationLedger = ledgers;
+        doThrow(new IllegalStateException("store down")).when(ledger).conversationDeleted("conv-1");
+
+        GdprDeletionResult result = service.deleteUserData(USER_ID);
+
+        verify(ledger).conversationDeleted("conv-2");
+        verify(conversationMemoryStore, never()).deleteConversationsByUserId(USER_ID);
+        assertTrue(result.failedSteps().contains("delegationAllowances"), result.failedSteps().toString());
         assertFalse(result.complete());
     }
 

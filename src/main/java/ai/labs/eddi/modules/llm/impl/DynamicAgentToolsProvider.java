@@ -506,7 +506,8 @@ class DynamicAgentToolsProvider implements ToolSourceProvider {
         DynamicAgentConfig dynamicConfig = resolveDynamicAgentConfig(memory);
         // The caller's cost ceilings reach the conversations it delegates to, and
         // their spend is charged back onto this one.
-        DelegationBudget delegationBudget = new MemoryDelegationBudget(memory);
+        DelegationBudget delegationBudget = new MemoryDelegationBudget(memory,
+                dynamicConfig != null ? dynamicConfig.getDelegationBudgetShare() : DynamicAgentConfig.DEFAULT_DELEGATION_BUDGET_SHARE);
 
         boolean anyDynamicToolAdded = false;
         // Email v2 plan §10.3: a turn a mail started may reach only the agents the

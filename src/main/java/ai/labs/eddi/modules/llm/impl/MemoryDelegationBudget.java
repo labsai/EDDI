@@ -4,17 +4,24 @@
  */
 package ai.labs.eddi.modules.llm.impl;
 
-import ai.labs.eddi.engine.memory.IConversationMemory;
+import ai.labs.eddi.engine.delegation.DelegationLedger;
 import ai.labs.eddi.engine.memory.IConversationMemory.IWritableConversationStep;
+import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.IData;
 import ai.labs.eddi.engine.memory.MemoryKeys;
 import ai.labs.eddi.engine.memory.SpendReservations;
 import ai.labs.eddi.engine.memory.model.Data;
+import ai.labs.eddi.engine.model.Context;
+import ai.labs.eddi.engine.security.ClientContextGuard;
 import ai.labs.eddi.modules.llm.tools.DelegationBudget;
+import org.jboss.logging.Logger;
 
+import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalDouble;
 import java.util.function.DoubleSupplier;
+
+import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
 /**
  * The {@link DelegationBudget} of one conversation, read from and written to
@@ -35,10 +42,23 @@ import java.util.function.DoubleSupplier;
  */
 final class MemoryDelegationBudget implements DelegationBudget {
 
-    private final IConversationMemory memory;
+    private static final Logger LOGGER = Logger.getLogger(MemoryDelegationBudget.class);
 
+    private final IConversationMemory memory;
+    private final double share;
+
+    /** Hands a delegation everything that is left (tests). */
     MemoryDelegationBudget(IConversationMemory memory) {
+        this(memory, 1.0);
+    }
+
+    /**
+     * @param share
+     *            how much of what is left one delegation is handed, up to 1
+     */
+    MemoryDelegationBudget(IConversationMemory memory, double share) {
         this.memory = memory;
+        this.share = share;
     }
 
     @Override
@@ -51,6 +71,7 @@ final class MemoryDelegationBudget implements DelegationBudget {
             return remaining(null, 0.0);
         }
         double unrecorded = reservations.unrecordedUsd();
+        LlmSpendGate.readOutstanding(memory);
         // Ceiling, spend and holds from one view: under the monitor every charge-back
         // and reservation takes.
         return reservations.computeExclusively(() -> remaining(reservations, unrecorded));
@@ -61,20 +82,25 @@ final class MemoryDelegationBudget implements DelegationBudget {
         if (!LlmSpendGate.ceilingApplies(ceiling)) {
             return OptionalDouble.empty();
         }
-        double spent = LlmSpendGate.conversationCost(memory) + unrecorded + (reservations != null ? reservations.heldUsd() : 0.0);
+        double spent = LlmSpendGate.conversationCost(memory) + DelegationLedger.outstanding(memory).totalUsd() + unrecorded
+                + (reservations != null ? reservations.heldUsd() : 0.0);
         return OptionalDouble.of(Math.max(0.0, ceiling.getAsDouble() - spent));
     }
 
     /**
-     * Reads what is left and holds all of it in one step, under the conversation's
-     * {@link SpendReservations} monitor: the effective ceiling (whose baseline is
-     * itself a spend read) and the recorded spend are both read there
-     * ({@link SpendReservations#reserveHeadroom(DoubleSupplier, double)}), and
-     * {@link #charge} and every release take the same monitor, so neither a
+     * Reads what is left and holds the configured share of it in one step, under
+     * the conversation's {@link SpendReservations} monitor: the effective ceiling
+     * (whose baseline is itself a spend read) and the recorded spend are both read
+     * there ({@link SpendReservations#reserveHeadroom(DoubleSupplier, double)}),
+     * and {@link #charge} and every release take the same monitor, so neither a
      * parallel delegation nor a charge-back can land between the read and the hold.
      * A delegation that finds no headroom (or no reservations to hold it in) is
      * refused with an allowance of {@code 0}; only a conversation with no ceiling
      * at all gets no allowance (unbounded) and no hold.
+     * <p>
+     * Under a ceiling the allowance is also stored ({@link DelegationLedger}), so
+     * it outlives this turn. If it cannot be, the delegation is refused. A
+     * conversation without an id yet (its start turn) has the hold only.
      */
     @Override
     public Hold admit() {
@@ -90,46 +116,123 @@ final class MemoryDelegationBudget implements DelegationBudget {
         // What the running tool loop has spent and not recorded: read before the
         // monitor, as a pending figure is (it moves with the loop, not under it).
         double unrecorded = reservations.unrecordedUsd();
-        return reservations.computeExclusively(() -> admitLocked(reservations, unrecorded));
-    }
-
-    private Hold admitLocked(SpendReservations reservations, double unrecorded) {
-        OptionalDouble ceiling = LlmSpendGate.effectiveCeiling(memory);
-        if (!LlmSpendGate.ceilingApplies(ceiling)) {
+        LlmSpendGate.readOutstanding(memory);
+        Admitted admitted = reservations.computeExclusively(() -> admitLocked(reservations, unrecorded));
+        if (!admitted.underCeiling()) {
             return Hold.NONE;
         }
-        Optional<SpendReservations.Reservation> held = reservations.reserveHeadroom(() -> LlmSpendGate.conversationCost(memory) + unrecorded,
-                ceiling.getAsDouble());
-        if (held.isEmpty()) {
+        if (admitted.held().isEmpty()) {
             return REFUSED;
         }
-        SpendReservations.Reservation reservation = held.get();
-        OptionalDouble allowance = OptionalDouble.of(reservation.amountUsd());
-        return new Hold() {
-            @Override
-            public OptionalDouble allowance() {
-                return allowance;
-            }
-
-            @Override
-            public void release() {
-                reservation.close();
-            }
-
-            @Override
-            public void keep(double usd) {
-                reservation.settle(usd);
-            }
-        };
+        SpendReservations.Reservation reservation = admitted.held().get();
+        DelegationLedger ledger = memory.getConversationId() != null ? DelegationLedger.installed() : null;
+        if (ledger == null) {
+            return new ReservedHold(reservation, null, null);
+        }
+        try {
+            return new ReservedHold(reservation, ledger, ledger.open(memory, reservation.amountUsd()));
+        } catch (RuntimeException e) {
+            reservation.close();
+            LOGGER.warnf("The allowance of a delegation of conversation %s could not be stored: %s", sanitize(memory.getConversationId()),
+                    sanitize(e.getMessage()));
+            return UNSTORED;
+        }
     }
 
-    /** No headroom: an allowance of {@code 0}, nothing held. */
-    private static final Hold REFUSED = new Hold() {
-        private final OptionalDouble none = OptionalDouble.of(0.0);
+    /** {@code held} is empty when nothing is left, or no ceiling applies. */
+    private record Admitted(boolean underCeiling, Optional<SpendReservations.Reservation> held) {
+    }
+
+    private Admitted admitLocked(SpendReservations reservations, double unrecorded) {
+        OptionalDouble ceiling = LlmSpendGate.effectiveCeiling(memory);
+        if (!LlmSpendGate.ceilingApplies(ceiling)) {
+            return new Admitted(false, Optional.empty());
+        }
+        return new Admitted(true, reservations.reserveHeadroom(
+                () -> LlmSpendGate.conversationCost(memory) + DelegationLedger.outstanding(memory).totalUsd() + unrecorded, ceiling.getAsDouble(),
+                share));
+    }
+
+    /** An admitted delegation: held in this turn, and stored beyond it. */
+    private static final class ReservedHold implements Hold {
+        private final SpendReservations.Reservation reservation;
+        /** Null when the allowance is not stored. */
+        private final DelegationLedger ledger;
+        private final String id;
+        private final double allowanceUsd;
+        private boolean messageSent;
+        private double chargedUsd;
+
+        private ReservedHold(SpendReservations.Reservation reservation, DelegationLedger ledger, String id) {
+            this.reservation = reservation;
+            this.ledger = ledger;
+            this.id = id;
+            this.allowanceUsd = reservation.amountUsd();
+        }
 
         @Override
         public OptionalDouble allowance() {
-            return none;
+            return OptionalDouble.of(allowanceUsd);
+        }
+
+        @Override
+        public void release() {
+            finish(chargedUsd);
+        }
+
+        @Override
+        public void finish(double charged) {
+            double nested = ledger != null ? ledger.finished(id, charged) : 0.0;
+            if (nested > 0.0) {
+                reservation.settle(nested);
+            } else {
+                reservation.close();
+            }
+        }
+
+        @Override
+        public void keep(double usd) {
+            reservation.settle(usd);
+            chargedUsd = Math.max(0.0, allowanceUsd - usd);
+            if (ledger != null) {
+                ledger.letGo(id, chargedUsd, !messageSent);
+            }
+        }
+
+        @Override
+        public boolean abandon() {
+            if (ledger == null) {
+                return false;
+            }
+            ledger.letGo(id, 0.0, !messageSent);
+            return true;
+        }
+
+        @Override
+        public void mark(Map<String, Context> context) {
+            if (ledger != null) {
+                context.put(ClientContextGuard.KEY_DELEGATION_ALLOWANCE, new Context(Context.ContextType.string, id));
+            }
+        }
+
+        @Override
+        public void started(String conversationId) {
+            if (ledger != null) {
+                ledger.started(id, conversationId);
+            }
+        }
+
+        @Override
+        public void messageSent() {
+            messageSent = true;
+        }
+    }
+
+    /** Refuses with an allowance of {@code 0}, nothing held. */
+    private record Refused(boolean storeUnavailable) implements Hold {
+        @Override
+        public OptionalDouble allowance() {
+            return OptionalDouble.of(0.0);
         }
 
         @Override
@@ -141,7 +244,10 @@ final class MemoryDelegationBudget implements DelegationBudget {
         public void keep(double usd) {
             // nothing held
         }
-    };
+    }
+
+    private static final Hold REFUSED = new Refused(false);
+    private static final Hold UNSTORED = new Refused(true);
 
     @Override
     public void reserve(double usd) {
@@ -150,7 +256,7 @@ final class MemoryDelegationBudget implements DelegationBudget {
         }
         SpendReservations reservations = memory.getSpendReservations();
         if (reservations != null) {
-            reservations.tryReserve(0.0, Double.MAX_VALUE, usd);
+            reservations.holdForDelegation(usd);
         }
     }
 

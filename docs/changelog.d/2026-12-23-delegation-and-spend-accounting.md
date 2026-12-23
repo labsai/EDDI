@@ -22,3 +22,35 @@
 - The outbox is written only when posting fails. If it fails too, up to 256 charges wait in memory and are stored by
   the next sweep or an orderly shutdown; a node killed in that state loses them.
 - Conversation turns are not routed through the outbox: `TurnCostMeter` already keeps their delta with the conversation.
+
+## A delegation's allowance counts until it is settled, across turns and nested delegations (#1615) (2026-12-23)
+
+**Repo:** EDDI (`fix/delegation-and-spend-accounting`)
+
+### What changed
+
+- Under a cost ceiling, `converse_with_agent` and `create_sub_agent` now store each delegation's allowance
+  (`DelegationLedger`, collection/table `delegation_allowances`) and delete it once the callee is charged. One that is
+  left — a timeout, a pause, a tool cut off by its own timeout, a dead node — counts against the caller's ceiling in
+  its later turns: at the allowance while the callee can still spend, then at what the callee's stored steps cost.
+- The tool loop's check between model rounds counts allowances that are still held.
+- A callee's own open delegations are counted into the caller's.
+- New `dynamicAgents.delegationBudgetShare` (default `0.8`) and `eddi.delegation.allowance-ttl` (default `1h`).
+- Deleting a conversation, or erasing its user, deletes the records of its delegations and settles those of
+  delegations to it.
+- Docs: [Cost ceilings across delegations](../group-conversations.md#cost-ceilings-across-delegations).
+
+### Behaviour change
+
+A delegate used to be handed everything the caller had left under its ceiling; it is now handed 80 % of it. With all
+of it handed out, counting a held allowance would end the caller's turn after every timeout. `1.0` restores the old
+split. Conversations without a ceiling behave as before and store nothing.
+
+### Design decisions
+
+- **The callee does not report.** Its turns carry the record's id (reserved context `delegationAllowanceId`), and the
+  caller reads the cost off the steps the callee conversation stored. That needs no second write when a turn ends, so
+  a crash cannot separate the two, and turns other clients run on that conversation are not counted.
+- Late spend stays with the record instead of being written into the caller's steps from another turn, so the ceiling
+  counts it while the conversation's reported cost does not.
+- If the allowance cannot be stored the delegation is refused; if stored ones cannot be read, model calls go on.

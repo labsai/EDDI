@@ -536,8 +536,9 @@ class ToolLoopRunner {
                 if (ceilingApplies && (modelAnswered || resumed)) {
                     // Re-read every round, not once before the loop: a delegation tool
                     // charges its callee's spend back onto this step mid-loop
-                    // (audit:delegated_cost), and that spend counts too.
-                    double spent = LlmSpendGate.conversationCost(memory) + runSpend.getAsDouble();
+                    // (audit:delegated_cost), and that spend counts too — as does the
+                    // allowance of a callee that may still be running.
+                    double spent = LlmSpendGate.committedSpend(memory) + runSpend.getAsDouble();
                     if (spent >= costCeiling.getAsDouble()) {
                         String detail = String.format("Conversation cost ceiling ($%.4f) reached: $%.4f spent", costCeiling.getAsDouble(),
                                 spent);

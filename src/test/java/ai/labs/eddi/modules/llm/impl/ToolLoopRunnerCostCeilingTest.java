@@ -165,6 +165,20 @@ class ToolLoopRunnerCostCeilingTest {
     }
 
     @Test
+    @DisplayName("what a delegation still holds counts between rounds; what a paid call in flight holds for itself does not")
+    void heldDelegationsCount() throws Exception {
+        IConversationMemory memory = memory(0.025);
+        SpendReservations reservations = new SpendReservations();
+        when(memory.getSpendReservations()).thenReturn(reservations);
+        reservations.tryReserve(0.0, 1.0, 0.02);
+        reservations.holdForDelegation(0.015);
+
+        run(memory);
+
+        assertEquals(1, modelCalls, "$0.01 spent and $0.015 held reach $0.025");
+    }
+
+    @Test
     @DisplayName("what earlier steps spent counts towards the ceiling")
     void priorSpendCounts() throws Exception {
         run(memory(0.025, 0.01, 0.01));

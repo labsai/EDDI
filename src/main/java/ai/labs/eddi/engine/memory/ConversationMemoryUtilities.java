@@ -342,6 +342,12 @@ public class ConversationMemoryUtilities {
         return total != null && Double.isFinite(total) && total > 0.0 ? total : 0.0;
     }
 
+    /** What one step spent, by the keys {@link #totalCost} sums. */
+    public static double stepCost(ConversationStepSnapshot step) {
+        Double cost = conversationCost(Collections.singletonList(step));
+        return cost != null && Double.isFinite(cost) ? cost : 0.0;
+    }
+
     /** The live and the undone spend added up — {@code null} only when both are. */
     static Double combineCost(Double live, Double undone) {
         if (live == null) {

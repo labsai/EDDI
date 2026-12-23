@@ -51,7 +51,7 @@ final class LoopSideCallSpend {
     static String refusal(IConversationMemory memory, TenantQuotaService tenantQuotaService, double unsettled) {
         if (memory != null) {
             OptionalDouble ceiling = LlmSpendGate.effectiveCeiling(memory);
-            if (LlmSpendGate.ceilingApplies(ceiling) && LlmSpendGate.conversationCost(memory) + unsettled >= ceiling.getAsDouble()) {
+            if (LlmSpendGate.ceilingApplies(ceiling) && LlmSpendGate.committedSpend(memory) + unsettled >= ceiling.getAsDouble()) {
                 return CONVERSATION_CEILING;
             }
         }
