@@ -11,6 +11,8 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
+import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
@@ -80,6 +82,61 @@ class TeamLibrarySettingsStoreParityTest extends MongoTestBase {
         assertNull(read.maxConcurrentJobs(), storeName);
         assertFalse(read.allowExternalShare(), storeName + ": a cleared share must not stay in force");
         assertEquals(team.spaceId(), read.spaceId(), storeName);
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("stores")
+    @DisplayName("the register: noting a team keeps its settings, writing settings keeps the register")
+    void register(String storeName, Supplier<ITeamLibrarySettingsStore> factory) {
+        ITeamLibrarySettingsStore store = factory.get();
+        TeamSpace team = freshTeam(storeName);
+        String key = team.ownerKey();
+        assertEquals(Optional.empty(), store.record(key), storeName);
+
+        store.note(key, team.spaceId());
+        assertEquals(Optional.of(new TeamLibraryRecord(key, team.spaceId(), null)), store.record(key), storeName);
+        assertNull(store.read(key).orElseThrow().retentionDays(), storeName + ": a noted team has no settings of its own");
+        assertFalse(store.read(key).orElseThrow().allowExternalShare(), storeName);
+
+        Instant since = Instant.parse("2026-12-01T10:00:00.123456789Z");
+        assertTrue(store.markOrphaned(key, since), storeName);
+        assertFalse(store.markOrphaned(key, since.plusSeconds(60)), storeName + ": the first start counts");
+        assertEquals(Instant.parse("2026-12-01T10:00:00.123Z"), store.record(key).orElseThrow().orphanedSince(), storeName);
+
+        var settings = new TeamLibrarySettings(team.spaceId(), 7, null, 30, true, null);
+        store.write(key, settings);
+        assertEquals(Instant.parse("2026-12-01T10:00:00.123Z"), store.record(key).orElseThrow().orphanedSince(), storeName);
+
+        store.note(key, team.spaceId());
+        assertNull(store.record(key).orElseThrow().orphanedSince(), storeName + ": a document put in gets a whole grace period");
+        assertEquals(Optional.of(settings), store.read(key), storeName);
+
+        assertTrue(store.markOrphaned(key, since), storeName);
+        assertTrue(store.clearOrphaned(key), storeName);
+        assertFalse(store.clearOrphaned(key), storeName);
+        assertNull(store.record(key).orElseThrow().orphanedSince(), storeName);
+        assertEquals(Optional.of(settings), store.read(key), storeName);
+        assertFalse(store.markOrphaned(freshTeam(storeName).ownerKey(), since), storeName + ": an unknown library is not created");
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("stores")
+    @DisplayName("the libraries looked at longest ago come first, those never looked at before them")
+    void leastRecentlyChecked(String storeName, Supplier<ITeamLibrarySettingsStore> factory) {
+        ITeamLibrarySettingsStore store = factory.get();
+        TeamSpace old = freshTeam(storeName);
+        TeamSpace recent = freshTeam(storeName);
+        TeamSpace never = freshTeam(storeName);
+        for (TeamSpace team : List.of(recent, old, never)) {
+            store.note(team.ownerKey(), team.spaceId());
+        }
+        store.checked(recent.ownerKey(), Instant.parse("2026-12-02T00:00:00Z"));
+        store.checked(old.ownerKey(), Instant.parse("2026-12-01T00:00:00Z"));
+
+        List<String> ours = store.leastRecentlyChecked(10_000).stream().map(TeamLibraryRecord::ownerKey)
+                .filter(List.of(old.ownerKey(), recent.ownerKey(), never.ownerKey())::contains).toList();
+        assertEquals(List.of(never.ownerKey(), old.ownerKey(), recent.ownerKey()), ours, storeName);
+        assertEquals(1, store.leastRecentlyChecked(1).size(), storeName);
     }
 
     @ParameterizedTest(name = "{0}")

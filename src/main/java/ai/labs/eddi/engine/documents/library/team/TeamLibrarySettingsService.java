@@ -118,6 +118,49 @@ public class TeamLibrarySettingsService implements TeamExternalShare, TeamLibrar
         return toStore;
     }
 
+    // ------------------------------------------------------------------ register
+
+    /**
+     * Records which team a library is, before a document goes into it
+     * ({@link ITeamLibrarySettingsStore#note}).
+     *
+     * @throws IllegalStateException
+     *             when it cannot be recorded: the document must then not go in
+     */
+    public void noteTeam(TeamSpace team) {
+        register().note(team.ownerKey(), team.spaceId());
+    }
+
+    /**
+     * Whether the team's space is known to be gone. {@code true} also when that
+     * cannot be read: a run nobody's token started must not read the documents of a
+     * team that may not exist any more.
+     */
+    public boolean orphaned(TeamSpace team) {
+        try {
+            return register().record(team.ownerKey()).map(TeamLibraryRecord::orphanedSince).isPresent();
+        } catch (RuntimeException e) {
+            LOGGER.warnf("Could not read whether a team's space still exists; its library stays closed to runs without a user: %s",
+                    e.getClass().getSimpleName());
+            return true;
+        }
+    }
+
+    /**
+     * The register of team libraries, whether or not the feature is on: erasure
+     * names teams with it after the library was switched off.
+     *
+     * @throws IllegalStateException
+     *             without a store
+     */
+    public ITeamLibrarySettingsStore register() {
+        ITeamLibrarySettingsStore s = store.get();
+        if (s == null) {
+            throw new IllegalStateException("No team library settings store");
+        }
+        return s;
+    }
+
     // ------------------------------------------------------------------ enforcing
     // code
 

@@ -17,7 +17,12 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Timestamp;
 import java.sql.Types;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Optional;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
@@ -47,6 +52,9 @@ public class PostgresTeamLibrarySettingsStore implements ITeamLibrarySettingsSto
                 max_concurrent_jobs INTEGER
             )
             """;
+
+    static final String ADD_CHECKED_AT = "ALTER TABLE team_library_settings ADD COLUMN IF NOT EXISTS checked_at TIMESTAMPTZ";
+    static final String ADD_ORPHANED_SINCE = "ALTER TABLE team_library_settings ADD COLUMN IF NOT EXISTS orphaned_since TIMESTAMPTZ";
 
     static final String UPSERT = """
             INSERT INTO team_library_settings (owner_key, space_id, max_documents, max_total_bytes, retention_days,
@@ -80,6 +88,8 @@ public class PostgresTeamLibrarySettingsStore implements ITeamLibrarySettingsSto
             try {
                 PostgresSchema.runOnce(dataSourceInstance.get(), "PostgresTeamLibrarySettingsStore", statement -> {
                     statement.execute(CREATE_TABLE);
+                    statement.execute(ADD_CHECKED_AT);
+                    statement.execute(ADD_ORPHANED_SINCE);
                 });
                 schemaInitialized = true;
                 LOGGER.info("PostgresTeamLibrarySettingsStore initialized (table=team_library_settings)");
@@ -123,6 +133,83 @@ public class PostgresTeamLibrarySettingsStore implements ITeamLibrarySettingsSto
             statement.executeUpdate();
         } catch (SQLException e) {
             throw new IllegalStateException("Failed to write the settings of team library " + sanitize(ownerKey), e);
+        }
+    }
+
+    @Override
+    public void note(String ownerKey, String spaceId) {
+        update("INSERT INTO team_library_settings (owner_key, space_id) VALUES (?, ?) ON CONFLICT (owner_key) DO UPDATE "
+                + "SET space_id = EXCLUDED.space_id, orphaned_since = NULL", ownerKey, spaceId);
+    }
+
+    @Override
+    public Optional<TeamLibraryRecord> record(String ownerKey) {
+        return records("WHERE owner_key = ?", ownerKey).stream().findFirst();
+    }
+
+    @Override
+    public List<TeamLibraryRecord> leastRecentlyChecked(int limit) {
+        return records("ORDER BY checked_at NULLS FIRST, owner_key LIMIT ?", Math.max(1, limit));
+    }
+
+    @Override
+    public void checked(String ownerKey, Instant when) {
+        update("UPDATE team_library_settings SET checked_at = ? WHERE owner_key = ?", millis(when), ownerKey);
+    }
+
+    @Override
+    public boolean markOrphaned(String ownerKey, Instant since) {
+        return update("UPDATE team_library_settings SET orphaned_since = ? WHERE owner_key = ? AND orphaned_since IS NULL", millis(since),
+                ownerKey) > 0;
+    }
+
+    @Override
+    public boolean clearOrphaned(String ownerKey) {
+        return update("UPDATE team_library_settings SET orphaned_since = NULL WHERE owner_key = ? AND orphaned_since IS NOT NULL", ownerKey) > 0;
+    }
+
+    /** Milliseconds, as MongoDB keeps a date. */
+    private static Timestamp millis(Instant when) {
+        return Timestamp.from(when.truncatedTo(ChronoUnit.MILLIS));
+    }
+
+    private int update(String sql, Object... params) {
+        ensureSchema();
+        try (Connection connection = dataSourceInstance.get().getConnection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            bind(statement, params);
+            return statement.executeUpdate();
+        } catch (SQLException e) {
+            throw new IllegalStateException("Failed to update the register of team libraries", e);
+        }
+    }
+
+    private List<TeamLibraryRecord> records(String tail, Object... params) {
+        ensureSchema();
+        try (Connection connection = dataSourceInstance.get().getConnection();
+                PreparedStatement statement = connection
+                        .prepareStatement("SELECT owner_key, space_id, orphaned_since FROM team_library_settings " + tail)) {
+            bind(statement, params);
+            try (ResultSet rows = statement.executeQuery()) {
+                List<TeamLibraryRecord> records = new ArrayList<>();
+                while (rows.next()) {
+                    Timestamp orphanedSince = rows.getTimestamp("orphaned_since");
+                    records.add(new TeamLibraryRecord(rows.getString("owner_key"), rows.getString("space_id"),
+                            orphanedSince == null ? null : orphanedSince.toInstant()));
+                }
+                return records;
+            }
+        } catch (SQLException e) {
+            throw new IllegalStateException("Failed to read the register of team libraries", e);
+        }
+    }
+
+    private static void bind(PreparedStatement statement, Object... params) throws SQLException {
+        for (int i = 0; i < params.length; i++) {
+            switch (params[i]) {
+                case Timestamp when -> statement.setTimestamp(i + 1, when);
+                case Integer number -> statement.setInt(i + 1, number);
+                case null, default -> statement.setString(i + 1, (String) params[i]);
+            }
         }
     }
 }
