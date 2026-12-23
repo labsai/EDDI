@@ -62,7 +62,8 @@ describe("Handoff target in the collaboration settings", () => {
       ...makeConfig(undefined),
       handoffConfig: { targets: [{ alias: "old", groupId: "gone" }] },
     });
-    const select = (await screen.findByRole("combobox", { name: "Team" })) as HTMLSelectElement;
+    await waitFor(() => expect(screen.getByRole("combobox", { name: "Team" })).toBeEnabled());
+    const select = screen.getByRole("combobox", { name: "Team" }) as HTMLSelectElement;
     expect(select.selectedOptions[0]).toHaveTextContent("gone (Not among the teams you can see)");
     fireEvent.change(select, { target: { value: "grp2" } });
     expect(select.selectedOptions[0]).toHaveTextContent("Strategy Debate");

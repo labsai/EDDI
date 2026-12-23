@@ -38,7 +38,6 @@ import {
   MAX_GROUP_MEMBERS,
   DEFAULT_MAX_DELEGATION_DEPTH,
   DEFAULT_DELEGATION_TIMEOUT_SECONDS,
-  effectiveDelegationTimeout,
   MAX_REWORKS,
   normalizeLifecyclePolicy,
   type DiscussionStyle,
@@ -56,6 +55,7 @@ import {
 import type { GroupHitlConfig, HitlTimeoutPolicy, HitlGranularity, HitlRejectionPolicy } from "@eddi/app-kit/lib/api/hitl";
 import {
   DEFAULT_GROUP_TASK_CONFIG,
+  effectiveDelegationTimeout,
   isValidCostCeiling,
   moderatorlessPhaseNames,
   uncoveredRolePhases,

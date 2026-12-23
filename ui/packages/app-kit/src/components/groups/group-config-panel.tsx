@@ -996,9 +996,9 @@ function GroupTargetsRow({ ids }: { ids: string[] }) {
 
 function InfoRow({ label, value, testId }: { label: string; value: string; testId?: string }) {
   return (
-    <div className="flex items-center justify-between text-xs" data-testid={testId}>
-      <span className="text-muted-foreground">{label}</span>
-      <span className="font-medium text-foreground">{value}</span>
+    <div className="flex items-start justify-between gap-2 text-xs" data-testid={testId}>
+      <span className="max-w-[60%] shrink-0 text-muted-foreground">{label}</span>
+      <span className="min-w-0 break-words text-end font-medium text-foreground">{value}</span>
     </div>
   );
 }
