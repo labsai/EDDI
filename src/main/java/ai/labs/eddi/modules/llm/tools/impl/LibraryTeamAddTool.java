@@ -17,6 +17,7 @@ import ai.labs.eddi.engine.documents.library.team.TeamSpace;
 import ai.labs.eddi.engine.hitl.tools.ApprovedCallScope;
 import ai.labs.eddi.engine.hitl.tools.MandatoryApprovalAttribution;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
+import ai.labs.eddi.engine.memory.AttachmentContextExtractor.WithheldFiles;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.modules.llm.tools.TurnCounter;
 import dev.langchain4j.agent.tool.P;
@@ -139,7 +140,14 @@ public class LibraryTeamAddTool {
         }
         changes.increment();
 
-        Set<String> withheld = AttachmentContextExtractor.withheldStorageRefsIncludingCurrentStep(memory);
+        WithheldFiles withheldFiles = AttachmentContextExtractor.withheldFiles(memory, store);
+        if (withheldFiles.unresolved()) {
+            // The root of a refused view is unknown, so no file is known to be clear of
+            // it: none is moved.
+            return library.refuse(Reason.UNAVAILABLE, "Not added: whether this file may be added could not be checked just now. Try again.")
+                    .getMessage();
+        }
+        Set<String> withheld = withheldFiles.refs();
         ConversationListing listing = ConversationListing.of(memory.getConversationId(), store, withheld,
                 AttachmentContextExtractor.recordedDerived(memory));
         LibrarySaveTool.Lookup lookup = LibrarySaveTool.lookup(library, file, listing, "Not added");

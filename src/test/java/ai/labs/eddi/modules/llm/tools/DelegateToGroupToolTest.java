@@ -11,8 +11,11 @@ import ai.labs.eddi.engine.api.IGroupConversationService.GroupDepthExceededExcep
 import ai.labs.eddi.engine.api.IGroupConversationService.GroupDiscussionEventListener;
 import ai.labs.eddi.engine.attachments.AttachmentSelector;
 import ai.labs.eddi.engine.attachments.AttachmentShareService;
+import ai.labs.eddi.engine.attachments.Derivation;
+import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.InMemoryAttachmentStore;
 import ai.labs.eddi.engine.attachments.SharePolicy;
+import ai.labs.eddi.engine.attachments.ShareResult;
 import ai.labs.eddi.engine.internal.groups.GroupAttachmentBinder;
 import ai.labs.eddi.engine.lifecycle.GroupConversationEventSink;
 import ai.labs.eddi.engine.memory.ConversationMemory;
@@ -37,6 +40,11 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.spy;
 
 /**
  * WP-7.5: the guards of {@code delegateToGroup}, in order, and what it hands to
@@ -449,6 +457,36 @@ class DelegateToGroupToolTest {
         assertTrue(launcher.attachments.isEmpty(), launcher.attachments.toString());
         assertTrue(result.contains("Not handed on"), result);
         assertTrue(result.contains("not found"), result);
+    }
+
+    @Test
+    @DisplayName("while the store cannot say what a refused reference is a view of, no file is handed on; once it can, only its root is withheld")
+    void unresolvedWithheldFilesAreNotHandedOn() throws Exception {
+        String slice = "0123456789abcdef0123abce";
+        String notes = "0123456789abcdef0123abcf";
+        var store = spy(new InMemoryAttachmentStore().put(REPORT, "report.pdf", "application/pdf", 1_000, SOURCE)
+                .put(notes, "notes.txt", "text/plain", 10, SOURCE)
+                .putDerived(slice, "slice.pdf", "application/pdf", REPORT, Derivation.Kind.TEXT_PART));
+        var memory = new ConversationMemory(SOURCE, "agent-a", 1, USER);
+        memory.getCurrentStep().storeData(new Data<>(MemoryKeys.ATTACHMENTS.key(),
+                List.of(new Attachment("application/pdf", "slice.pdf", 1, slice))));
+        memory.getCurrentStep().storeData(new Data<>(MemoryKeys.LLM_INPUT_WITHHELD_PREFIX + "t", true));
+        memory.startNextStep();
+        var binding = new AttachmentShareBinding(memory, new AttachmentShareService(store, null, null), store, policy(5, 3, 0));
+        doThrow(new IAttachmentStore.AttachmentStoreException("down")).when(store).rootOf(eq(slice), any());
+
+        for (String name : List.of("report.pdf", "notes.txt")) {
+            ShareResult vetted = binding.vetForGroup(List.of(name));
+            assertTrue(vetted.shared().isEmpty());
+            assertEquals(AttachmentShareBinding.WITHHELD_UNKNOWN, vetted.refused().getFirst().reason());
+        }
+        String result = tool((id, user) -> true, 0, binding).delegate(GROUP, "x", List.of("report.pdf"));
+        assertTrue(launcher.attachments.isEmpty(), launcher.attachments.toString());
+        assertTrue(result.contains(AttachmentShareBinding.WITHHELD_UNKNOWN), result);
+
+        doReturn(REPORT).when(store).rootOf(eq(slice), any());
+        assertEquals("not found", binding.vetForGroup(List.of("report.pdf")).refused().getFirst().reason());
+        assertEquals(1, binding.vetForGroup(List.of("notes.txt")).shared().size());
     }
 
     @Test

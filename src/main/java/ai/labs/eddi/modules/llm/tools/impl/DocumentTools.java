@@ -27,6 +27,7 @@ import ai.labs.eddi.engine.documents.search.LexicalDocumentSearch;
 import ai.labs.eddi.engine.documents.search.SemanticDocumentSearch;
 import ai.labs.eddi.engine.documents.job.DocumentProcessing.Status;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
+import ai.labs.eddi.engine.memory.AttachmentContextExtractor.WithheldFiles;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.IConversationMemory.IWritableConversationStep;
 import ai.labs.eddi.engine.memory.IData;
@@ -1108,11 +1109,18 @@ public class DocumentTools {
      * name, then a unique case-insensitive one, then a 1-based listing number. A
      * recorded part names its root. A part suffix ({@code report.pdf#u3}) is kept
      * for {@code readDocumentUnit}. Anything else is "not found" — the same answer
-     * whether the file exists elsewhere or nowhere.
+     * whether the file exists elsewhere or nowhere. While the store cannot say
+     * which files are withheld, every name is refused with a request to try again.
      */
     Lookup lookup(String file) {
-        ConversationListing listing = ConversationListing.of(memory.getConversationId(), store,
-                AttachmentContextExtractor.withheldStorageRefs(memory, store), AttachmentContextExtractor.recordedDerived(memory));
+        WithheldFiles withheld = AttachmentContextExtractor.withheldFiles(memory, store);
+        if (withheld.unresolved()) {
+            // The root of a refused view is unknown, so no file is known to be clear of
+            // it: none is read.
+            return new Lookup(null, null, ReadAttachmentTool.WITHHELD_UNKNOWN);
+        }
+        ConversationListing listing = ConversationListing.of(memory.getConversationId(), store, withheld.refs(),
+                AttachmentContextExtractor.recordedDerived(memory));
         List<String> names = listing.displayNames();
         SelectorText.Parsed parsed = SelectorText.parse(file, names);
         String name = parsed.name();

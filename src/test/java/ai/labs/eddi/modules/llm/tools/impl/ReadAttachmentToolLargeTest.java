@@ -43,7 +43,7 @@ class ReadAttachmentToolLargeTest {
     }
 
     private ReadAttachmentTool tool() {
-        return new ReadAttachmentTool(store, new AttachmentTextExtractor(10_000), CONV, null);
+        return new ReadAttachmentTool(store, new AttachmentTextExtractor(10_000), CONV);
     }
 
     @Test
