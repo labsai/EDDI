@@ -73,8 +73,7 @@ import java.util.regex.Pattern;
  * assumed where none is stated, so white text with no background counts as
  * hidden.</li>
  * </ul>
- * Every pass is linear in the size of the document: hostile mail chooses its
- * own markup, and a quadratic step would be a denial of service.
+ * Every pass is linear in the size of the document.
  */
 public final class HiddenContentFilter {
 
@@ -212,7 +211,7 @@ public final class HiddenContentFilter {
                 comments.add(node);
             }
         }, doc);
-        comments.forEach(Node::remove);
+        HtmlNodes.removeAll(comments);
         return comments.size();
     }
 
@@ -237,7 +236,7 @@ public final class HiddenContentFilter {
                 return FilterResult.CONTINUE;
             }
         }, doc);
-        hidden.forEach(Element::remove);
+        HtmlNodes.removeAll(hidden);
         return hidden.size();
     }
 
@@ -306,7 +305,7 @@ public final class HiddenContentFilter {
                 }
             }
         }, doc);
-        invisible.forEach(Node::remove);
+        HtmlNodes.removeAll(invisible);
         return invisible.size();
     }
 

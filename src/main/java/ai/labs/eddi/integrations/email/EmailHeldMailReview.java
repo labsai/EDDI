@@ -68,6 +68,13 @@ public class EmailHeldMailReview {
     @ConfigProperty(name = "eddi.email.ledger-retention", defaultValue = "30d")
     Duration retention = Duration.ofDays(30);
 
+    /** The limits a turn reads the mail with ({@link EmailInboundProcessor}). */
+    @ConfigProperty(name = "eddi.email.max-html-characters", defaultValue = "2097152")
+    int maxHtmlCharacters = MailLimits.DEFAULT_MAX_HTML_CHARACTERS;
+
+    @ConfigProperty(name = "eddi.email.max-plain-characters", defaultValue = "1000000")
+    int maxPlainCharacters = MailLimits.DEFAULT_MAX_PLAIN_CHARACTERS;
+
     @Inject
     public EmailHeldMailReview(IEmailMessageLedger ledger, ImapMailTransport transport, MimeMessageParser parser, EmailSenderListAudit audit) {
         this(ledger, (MailTransport) transport, parser, audit);
@@ -146,7 +153,9 @@ public class EmailHeldMailReview {
         InboundMail mail;
         try {
             // Quoted history stripped and hidden content removed, as for a turn.
-            mail = parser.parse(raw, MailLimits.defaults().withMaxRawBytes(settings.maxMessageBytes()), true);
+            MailLimits limits = MailLimits.defaults().withMaxRawBytes(settings.maxMessageBytes()).withMaxHtmlCharacters(maxHtmlCharacters)
+                    .withMaxPlainCharacters(maxPlainCharacters);
+            mail = parser.parse(raw, limits, true);
         } catch (MailParseException e) {
             throw new PreviewUnavailable("The held mail cannot be read: " + e.getReason() + ".", e);
         }

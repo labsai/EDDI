@@ -109,7 +109,11 @@ public final class LogCaptureSupport {
         }
     }
 
-    private static List<LogRecord> captureLogRecordsOf(Class<?> loggerClass, Runnable body) {
+    /**
+     * As {@link #captureLogsOf}, as the records themselves, for tests that look at
+     * the throwable logged with a line.
+     */
+    public static List<LogRecord> captureLogRecordsOf(Class<?> loggerClass, Runnable body) {
         List<LogRecord> captured = new ArrayList<>();
         Handler handler = new Handler() {
             @Override

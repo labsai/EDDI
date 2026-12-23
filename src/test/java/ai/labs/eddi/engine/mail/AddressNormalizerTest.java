@@ -9,15 +9,21 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class AddressNormalizerTest {
+
+    private static final String KELVIN_SIGN = Character.toString(0x212A);
+    private static final String DOTTED_CAPITAL_I = Character.toString(0x0130);
 
     @Test
     @DisplayName("lower-cases the whole address")
@@ -46,9 +52,59 @@ class AddressNormalizerTest {
     }
 
     @Test
+    @DisplayName("lower-cases every letter of every script, except the two that would become ASCII")
+    void lowerCase() {
+        List<Integer> kept = new ArrayList<>();
+        Locale locale = Locale.getDefault();
+        try {
+            for (String language : List.of("en", "tr", "lt")) {
+                Locale.setDefault(Locale.forLanguageTag(language));
+                kept.clear();
+                for (int c = 0; c <= Character.MAX_CODE_POINT; c++) {
+                    if (c >= Character.MIN_SURROGATE && c <= Character.MAX_SURROGATE) {
+                        continue;
+                    }
+                    String letter = Character.toString(c);
+                    String address = "J" + letter + "XÜ" + letter + "@EXAMPLE.com";
+                    String lower = address.toLowerCase(Locale.ROOT);
+                    if (c >= 0x80 && letter.toLowerCase(Locale.ROOT).chars().anyMatch(l -> l < 0x80)) {
+                        kept.add(c);
+                        lower = "j" + letter + "xü" + letter + "@example.com";
+                    }
+                    assertEquals(lower, AddressNormalizer.lowerCase(address));
+                }
+                assertEquals(List.of(0x0130, 0x212A), kept);
+            }
+        } finally {
+            Locale.setDefault(locale);
+        }
+    }
+
+    @Test
+    @DisplayName("a sigma at the end of a word is lower-cased as String.toLowerCase does, also beside a letter that stays")
+    void lowerCaseInContext() {
+        String word = "ΟΔΟΣ";
+
+        assertEquals("οδος@example.com", AddressNormalizer.normalize(word + "@Example.com"));
+        assertEquals(word.toLowerCase(Locale.ROOT) + "." + DOTTED_CAPITAL_I + KELVIN_SIGN + "b",
+                AddressNormalizer.lowerCase(word + "." + DOTTED_CAPITAL_I + KELVIN_SIGN + "B").replace('σ', 'ς'));
+    }
+
+    @Test
+    @DisplayName("addresses that differ in more than case stay apart")
+    void differentLetters() {
+        assertEquals(KELVIN_SIGN + "evin@example.com", AddressNormalizer.normalize(KELVIN_SIGN + "EVIN@Example.com"));
+        assertNotEquals(AddressNormalizer.normalize("Kevin@example.com"), AddressNormalizer.normalize(KELVIN_SIGN + "evin@example.com"));
+        assertEquals(DOTTED_CAPITAL_I + "nfo@example.com", AddressNormalizer.normalize(DOTTED_CAPITAL_I + "NFO@example.com"));
+        assertNotEquals(AddressNormalizer.normalize("info@example.com"), AddressNormalizer.normalize(DOTTED_CAPITAL_I + "nfo@example.com"));
+        assertEquals("kevin@example.com", AddressNormalizer.normalize("KEVIN@example.com"));
+    }
+
+    @Test
     @DisplayName("accepts a non-ASCII local part (RFC 6532)")
     void utf8LocalPart() {
         assertEquals("jürgen@example.de", AddressNormalizer.normalize("Jürgen@example.de"));
+        assertEquals("jürgen@example.de", AddressNormalizer.normalize("JÜRGEN@example.de"));
     }
 
     @ParameterizedTest

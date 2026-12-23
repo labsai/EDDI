@@ -9,11 +9,14 @@ import org.jboss.logging.Logger;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.regex.Pattern;
 import org.jsoup.Jsoup;
 import org.jsoup.nodes.Document;
 import org.jsoup.nodes.Element;
 import org.jsoup.nodes.Node;
 import org.jsoup.nodes.TextNode;
+import org.jsoup.select.NodeTraversor;
+import org.jsoup.select.NodeVisitor;
 
 import java.net.URI;
 import java.net.URISyntaxException;
@@ -47,7 +50,8 @@ import java.net.URISyntaxException;
  * {@code main}/{@code article} when the page offers one. Note that
  * {@code header} is only stripped at page level: most documentation themes put
  * the page title inside <code>&lt;article&gt;&lt;header&gt;&lt;h1&gt;</code>,
- * and stripping every {@code header} deleted it.
+ * and stripping every {@code header} deleted it. A {@code form} goes unless it
+ * holds the page ({@link PageForms}).
  */
 @ApplicationScoped
 public class HtmlToMarkdownConverter {
@@ -59,12 +63,9 @@ public class HtmlToMarkdownConverter {
      * How deep the walk will go before it stops descending.
      *
      * <p>
-     * The walk is recursive and the HTML comes from third parties. A page with tens
-     * of thousands of nested elements — generated markup, or a deliberately hostile
-     * one — overflows the stack, and a {@code StackOverflowError} is an
-     * {@code Error}: it sails past every {@code catch (Exception)} in the ingestion
-     * pipeline and kills the run mid-document. Real documents are nowhere near this
-     * deep.
+     * The walk is recursive and the HTML comes from third parties, so its depth is
+     * bounded here and not by what the page holds. Real documents are nowhere near
+     * this deep.
      */
     private static final int MAX_DEPTH = 200;
 
@@ -75,14 +76,9 @@ public class HtmlToMarkdownConverter {
      *
      * <p>
      * Each renders its content into a buffer of its own and copies every line out
-     * of it behind a prefix, so a line nested {@code d} deep is copied {@code d}
-     * times and grows at each copy. The {@link Walk} budgets count source text and
-     * elements, not prefixes, and {@link #MAX_DEPTH} still allows about a hundred
-     * quote levels: a reply chain quoted that deep, or lists nested through
-     * {@code li > div > ul}, cost work and output that grew with the square of the
-     * depth — 340 MB for a 240 KB mail. An embedding gains nothing from a ninth
-     * level of markers, and with the cap every line is copied at most this many
-     * times.
+     * of it behind a prefix, and the {@link Walk} budgets count source text and
+     * elements, not prefixes. With this cap every line is copied at most this many
+     * times. An embedding gains nothing from a ninth level of markers.
      */
     private static final int MAX_PREFIXED_NESTING = 8;
 
@@ -93,6 +89,9 @@ public class HtmlToMarkdownConverter {
      * stalled worker. See {@link Walk}.
      */
     static final int MAX_ELEMENTS = 1_000_000;
+
+    /** See {@link #mainHeadings}. Real pages do not nest an {@code h1} at all. */
+    private static final int MAX_ENCLOSING_HEADINGS = 8;
 
     /** Text written, as a multiple of the character cap, before the walk stops. */
     private static final long TEXT_BUDGET_FACTOR = 2;
@@ -107,11 +106,13 @@ public class HtmlToMarkdownConverter {
      *
      * <p>
      * {@code header} is NOT here — see the class Javadoc. It is removed separately,
-     * and only at page level.
+     * and only at page level. Neither is {@code form}: most are furniture, but one
+     * can hold the whole page, which {@link PageForms} tells apart.
      */
     private static final String NOISE_SELECTOR = String.join(", ",
             "script", "style", "noscript", "template", "iframe", "svg", "canvas",
-            "nav", "footer", "aside", "form", "button", "dialog",
+            "nav", "footer", "aside", "button", "dialog",
+            "progress", "meter", "datalist",
             "[role=navigation]", "[role=banner]", "[role=contentinfo]", "[role=complementary]",
             "[role=search]", "[aria-hidden=true]",
             ".sidebar", ".site-header", ".site-footer", ".breadcrumb", ".breadcrumbs",
@@ -218,8 +219,10 @@ public class HtmlToMarkdownConverter {
     private String convertDocument(Document doc, String baseUrl, int maxLength, boolean page) {
         int cap = maxLength > 0 ? maxLength : DEFAULT_MAX_LENGTH;
 
-        doc.select(PAGE_HEADER_SELECTOR).remove();
-        doc.select(NOISE_SELECTOR).remove();
+        List<Element> noise = new ArrayList<>(doc.select(PAGE_HEADER_SELECTOR));
+        noise.addAll(doc.select(NOISE_SELECTOR));
+        noise.addAll(PageForms.removable(doc.body(), noise));
+        HtmlNodes.removeAll(noise);
 
         Element root = doc.body();
         if (root == null) {
@@ -267,12 +270,39 @@ public class HtmlToMarkdownConverter {
     }
 
     private boolean containsTitle(Element root, String title) {
-        for (Element h1 : root.select("h1")) {
+        for (Element h1 : mainHeadings(root)) {
             if (h1.text().trim().equals(title.trim())) {
                 return true;
             }
         }
         return false;
+    }
+
+    /**
+     * Every {@code h1}, but none within more than {@link #MAX_ENCLOSING_HEADINGS}
+     * others: the text of a heading holds the text of those within it, so each
+     * level reads the innermost once more.
+     */
+    private static List<Element> mainHeadings(Element root) {
+        List<Element> headings = new ArrayList<>();
+        NodeTraversor.traverse(new NodeVisitor() {
+            private int open;
+
+            @Override
+            public void head(Node node, int depth) {
+                if (node.nameIs("h1") && open++ <= MAX_ENCLOSING_HEADINGS) {
+                    headings.add((Element) node);
+                }
+            }
+
+            @Override
+            public void tail(Node node, int depth) {
+                if (node.nameIs("h1")) {
+                    open--;
+                }
+            }
+        }, root);
+        return headings;
     }
 
     private void convertElement(Element element, StringBuilder output, Walk walk, int depth) {
@@ -308,7 +338,7 @@ public class HtmlToMarkdownConverter {
             // Block containers: a separator is required, otherwise adjacent blocks
             // run together and "<div>Hello</div><div>World</div>" embeds as
             // "HelloWorld" — a real defect for div-soup pages.
-            case "div", "section", "article", "main", "body", "li", "dd", "dt", "header" ->
+            case "div", "section", "article", "main", "body", "li", "dd", "dt", "header", "form" ->
                 appendBlock(output, element, walk, depth);
             case "span", "label", "small", "time", "cite", "abbr" -> appendInline(output, element, walk, depth);
             case "a" -> appendLink(output, element, walk);
@@ -392,10 +422,8 @@ public class HtmlToMarkdownConverter {
      * The text without its trailing line breaks, copied once.
      *
      * <p>
-     * Trimming one character per {@code substring} copied the remaining text for
-     * every break, which is quadratic: a <code>&lt;pre&gt;</code> ending in a few
-     * million newlines — a 5 MB page can hold that — spent minutes copying before
-     * the output cap was ever consulted.
+     * Not one {@code substring} for each break: that copies the remaining text
+     * every time.
      */
     static String stripTrailingNewline(String text) {
         int end = text.length();
@@ -450,12 +478,9 @@ public class HtmlToMarkdownConverter {
      * A list, indenting nested levels as it writes them.
      *
      * <p>
-     * The obvious implementation renders a nested list into its own buffer and then
-     * re-indents every line of it — which copies the whole subtree once per level,
-     * so output grows with items × depth and the copies with it. A 200 KB page of
-     * nested lists measured 255 MB of heap that way, and the 5 MB a source may
-     * legitimately fetch would be gigabytes: an OutOfMemoryError from a page the
-     * operator does not control. Writing the indent directly keeps it linear.
+     * The indent is written directly, so each item is written once. Rendering a
+     * nested list into its own buffer and re-indenting every line of it would copy
+     * the whole subtree once per level.
      *
      * @param indentLevel
      *            how deep this list is nested, in list levels rather than in
@@ -471,7 +496,7 @@ public class HtmlToMarkdownConverter {
         }
         if (depth > MAX_DEPTH) {
             // A nested list recurses here directly, never through convertElement, so
-            // it needs the same bound or a page of nested lists overflows the stack.
+            // it needs the same bound.
             appendFlattened(output, element, walk);
             return;
         }
@@ -479,9 +504,7 @@ public class HtmlToMarkdownConverter {
             output.append("\n");
         }
         // Capped like the other prefixes (MAX_PREFIXED_NESTING): the indent is written
-        // in front of every item, and up to MAX_DEPTH levels made an empty <li> of
-        // four input bytes cost about 800 output characters - a few megabytes of
-        // nested lists built several hundred megabytes before any cap applied.
+        // in front of every item, and the text budget of the walk does not count it.
         String indent = "    ".repeat(Math.min(indentLevel, MAX_PREFIXED_NESTING));
         int number = 1;
         for (Element item : element.children()) {
@@ -667,12 +690,10 @@ public class HtmlToMarkdownConverter {
      * <p>
      * {@code select("tr")} and {@code select("td, th")} are descendant searches:
      * they also returned the rows and cells of every table nested inside a cell,
-     * each of which was then rendered again as part of the cell that holds it.
-     * Every level of nesting doubled the work, and the cells restarted the depth
-     * count at zero, so {@link #MAX_DEPTH} never stopped it — twenty nested tables,
-     * a few hundred bytes, kept a worker busy for minutes. A table owns the
-     * {@code tr}s that are its children or children of its own {@code thead},
-     * {@code tbody} and {@code tfoot}, and a row owns its child cells.
+     * each of which was then rendered again as part of the cell that holds it. A
+     * table owns the {@code tr}s that are its children or children of its own
+     * {@code thead}, {@code tbody} and {@code tfoot}, and a row owns its child
+     * cells, so every cell is rendered once.
      */
     private void appendTable(StringBuilder output, Element element, Walk walk, int depth) {
         output.append("\n");
@@ -972,9 +993,16 @@ public class HtmlToMarkdownConverter {
         return text.replaceAll("\\s+", " ");
     }
 
+    /**
+     * Three or more line breaks in a row. Possessive on purpose: the regex engine
+     * then reads the run in a loop and keeps no way back for each break. Nothing
+     * follows the run, so giving no break back changes no match.
+     */
+    private static final Pattern LINE_BREAK_RUN = Pattern.compile("(?:\\r?\\n){3,}+");
+
     /** Keeps at most one blank line, so block separators cannot stack up. */
     private String collapseBlankLines(String text) {
-        return text.replaceAll("(\\r?\\n){3,}", "\n\n");
+        return LINE_BREAK_RUN.matcher(text).replaceAll("\n\n");
     }
 
     private String escapeMarkdown(String text) {
