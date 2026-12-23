@@ -40,6 +40,15 @@ public final class TeamsUserIdentity {
         return PREFIX + tenantId.toLowerCase(Locale.ROOT) + ":" + aadObjectId.toLowerCase(Locale.ROOT);
     }
 
+    /** The tenant of a Teams user, or {@code null} when the id is not one. */
+    static String tenantOf(String userId) {
+        if (!isTeamsPrincipal(userId)) {
+            return null;
+        }
+        String[] parts = userId.substring(PREFIX.length()).split(":", -1);
+        return parts.length == 2 && TeamsChannelType.isGuid(parts[0]) && TeamsChannelType.isGuid(parts[1]) ? parts[0] : null;
+    }
+
     public static boolean isTeamsPrincipal(String userId) {
         return userId != null && userId.startsWith(PREFIX);
     }

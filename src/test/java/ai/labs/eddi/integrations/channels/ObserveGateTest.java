@@ -180,6 +180,19 @@ class ObserveGateTest {
         }
 
         @Test
+        @DisplayName("a file type that consists of separators only does not match, and does not fail the check")
+        void separatorOnlyMimeTypeDoesNotMatch() {
+            var config = config();
+            config.setTriggerMimeTypes(List.of("application/pdf"));
+            config.setCooldownSeconds(0);
+            var target = observer("docs", config);
+
+            assertEquals(ObserveGate.Reason.NO_TRIGGER,
+                    gate.reserve("slack", CHANNEL, target, "", List.of(";")).reason());
+            assertTrue(gate.reserve("slack", CHANNEL, target, "", List.of(";;", "application/pdf")).respond());
+        }
+
+        @Test
         @DisplayName("either a keyword or a MIME type is enough when both are configured")
         void keywordOrMimeType() {
             var config = config();

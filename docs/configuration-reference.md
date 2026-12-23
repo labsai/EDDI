@@ -223,13 +223,16 @@ contract and the operator runbook are in [Clustering](clustering.md).
 ### Graceful shutdown
 
 Tuned for Kubernetes pod replacement (an upgrade, an eviction, a reschedule): EDDI reports itself
-not-ready first, waits for the load balancer to notice, then drains in-flight conversations.
+not-ready first, waits for the load balancer to notice, then drains in-flight conversations. The
+HTTP server keeps answering during both, so a turn that is running when SIGTERM arrives still
+delivers its reply.
 
 | Property | Default | Description |
 |---|---|---|
 | `eddi.shutdown.readiness-grace-seconds` | `3` | Time between failing readiness and starting the drain. Must exceed your ingress's health-check interval, or requests keep arriving mid-drain |
 | `eddi.shutdown.drain-timeout-seconds` | `20` | How long to wait for in-flight conversations before exiting anyway. Keep it below your orchestrator's `terminationGracePeriodSeconds` |
 | `eddi.shutdown.drain-poll-millis` | `100` | How often the drain re-checks for completion |
+| `quarkus.shutdown.timeout` | `1s` | After the drain, how long to wait for HTTP responses still being written. Counts against `terminationGracePeriodSeconds` as well |
 
 ### Streaming
 
@@ -642,7 +645,7 @@ Full guide: [attachments-guide.md](attachments-guide.md).
 | `eddi.attachments.max-per-user` | `500` | Attachments per user across all of their conversations, counted against the conversation's owner. `0` disables the quota — it used to be the default, which let one user fill the attachment store alone. Quotas are checked and the blob stored under a lock per scope, so concurrent uploads cannot overshoot any of them |
 | `eddi.attachments.max-total-bytes-per-user` | `1073741824` (1 GiB) | Aggregate bytes per user across all of their conversations; `0` disables |
 | `eddi.attachments.blob.pg-chunks.chunk-bytes` | `4194304` (4 MiB) | Chunk size of the `pg-chunks` blob backend on PostgreSQL: a large object is stored as rows of this size in `attachment_chunks`, each committed on its own and read back one row per query, so a transfer's heap is bounded by the chunk, not the file. A changed value applies to new objects only; each object keeps the chunk size it was written with. 1 byte to 256 MiB |
-| `eddi.attachments.blob.backend` | `auto` | Where the bytes of a file larger than `eddi.attachments.max-size-bytes` go: `auto` (`gridfs` on MongoDB, `pg-chunks` on PostgreSQL), `gridfs` or `pg-chunks`. Smaller files stay where they always were. A backend that cannot run on `eddi.datastore.type` fails startup with the reason; `s3` and `pg-largeobject` are refused as not available in this version. Every file records its backend, so a change affects new files only. Nothing writes large files yet — large uploads are switched on by a later release. See [attachments-guide.md → Storage backends](attachments-guide.md#storage-backends) |
+| `eddi.attachments.blob.backend` | `auto` | Where the bytes of a file larger than `eddi.attachments.max-size-bytes` go: `auto` (`gridfs` on MongoDB, `pg-chunks` on PostgreSQL), `gridfs` or `pg-chunks`. Smaller files stay where they always were. A backend that cannot run on `eddi.datastore.type` fails startup with the reason; `s3` and `pg-largeobject` are refused as not available in this version. Every file records its backend, so a change affects new files only. Large files arrive only once large uploads are on (`eddi.attachments.large.max-size-bytes` below). See [attachments-guide.md → Storage backends](attachments-guide.md#storage-backends) |
 | `eddi.attachments.blob.upload-ttl-seconds` | `3600` (1 h) | The longest a streamed upload may take: the quota reservation the store takes for it lasts this long (at most 24 h), and an upload that takes longer is refused. The bytes of an upload whose writer died are eligible for the tombstone sweep a minute after that; the sweep has no scheduler, so a later large upload or delete removes them |
 | `eddi.attachments.max-forward-bytes` | `10485760` (10 MB) | Per-file ceiling on what is forwarded to the LLM, across every source |
 | `eddi.attachments.max-forward-aggregate-bytes` | `20971520` (20 MB) | Aggregate ceiling for one message |
@@ -659,7 +662,16 @@ Per-source caps on **derived files** — the views EDDI stores of an uploaded fi
 | `eddi.attachments.derived.max-slices-per-source` | `20` | Page-range PDF slices of one uploaded file. A rebuildable cache: at the cap the least recently used slice is deleted to make room |
 | `eddi.attachments.derived.max-slice-bytes-per-source` | `52428800` (50 MB) | The same slices in bytes, evicted the same way; a single slice larger than this is refused |
 
-Reading **large PDFs** from disk, a window of pages at a time — the machinery later releases use for files above `eddi.attachments.max-size-bytes`. Nothing uses it yet: large uploads are switched on by a later release. See [attachments-guide.md → Large documents: how they are read](attachments-guide.md#large-documents-how-they-are-read).
+**Large uploads** — files above `eddi.attachments.max-size-bytes`, by multipart or by URL, streamed into the blob backend and counted against their user's byte quota. Off by default. See [attachments-guide.md → Large uploads](attachments-guide.md#large-uploads), which lists the settings to raise together.
+
+| Property | Default | Description |
+|---|---|---|
+| `eddi.attachments.large.max-size-bytes` | `0` (off) | The switch, and the largest file a large upload may be. A positive value must be above `eddi.attachments.max-size-bytes`, or the application does not start. With it on, `RequestBodyLimitGuard` lets a `POST /conversations/{id}/attachments` body up to this plus 1 MB (still never above `quarkus.http.limits.max-body-size`, and a chunked body is still refused with 411); a WARN at startup names both settings when the HTTP ceiling is too small. Off, `POST …/attachments/from-url` answers 404 |
+| `eddi.attachments.large.mime-types` | `application/pdf` | The types a large or fetched file may have, judged by its first bytes |
+| `eddi.attachments.large.max-concurrent-url-fetches-per-user` | `1` | Uploads by URL one user may have running at once on one instance; another answers 429. Nothing limits these fetches across instances: the file is downloaded before the store reserves its quota, so the user's quota bounds what is stored, not what is being fetched. Each instance bounds its own work directory (`eddi.attachments.large.work-dir-max-bytes`), and where that equals the large limit one fetch can hold all of it |
+| `eddi.attachments.large.url-fetch-timeout-seconds` | `150` | Per-hop timeout of an upload by URL; the body may take four times as long |
+
+Reading **large PDFs** from disk, a window of pages at a time, and the work directory uploads by URL are downloaded into. See [attachments-guide.md → Large documents: how they are read](attachments-guide.md#large-documents-how-they-are-read).
 
 | Property | Default | Description |
 |---|---|---|
@@ -733,7 +745,7 @@ How a part of a PDF reaches a model as text and figures, and `AUTO_EXPAND` ([doc
 
 | Property | Default | Description |
 | --- | --- | --- |
-| `eddi.documents.index.default-rag` | unset | The deployment's default **document index**: a RAG configuration flagged `"documentIndex": true`, given by id or as `eddi://ai.labs.rag/ragstore/rags/<id>` (`?version=<n>` optional; without it, the current version). Validated when EDDI starts: a missing configuration, an ordinary knowledge base or one that cannot be a document index ([rag.md](rag.md#document-index)) fails startup with the reason. Nothing is written to a document index in this version |
+| `eddi.documents.index.default-rag` | unset | The deployment's default **document index**: a RAG configuration flagged `"documentIndex": true`, given by id or as `eddi://ai.labs.rag/ragstore/rags/<id>` (`?version=<n>` optional; without it, the current version). Validated when EDDI starts: a missing configuration, an ordinary knowledge base or one that cannot be a document index ([rag.md](rag.md#document-index)) fails startup with the reason. Used by every LLM task with document tools that names no `documents.index.rag`: its documents are indexed there and `searchDocument` becomes semantic ([rag.md](rag.md#indexing-and-semantic-search)). Unset, such tasks search lexically |
 
 **Daily document spend.** Cumulative ceilings on model spend for document work outside a conversation turn (the background summary of a large document, the modality bridge), per UTC day. Admission checks the tenant's monthly budget, then the user's ceiling, then the team's; the refusal names the ceiling, the spend so far and the estimate. See [langchain.md → Daily document spend ceilings](langchain.md#daily-document-spend-ceilings). The modality bridge charges them; the summary job lands with large-document summaries.
 
@@ -957,6 +969,7 @@ Details:
 | `eddi.email.dkim.max-signature-age` | `7d` | How old a DKIM signature may be, at the delivery instant, for an aligned pass — judged on its `t=`, else on the `Date` if the signature covers it (a signature with neither is not an aligned pass). Anyone holding someone's genuine signed mail can deliver it to the mailbox again; this bounds for how long that runs as its author. `0` disables the bound, leaving replays to the message ledger (`eddi.email.ledger-retention`) |
 | `eddi.email.dkim.require-signed-content-headers` | `false` | How an aligned pass treats `Content-Type`, `Content-Transfer-Encoding` and `MIME-Version`. A signer that does not list one of them in `h=` at all (Gmail leaves out `Content-Type`) may leave **a single unsigned instance**: with `false`, a single unsigned `multipart/*` `Content-Type` is accepted only when the signed body begins with exactly `--<its boundary>` (a header swapped for one with an attacker's boundary then fails, since the body is covered by the body hash), `message/*` never, other types unless the signed body begins with a MIME delimiter or, after a preamble, holds a delimiter line followed by a part header (a multipart relabelled as one part), transfer encodings always. Beyond that one exception, an instance the signature does not cover — a second one prepended or added above signed ones — always refuses the pass. **`true` is the hardened setting** for deployments whose senders all sign `Content-Type` (Microsoft 365 does): it also refuses any single unsigned `Content-Type`, whatever its value, and an unsigned non-identity transfer encoding, which stops ordinary Gmail mail from authenticating |
 | `eddi.email.max-html-characters` | `2097152` | Characters of a mail's HTML (all its HTML parts together) handed to the HTML parser; the rest is cut and the mail flagged `html_truncated`. The plain-text part, when there is one, is what the agent reads anyway |
+| `eddi.email.max-plain-characters` | `1000000` | Characters of a mail's plain text (all its plain-text parts together) that are read; the rest is cut, quoted history included, and the mail flagged `text_truncated`. This is what is read before quoted history is removed; the agent gets at most 100,000 characters of a mail's text |
 | `eddi.email.dkim.max-delivery-age` | `7d` | When a transport passes the time the mailbox server accepted a message (IMAP `INTERNALDATE`), DKIM `x=` (expiry) and `t=` (not in the future) are judged at that instant, so a short-lived signature that was valid on delivery still verifies when the mail is processed later. The instant is never taken as later than now nor earlier than now minus this, so a broken or forged value cannot revive an old signature; without one, signatures are judged at the current time |
 | `eddi.email.poll.max-messages-per-poll` | `50` | Mails one poll of one mailbox processes at most; the rest wait for the next poll. Mails that are still deferred (a budget, a temporary authentication result) do not count |
 | `eddi.email.poll.max-duration` | `2m` | Time one poll may spend before it stops starting new mails. Keep it well below `eddi.schedule.fire-timeout` |

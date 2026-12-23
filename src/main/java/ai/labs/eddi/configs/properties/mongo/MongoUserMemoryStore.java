@@ -591,6 +591,10 @@ public class MongoUserMemoryStore implements IUserMemoryStore {
      * answer this recall order identically), and the {@code accessCount} increments
      * are applied in ONE batched write AFTER both cursors are drained — never
      * per-document inside an open cursor.
+     * <p>
+     * The recency query leaves out what the access query already recalled. Dropping
+     * those entries only after its limit was applied left their slots empty, and
+     * the recall came back short although more entries were visible.
      */
     private List<UserMemoryEntry> mostAccessedWithRecencyReservation(Bson filter, int maxEntries) {
         var window = RecallWindow.forMaxEntries(maxEntries);
@@ -598,7 +602,8 @@ public class MongoUserMemoryStore implements IUserMemoryStore {
         Map<ObjectId, UserMemoryEntry> recalled = new LinkedHashMap<>();
         List<UserMemoryEntry> ordered = new ArrayList<>();
         collectInto(recalled, ordered, filter, descending(FIELD_ACCESS_COUNT), window.accessSlots());
-        collectInto(recalled, ordered, filter, descending(FIELD_UPDATED_AT), window.recencySlots());
+        Bson notYetRecalled = recalled.isEmpty() ? filter : and(filter, nin(FIELD_ID, List.copyOf(recalled.keySet())));
+        collectInto(recalled, ordered, notYetRecalled, descending(FIELD_UPDATED_AT), window.recencySlots());
 
         if (!recalled.isEmpty()) {
             memoriesCollection.updateMany(in(FIELD_ID, recalled.keySet()), Updates.inc(FIELD_ACCESS_COUNT, 1));

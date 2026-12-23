@@ -764,6 +764,7 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
             validateUniqueRoutingKeys(channelConfiguration, id);
             refuseBorrowedSlackIdentity(channelConfiguration, id);
             ChannelIntegrationConfiguration stored = storedConfiguration(id, baseVersion);
+            refuseBorrowedLegacySlackIdentity(channelConfiguration, stored);
             refuseLegacyConnectorTakeover(channelConfiguration, storedChannelId(stored));
             validateUniqueName(channelConfiguration, id);
             EmailSenderLists.Change senders = null;
@@ -879,6 +880,7 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
         synchronized (uniquenessLock) {
             validateUniqueRoutingKeys(channelConfiguration, null);
             refuseBorrowedSlackIdentity(channelConfiguration, null);
+            refuseBorrowedLegacySlackIdentity(channelConfiguration, null);
             refuseLegacyConnectorTakeover(channelConfiguration, null);
             validateUniqueName(channelConfiguration, null);
             if (isEmail(channelConfiguration)) {
@@ -917,6 +919,7 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
             // application id) would otherwise duplicate straight into a collision.
             validateUniqueRoutingKeys(config, null);
             refuseBorrowedSlackIdentity(config, null);
+            refuseBorrowedLegacySlackIdentity(config, null);
             validateUniqueName(config, null);
             if (isEmail(config)) {
                 // Refused for an email integration: the copy would poll the same mailbox.
@@ -2147,18 +2150,16 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
 
     /**
      * Refuses a Slack integration that declares a workspace ({@code teamId}), or
-     * names a vault bot token, that another Slack integration already declares or
-     * names, unless the caller may edit that other integration.
+     * names a vault bot token or signing secret, that another Slack integration
+     * already declares or names, unless the caller may edit that other integration.
      * <p>
-     * The workspace part of a Slack user's id comes from {@code teamId}, honoured
-     * only when Slack says the integration's bot token belongs to it
-     * ({@code SlackWorkspaceVerifier}). The editor chooses the token as well, and a
-     * vault reference is just a name: naming another integration's token reference
-     * made Slack vouch for that integration's workspace, and the editor could act
-     * as its users (B-d2). A team that runs several channel integrations of one
-     * Slack app edits all of them, so it is not refused; an administrator never is.
-     * The message names neither the other integration nor the value: no enumeration
-     * oracle.
+     * These three settings identify the Slack app and its workspace, so sharing
+     * them takes edit access on both sides. A team that runs several channel
+     * integrations of one Slack app edits all of them, so it is not refused; an
+     * administrator never is. The message names neither the other integration nor
+     * the value: no enumeration oracle.
+     *
+     * @see #refuseBorrowedLegacySlackIdentity the same rule for legacy connectors
      */
     private void refuseBorrowedSlackIdentity(ChannelIntegrationConfiguration config, String excludeId) {
         if (resourceAccessGuard == null || config.getPlatformConfig() == null || !"slack".equalsIgnoreCase(config.getChannelType())) {
@@ -2166,7 +2167,8 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
         }
         String teamId = blankToNull(config.getPlatformConfig().get("teamId"));
         Set<SecretReference> tokenReferences = vaultReferences(config.getPlatformConfig().get("botToken"));
-        if (teamId == null && tokenReferences.isEmpty()) {
+        Set<SecretReference> signingReferences = vaultReferences(config.getPlatformConfig().get("signingSecret"));
+        if (teamId == null && tokenReferences.isEmpty() && signingReferences.isEmpty()) {
             return;
         }
         forEachOtherIntegration(excludeId, "Slack workspace", (descriptor, existing) -> {
@@ -2174,15 +2176,69 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
                 return;
             }
             boolean sameTeam = teamId != null && teamId.equals(blankToNull(existing.getPlatformConfig().get("teamId")));
-            boolean sameToken = !tokenReferences.isEmpty()
-                    && !Collections.disjoint(tokenReferences, vaultReferences(existing.getPlatformConfig().get("botToken")));
-            if ((sameTeam || sameToken) && !resourceAccessGuard.canAccess(descriptor, AccessLevel.EDIT)) {
+            boolean sameToken = !Collections.disjoint(tokenReferences, vaultReferences(existing.getPlatformConfig().get("botToken")));
+            boolean sameSigning = !Collections.disjoint(signingReferences,
+                    vaultReferences(existing.getPlatformConfig().get("signingSecret")));
+            if ((sameTeam || sameToken || sameSigning) && !resourceAccessGuard.canAccess(descriptor, AccessLevel.EDIT)) {
                 channelTypes.recordRejected("slack", "workspace_not_yours");
                 throw new BadRequestException("Another Slack integration you may not edit already declares this platformConfig.teamId or "
-                        + "uses this platformConfig.botToken reference. Ask its owner to share it with you for editing, or an "
-                        + "administrator to save it.");
+                        + "uses this platformConfig.botToken or platformConfig.signingSecret reference. Ask its owner to share it with "
+                        + "you for editing, or an administrator to save it.");
             }
         });
+    }
+
+    /**
+     * {@link #refuseBorrowedSlackIdentity} for the legacy Slack connectors of
+     * deployed agents: a vault bot token or signing secret such a connector names
+     * needs edit access to its agent. A reference the stored Slack integration
+     * already has is not judged again, so an edit that leaves it alone stays
+     * possible, as with a channel that {@link #refuseLegacyConnectorTakeover} finds
+     * unchanged.
+     *
+     * @param stored
+     *            the version the save replaces, {@code null} for a new integration
+     */
+    private void refuseBorrowedLegacySlackIdentity(ChannelIntegrationConfiguration config, ChannelIntegrationConfiguration stored) {
+        if (channelTargetRouter == null || resourceAccessGuard == null || resourceAccessGuard.seesEverything()
+                || config.getPlatformConfig() == null || !"slack".equalsIgnoreCase(config.getChannelType())) {
+            return;
+        }
+        Set<SecretReference> tokenReferences = newSlackReferences(config, stored, "botToken");
+        Set<SecretReference> signingReferences = newSlackReferences(config, stored, "signingSecret");
+        if (tokenReferences.isEmpty() && signingReferences.isEmpty()) {
+            return;
+        }
+        Set<String> agentIds;
+        try {
+            agentIds = channelTargetRouter.agentsWithLegacySlackConnector(
+                    connector -> !Collections.disjoint(tokenReferences, vaultReferences(connector.get("botToken")))
+                            || !Collections.disjoint(signingReferences, vaultReferences(connector.get("signingSecret"))));
+        } catch (IllegalStateException e) {
+            LOG.warn("Could not compare the deployed agents' legacy channel connectors - refusing save", e);
+            throw new ServiceUnavailableException("Could not verify that no deployed agent's channel connector uses this "
+                    + "platformConfig.botToken or platformConfig.signingSecret reference. Please retry.");
+        }
+        if (agentIds.stream().anyMatch(agentId -> !resourceAccessGuard.hasAccess(agentId, AccessLevel.EDIT))) {
+            channelTypes.recordRejected("slack", "workspace_not_yours");
+            throw new BadRequestException("The legacy channel connector of a deployed agent you may not edit already uses this "
+                    + "platformConfig.botToken or platformConfig.signingSecret reference. Ask the agent's owner to share it with you for "
+                    + "editing, or an administrator to save the integration.");
+        }
+    }
+
+    /**
+     * The secrets {@code config} names under {@code key} and the stored Slack
+     * integration does not. Settings stored for another channel type were not
+     * judged by the Slack rules, so they do not count as already there.
+     */
+    private static Set<SecretReference> newSlackReferences(ChannelIntegrationConfiguration config, ChannelIntegrationConfiguration stored,
+                                                           String key) {
+        Set<SecretReference> references = vaultReferences(config.getPlatformConfig().get(key));
+        if (stored != null && stored.getPlatformConfig() != null && "slack".equalsIgnoreCase(stored.getChannelType())) {
+            references.removeAll(vaultReferences(stored.getPlatformConfig().get(key)));
+        }
+        return references;
     }
 
     private static String blankToNull(String value) {

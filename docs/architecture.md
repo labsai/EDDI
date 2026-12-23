@@ -382,7 +382,7 @@ Extensions are the **actual agent logic**:
       "type": "openai",
       "parameters": {
         "apiKey": "${vault:openai-key}",
-        "modelName": "gpt-4o",
+        "modelName": "gpt-6.2-sol",
         "systemMessage": "You are a helpful assistant",
         "logSizeLimit": "10",
         "addToOutput": "true"

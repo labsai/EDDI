@@ -379,7 +379,7 @@ public class CreateSubAgentTool {
                                  @P("Name for the new agent (will be prefixed with parent agent ID)") String name,
                                  @P("System prompt defining the agent's behavior and expertise") String systemPrompt,
                                  @P("LLM provider (e.g. 'openai', 'anthropic'). Optional — inherits parent if omitted") String provider,
-                                 @P("Model name (e.g. 'gpt-4o'). Optional — inherits parent if omitted") String model,
+                                 @P("Model name (e.g. 'gpt-6.2-sol'). Optional — inherits parent if omitted") String model,
                                  @P("Optional initial message to send to the agent after creation") String initialMessage,
                                  @P(value = "If true, the agent will be retained after the discussion ends. Default: false",
                                     required = false) Boolean retain) {

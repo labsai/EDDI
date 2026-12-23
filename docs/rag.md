@@ -718,10 +718,12 @@ is edited first.
 }
 ```
 
-`documentIndex` is `false` when absent (it is not written back for an ordinary knowledge base). In this
-version nothing writes document chunks yet and no LLM task can name an index (`documents.index.rag` is not
-available yet, see [langchain.md](langchain.md#documents-documents)); the flag, its refusals and the
-storage rules are in place first, so an index created now is already separated when indexing ships.
+`documentIndex` is `false` when absent (it is not written back for an ordinary knowledge base). An LLM task
+names the index its documents are indexed in with `documents.index.rag` (a RAG configuration id or URI;
+see [langchain.md](langchain.md#documents-documents)); a task that names none uses the deployment's
+`eddi.documents.index.default-rag`, and with neither, `searchDocument` stays lexical. How a document gets
+into the index and how it is searched is in [Indexing and semantic search](#indexing-and-semantic-search)
+below.
 
 **Eligible.** A configuration flagged `documentIndex` must also:
 
@@ -729,7 +731,9 @@ storage rules are in place first, so an index created now is already separated w
 - use a vector store that filters and deletes by metadata: `pgvector`, `elasticsearch`, `qdrant`,
   `chroma`, `in-memory` (lost on restart; for development), or `mongodb-atlas` **with an explicit
   `collectionName`** whose vector index declares `metadata.kbId`, `metadata.sourceKey` and
-  `metadata.documentId` as filter fields — an Atlas default collection is refused,
+  `metadata.documentId` as filter fields — an Atlas default collection is refused. Declare
+  `metadata.page` too: a search of named pages (`report.pdf#p40-80`) filters by it, and without it
+  such a search fails in the index and is answered lexically,
 - have no ingestion `sources`, and refuse `POST /ragstore/rags/{id}/ingest` (`400`): an index holds document chunks only.
 
 **Refused, in every direction:**
@@ -741,7 +745,7 @@ storage rules are in place first, so an index created now is already separated w
 | A RAG configuration is deleted | the configuration (or the version) `eddi.documents.index.default-rag` names (`400`): change the property first, since a node refuses to start while it names a configuration that does not exist |
 | A RAG configuration's explicit location is set | a document index may not share its `table`/`collectionName`/`indexName` with any other knowledge base, and no knowledge base may take the location of a document index — even when you may edit both |
 | A workflow is created or updated | a RAG step whose configuration is a document index (`400`, naming the step) — whether the version the step pins is one or the configuration's current version is, so pinning an earlier, ordinary version of a promoted index is refused too. This also covers an LLM task's `knowledgeBases` and `enableWorkflowRag`, which only ever reach the workflow's own RAG steps |
-| An LLM task is saved (once `documents.index.rag` is available) | a `documents.index.rag` that names a missing configuration, an ordinary knowledge base or an ineligible index |
+| An LLM task is saved | a `documents.index.rag` that names a missing configuration, an ordinary knowledge base or an ineligible index |
 | EDDI starts | an `eddi.documents.index.default-rag` ([configuration-reference.md](configuration-reference.md#documents)) that names a missing or ineligible configuration: startup fails with the reason |
 | At runtime | retrieval skips a workflow RAG step whose configuration is a document index — at the version the step pins or at its current version (one WARN per step, and a `rag:trace` entry with `"skipped": "documentIndex"`); a step whose configuration's current version cannot be determined is not searched (a `rag:trace` error entry). Every write of document chunks re-checks eligibility first, and a write into an in-memory index that holds vectors of another embedding configuration (a `${vars:…}` model that changed, say) is refused rather than replacing the store and its other documents |
 
@@ -751,6 +755,46 @@ tags that server code sets and no caller can choose: `kbId = doclib:<ragConfigId
 delete one), `sourceKey = doclib|<ownerKey>` (whose document it is) and `documentId` = the stored
 attachment's reference. pgvector's `(documentId, sourceKey)` index serves the owner filter. A document's
 chunks are deleted by `documentId`, whatever their owner, so a change of owner leaves nothing behind.
+
+#### Indexing and semantic search
+
+**When a document is indexed.** The first `searchDocument` of a PDF, by a task that has an index, asks for
+a background **index job** (stages `OUTLINE`, `STRUCTURE`, `INDEX`) acting as the conversation's user, and
+answers lexically meanwhile — saying so in its first line. The job reads the document a window of pages at
+a time (windows a reading job stored already are skipped), then embeds the stored text of each page, one
+chunk set per page, with the page as chunk metadata. Image captions and summaries are not indexed yet.
+Once the job is `READY` (or `PARTIAL`: the pages of windows it could not read are not indexed, and the
+answer names the pages searched), every later search of that document by a task with the same index is
+**semantic** and its first line says `Semantic search`. A failed index job is reported and not retried by
+a search; the document itself stays readable and searchable lexically.
+
+**Before every write** the job reads the index's configuration again and refuses if it is no longer
+eligible (the job fails, the document's own reading job does not); it reads the root's owner and refuses if
+it is no longer the owner the job was asked for; it asks the document spend gate to admit the window's
+estimated embedding cost, after admitting the whole document's estimate once (`eddi.documents.spend.*`: a
+daily ceiling puts the job back in the queue for tomorrow — counted as an attempt once a window was
+embedded, so a document that always outruns the ceiling ends `FAILED` — and the tenant budget fails it) and charges what the provider reports afterwards; and it heartbeats,
+so a deleted root or an erased user stops it. A run that stops early removes the chunks it added; the next
+claim starts again from the first window. Embedding the **query** of a search is not metered, as ordinary
+retrieval's query is not.
+
+**Whose key.** The filter of a search is built by the server only: the index's `doclib:` tag,
+`documentId` = the root, and `sourceKey = doclib|<ownerKey>` of the **root's** owner — never the asking
+conversation's. A conversation the document was shared with searches under the owner's key. The model
+supplies the query string and nothing else. Pages named with the file (`report.pdf#p641-1200`) bound the
+query itself (`page` between the two), so better pages elsewhere cannot crowd the range out.
+
+**Owner changes and deletion.** When a root is deleted, its chunks are deleted by `documentId` from every
+document index (retried in the background, a few times, if the document is busy or an index cannot be
+reached). That covers a library document too, however it goes: its retention ran out, the purge after its
+grace period, or an erasure. When a root changes owner (saved to a personal library, added to a team's, or
+moved between libraries), its chunks are deleted the same way, so no search under the previous owner's key
+finds them, and the index is asked for again for the new owner; until that job is ready, search is lexical
+and says so. In this version a background job cannot read a library document, so a library document is not
+re-indexed and its search stays lexical. Removing a document from a library deletes no chunks — it can be
+restored — but while it is removed no conversation can read or search it. A GDPR erasure sweeps every
+document index for chunks under the user's personal `doclib|<ownerKey>`
+([gdpr-compliance.md](gdpr-compliance.md)).
 
 ## Ingestion Sources
 
@@ -1793,7 +1837,8 @@ So a Drive source reads Drive's change feed between full listings:
    excluded pattern is queued as a **deletion** — only if the source holds anything for it; a file it
    never had is ignored. The drain removes a deletion's vectors, then tombstones it; a deletion whose
    removal fails is retried like any failed document, never dropped, and a later complete listing does
-   not withdraw it. A row already gone, with nothing queued, gets no second deletion. The drain takes
+   not withdraw it. The one exception is an image queued for removal only because the source stopped
+   reading images: that removal is dropped when the source reads images again. A row already gone, with nothing queued, gets no second deletion. The drain takes
    queued deletions before anything else, and applies them even when a cost ceiling, the segment budget
    or a throttle has stopped the run's embedding.
 4. **In scope or not is decided as retrieval decides it.** A changed file's folder chain is judged by
@@ -1931,10 +1976,11 @@ explanation.
 - **A schedule left behind by a failed save.** A save stores the new version before it replaces the
   source's schedule, so a schedule that could not be replaced keeps naming the version it was made
   for. Before such a schedule runs a source, the newest version of the knowledge base is read: if it
-  disabled the source, cleared its `cron`, removed it, no longer lets it read all of its media, or
-  changed what a Google Drive source lists (connection, drive, folders, formats, excluded names), the
-  fire is skipped and the server log says why. A fire that does run spends under the newest version's
-  `maxCostPerRunUsd`, `maxCostPerDayUsd` and Drive `maxQuotaUnitsPerDay`. It embeds with the models
+  disabled the source, cleared its `cron`, removed it, reads its media differently (media switched on
+  or off, `maxMediaBytes`, the vectors, the companion model, a missing acknowledgement), or changed
+  what a Google Drive source lists (connection, drive, folders, formats, excluded names), the fire is
+  skipped, text documents included, and the server log says why. A fire that does run spends under the
+  newest version's `maxCostPerRunUsd`, `maxCostPerDayUsd` and Drive `maxQuotaUnitsPerDay`. It embeds with the models
   of the version it was made for, so of the two versions' prices (per million tokens, and
   `mediaCostPerItemUsd`) it takes the higher one (a version with no price of its own takes the newest
   one only when both name the same embedding model), and of their Drive `maxFiles` the lower one. Nothing
@@ -2581,7 +2627,7 @@ save rather than accepted and ignored.
   "mediaMinScore": null,
   "companionText": {
     "provider": "gemini",
-    "parameters": { "modelName": "gemini-2.5-flash", "apiKey": "${vault:tenant/gemini}" },
+    "parameters": { "modelName": "gemini-3.5-flash-lite", "apiKey": "${vault:tenant/gemini}" },
     "instructions": "Describe this image for search.",
     "maxOutputTokens": 512
   }
@@ -2605,7 +2651,7 @@ save rather than accepted and ignored.
 | `multimodal.companionText` | — | The chat model that writes each image's caption: `provider` (an LLM task `type`), `parameters` (as an LLM task's, vault references allowed), `instructions`, `maxOutputTokens` (default 512, at most 4096). The caption is also capped at 4,000 characters. A `${vars:…}` in `modelName`, `model` or `deploymentName` counts by its value, so changing the variable captions the images again at the next run that lists them. |
 | `settings.media.enabled` | `false` | This source reads media. |
 | `settings.media.modalities` | all of the knowledge base's | A subset of `multimodal.modalities`. |
-| `settings.media.maxMediaBytes` | 20 MB (at most 50 MB) | Larger images are skipped and counted. |
+| `settings.media.maxMediaBytes` | 20 MB (at most 50 MB) | Larger images are skipped and counted, and entries an earlier, smaller version had are removed. On Drive the smaller of this and `googleDrive.maxFileBytes` applies. |
 | `settings.media.acknowledgeProviderProcessing` | `false` | Required. Every image leaves the deployment: it goes to the embedding provider and to the companion model. |
 | `settings.media.acknowledgePaidTier` | `false` | The second acknowledgement (§9 of the plan): required when the deployment sets `eddi.rag.multimodal.require-paid-tier-ack=true`, on save and at run time — the provider keys are on a paid tier, whose terms do not use the content to improve the model. |
 | `settings.media.acknowledgedBy`, `acknowledgedAt` | — | Stamped by the server on the save that gave the acknowledgement — the caller's principal and the time — and kept by later saves while it stands; a value in the request is replaced. Cleared when the acknowledgement is withdrawn. Left out of exports. An import that creates the knowledge base, and a copy, record whoever makes it. |
@@ -2633,35 +2679,40 @@ is refused where it is met — a Drive listing counts it as an unsupported type,
 (never a temp file): the format the decoder recognises must be the one the file was sniffed as, an
 image above 100 megapixels is refused, and so is one whose decode would take more than 128 MB,
 counted from the decoder's own sample depth — a 16-bit RGBA PNG takes eight bytes a pixel, an RGB
-JPEG three. An image over 3,072 pixels on its long edge is decoded subsampled, then downscaled and
-sent as JPEG. At most half the CPUs' worth of decodes run at once per node; a decode that waits 30 s
-for a slot is released, not failed. Every image is re-encoded before it leaves the deployment — PNG
-as PNG, JPEG as JPEG, the others as PNG — which drops EXIF, GPS, XMP and text chunks; a JPEG's EXIF
-orientation is applied to the pixels first. An upload only reads the header on the request thread,
-after `maxMediaBytes`; the pixels are decoded by the run. Indexing stores nothing but text, vectors
-and metadata — never the image. An upload source does keep the uploaded file itself, as it was
-received (EXIF and GPS included), until the file is deleted or its source is removed; turning media
-off does not delete it. When an upload is replaced by an image over `maxMediaBytes`, the new one is
-skipped and the entries of the earlier picture are removed; the same happens to an uploaded image
-that is unchanged but now over a lowered limit. Storing an image, or sending one to a provider, takes
-the permission of the knowledge base's **current** version as well as of the version an upload or a run
-names, under the smaller `maxMediaBytes` of the two; when the current version cannot be read, no image
-is admitted or sent. The decoding uses only `ImageIO` and `BufferedImage`, which need no
-display: the container image runs the JDK's headless runtime and sets no `DISPLAY`, under which Java
-is headless by default (`-Djava.awt.headless=true` makes it explicit; neither the Dockerfile nor
-`application.properties` sets it, and it is not needed).
+JPEG three. A TIFF also needs its largest strip or tile in memory: a scan stored as one strip counts
+about twice, so a 600 dpi A4 page in RGB is refused (save it with smaller strips, or at 300 dpi). An
+image over 3,072 pixels on its long edge is decoded subsampled, then downscaled and sent as JPEG. At
+most half the CPUs' worth of decodes run at once per node; a decode that waits 30 s for a slot is
+released, not failed. Every image is re-encoded before it leaves the deployment — PNG as PNG, JPEG
+as JPEG, the others as PNG — which drops EXIF, GPS, XMP and text chunks; a JPEG's EXIF orientation
+is applied to the pixels first. An upload only reads the header on the request thread, after
+`maxMediaBytes`; the pixels are decoded by the run. Indexing stores nothing but text, vectors and
+metadata — never the image. An upload source does keep the uploaded file itself, as it was received
+(EXIF and GPS included), until the file is deleted or its source is removed; turning media off does
+not delete it. When an upload is replaced by an image over `maxMediaBytes`, the new one is skipped
+and the entries of the earlier picture are removed; the same happens to an uploaded image that is
+unchanged but now over a lowered limit. Storing an image, or sending one to a provider, takes the
+permission of the knowledge base's **current** version as well as of the version an upload or a run
+names, under the smaller `maxMediaBytes` of the two; when the current version cannot be read, no
+image is admitted or sent. A Drive image is read into memory and not kept. The decoding uses only
+`ImageIO` and `BufferedImage`, which need no display: the container image runs the JDK's headless
+runtime and sets no `DISPLAY`, under which Java is headless by default (`-Djava.awt.headless=true`
+makes it explicit; neither the Dockerfile nor `application.properties` sets it, and it is not
+needed).
 
 **Connectors.** A Google Drive source lists images only while its `settings.media` reads them; with
 media off an image stays the unsupported type it always was, and nothing about the source changes.
-Images are not one of `mimeTypes`' formats. An image larger than
-`settings.media.maxMediaBytes` by the listing's own size is skipped there and never downloaded. Turning media on or off changes the change feed's filter
-signature, so the next run lists in full. An upload source stores an image only when its
-`settings.media` reads images; otherwise the upload is refused with "Images are indexed only on a
-source with media enabled", rather than stored to fail on every run. An uploaded image whose source no longer
-reads media is skipped and the vectors it had are removed at once. On Drive, switching media off
-changes the change feed's filter signature, so the next run lists in full and queues the removal of
-every image the source had indexed — at once, not after `tombstoneAfterMissedRuns` listings. The
-Manager's file picker offers image extensions only on a source that reads images.
+Images are not one of `mimeTypes`' formats. An image larger than `settings.media.maxMediaBytes` by
+the listing's own size is skipped there and never downloaded. Turning media on or off changes the
+change feed's filter signature, so the next run lists in full. An upload source stores an image only
+when its `settings.media` reads images; otherwise the upload is refused with "Images are indexed
+only on a source with media enabled", rather than stored to fail on every run. An uploaded image
+whose source no longer reads media is skipped and the vectors it had are removed at once. On Drive,
+switching media off changes the change feed's filter signature, so the next run lists in full and
+queues the removal of every image the source had indexed — at once, not after
+`tombstoneAfterMissedRuns` listings. On a vector store that cannot delete, an image's entries and
+its record stay. The Manager's file picker offers image extensions only on a source that reads
+images.
 
 **Change key.** A media document's version is its source's version plus a hash of the media
 settings (`vectors`, modalities, the companion provider, model, instructions and token cap) and of
@@ -2686,9 +2737,9 @@ the image for later with no caption paid for. The companion model is judged on i
 
 A run's `media` reports `segments` (images indexed), `companionFailed`, `captionsPending`,
 `skipped`, and the paid calls the segment rate does not price: `nativeEmbeds` and `captionCalls` —
-`costPerThousandSegments` prices the stored entries only. When the embedding model has a price
-(`costPerMillionTokens` or a catalog entry), a run's `costUsd` also counts each paid media call at
-`settings.mediaCostPerItemUsd`; with no price, `costUsd` is the segment rate alone and leaves out what
+`costPerThousandSegments` prices text entries only (captions included, native image entries not). When the embedding model has a price
+(`costPerMillionTokens` or a catalog entry), a run's `costUsd` also counts each media call the provider answered at
+`settings.mediaCostPerItemUsd`, whatever became of the image; with no price, `costUsd` is the segment rate alone and leaves out what
 the image embeddings and the captions cost (the monthly and tenant ceilings count them either way). All
 of it on MongoDB and PostgreSQL alike.
 
@@ -2944,7 +2995,8 @@ connector reports.
   `removal_pending` (a complete listing could not remove a deleted document, or a vault grant
   refused the store key while it did; the next *listing* starts in full and retries the removal —
   if queued work triggers a continuation run first, that run skips discovery and does not retry it), `drain-failure` (a queued document
-  could not be settled after the feed moved past it), or `operator`.
+  could not be settled after the feed moved past it, or a queued image removal was dropped because
+  media is on again), or `operator`.
 - **A resumed listing is `INCREMENTAL`, not `FULL_LISTING`**, whatever the connector reports: the
   framework downgrades it. A backfill that spans runs saw only part of the partition in any one of
   them, so it reconciles deletions through explicit `DELETE` items only. Absence is reconciled only

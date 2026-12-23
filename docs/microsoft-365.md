@@ -1,6 +1,6 @@
 # Microsoft 365 Setup (Entra ID)
 
-> **Since**: v6.7.0
+> **Since**: v6.8.0
 
 Every EDDI feature that talks to Microsoft 365 authenticates as an **app registration in Microsoft Entra ID**,
 through an EDDI [connection](connections.md). This page is the one place that explains how to set those up. The

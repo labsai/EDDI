@@ -113,9 +113,9 @@ class EncodedWordsTest {
     @DisplayName("past the per-header budget, encoded words are broken so no decoder treats them as one")
     void encodedWordBudget() {
         String few = "=?UTF-8?Q?a?= =?UTF-8?Q?b?=";
-        assertEquals(few, AddressNormalizer.boundEncodedWords(few));
+        assertEquals(few, AddressNormalizer.boundEncodedWords(few, new AddressNormalizer.Budget(AddressNormalizer.MAX_RECIPIENTS)));
         String many = "=?UTF-8?Q?a?= ".repeat(AddressNormalizer.MAX_ENCODED_WORDS_PER_HEADER + 5);
-        String bounded = AddressNormalizer.boundEncodedWords(many);
+        String bounded = AddressNormalizer.boundEncodedWords(many, new AddressNormalizer.Budget(AddressNormalizer.MAX_RECIPIENTS));
         assertEquals(AddressNormalizer.MAX_ENCODED_WORDS_PER_HEADER, bounded.split("=\\?", -1).length - 1);
     }
 

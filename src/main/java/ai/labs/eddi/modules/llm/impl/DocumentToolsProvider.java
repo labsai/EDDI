@@ -9,7 +9,9 @@ import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.documents.DocumentStructureService;
 import ai.labs.eddi.engine.documents.EffectiveDocumentsConfig;
 import ai.labs.eddi.engine.documents.job.DocumentProcessing;
+import ai.labs.eddi.engine.documents.index.DocumentIndexing;
 import ai.labs.eddi.engine.documents.search.LexicalDocumentSearch;
+import ai.labs.eddi.engine.documents.search.SemanticDocumentSearch;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.IData;
@@ -81,6 +83,9 @@ class DocumentToolsProvider implements ToolSourceProvider {
     private DocumentProcessing processing;
     /** {@code searchDocument}'s search; {@code null}: unmetered. */
     private LexicalDocumentSearch search;
+    /** Semantic search; {@code null}: every search is lexical. */
+    private SemanticDocumentSearch semanticSearch;
+    private DocumentIndexing indexing;
 
     /**
      * Any {@code null} collaborator means no document tools: direct construction in
@@ -106,6 +111,16 @@ class DocumentToolsProvider implements ToolSourceProvider {
      */
     DocumentToolsProvider withSearch(LexicalDocumentSearch search) {
         this.search = search;
+        return this;
+    }
+
+    /**
+     * Semantic search for documents indexed in the task's document index;
+     * {@code null} keeps every search lexical. Returns this provider.
+     */
+    DocumentToolsProvider withSemanticSearch(SemanticDocumentSearch semanticSearch, DocumentIndexing indexing) {
+        this.semanticSearch = semanticSearch;
+        this.indexing = indexing;
         return this;
     }
 
@@ -157,6 +172,10 @@ class DocumentToolsProvider implements ToolSourceProvider {
         documentTools.withSearch(search, TurnCounter.onStep(memory, DocumentTools.KEY_SEARCHES_PREFIX + taskId),
                 settings != null ? settings.toolsMaxSearchesPerTurn() : DocumentSettings.DEFAULT_TOOLS_MAX_SEARCHES_PER_TURN,
                 settings != null ? settings.searchMaxScanBytes() : DocumentSettings.DEFAULT_SEARCH_MAX_SCAN_BYTES);
+        if (semanticSearch != null && indexing != null) {
+            documentTools.withSemanticSearch(semanticSearch, indexing,
+                    indexing.indexFor(effective.index() != null ? effective.index().rag() : null).orElse(null));
+        }
         tools.add(documentTools);
         // extractDocumentImages exists only for a task that takes images from
         // documents: without images.mode, pageRender or tables.image the blocks hold

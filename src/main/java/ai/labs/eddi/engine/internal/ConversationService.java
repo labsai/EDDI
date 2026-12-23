@@ -444,9 +444,9 @@ public class ConversationService implements IConversationService, UserErasurePar
     LiveDiscussionRegistry liveDiscussionRegistry;
 
     /**
-     * Graceful-shutdown gate (B3). New turns are refused once a
-     * {@code ShutdownEvent} has been observed, so a rolling deploy drains what is
-     * already in flight instead of racing fresh work against the JVM exit.
+     * Graceful-shutdown gate (B3). New turns are refused once a shutdown signal has
+     * been observed, so a rolling deploy drains what is already in flight instead
+     * of racing fresh work against the JVM exit.
      * <p>
      * Field-injected for the same reason as {@link #attachmentStore}: the numerous
      * direct-construction unit tests need no change.
@@ -874,10 +874,10 @@ public class ConversationService implements IConversationService, UserErasurePar
     private final ConversationStepRunner conversationStepRunner;
 
     /**
-     * Rejects new work once {@link GracefulShutdownService} has observed a
-     * {@code ShutdownEvent} (B3). Turns already queued or in flight are drained by
-     * the shutdown observer; admitting new ones during the drain would either be
-     * dropped by the JVM exit or extend the drain indefinitely.
+     * Rejects new work once {@link GracefulShutdownService} has observed a shutdown
+     * signal (B3). Turns already queued or in flight are drained by the shutdown
+     * observer; admitting new ones during the drain would either be dropped by the
+     * JVM exit or extend the drain indefinitely.
      * <p>
      * Applied on every entry point that enqueues a turn: startConversation, say,
      * sayStreaming AND resumeConversation.

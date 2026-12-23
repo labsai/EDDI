@@ -4,6 +4,7 @@ import { AlertTriangle, Info, ShieldCheck } from "lucide-react";
 import { Input } from "@eddi/app-kit/components/ui/input";
 import { useConnectionDescriptors } from "@eddi/app-kit/hooks/use-connections";
 import {
+  EMAIL_TARGET_RULE_FIELDS,
   EMAIL_ACT_WHEN,
   EMAIL_ATTACHMENT_MODES,
   EMAIL_DEFAULTS,
@@ -897,10 +898,30 @@ export function EmailTargetRules({
     allowedSenders: (target.allowedSenders ?? []).join(", "),
     consultable: (target.consultable ?? []).join(", "),
   }));
+  // A handle is stored without its "@"; people type it with one.
+  const entriesOf = (field: keyof EmailTargetRuleValues, value: string) =>
+    splitList(field === "mentions" ? value.replace(/(^|[\s,])@/g, "$1") : value);
+  // A newer stored version can change a list under this card (a revoked sender). The text then
+  // follows it: the old one would show the wrong rule, and the next keystroke would save it back.
+  const lists = JSON.stringify(EMAIL_TARGET_RULE_FIELDS.map((field) => target[field] ?? []));
+  const [seenLists, setSeenLists] = useState(lists);
+  if (lists !== seenLists) {
+    setSeenLists(lists);
+    setText((prev) => {
+      const next = { ...prev };
+      for (const field of EMAIL_TARGET_RULE_FIELDS) {
+        const stored = target[field] ?? [];
+        if (JSON.stringify(entriesOf(field, prev[field])) !== JSON.stringify(stored)) {
+          // A separator just typed stays, or the next entry would run into the last one.
+          next[field] = stored.join(", ") + (stored.length > 0 && /,\s*$/.test(prev[field]) ? ", " : "");
+        }
+      }
+      return next;
+    });
+  }
   const update = (field: keyof EmailTargetRuleValues, value: string) => {
     setText((prev) => ({ ...prev, [field]: value }));
-    // A handle is stored without its "@"; people type it with one.
-    const entries = splitList(field === "mentions" ? value.replace(/(^|[\s,])@/g, "$1") : value);
+    const entries = entriesOf(field, value);
     const next: EmailTargetRuleValues = { ...target };
     if (entries.length === 0) delete next[field];
     else next[field] = entries;
@@ -956,7 +977,7 @@ export function EmailTargetRules({
         <p className={hintClass}>
           {t(
             "emailChannel.targetAllowedSendersHint",
-            "When set, only authenticated senders matching one of these reach this target, however the mail was routed. Anyone else is refused, never sent to the default target instead.",
+            "When set, only authenticated senders matching one of these reach this target, however the mail was routed. Anyone else is refused, never sent to the default target instead. A send-out recipient's answer is exempt.",
           )}
         </p>
       </div>

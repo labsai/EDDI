@@ -5,6 +5,7 @@
 package ai.labs.eddi.engine.internal;
 
 import ai.labs.eddi.engine.security.CallerIdentityContext;
+import ai.labs.eddi.engine.security.EmailApprovalGate;
 import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.engine.security.TurnOriginTestSupport;
 import ai.labs.eddi.configs.agents.AgentSigningService;
@@ -31,6 +32,8 @@ import ai.labs.eddi.engine.memory.model.Attachment;
 import ai.labs.eddi.engine.api.IGroupConversationService.GroupDiscussionException;
 import ai.labs.eddi.engine.api.IGroupConversationService.GroupDiscussionEventListener;
 import ai.labs.eddi.engine.api.IGroupConversationService;
+import ai.labs.eddi.engine.lifecycle.model.HitlDecision.HitlVerdict;
+import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.lifecycle.model.ControlSignal;
 import ai.labs.eddi.engine.memory.model.ConversationOutput;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
@@ -968,6 +971,138 @@ class GroupConversationServiceTest {
                     eq(GroupConversationState.IN_PROGRESS));
             verify(conversationService).say(any(), eq("agentA"), eq("convA"), any(), any(), any(),
                     argThat(input -> TurnOrigin.EMAIL.equals(TurnOrigin.fromContext(input.getContext()))), anyBoolean(), any());
+        }
+
+        /** A follow-up of a gated discussion runs the member's turn under its gate. */
+        @Test
+        void followUp_ofAGatedDiscussion_gatesTheMemberTurn() throws Exception {
+            givenGroupConfigReadable();
+            var gc = completedGc();
+            gc.setOrigin(TurnOrigin.EMAIL);
+            gc.setEmailApprovalGate(EmailApprovalGate.failClosedCarried());
+            when(conversationStore.read("gc-1")).thenReturn(gc);
+            when(conversationStore.compareAndSetState("gc-1",
+                    GroupConversationState.COMPLETED, GroupConversationState.IN_PROGRESS)).thenReturn(true);
+            var snapshot = new SimpleConversationMemorySnapshot();
+            snapshot.setConversationOutputs(new LinkedList<>(List.of(new ConversationOutput())));
+            doAnswer(inv -> {
+                IConversationService.ConversationResponseHandler handler = inv.getArgument(8);
+                handler.onComplete(snapshot);
+                return null;
+            }).when(conversationService).say(any(), eq("agentA"), eq("convA"),
+                    any(), any(), any(), any(), anyBoolean(), any());
+
+            service.followUpWithMember("gc-1", "alice", "What now?");
+
+            Object expected = EmailApprovalGate.startContextValue(EmailApprovalGate.failClosedCarried()).getValue();
+            verify(conversationService).say(any(), eq("agentA"), eq("convA"), any(), any(), any(),
+                    argThat(input -> input.getContext().get(EmailApprovalGate.CONTEXT_KEY) != null
+                            && expected.equals(input.getContext().get(EmailApprovalGate.CONTEXT_KEY).getValue())),
+                    anyBoolean(), any());
+        }
+
+        private GroupConversation pausingFollowUp(boolean gated, String pauseType) throws Exception {
+            givenGroupConfigReadable();
+            var gc = completedGc();
+            if (gated) {
+                gc.setOrigin(TurnOrigin.EMAIL);
+                gc.setEmailApprovalGate(EmailApprovalGate.failClosedCarried());
+            }
+            when(conversationStore.read("gc-1")).thenReturn(gc);
+            when(conversationStore.compareAndSetState("gc-1",
+                    GroupConversationState.COMPLETED, GroupConversationState.IN_PROGRESS)).thenReturn(true);
+            var paused = answering("Waiting for approval");
+            paused.setConversationState(ConversationState.AWAITING_HUMAN);
+            paused.setHitlPauseType(pauseType);
+            doAnswer(inv -> {
+                IConversationService.ConversationResponseHandler handler = inv.getArgument(8);
+                handler.onComplete(paused);
+                return null;
+            }).when(conversationService).say(any(), eq("agentA"), eq("convA"),
+                    any(), any(), any(), any(), anyBoolean(), any());
+            return gc;
+        }
+
+        private SimpleConversationMemorySnapshot answering(String text) {
+            var snapshot = new SimpleConversationMemorySnapshot();
+            var output = new ConversationOutput();
+            output.put("output", List.of(text));
+            snapshot.setConversationOutputs(new LinkedList<>(List.of(output)));
+            return snapshot;
+        }
+
+        private void resumeEndsWith(SimpleConversationMemorySnapshot resumed) throws Exception {
+            doAnswer(inv -> {
+                IConversationService.ConversationResponseHandler handler = inv.getArgument(2);
+                handler.onComplete(resumed);
+                return null;
+            }).when(conversationService).resumeConversation(eq("convA"), any(), any(), any(), any(), any());
+        }
+
+        /**
+         * Nobody decides a gated discussion's calls: the group rejects them, as in a
+         * phase turn.
+         */
+        @Test
+        void followUp_ofAGatedDiscussion_toolPause_isRejectedAndAnsweredWithoutTheTool() throws Exception {
+            pausingFollowUp(true, "TOOL_CALL");
+            resumeEndsWith(answering("Answer without the tool"));
+
+            GroupConversation result = service.followUpWithMember("gc-1", "alice", "What now?");
+
+            verify(conversationService).resumeConversation(eq("convA"),
+                    argThat(decision -> decision.getVerdict() == HitlVerdict.REJECTED), any(), any(), any(), any());
+            assertEquals(2, result.getTranscript().size());
+            assertEquals("Answer without the tool", result.getTranscript().get(1).content());
+            assertEquals(TranscriptEntryType.FOLLOW_UP, result.getTranscript().get(1).type());
+        }
+
+        @Test
+        void followUp_ofAGatedDiscussion_pausingAgainAfterTheRejection_failsAndCancelsThePause() throws Exception {
+            var gc = pausingFollowUp(true, "TOOL_CALL");
+            var again = answering("Waiting for approval");
+            again.setConversationState(ConversationState.AWAITING_HUMAN);
+            resumeEndsWith(again);
+
+            assertThrows(IGroupConversationService.GroupExecutionException.class,
+                    () -> service.followUpWithMember("gc-1", "alice", "What now?"));
+
+            verify(conversationService).cancelConversation(eq("convA"), any(), eq("system:group"));
+            assertTrue(gc.getTranscript().isEmpty(), "neither the question nor the pending text is kept");
+            assertEquals(GroupConversationState.COMPLETED, gc.getState());
+        }
+
+        @Test
+        void followUp_ofAGatedDiscussion_blankAnswerAfterTheRejection_fails() throws Exception {
+            var gc = pausingFollowUp(true, "TOOL_CALL");
+            resumeEndsWith(answering(""));
+
+            assertThrows(IGroupConversationService.GroupExecutionException.class,
+                    () -> service.followUpWithMember("gc-1", "alice", "What now?"));
+
+            assertTrue(gc.getTranscript().isEmpty(), "a blank answer is not recorded");
+        }
+
+        @Test
+        void followUp_ofAGatedDiscussion_rulePause_isCancelledNotResumed() throws Exception {
+            pausingFollowUp(true, "RULE");
+
+            assertThrows(IGroupConversationService.GroupExecutionException.class,
+                    () -> service.followUpWithMember("gc-1", "alice", "What now?"));
+
+            verify(conversationService).cancelConversation(eq("convA"), any(), eq("system:group"));
+            verify(conversationService, never()).resumeConversation(any(), any(), any(), any(), any(), any());
+        }
+
+        /** Without the gate a person decides the member's pause, as before. */
+        @Test
+        void followUp_ofAnUngatedDiscussion_leavesThePauseToAPerson() throws Exception {
+            pausingFollowUp(false, "TOOL_CALL");
+
+            service.followUpWithMember("gc-1", "alice", "What now?");
+
+            verify(conversationService, never()).resumeConversation(any(), any(), any(), any(), any(), any());
+            verify(conversationService, never()).cancelConversation(any(), any(), any());
         }
 
         @Test

@@ -59,7 +59,7 @@ export const MAIL_CONTROL_SECTIONS: readonly MailControlSection[] = [
     rest: { read: "GET /channelstore/channels/{id}/email-roles", write: "PUT /channelstore/channels/{id}/email-roles" },
     mcp: { read: ["list_email_roles"], write: ["update_email_roles"] },
     Component: ({ ctx }) => (
-      <EmailSenderRolesEditor integrationId={ctx.integrationId} canEdit={ctx.access.canEdit} disabled={ctx.disabled} onChanged={ctx.onChanged} onDirtyChange={ctx.onDirtyChange} />
+      <EmailSenderRolesEditor integrationId={ctx.integrationId} canEdit={ctx.access.canEdit} disabled={ctx.disabled} versionLoading={ctx.versionLoading} onChanged={ctx.onChanged} onDirtyChange={ctx.onDirtyChange} />
     ),
   },
   {
@@ -79,7 +79,7 @@ export const MAIL_CONTROL_SECTIONS: readonly MailControlSection[] = [
     rest: { read: "GET /channelstore/channels/{id}/email-send-out", write: "PUT /channelstore/channels/{id}/email-send-out" },
     mcp: { read: ["list_email_send_out"], write: ["update_email_send_out"] },
     Component: ({ ctx }) => (
-      <EmailSendOutEditor integrationId={ctx.integrationId} canEdit={ctx.access.canEdit} disabled={ctx.disabled} onChanged={ctx.onChanged} onDirtyChange={ctx.onDirtyChange} />
+      <EmailSendOutEditor integrationId={ctx.integrationId} canEdit={ctx.access.canEdit} disabled={ctx.disabled} versionLoading={ctx.versionLoading} onChanged={ctx.onChanged} onDirtyChange={ctx.onDirtyChange} />
     ),
   },
   {
