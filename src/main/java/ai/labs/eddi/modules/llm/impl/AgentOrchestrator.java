@@ -34,7 +34,9 @@ import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.documents.library.DocumentLibraryService;
 import ai.labs.eddi.engine.documents.DocumentStructureService;
 import ai.labs.eddi.engine.documents.job.DocumentProcessing;
+import ai.labs.eddi.engine.documents.index.DocumentIndexing;
 import ai.labs.eddi.engine.documents.search.LexicalDocumentSearch;
+import ai.labs.eddi.engine.documents.search.SemanticDocumentSearch;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
 import ai.labs.eddi.engine.memory.IConversationMemory;
@@ -363,6 +365,17 @@ class AgentOrchestrator implements IAgentOrchestrator {
      */
     @Inject
     volatile LexicalDocumentSearch lexicalDocumentSearch;
+
+    /**
+     * Semantic {@code searchDocument} for a task with a document index, and where a
+     * root's index stands; null under direct construction, where every search is
+     * lexical.
+     */
+    @Inject
+    volatile SemanticDocumentSearch semanticDocumentSearch;
+
+    @Inject
+    volatile DocumentIndexing documentIndexing;
 
     /**
      * The personal document library, for the library tools
@@ -1525,7 +1538,8 @@ class AgentOrchestrator implements IAgentOrchestrator {
      */
     private DocumentToolsProvider documentToolsProvider() {
         return new DocumentToolsProvider(attachmentStore, documentStructureService, attachmentTextExtractor, documentSettings)
-                .withProcessing(documentProcessing).withSearch(lexicalDocumentSearch);
+                .withProcessing(documentProcessing).withSearch(lexicalDocumentSearch)
+                .withSemanticSearch(semanticDocumentSearch, documentIndexing);
     }
 
     /**
