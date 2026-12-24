@@ -13,6 +13,7 @@ import ai.labs.eddi.engine.memory.model.Data;
 import ai.labs.eddi.engine.model.Context;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import com.mongodb.MongoTimeoutException;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
@@ -396,6 +397,22 @@ class AttachmentContextExtractorTest {
             assertTrue(result.attachments().isEmpty());
             assertEquals(1, result.errors().size());
             assertTrue(result.errors().get(0).contains("no attachment store"));
+        }
+
+        @Test
+        void aStoreThatIsAwayIsNotAMissingFile() throws Exception {
+            var stored = new Attachment();
+            stored.setStorageRef("ref-1");
+            var store = mock(IAttachmentStore.class);
+            when(store.getMetadata(any(), any())).thenThrow(new MongoTimeoutException("db:27017"))
+                    .thenThrow(new IAttachmentStore.AttachmentNotFoundException("not found"))
+                    .thenThrow(new IAttachmentStore.AttachmentAccessDeniedException("another conversation's"));
+            assertEquals(List.of("Stored attachment 'ref-1' could not be resolved: the file cannot be read at the moment; try again later."),
+                    AttachmentContextExtractor.resolveAndGuard(List.of(stored), store, "conv-1", 5).errors());
+            for (int i = 0; i < 2; i++) {
+                assertEquals(List.of("Stored attachment 'ref-1' could not be resolved: it does not exist or is not part of this conversation."),
+                        AttachmentContextExtractor.resolveAndGuard(List.of(stored), store, "conv-1", 5).errors());
+            }
         }
 
         @Test

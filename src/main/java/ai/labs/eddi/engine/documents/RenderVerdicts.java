@@ -40,12 +40,12 @@ record RenderVerdicts(Map<Integer, Long> pages, long disabledUnder) {
     /** How many pages are named; one more ends the drawing of the document. */
     static final int MAX_SLOW_PAGES = 20;
 
-    private static final String TOOK = " took (?:too long|longer than (\\d{1,9}) seconds), so ";
+    private static final String TOOK = " took (?:too long|longer than (\\d+) seconds?), so ";
     private static final Pattern SLOW_PAGES = Pattern
             .compile("Drawing these pages of this PDF" + TOOK + "they are no longer rendered as images: ([\\d, ]+)\\.");
     private static final Pattern DISABLED = Pattern
             .compile("Rendering a page of this PDF" + TOOK + "its pages are no longer rendered as images\\.");
-    private static final Pattern PAGE_NUMBER = Pattern.compile("\\d{1,9}");
+    private static final Pattern PAGE_NUMBER = Pattern.compile("\\d+");
 
     /**
      * Pages judged under no longer a limit than the document was say nothing more;
@@ -88,7 +88,10 @@ record RenderVerdicts(Map<Integer, Long> pages, long disabledUnder) {
             if (slow.matches()) {
                 Matcher number = PAGE_NUMBER.matcher(slow.group(2));
                 while (number.find()) {
-                    pages.merge(Integer.valueOf(number.group()), under(slow.group(1)), Math::max);
+                    int page = number(number.group());
+                    if (page > 0) {
+                        pages.merge(page, under(slow.group(1)), Math::max);
+                    }
                 }
             } else if (ended.matches()) {
                 disabled = Math.max(disabled, under(ended.group(1)));
@@ -135,11 +138,21 @@ record RenderVerdicts(Map<Integer, Long> pages, long disabledUnder) {
     }
 
     private static String took(long seconds) {
-        return seconds == UNKNOWN ? " took too long, so " : " took longer than " + seconds + " seconds, so ";
+        return seconds == UNKNOWN ? " took too long, so " : " took longer than " + seconds + (seconds == 1 ? " second, so " : " seconds, so ");
     }
 
     private static long under(String recorded) {
-        return recorded == null ? UNKNOWN : Long.parseLong(recorded);
+        int seconds = recorded == null ? 0 : number(recorded);
+        return seconds > 0 ? seconds : UNKNOWN;
+    }
+
+    /** 0 for one that no page and no limit can have: a warning is stored text. */
+    private static int number(String digits) {
+        try {
+            return Integer.parseInt(digits);
+        } catch (NumberFormatException e) {
+            return 0;
+        }
     }
 
     private static long seconds(Duration limit) {

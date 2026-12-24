@@ -6,6 +6,7 @@ package ai.labs.eddi.engine.memory;
 
 import ai.labs.eddi.engine.attachments.AttachmentSelector;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
+import ai.labs.eddi.engine.attachments.StoredFileProblem;
 import ai.labs.eddi.engine.documents.SelectorException;
 import ai.labs.eddi.engine.memory.model.Attachment;
 import ai.labs.eddi.engine.model.Context;
@@ -362,11 +363,8 @@ public final class AttachmentContextExtractor {
                     }
                     out.add(att);
                     used++;
-                } catch (IAttachmentStore.AttachmentStoreException e) {
-                    // One fixed reason, never the store's own: its messages tell "not
-                    // found" from "belongs to another conversation", and this note is
-                    // conversation data a caller can read back (attachments:errors).
-                    errors.add("Stored attachment '" + att.getStorageRef() + "' could not be resolved: " + UNRESOLVABLE_STORED_ATTACHMENT);
+                } catch (IAttachmentStore.AttachmentStoreException | RuntimeException e) {
+                    errors.add("Stored attachment '" + att.getStorageRef() + "' could not be resolved: " + unresolvable(e));
                 }
             } else {
                 out.add(att);
@@ -378,6 +376,17 @@ public final class AttachmentContextExtractor {
                     + " attachment(s) reached.");
         }
         return new ExtractionResult(out, errors);
+    }
+
+    /**
+     * Why the store did not hand out a stored attachment: never its own words,
+     * which tell "not found" from "belongs to another conversation", and this is
+     * conversation data a caller can read back ({@code attachments:errors}). Lost
+     * bytes and a store that does not answer are named ({@link StoredFileProblem}).
+     */
+    public static String unresolvable(Exception failure) {
+        return StoredFileProblem.orThrow(failure).map(problem -> StringUtilities.endSentence(problem.sentence()))
+                .orElse(UNRESOLVABLE_STORED_ATTACHMENT);
     }
 
     /**

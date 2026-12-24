@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.ingestion.extract;
 
+import ai.labs.eddi.modules.ingestion.extract.PdfStructureExtractor.PagesTooLargeException;
 import ai.labs.eddi.modules.ingestion.extract.document.Block;
 import ai.labs.eddi.modules.ingestion.extract.document.BlockOptions;
 import ai.labs.eddi.modules.ingestion.extract.document.DocumentUnit;
@@ -319,8 +320,14 @@ class PdfStructureExtractorRenderTest {
         byte[] pdf = oneHeavyPage();
         var options = BlockOptions.of(null, renders(BlockOptions.Pages.ALWAYS, true, 30, Duration.ofSeconds(20), null, new Sink(Set.of())));
         var unit = new DocumentUnit(null, null, 1, null, 5, 5, 0, 0, 0, 0);
-        var refused = assertThrows(UnreadableDocumentException.class, () -> extractor.blocks(pdf, unit, options, ExtractionLimits.defaults()));
-        assertTrue(refused.getMessage().contains("expands to more than 128 MB"), refused.getMessage());
+        var refused = assertThrows(PagesTooLargeException.class, () -> extractor.blocks(pdf, unit, options, ExtractionLimits.defaults()));
+        assertEquals("this page needs more memory to read than is allowed (128 MB)", refused.getMessage());
+
+        String stroke = "0.1 w 0 0 m 100 700 600 100 612 792 c 612 0 l 0 792 l h B\n";
+        byte[] all = inArrays(pages(true, stroke.repeat(29_000_000 / stroke.length()), stroke.repeat(29_000_000 / stroke.length())), 1, 2);
+        var both = new DocumentUnit(null, null, 1, null, 1, 2, 0, 0, 0, 0);
+        refused = assertThrows(PagesTooLargeException.class, () -> extractor.blocks(all, both, options, ExtractionLimits.defaults()));
+        assertEquals("these pages need more memory to read than is allowed (128 MB)", refused.getMessage());
     }
 
     @Test

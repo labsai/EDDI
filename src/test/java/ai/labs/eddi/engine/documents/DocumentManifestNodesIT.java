@@ -19,8 +19,8 @@ import ai.labs.eddi.modules.ingestion.extract.ExtractionLimits;
 import ai.labs.eddi.modules.ingestion.extract.RenderFixtures;
 import ai.labs.eddi.modules.ingestion.extract.document.SplitConfig;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Named;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import java.io.IOException;
@@ -48,10 +48,10 @@ import static org.mockito.Mockito.spy;
 @DisplayName("one document's manifest, written by two nodes")
 class DocumentManifestNodesIT extends MongoTestBase {
 
-    static Stream<Arguments> databases() {
+    static Stream<Named<Supplier<IAttachmentStore>>> databases() {
         Supplier<IAttachmentStore> mongo = () -> withRoom(new GridFsAttachmentStore(getDatabase()));
         Supplier<IAttachmentStore> postgres = () -> withRoom(new PostgresAttachmentStore(PostgresTestBase.createDataSourceInstance()));
-        return Stream.of(Arguments.of("mongo", mongo), Arguments.of("postgres", postgres));
+        return Stream.of(Named.of("mongo", mongo), Named.of("postgres", postgres));
     }
 
     /** As the configuration would: without it, a store takes no byte. */
@@ -84,7 +84,7 @@ class DocumentManifestNodesIT extends MongoTestBase {
 
     @ParameterizedTest(name = "{0}")
     @MethodSource("databases")
-    void nothingIsLost(String name, Supplier<IAttachmentStore> database) throws Exception {
+    void nothingIsLost(Supplier<IAttachmentStore> database) throws Exception {
         IAttachmentStore store = database.get();
         String pdf = store.store(RenderFixtures.scans(9), "application/pdf", "scan.pdf", conversation, "default", null).storageRef();
         for (int page : new int[]{5, 7, 9}) {
@@ -114,7 +114,7 @@ class DocumentManifestNodesIT extends MongoTestBase {
     @ParameterizedTest(name = "{0}")
     @MethodSource("databases")
     @DisplayName("a stored manifest that cannot be read is asked for once more, and never replaced by what one node knows")
-    void notReadable(String name, Supplier<IAttachmentStore> database) throws Exception {
+    void notReadable(Supplier<IAttachmentStore> database) throws Exception {
         IAttachmentStore store = database.get();
         String pdf = store.store(RenderFixtures.scans(9), "application/pdf", "scan.pdf", conversation, "default", null).storageRef();
         for (int page : new int[]{5, 7, 9}) {

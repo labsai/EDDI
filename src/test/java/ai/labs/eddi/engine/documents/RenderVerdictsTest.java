@@ -56,6 +56,23 @@ class RenderVerdictsTest {
     }
 
     @Test
+    @DisplayName("one second is written, and read, in the singular")
+    void oneSecond() {
+        assertEquals(List.of("Drawing these pages of this PDF took longer than 1 second, so they are no longer rendered as images: 5."),
+                under(1, page(5, 1)));
+    }
+
+    @Test
+    @DisplayName("numbers no page and no limit can have: the page is passed over, the limit is one nobody knows; nothing is thrown")
+    void longNumbers() {
+        String none = "99999999999999999999";
+        assertEquals(List.of(page(4, 30)), under(30, "Drawing these pages of this PDF took longer than 30 seconds, so they are no longer "
+                + "rendered as images: 1234567890123, 4, " + none + "."));
+        assertEquals(List.of(OLD_PAGE), under(600, OLD_PAGE.replace("too long", "longer than " + none + " seconds")));
+        assertEquals(List.of(OLD_DOCUMENT), under(600, OLD_DOCUMENT.replace("too long", "longer than " + none + " seconds")));
+    }
+
+    @Test
     @DisplayName("more than twenty pages end the document, under the limit that many had; the pages judged under a longer one stay named")
     void manyPages() {
         List<String> warnings = new ArrayList<>(IntStream.rangeClosed(1, 20).mapToObj(page -> page(page, 30)).toList());

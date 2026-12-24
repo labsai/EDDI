@@ -9,14 +9,13 @@ import ai.labs.eddi.engine.attachments.AttachmentRootDeleted;
 import ai.labs.eddi.engine.attachments.AttachmentSelector;
 import ai.labs.eddi.engine.attachments.Derivation;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
-import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentDamagedException;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentDerivedCapException;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentNotFoundException;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentQuotaExceededException;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentStoreException;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentTooLargeForMemoryException;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.OwnerRef;
-import ai.labs.eddi.engine.attachments.blob.BlobDamagedException;
+import ai.labs.eddi.engine.attachments.StoredFileProblem;
 import ai.labs.eddi.engine.documents.SelectorException.Reason;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
 import ai.labs.eddi.modules.ingestion.extract.ExtractionLimits;
@@ -45,7 +44,6 @@ import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
-import com.mongodb.MongoGridFSException;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -56,7 +54,6 @@ import org.jboss.logging.Logger;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.NoSuchFileException;
 import java.time.Duration;
 import java.time.InstantSource;
 import java.util.ArrayList;
@@ -237,12 +234,7 @@ public class DocumentStructureService {
         String root = rootOf(store, storageRef, conversationId);
         DocumentManifest manifest = manifestOfRoot(store, root, conversationId, config, time);
         if (listEmbeddedFiles && !manifest.embeddedFilesListed()) {
-            byte[] bytes;
-            try {
-                bytes = store.load(root, conversationId);
-            } catch (AttachmentStoreException e) {
-                throw notFound(e);
-            }
+            byte[] bytes = load(store, root, conversationId, "embedded files");
             manifest = listEmbeddedFiles(store, root, conversationId, config, manifest, bytes, time);
         }
         return manifest;
@@ -338,8 +330,8 @@ public class DocumentStructureService {
                 Integer known = null;
                 try {
                     known = store.pageCount(root, conversationId);
-                } catch (AttachmentStoreException e) {
-                    throw notFound(e);
+                } catch (AttachmentStoreException | RuntimeException e) {
+                    throw unread(e);
                 }
                 return known != null && known > 0 ? known : manifestOfRoot(store, root, conversationId, config, time).pageCount();
             }
@@ -556,12 +548,7 @@ public class DocumentStructureService {
                 return fromParts.get();
             }
         }
-        byte[] bytes;
-        try {
-            bytes = store.load(root, conversationId);
-        } catch (AttachmentStoreException e) {
-            throw notFound(e);
-        }
+        byte[] bytes = load(store, root, conversationId, "pages");
         if (withImages && !manifest.imagesCounted()) {
             manifest = countImages(store, root, conversationId, config, manifest, bytes, time);
         }
@@ -1071,8 +1058,8 @@ public class DocumentStructureService {
         OwnerRef owner;
         try {
             owner = store.ownerOf(root, conversationId);
-        } catch (AttachmentStoreException e) {
-            throw notFound(e);
+        } catch (AttachmentStoreException | RuntimeException e) {
+            throw unread(e);
         }
         if (owner == null) {
             throw new SelectorException(Reason.NOT_FOUND, NOT_FOUND);
@@ -1634,38 +1621,16 @@ public class DocumentStructureService {
         } catch (AttachmentStoreException | RuntimeException e) {
             // Gone, or without a part of its bytes: another writer may be replacing it, so
             // only what the second look says counts.
-            boolean lost = again && (isDamaged(e) || e instanceof AttachmentNotFoundException);
+            boolean lost = again
+                    && (StoredFileProblem.of(e).filter(StoredFileProblem.DAMAGED::equals).isPresent() || e instanceof AttachmentNotFoundException);
             LOGGER.debugf("A stored manifest could not be read (%s): %s", lost ? "rebuilt" : "it may be there",
                     LogSanitizer.sanitize(e.getMessage()));
             return lost ? Stored.NONE : Stored.NOT_KNOWN;
         }
     }
 
-    /** Whether the bytes are lost for good, so that asking again brings nothing. */
-    private static boolean isDamaged(Throwable failure) {
-        Throwable at = failure;
-        for (int depth = 0; at != null && depth < 10; depth++) {
-            if (at instanceof AttachmentDamagedException || at instanceof BlobDamagedException || at instanceof NoSuchFileException
-                    || at instanceof MongoGridFSException) {
-                return true;
-            }
-            at = at.getCause();
-        }
-        return false;
-    }
-
     private DocumentManifest extract(IAttachmentStore store, String root, String conversationId, SplitConfig config, ReadTime time) {
-        byte[] bytes;
-        try {
-            bytes = store.load(root, conversationId);
-        } catch (AttachmentTooLargeForMemoryException e) {
-            // The conversation can read the file; it is the structure that cannot be built,
-            // whole in memory, above the guard. "Not found" would be a wrong answer.
-            throw new SelectorException(Reason.UNREADABLE,
-                    "the file is too large to read its structure: %d bytes, limit %d".formatted(e.getSizeBytes(), e.getLimitBytes()), e);
-        } catch (AttachmentStoreException e) {
-            throw notFound(e);
-        }
+        byte[] bytes = load(store, root, conversationId, "structure");
         DocumentManifest manifest;
         long started = System.nanoTime();
         try {
@@ -1721,8 +1686,8 @@ public class DocumentStructureService {
                 throw new SelectorException(Reason.NOT_FOUND, NOT_FOUND);
             }
             return root;
-        } catch (AttachmentStoreException e) {
-            throw notFound(e);
+        } catch (AttachmentStoreException | RuntimeException e) {
+            throw unread(e);
         }
     }
 
@@ -1734,8 +1699,8 @@ public class DocumentStructureService {
     private static boolean isView(IAttachmentStore store, String storageRef, String conversationId) {
         try {
             return store.getDerivation(storageRef, conversationId).isPresent();
-        } catch (AttachmentStoreException e) {
-            throw notFound(e);
+        } catch (AttachmentStoreException | RuntimeException e) {
+            throw unread(e);
         }
     }
 
@@ -1743,17 +1708,39 @@ public class DocumentStructureService {
         IAttachmentStore.Attachment meta;
         try {
             meta = store.getMetadata(root, conversationId);
-        } catch (AttachmentStoreException e) {
-            throw notFound(e);
+        } catch (AttachmentStoreException | RuntimeException e) {
+            throw unread(e);
         }
         if (meta == null || meta.mimeType() == null || !PDF.equals(meta.mimeType().strip().toLowerCase(Locale.ROOT))) {
             throw new SelectorException(Reason.NOT_PDF, "only a PDF can be sent in parts");
         }
     }
 
-    private static SelectorException notFound(Exception cause) {
-        // The same answer whether the file does not exist or cannot be read here.
-        return new SelectorException(Reason.NOT_FOUND, NOT_FOUND, cause);
+    /** The file, whole, to read its {@code what} from. */
+    private static byte[] load(IAttachmentStore store, String root, String conversationId, String what) {
+        try {
+            return store.load(root, conversationId);
+        } catch (AttachmentTooLargeForMemoryException e) {
+            // The conversation can read the file; it is this part of it that cannot be
+            // read, whole in memory, above the guard. "Not found" would be a wrong answer.
+            throw new SelectorException(Reason.UNREADABLE,
+                    "the file is too large to read its %s: %d bytes, limit %d".formatted(what, e.getSizeBytes(), e.getLimitBytes()), e);
+        } catch (AttachmentStoreException | RuntimeException e) {
+            throw unread(e);
+        }
+    }
+
+    /**
+     * What the store's {@code failure} is to the caller: lost bytes and a store
+     * that does not answer are named; everything else it reports is the same answer
+     * whether the file does not exist or cannot be read here.
+     */
+    private static SelectorException unread(Exception failure) {
+        if (failure instanceof SelectorException answered) {
+            return answered;
+        }
+        return StoredFileProblem.orThrow(failure).map(problem -> new SelectorException(Reason.UNREADABLE, problem.sentence(), failure))
+                .orElseGet(() -> new SelectorException(Reason.NOT_FOUND, NOT_FOUND, failure));
     }
 
     private static boolean isBlank(String s) {

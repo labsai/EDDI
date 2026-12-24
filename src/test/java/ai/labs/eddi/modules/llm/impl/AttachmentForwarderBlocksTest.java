@@ -6,12 +6,16 @@ package ai.labs.eddi.modules.llm.impl;
 
 import ai.labs.eddi.engine.attachments.AttachmentSelector;
 import ai.labs.eddi.engine.attachments.Derivation;
+import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.InMemoryAttachmentStore;
 import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.documents.DocumentStructureService;
 import ai.labs.eddi.engine.documents.EffectiveDocumentsConfig;
 import ai.labs.eddi.engine.documents.ReadTime;
 import ai.labs.eddi.engine.documents.SelectorException;
+import ai.labs.eddi.engine.documents.job.DocumentProcessing.Phase;
+import ai.labs.eddi.engine.documents.job.DocumentProcessing.Status;
+import ai.labs.eddi.engine.documents.job.DocumentProcessing;
 import ai.labs.eddi.engine.httpclient.outbound.OutboundHttp;
 import ai.labs.eddi.engine.memory.ConversationMemory;
 import ai.labs.eddi.engine.memory.IData;
@@ -19,12 +23,15 @@ import ai.labs.eddi.engine.memory.MemoryKeys;
 import ai.labs.eddi.engine.memory.model.Attachment;
 import ai.labs.eddi.engine.memory.model.Data;
 import ai.labs.eddi.modules.ingestion.extract.PdfFixtures;
+import ai.labs.eddi.modules.ingestion.extract.PdfStructureExtractor.PagesTooLargeException;
 import ai.labs.eddi.modules.ingestion.extract.PdfStructureExtractor;
 import ai.labs.eddi.modules.llm.capability.ModelCapabilityService;
 import ai.labs.eddi.modules.llm.capability.ModelCapabilityService.Support;
 import ai.labs.eddi.modules.llm.model.DocumentsConfig;
 import ai.labs.eddi.modules.llm.tools.impl.AttachmentTextExtractor;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.mongodb.MongoGridFSException;
+import com.mongodb.MongoTimeoutException;
 import dev.langchain4j.data.message.ChatMessage;
 import dev.langchain4j.data.message.Content;
 import dev.langchain4j.data.message.ImageContent;
@@ -38,6 +45,7 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
+import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -51,11 +59,14 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 /**
  * {@link AttachmentForwarder} with ordered blocks, end to end over the real
@@ -145,6 +156,93 @@ class AttachmentForwarderBlocksTest {
         return data == null || data.getResult() == null ? List.of() : data.getResult().stream().map(String::valueOf).toList();
     }
 
+    private static final PagesTooLargeException HEAVY = mock(PagesTooLargeException.class,
+            invocation -> "getMessage".equals(invocation.getMethod().getName())
+                    ? "this page needs more memory to read than is allowed (128 MB)"
+                    : null);
+
+    @Nested
+    @DisplayName("a stored file the store does not hand out")
+    class NotHandedOut {
+
+        private static final String EXPAND = "{\"structure\":\"AUTO_EXPAND\",\"split\":{\"minUnitTokens\":0}}";
+        private static final String LOST = "Stored attachment 'report.pdf' could not be loaded: the stored file is damaged: its bytes, or a part "
+                + "of them, are missing or unreadable.";
+        private static final String AWAY = "Stored attachment 'report.pdf' could not be loaded: the file cannot be read at the moment; try again "
+                + "later.";
+        private static final String MISSING = "Stored attachment 'report.pdf' could not be loaded: it does not exist or is not part of this "
+                + "conversation.";
+
+        @BeforeEach
+        void setUp() {
+            store = spy(store);
+            structure = new DocumentStructureService(store, new PdfStructureExtractor(), DocumentSettings.none());
+        }
+
+        private void saysOnEveryPath(Throwable failure, String expected) throws Exception {
+            doThrow(failure).when(store).load(any(), any());
+            for (Attachment sent : List.of(pages("3-4"), whole())) {
+                attach(sent);
+                assertEquals(expected, unfenced(send(forwarder(), true, true, null).getFirst()));
+                assertEquals(expected, unfenced(send(forwarder(), true, true, config(EXPAND)).getFirst()));
+                assertTrue(stepList(MemoryKeys.ATTACHMENT_ERRORS.key()).contains(expected), "recorded too");
+            }
+            attach(pages("3-4"));
+            assertEquals(expected, unfenced(send(forwarder(), false, true, config(WITH_IMAGES)).getFirst()));
+        }
+
+        @Test
+        @DisplayName("lost bytes are named, as the driver or as the store reports them")
+        void lost() throws Exception {
+            saysOnEveryPath(new MongoGridFSException("Could not find file chunk for 65a1"), LOST);
+            saysOnEveryPath(new IAttachmentStore.AttachmentDamagedException("Attachment 65a1 has no bytes"), LOST);
+        }
+
+        @Test
+        @DisplayName("a store that is away is not a missing file")
+        void away() throws Exception {
+            saysOnEveryPath(new MongoTimeoutException("db:27017"), AWAY);
+            saysOnEveryPath(new IAttachmentStore.AttachmentStoreException("Failed", new SQLException("db:5432")), AWAY);
+        }
+
+        @Test
+        @DisplayName("not found and another conversation's file are not told apart")
+        void refused() throws Exception {
+            saysOnEveryPath(new IAttachmentStore.AttachmentNotFoundException("Attachment not found: 65a1"), MISSING);
+            saysOnEveryPath(new IAttachmentStore.AttachmentAccessDeniedException("requested from 'c-2'"), MISSING);
+        }
+
+        @Test
+        @DisplayName("a part of a file too large to load: the size, or why the background job failed")
+        void tooLarge() throws Exception {
+            doThrow(new IAttachmentStore.AttachmentTooLargeForMemoryException(28, 20)).when(store).load(any(), any());
+            attach(pages("3-4"));
+            assertEquals("Stored attachment 'report.pdf' could not be loaded: it is too large to be loaded whole: 28 bytes, limit 20.",
+                    unfenced(send(forwarder(), true, true, null).getFirst()));
+            var processing = mock(DocumentProcessing.class);
+            when(processing.status(REF)).thenReturn(new Status(Phase.FAILED, 0, null, List.of(), "failed: its bytes are missing"));
+            assertEquals("Stored attachment 'report.pdf' could not be loaded: reading it in the background failed: its bytes are missing.",
+                    unfenced(send(forwarder().withProcessing(processing), true, true, null).getFirst()));
+        }
+
+        @Test
+        @DisplayName("a figure whose bytes are lost costs only itself")
+        void lostFigure() throws Exception {
+            attach(pages("3-4"));
+            send(forwarder(), false, true, config(WITH_IMAGES));
+            doAnswer(call -> {
+                if (!REF.equals(call.getArgument(0)) && "image/png".equals(store.getMetadata(call.getArgument(0), CONV).mimeType())) {
+                    throw new MongoGridFSException("chunk");
+                }
+                return call.callRealMethod();
+            }).when(store).load(any(), any());
+            List<Content> sent = send(forwarder(), false, true, config(WITH_IMAGES));
+            assertEquals(List.of("T"), types(sent));
+            assertTrue(unfenced(sent.getFirst()).contains("Text on page 4"), unfenced(sent.getFirst()));
+            assertTrue(unfenced(sent.getFirst()).contains("could not be loaded"), unfenced(sent.getFirst()));
+        }
+    }
+
     @Nested
     @DisplayName("a part, as blocks")
     class Part {
@@ -200,7 +298,7 @@ class AttachmentForwarderBlocksTest {
 
         @Test
         @DisplayName("a part that cannot be read with its figures and has no text: the true reason, not only that it has no text")
-        void unreadablePart() {
+        void unreadablePart() throws Exception {
             structure = spy(structure);
             doThrow(new SelectorException(SelectorException.Reason.UNREADABLE, "This PDF expands to more than 128 MB while it is read."))
                     .when(structure).blocks(any(), any(), any(), any(), any(), any(), any(), any());
@@ -208,6 +306,19 @@ class AttachmentForwarderBlocksTest {
             String sent = unfenced(send(forwarder(), false, true, config(WITH_IMAGES)).getFirst());
             assertEquals("[Attachment: report.pdf — p.6 — not forwarded: those pages have no extractable text, and with their figures they "
                     + "could not be read: This PDF expands to more than 128 MB while it is read. No other part of the file was sent instead.]", sent);
+
+            doThrow(new SelectorException(SelectorException.Reason.UNREADABLE, HEAVY.getMessage(), HEAVY))
+                    .when(structure).blocks(any(), any(), any(), any(), any(), any(), any(), any());
+            attach(pages("6-6"));
+            String tooLarge = "[Attachment: report.pdf — p.6 — not forwarded: this page needs more memory to read than is allowed (128 MB). "
+                    + "No other part of the file was sent instead.]";
+            assertEquals(tooLarge, unfenced(send(forwarder(), false, true, config(WITH_IMAGES)).getFirst()));
+            var refusing = spy(new AttachmentTextExtractor(50_000));
+            doThrow(new AttachmentTextExtractor.AttachmentExtractionException("save a copy without embedded attachments")).when(refusing)
+                    .extractPdfText(any(), anyInt(), anyInt(), anyInt());
+            var forwarder = new AttachmentForwarder(store, new ModelCapabilityService(k -> Optional.empty()), refusing, mock(OutboundHttp.class),
+                    new SimpleMeterRegistry(), 10 * MB, 20 * MB).withDocuments(structure, DocumentSettings.none());
+            assertEquals(tooLarge, unfenced(send(forwarder, false, true, config(WITH_IMAGES)).getFirst()));
 
             attach(pages("5-5"));
             assertTrue(unfenced(send(forwarder(), false, true, config(WITH_IMAGES)).getFirst()).contains("Text on page 5"), "its text is sent");

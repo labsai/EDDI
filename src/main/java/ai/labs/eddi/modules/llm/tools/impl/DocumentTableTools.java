@@ -175,7 +175,7 @@ public class DocumentTableTools {
                 }
             }
         } catch (SelectorException e) {
-            return "Could not export a table of '" + root.displayName() + "': " + StringUtilities.endSentence(e.getMessage());
+            return "Could not export a table of '" + root.displayName() + "': " + documentTools.reason(root, e);
         } catch (RuntimeException e) {
             LOGGER.warnf("exportTable failed in conversation '%s': %s", LogSanitizer.sanitize(conversationId), e.getClass().getSimpleName());
             return "Could not export a table of '" + root.displayName() + "': the document could not be read.";

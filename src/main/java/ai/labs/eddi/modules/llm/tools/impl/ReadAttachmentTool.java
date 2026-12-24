@@ -7,11 +7,13 @@ package ai.labs.eddi.modules.llm.tools.impl;
 import ai.labs.eddi.engine.attachments.ConversationListing;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.Attachment;
+import ai.labs.eddi.engine.attachments.StoredFileProblem;
 import ai.labs.eddi.engine.documents.DocumentCard;
 import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor.WithheldFiles;
 import ai.labs.eddi.modules.llm.tools.impl.AttachmentTextExtractor.AttachmentExtractionException;
 import ai.labs.eddi.utils.LogSanitizer;
+import ai.labs.eddi.utils.StringUtilities;
 import dev.langchain4j.agent.tool.P;
 import dev.langchain4j.agent.tool.Tool;
 import jakarta.enterprise.inject.Vetoed;
@@ -242,9 +244,10 @@ public class ReadAttachmentTool {
             }
             LOGGER.debugf("readAttachment load failed for '%s': %s", LogSanitizer.sanitize(nameOrRef), LogSanitizer.sanitize(e.getMessage()));
             return "Could not read attachment '" + nameOrRef + "': " + e.getMessage();
-        } catch (IAttachmentStore.AttachmentStoreException e) {
+        } catch (IAttachmentStore.AttachmentStoreException | RuntimeException e) {
             LOGGER.debugf("readAttachment load failed for '%s': %s", LogSanitizer.sanitize(nameOrRef), LogSanitizer.sanitize(e.getMessage()));
-            return "Could not read attachment '" + nameOrRef + "': " + e.getMessage();
+            return "Could not read attachment '" + nameOrRef + "': "
+                    + StoredFileProblem.orThrow(e).map(problem -> StringUtilities.endSentence(problem.sentence())).orElseGet(e::getMessage);
         } catch (AttachmentExtractionException e) {
             LOGGER.debugf("readAttachment extraction failed for '%s': %s", LogSanitizer.sanitize(nameOrRef), LogSanitizer.sanitize(e.getMessage()));
             return "Could not extract text from '" + display(match) + "': " + e.getMessage();

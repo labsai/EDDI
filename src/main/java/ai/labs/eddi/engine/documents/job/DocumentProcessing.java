@@ -78,6 +78,11 @@ public class DocumentProcessing {
             return this == READY || this == PARTIAL || this == FAILED || this == CANCELLED;
         }
 
+        /** Whether the job ended without a result that can be read. */
+        public boolean failed() {
+            return this == FAILED || this == CANCELLED;
+        }
+
         /** Whether the document's structure and text are there to read. */
         public boolean readable() {
             return this == READY || this == PARTIAL;
@@ -113,6 +118,12 @@ public class DocumentProcessing {
             return new Status(phase, 0, null, List.of(), sentence);
         }
     }
+
+    /**
+     * What stands before the {@link Status#sentence} of a job that ended without a
+     * result where it is the reason for something else.
+     */
+    public static final String ENDED = "reading it in the background ";
 
     private final Supplier<DocumentJobService> jobs;
     private final Supplier<IAttachmentStore> store;

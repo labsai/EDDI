@@ -6,8 +6,10 @@ package ai.labs.eddi.modules.llm.tools.impl;
 
 import ai.labs.eddi.engine.attachments.AttachmentSelector;
 import ai.labs.eddi.engine.attachments.ConversationListing;
+import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentTooLargeForMemoryException;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.SelectorText;
+import ai.labs.eddi.engine.attachments.StoredFileProblem;
 import ai.labs.eddi.engine.documents.DocumentParts;
 import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.documents.DocumentStructureService;
@@ -261,7 +263,7 @@ public class DocumentTools {
         try {
             manifest = structure.manifest(root.rootRef(), memory.getConversationId(), split, false, ReadTime.of(memory));
         } catch (SelectorException e) {
-            return "Could not describe '" + root.displayName() + "': " + StringUtilities.endSentence(e.getMessage());
+            return "Could not describe '" + root.displayName() + "': " + reason(root, e);
         } catch (RuntimeException e) {
             LOGGER.warnf("describeDocument failed in conversation '%s': %s", LogSanitizer.sanitize(memory.getConversationId()),
                     e.getClass().getSimpleName());
@@ -305,12 +307,16 @@ public class DocumentTools {
             // The only place a unit becomes pages.
             selector = resolvePart(root, part);
         } catch (SelectorException e) {
+            if (processing != null && tooLargeToLoad(e)) {
+                // The background job reads it, whatever is missing here for the part.
+                return notReadYet(root, part.unit() != null ? "its units are not known yet" : "those pages have not been read yet");
+            }
             if (largeDocument && e.reason() == SelectorException.Reason.NOT_FOUND) {
                 // The listing found the file, so "not found" here is the file being too
                 // large to open: its units are known once the background job has read it.
                 return notReadYet(root, "its units are not known yet");
             }
-            return "Could not read " + echo(requested) + " of '" + root.displayName() + "': " + StringUtilities.endSentence(e.getMessage());
+            return "Could not read " + echo(requested) + " of '" + root.displayName() + "': " + reason(root, e);
         } catch (RuntimeException e) {
             LOGGER.warnf("readDocumentUnit could not resolve a part in conversation '%s': %s", LogSanitizer.sanitize(conversationId),
                     e.getClass().getSimpleName());
@@ -347,10 +353,10 @@ public class DocumentTools {
                 // Reading order, as the part form's blocks give the same pages.
                 text = textExtractor.extractPdfTextInReadingOrder(bytes, range.from(), range.to(), maxChars);
             }
-        } catch (IAttachmentStore.AttachmentStoreException e) {
+        } catch (IAttachmentStore.AttachmentStoreException | RuntimeException e) {
             LOGGER.debugf("readDocumentUnit could not load a file in conversation '%s': %s", LogSanitizer.sanitize(conversationId),
                     e.getClass().getSimpleName());
-            return "Could not read '" + root.displayName() + "': the file is not available.";
+            return "Could not read '" + root.displayName() + "': " + notAvailable(root, e);
         } catch (AttachmentExtractionException e) {
             return "Could not extract text from " + pagesText(range) + " of '" + root.displayName() + "': " + e.getMessage();
         }
@@ -452,7 +458,7 @@ public class DocumentTools {
                     // The only place a unit becomes pages.
                     pages = structure.resolve(root.rootRef(), conversationId, part.unit(), null, null, split, ReadTime.of(memory)).pages();
                 } catch (SelectorException e) {
-                    return "Could not search " + part.unit() + " of '" + root.displayName() + "': " + StringUtilities.endSentence(e.getMessage());
+                    return "Could not search " + part.unit() + " of '" + root.displayName() + "': " + reason(root, e);
                 } catch (RuntimeException e) {
                     LOGGER.warnf("searchDocument could not resolve a unit in conversation '%s': %s", LogSanitizer.sanitize(conversationId),
                             e.getClass().getSimpleName());
@@ -504,7 +510,7 @@ public class DocumentTools {
         } catch (IAttachmentStore.AttachmentStoreException | RuntimeException e) {
             LOGGER.debugf("searchDocument could not list a file's text in conversation '%s': %s", LogSanitizer.sanitize(conversationId),
                     e.getClass().getSimpleName());
-            return "Could not search '" + root.displayName() + "': the file is not available.";
+            return "Could not search '" + root.displayName() + "': " + notAvailable(root, e);
         }
         Integer pageCount = recordedPageCount(root);
         Integer overlong = null;
@@ -523,7 +529,7 @@ public class DocumentTools {
                 }
                 result = search.searchStored(store, root.rootRef(), conversationId, query, within, maxScanBytes, limit, labels);
                 if (processing != null) {
-                    Status status = processing.status(root.rootRef());
+                    Status status = statusOrNewRequest(root);
                     if (!coversAll(result, within, pageCount) || shownAfterASearch(status.phase())) {
                         recordStatus(root, status);
                         processingNote = status.sentence();
@@ -545,10 +551,10 @@ public class DocumentTools {
                 pageCount = inline.pageCount();
                 overlong = inline.overlong();
             }
-        } catch (IAttachmentStore.AttachmentStoreException e) {
+        } catch (IAttachmentStore.AttachmentStoreException | RuntimeException e) {
             LOGGER.debugf("searchDocument could not read a file in conversation '%s': %s", LogSanitizer.sanitize(conversationId),
                     e.getClass().getSimpleName());
-            return "Could not search '" + root.displayName() + "': the file is not available.";
+            return "Could not search '" + root.displayName() + "': " + notAvailable(root, e);
         }
         return renderSearch(root.displayName(), result, within, pageCount, processingNote, overlong);
     }
@@ -596,7 +602,7 @@ public class DocumentTools {
             try {
                 pageCount = structure.manifest(root.rootRef(), conversationId, split, false, ReadTime.of(memory)).pageCount();
             } catch (SelectorException e) {
-                return Inline.refused(null, "Could not search '" + root.displayName() + "': " + StringUtilities.endSentence(e.getMessage()));
+                return Inline.refused(null, "Could not search '" + root.displayName() + "': " + reason(root, e));
             } catch (RuntimeException e) {
                 LOGGER.warnf("searchDocument failed in conversation '%s': %s", LogSanitizer.sanitize(conversationId),
                         e.getClass().getSimpleName());
@@ -642,7 +648,7 @@ public class DocumentTools {
                 coveredTo = first;
             }
         } catch (SelectorException e) {
-            return Inline.refused(pageCount, "Could not search '" + root.displayName() + "': " + StringUtilities.endSentence(e.getMessage()));
+            return Inline.refused(pageCount, "Could not search '" + root.displayName() + "': " + reason(root, e));
         } catch (RuntimeException e) {
             LOGGER.warnf("searchDocument failed in conversation '%s': %s", LogSanitizer.sanitize(conversationId), e.getClass().getSimpleName());
             return Inline.refused(pageCount, "Could not search '" + root.displayName() + "': the document could not be read.");
@@ -684,6 +690,54 @@ public class DocumentTools {
     private static boolean shownAfterASearch(DocumentProcessing.Phase phase) {
         return phase != DocumentProcessing.Phase.READY && phase != DocumentProcessing.Phase.NOT_STARTED
                 && phase != DocumentProcessing.Phase.UNAVAILABLE;
+    }
+
+    /**
+     * Where the background job stands. Only a request can run a failed job again,
+     * so one is made for it; what is known stays when the request cannot be
+     * answered.
+     */
+    private Status statusOrNewRequest(ConversationListing.Entry root) {
+        Status status = processing.status(root.rootRef());
+        if (status.phase() != DocumentProcessing.Phase.FAILED) {
+            return status;
+        }
+        Status asked = processing.request(root.rootRef(), memory.getConversationId(), memory.getUserId());
+        return asked.phase() != DocumentProcessing.Phase.UNAVAILABLE ? asked : status;
+    }
+
+    /**
+     * Why a part of {@code root} could not be read, as a sentence. A file too large
+     * to load is read by a background job: when that ended without a result, its
+     * reason is the one that counts, not the size.
+     */
+    String reason(ConversationListing.Entry root, SelectorException e) {
+        String ended = tooLargeToLoad(e) ? endedJob(root) : null;
+        return StringUtilities.endSentence(ended != null ? ended : e.getMessage());
+    }
+
+    /**
+     * Why the store did not hand out the bytes, as a sentence: "not available" for
+     * a file that is not there or not this conversation's, alike.
+     */
+    private String notAvailable(ConversationListing.Entry root, Exception e) {
+        if (e instanceof AttachmentTooLargeForMemoryException tooLarge) {
+            String ended = endedJob(root);
+            return StringUtilities.endSentence(ended != null
+                    ? ended
+                    : "the file is too large to load: %d bytes, limit %d".formatted(tooLarge.getSizeBytes(), tooLarge.getLimitBytes()));
+        }
+        return StringUtilities.endSentence(StoredFileProblem.orThrow(e).map(StoredFileProblem::sentence).orElse("the file is not available"));
+    }
+
+    private static boolean tooLargeToLoad(SelectorException e) {
+        return e.getCause() instanceof AttachmentTooLargeForMemoryException;
+    }
+
+    /** What a job that ended without a result says, or {@code null}. */
+    private String endedJob(ConversationListing.Entry root) {
+        Status status = processing != null ? processing.status(root.rootRef()) : null;
+        return status != null && status.phase().failed() ? DocumentProcessing.ENDED + status.sentence() : null;
     }
 
     /** Whether a document is read as a large one by this task. */
@@ -940,14 +994,14 @@ public class DocumentTools {
         try {
             manifest = structure.availableManifest(root.rootRef(), conversationId, split);
         } catch (SelectorException e) {
-            return "Could not describe '" + root.displayName() + "': " + StringUtilities.endSentence(e.getMessage());
+            return "Could not describe '" + root.displayName() + "': " + reason(root, e);
         } catch (RuntimeException e) {
             LOGGER.warnf("describeDocument failed in conversation '%s': %s", LogSanitizer.sanitize(conversationId),
                     e.getClass().getSimpleName());
             return "Could not describe '" + root.displayName() + "': the document could not be read.";
         }
         if (manifest.isPresent()) {
-            Status status = processing.status(root.rootRef());
+            Status status = statusOrNewRequest(root);
             recordStatus(root, status);
             return render(root.displayName(), manifest.get()) + "\nProcessing: " + status.sentence();
         }

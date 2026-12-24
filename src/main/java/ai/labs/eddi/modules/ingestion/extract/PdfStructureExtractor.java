@@ -616,20 +616,22 @@ public class PdfStructureExtractor {
      * megabytes does not cost the others. Each is named instead. The budget is the
      * same as for any read, and both reads together have one read's time.
      *
-     * @throws TooMuchToDecodeException
-     *             {@code failure} itself when it is not the pages' programs, or
+     * @throws PagesTooLargeException
      *             when no page would be left
+     * @throws TooMuchToDecodeException
+     *             {@code failure} itself when it is not the pages' programs
      */
     private BlockRead readWithoutHeavyPages(byte[] pdf, DocumentUnit unit, BlockOptions options, ExtractionLimits bounds, Instant end,
                                             TooMuchToDecodeException failure) {
         int last = (int) Math.min(unit.lastPage(), (long) unit.firstPage() + bounds.maxParts() - 1);
-        Map<Integer, Long> heavy = last == unit.firstPage()
-                ? Map.of()
-                : guarded(pdf, bounds.withMaxDuration(left(end, failure)), false,
-                        (document, pageNumbers, deadline) -> heavyPages(document, unit.firstPage(), Math.min(last, pageNumbers.size()),
-                                bounds.maxDecodedBytes(), deadline));
-        if (heavy.isEmpty() || heavy.size() > last - unit.firstPage()) {
+        Map<Integer, Long> heavy = guarded(pdf, bounds.withMaxDuration(left(end, failure)), false,
+                (document, pageNumbers, deadline) -> heavyPages(document, unit.firstPage(), Math.min(last, pageNumbers.size()),
+                        bounds.maxDecodedBytes(), deadline));
+        if (heavy.isEmpty()) {
             throw failure;
+        }
+        if (heavy.size() > last - unit.firstPage()) {
+            throw new PagesTooLargeException(heavy.size(), bounds.maxDecodedBytes(), failure);
         }
         LOGGER.infof("%d of %d pages of a stored PDF are left out of a read: their programs expand to too much", heavy.size(),
                 last - unit.firstPage() + 1);
@@ -698,6 +700,17 @@ public class PdfStructureExtractor {
         long size = PdfPageDamage.programSize(page, max, deadline);
         requireBefore(deadline);
         return size;
+    }
+
+    /**
+     * What the pages asked for draw is alone more than one read may take: neither
+     * splitting the file nor leaving out its attachments helps.
+     */
+    public static final class PagesTooLargeException extends UnreadableDocumentException {
+        PagesTooLargeException(int pages, long maxBytes, Throwable cause) {
+            super((pages == 1 ? "this page needs" : "these pages need") + " more memory to read than is allowed (" + maxBytes / (1024 * 1024)
+                    + " MB)", cause);
+        }
     }
 
     /** The decode budget of a read is spent. */
