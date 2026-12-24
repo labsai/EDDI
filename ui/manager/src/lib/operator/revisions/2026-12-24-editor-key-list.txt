@@ -1,0 +1,1 @@
+Knows where an editor finds the names of stored keys, and what "Ask an administrator" beside a key means.

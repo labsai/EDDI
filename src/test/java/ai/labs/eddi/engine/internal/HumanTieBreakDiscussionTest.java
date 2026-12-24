@@ -187,7 +187,7 @@ class HumanTieBreakDiscussionTest {
         var json = new JsonSerialization(SerializationCustomizer.configureObjectMapper(new ObjectMapper(), false));
         var gc = new GroupConversation();
         gc.setId("gc-rt");
-        gc.setSchemaVersion(GroupConversation.CURRENT_SCHEMA_VERSION);
+        gc.setSchemaVersion(GroupConversation.UNGATED_SCHEMA_VERSION);
         gc.setResumePoint(new GroupConversation.ResumePoint(2, 0, -1, GroupConversation.RESUME_KIND_TIE_BREAK));
         gc.setPendingHumanInput(new GroupConversation.PendingHumanInput(DECIDER, "Founder", 2, 0, -1, TranscriptEntryType.HUMAN_INPUT.name(),
                 "Choose", "SKIP_TURN", Instant.now(), HumanRequestDetail.tieBreak(List.of("A", "B"), 5, "MODERATOR_DECIDES")));

@@ -127,7 +127,8 @@ export function DiscussionInput({ onSubmit, isLoading, disabled, mode = "new", d
       );
       return;
     }
-    if (question.trim() && !isLoading && !disabled && !sending) {
+    // Not while a picked file is still being read: it would be left behind.
+    if (question.trim() && !isLoading && !disabled && !sending && !isStaging) {
       const files = attachmentRefs();
       // Called with one argument when there is nothing to attach, rather than
       // with an explicit `undefined` — the question-only call is the overwhelming
@@ -273,7 +274,7 @@ export function DiscussionInput({ onSubmit, isLoading, disabled, mode = "new", d
         </div>
         <Button
           type="submit"
-          disabled={!question.trim() || isLoading || disabled || sending || questionTooLong}
+          disabled={!question.trim() || isLoading || disabled || sending || isStaging || questionTooLong}
           className="shrink-0"
           data-testid="start-discussion-btn"
         >
@@ -357,7 +358,7 @@ export function DiscussionInput({ onSubmit, isLoading, disabled, mode = "new", d
             </Button>
             <Button
               onClick={() => handleSubmit()}
-              disabled={!question.trim() || isLoading || disabled || sending || questionTooLong}
+              disabled={!question.trim() || isLoading || disabled || sending || isStaging || questionTooLong}
             >
               {isLoading ? (
                 <Loader2 className="h-4 w-4 animate-spin me-1" />

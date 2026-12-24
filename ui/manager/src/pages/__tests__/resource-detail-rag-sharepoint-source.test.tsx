@@ -192,4 +192,62 @@ describe("RAG SharePoint source", () => {
     expect(await screen.findByTestId("ingestion-source-0-sitemap-urls")).toBeInTheDocument();
     expect(screen.queryByTestId("alert-dialog-confirm")).not.toBeInTheDocument();
   });
+
+  describe("folder scope and the owner's own OneDrive", () => {
+    const serve = (config: unknown) =>
+      server.use(
+        http.get("*/ragstore/rags/:id", ({ request }) => {
+          if (new URL(request.url).searchParams.get("includePreviousVersions")) return;
+          return HttpResponse.json(config as Record<string, unknown>);
+        }),
+      );
+    const save = async (user: ReturnType<typeof userEvent.setup>) => user.click(screen.getByTestId("save-btn"));
+
+    it("saves folders to read and to leave out, and drops 'start from now', which the server refuses with them", async () => {
+      const user = userEvent.setup();
+      serve({
+        ...SHAREPOINT_SOURCE_CONFIG,
+        sources: [
+          {
+            ...SHAREPOINT_SOURCE_CONFIG.sources[0],
+            microsoft365Files: { ...SHAREPOINT_SOURCE_CONFIG.sources[0]!.microsoft365Files, startFromLatest: true },
+          },
+        ],
+      });
+      const capture = captureSave();
+      renderRagPage();
+      await openTheSource(user);
+
+      expect(screen.queryByTestId("ingestion-source-0-drive-scope-browse")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("ingestion-source-0-own-drive")).not.toBeInTheDocument();
+      await user.type(input("ingestion-source-0-drive-scope-path"), "Policies/HR");
+      await user.click(screen.getByTestId("ingestion-source-0-drive-scope-add-include"));
+      await user.type(input("ingestion-source-0-drive-scope-path"), "Policies/HR/Old");
+      await user.click(screen.getByTestId("ingestion-source-0-drive-scope-add-exclude"));
+      expect(input("ingestion-source-0-start-from-latest").disabled).toBe(true);
+      await save(user);
+
+      await waitFor(() => expect(capture.saved).toBeDefined());
+      const saved = capture.saved!.sources![0]!.microsoft365Files!;
+      expect(saved.folders).toEqual([{ path: "Policies/HR" }]);
+      expect(saved.excludeFolders).toEqual([{ path: "Policies/HR/Old" }]);
+      expect(saved.startFromLatest).toBeUndefined();
+    });
+
+    it("a personal knowledge base can read the owner's own OneDrive, without a library's fields", async () => {
+      const user = userEvent.setup();
+      serve({ ...SHAREPOINT_SOURCE_CONFIG, audience: "OWNER", owner: "alice" });
+      const capture = captureSave();
+      renderRagPage();
+      await openTheSource(user);
+
+      expect(screen.getByTestId("rag-owner-only")).toBeInTheDocument();
+      await user.click(screen.getByTestId("ingestion-source-0-own-drive"));
+      expect(screen.queryByTestId("ingestion-source-0-sharepoint-site")).not.toBeInTheDocument();
+      await save(user);
+
+      await waitFor(() => expect(capture.saved).toBeDefined());
+      expect(capture.saved!.sources![0]!.microsoft365Files).toEqual({ connection: "graph-app", drive: "me" });
+    });
+  });
 });

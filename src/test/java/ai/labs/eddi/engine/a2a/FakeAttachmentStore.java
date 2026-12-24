@@ -17,6 +17,7 @@ import java.io.InputStream;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -303,12 +304,42 @@ final class FakeAttachmentStore implements IAttachmentStore {
     }
 
     @Override
+    public boolean deleteLibraryDocumentSavedBy(String ownerKey, String storageRef, Instant savedNotAfter) {
+        throw new UnsupportedOperationException("not used by the inbound A2A tests");
+    }
+
+    @Override
     public boolean deleteLibraryDocument(String ownerKey, String storageRef) {
         throw new UnsupportedOperationException("not used by the inbound A2A tests");
     }
 
     @Override
     public List<LibraryEntry> expired(Instant now, int offset, int limit) {
+        throw new UnsupportedOperationException("not used by the inbound A2A tests");
+    }
+
+    @Override
+    public List<LibraryEntry> expiredOfTeam(String ownerKey, int teamRetentionDays, Instant now, int offset, int limit) {
+        throw new UnsupportedOperationException("not used by the inbound A2A tests");
+    }
+
+    @Override
+    public List<LibraryEntry> teamDocumentsContributedBy(String contributor, int offset, int limit) {
+        throw new UnsupportedOperationException("not used by the inbound A2A tests");
+    }
+
+    @Override
+    public long pseudonymizeTeamReferences(String userId, String pseudonym, boolean contributions) {
+        throw new UnsupportedOperationException("not used by the inbound A2A tests");
+    }
+
+    @Override
+    public long revokeTeamGrants(String conversationId, Collection<String> keptOwnerKeys) {
+        throw new UnsupportedOperationException("not used by the inbound A2A tests");
+    }
+
+    @Override
+    public long revokeGrantsOfTeam(String ownerKey) {
         throw new UnsupportedOperationException("not used by the inbound A2A tests");
     }
 
@@ -325,5 +356,10 @@ final class FakeAttachmentStore implements IAttachmentStore {
     @Override
     public InputStream openLibraryRange(String ownerKey, String storageRef, long offset, long length) {
         throw new UnsupportedOperationException("not used by the inbound A2A tests");
+    }
+
+    @Override
+    public Optional<LibraryEntry> teamDocument(String storageRef) {
+        throw new UnsupportedOperationException();
     }
 }

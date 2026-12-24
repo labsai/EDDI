@@ -3,7 +3,7 @@ import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
 import { ThemeProvider } from "@eddi/ui";
 import { AppToaster } from "./app-toaster";
 import { AuthProvider, type AuthApp } from "../auth/auth-provider";
-import { GrantRequiredDialogHost } from "../secrets/grant-required-dialog";
+import { GrantRequiredDialogHost } from "../secrets/grant-required-host";
 import { EndMemberConversationsPromptSlot } from "../groups/end-member-conversations-slot";
 
 /**

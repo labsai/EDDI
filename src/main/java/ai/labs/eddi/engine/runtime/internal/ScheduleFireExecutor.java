@@ -789,7 +789,7 @@ public class ScheduleFireExecutor {
         String conversationId = (String) md.get(ConversationContinuations.METADATA_CONVERSATION_ID_KEY);
         Duration timeout = fireTimeout != null ? fireTimeout : DEFAULT_FIRE_TIMEOUT;
         ContinuationFireHandler.Result result = continuationFireHandler != null
-                ? continuationFireHandler.fire(md, schedule.getUserId(), schedule.getMessage(), timeout)
+                ? continuationFireHandler.fire(md, schedule.getId(), schedule.getUserId(), schedule.getMessage(), timeout)
                 : new ContinuationFireHandler.Result(ScheduleConfiguration.FireStatus.FAILED.name(), "continuations are not available");
         // The handler re-asserts an interrupt it caught; park it across the fire-log
         // write (a set flag can fail the store's connection checkout), as fire() does.

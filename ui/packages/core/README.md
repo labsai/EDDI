@@ -116,10 +116,18 @@ Each rule names the test that pins it.
   Omit `fileName` when empty — the extractor backfills the stored name only when the
   key is **absent** (`getFileName() == null`); `""` is a String and suppresses the
   fallback. (`attachments.test.ts`)
-- **The per-turn cap of 5 is a default, not a contract** —
-  `eddi.attachments.max-per-turn` is a `@ConfigProperty` and no endpoint exposes the
-  effective value. Same for the 20 MiB upload / 10 MiB forward caps. Do not write
-  client code that treats any of them as fixed truth.
+- **The 20 MiB file limit and the cap of 5 files per turn are defaults, not a
+  contract** — `GET /conversations/attachment-limits` reports the operator's values
+  and `currentAttachmentLimits()` holds them (`loadAttachmentLimits`; the defaults
+  until the server answers, and for a server without the endpoint). The 10 MiB
+  forward cap is not reported: read `forwardableInline` instead.
+  (`attachment-limits.test.ts`)
+- **An upload whose bytes have all arrived is stored even when the client aborts.**
+  `xhrUpload` therefore lets it finish: check the signal when it resolves and delete
+  the file. A download by link cannot be stopped at all; the same applies.
+- **A large document is read after its upload answered.** `processingState` is on the
+  201 only for a large upload; `watchDocument` polls `…/{storageRef}/structure` until
+  the reading ends. The `attachment_progress` event exists only inside a turn.
 - **Upload cap ≠ forward cap.** A file in between is stored, returns 201, and is
   skipped at forward time — but the model is **not** left unaware: the forwarder
   substitutes a text note (`AttachmentForwarder` → `TextContent.from(...)`) saying

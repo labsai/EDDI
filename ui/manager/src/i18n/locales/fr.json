@@ -1208,7 +1208,51 @@
     "switchToLatest": "Passer à la plus récente",
     "mcpServerUrlHint": "L'adresse du serveur MCP, commençant par http:// ou https://. Sans elle, une configuration MCP ne peut pas être créée.",
     "oldVersionReadOnly": "Une version plus ancienne ne peut pas être modifiée : passez à la plus récente pour modifier.",
-    "newerVersionWhileEditing": "Une version plus récente a été enregistrée entre-temps, ces modifications ne peuvent donc pas être enregistrées par-dessus : abandonnez-les pour passer à la plus récente."
+    "newerVersionWhileEditing": "Une version plus récente a été enregistrée entre-temps, ces modifications ne peuvent donc pas être enregistrées par-dessus : abandonnez-les pour passer à la plus récente.",
+    "ragOwnerOnly": "Moi seul peux en obtenir des réponses",
+    "ragOwnerOnlyHint": "Nécessaire pour lire votre propre OneDrive. Ce choix est définitif."
+  },
+  "changeHistory": {
+    "title": "Historique des modifications",
+    "subtitle": "Qui a modifié cet élément, quand et pourquoi",
+    "forbidden": "Vous n'avez pas accès à l'historique des modifications.",
+    "unavailable": "Ce serveur {{productName}} ne propose pas d'historique des modifications.",
+    "loadError": "L'historique des modifications n'a pas pu être chargé.",
+    "empty": "Aucune modification enregistrée. {{productName}} enregistre les modifications depuis la version 6.8 du serveur ; les versions écrites auparavant n'ont pas d'entrée.",
+    "redacted": "Les raisons et les détails sont visibles par les personnes autorisées à modifier cet élément.",
+    "showOlder": "Afficher les modifications plus anciennes",
+    "startsLate": "Les versions antérieures à v{{version}} n'ont pas d'entrée : elles ont été écrites avant que {{productName}} n'enregistre les modifications.",
+    "openVersion": "Ouvrir la version {{version}}",
+    "shown": "Affichée actuellement",
+    "noReason": "Aucune raison indiquée",
+    "client": "Effectué avec : {{client}}",
+    "restoredFrom": "Restaure v{{version}}",
+    "compatible": "Marquée comme compatible avec les conversations existantes",
+    "actor": {
+      "system": "{{productName}} lui-même",
+      "anonymous": "Anonyme (connexion désactivée)",
+      "unknown": "Personne inconnue"
+    },
+    "kind": {
+      "CREATE": "Créé",
+      "UPDATE": "Modifié",
+      "DELETE": "Supprimé",
+      "DELETE_PERMANENT": "Supprimé définitivement",
+      "RENAME": "Renommé",
+      "SHARING": "Partage modifié",
+      "IMPORT": "Importé",
+      "SYNC": "Synchronisé",
+      "ROLLBACK": "Annulé"
+    },
+    "origin": {
+      "API": "API",
+      "MCP": "Outil MCP",
+      "CASCADE": "Cascade de l'agent",
+      "IMPORT": "Importation",
+      "SYNC": "Synchronisation",
+      "AGENT": "Agent",
+      "SYSTEM": "Système"
+    }
   },
   "editor": {
     "compare": "Comparer",
@@ -2509,6 +2553,23 @@
     "grantHostsConflictReload": "Recommencer à partir des hôtes actuels"
   },
   "audit": {
+    "checkpoints": {
+      "title": "Points de contrôle signés",
+      "on": "Activé",
+      "off": "Désactivé",
+      "loadError": "L'état des points de contrôle n'a pas pu être chargé.",
+      "offHint": "Aucun nouveau point de contrôle n'est écrit. Grâce à eux, toute personne détenant la clé publique peut vérifier que les entrées du registre couvertes par un point de contrôle n'ont été ni supprimées ni remplacées. Cela ne prouve pas le contenu d'une entrée, et la suppression des points de contrôle les plus récents n'est détectée que si vous en conservez une copie en dehors de ce déploiement. Un opérateur les active avec {{property}}.",
+      "latest": "Dernier point de contrôle : #{{number}}, {{time}}. Entrées couvertes : {{entries}}.",
+      "none": "Aucun point de contrôle n'a encore été écrit.",
+      "interval": "Intervalle : {{interval}}. Un point de contrôle est écrit lorsqu'il y a de nouvelles entrées.",
+      "notPublished": "Non publiés : les points de contrôle n'existent que dans la base de données de ce déploiement, la suppression des plus récents passerait donc inaperçue.",
+      "sinkProblem": "Échec de la publication le {{time}} : {{problem}}",
+      "sinkNothing": "Rien n'a encore été transmis",
+      "sinkBehind": "Transmis jusqu'au #{{number}} ; le plus récent est le #{{newest}}",
+      "sinkOk": "Fonctionne. #{{number}} transmis le {{time}}",
+      "sinkLog": "Journal",
+      "sinkWebhook": "Webhook"
+    },
     "title": "Journal d’audit",
     "description": "Parcourir le registre d'audit immuable pour la conformité et le débogage.",
     "byConversation": "Par conversation",
@@ -2951,7 +3012,8 @@
         "more": "Afficher plus de dossiers",
         "expand": "Afficher les sous-dossiers de {{folder}}",
         "included": "Lu",
-        "isExcluded": "Exclu"
+        "isExcluded": "Exclu",
+        "pathHint": "Le chemin part de la racine, un nom de dossier par niveau. Tout le contenu d'un dossier exclu est ignoré, même à l'intérieur d'un dossier à lire."
       },
       "driveFormats": "Formats",
       "driveFormatsHint": "Séparés par des virgules. Vide lit tous les formats : {{formats}}",
@@ -3038,7 +3100,10 @@
       "resetCursorDone": "La prochaine exécution liste de nouveau la bibliothèque. Un fichier supprimé entre-temps n'est retiré qu'une fois qu'une exécution a listé toute la bibliothèque en un seul passage et que le fichier a manqué pendant le nombre d'exécutions configuré.",
       "resetCursorTitle": "Lister toute la bibliothèque à la prochaine exécution ?",
       "resetCursorDescription": "Les exécutions ne lisent normalement que ce qui a changé. Utilisez ceci si le flux de modifications a pu manquer quelque chose : la prochaine exécution relit chaque fichier et ne réintègre que ce qui a changé. Un fichier supprimé n'est retiré qu'une fois qu'une exécution a listé toute la bibliothèque en un seul passage (une exécution arrêtée par sa limite de fichiers ne l'a pas fait) et que le fichier a manqué pendant le nombre d'exécutions configuré.",
-      "resetCursorConfirm": "Réinitialiser"
+      "resetCursorConfirm": "Réinitialiser",
+      "ownDrive": "Mon OneDrive",
+      "ownDriveHint": "Lire votre propre OneDrive au lieu d'une bibliothèque SharePoint",
+      "ownDriveConnectionHint": "Une connexion par utilisateur avec Files.Read à laquelle vous avez lié votre compte"
     },
     "media": {
       "title": "Médias",
@@ -3264,7 +3329,8 @@
     "reembedProvider": "le fournisseur d’embeddings",
     "reembedModel": "le modèle d’embeddings",
     "reembedDimension": "la dimension des vecteurs",
-    "reembedChunking": "les paramètres de découpage"
+    "reembedChunking": "les paramètres de découpage",
+    "ownerOnly": "Personnelle : seul son propriétaire en obtient des réponses, et jamais dans une conversation de groupe."
   },
   "onboarding": {
     "welcome": {
@@ -4693,6 +4759,7 @@
     "groupConversationsDeleted": "Conversations de groupe supprimées",
     "sharedArtifactsDeleted": "Artefacts partagés supprimés",
     "schedulesDeleted": "Planifications supprimées",
+    "teamDocumentsDeleted": "Documents d’équipe supprimés",
     "conversationsTruncated_one": "Les conversations ont été plafonnées — l’utilisateur en a {{count}} au total.",
     "conversationsTruncated_other": "Les conversations ont été plafonnées — l’utilisateur en a {{count}} au total.",
     "failedConversations_one": "{{count}} conversation n’a pas pu être lue et est absente du paquet.",
@@ -4715,6 +4782,9 @@
     "noDataFoundToast": "Aucune donnée trouvée pour cet identifiant utilisateur – rien n'a été supprimé.",
     "noDataFoundTitle": "Aucune donnée trouvée pour cet identifiant utilisateur",
     "noDataFoundBody": "Rien n'a été supprimé pour « {{userId}} ». Vérifiez l'identifiant (faute de frappe ?) puis réessayez.",
+    "reviewTitle": "Des documents restent à vérifier",
+    "reviewBody": "Ces documents ont été conservés et peuvent encore contenir des données de cet utilisateur. Vérifiez chacun d'eux avant de déclarer l'effacement effectué.",
+    "reviewToast": "Effacement terminé, mais les documents conservés restent à vérifier.",
     "confirmTypeLabel": "Saisissez l'identifiant utilisateur « {{userId}} » pour confirmer"
   },
   "mockBanner": {
@@ -5263,6 +5333,13 @@
     }
   },
   "groupWorkspace": {
+    "parkedRuns": {
+      "title": "Exécutions mises de côté, en attente d'une personne",
+      "hint": "De nouvelles exécutions démarrent entre-temps. Chacune de celles-ci garde ses tâches jusqu'à ce que quelqu'un décide.",
+      "since": "depuis {{date}}",
+      "tasks": "Tâches : {{names}}",
+      "open": "Ouvrir la discussion"
+    },
     "addCadence": "Ajouter une cadence",
     "addTask": "Ajouter une tâche",
     "backToGroup": "Retour au groupe",
@@ -7592,7 +7669,7 @@
     "maxConcurrentJobs": "Traitements simultanés",
     "allowExternalShare": "Autoriser les fichiers à quitter ce déploiement",
     "shareHint": "Un agent peut alors envoyer un fichier de l’équipe à un autre système, par exemple dans un appel d’API. Sinon, le fichier est refusé.",
-    "retentionHint": "Compté depuis la dernière ouverture. Cette version ne supprime pas encore automatiquement les documents d’équipe.",
+    "retentionHint": "Compté depuis la dernière ouverture. Les documents non ouverts depuis plus longtemps sont supprimés définitivement.",
     "shareOperatorOff": "L’opérateur ne l’autorise pas ; ce réglage est donc sans effet.",
     "saved": "Limites enregistrées",
     "conflict": "Non enregistré : quelqu’un d’autre a modifié ces valeurs pendant que vous les éditiez. Vos saisies sont toujours dans le formulaire ; enregistrez à nouveau pour les appliquer.",

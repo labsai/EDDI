@@ -23,6 +23,8 @@ import ai.labs.eddi.configs.output.IRestOutputStore;
 import ai.labs.eddi.configs.parser.IRestParserStore;
 import ai.labs.eddi.configs.propertysetter.IRestPropertySetterStore;
 import ai.labs.eddi.configs.rag.IRestRagStore;
+import ai.labs.eddi.configs.rag.model.RagConfiguration;
+import ai.labs.eddi.configs.rag.rest.KnowledgeBaseOwnerGuard;
 import ai.labs.eddi.configs.rules.IRestRuleSetStore;
 import ai.labs.eddi.configs.snippets.IRestPromptSnippetStore;
 import ai.labs.eddi.configs.snippets.model.PromptSnippet;
@@ -87,6 +89,17 @@ import java.util.*;
  */
 @ApplicationScoped
 public class StructuralMatcher {
+
+    /**
+     * Leaves out what only the owner of a knowledge base with audience
+     * {@code OWNER} may see.
+     */
+    private KnowledgeBaseOwnerGuard ownerGuard = new KnowledgeBaseOwnerGuard();
+
+    @Inject
+    void useOwnerGuard(KnowledgeBaseOwnerGuard guard) {
+        this.ownerGuard = guard;
+    }
 
     private static final Logger LOGGER = Logger.getLogger(StructuralMatcher.class);
 
@@ -827,11 +840,17 @@ public class StructuralMatcher {
                     ? mcpCallsStore.readUnredacted(id, version)
                     : restInterfaceFactory.get(IRestMcpCallsStore.class).readMcpCalls(id, version);
             case "ai.labs.rag" -> ragStore != null
-                    ? ragStore.readUnredacted(id, version)
+                    ? hiddenFromOthers(ragStore.readUnredacted(id, version))
                     : restInterfaceFactory.get(IRestRagStore.class).readRag(id, version);
             default -> throw new IllegalStateException(
                     "No typed store read is registered for extension type " + authority);
         };
+    }
+
+    /** A preview shows the caller what it compares. */
+    private RagConfiguration hiddenFromOthers(RagConfiguration knowledgeBase) {
+        ownerGuard.hideFromOthers(knowledgeBase);
+        return knowledgeBase;
     }
 
     private String readTargetSnippetJson(String snippetId, int version) {

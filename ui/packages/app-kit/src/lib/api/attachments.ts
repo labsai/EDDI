@@ -1,3 +1,11 @@
+import {
+  attachmentSizeProblem,
+  currentAttachmentLimits,
+  PROGRESS_MIN_BYTES,
+  xhrUpload,
+  type DocumentStatus,
+  type ReadingDocument,
+} from "@eddi/core";
 import { api, ApiClientError } from "../api-client";
 import { seg } from "./path-segment";
 
@@ -10,6 +18,9 @@ import { seg } from "./path-segment";
  *   GET    /conversations/{id}/attachments/{storageRef} → download bytes
  *   DELETE /conversations/{id}/attachments/{storageRef} → delete one
  *   DELETE /conversations/{id}/attachments              → delete all (GDPR)
+ *   POST   /conversations/{id}/attachments/from-url     → the server fetches a file from a link
+ *   GET    /conversations/{id}/attachments/{ref}/structure → where the reading of a document stands
+ *   GET    /conversations/attachment-limits             → the operator's limits
  *
  * Uploaded files are forwarded to the (vision-capable) LLM on a later turn by
  * setting an `attachment_*` context key — see {@link buildAttachmentContext}.
@@ -21,13 +32,6 @@ import { seg } from "./path-segment";
 // ==================== Constants ====================
 
 /**
- * Largest file the backend accepts on upload
- * (`eddi.attachments.max-size-bytes`, default 20 MiB). Validated client-side so
- * oversized files fail fast without a round-trip.
- */
-export const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024;
-
-/**
  * Largest file the backend will inline into an LLM message
  * (`eddi.attachments.max-forward-bytes`, default 10 MiB). Files above this are
  * still stored and downloadable, but won't be "seen" by the model inline —
@@ -35,12 +39,7 @@ export const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024;
  */
 export const MAX_FORWARD_BYTES = 10 * 1024 * 1024;
 
-/**
- * Backend per-turn cap on the number of forwarded attachments
- * (`AttachmentContextExtractor.DEFAULT_MAX_ATTACHMENTS_PER_TURN`). Extra
- * attachments are dropped server-side, so we cap the context we build here.
- */
-export const MAX_ATTACHMENTS_PER_TURN = 5;
+export { PROGRESS_MIN_BYTES };
 
 // ==================== Types ====================
 
@@ -56,6 +55,10 @@ export interface AttachmentResult {
    * downloadable but too large to inline into an LLM message.
    */
   forwardableInline?: boolean;
+  /** Where the background reading of a large document stood; only a large upload carries it. */
+  processingState?: string;
+  /** The same in one English sentence. */
+  processingMessage?: string;
 }
 
 /**
@@ -79,6 +82,8 @@ export interface AttachmentRef {
   sizeBytes?: number;
   /** `false` when too large to forward inline (surfaced from the upload result). */
   forwardableInline?: boolean;
+  /** A large document that is read in the background. */
+  reading?: ReadingDocument;
 }
 
 /** A single attachment context entry as consumed by the backend extractor. */
@@ -91,6 +96,10 @@ export interface AttachmentContextEntry {
 export class AttachmentError extends Error {
   status: number;
   code?: string;
+  /** The quota that is full: "conversation" or "user". */
+  quota?: string;
+  /** The server's own sentence, when it sent one (`message` may be a status text). */
+  serverMessage?: string;
   constructor(message: string, status: number, code?: string) {
     super(message);
     this.name = "AttachmentError";
@@ -128,15 +137,17 @@ function normalizeFileName(raw: { fileName?: string; filename?: string }): strin
 /** Parse a backend error body (`{ error, code }`) into an {@link AttachmentError}. */
 async function toAttachmentError(response: Response): Promise<AttachmentError> {
   let message = response.statusText || "Request failed";
-  let code: string | undefined;
+  let body: { error?: string; message?: string; code?: string; quota?: string } | null = null;
   try {
-    const body = await response.json();
-    message = body.error ?? body.message ?? message;
-    code = body.code;
+    body = await response.json();
+    message = body?.error ?? body?.message ?? message;
   } catch {
     // Non-JSON error body — keep the status text.
   }
-  return new AttachmentError(message, response.status, code);
+  const error = new AttachmentError(message, response.status, body?.code);
+  error.quota = body?.quota;
+  error.serverMessage = body?.error ?? body?.message;
+  return error;
 }
 
 /** Code of the {@link AttachmentError} an upload rejects with when its signal aborted it. */
@@ -145,12 +156,6 @@ export const UPLOAD_CANCELLED = "UPLOAD_CANCELLED";
 function cancelledError(): AttachmentError {
   return new AttachmentError("Upload cancelled", 0, UPLOAD_CANCELLED);
 }
-
-/**
- * From this size up a file reports its upload progress. A smaller one is up
- * before a bar could say anything; its chip only says "Uploading…".
- */
-export const PROGRESS_MIN_BYTES = 256 * 1024;
 
 /** {@link uploadAttachment} through XMLHttpRequest, reporting bytes sent. */
 function uploadWithProgress(
@@ -178,41 +183,29 @@ function sendWithProgress(
   onProgress: (fraction: number) => void,
   signal?: AbortSignal,
 ): Promise<AttachmentResult> {
-  return new Promise((resolve, reject) => {
-    if (signal?.aborted) {
-      reject(cancelledError());
-      return;
-    }
-    const xhr = new XMLHttpRequest();
-    signal?.addEventListener("abort", () => xhr.abort(), { once: true });
-    xhr.open("POST", url);
-    for (const [name, value] of Object.entries(api.getAuthHeader() as Record<string, string>)) {
-      xhr.setRequestHeader(name, value);
-    }
-    xhr.upload.onprogress = (e) => {
-      if (e.lengthComputable && e.total > 0) onProgress(Math.min(1, e.loaded / e.total));
-    };
-    xhr.onerror = () => reject(new AttachmentError("Network error: unable to reach server", 0));
-    xhr.onabort = () => reject(cancelledError());
-    xhr.onload = () => {
-      // The same reading of the answer as the fetch path.
-      const response = new Response(xhr.status === 204 ? null : xhr.responseText, {
-        status: xhr.status,
-        statusText: xhr.statusText,
-        headers: { "Content-Type": xhr.getResponseHeader("Content-Type") ?? "application/json" },
-      });
-      if (!response.ok) {
-        void toAttachmentError(response).then(reject, reject);
-        return;
-      }
+  return xhrUpload(onProgress)(url, { method: "POST", headers: api.getAuthHeader(), body: formData, signal }).then(
+    async (response) => {
+      if (!response.ok) throw await toAttachmentError(response);
       onProgress(1);
-      response
-        .json()
-        .then((result: AttachmentResult & { filename?: string }) => resolve({ ...result, fileName: normalizeFileName(result) }))
-        .catch(() => reject(new AttachmentError("Unreadable upload response", xhr.status)));
-    };
-    xhr.send(formData);
-  });
+      return readUploadResult(response);
+    },
+    (error: unknown) => {
+      throw signal?.aborted || (error instanceof Error && error.name === "AbortError")
+        ? cancelledError()
+        : new AttachmentError(error instanceof Error ? error.message : "Network error: unable to reach server", 0);
+    },
+  );
+}
+
+/** The body of a stored upload, whichever way it was sent. */
+async function readUploadResult(response: Response): Promise<AttachmentResult> {
+  let result: AttachmentResult & { filename?: string };
+  try {
+    result = await response.json();
+  } catch {
+    throw new AttachmentError("Unreadable upload response", response.status);
+  }
+  return { ...result, fileName: normalizeFileName(result) };
 }
 
 // ==================== API functions ====================
@@ -237,12 +230,18 @@ export async function uploadAttachment(
    * this, through fetch as before.
    */
   onProgress?: (fraction: number) => void,
-  /** Aborts the request; the promise then rejects with code {@link UPLOAD_CANCELLED}. */
+  /**
+   * Aborts the request; the promise then rejects with code {@link UPLOAD_CANCELLED}.
+   * Once every byte has arrived the file is stored anyway and the promise
+   * resolves: the caller checks its signal and deletes the file. The request of a
+   * small file is always left to finish, because fetch cannot say whether the
+   * server has it already.
+   */
   signal?: AbortSignal,
 ): Promise<AttachmentResult> {
-  if (file.size > MAX_ATTACHMENT_BYTES) {
+  if (attachmentSizeProblem(file)) {
     throw new AttachmentError(
-      `File too large: ${formatBytes(file.size)} (max ${formatBytes(MAX_ATTACHMENT_BYTES)})`,
+      `File too large: ${formatBytes(file.size)} (max ${formatBytes(currentAttachmentLimits().maxSizeBytes)})`,
       400,
       "ATTACHMENT_TOO_LARGE",
     );
@@ -257,19 +256,49 @@ export async function uploadAttachment(
     return uploadWithProgress(`${api.getBaseUrl()}/conversations/${seg(conversationId)}/attachments`, formData, onProgress, signal);
   }
 
+  if (signal?.aborted) throw cancelledError();
+  return sendUpload(`/conversations/${seg(conversationId)}/attachments`, { body: formData });
+}
+
+/**
+ * Have the SERVER fetch a file from a link and store it; the browser never opens
+ * the link. `POST /conversations/{conversationId}/attachments/from-url`.
+ *
+ * Nothing can stop the server once it has begun: a caller that no longer wants
+ * the file deletes it when this resolves.
+ *
+ * @throws {AttachmentError} on a non-2xx response.
+ */
+export async function uploadAttachmentFromUrl(conversationId: string, url: string): Promise<AttachmentResult> {
+  return sendUpload(`/conversations/${seg(conversationId)}/attachments/from-url`, {
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ url }),
+  });
+}
+
+/** The server's effective limits, for `loadAttachmentLimits`. `GET /conversations/attachment-limits`. */
+export async function fetchAttachmentLimits(): Promise<unknown> {
+  const response = await api.authorizedFetch(`${api.getBaseUrl()}/conversations/attachment-limits`);
+  if (!response.ok) throw await toAttachmentError(response);
+  return response.json();
+}
+
+/**
+ * Where the background reading of a stored document stands.
+ * `GET /conversations/{conversationId}/attachments/{storageRef}/structure`.
+ */
+export async function getDocumentStatus(conversationId: string, storageRef: string): Promise<DocumentStatus> {
+  const response = await api.authorizedFetch(`${getAttachmentDownloadUrl(conversationId, storageRef)}/structure`);
+  if (!response.ok) throw await toAttachmentError(response);
+  return response.json();
+}
+
+/** POST an upload through the refreshing client, with this module's errors. */
+async function sendUpload(path: string, init: RequestInit): Promise<AttachmentResult> {
   let response: Response;
   try {
-    response = await api.authorizedFetch(
-      `${api.getBaseUrl()}/conversations/${seg(conversationId)}/attachments`,
-      {
-        method: "POST",
-        headers: api.getAuthHeader(),
-        body: formData,
-        signal,
-      },
-    );
+    response = await api.authorizedFetch(`${api.getBaseUrl()}${path}`, { method: "POST", ...init });
   } catch (networkError) {
-    if (signal?.aborted) throw cancelledError();
     throw new AttachmentError(
       // The client already words a network failure ("Network error: …").
       networkError instanceof ApiClientError
@@ -285,8 +314,7 @@ export async function uploadAttachment(
     throw await toAttachmentError(response);
   }
 
-  const result = (await response.json()) as AttachmentResult & { filename?: string };
-  return { ...result, fileName: normalizeFileName(result) };
+  return readUploadResult(response);
 }
 
 /**
@@ -373,7 +401,7 @@ export async function deleteAllAttachments(
 
 /**
  * Build the `attachment_*` context map that forwards uploaded attachments to the
- * LLM on the next turn. Caps at {@link MAX_ATTACHMENTS_PER_TURN} (extras would be
+ * LLM on the next turn. Caps at the server's per-turn limit (extras would be
  * dropped server-side). Sending only `{ storageRef, fileName }` lets the backend
  * resolve the trusted MIME type / size from the stored blob.
  *
@@ -384,7 +412,7 @@ export function buildAttachmentContext(
   attachments: AttachmentRef[],
 ): Record<string, AttachmentContextEntry> {
   const context: Record<string, AttachmentContextEntry> = {};
-  attachments.slice(0, MAX_ATTACHMENTS_PER_TURN).forEach((att, index) => {
+  attachments.slice(0, currentAttachmentLimits().maxPerTurn).forEach((att, index) => {
     context[`attachment_${index}`] = {
       type: "object",
       value: att.fileName

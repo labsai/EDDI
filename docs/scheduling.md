@@ -903,17 +903,24 @@ created, changed, disabled or deleted over REST (`400` for a body that claims th
 `409 SYSTEM_SCHEDULE` for the stored row); `eddi-admin` can fire it by hand, and a pass that found nothing
 writes no fire log.
 
-Each fire, on whichever node holds the schedule's claim, runs three independent steps:
+Each fire, on whichever node holds the schedule's claim, runs four independent steps:
 
-1. **Retention.** Deletes the users' documents whose retention ran out (team documents are not
-   expired by schedule yet): `eddi.documents.library.retention-days`
+1. **Retention.** Deletes the users' documents whose retention ran out: `eddi.documents.library.retention-days`
    (365) days after the document was last opened, or the shorter `documents.library.retentionDays` of
    the agent that saved it. `0` keeps a document until it is removed — an agent may set it only when
    `eddi.documents.library.retention.allow-unlimited=true`. A soft-removed document is not deleted by
    retention: the grace period decides for it.
 2. **Purge.** Deletes the documents, team documents included, removed (soft) more than `eddi.documents.library.removal-grace-days`
    (30) days ago. Until then a removed document can be restored.
-3. **Pending bytes.** Retries the due blob deletions: a document whose bytes its blob backend could not
+3. **Teams**, with the [team library](workspaces.md#team-document-libraries) on. For each team library:
+   deletes the active documents nobody opened for the shorter of `eddi.documents.library.retention-days` and the
+   team's `retentionDays` (not while the team is gone); and checks that the team still exists. The library of a team that is gone is closed
+   to every conversation, the start of its grace period is stored, and after
+   `eddi.documents.team-library.orphan-grace-days` (90) its documents are deleted. Only a positive answer
+   that the team is gone counts, asked again before every batch of deletions: when the user directory is off,
+   fails or knows no team at all, nothing changes. A pass looks at up to 500 libraries, those checked
+   longest ago first, with one budget of 10 batches for all of them; a library with nothing due uses none of it.
+4. **Pending bytes.** Retries the due blob deletions: a document whose bytes its blob backend could not
    delete leaves a tombstone, and this step finishes it even when nothing else is due and no file is
    written or deleted. A tombstone that fails again backs off, by at most an hour, so it can skip a pass.
 

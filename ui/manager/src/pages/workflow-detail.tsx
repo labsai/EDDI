@@ -54,6 +54,10 @@ import { useLatestVersions } from "@/hooks/use-latest-versions";
 import { allowNextNavigation, useUnsavedChangesGuard } from "@eddi/app-kit/hooks/use-unsaved-changes-guard";
 import { useSaveAndDeploy } from "@/hooks/use-save-and-deploy";
 import { getAgent, updateAgent, type Agent } from "@eddi/app-kit/lib/api/agents";
+import { useChangeNote } from "@/hooks/use-change-note";
+import { changeNoteProblemText } from "@eddi/app-kit/lib/change-note-state";
+import { ChangeNoteField } from "@eddi/app-kit/components/shared/change-note-field";
+import { ChangeHistoryPanel } from "@/components/changes/change-history-panel";
 import { CompatibleVersionCheckbox } from "@eddi/app-kit/components/agents/compatible-version-checkbox";
 import {
   ParserEditor,
@@ -172,6 +176,7 @@ export function WorkflowDetailPage() {
     refetch,
   } = useWorkflow(id!, resolvedVersion);
   const updateMutation = useUpdateWorkflow();
+  const changeNote = useChangeNote(id);
   const deleteMutation = useDeleteWorkflow();
 
   // The agent this page was opened from, to see whether it references THIS
@@ -336,6 +341,7 @@ export function WorkflowDetailPage() {
     newAgentVersion?: number;
   }> => {
     if (!localExtensions) throw new Error("Nothing to save");
+    if (!changeNote.check()) throw new Error(changeNoteProblemText(t, changeNote) ?? "");
     let agent: Agent | undefined;
     let refIndex = -1;
     if (agentId && currentAgentVer) {
@@ -366,11 +372,15 @@ export function WorkflowDetailPage() {
       }
     }
 
+    // One change: the workflow and the agent that points at it.
+    const change = changeNote.change();
     const wfResult = await updateMutation.mutateAsync({
       id: id!,
       version: resolvedVersion,
       config: { workflowSteps: localExtensions },
+      change,
     });
+    changeNote.clear();
     const newWorkflowVersion = parseVersionFromLocation(wfResult.location);
     if (newWorkflowVersion === null) {
       throw new Error(t("packageEditor.noVersionReturned", "The server did not report the new workflow version."));
@@ -388,9 +398,10 @@ export function WorkflowDetailPage() {
       workflows: (agent.workflows ?? []).map((u, i) => (i === refIndex ? newWfUri : u)),
     };
     try {
-      const agentResult = agentCompatible
-        ? await updateAgent(agentId, currentAgentVer, updatedAgent, { compatible: true })
-        : await updateAgent(agentId, currentAgentVer, updatedAgent);
+      const agentResult = await updateAgent(agentId, currentAgentVer, updatedAgent, {
+        ...(agentCompatible ? { compatible: true } : {}),
+        change,
+      });
       const newAgentVersion = parseVersionFromLocation(agentResult.location);
       if (newAgentVersion === null) {
         throw new Error(t("packageEditor.noVersionReturned", "The server did not report the new workflow version."));
@@ -410,7 +421,7 @@ export function WorkflowDetailPage() {
         ),
       );
     }
-  }, [localExtensions, agentId, currentAgentVer, id, resolvedVersion, updateMutation, agentCompatible, queryClient, t]);
+  }, [localExtensions, agentId, currentAgentVer, id, resolvedVersion, updateMutation, agentCompatible, changeNote, queryClient, t]);
 
   const reportSaveError = useCallback(
     (err: unknown) => {
@@ -541,6 +552,7 @@ export function WorkflowDetailPage() {
   const confirmDiscard = useCallback(async () => {
     setShowDiscardConfirm(false);
     setLocalExtensions(null);
+    changeNote.clear();
     const created = createdResources;
     setCreatedResources([]);
     if (!deleteCreatedOnDiscard || created.length === 0) return;
@@ -557,7 +569,7 @@ export function WorkflowDetailPage() {
         }),
       );
     }
-  }, [createdResources, deleteCreatedOnDiscard, t]);
+  }, [createdResources, deleteCreatedOnDiscard, changeNote, t]);
 
   // Ctrl/Cmd+S saves, as in the config editors.
   useEffect(() => {
@@ -797,6 +809,10 @@ export function WorkflowDetailPage() {
         </div>
       </div>
 
+      {isDirty && !readOnly && (
+        <ChangeNoteField note={changeNote} disabled={updateMutation.isPending || isSaveAndDeploying} className="max-w-2xl" />
+      )}
+
       {/* An older version: read-only, with the way to the latest */}
       {viewingOlderVersion && latestVersion !== undefined && (
         <div
@@ -919,6 +935,16 @@ export function WorkflowDetailPage() {
           onSaveAndEdit={readOnly ? undefined : handleSaveAndEdit}
         />
       </section>
+
+      <ChangeHistoryPanel
+        key={`history-${id}`}
+        collection={{ store: "workflowstore", plural: "workflows" }}
+        resourceId={id!}
+        currentVersion={resolvedVersion}
+        latestVersion={latestVersion ?? resolvedVersion}
+        onOpenVersion={handleVersionChange}
+        openDisabled={isDirty || updateMutation.isPending || isSaveAndDeploying}
+      />
 
       {/* Add extension dialog */}
       <AddExtensionDialog

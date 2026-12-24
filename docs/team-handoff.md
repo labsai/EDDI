@@ -203,6 +203,7 @@ Every decision writes an audit entry (`taskId` `team.handoff.intake`) in the sha
 - Metrics: `eddi_team_handoff_total{trigger, mode, outcome}`, `eddi_team_handoff_intake_total{outcome}`, `eddi_team_handoff_store_failures_total{operation}`. Tags never carry ids or text.
 - Audit: submission is best effort and is skipped when the audit ledger is disabled, so an entry is not guaranteed for every attempt or decision. Where it is on, one `team.handoff` entry per attempt that passed the consent check (an unconsented probe is not audited), with handoff id, target, mode, outcome, dedupe key, hop, subject and a SHA-256 of the description; the description itself stays in the workspace. Plus one `team.handoff.intake` entry per decision.
 - SSE: a group discussion emits `team_handoff` (`handoffId`, target alias and id, outcome, mode, trigger, subject). Standalone conversations already stream `tool_call`.
+- In the UI: the discussion views of the Manager and Workforce list these handoffs under **Handed to other teams**, one row per task (a `topN` rule shows one per rank), with what became of each one or why it was refused. They read `handoffState.filed`, which keeps the newest 50, and the event above while the discussion runs.
 
 ## Operating notes
 

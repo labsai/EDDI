@@ -186,8 +186,10 @@ public class MongoUserDirectoryStore implements IUserDirectoryStore {
         String wanted = lower == null ? "" : lower;
         Set<String> teams = new LinkedHashSet<>();
         // distinct() returns every element of every matching array, not only the
-        // element that matched, so the prefix is re-applied below.
-        Bson filter = wanted.isEmpty() ? new Document() : Filters.regex(TEAMS_LOWER, "^team:" + Pattern.quote(wanted));
+        // element that matched, so the prefix is re-applied below. The filter also
+        // for an empty prefix: without one, the answer comes from the index alone,
+        // where a user in no team is an entry that is no string and cannot be read.
+        Bson filter = Filters.regex(TEAMS_LOWER, "^team:" + (wanted.isEmpty() ? "" : Pattern.quote(wanted)));
         for (String team : collection.distinct(TEAMS, filter, String.class)) {
             if (team != null && teamName(team).toLowerCase(Locale.ROOT).startsWith(wanted)) {
                 teams.add(team);

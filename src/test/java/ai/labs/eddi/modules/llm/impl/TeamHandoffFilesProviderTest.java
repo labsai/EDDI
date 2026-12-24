@@ -120,6 +120,12 @@ class TeamHandoffFilesProviderTest {
         GroupFacts group;
         CallerIdentity identity;
         boolean approverBound;
+        boolean orphaned;
+
+        @Override
+        public boolean orphaned(String spaceId) {
+            return orphaned;
+        }
 
         @Override
         public boolean enabled() {
@@ -733,6 +739,14 @@ class TeamHandoffFilesProviderTest {
         void standingTeamFiledInSpaceReads() throws Exception {
             String name = addedName();
             assertTrue(open(cadence(TEAM, List.of(), TEAM), name).startsWith("Opened " + name), name);
+        }
+
+        @Test
+        @DisplayName("the space is gone: not even its own cadence run opens the handed-off document")
+        void standingTeamOfAnOrphanedSpaceCannotRead() throws Exception {
+            String name = addedName();
+            env.orphaned = true;
+            assertTrue(open(new GroupFacts("team-creator", TEAM, List.of(), true), name).startsWith("No document"));
         }
 
         @Test

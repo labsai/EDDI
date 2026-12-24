@@ -327,6 +327,21 @@ public class ErasureGuard {
         }
     }
 
+    /**
+     * Records, ahead of the attempt, a removal a user erasure owes: something it is
+     * about to delete and could not find again if that stopped part way (the stored
+     * bytes and jobs of a document whose record goes first). It stays until
+     * {@code writer} removed it, and keeps every erasure of the user failed
+     * meanwhile. Idempotent.
+     *
+     * @throws RuntimeException
+     *             when it cannot be recorded: the caller must then delete nothing
+     */
+    public void recordPendingRemoval(String writer, String rowId, String userId) {
+        store.addPendingRemoval(new PendingRemoval(writer, rowId, userKey(KvKeys.sha256(userId)), null, clock.instant()));
+        metrics.pendingRemoval(ErasureMetrics.PENDING_RECORDED);
+    }
+
     private void recordPending(String writer, String rowId, String userKey, String conversationId) {
         try {
             store.addPendingRemoval(new PendingRemoval(writer, rowId, userKey, conversationId, clock.instant()));

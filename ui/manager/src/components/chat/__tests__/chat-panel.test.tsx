@@ -660,7 +660,7 @@ describe("ChatPanel", () => {
     renderWithProviders(<ChatPanel />);
     await user.upload(screen.getByTestId("chat-file-input"), new File(["x"], "bad.exe", { type: "text/plain" }));
 
-    expect(await screen.findByText("MIME type not allowed")).toBeInTheDocument();
+    expect(await screen.findByText("bad.exe was rejected — MIME type not allowed")).toBeInTheDocument();
   });
 
   it("enforces the per-turn attachment cap in the UI", async () => {

@@ -40,6 +40,8 @@ public final class RecordingEmbeddingStore implements EmbeddingStore<TextSegment
 
     private final List<TextSegment> segments = new ArrayList<>();
     private final List<Filter> removeFilters = new ArrayList<>();
+    /** Runs inside {@code removeAll(Filter)}, before anything is removed. */
+    Runnable beforeRemoval;
     private boolean removalSupported = true;
     private boolean removalFails;
     private boolean removalRefused;
@@ -249,6 +251,9 @@ public final class RecordingEmbeddingStore implements EmbeddingStore<TextSegment
             throw new IllegalStateException("vector store is unwell");
         }
         removeFilters.add(filter);
+        if (beforeRemoval != null) {
+            beforeRemoval.run();
+        }
         // Evaluate the filter itself rather than pattern-matching one shape of it.
         // Matching only IsEqualTo made every compound filter a silent no-op here,
         // while the real stores honoured it — so the double disagreed with

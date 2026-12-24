@@ -4,6 +4,9 @@
  */
 package ai.labs.eddi.datastore.postgres;
 
+import java.util.concurrent.CompletableFuture;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.params.ParameterizedTest;
 import ai.labs.eddi.configs.groups.model.GroupConversation;
 import ai.labs.eddi.configs.groups.mongo.GroupConversationStore;
 import ai.labs.eddi.configs.migration.IMigrationLogStore;
@@ -176,6 +179,20 @@ class PostgresAttachmentStoreIT extends PostgresTestBase
     @Override
     public List<AttachmentOwnerChanged> ownerChanges() {
         return ownerChanged.fired();
+    }
+
+    @Override
+    public String storedUploader(String storageRef) {
+        try (Connection conn = DATA_SOURCE.getConnection();
+                PreparedStatement ps = conn.prepareStatement("SELECT user_id FROM attachments WHERE storage_ref = ?")) {
+            ps.setString(1, storageRef);
+            try (ResultSet rs = ps.executeQuery()) {
+                assertTrue(rs.next(), "no row " + storageRef);
+                return rs.getString(1);
+            }
+        } catch (SQLException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     @Override
@@ -715,6 +732,31 @@ class PostgresAttachmentStoreIT extends PostgresTestBase
             try (ResultSet rs = ps.executeQuery()) {
                 assertTrue(rs.next(), "the commit applied: the row is there");
                 return rs.getString(1);
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    @DisplayName("a grant committed while a withdrawal waits for its document does not survive it")
+    void aGrantCommittedWhileAWithdrawalWaits(boolean wholeTeam) throws Exception {
+        String ref = store.store("team doc".getBytes(StandardCharsets.UTF_8), "text/plain", "a.txt", "conv-owner", "default", null).storageRef();
+        try (Connection conn = DATA_SOURCE.getConnection(); Statement st = conn.createStatement()) {
+            st.executeUpdate("UPDATE attachments SET owner_scope = 'TEAM', owner_key = 'team-key', grants = ARRAY['conv-1'] "
+                    + "WHERE storage_ref = '" + ref + "'");
+            conn.setAutoCommit(false);
+            // What grant() does, not yet committed: the root's row, then the grant's.
+            st.executeUpdate("UPDATE attachments SET grants = grants WHERE storage_ref = '" + ref + "'");
+            st.executeUpdate("INSERT INTO attachment_grants (storage_ref, conversation_id) VALUES ('" + ref + "', 'conv-1')");
+            var withdrawal = CompletableFuture
+                    .supplyAsync(() -> wholeTeam ? store.revokeGrantsOfTeam("team-key") : store.revokeTeamGrants("conv-1", List.of()));
+            Thread.sleep(1500);
+            assertFalse(withdrawal.isDone(), "waits for the document");
+            conn.commit();
+            assertEquals(1L, withdrawal.get(30, TimeUnit.SECONDS));
+            try (ResultSet rs = st.executeQuery("SELECT COUNT(*) FROM attachment_grants WHERE storage_ref = '" + ref + "'")) {
+                rs.next();
+                assertEquals(0, rs.getInt(1), "no grant row survives the withdrawal");
             }
         }
     }

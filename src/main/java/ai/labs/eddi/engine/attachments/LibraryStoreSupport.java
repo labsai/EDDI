@@ -258,4 +258,14 @@ public final class LibraryStoreSupport {
         int max = PageBounds.maxLimit();
         return limit <= 0 ? max : Math.min(limit, max);
     }
+
+    /**
+     * Refuses a pseudonymization that would match every document without a person,
+     * or erase the reference instead of replacing it.
+     */
+    public static void requirePseudonym(String userId, String pseudonym) {
+        if (userId == null || userId.isBlank() || pseudonym == null || pseudonym.isBlank()) {
+            throw new IllegalArgumentException("A pseudonymization needs the user id and its pseudonym");
+        }
+    }
 }

@@ -224,8 +224,9 @@ public class IngestionSource {
      * Whether two configurations of one source of the same type read the same
      * documents, so that what a run of the first wrote still belongs to the second.
      * A Google Drive source compares its scope (connection, drive, folders,
-     * formats, excluded names), a SharePoint source its library (connection, site,
-     * library name, drive id); the other types answer {@link #sameTypeAs}.
+     * formats, excluded names), a SharePoint source its library and folders
+     * (connection, site, library name, drive id, folder scope); the other types
+     * answer {@link #sameTypeAs}.
      */
     public boolean sameScopeAs(IngestionSource other) {
         if (other == null || !sameTypeAs(other)) {
@@ -241,7 +242,7 @@ public class IngestionSource {
             if (microsoft365Files == null || other.microsoft365Files == null) {
                 return microsoft365Files == other.microsoft365Files;
             }
-            return microsoft365Files.readsSameLibraryAs(other.microsoft365Files);
+            return microsoft365Files.readsSameFilesAs(other.microsoft365Files);
         }
         return true;
     }
@@ -1369,9 +1370,10 @@ public class IngestionSource {
     }
 
     /**
-     * One folder of a Shared Drive, named by its {@code path} from the drive's root
-     * or by its {@code id} — exactly one of the two. {@code label} is a name for
-     * people, shown in the Manager; it is not used to find the folder.
+     * One folder of a Shared Drive or a SharePoint library, named by its
+     * {@code path} from the root or by its {@code id} — exactly one of the two.
+     * {@code label} is a name for people, shown in the Manager; it is not used to
+     * find the folder.
      *
      * <p>
      * A path is a list of folder names separated by {@code /}, matched one level at
@@ -1497,11 +1499,16 @@ public class IngestionSource {
      * </pre>
      *
      * The library is named either by {@link #driveId} or by {@link #site} plus
-     * {@link #driveName}. The whole library is read: one knowledge base per library
-     * matches the narrowest grant Graph offers
-     * ({@code Lists.SelectedOperations.Selected} on that library). Folder scope
-     * needs a folder index, because Graph's {@code delta} is offered only on a
-     * SharePoint library's root and does not report item paths, and is not built.
+     * {@link #driveName}. Without a folder scope the whole library is read, through
+     * Graph's {@code delta}. With one ({@link #folders}, {@link #excludeFolders} or
+     * {@link #includeSubfolders} off) the folders in scope are listed on every run
+     * instead, because {@code delta} covers only a whole library and reports no
+     * paths.
+     *
+     * <p>
+     * A folder scope limits what is indexed, not what the connection can read: the
+     * narrowest grant Graph offers is still the library
+     * ({@code Lists.SelectedOperations.Selected}).
      */
     public static class Microsoft365FilesSource {
 
@@ -1526,6 +1533,15 @@ public class IngestionSource {
         public static final long DEFAULT_MAX_FILE_BYTES = 25L * 1024 * 1024;
         private static final long MAX_FILE_BYTES_CEILING = 50L * 1024 * 1024;
 
+        /** The only value of {@link #drive}. */
+        public static final String OWN_DRIVE = "me";
+
+        /** Folders to read, and separately folders to exclude, one source may name. */
+        static final int MAX_FOLDERS = 50;
+
+        /** Characters SharePoint and OneDrive allow in no file or folder name. */
+        private static final Pattern NOT_IN_A_NAME = Pattern.compile("[\"*:<>?\\\\|]");
+
         /**
          * Name of a {@code SERVICE}-bound {@code OAUTH2_CLIENT_CREDENTIALS} connection
          * to Entra, whose {@code baseUrlAllowlist} lists
@@ -1545,6 +1561,31 @@ public class IngestionSource {
          * ({@code Lists.SelectedOperations.Selected}).
          */
         private String driveId;
+
+        /**
+         * {@code "me"}: the OneDrive of the person who owns the knowledge base, instead
+         * of {@link #site} and {@link #driveId}. Needs a {@code PER_USER} connection
+         * and a knowledge base with audience {@code OWNER}.
+         */
+        private String drive;
+
+        /**
+         * Folders of the library to read, each by {@code path} from the library's root
+         * ({@code "Policies/HR"}) or by {@code id} (its Graph item id). Empty means the
+         * whole library. A path is resolved to an id on the first run that sees it and
+         * read by that id afterwards, so renaming or moving the folder does not move
+         * the scope.
+         */
+        private List<DriveFolder> folders = new ArrayList<>();
+
+        /**
+         * Folders, by path or id, whose whole subtree is not read. Exclusion wins over
+         * inclusion at any depth.
+         */
+        private List<DriveFolder> excludeFolders = new ArrayList<>();
+
+        /** Read the folders' subfolders too. */
+        private boolean includeSubfolders = true;
 
         /**
          * Start from now: the first run takes Graph's {@code token=latest} and ingests
@@ -1580,9 +1621,13 @@ public class IngestionSource {
             }
             boolean hasDrive = driveId != null && !driveId.isBlank();
             boolean hasSite = site != null && !site.isBlank();
-            if (hasDrive == hasSite) {
+            if (drive != null && !OWN_DRIVE.equals(drive)) {
+                throw new IllegalArgumentException(prefix + ".drive of ingestion source '" + sourceName + "' must be '" + OWN_DRIVE
+                        + "' (the OneDrive of the knowledge base's owner); name a library with 'site' or 'driveId'");
+            }
+            if (readsOwnDrive() ? hasDrive || hasSite || driveName != null : hasDrive == hasSite) {
                 throw new IllegalArgumentException(prefix + " of ingestion source '" + sourceName
-                        + "' needs exactly one of 'driveId', or 'site' (with an optional 'driveName')");
+                        + "' needs exactly one of 'driveId', 'site' (with an optional 'driveName'), or 'drive': '" + OWN_DRIVE + "'");
             }
             if (hasDrive && !DRIVE_ID.matcher(driveId).matches()) {
                 throw new IllegalArgumentException(prefix + ".driveId of ingestion source '" + sourceName
@@ -1613,6 +1658,86 @@ public class IngestionSource {
                         + "' is not supported yet: per-document access control is not built, so every reader of "
                         + "the knowledge base would see every file. Leave it out.");
             }
+            validateFolders(folders, prefix + ".folders", sourceName);
+            validateFolders(excludeFolders, prefix + ".excludeFolders", sourceName);
+            if (startFromLatest && hasFolderScope()) {
+                throw new IllegalArgumentException(prefix + ".startFromLatest of ingestion source '" + sourceName
+                        + "' cannot be combined with folders, excludeFolders or includeSubfolders=false: a source with "
+                        + "a folder scope lists its folders on every run and has no change feed to start from");
+            }
+        }
+
+        private static void validateFolders(List<DriveFolder> entries, String field, String sourceName) {
+            if (entries.size() > MAX_FOLDERS) {
+                throw new IllegalArgumentException(field + " of ingestion source '" + sourceName + "' may name at most "
+                        + MAX_FOLDERS + " folders, got: " + entries.size());
+            }
+            for (DriveFolder folder : entries) {
+                if (folder == null) {
+                    throw new IllegalArgumentException(field + " of ingestion source '" + sourceName
+                            + "' contains an empty entry");
+                }
+                boolean hasId = folder.getId() != null && !folder.getId().isBlank();
+                boolean hasPath = folder.getPath() != null && !folder.getPath().isBlank();
+                if (hasId == hasPath) {
+                    throw new IllegalArgumentException(field + " of ingestion source '" + sourceName
+                            + "' needs exactly one of 'id' and 'path' in every entry, got: "
+                            + (hasId ? "both" : "neither"));
+                }
+                if (hasId && !DRIVE_ID.matcher(folder.getId()).matches()) {
+                    throw new IllegalArgumentException(field + ".id of ingestion source '" + sourceName
+                            + "' is not a Graph item id: " + folder.getId());
+                }
+                if (hasPath) {
+                    validatePath(folder.getPath(), field, sourceName);
+                }
+                if (folder.getLabel() != null && folder.getLabel().length() > DriveFolder.MAX_LABEL_LENGTH) {
+                    throw new IllegalArgumentException(field + ".label of ingestion source '" + sourceName
+                            + "' may be at most " + DriveFolder.MAX_LABEL_LENGTH + " characters");
+                }
+            }
+        }
+
+        /**
+         * A path is spliced into {@code /drives/{id}/root:/{path}}: no name that is a
+         * step ({@code ..}) and none of the characters SharePoint allows in no name,
+         * the colon that would end the path among them.
+         */
+        private static void validatePath(String path, String field, String sourceName) {
+            List<String> segments;
+            try {
+                segments = DriveFolder.segmentsOf(path);
+            } catch (IllegalArgumentException e) {
+                throw new IllegalArgumentException(field + ".path of ingestion source '" + sourceName + "': "
+                        + e.getMessage(), e);
+            }
+            for (String segment : segments) {
+                if (".".equals(segment) || "..".equals(segment) || NOT_IN_A_NAME.matcher(segment).find()) {
+                    throw new IllegalArgumentException(field + ".path of ingestion source '" + sourceName
+                            + "' contains '" + segment + "', which is not a SharePoint folder name");
+                }
+            }
+        }
+
+        /**
+         * Whether anything narrows the source to part of its library. Such a source is
+         * listed folder by folder on every run; one without reads the change feed.
+         */
+        public boolean hasFolderScope() {
+            return !folders.isEmpty() || !excludeFolders.isEmpty() || !includeSubfolders;
+        }
+
+        /** Whether the source reads the OneDrive of the knowledge base's owner. */
+        public boolean readsOwnDrive() {
+            return OWN_DRIVE.equals(drive);
+        }
+
+        public String getDrive() {
+            return drive;
+        }
+
+        public void setDrive(String drive) {
+            this.drive = drive;
         }
 
         public String driveNameOrDefault() {
@@ -1627,9 +1752,42 @@ public class IngestionSource {
          */
         public boolean readsSameLibraryAs(Microsoft365FilesSource other) {
             return other != null && Objects.equals(stripped(connection), stripped(other.connection))
-                    && Objects.equals(siteKey(site), siteKey(other.site))
+                    && Objects.equals(drive, other.drive) && Objects.equals(siteKey(site), siteKey(other.site))
                     && Objects.equals(stripped(driveId), stripped(other.driveId))
                     && driveNameOrDefault().equalsIgnoreCase(other.driveNameOrDefault());
+        }
+
+        /**
+         * Whether two configurations read the same files: the same library
+         * ({@link #readsSameLibraryAs}) and the same folder scope. Order and repeats do
+         * not count, nor does a folder's label; paths compare ignoring case, as
+         * SharePoint does.
+         */
+        public boolean readsSameFilesAs(Microsoft365FilesSource other) {
+            return readsSameLibraryAs(other) && includeSubfolders == other.includeSubfolders
+                    && folderKeys(folders).equals(folderKeys(other.folders))
+                    && folderKeys(excludeFolders).equals(folderKeys(other.excludeFolders));
+        }
+
+        private static Set<String> folderKeys(List<DriveFolder> entries) {
+            Set<String> keys = new LinkedHashSet<>();
+            for (DriveFolder folder : entries) {
+                if (folder == null) {
+                    continue;
+                }
+                if (folder.getId() != null && !folder.getId().isBlank()) {
+                    keys.add("id:" + folder.getId());
+                    continue;
+                }
+                String path = folder.getPath() == null ? "" : folder.getPath();
+                try {
+                    path = folder.normalizedPath();
+                } catch (IllegalArgumentException e) {
+                    // A stored configuration this version would refuse compares as written.
+                }
+                keys.add("path:" + path.toLowerCase(Locale.ROOT));
+            }
+            return keys;
         }
 
         private static String stripped(String value) {
@@ -1698,6 +1856,30 @@ public class IngestionSource {
 
         public void setDriveId(String driveId) {
             this.driveId = driveId;
+        }
+
+        public List<DriveFolder> getFolders() {
+            return folders;
+        }
+
+        public void setFolders(List<DriveFolder> folders) {
+            this.folders = folders == null ? new ArrayList<>() : folders;
+        }
+
+        public List<DriveFolder> getExcludeFolders() {
+            return excludeFolders;
+        }
+
+        public void setExcludeFolders(List<DriveFolder> excludeFolders) {
+            this.excludeFolders = excludeFolders == null ? new ArrayList<>() : excludeFolders;
+        }
+
+        public boolean isIncludeSubfolders() {
+            return includeSubfolders;
+        }
+
+        public void setIncludeSubfolders(boolean includeSubfolders) {
+            this.includeSubfolders = includeSubfolders;
         }
 
         public boolean isStartFromLatest() {

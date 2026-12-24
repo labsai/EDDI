@@ -11,6 +11,7 @@ import ai.labs.eddi.engine.internal.TurnIdempotencyService;
 import ai.labs.eddi.engine.memory.IConversationMemoryStore;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationState;
+import ai.labs.eddi.engine.memory.model.ContinuationArm;
 import ai.labs.eddi.engine.memory.model.PendingContinuation;
 import ai.labs.eddi.engine.memory.model.PendingContinuationCandidate;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
@@ -64,17 +65,19 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * done, nothing is retried) and counted as refused: the conversation ended,
  * waits for a human, no longer exists, or is restricted (GDPR Art. 18); its
  * owner may no longer {@code USE} the agent (enforced workspaces); the
- * continuation already ran; the stored conversation's pending decision is no
- * longer the one the schedule was armed for and the newer decision is confirmed
- * armed (it carries the job on; this can happen while a recovery sweep was
- * enabling this one); the continuation turn was interrupted (a cancel or the
- * watchdog — the chain stops). The decision check reads the stored conversation
- * before the turn is queued, outside the conversation lease: a newer decision
- * committed between that read and the turn starting is not caught by it.
- * Answered {@code FAILED} — retried with the schedule backoff and finally
- * dead-lettered, like any lost turn — when it could not run for a reason that
- * may pass: the agent is not deployed, a quota or capacity refusal, a store
- * failure, a turn that failed, a conversation busy with another turn.
+ * continuation already ran; a cancel or an end withdrew it
+ * ({@code ContinuationWithdrawal}, asked again when the turn is about to
+ * start); the stored conversation's pending decision is no longer the one the
+ * schedule was armed for and the newer decision is confirmed armed (it carries
+ * the job on; this can happen while a recovery sweep was enabling this one);
+ * the continuation turn was interrupted (a cancel or the watchdog — the chain
+ * stops). The decision check reads the stored conversation before the turn is
+ * queued, outside the conversation lease: a newer decision committed between
+ * that read and the turn starting is not caught by it. Answered {@code FAILED}
+ * — retried with the schedule backoff and finally dead-lettered, like any lost
+ * turn — when it could not run for a reason that may pass: the agent is not
+ * deployed, a quota or capacity refusal, a store failure, a turn that failed, a
+ * conversation busy with another turn.
  * <p>
  * <b>Deferred.</b> Answered {@code SKIPPED} — the poller fires the schedule
  * again {@link ConversationContinuations#DEFER_INTERVAL} later, with no failure
@@ -157,6 +160,9 @@ public class ContinuationFireHandler {
      * Runs the continuation the schedule metadata names, waiting at most
      * {@code timeout} for the turn. Never throws.
      *
+     * @param scheduleId
+     *            the id of the claimed schedule: what a withdrawal names a schedule
+     *            by that carries no epoch
      * @param scheduleUserId
      *            the schedule's {@code userId}, which the engine sets to the
      *            conversation's owner when it arms a continuation; a fire whose
@@ -165,11 +171,10 @@ public class ContinuationFireHandler {
      *            the agent designer's {@code continuationInput} (the schedule's
      *            message), {@code null} for an empty input
      */
-    public Result fire(Map<String, Object> metadata, String scheduleUserId, String input, Duration timeout) {
+    public Result fire(Map<String, Object> metadata, String scheduleId, String scheduleUserId, String input, Duration timeout) {
         String conversationId = metadata != null ? asString(metadata.get(ConversationContinuations.METADATA_CONVERSATION_ID_KEY)) : null;
         Integer number = metadata != null ? asInt(metadata.get(ConversationContinuations.METADATA_NUMBER_KEY)) : null;
         Integer max = metadata != null ? asInt(metadata.get(ConversationContinuations.METADATA_MAX_KEY)) : null;
-        String decisionId = metadata != null ? asString(metadata.get(ConversationContinuations.METADATA_DECISION_KEY)) : null;
         if (conversationId == null || number == null || number < 1) {
             return Result.stopped("the schedule names no conversation or continuation number");
         }
@@ -179,11 +184,12 @@ public class ContinuationFireHandler {
         // (ConversationContinuations#recoveredBookedByAdmin).
         Boolean bookedByAdmin = metadata.get(ConversationContinuations.METADATA_BOOKED_BY_ADMIN_KEY) instanceof Boolean b ? b : null;
         try {
-            Result refused = refusalBeforeRun(conversationId, number, decisionId, scheduleUserId, bookedByAdmin);
+            ContinuationArm arm = ConversationContinuations.armOf(metadata, scheduleId);
+            Result refused = refusalBeforeRun(conversationId, number, arm, scheduleUserId, bookedByAdmin);
             if (refused != null) {
                 return refused;
             }
-            return run(conversationId, number, decisionId, max, scheduleUserId, input, timeout, bookedByAdmin);
+            return run(conversationId, number, arm, max, scheduleUserId, input, timeout, bookedByAdmin);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return Result.failed("Interrupted while waiting for continuation " + number);
@@ -195,10 +201,10 @@ public class ContinuationFireHandler {
     /**
      * The checks that need no turn: the conversation is gone, belongs to someone
      * other than the schedule's user, ended, paused, already ran this continuation,
-     * or has a newer decision than the one this schedule was armed for.
-     * {@code null} when the turn may run.
+     * withdrew it, or has a newer decision than the one this schedule was armed
+     * for. {@code null} when the turn may run.
      */
-    private Result refusalBeforeRun(String conversationId, int number, String decisionId, String scheduleUserId,
+    private Result refusalBeforeRun(String conversationId, int number, ContinuationArm arm, String scheduleUserId,
                                     Boolean bookedByAdmin)
             throws IResourceStore.ResourceStoreException {
         ConversationMemorySnapshot snapshot;
@@ -219,6 +225,11 @@ public class ContinuationFireHandler {
         if (ConversationContinuations.ranIn(snapshot, number)) {
             return stop(ConversationContinuations.REASON_DUPLICATE, conversationId, "continuation " + number + " already ran");
         }
+        if (snapshot.getContinuationWithdrawal() != null && snapshot.getContinuationWithdrawal().covers(arm)) {
+            return stop(ConversationContinuations.REASON_WITHDRAWN, conversationId,
+                    "continuation " + number + " was withdrawn (the job was cancelled or the conversation ended)");
+        }
+        String decisionId = arm.decisionId();
         boolean deferred = false;
         PendingContinuation newer = storedDecision(conversationId, decisionId);
         if (superseded(newer, number, decisionId)) {
@@ -377,13 +388,15 @@ public class ContinuationFireHandler {
         return null;
     }
 
-    private Result run(String conversationId, int number, String decisionId, Integer max, String scheduleUserId, String input,
+    private Result run(String conversationId, int number, ContinuationArm arm, Integer max, String scheduleUserId, String input,
                        Duration timeout, Boolean bookedByAdmin)
             throws Exception {
         var latch = new CountDownLatch(1);
         var outcome = new AtomicReference<SimpleConversationMemorySnapshot>();
         var skipped = new AtomicBoolean(false);
-        conversationService.say(conversationId, false, true, List.of(), inputData(number, max, input, bookedByAdmin), false,
+        InputData inputData = inputData(number, max, input, bookedByAdmin);
+        inputData.setContinuationArm(arm);
+        conversationService.say(conversationId, false, true, List.of(), inputData, false,
                 new IConversationService.ConversationResponseHandler() {
                     @Override
                     public void onComplete(SimpleConversationMemorySnapshot snapshot) {
@@ -405,7 +418,7 @@ public class ContinuationFireHandler {
         }
         ConversationState state = outcome.get() != null ? outcome.get().getConversationState() : null;
         if (skipped.get()) {
-            return afterSkip(conversationId, number, decisionId, scheduleUserId, state, bookedByAdmin);
+            return afterSkip(conversationId, number, arm, scheduleUserId, state, bookedByAdmin);
         }
         if (state == ConversationState.ERROR) {
             return Result.failed("Continuation " + number + " failed (state ERROR)");
@@ -454,13 +467,14 @@ public class ContinuationFireHandler {
 
     /**
      * A skipped turn did not consume its input: a duplicate that found the key
-     * recorded, or a conversation that was paused or busy when the turn's lease
-     * came. The stored document decides which.
+     * recorded, a continuation withdrawn while its turn was queued, or a
+     * conversation that was paused or busy when the turn's lease came. The stored
+     * document decides which.
      */
-    private Result afterSkip(String conversationId, int number, String decisionId, String scheduleUserId, ConversationState skippedIn,
+    private Result afterSkip(String conversationId, int number, ContinuationArm arm, String scheduleUserId, ConversationState skippedIn,
                              Boolean bookedByAdmin)
             throws IResourceStore.ResourceStoreException {
-        Result refused = refusalBeforeRun(conversationId, number, decisionId, scheduleUserId, bookedByAdmin);
+        Result refused = refusalBeforeRun(conversationId, number, arm, scheduleUserId, bookedByAdmin);
         if (refused != null) {
             return refused;
         }

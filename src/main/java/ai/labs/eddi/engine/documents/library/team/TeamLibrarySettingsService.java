@@ -14,6 +14,7 @@ import jakarta.inject.Inject;
 import org.eclipse.microprofile.config.ConfigProvider;
 import org.jboss.logging.Logger;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.function.BooleanSupplier;
@@ -116,6 +117,63 @@ public class TeamLibrarySettingsService implements TeamExternalShare, TeamLibrar
         }
         s.write(team.ownerKey(), toStore);
         return toStore;
+    }
+
+    // ------------------------------------------------------------------ register
+
+    /**
+     * Records which team a library is, before a document goes into it
+     * ({@link ITeamLibrarySettingsStore#note}).
+     *
+     * @throws IllegalStateException
+     *             when it cannot be recorded: the document must then not go in
+     */
+    public void noteTeam(TeamSpace team) {
+        register().note(team.ownerKey(), team.spaceId());
+    }
+
+    /**
+     * Gives a document that just went into the library of a team that is gone a
+     * grace period of its own. After the write, never before: a write that fails
+     * must change nothing. Never throws — the reaper keeps what was put in after a
+     * period started, and starts one over for it.
+     */
+    public void restartGrace(TeamSpace team) {
+        try {
+            register().restartOrphaned(team.ownerKey(), Instant.now());
+        } catch (RuntimeException e) {
+            LOGGER.warnf("Could not restart a team library's grace period; the next pass does: %s", e.getClass().getSimpleName());
+        }
+    }
+
+    /**
+     * Whether the team's space is known to be gone. {@code true} also when that
+     * cannot be read: a run nobody's token started must not read the documents of a
+     * team that may not exist any more.
+     */
+    public boolean orphaned(TeamSpace team) {
+        try {
+            return register().record(team.ownerKey()).map(TeamLibraryRecord::orphanedSince).isPresent();
+        } catch (RuntimeException e) {
+            LOGGER.warnf("Could not read whether a team's space still exists; its library stays closed to runs without a user: %s",
+                    e.getClass().getSimpleName());
+            return true;
+        }
+    }
+
+    /**
+     * The register of team libraries, whether or not the feature is on: erasure
+     * names teams with it after the library was switched off.
+     *
+     * @throws IllegalStateException
+     *             without a store
+     */
+    public ITeamLibrarySettingsStore register() {
+        ITeamLibrarySettingsStore s = store.get();
+        if (s == null) {
+            throw new IllegalStateException("No team library settings store");
+        }
+        return s;
     }
 
     // ------------------------------------------------------------------ enforcing

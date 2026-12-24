@@ -191,7 +191,10 @@ class ConversationMemoryStoreRawAppendTest {
                 .filter(key -> !tree.containsKey(key))
                 .filter(key -> !List.of("_id", "_rev", "_histRev", "_fence", "conversationSteps", "conversationOutputs",
                         // Only ever set, never unset: see IConversationMemoryStore#markA2aPeer.
-                        "a2aPeer").contains(key))
+                        "a2aPeer",
+                        // Only a withdrawal writes it: see
+                        // IConversationMemoryStore#withdrawContinuations.
+                        "continuationWithdrawal").contains(key))
                 .toList();
         BsonDocument unset = raw.update().containsKey("$unset") ? raw.update().getDocument("$unset") : new BsonDocument();
         assertEquals(expected, List.copyOf(unset.keySet()));

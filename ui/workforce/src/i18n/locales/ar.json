@@ -97,11 +97,9 @@
       "artifactsHint": "يكتب أعضاء الفريق هذه العناصر بأدواتهم. يمكنك قراءة كل إصدار لا يزال الخادم يحتفظ به."
     },
     "thread": {
-      "fileTooLarge": "يجب أن يكون الملف أقل من 20 ميغابايت",
       "fileTypeNotAllowed": "نوع الملف هذا غير مدعوم",
       "attachmentLimit": "الحد الأقصى {{max}} مرفقات لكل رسالة",
       "notForwarded": "تم تخزين الملف لكنه كبير جداً للنموذج",
-      "uploadFailed": "فشل الرفع: {{error}}",
       "noResponse": "لا توجد استجابة",
       "attachFile": "إرفاق ملف",
       "emptySubtitle": "أرسل رسالة لبدء المحادثة مع {{name}}.",
@@ -110,7 +108,6 @@
       "fromSession": "من جلسة {{boardName}}",
       "placeholder": "اكتب رسالة…",
       "questionLabel": "السؤال",
-      "removeAttachment": "إزالة المرفق",
       "responseLabel": "الرد",
       "send": "إرسال",
       "sendError": "عذراً، حدث خطأ. يرجى المحاولة مرة أخرى.",
