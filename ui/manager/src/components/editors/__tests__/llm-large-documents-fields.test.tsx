@@ -46,7 +46,7 @@ function Harness({ documents, spy, saveError }: { documents?: DocumentsConfig; s
 }
 
 async function openAdvanced(user: ReturnType<typeof userEvent.setup>) {
-  await user.click(screen.getByRole("button", { name: /Documents \(PDF\)/ }));
+  await user.click(screen.getByTestId("documents-toggle"));
   await user.click(screen.getByTestId("documents-advanced-toggle"));
 }
 
@@ -117,8 +117,8 @@ describe("LlmLargeDocumentsFields", () => {
     const user = userEvent.setup();
     renderWithProviders(<Harness />);
     await openAdvanced(user);
-    expect(screen.getByText(/without a known price counts as \$0/)).toBeInTheDocument();
-    expect(screen.getByText(/you can only set a lower one/)).toBeInTheDocument();
+    expect(screen.getByTestId("documents-summary-group")).toHaveTextContent(/without a known price counts as \$0/);
+    expect(screen.getByTestId("documents-large-bound-hint")).toHaveTextContent(/you can only set a lower one/);
   });
 
   it("reports a negative large number to the layout", () => {
@@ -149,7 +149,7 @@ describe("LlmLargeDocumentsFields — the summary model", () => {
     const asked = llmStore();
     const user = userEvent.setup();
     renderWithProviders(<Harness />);
-    await user.click(screen.getByRole("button", { name: /Documents \(PDF\)/ }));
+    await user.click(screen.getByTestId("documents-toggle"));
     await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
     expect(asked).toHaveLength(0);
     await user.click(screen.getByTestId("documents-advanced-toggle"));

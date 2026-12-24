@@ -37,7 +37,7 @@ function Harness({ initial, onChangeSpy }: { initial: LlmTask; onChangeSpy?: (t:
 const base: LlmTask = { id: "t", type: "openai", actions: ["chat"], parameters: { systemMessage: "hi" } };
 
 async function openAdvanced(user: ReturnType<typeof userEvent.setup>) {
-  await user.click(screen.getByRole("button", { name: /Documents \(PDF\)/ }));
+  await user.click(screen.getByTestId("documents-toggle"));
   await user.click(screen.getByTestId("documents-advanced-toggle"));
 }
 

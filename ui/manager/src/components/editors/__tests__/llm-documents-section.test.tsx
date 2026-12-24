@@ -44,7 +44,7 @@ const base: LlmTask = { id: "t", type: "openai", actions: ["chat"], parameters: 
 
 /** The section is collapsed for a task without a documents block. */
 async function open(user: ReturnType<typeof userEvent.setup>) {
-  await user.click(screen.getByRole("button", { name: /Documents \(PDF\)/ }));
+  await user.click(screen.getByTestId("documents-toggle"));
 }
 
 describe("LlmDocumentsSection — minimal JSON", () => {

@@ -150,6 +150,31 @@ describe("AttachmentsSection — reading state of a large document", () => {
     expect(await screen.findByTestId("document-reading")).toHaveAttribute("data-state", "ready");
   });
 
+  it("does not fall back to the answer of an earlier visit when the refresh fails", async () => {
+    listing({ storageRef: "ref-stale", filename: "manual.pdf", mimeType: "application/pdf" });
+    let asked = 0;
+    server.use(
+      http.get("*/conversations/:conversationId/attachments/:storageRef/structure", () => {
+        asked += 1;
+        return asked === 1
+          ? HttpResponse.json(structure("queued"))
+          : HttpResponse.json({ error: "Failed to read the attachment structure" }, { status: 500 });
+      }),
+    );
+    // The key remounts the page over the same query cache.
+    const { queryClient, rerender } = renderWithProviders(<AttachmentsSection key="first" conversationId="conv-1" />);
+    expect(await screen.findByTestId("document-reading")).toHaveAttribute("data-state", "queued");
+    rerender(<AttachmentsSection key="second" conversationId="conv-1" />);
+    await waitFor(() =>
+      expect(queryClient.getQueryState(["document-reading", "conv-1", "ref-stale"])).toMatchObject({
+        status: "error",
+        data: { state: "queued" },
+      }),
+    );
+    expect(screen.getByTestId("attachment-row")).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByTestId("document-reading")).not.toBeInTheDocument());
+  });
+
   it("keeps the row usable when the state cannot be read", async () => {
     listing({ storageRef: "ref-err", filename: "manual.pdf", mimeType: "application/pdf" });
     let asked = 0;

@@ -5,6 +5,7 @@
 package ai.labs.eddi.engine.attachments;
 
 import ai.labs.eddi.engine.org.OrgJobs;
+import ai.labs.eddi.modules.ingestion.extract.ExtractionLimits;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
@@ -128,10 +129,21 @@ public class LargeUploadSettings {
     /**
      * Why a large file at the limit could not be fetched by URL or read in the
      * background, or null when it can: both copy it into the work directory, whose
-     * budget must hold it.
+     * budget must hold it, and the background reading also reserves the PDF
+     * reader's scratch space there.
      */
     String workDirConflict(long workDirMaxBytes) {
-        if (!enabled() || maxSizeBytes <= workDirMaxBytes) {
+        if (!enabled()) {
+            return null;
+        }
+        long scratch = ExtractionLimits.defaults().maxUncompressedBytes();
+        if (maxSizeBytes > workDirMaxBytes - scratch && maxSizeBytes <= workDirMaxBytes) {
+            return "eddi.attachments.large.work-dir-max-bytes=" + workDirMaxBytes + " holds a file of eddi.attachments.large.max-size-bytes="
+                    + maxSizeBytes + ", but not the " + scratch + " bytes that reading it in the background needs besides: "
+                    + "such a file can be stored, but its reading fails. "
+                    + "Raise eddi.attachments.large.work-dir-max-bytes, or lower the large limit.";
+        }
+        if (maxSizeBytes <= workDirMaxBytes) {
             return null;
         }
         return "eddi.attachments.large.max-size-bytes=" + maxSizeBytes + " is larger than eddi.attachments.large.work-dir-max-bytes="

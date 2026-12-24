@@ -31,9 +31,10 @@ const SILENT_STATES = new Set(["not_started", "unavailable"]);
  * No turn stream is open on this page, so the note asks the server.
  */
 function PdfReadingState({ conversationId, storageRef }: { conversationId: string; storageRef: string }) {
-  const { data, isFetchedAfterMount } = useDocumentReading(conversationId, storageRef);
-  // An answer kept from an earlier visit may be older than what the note saw since.
-  if (!data || !isFetchedAfterMount || SILENT_STATES.has(data.state)) return null;
+  const { data, isSuccess, isFetchedAfterMount } = useDocumentReading(conversationId, storageRef);
+  // An answer kept from an earlier visit may be older than what the note saw since,
+  // and a refresh that failed leaves that answer in place.
+  if (!isSuccess || !isFetchedAfterMount || SILENT_STATES.has(data.state)) return null;
   return (
     <AttachmentReadingNote
       // The note follows the state from the one it starts with.

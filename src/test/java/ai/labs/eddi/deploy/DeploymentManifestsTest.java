@@ -3649,6 +3649,9 @@ class DeploymentManifestsTest {
             }
             String helpers = read(HELM_TEMPLATES.resolve("_helpers.tpl"));
             assertTrue(helpers.contains("regexMatch \"^(0|[1-9][0-9]*)?$\" $v"), "a leading zero must fail: int64 reads it as 0, which means off");
+            assertTrue(Pattern.compile("kindIs \"string\" \\$v -}}\\s+\\{\\{- \\$v = \\$v \\| toString -}}\\s+\\{\\{- if not \\(regexMatch").matcher(helpers).find(),
+                    "a json.Number is of kind string, and regexMatch fails on it");
+            assertTrue(helpers.contains("9223372036853727231 }}{{ fail "), "a size the 1 MiB of framing would overflow must fail");
             assertTrue(helpers.contains("(ne $v (printf \"%d\" $bytes))") && helpers.contains("(ne $v (float64 $bytes))"),
                     "a number int64 cannot hold, or a fraction, must fail instead of rendering another size");
             assertGuarded(stripGoComments(read(HELM_TEMPLATES.resolve("ingress.yaml"))), "{{- if include \"eddi.largeUploadBytes\" . }}",

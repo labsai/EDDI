@@ -397,7 +397,8 @@ eddi:
       workDir:
         # Most bytes a pod's work directory may hold: EDDI copies a file there
         # while it reads it in the background or fetches it by URL. Empty: 4 GiB.
-        # Never less than maxSizeBytes.
+        # At least maxSizeBytes plus 64 MiB, which reading a PDF needs besides the
+        # copy: with less, a file at the limit is stored but can never be read.
         maxBytes: ""
         # A volume for the work directory, as a Kubernetes volume source; mounted
         # at /opt/eddi/documents. Empty: the directory is in the pod's /tmp. E.g.

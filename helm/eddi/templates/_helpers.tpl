@@ -229,7 +229,8 @@ the root credential. Hex, so it needs no URI encoding.
 {{- /*
   A size in bytes as plain digits, or nothing when it is unset or 0. Call it with
   (dict "name" <value path> "value" <value>). A number from a values file is a
-  float64, which would print as 5.36870912e+08; and a string that is no whole
+  float64, which would print as 5.36870912e+08, or with some Helm versions a
+  json.Number: of kind string, but not the string regexMatch takes. And a string that is no whole
   number ("512M") must fail here, because int64 turns it into 0, which means off. It
   does the same to a leading zero and to a number too large for it, and cuts a
   fraction off, so those fail too.
@@ -237,6 +238,7 @@ the root credential. Hex, so it needs no URI encoding.
 {{- define "eddi.wholeBytes" -}}
 {{- $v := .value -}}
 {{- if kindIs "string" $v -}}
+{{- $v = $v | toString -}}
 {{- if not (regexMatch "^(0|[1-9][0-9]*)?$" $v) }}{{ fail (printf "%s must be a whole number of bytes (for example 536870912), not %q." .name $v) }}{{ end -}}
 {{- else if not (or (kindIs "invalid" $v) (kindIs "float64" $v) (kindIs "int64" $v) (kindIs "int" $v)) -}}
 {{- fail (printf "%s must be a whole number of bytes (for example 536870912), not %v." .name $v) }}
@@ -249,9 +251,14 @@ the root credential. Hex, so it needs no URI encoding.
 {{- if gt $bytes 0 }}{{ $bytes }}{{ end -}}
 {{- end }}
 
-{{- /* The largest PDF an upload may be, or nothing with large uploads off. */}}
+{{- /*
+  The largest PDF an upload may be, or nothing with large uploads off. A size that
+  leaves no room for the 1 MiB added below would overflow into a negative limit.
+*/}}
 {{- define "eddi.largeUploadBytes" -}}
-{{- include "eddi.wholeBytes" (dict "name" "eddi.attachments.large.maxSizeBytes" "value" (dig "attachments" "large" "maxSizeBytes" "" .Values.eddi)) -}}
+{{- $large := include "eddi.wholeBytes" (dict "name" "eddi.attachments.large.maxSizeBytes" "value" (dig "attachments" "large" "maxSizeBytes" "" .Values.eddi)) -}}
+{{- if gt (int64 ($large | default "0")) 9223372036853727231 }}{{ fail "eddi.attachments.large.maxSizeBytes is too large." }}{{ end -}}
+{{- $large -}}
 {{- end }}
 
 {{- /*

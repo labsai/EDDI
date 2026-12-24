@@ -393,6 +393,7 @@ export function LlmDocumentsSection({ task, onChange, readOnly, taskIndex }: Llm
       accent="text-sky-500"
       defaultOpen={documents !== undefined || errors.length > 0}
       modified={documents !== undefined}
+      toggleTestId="documents-toggle"
     >
       <div className="space-y-3" data-testid="documents-section">
         <p className="text-[10px] text-muted-foreground">

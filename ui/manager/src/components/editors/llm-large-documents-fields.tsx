@@ -150,7 +150,11 @@ export function LlmLargeDocumentsFields(props: LlmLargeDocumentsFieldsProps) {
   const uid = useId();
   const processOnUpload = documentsValue(documents, "large.processOnUpload");
   const live = (path: string) => isLiveDocumentsKey(path);
-  const hint = (text: string) => <p className="text-[10px] text-muted-foreground">{text}</p>;
+  const hint = (text: string, testId?: string) => (
+    <p className="text-[10px] text-muted-foreground" data-testid={testId}>
+      {text}
+    </p>
+  );
   const heading = (text: string) => (
     <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">{text}</span>
   );
@@ -243,6 +247,7 @@ export function LlmLargeDocumentsFields(props: LlmLargeDocumentsFieldsProps) {
             "llmEditor.documents.largeBoundHint",
             "For these numbers the deployment's value is also the maximum: you can only set a lower one. A higher one is refused when you save.",
           ),
+          "documents-large-bound-hint",
         )}
     </>
   );
