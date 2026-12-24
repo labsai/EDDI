@@ -564,7 +564,7 @@ class LibraryPickupLoopTest {
             GroupConversation gc = cadenceRun((memory, id) -> {
                 assertEquals(Provenance.SELF_ASSERTED, memory.getResolutionProvenance());
                 run(model, teamTask(), memory);
-                IData<List<?>> files = memory.getCurrentStep().getLatestData(MemoryKeys.ATTACHMENTS);
+                IData<List<?>> files = memory.getCurrentStep().getData(MemoryKeys.ATTACHMENTS);
                 assertEquals(List.of(TEAM_PDF, TEAM_PDF), AttachmentContextExtractor.attachmentsFrom(files.getResult()).stream()
                         .map(Attachment::getStorageRef).toList(), "the opened file, then the page read of it");
             });
