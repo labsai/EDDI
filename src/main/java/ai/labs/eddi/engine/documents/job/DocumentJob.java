@@ -354,6 +354,15 @@ public record DocumentJob(String id, OwnerScope ownerScope, String ownerKey, Str
     }
 
     /**
+     * Whether the job failed because its runs stopped reporting. That says nothing
+     * about why: a job may keep killing its node, or its node was replaced while
+     * the job's true end, such as an outage, was still to be written.
+     */
+    public boolean endedStale() {
+        return state == State.FAILED && REASON_ATTEMPTS_EXHAUSTED.equals(reason);
+    }
+
+    /**
      * Whether both are the same end of one job: neither ran since the other was
      * read, nor was its reason corrected.
      */

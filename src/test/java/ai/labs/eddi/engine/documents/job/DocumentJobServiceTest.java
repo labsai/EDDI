@@ -105,7 +105,8 @@ class DocumentJobServiceTest {
                 Arguments.of(State.FAILED, "Its document index does not exist.", coolDown, false),
                 Arguments.of(State.FAILED, "It was stopped after 3 attempts (eddi.documents.processing.max-attempts): each time, its spend.",
                         coolDown, false),
-                Arguments.of(State.FAILED, DocumentJob.REASON_ATTEMPTS_EXHAUSTED, coolDown, false),
+                Arguments.of(State.FAILED, DocumentJob.REASON_ATTEMPTS_EXHAUSTED, coolDown, true),
+                Arguments.of(State.FAILED, DocumentJob.REASON_ATTEMPTS_EXHAUSTED, coolDown.minusSeconds(1), false),
                 Arguments.of(State.CANCELLED, DocumentJob.REASON_PROCESSING_RESTRICTED, coolDown, false),
                 Arguments.of(State.CANCELLED, DocumentJob.REASON_CANCELLED, coolDown, false),
                 Arguments.of(State.CANCELLED, DocumentJob.REASON_ROOT_DELETED, coolDown, false),
@@ -114,7 +115,8 @@ class DocumentJobServiceTest {
 
     @ParameterizedTest
     @MethodSource("ends")
-    @DisplayName("a tool may ask again only for a job that an outage ended, or its time limit after it got further, after the cool-down")
+    @DisplayName("a tool may ask again only for a job that an outage ended, its time limit after it got further, or whose runs stopped "
+            + "reporting, after the cool-down")
     void mayRunAgain(State state, String reason, Duration ago, boolean expected) {
         DocumentJob job = service.request(request(ROOT, USER)).job();
         var ended = new DocumentJob(job.id(), job.ownerScope(), job.ownerKey(), job.rootRef(), job.stages(), job.configHash(), state,
@@ -176,6 +178,39 @@ class DocumentJobServiceTest {
         assertEquals(State.FAILED, store.read(job.id()).orElseThrow().state());
     }
 
+    @Test
+    @DisplayName("a job whose runs stopped reporting is run again twice at most, however long it waits: it may be what kills its node")
+    void staleJobIsBounded() {
+        DocumentJob job = service.request(request(ROOT, USER)).job();
+        Instant longAgo = NOW.minus(Duration.ofDays(30));
+        Request plain = request(ROOT, USER);
+        int claims = 0;
+        for (int requests = 0; requests < 10; requests++) {
+            DocumentJob last = store.read(job.id()).orElseThrow();
+            if (last.state() == State.FAILED) {
+                last = new DocumentJob(last.id(), last.ownerScope(), last.ownerKey(), last.rootRef(), last.stages(), last.configHash(),
+                        last.state(), last.actingAs(), last.requestedBy(), last.claimedBy(), longAgo, last.attempts(), last.claims(),
+                        last.reopens(), last.progress(), last.reason(), last.createdAt(), longAgo);
+                store.put(last);
+                if (!service.mayRunAgain(last)) {
+                    assertEquals("", DocumentJobService.whenRunAgain(last), "nor is it promised");
+                    continue;
+                }
+                assertTrue(DocumentJobService.whenRunAgain(last).contains("tries again"));
+                service.request(new Request(plain.ownerScope(), plain.ownerKey(), plain.rootRef(), plain.stages(), plain.configHash(),
+                        plain.actingAs(), plain.requestedBy(), last));
+            }
+            for (int attempt = 0; attempt < limits.maxAttempts(); attempt++) {
+                store.claim(job.id(), "node-a", longAgo).orElseThrow();
+                claims++;
+                store.failStale(NOW, limits.maxAttempts());
+                store.requeueStale(NOW, limits.maxAttempts());
+            }
+        }
+        assertEquals(limits.maxAttempts() * (1 + DocumentJobService.MAX_STALE_REOPENS), claims);
+        assertEquals(DocumentJob.REASON_ATTEMPTS_EXHAUSTED, store.read(job.id()).orElseThrow().reason());
+    }
+
     static Stream<Arguments> coolDowns() {
         String outage = DocumentJob.outageReason(3, "the vector store of the document index could not be reached");
         String time = DocumentJob.timeReason(120, true, Stage.STRUCTURE);
@@ -214,8 +249,7 @@ class DocumentJobServiceTest {
     @DisplayName("nothing promises that a job is run again which is not")
     void finalJobPromisesNothing() {
         DocumentJob job = service.request(request(ROOT, USER)).job();
-        for (String reason : List.of(DocumentJob.timeReason(120, false, Stage.STRUCTURE), DocumentJob.REASON_ATTEMPTS_EXHAUSTED,
-                "The index stage failed.")) {
+        for (String reason : List.of(DocumentJob.timeReason(120, false, Stage.STRUCTURE), "The index stage failed.")) {
             var ended = new DocumentJob(job.id(), job.ownerScope(), job.ownerKey(), job.rootRef(), job.stages(), job.configHash(), State.FAILED,
                     job.actingAs(), job.requestedBy(), null, NOW, 3, 3, job.progress(), reason, NOW, NOW);
             assertEquals("", DocumentJobService.whenRunAgain(ended));

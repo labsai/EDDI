@@ -73,14 +73,24 @@ public class DocumentJobService {
     static final int MAX_STATUS = 50;
 
     /**
-     * How long after its last attempt a job that an outage or its time limit ended
-     * may first be asked for again by a tool ({@link #mayRunAgain}). It grows with
-     * every such request, up to {@link #MAX_COOL_DOWN} ({@link #coolDown}).
+     * How long after its last attempt a job that an outage or its time limit ended,
+     * or whose runs stopped reporting, may first be asked for again by a tool
+     * ({@link #mayRunAgain}). It grows with every such request, up to
+     * {@link #MAX_COOL_DOWN} ({@link #coolDown}).
      */
     public static final Duration FIRST_COOL_DOWN = Duration.ofMinutes(15);
 
     /** The longest {@link #coolDown}. */
     public static final Duration MAX_COOL_DOWN = Duration.ofDays(1);
+
+    /**
+     * A job whose runs stopped reporting ({@link DocumentJob#endedStale}) may be
+     * asked for again by a tool only while it was run again fewer times than this,
+     * for whatever reason. It bounds what a job that kills its node can do: it is
+     * claimed {@code max-attempts} times for the first request and for each of
+     * these, and never again after that.
+     */
+    public static final int MAX_STALE_REOPENS = 2;
 
     /** Why a request was refused. */
     public enum Refusal {
@@ -312,10 +322,11 @@ public class DocumentJobService {
      * Whether a tool that finds this ended job, on any call, may ask for it again:
      * it failed only because of an outage ({@link DocumentJob#endedByOutage}), or
      * ran out of time after storing a part it had not stored before
-     * ({@link DocumentJob#endedByTime}), and its last attempt is {@link #coolDown}
-     * ago. Every other end is final for a tool: a refusal, a stage that failed, a
-     * job that keeps killing its node or was cancelled would end the same way, or
-     * was meant to end, and cost the same again on every call.
+     * ({@link DocumentJob#endedByTime}), or its runs stopped reporting and it was
+     * run again fewer than {@link #MAX_STALE_REOPENS} times; and its last attempt
+     * is {@link #coolDown} ago. Every other end is final for a tool: a refusal, a
+     * stage that failed, a job that keeps killing its node or was cancelled would
+     * end the same way, or was meant to end, and cost the same again on every call.
      */
     public boolean mayRunAgain(DocumentJob job) {
         if (!passes(job)) {
@@ -332,7 +343,7 @@ public class DocumentJobService {
 
     /** Whether what ended the job may be gone, so that it can be run again. */
     private static boolean passes(DocumentJob job) {
-        return job.endedByOutage() || job.endedByTime();
+        return job.endedByOutage() || job.endedByTime() || job.endedStale() && job.reopens() < MAX_STALE_REOPENS;
     }
 
     /**
