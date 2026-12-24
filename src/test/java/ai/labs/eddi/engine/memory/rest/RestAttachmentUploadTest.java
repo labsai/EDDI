@@ -6,6 +6,7 @@ package ai.labs.eddi.engine.memory.rest;
 
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
+import ai.labs.eddi.engine.documents.library.team.TeamGrantPruner;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.Attachment;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentNotFoundException;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentStoreException;
@@ -24,6 +25,7 @@ import jakarta.ws.rs.core.StreamingOutput;
 import org.eclipse.microprofile.context.ManagedExecutor;
 import org.jboss.resteasy.reactive.multipart.FileUpload;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import java.util.function.Consumer;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -814,6 +816,36 @@ class RestAttachmentUploadTest {
         void listingAnUnknownConversationIs404() {
             assertThrows(NotFoundException.class,
                     () -> endpoint.listAttachments(INVENTED, mock(AsyncResponse.class)));
+
+            verifyNoInteractions(attachmentStore);
+        }
+
+        @Test
+        void aDownloadWithdrawsTheGrantsOfTeamsLeftBeforeItReads() throws Exception {
+            when(conversationAccessGuard.requireExistingConversationOwner("conv-1")).thenReturn("owner-7");
+            endpoint.teamGrantPruner = mock(TeamGrantPruner.class);
+            when(endpoint.teamGrantPruner.beforeDownload("conv-1", "owner-7")).thenReturn(true);
+
+            captureAsync(ar -> endpoint.downloadAttachment("conv-1", "ref-1", ar));
+
+            var order = inOrder(endpoint.teamGrantPruner, attachmentStore);
+            order.verify(endpoint.teamGrantPruner).beforeDownload("conv-1", "owner-7");
+            order.verify(attachmentStore).getMetadata("ref-1", "conv-1");
+        }
+
+        @Test
+        void nothingIsReadWhenTheGrantsOfTeamsLeftCannotBeWithdrawn() {
+            when(conversationAccessGuard.requireExistingConversationOwner("conv-1")).thenReturn("owner-7");
+            endpoint.teamGrantPruner = mock(TeamGrantPruner.class);
+
+            for (var call : List.<Consumer<AsyncResponse>>of(ar -> endpoint.downloadAttachment("conv-1", "ref-1", ar),
+                    ar -> endpoint.getStructure("conv-1", "ref-1", ar))) {
+                var response = mock(AsyncResponse.class);
+                call.accept(response);
+                var answered = ArgumentCaptor.forClass(Response.class);
+                verify(response).resume(answered.capture());
+                assertEquals(503, answered.getValue().getStatus());
+            }
 
             verifyNoInteractions(attachmentStore);
         }

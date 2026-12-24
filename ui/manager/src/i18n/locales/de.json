@@ -4722,6 +4722,7 @@
     "groupConversationsDeleted": "Gruppengespräche gelöscht",
     "sharedArtifactsDeleted": "Geteilte Artefakte gelöscht",
     "schedulesDeleted": "Zeitpläne gelöscht",
+    "teamDocumentsDeleted": "Teamdokumente gelöscht",
     "conversationsTruncated_one": "Gespräche wurden begrenzt — der Nutzer hat insgesamt {{count}}.",
     "conversationsTruncated_other": "Gespräche wurden begrenzt — der Nutzer hat insgesamt {{count}}.",
     "failedConversations_one": "{{count}} Gespräch konnte nicht gelesen werden und fehlt im Paket.",
@@ -4742,6 +4743,9 @@
     "noDataFoundToast": "Keine Daten für diese Benutzer-ID gefunden – es wurde nichts gelöscht.",
     "noDataFoundTitle": "Keine Daten für diese Benutzer-ID gefunden",
     "noDataFoundBody": "Für „{{userId}}“ wurde nichts gelöscht. Prüfe die ID auf Tippfehler und versuche es erneut.",
+    "reviewTitle": "Dokumente müssen noch geprüft werden",
+    "reviewBody": "Diese Dokumente wurden behalten und können weiterhin Daten dieses Benutzers enthalten. Prüfe jedes einzelne, bevor du die Löschung als erfüllt meldest.",
+    "reviewToast": "Löschung abgeschlossen, aber behaltene Dokumente müssen noch geprüft werden.",
     "confirmTypeLabel": "Gib zur Bestätigung die Benutzer-ID „{{userId}}“ ein"
   },
   "mockBanner": {
@@ -7609,7 +7613,7 @@
     "maxConcurrentJobs": "Gleichzeitige Verarbeitungen",
     "allowExternalShare": "Dateien dürfen dieses Deployment verlassen",
     "shareHint": "Ein Agent darf dann eine Teamdatei an ein anderes System senden, zum Beispiel in einem API-Aufruf. Ohne diese Einstellung wird die Datei abgelehnt.",
-    "retentionHint": "Gezählt ab dem letzten Öffnen. Diese Version löscht Teamdokumente noch nicht automatisch.",
+    "retentionHint": "Gezählt ab dem letzten Öffnen. Dokumente, die länger nicht geöffnet wurden, werden endgültig gelöscht.",
     "shareOperatorOff": "Der Betreiber erlaubt das nicht, daher hat es keine Wirkung.",
     "saved": "Grenzen gespeichert",
     "conflict": "Nicht gespeichert: Jemand anderes hat diese Werte geändert, während Sie sie bearbeitet haben. Ihre Eingaben stehen noch im Formular; speichern Sie erneut, um sie anzuwenden.",

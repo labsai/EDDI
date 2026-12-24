@@ -4759,6 +4759,7 @@
     "groupConversationsDeleted": "Conversations de groupe supprimées",
     "sharedArtifactsDeleted": "Artefacts partagés supprimés",
     "schedulesDeleted": "Planifications supprimées",
+    "teamDocumentsDeleted": "Documents d’équipe supprimés",
     "conversationsTruncated_one": "Les conversations ont été plafonnées — l’utilisateur en a {{count}} au total.",
     "conversationsTruncated_other": "Les conversations ont été plafonnées — l’utilisateur en a {{count}} au total.",
     "failedConversations_one": "{{count}} conversation n’a pas pu être lue et est absente du paquet.",
@@ -4781,6 +4782,9 @@
     "noDataFoundToast": "Aucune donnée trouvée pour cet identifiant utilisateur – rien n'a été supprimé.",
     "noDataFoundTitle": "Aucune donnée trouvée pour cet identifiant utilisateur",
     "noDataFoundBody": "Rien n'a été supprimé pour « {{userId}} ». Vérifiez l'identifiant (faute de frappe ?) puis réessayez.",
+    "reviewTitle": "Des documents restent à vérifier",
+    "reviewBody": "Ces documents ont été conservés et peuvent encore contenir des données de cet utilisateur. Vérifiez chacun d'eux avant de déclarer l'effacement effectué.",
+    "reviewToast": "Effacement terminé, mais les documents conservés restent à vérifier.",
     "confirmTypeLabel": "Saisissez l'identifiant utilisateur « {{userId}} » pour confirmer"
   },
   "mockBanner": {
@@ -7665,7 +7669,7 @@
     "maxConcurrentJobs": "Traitements simultanés",
     "allowExternalShare": "Autoriser les fichiers à quitter ce déploiement",
     "shareHint": "Un agent peut alors envoyer un fichier de l’équipe à un autre système, par exemple dans un appel d’API. Sinon, le fichier est refusé.",
-    "retentionHint": "Compté depuis la dernière ouverture. Cette version ne supprime pas encore automatiquement les documents d’équipe.",
+    "retentionHint": "Compté depuis la dernière ouverture. Les documents non ouverts depuis plus longtemps sont supprimés définitivement.",
     "shareOperatorOff": "L’opérateur ne l’autorise pas ; ce réglage est donc sans effet.",
     "saved": "Limites enregistrées",
     "conflict": "Non enregistré : quelqu’un d’autre a modifié ces valeurs pendant que vous les éditiez. Vos saisies sont toujours dans le formulaire ; enregistrez à nouveau pour les appliquer.",

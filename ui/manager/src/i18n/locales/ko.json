@@ -4722,6 +4722,7 @@
     "groupConversationsDeleted": "그룹 대화 삭제됨",
     "sharedArtifactsDeleted": "공유 아티팩트 삭제됨",
     "schedulesDeleted": "일정 삭제됨",
+    "teamDocumentsDeleted": "팀 문서 삭제됨",
     "conversationsTruncated_other": "대화가 상한에 걸렸습니다 — 이 사용자는 총 {{count}}개를 가지고 있습니다.",
     "failedConversations_other": "{{count}}개의 대화를 읽을 수 없어 번들에 포함되지 않았습니다.",
     "conversationsTruncated_one": "대화가 상한에 걸렸습니다 — 이 사용자는 총 {{count}}개를 가지고 있습니다.",
@@ -4742,6 +4743,9 @@
     "noDataFoundToast": "이 사용자 ID에 대한 데이터를 찾을 수 없습니다. 삭제된 항목이 없습니다.",
     "noDataFoundTitle": "이 사용자 ID에 대한 데이터를 찾을 수 없습니다",
     "noDataFoundBody": "\"{{userId}}\"에 대해 삭제된 항목이 없습니다. ID에 오타가 없는지 확인한 후 다시 시도하세요.",
+    "reviewTitle": "아직 검토가 필요한 문서가 있습니다",
+    "reviewBody": "이 문서들은 보관되었으며 이 사용자의 데이터가 여전히 포함되어 있을 수 있습니다. 삭제가 이행되었다고 알리기 전에 각 문서를 검토하세요.",
+    "reviewToast": "삭제가 끝났지만 보관된 문서는 아직 검토가 필요합니다.",
     "confirmTypeLabel": "확인하려면 사용자 ID \"{{userId}}\"를 입력하세요"
   },
   "mockBanner": {
@@ -7609,7 +7613,7 @@
     "maxConcurrentJobs": "동시 처리 작업 수",
     "allowExternalShare": "파일이 이 배포 밖으로 나가는 것을 허용",
     "shareHint": "허용하면 에이전트가 API 호출 등으로 팀 파일을 다른 시스템에 보낼 수 있습니다. 허용하지 않으면 파일이 거부됩니다.",
-    "retentionHint": "마지막으로 연 날부터 계산합니다. 이 버전은 아직 팀 문서를 자동으로 삭제하지 않습니다.",
+    "retentionHint": "마지막으로 연 날부터 계산합니다. 그보다 오래 열지 않은 문서는 영구 삭제됩니다.",
     "shareOperatorOff": "운영자가 허용하지 않아 효과가 없습니다.",
     "saved": "한도를 저장했습니다",
     "conflict": "저장되지 않았습니다. 편집하는 동안 다른 사람이 이 값을 변경했습니다. 입력한 내용은 양식에 남아 있으며, 적용하려면 다시 저장하세요.",

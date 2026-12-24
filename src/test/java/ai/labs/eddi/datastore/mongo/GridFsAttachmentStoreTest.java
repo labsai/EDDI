@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.datastore.mongo;
 
+import com.mongodb.client.result.UpdateResult;
+import java.time.Instant;
 import ai.labs.eddi.engine.attachments.AttachmentRootDeleted;
 import ai.labs.eddi.engine.attachments.Derivation;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
@@ -1381,5 +1383,41 @@ class GridFsAttachmentStoreTest {
         assertTrue(refused.getMessage().contains("retry"), refused.getMessage());
         verify(filesCollection, never()).updateMany(any(Bson.class), any(Bson.class));
         verify(filesCollection, never()).updateOne(any(Bson.class), any(Bson.class));
+    }
+
+    @Test
+    @DisplayName("a purge that lost its lock's lease deletes nothing")
+    @SuppressWarnings("unchecked")
+    void orphanPurge_lostLease_deletesNothing() throws Exception {
+        MongoCollection<Document> locks = mock(MongoCollection.class);
+        FindIterable<Document> lost = mock(FindIterable.class);
+        when(locks.find(any(Bson.class))).thenReturn(lost);
+        setField("locksCollection", locks);
+        ObjectId id = new ObjectId();
+        GridFSFile file = mock(GridFSFile.class);
+        when(file.getObjectId()).thenReturn(id);
+        when(file.getMetadata()).thenReturn(new Document("storageRef", "uuid-1").append("ownerKey", "team-key"));
+        whenFindIterate(file);
+        GridFSFindIterable listed = gridFSBucket.find(Filters.empty());
+        // the re-read under the lock
+        when(listed.first()).thenReturn(file);
+
+        assertThrows(RuntimeException.class, () -> sut.deleteLibraryDocumentSavedBy("team-key", "uuid-1", Instant.now()));
+
+        verifyDocumentNotDeleted(id);
+    }
+
+    @Test
+    @DisplayName("a withdrawal leaves the grants of a document that moved to a kept team since it was listed")
+    void revokeTeamGrants_movedMeanwhile_keepsTheRows() {
+        GridFSFile file = mock(GridFSFile.class);
+        when(file.getObjectId()).thenReturn(new ObjectId());
+        when(file.getMetadata()).thenReturn(new Document("storageRef", "uuid-1"));
+        whenFindIterate(file);
+        when(filesCollection.updateOne(any(Bson.class), any(Bson.class))).thenReturn(UpdateResult.acknowledged(0, 0L, null));
+
+        assertEquals(0, sut.revokeTeamGrants("conv-1", List.of("kept")));
+
+        verify(grantsCollection, never()).deleteOne(any(Bson.class));
     }
 }

@@ -73,6 +73,13 @@ import java.util.Map;
  *            participant's name; never an identifier. Does not affect
  *            {@link #complete()}, which says whether every step ran; empty on
  *            most runs
+ * @param reviewItems
+ *            what was kept and needs a human look, because it can itself
+ *            contain the person's data and only a reviewer can know: one
+ *            display string per item, such as
+ *            {@code team:<path>/<slug> (document kept; contributor pseudonymized)}.
+ *            Never a user id; a document's name can still name a person. Does
+ *            not affect {@link #complete()}; empty on most runs
  *
  * @author ginccc
  * @since 6.0.0
@@ -96,7 +103,23 @@ public record GdprDeletionResult(
         Instant completedAt,
         Map<String, Long> additionalDeleted,
         long auditEntriesRedacted,
-        List<String> notices) {
+        List<String> notices,
+        List<String> reviewItems) {
+
+    /**
+     * Compatibility constructor for the shape that predates {@code reviewItems},
+     * reported as none.
+     */
+    public GdprDeletionResult(String userId, long memoriesDeleted, long conversationsDeleted, long conversationMappingsDeleted,
+            long logsPseudonymized, long auditEntriesPseudonymized, long attachmentsDeleted, long journalEntriesDeleted,
+            long checkpointsDeleted, long groupConversationsDeleted, long sharedArtifactsDeleted, long schedulesDeleted,
+            long connectionGrantsDeleted, long autoVaultedSecretsDeleted, List<String> failedSteps, Instant completedAt,
+            Map<String, Long> additionalDeleted, long auditEntriesRedacted, List<String> notices) {
+        this(userId, memoriesDeleted, conversationsDeleted, conversationMappingsDeleted, logsPseudonymized, auditEntriesPseudonymized,
+                attachmentsDeleted, journalEntriesDeleted, checkpointsDeleted, groupConversationsDeleted, sharedArtifactsDeleted,
+                schedulesDeleted, connectionGrantsDeleted, autoVaultedSecretsDeleted, failedSteps, completedAt, additionalDeleted,
+                auditEntriesRedacted, notices, List.of());
+    }
 
     /**
      * Compatibility constructor for the shape that predates {@code notices},
@@ -182,6 +205,7 @@ public record GdprDeletionResult(
         failedSteps = failedSteps == null ? List.of() : List.copyOf(failedSteps);
         additionalDeleted = additionalDeleted == null ? Map.of() : Map.copyOf(additionalDeleted);
         notices = notices == null ? List.of() : List.copyOf(notices);
+        reviewItems = reviewItems == null ? List.of() : List.copyOf(reviewItems);
     }
 
     /**

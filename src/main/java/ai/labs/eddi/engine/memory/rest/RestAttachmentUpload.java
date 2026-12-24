@@ -16,6 +16,7 @@ import ai.labs.eddi.engine.attachments.blob.StreamedUpload;
 import ai.labs.eddi.engine.documents.DocumentStructureService;
 import ai.labs.eddi.engine.documents.job.DocumentProcessing;
 import ai.labs.eddi.engine.documents.job.DocumentProcessing.Status;
+import ai.labs.eddi.engine.documents.library.team.TeamGrantPruner;
 import ai.labs.eddi.engine.gdpr.erasure.ErasureGuard;
 import ai.labs.eddi.engine.memory.descriptor.IConversationDescriptorStore;
 import ai.labs.eddi.engine.memory.descriptor.model.ConversationDescriptor;
@@ -115,6 +116,10 @@ public class RestAttachmentUpload {
     /** Where a document's processing stands; {@code null}: unknown. */
     @Inject
     DocumentProcessing documentProcessing;
+
+    /** Withdraws grants on documents of teams the user has left (WP-5b.3). */
+    @Inject
+    TeamGrantPruner teamGrantPruner;
 
     /**
      * Counts the pages of an uploaded PDF, so the card rule can compare them with
@@ -229,6 +234,21 @@ public class RestAttachmentUpload {
                     sanitize(conversationId), e.getMessage());
             throw new ForbiddenException("Access denied: unable to verify conversation");
         }
+    }
+
+    /**
+     * On the request thread, whose token says which teams the caller is in: a
+     * document the conversation opened from a team's library is not served any more
+     * once its user has left that team.
+     */
+    private boolean withdrawGrantsOfTeamsLeft(String conversationId, String ownerUserId) {
+        return teamGrantPruner == null || teamGrantPruner.beforeDownload(conversationId, ownerUserId);
+    }
+
+    /** When that could not be done, nothing is served. */
+    private static Response grantsUnchecked() {
+        return Response.status(Response.Status.SERVICE_UNAVAILABLE)
+                .entity(Map.of("error", "Access to team documents could not be checked. Please try again.")).build();
     }
 
     /**
@@ -810,7 +830,10 @@ public class RestAttachmentUpload {
                                    @Parameter(description = "Storage reference of the attachment.")
                                    @PathParam("storageRef") String storageRef,
                                    @Suspended AsyncResponse asyncResponse) {
-        requireExistingConversationOwner(conversationId);
+        if (!withdrawGrantsOfTeamsLeft(conversationId, requireExistingConversationOwner(conversationId))) {
+            asyncResponse.resume(grantsUnchecked());
+            return;
+        }
 
         CompletableFuture.runAsync(() -> {
             // The stream of a large download is closed by the response once it is sent;
@@ -950,7 +973,10 @@ public class RestAttachmentUpload {
                              @PathParam("storageRef") String storageRef,
                              @Suspended AsyncResponse asyncResponse) {
         // On the request thread: the caller must own the conversation.
-        requireExistingConversationOwner(conversationId);
+        if (!withdrawGrantsOfTeamsLeft(conversationId, requireExistingConversationOwner(conversationId))) {
+            asyncResponse.resume(grantsUnchecked());
+            return;
+        }
 
         CompletableFuture.runAsync(() -> {
             try {

@@ -85,6 +85,24 @@ public interface IGdprParticipant {
         return List.of();
     }
 
+    /**
+     * What this participant <b>kept</b> although it names, or may contain, the
+     * person — one display string per item a human has to look at, because no code
+     * can tell whether it holds their data (a document they contributed to a team's
+     * library). Returned to the caller in {@link GdprDeletionResult#reviewItems()}.
+     * <p>
+     * Called after a successful {@link #erase}, on the same singleton that serves
+     * every other erasure: answer it from what is stored, never from a field
+     * {@code erase} filled in, so that concurrent erasures cannot see each other's
+     * items and a repeated erasure lists them again. No user id in an item. Unlike
+     * {@link #notices}, a failure fails the step ({@code <name>ReviewItems}): the
+     * counts of the erasure stand, but the caller must not take a list that could
+     * not be read for an empty one. Empty by default.
+     */
+    default List<String> reviewItems(String userId) throws Exception {
+        return List.of();
+    }
+
     /** {@link #order()} of a participant others may still need to read. */
     int LAST = 1000;
 }

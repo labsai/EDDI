@@ -14,13 +14,29 @@ import ai.labs.eddi.configs.properties.IUserMemoryStore;
 import ai.labs.eddi.configs.properties.model.UserMemoryEntry;
 import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.documents.index.DocumentIndexChunks;
+import ai.labs.eddi.engine.documents.job.DocumentJob;
+import ai.labs.eddi.engine.documents.job.InMemoryDocumentJobStore;
+import ai.labs.eddi.engine.documents.summary.SummaryRequest;
 import ai.labs.eddi.engine.documents.library.DocumentCardLifecycleListener;
 import ai.labs.eddi.engine.documents.library.DocumentCardWriter;
 import ai.labs.eddi.engine.documents.library.DocumentLibraryReaper;
 import ai.labs.eddi.engine.documents.library.LibraryIdentity;
+import ai.labs.eddi.engine.documents.library.TeamLibraryReaper;
+import ai.labs.eddi.engine.documents.library.audit.DocumentLibraryAudit;
+import ai.labs.eddi.engine.documents.library.gdpr.TeamContributionsGdprParticipant;
+import ai.labs.eddi.engine.documents.library.gdpr.TeamDocumentCleanup;
+import ai.labs.eddi.engine.documents.library.team.InMemoryTeamLibrarySettingsStore;
+import ai.labs.eddi.engine.documents.library.team.TeamLibraryLimits;
+import ai.labs.eddi.engine.documents.library.team.TeamLibrarySettingsService;
+import ai.labs.eddi.engine.documents.library.team.TeamLifecycleSettings.ContributorErasure;
+import ai.labs.eddi.engine.documents.library.team.TeamSpace;
+import ai.labs.eddi.engine.documents.library.team.TeamSpaceLookup;
 import ai.labs.eddi.engine.documents.library.gdpr.LibraryDocumentsGdprParticipant;
 import ai.labs.eddi.engine.documents.library.gdpr.LibraryPendingDeletesGdprParticipant;
 import ai.labs.eddi.engine.gdpr.UserDataExport;
+import ai.labs.eddi.engine.gdpr.erasure.ErasureGuard;
+import ai.labs.eddi.engine.gdpr.erasure.TestErasureGuards;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
@@ -35,11 +51,14 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -107,6 +126,12 @@ public interface LibraryStoreContract {
 
     /** Sets a library root's last access, as the reaper would find it. */
     void setLastAccessed(String storageRef, Instant when);
+
+    /**
+     * The uploader stored on {@code storageRef} itself, a view's included:
+     * {@code ownerOf} answers with the root's.
+     */
+    String storedUploader(String storageRef);
 
     /** Writes a live quota reservation row directly. */
     void seedReservation(String ownerKey, String conversationId);
@@ -718,6 +743,24 @@ public interface LibraryStoreContract {
     }
 
     @Test
+    default void aTeamDocumentIsFoundByItsRefOnlyWhileATeamHasIt() throws Exception {
+        String root = upload(ORIGIN, "for the team").storageRef();
+        assertTrue(store().teamDocument(root).isEmpty(), "a conversation's upload");
+        promote(root, "handbook");
+        assertTrue(store().teamDocument(root).isEmpty(), "a personal library's document");
+
+        store().moveOwner(root, LIB_KEY, new OwnerRef(OwnerScope.TEAM, LIB_TEAM_KEY, null));
+
+        LibraryEntry found = store().teamDocument(root).orElseThrow();
+        assertEquals(root, found.storageRef());
+        assertEquals(LIB_TEAM_KEY, found.ownerKey());
+        assertEquals(LIB_USER, found.contributedBy());
+
+        assertTrue(store().deleteLibraryDocument(LIB_TEAM_KEY, root));
+        assertTrue(store().teamDocument(root).isEmpty(), "deleted");
+    }
+
+    @Test
     default void aTeamAddPromotesIntoTheTeamWithItsContributorAndApproval() throws Exception {
         String root = upload(ORIGIN, "for the team").storageRef();
         String view = textView(root, "u1", "its view", ORIGIN).storageRef();
@@ -930,6 +973,223 @@ public interface LibraryStoreContract {
         assertEquals(List.of(root), refs(store().expired(now, 0, 10)));
     }
 
+    private String teamDocument(String body, String slug, String teamKey, String contributor, LibraryMeta meta) throws Exception {
+        String root = upload(ORIGIN, body).storageRef();
+        store().promote(root, ORIGIN, new OwnerRef(OwnerScope.TEAM, teamKey, contributor), meta != null ? meta : meta(slug));
+        return root;
+    }
+
+    @Test
+    default void aTeamsDocumentsExpireByTheShorterOfTheirOwnAndTheTeamsRetention() throws Exception {
+        String own = teamDocument("own", "own", LIB_TEAM_KEY, LIB_USER, new LibraryMeta("Own", "own", null, 5));
+        String forever = teamDocument("zero", "zero", LIB_TEAM_KEY, LIB_USER, new LibraryMeta("Zero", "zero", null, 0));
+        String plain = teamDocument("plain", "plain", LIB_TEAM_KEY, LIB_USER, null);
+        String removed = teamDocument("removed", "removed", LIB_TEAM_KEY, LIB_USER, null);
+        String elsewhere = teamDocument("elsewhere", "elsewhere", LIB_OTHER_TEAM_KEY, LIB_USER, null);
+        String mine = upload(ORIGIN, "mine").storageRef();
+        promote(mine, "mine");
+        Instant now = Instant.now();
+        store().softRemove(LIB_TEAM_KEY, removed, now);
+        int age = 40;
+        for (String ref : List.of(own, plain, forever, removed, elsewhere, mine)) {
+            setLastAccessed(ref, now.minus(Duration.ofDays(age--)));
+        }
+
+        assertEquals(List.of(own, plain, forever), refs(store().expiredOfTeam(LIB_TEAM_KEY, 30, now, 0, 10)), "oldest access first");
+        assertEquals(List.of(plain), refs(store().expiredOfTeam(LIB_TEAM_KEY, 30, now, 1, 1)));
+        assertEquals(List.of(own), refs(store().expiredOfTeam(LIB_TEAM_KEY, 39, now, 0, 1)));
+        assertEquals(List.of(own), refs(store().expiredOfTeam(LIB_TEAM_KEY, 365, now, 0, 10)), "its own is shorter");
+        assertEquals(List.of(own), refs(store().expiredOfTeam(LIB_TEAM_KEY, 0, now, 0, 10)), "no team bound: only its own");
+        setLastAccessed(own, now.minus(Duration.ofDays(4)));
+        assertTrue(store().expiredOfTeam(LIB_TEAM_KEY, 365, now, 0, 10).isEmpty());
+        assertTrue(store().expiredOfTeam(LIB_KEY, 1, now, 0, 10).isEmpty(), "a personal library is not a team's");
+        assertTrue(store().expiredOfTeam(null, 1, now, 0, 10).isEmpty());
+    }
+
+    @Test
+    default void theContributionsOfAPersonAreListedAcrossTeamsRemovedOnesIncludedAndInPages() throws Exception {
+        String here = teamDocument("here", "here", LIB_TEAM_KEY, LIB_USER, null);
+        String there = teamDocument("there", "there", LIB_OTHER_TEAM_KEY, LIB_USER, null);
+        String removed = teamDocument("gone", "gone", LIB_TEAM_KEY, LIB_USER, null);
+        store().softRemove(LIB_TEAM_KEY, removed, Instant.now());
+        teamDocument("others", "others", LIB_TEAM_KEY, "user-other", null);
+        String mine = upload(ORIGIN, "mine").storageRef();
+        promote(mine, "mine");
+
+        assertEquals(Set.of(here, there, removed), new HashSet<>(refs(store().teamDocumentsContributedBy(LIB_USER, 0, 10))));
+        var paged = new HashSet<String>();
+        for (int offset = 0; offset < 3; offset++) {
+            List<String> page = refs(store().teamDocumentsContributedBy(LIB_USER, offset, 1));
+            assertEquals(1, page.size(), "the limit is honoured");
+            assertTrue(paged.add(page.getFirst()), "no page repeats one");
+        }
+        assertEquals(Set.of(here, there, removed), paged, "a stable order: no page repeats or drops one");
+        assertTrue(store().teamDocumentsContributedBy(LIB_USER, 3, 10).isEmpty());
+        assertTrue(store().teamDocumentsContributedBy(null, 0, 10).isEmpty());
+    }
+
+    @Test
+    default void pseudonymizingAPersonLeavesNoTraceOfTheirIdOnTeamDocumentsAndKeepsThoseReadable() throws Exception {
+        String pseudonym = "gdpr-erased:k1:6aba";
+        String root = teamDocument("handbook", "handbook", LIB_TEAM_KEY, LIB_USER,
+                new LibraryMeta("Handbook", "handbook", null, null, LIB_USER, LIB_USER));
+        String view = textView(root, "u1", "its view", ORIGIN).storageRef();
+        store().softRemove(LIB_TEAM_KEY, teamDocument("removed", "removed", LIB_TEAM_KEY, LIB_USER, null), Instant.now());
+        assertEquals(LIB_USER, storedUploader(view), "a view is stored with its uploader");
+        String approved = teamDocument("theirs", "theirs", LIB_TEAM_KEY, "user-other",
+                new LibraryMeta("Theirs", "theirs", null, null, LIB_USER, "user-other"));
+        String mine = upload(ORIGIN, "mine").storageRef();
+        promote(mine, "mine");
+
+        assertEquals(0, store().pseudonymizeTeamReferences(LIB_USER, pseudonym, false), "the contributor is left");
+        assertEquals(2, store().teamDocumentsContributedBy(LIB_USER, 0, 10).size());
+        assertEquals(pseudonym, store().getLibraryEntry(LIB_TEAM_KEY, root).orElseThrow().approvedBy());
+
+        assertEquals(2, store().pseudonymizeTeamReferences(LIB_USER, pseudonym, true));
+
+        for (LibraryEntry entry : store().listByOwner(LIB_TEAM_KEY, null, true, 0, 10)) {
+            assertFalse(entry.toString().contains(LIB_USER), entry.toString());
+        }
+        for (String ref : List.of(root, view, approved)) {
+            assertNull(storedUploader(ref), "the uploader is cleared, on the views too");
+        }
+        LibraryEntry others = store().getLibraryEntry(LIB_TEAM_KEY, approved).orElseThrow();
+        assertEquals("user-other", others.contributedBy(), "somebody else's contribution stays theirs");
+        assertEquals("user-other", others.onBehalfOf());
+        assertEquals(pseudonym, others.approvedBy());
+        assertEquals(LIB_USER, store().getLibraryEntry(LIB_KEY, mine).orElseThrow().contributedBy(), "the personal library is not this step's");
+        assertArrayEquals(text("handbook"), store().load(root, ORIGIN));
+        assertArrayEquals(text("its view"), store().load(view, ORIGIN), "the views stay");
+        assertEquals(2, store().teamDocumentsContributedBy(pseudonym, 0, 10).size(), "found again by the pseudonym");
+        assertEquals(0, store().pseudonymizeTeamReferences(LIB_USER, pseudonym, true), "a second run finds nothing");
+        assertThrows(IllegalArgumentException.class, () -> store().pseudonymizeTeamReferences(null, pseudonym, true));
+        assertThrows(IllegalArgumentException.class, () -> store().pseudonymizeTeamReferences(LIB_USER, " ", true));
+    }
+
+    /**
+     * A background job that was already running when the person was erased goes on
+     * writing views.
+     */
+    @Test
+    default void aViewWrittenAfterAnErasureRecordsNobody_andNoneIsWrittenForADeletedDocument() throws Exception {
+        String kept = teamDocument("kept", "kept", LIB_TEAM_KEY, LIB_USER, null);
+        String deleted = teamDocument("deleted", "deleted", LIB_TEAM_KEY, LIB_USER, null);
+        store().pseudonymizeTeamReferences(LIB_USER, "gdpr-erased:k1:6aba", true);
+        store().deleteLibraryDocument(LIB_TEAM_KEY, deleted);
+
+        assertNull(storedUploader(textView(kept, "u1", "late", ORIGIN).storageRef()));
+        assertThrows(AttachmentStoreException.class, () -> textView(deleted, "u1", "late", ORIGIN));
+    }
+
+    /**
+     * The erasure runs between the writer's first read of the root and the write of
+     * the view. The team's settings are read in that window on PostgreSQL (before
+     * the transaction) and under the root's lock on GridFS, where the erasure then
+     * has to wait for the lock.
+     */
+    @Test
+    default void aViewStoredWhileItsUploaderIsErasedDoesNotKeepThem() throws Exception {
+        String root = teamDocument("raced", "raced", LIB_TEAM_KEY, LIB_USER, null);
+        ExecutorService erasing = Executors.newSingleThreadExecutor();
+        var erasure = new AtomicReference<Future<?>>();
+        TeamLibraryPolicy policy = mock(TeamLibraryPolicy.class);
+        when(policy.libraryLimits(anyString(), any())).thenAnswer(i -> {
+            if (erasure.get() == null) {
+                erasure.set(erasing.submit(() -> store().pseudonymizeTeamReferences(LIB_USER, "gdpr-erased:k1:6aba", true)));
+                try {
+                    erasure.get().get(2, TimeUnit.SECONDS);
+                } catch (TimeoutException waitingForTheLock) {
+                    // It goes on once this write releases the lock.
+                }
+            }
+            return i.getArgument(1);
+        });
+        setTeamLibraryPolicy(policy);
+        try {
+            String view = imageView(root, "i1", png("late"), ORIGIN).storageRef();
+            erasure.get().get(30, TimeUnit.SECONDS);
+            assertNull(storedUploader(view));
+            assertNull(storedUploader(root));
+        } finally {
+            setTeamLibraryPolicy(null);
+            erasing.shutdownNow();
+        }
+    }
+
+    @Test
+    default void thePurgeOfATeamThatIsGoneDeletesOnlyWhatWasInTheLibraryByThen() throws Exception {
+        String before = teamDocument("before", "before", LIB_TEAM_KEY, LIB_USER, null);
+        String view = textView(before, "u1", "its view", ORIGIN).storageRef();
+        String moved = teamDocument("moved", "moved", LIB_OTHER_TEAM_KEY, LIB_USER, null);
+        Thread.sleep(1100);
+        Instant since = Instant.now();
+        Thread.sleep(1100);
+        String after = teamDocument("after", "after", LIB_TEAM_KEY, LIB_USER, null);
+        store().moveOwner(moved, LIB_OTHER_TEAM_KEY, new OwnerRef(OwnerScope.TEAM, LIB_TEAM_KEY, null));
+
+        assertFalse(store().deleteLibraryDocumentSavedBy(LIB_TEAM_KEY, after, since), "added since");
+        assertFalse(store().deleteLibraryDocumentSavedBy(LIB_TEAM_KEY, moved, since), "moved in since");
+        assertFalse(store().deleteLibraryDocumentSavedBy(LIB_OTHER_TEAM_KEY, before, since), "another team's key");
+        assertTrue(store().deleteLibraryDocumentSavedBy(LIB_TEAM_KEY, before, since));
+
+        assertEquals(Set.of(after, moved), new HashSet<>(refs(store().listByOwner(LIB_TEAM_KEY, null, true, 0, 10))));
+        assertThrows(AttachmentStoreException.class, () -> store().load(view, ORIGIN));
+    }
+
+    @Test
+    default void leavingATeamWithdrawsTheConversationsGrantsOnThatTeamsDocumentsOnly() throws Exception {
+        String left = teamDocument("left", "left", LIB_TEAM_KEY, "user-other", null);
+        String legacyOnly = teamDocument("legacy", "legacy", LIB_TEAM_KEY, "user-other", null);
+        String kept = teamDocument("kept", "kept", LIB_OTHER_TEAM_KEY, "user-other", null);
+        String personal = upload(ORIGIN, "personal").storageRef();
+        promote(personal, "personal");
+        String shared = upload(LIB_OTHER, "a conversation's file").storageRef();
+        for (String ref : List.of(left, kept, personal, shared)) {
+            store().grantAccess(ref, LIB_GRANTEE);
+        }
+        seedLegacyGrant(legacyOnly, LIB_GRANTEE);
+        store().grantAccess(left, LIB_READER_1);
+
+        assertEquals(2, store().revokeTeamGrants(LIB_GRANTEE, List.of(LIB_OTHER_TEAM_KEY)));
+
+        for (String ref : List.of(left, legacyOnly)) {
+            assertThrows(AttachmentStoreException.class, () -> store().load(ref, LIB_GRANTEE));
+            assertFalse(legacyGrantees(ref).contains(LIB_GRANTEE), "the legacy shape too: an older node reads it");
+        }
+        for (String ref : List.of(kept, personal, shared)) {
+            assertNotNull(store().load(ref, LIB_GRANTEE));
+        }
+        assertNotNull(store().load(left, LIB_READER_1), "another conversation keeps its own");
+        assertEquals(0, store().revokeTeamGrants(LIB_GRANTEE, List.of(LIB_OTHER_TEAM_KEY)));
+        assertEquals(1, store().revokeTeamGrants(LIB_GRANTEE, List.of()), "in no team any more");
+        assertNotNull(store().load(personal, LIB_GRANTEE));
+    }
+
+    @Test
+    default void aTeamThatIsGoneLosesEveryGrantOnItsDocumentsAndKeepsTheDocuments() throws Exception {
+        String doc = teamDocument("doc", "doc", LIB_TEAM_KEY, LIB_USER, null);
+        String elsewhere = teamDocument("elsewhere", "elsewhere", LIB_OTHER_TEAM_KEY, LIB_USER, null);
+        String personal = upload(ORIGIN, "personal").storageRef();
+        promote(personal, "personal");
+        store().grantAccess(doc, LIB_GRANTEE);
+        seedLegacyGrant(doc, LIB_READER_1);
+
+        assertEquals(1, store().revokeGrantsOfTeam(LIB_TEAM_KEY));
+
+        for (String conversation : List.of(ORIGIN, LIB_GRANTEE, LIB_READER_1)) {
+            assertThrows(AttachmentStoreException.class, () -> store().load(doc, conversation));
+        }
+        assertEquals(0, grantRowsOn(doc));
+        assertTrue(legacyGrantees(doc).isEmpty());
+        assertEquals(List.of(doc), refs(store().listByOwner(LIB_TEAM_KEY, null, true, 0, 10)));
+        assertNotNull(store().load(elsewhere, ORIGIN));
+        assertEquals(0, store().revokeGrantsOfTeam(LIB_TEAM_KEY), "nothing left");
+        assertEquals(0, store().revokeGrantsOfTeam(LIB_KEY), "a personal library is not a team's");
+        assertNotNull(store().load(personal, ORIGIN));
+        store().grantAccessIfOwnedBy(doc, LIB_GRANTEE, LIB_TEAM_KEY);
+        assertNotNull(store().load(doc, LIB_GRANTEE), "opened again once the team is back");
+    }
+
     @Test
     default void scheduledRetentionLeavesTeamDocumentsAlone() throws Exception {
         setLibraryLimits(new LibraryStoreSupport.Limits(50, 0, 30, 1000));
@@ -1042,6 +1302,69 @@ public interface LibraryStoreContract {
 
         store().restore(LIB_KEY, root);
         assertEquals(LIB_KEY, store().ownerOf(root, ORIGIN).ownerKey());
+    }
+
+    /**
+     * A document's summaries are derived files of it and its summary jobs are keyed
+     * by its root, so each way a team library deletes a document on its own has to
+     * take both: a contributor's erasure under {@code delete}, team retention and
+     * an orphaned team.
+     */
+    @Test
+    default void theSummariesAndSummaryJobsOfATeamDocumentGoWithEveryWayItsLibraryDeletesIt() throws Exception {
+        TeamSpace contributed = TeamSpace.parse("engineering").orElseThrow();
+        TeamSpace retained = TeamSpace.parse("sales").orElseThrow();
+        TeamSpace orphaned = TeamSpace.parse("support").orElseThrow();
+        Instant now = Instant.now();
+        InMemoryDocumentJobStore jobs = new InMemoryDocumentJobStore();
+        Map<TeamSpace, String> roots = new LinkedHashMap<>();
+        for (TeamSpace team : List.of(contributed, retained, orphaned)) {
+            String contributor = team == contributed ? ERASED_USER : LIB_USER;
+            String root = store().store(text(team.path()), "text/plain", "report.txt", ORIGIN, "default", contributor).storageRef();
+            new SummaryRequest(SummaryRequest.VERSION, "llm", "agent-1", "AUTO", 1, 100, 1, 10, 100, 2, 2, 1, 1.0, "focus", List.of())
+                    .store(store(), root, ORIGIN);
+            store().storeDerived(text("a summary of " + team.path()), "text/plain", "summary.txt",
+                    Derivation.of(root, Derivation.Kind.SUMMARY, "u1"), ORIGIN);
+            store().promote(root, ORIGIN, new OwnerRef(OwnerScope.TEAM, team.ownerKey(), contributor), meta("report"));
+            jobs.create(DocumentJob.queued(OwnerScope.TEAM, team.ownerKey(), root, List.of(DocumentJob.Stage.SUMMARY), "cfg",
+                    DocumentJob.ActingAs.NOBODY, null, now));
+            assertEquals(2, lineageRows(root), "the summary request and the summary");
+            roots.put(team, root);
+        }
+        var register = new InMemoryTeamLibrarySettingsStore();
+        roots.keySet().forEach(team -> register.note(team.ownerKey(), team.spaceId()));
+        var settings = new TeamLibrarySettingsService(() -> register, () -> true, () -> new TeamLibraryLimits(500, 0, 365, false, 1));
+        DocumentLibraryAudit audit = mock(DocumentLibraryAudit.class);
+
+        var cleanup = new AtomicReference<TeamDocumentCleanup>();
+        ErasureGuard guard = TestErasureGuards.withoutWritersButCleanup(cleanup::get);
+        cleanup.set(new TeamDocumentCleanup(this::store, () -> jobs, () -> guard));
+        new TeamContributionsGdprParticipant(this::store, settings, audit, id -> "gdpr-erased:k1:abc",
+                () -> Optional.of(ContributorErasure.DELETE), cleanup.get()).erase(ERASED_USER);
+        jobs.deliverDeletions(rootDeletions());
+        assertTrue(store().getLibraryEntry(contributed.ownerKey(), roots.get(contributed)).isEmpty(), "contributor erasure");
+        assertEquals(0, lineageRows(roots.get(contributed)), "contributor erasure");
+        assertTrue(jobs.findByRoot(roots.get(contributed), 10).isEmpty(), "contributor erasure");
+        assertEquals(2, lineageRows(roots.get(retained)));
+        assertEquals(1, jobs.findByRoot(roots.get(retained), 10).size());
+
+        TeamSpaceLookup spaces = mock(TeamSpaceLookup.class);
+        when(spaces.lookup(anyString())).thenReturn(TeamSpaceLookup.State.EXISTS);
+        when(spaces.lookup(orphaned.spaceId())).thenReturn(TeamSpaceLookup.State.GONE);
+        setLastAccessed(roots.get(retained), now.minus(Duration.ofDays(366)));
+        // After every document went into its library, as the grace period counts it.
+        var reaper = new DocumentLibraryReaper(store(), DocumentSettings.none(), new SimpleMeterRegistry(),
+                Clock.fixed(Instant.now().plusSeconds(60), ZoneOffset.UTC))
+                .withTeams(new TeamLibraryReaper(settings, spaces, audit, new SimpleMeterRegistry(), () -> 0));
+        // The first pass marks the gone team, the next one deletes its documents.
+        reaper.reap();
+        reaper.reap();
+        jobs.deliverDeletions(rootDeletions());
+        for (TeamSpace team : List.of(retained, orphaned)) {
+            assertTrue(store().getLibraryEntry(team.ownerKey(), roots.get(team)).isEmpty(), "reaper: " + team.path());
+            assertEquals(0, lineageRows(roots.get(team)), "reaper: " + team.path());
+            assertTrue(jobs.findByRoot(roots.get(team), 10).isEmpty(), "reaper: " + team.path());
+        }
     }
 
     @Test

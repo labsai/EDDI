@@ -292,7 +292,7 @@ class RagContextProviderIsolationTest {
 
     private void speaking(String user) {
         when(provider.callerIdentityContext.current())
-                .thenReturn(user == null ? null : new CallerIdentity("t", user, null, Map.of(), true, List.of(), false));
+                .thenReturn(user == null ? null : new CallerIdentity("t", user, null, Map.of(), true, List.of()));
     }
 
     @Test

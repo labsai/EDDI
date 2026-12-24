@@ -4759,6 +4759,7 @@
     "groupConversationsDeleted": "Conversas de grupo eliminadas",
     "sharedArtifactsDeleted": "Artefactos partilhados eliminados",
     "schedulesDeleted": "Agendamentos eliminados",
+    "teamDocumentsDeleted": "Documentos de equipa eliminados",
     "conversationsTruncated_one": "As conversas foram limitadas — o utilizador tem {{count}} no total.",
     "conversationsTruncated_other": "As conversas foram limitadas — o utilizador tem {{count}} no total.",
     "failedConversations_one": "{{count}} conversa não pôde ser lida e está ausente do pacote.",
@@ -4781,6 +4782,9 @@
     "noDataFoundToast": "Nenhum dado encontrado para este ID de usuário – nada foi excluído.",
     "noDataFoundTitle": "Nenhum dado encontrado para este ID de usuário",
     "noDataFoundBody": "Nada foi excluído para \"{{userId}}\". Verifique se há erros de digitação no ID e tente novamente.",
+    "reviewTitle": "Há documentos por rever",
+    "reviewBody": "Estes documentos foram mantidos e podem ainda conter dados deste utilizador. Reveja cada um antes de comunicar a eliminação como cumprida.",
+    "reviewToast": "Eliminação concluída, mas os documentos mantidos ainda precisam de revisão.",
     "confirmTypeLabel": "Digite o ID de usuário \"{{userId}}\" para confirmar"
   },
   "mockBanner": {
@@ -7665,7 +7669,7 @@
     "maxConcurrentJobs": "Processamentos simultâneos",
     "allowExternalShare": "Permitir que arquivos saiam desta implantação",
     "shareHint": "Um agente pode então enviar um arquivo da equipe a outro sistema, por exemplo em uma chamada de API. Sem isso, o arquivo é recusado.",
-    "retentionHint": "Contado desde a última abertura. Esta versão ainda não exclui documentos de equipe automaticamente.",
+    "retentionHint": "Contado desde a última abertura. Documentos não abertos por mais tempo são excluídos definitivamente.",
     "shareOperatorOff": "O operador não permite isso, portanto não tem efeito.",
     "saved": "Limites salvos",
     "conflict": "Não salvo: outra pessoa alterou estes valores enquanto você os editava. O que você digitou continua no formulário; salve novamente para aplicar.",

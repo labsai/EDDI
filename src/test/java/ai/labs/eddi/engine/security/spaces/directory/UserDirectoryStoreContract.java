@@ -4,6 +4,9 @@
  */
 package ai.labs.eddi.engine.security.spaces.directory;
 
+import ai.labs.eddi.engine.documents.library.team.TeamSpace;
+import ai.labs.eddi.engine.documents.library.team.TeamSpaceLookup;
+import ai.labs.eddi.engine.documents.library.team.TeamSpaceLookup.State;
 import ai.labs.eddi.engine.security.spaces.Subjects;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -90,6 +93,29 @@ interface UserDirectoryStoreContract {
         store().upsert(user("sam-mid", "sam-mid", null, false, "Sam", List.of(), 3000));
 
         assertEquals(List.of("sam-new", "sam-mid"), store().search("sam", 2).stream().map(DirectoryUser::principal).toList());
+    }
+
+    /**
+     * What decides that a team is gone ({@code TeamSpaceLookup}): the library's
+     * space id must be spelled as the directory records the group, and an empty
+     * search must name a team when there is one.
+     */
+    @Test
+    @DisplayName("a team library's space is found by its id once a member was seen, whatever the group is called")
+    default void teamLibrarySpaces() {
+        var lookup = new TeamSpaceLookup(() -> true, this::store);
+        TeamSpace nested = TeamSpace.parse("/Engineering/Back End: 100%").orElseThrow();
+        assertEquals(State.UNKNOWN, lookup.lookup(nested.spaceId()), "no team known at all");
+
+        store().upsert(user("bob", "bob", null, false, "Bob", List.of(Subjects.team("sales")), 3000));
+        assertEquals(State.GONE, lookup.lookup(nested.spaceId()));
+
+        store().upsert(user("alice", "alice", null, false, "Alice", List.of(Subjects.team("/Engineering/Back End: 100%")), 2000));
+        assertEquals(State.EXISTS, lookup.lookup(nested.spaceId()));
+        assertEquals(State.GONE, lookup.lookup(TeamSpace.parse("engineering").orElseThrow().spaceId()), "a parent group is another team");
+
+        store().upsert(user("alice", "alice", null, false, "Alice", List.of(), 4000));
+        assertEquals(State.GONE, lookup.lookup(nested.spaceId()), "its last member left");
     }
 
     @Test
