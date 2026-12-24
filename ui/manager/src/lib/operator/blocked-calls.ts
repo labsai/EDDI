@@ -93,7 +93,7 @@ export function findBlockedCalls(
     ),
     "trusts-tool-hints": t(
       "operator.approval.blockedToolHintTrust",
-      "This request makes EDDI trust which tools an MCP server marks read-only (trustToolHints), and approval rules can exempt those tools. The operator may not decide that. Approving is unavailable for the whole batch while it is present — reject, and change the setting in the MCP editor.",
+      "This request makes {{productName}} trust which tools an MCP server marks read-only (trustToolHints), and approval rules can exempt those tools. The operator may not decide that. Approving is unavailable for the whole batch while it is present — reject, and change the setting in the MCP editor.",
     ),
     "unsupported-patch-op": t(
       "operator.approval.blockedGatePatchOp",
