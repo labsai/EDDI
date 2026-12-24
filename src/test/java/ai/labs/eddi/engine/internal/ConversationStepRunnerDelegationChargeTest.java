@@ -22,6 +22,8 @@ import org.junit.jupiter.api.Test;
 
 import java.time.Clock;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -71,6 +73,19 @@ class ConversationStepRunnerDelegationChargeTest {
 
         runner.storeOnly(memory, Environment.production, false);
         assertTrue(allowances.rows().isEmpty());
+    }
+
+    @Test
+    @DisplayName("the turn is marked stored before the delegation records are touched, and not at all for a refused write")
+    void markedStoredBeforeTheRecords() throws Exception {
+        when(store.storeConversationMemorySnapshot(any())).thenThrow(new ResourceStoreException("refused")).thenReturn(ID);
+        var recordsAtMark = new ArrayList<Integer>();
+        Runnable mark = () -> recordsAtMark.add(allowances.rows().size());
+
+        assertThrows(ResourceStoreException.class, () -> runner.storeOnly(memory, Environment.production, false, mark));
+        runner.storeOnly(memory, Environment.production, false, mark);
+
+        assertEquals(List.of(1), recordsAtMark);
     }
 
     @Test

@@ -172,8 +172,8 @@ class MongoTenantQuotaStoreContainerTest extends MongoTestBase {
             }
             AtomicReference<Instant> now = new AtomicReference<>(IN_MONTH.instant());
             Clock clock = mock(Clock.class);
-            when(clock.instant()).thenAnswer(call -> now.get());
-            when(clock.millis()).thenAnswer(call -> now.get().toEpochMilli());
+            when(clock.instant()).thenAnswer(_ -> now.get());
+            when(clock.millis()).thenAnswer(_ -> now.get().toEpochMilli());
             when(clock.withZone(any())).thenAnswer(call -> Clock.fixed(now.get(), call.getArgument(0)));
             var store = new MongoTenantQuotaStore(getDatabase(), clock);
 

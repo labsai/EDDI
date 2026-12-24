@@ -13,8 +13,6 @@ import ai.labs.eddi.engine.memory.SpendReservations.OutstandingDelegations;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot.ConversationStepSnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationState;
-import ai.labs.eddi.engine.model.Context;
-import ai.labs.eddi.engine.security.ClientContextGuard;
 import io.quarkus.runtime.Startup;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -60,8 +58,6 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 public class DelegationLedger {
 
     private static final Logger LOGGER = Logger.getLogger(DelegationLedger.class);
-
-    private static final String CONTEXT_ID = "context:" + ClientContextGuard.KEY_DELEGATION_ALLOWANCE;
 
     /** Far above any {@code maxDelegationDepth} in use; stops a cycle. */
     private static final int MAX_DEPTH = 20;
@@ -190,15 +186,22 @@ public class DelegationLedger {
         load(memory);
         String id = UUID.randomUUID().toString();
         var step = memory.getCurrentStep();
-        var reachedBy = step != null ? step.<Object>getData(CONTEXT_ID) : null;
-        store.add(new DelegationAllowance(id, reachedBy != null ? contextValue(reachedBy.getResult()) : null, memory.getConversationId(),
+        var reachedBy = step != null ? step.<Object>getData(DelegationCharges.CONTEXT_ID) : null;
+        store.add(new DelegationAllowance(id, reachedBy != null ? DelegationCharges.contextValue(reachedBy.getResult()) : null,
+                memory.getConversationId(),
                 memory.size(), null, allowanceUsd, 0.0, false, null, null, clock.instant().plus(ttl)));
         return id;
     }
 
-    /** The delegation runs in {@code calleeConversationId}. */
-    public void started(String id, String calleeConversationId) {
-        quietly("name the callee of", id, () -> store.attach(id, calleeConversationId));
+    /**
+     * The delegation runs in {@code calleeConversationId}. Tried twice.
+     *
+     * @return false when the row could not be told: it then counts at its allowance
+     *         until it expires, and settles at nothing
+     */
+    public boolean started(String id, String calleeConversationId) {
+        return quietly("name the callee of", id, () -> store.attach(id, calleeConversationId))
+                || quietly("name the callee of", id, () -> store.attach(id, calleeConversationId));
     }
 
     /** The caller stops waiting for a callee that may go on. */
@@ -404,19 +407,17 @@ public class DelegationLedger {
         List<ConversationStepSnapshot> steps = callee.getConversationSteps();
         for (int i = 0; i < steps.size(); i++) {
             last = belongsTo(steps.get(i), row.id());
-            if (last) {
-                spent += ConversationMemoryUtilities.stepCost(steps.get(i));
-                // Step 0 is the start turn; the message turn is still to come unless the
-                // caller said otherwise.
-                seen |= row.anyTurn() || i > 0;
-            }
+            spent += spentFor(steps.get(i), row.id(), last);
+            // Step 0 is the start turn; the message turn is still to come unless the
+            // caller said otherwise.
+            seen |= last && (row.anyTurn() || i > 0);
+            seen |= DelegationCharges.discardedSpend(steps.get(i)).containsKey(row.id());
         }
         if (callee.getRedoCache() != null) {
             for (ConversationStepSnapshot undone : callee.getRedoCache()) {
-                if (belongsTo(undone, row.id())) {
-                    spent += ConversationMemoryUtilities.stepCost(undone);
-                    seen = true;
-                }
+                boolean belongs = belongsTo(undone, row.id());
+                spent += spentFor(undone, row.id(), belongs);
+                seen |= belongs || DelegationCharges.discardedSpend(undone).containsKey(row.id());
             }
         }
         ConversationState state = callee.getConversationState();
@@ -425,19 +426,28 @@ public class DelegationLedger {
         return new Progress(spent, state == ConversationState.ENDED || (seen && !paused && !running), paused);
     }
 
+    /**
+     * What of {@code step}'s spend is {@code id}'s: all of a step that ran for it,
+     * less what it inherited from discarded turns of other delegations; of another
+     * step, what it inherited from discarded turns of this one.
+     */
+    private static double spentFor(ConversationStepSnapshot step, String id, boolean belongs) {
+        Map<String, Double> discarded = DelegationCharges.discardedSpend(step);
+        if (!belongs) {
+            return discarded.getOrDefault(id, 0.0);
+        }
+        double others = discarded.entrySet().stream().filter(entry -> !entry.getKey().equals(id)).mapToDouble(Map.Entry::getValue).sum();
+        return Math.max(0.0, ConversationMemoryUtilities.stepCost(step) - others);
+    }
+
     private static boolean belongsTo(ConversationStepSnapshot step, String id) {
         if (step == null || step.getWorkflows() == null) {
             return false;
         }
         return step.getWorkflows().stream().filter(run -> run != null && run.getLifecycleTasks() != null)
                 .flatMap(run -> run.getLifecycleTasks().stream())
-                .anyMatch(data -> data != null && CONTEXT_ID.equals(data.getKey()) && id.equals(contextValue(data.getResult())));
-    }
-
-    /** A context entry's value; a stored one may come back as a map. */
-    private static String contextValue(Object context) {
-        Object value = context instanceof Context entry ? entry.getValue() : context instanceof Map<?, ?> map ? map.get("value") : null;
-        return value != null ? String.valueOf(value) : null;
+                .anyMatch(data -> data != null && DelegationCharges.CONTEXT_ID.equals(data.getKey())
+                        && id.equals(DelegationCharges.contextValue(data.getResult())));
     }
 
     /** @return whether it worked */

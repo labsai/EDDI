@@ -774,7 +774,7 @@ public class CreateSubAgentTool {
                         }
                         messageAllowance = DelegationBudget.remainderAfter(remaining, startCost);
                         if (!(messageAllowance.getAsDouble() > 0.0)) {
-                            budget.charge(startCost);
+                            hold.charge(budget, startCost);
                             hold.finish(startCost);
                             charged = true;
                             throw new IllegalStateException("this conversation's cost ceiling was reached while the sub-agent started");
@@ -825,7 +825,7 @@ public class CreateSubAgentTool {
                         // settled as a pause would be (as converse_with_agent does).
                         DelegationBudget.settlePaused(budget, hold, spent, remaining);
                     } else {
-                        budget.charge(spent);
+                        hold.charge(budget, spent);
                         hold.finish(spent);
                     }
                     charged = true;

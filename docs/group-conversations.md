@@ -1835,7 +1835,9 @@ caller's next model rounds, for its later turns, and for whoever delegated to th
 
 A start turn that pauses is reported as `PAUSED_FOR_APPROVAL` with the conversation id, and the message is not sent — also when the start used up the whole allowance. A start that fails without returning a conversation (its memory or descriptor could not be stored after the start turn ran) leaves the whole allowance outstanding until it expires, since its spend cannot be read; a start refused before it ran (agent not ready, processing restricted, quota, capacity, shutting down) releases it. A continued conversation whose message is refused before it runs is charged nothing.
 
-If the allowance cannot be stored, the delegation is refused. A conversation without a ceiling stores nothing. The
+If the allowance cannot be stored, the delegation is refused. So is a message to a continued conversation whose id
+cannot be recorded with the allowance. A delegated turn the callee's user undid and replaced still counts for its
+delegation. A conversation without a ceiling stores nothing. The
 records hold conversation ids and amounts. Deleting a conversation, or erasing its user, deletes those of its own
 delegations and settles those of delegations to it at what it spent; if that cannot be read, the conversation is kept
 for a retry. When a deleted callee still has a delegation of its own open, that record is kept without the deleted
@@ -1850,6 +1852,9 @@ asked again after 5 seconds. Conversations without a ceiling are not affected.
 
 - A call that is admitted below the ceiling completes, so a conversation can end above its ceiling by one call, and
   so can each callee above its allowance.
+- A new callee conversation has its id only once its start turn ran. If the id cannot be recorded with the
+  allowance (two attempts), the allowance is held until it expires and then settles at nothing: what the callee
+  spends after the caller stopped waiting is not counted.
 - A callee that is still running when its allowance expires can spend after that without it being counted. Keep
   `eddi.delegation.allowance-ttl` above the longest turn you expect.
 - Delegations made by a conversation's start turn (`CONVERSATION_START`) are held for that turn only: the

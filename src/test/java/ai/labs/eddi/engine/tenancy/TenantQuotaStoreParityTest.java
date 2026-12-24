@@ -493,10 +493,13 @@ class TenantQuotaStoreParityTest extends MongoTestBase {
                 ITenantQuotaStore node = factory.apply(clock);
                 nodes.add(pool.submit(() -> {
                     for (int i = 0; i < charges; i++) {
-                        CostPosting posting;
-                        do {
+                        CostPosting posting = node.tryAddCostOnce(tenant, "charge-" + i, MONTH, 0.25, -1);
+                        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
+                        while (posting == CostPosting.UNAVAILABLE) {
+                            assertFalse(Thread.currentThread().isInterrupted() || System.nanoTime() > deadline,
+                                    storeName + " stayed unavailable for charge-" + i);
                             posting = node.tryAddCostOnce(tenant, "charge-" + i, MONTH, 0.25, -1);
-                        } while (posting == CostPosting.UNAVAILABLE);
+                        }
                         if (posting == CostPosting.RECORDED) {
                             recorded.incrementAndGet();
                         }

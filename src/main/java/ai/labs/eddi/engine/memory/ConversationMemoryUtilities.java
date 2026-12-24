@@ -148,7 +148,13 @@ public class ConversationMemoryUtilities {
         if (!conversationStep.isEmpty()) {
             var packageRunSnapshot = new WorkflowRunSnapshot();
             conversationStepSnapshot.getWorkflows().add(packageRunSnapshot);
-            for (var data : conversationStep.getAllElements()) {
+            List<IData<?>> elements;
+            // Under the step's monitor: what is written together under it (a delegated
+            // cost and what it was charged for) is read together.
+            synchronized (conversationStep) {
+                elements = conversationStep.getAllElements();
+            }
+            for (var data : elements) {
                 var resultSnapshot = new ResultSnapshot(data.getKey(), data.getResult(), data.getPossibleResults(), data.getTimestamp(),
                         data.getOriginWorkflowId(), data.isPublic(), data.isCommitted());
                 resultSnapshot.setVerbatim(data.isVerbatim());

@@ -502,7 +502,13 @@ public class ConverseWithAgentTool {
                     return ownership.refusal();
                 }
                 costBefore = ownership.costBefore();
-                hold.started(conversationId);
+                // Before the message: without the callee on the allowance, a turn that
+                // outlives this one would be counted at nothing when it expires.
+                if (!hold.started(conversationId)) {
+                    LOGGER.warnf("[CONVERSE] Delegation to agent '%s' refused: its callee could not be recorded", sanitize(agentId));
+                    return "⚠️ Agent '%s' was not consulted: the delegation's budget could not be recorded. Try again later."
+                            .formatted(agentId);
+                }
             }
 
             // Propagate the hop count so the callee's own converse_with_agent knows how
@@ -598,7 +604,7 @@ public class ConverseWithAgentTool {
                     }
                     messageAllowance = DelegationBudget.remainderAfter(remaining, startCost);
                     if (!(messageAllowance.getAsDouble() > 0.0)) {
-                        budget.charge(startCost);
+                        hold.charge(budget, startCost);
                         hold.finish(startCost);
                         settled = true;
                         if (scope != null && scope.newConversationsOnly()) {
@@ -692,7 +698,7 @@ public class ConverseWithAgentTool {
                 // paused, so it is settled as a pause would be.
                 DelegationBudget.settlePaused(budget, hold, spent, delegatedAllowance);
             } else {
-                budget.charge(spent);
+                hold.charge(budget, spent);
                 hold.finish(spent);
             }
             settled = true;

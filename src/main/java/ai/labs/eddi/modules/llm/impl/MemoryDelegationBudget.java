@@ -168,6 +168,8 @@ final class MemoryDelegationBudget implements DelegationBudget {
         private boolean messageSent;
         private boolean finished;
         private double chargedUsd;
+        /** What {@link #charge} has noted on the step. */
+        private double notedUsd;
 
         private ReservedHold(IConversationMemory memory, SpendReservations.Reservation reservation, DelegationLedger ledger, String id) {
             this.memory = memory;
@@ -185,6 +187,23 @@ final class MemoryDelegationBudget implements DelegationBudget {
         @Override
         public void release() {
             finish(chargedUsd);
+        }
+
+        @Override
+        public void charge(DelegationBudget budget, double usd) {
+            var step = memory.getCurrentStep();
+            if (ledger == null || step == null || !Double.isFinite(usd) || !(usd > 0.0)) {
+                budget.charge(usd);
+                return;
+            }
+            // The order every writer takes them in: reservations, then the step.
+            memory.getSpendReservations().exclusively(() -> {
+                synchronized (step) {
+                    budget.charge(usd);
+                    notedUsd += usd;
+                    DelegationCharges.record(step, id, notedUsd);
+                }
+            });
         }
 
         @Override
@@ -242,11 +261,9 @@ final class MemoryDelegationBudget implements DelegationBudget {
         }
 
         @Override
-        public void started(String conversationId) {
+        public boolean started(String conversationId) {
             calleeConversationId = conversationId;
-            if (ledger != null) {
-                ledger.started(id, conversationId);
-            }
+            return ledger == null || ledger.started(id, conversationId);
         }
 
         @Override

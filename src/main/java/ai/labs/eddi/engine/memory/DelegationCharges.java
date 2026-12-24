@@ -9,6 +9,8 @@ import ai.labs.eddi.engine.memory.IConversationMemory.IWritableConversationStep;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot.ConversationStepSnapshot;
 import ai.labs.eddi.engine.memory.model.Data;
+import ai.labs.eddi.engine.model.Context;
+import ai.labs.eddi.engine.security.ClientContextGuard;
 
 import java.util.Collection;
 import java.util.HashMap;
@@ -21,7 +23,43 @@ import java.util.Map;
  */
 public final class DelegationCharges {
 
+    /** The context entry naming the delegation a callee's step ran for. */
+    public static final String CONTEXT_ID = "context:" + ClientContextGuard.KEY_DELEGATION_ALLOWANCE;
+
     private DelegationCharges() {
+    }
+
+    /** A context entry's value; a stored one may come back as a map. */
+    public static String contextValue(Object context) {
+        Object value = context instanceof Context entry ? entry.getValue() : context instanceof Map<?, ?> map ? map.get("value") : null;
+        return value != null ? String.valueOf(value) : null;
+    }
+
+    /**
+     * What discarding {@code steps} takes from each delegation that reached this
+     * conversation: a step's spend under the delegation it ran for, and what it had
+     * itself inherited from earlier discarded steps.
+     */
+    static Map<String, Double> discardedSpendOf(Collection<IConversationStep> steps) {
+        Map<String, Double> total = new HashMap<>();
+        for (IConversationStep step : steps) {
+            Map<String, Double> spend = new HashMap<>();
+            IData<Object> inherited = step.getData(MemoryKeys.AUDIT_DISCARDED_DELEGATION_SPEND);
+            addTo(spend, inherited != null ? inherited.getResult() : null);
+            IData<Object> reachedBy = step.getData(CONTEXT_ID);
+            String own = reachedBy != null ? contextValue(reachedBy.getResult()) : null;
+            if (own != null) {
+                spend.remove(own);
+                double others = spend.values().stream().mapToDouble(Double::doubleValue).sum();
+                spend.put(own, Math.max(0.0, ConversationMemory.recordedSpend(step) - others));
+            }
+            spend.forEach((id, usd) -> {
+                if (usd > 0.0) {
+                    total.merge(id, usd, Double::sum);
+                }
+            });
+        }
+        return total;
     }
 
     /** Notes on {@code step} that {@code usd} is charged for {@code id} in all. */
@@ -68,11 +106,20 @@ public final class DelegationCharges {
     }
 
     public static Map<String, Double> of(ConversationStepSnapshot step) {
+        return read(step, MemoryKeys.AUDIT_DELEGATION_CHARGES);
+    }
+
+    /** {@link MemoryKeys#AUDIT_DISCARDED_DELEGATION_SPEND} of a stored step. */
+    public static Map<String, Double> discardedSpend(ConversationStepSnapshot step) {
+        return read(step, MemoryKeys.AUDIT_DISCARDED_DELEGATION_SPEND);
+    }
+
+    private static Map<String, Double> read(ConversationStepSnapshot step, String key) {
         Map<String, Double> charges = new HashMap<>();
         if (step != null && step.getWorkflows() != null) {
             step.getWorkflows().stream().filter(run -> run != null && run.getLifecycleTasks() != null)
                     .flatMap(run -> run.getLifecycleTasks().stream())
-                    .filter(data -> data != null && MemoryKeys.AUDIT_DELEGATION_CHARGES.equals(data.getKey()))
+                    .filter(data -> data != null && key.equals(data.getKey()))
                     .forEach(data -> addTo(charges, data.getResult()));
         }
         return charges;

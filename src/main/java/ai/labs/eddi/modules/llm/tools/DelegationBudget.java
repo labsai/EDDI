@@ -135,8 +135,22 @@ public interface DelegationBudget {
         default void mark(Map<String, Context> context) {
         }
 
-        /** The delegation runs in {@code conversationId}. */
-        default void started(String conversationId) {
+        /**
+         * The delegation runs in {@code conversationId}.
+         *
+         * @return false when that could not be stored with the allowance: a message not
+         *         yet sent must then not be sent
+         */
+        default boolean started(String conversationId) {
+            return true;
+        }
+
+        /**
+         * Charges {@code usd} of this delegation to {@code budget}. A stored allowance
+         * notes it in the same write, so no snapshot holds one without the other.
+         */
+        default void charge(DelegationBudget budget, double usd) {
+            budget.charge(usd);
         }
 
         /** The delegated message is about to be sent; until then only a start ran. */
@@ -222,7 +236,11 @@ public interface DelegationBudget {
                 now = Double.isFinite(knownCost) && knownCost > costBefore ? knownCost : costBefore;
             }
             observed = Double.isFinite(now - costBefore) && now - costBefore > 0.0 ? now - costBefore : 0.0;
-            budget.charge(observed);
+            if (hold != null) {
+                hold.charge(budget, observed);
+            } else {
+                budget.charge(observed);
+            }
         }
         double rest = allowance != null && allowance.isPresent() ? Math.max(0.0, allowance.getAsDouble() - observed) : 0.0;
         if (hold != null) {
@@ -338,11 +356,14 @@ public interface DelegationBudget {
      */
     static void settlePaused(DelegationBudget budget, Hold hold, double spent, OptionalDouble allowance) {
         double charged = Double.isFinite(spent) && spent > 0.0 ? spent : 0.0;
-        if (budget != null) {
-            budget.charge(charged);
-        }
         if (hold == null) {
+            if (budget != null) {
+                budget.charge(charged);
+            }
             return;
+        }
+        if (budget != null) {
+            hold.charge(budget, charged);
         }
         double rest = allowance != null && allowance.isPresent() ? Math.max(0.0, allowance.getAsDouble() - charged) : 0.0;
         if (rest > 0.0) {

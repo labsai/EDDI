@@ -48,6 +48,11 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.OptionalDouble;
+import ai.labs.eddi.engine.memory.DelegationCharges;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -325,6 +330,118 @@ class DelegationAllowanceAcrossTurnsTest {
     }
 
     @Test
+    @DisplayName("a delegated turn the callee undid and replaced still counts for the delegation that started it")
+    void calleeDiscardedTheDelegatedTurn() {
+        Map<String, Context> context = timedOut(turn(1), CALLEE, 0.0);
+        ConversationMemory callee = new ConversationMemory(CALLEE, "agent-b", 1, "user-1");
+        step(callee, context, 0.0);
+        callee.startNextStep();
+        step(callee, context, 0.25);
+        callee.undoLastStep();
+        callee.startNextStep();
+        step(callee, Map.of(), 7.0);
+        callee.undoLastStep();
+        callee.startNextStep();
+        step(callee, Map.of(), 1.0);
+        callee.setConversationState(ConversationState.READY);
+        stored.put(CALLEE, ConversationMemoryUtilities.convertConversationMemory(callee));
+
+        assertEquals(0.75, left(turn(2)), 1e-9, "0.25 is the delegation's; the other turns are not");
+    }
+
+    @Test
+    @DisplayName("the charge and the note of what it was charged for are one write")
+    void chargeAndEntryTogether() {
+        ConversationMemory caller = turn(1);
+        var budget = new MemoryDelegationBudget(caller, 0.8);
+        var hold = budget.admit();
+        String id = store.rows().getFirst().id();
+        var observed = new ArrayList<Boolean>();
+        var probe = new DelegationBudget.Hold() {
+            @Override
+            public OptionalDouble allowance() {
+                return hold.allowance();
+            }
+
+            @Override
+            public void release() {
+                hold.release();
+            }
+
+            @Override
+            public void charge(DelegationBudget into, double usd) {
+                hold.charge(into, usd);
+            }
+
+            @Override
+            public void keep(double usd) {
+                observed.add(caller.getCurrentStep().getData(MemoryKeys.AUDIT_DELEGATED_COST) != null
+                        && DelegationCharges.of(caller).containsKey(id));
+                hold.keep(usd);
+            }
+        };
+
+        DelegationBudget.settlePaused(budget, probe, 0.2, hold.allowance());
+
+        assertEquals(List.of(true), observed, "stored between the two, the charge would count twice");
+        assertEquals(0.2, DelegationCharges.of(caller).get(id), 1e-9);
+    }
+
+    @Test
+    @DisplayName("a snapshot taken while a step is being written waits for the write")
+    void snapshotWaitsForTheStepWrite() throws Exception {
+        ConversationMemory caller = turn(1);
+        caller.getCurrentStep().storeData(new Data<>(MemoryKeys.AUDIT_COST, 0.1)); // an empty step is not read
+        var converted = new CompletableFuture<Object>();
+        synchronized (caller.getCurrentStep()) {
+            Thread.ofVirtual().start(() -> converted.complete(ConversationMemoryUtilities.convertConversationMemory(caller)));
+            assertThrows(TimeoutException.class, () -> converted.get(200, TimeUnit.MILLISECONDS));
+        }
+        assertNotNull(converted.get(10, TimeUnit.SECONDS));
+    }
+
+    /** A store whose first {@code failures} attempts to name a callee fail. */
+    private InMemoryDelegationAllowanceStore attachFails(int failures) {
+        var left = new AtomicInteger(failures);
+        var rows = new InMemoryDelegationAllowanceStore() {
+            @Override
+            public synchronized void attach(String id, String callee) {
+                if (left.getAndDecrement() > 0) {
+                    throw new DelegationStoreException("down", null);
+                }
+                super.attach(id, callee);
+            }
+        };
+        DelegationLedger.install(ledger(rows));
+        return rows;
+    }
+
+    @Test
+    @DisplayName("a callee that cannot be recorded with the allowance is not sent the message")
+    void calleeNotRecorded() throws Exception {
+        var rows = attachFails(Integer.MAX_VALUE);
+        ConversationMemory callee = new ConversationMemory(CALLEE, "agent-b", 1, "user-1");
+        stored.put(CALLEE, ConversationMemoryUtilities.convertConversationMemory(callee));
+        ConversationMemory caller = turn(1);
+
+        String result = tool(caller).converseWithAgent("agent-b", "hello", CALLEE);
+
+        assertTrue(result.contains("could not be recorded"), result);
+        verify(service, never()).say(any(), anyString(), anyString(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
+        assertEquals(1.0, left(caller), 1e-9, "nothing ran, nothing held");
+        assertTrue(rows.rows().isEmpty());
+    }
+
+    @Test
+    @DisplayName("naming a started callee is tried once more")
+    void calleeRecordedOnTheSecondAttempt() {
+        var rows = attachFails(1);
+        var hold = new MemoryDelegationBudget(turn(1), 0.8).admit();
+        hold.started(CALLEE);
+        assertEquals(CALLEE, rows.rows().getFirst().calleeConversationId());
+    }
+
+    @Test
     @DisplayName("a finished delegation leaves no record once the caller's turn is stored")
     void finishedLeavesNothing() {
         ConversationMemory caller = turn(1);
@@ -460,7 +577,7 @@ class DelegationAllowanceAcrossTurnsTest {
             calleeRan(CALLEE, context, 0.05, 0.05, ConversationState.IN_PROGRESS);
             return new ConversationResult(CALLEE, null);
         });
-        doAnswer(call -> {
+        doAnswer(_ -> {
             Thread.currentThread().interrupt();
             return null;
         }).when(service).say(any(), anyString(), anyString(), anyBoolean(), anyBoolean(), any(), any(), anyBoolean(), any());
@@ -715,7 +832,7 @@ class DelegationAllowanceAcrossTurnsTest {
         assertEquals(before, store.rows());
         assertEquals(0.2, left(next(first)), 1e-9, "a ceiling check still counts the allowance");
 
-        doAnswer(call -> stored.get(CALLEE)).when(conversations).loadConversationMemorySnapshot(CALLEE);
+        doAnswer(_ -> stored.get(CALLEE)).when(conversations).loadConversationMemorySnapshot(CALLEE);
         ledger.conversationDeleted(CALLEE);
         stored.clear();
         assertEquals(0.7, left(next(first)), 1e-9);

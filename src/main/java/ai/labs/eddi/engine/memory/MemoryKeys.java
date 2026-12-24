@@ -282,6 +282,15 @@ public final class MemoryKeys {
     public static final String AUDIT_DELEGATION_CHARGES = "audit:delegation_charges";
 
     /**
+     * On a callee's step, after undo and a new message discarded delegated turns:
+     * what those turns spent, allowance id to dollars. Already part of the step's
+     * {@link #AUDIT_DISCARDED_COST}; this only says whose it was.
+     *
+     * @since 6.8.0
+     */
+    public static final String AUDIT_DISCARDED_DELEGATION_SPEND = "audit:discarded_delegation_spend";
+
+    /**
      * The {@code Idempotency-Key} a settled turn recorded on its step
      * ({@code TurnIdempotencyService.STEP_KEY}).
      */

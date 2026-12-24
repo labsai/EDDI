@@ -49,6 +49,14 @@
   could not be stored — counts against the caller's ceiling in its later turns: at the allowance while the callee can
   still spend, then at what the callee's stored steps cost. The records are limited to the bound organization.
 - The tool loop's check between model rounds counts allowances that are still held.
+- A delegated turn the callee undid and replaced keeps counting for its delegation
+  (`audit:discarded_delegation_spend`, on the callee's new step).
+- A delegation's charge and the note of what it was charged for are one write, which a snapshot reads whole.
+- A continued conversation is sent no message when its id cannot be recorded with the allowance; for a new one the
+  record is tried twice.
+- A turn is marked stored as soon as its snapshot is written, before the delegation records are touched.
+- Replaying a user's daily charge first cancels a removal an earlier attempt recorded because its erasure check
+  failed, which would otherwise delete the settled charge.
 - A callee's own open delegations are counted into the caller's.
 - New `dynamicAgents.delegationBudgetShare` (default `0.8`) and `eddi.delegation.allowance-ttl` (default `1h`).
 - Deleting a conversation, or erasing its user, deletes the records of its delegations and settles those of
