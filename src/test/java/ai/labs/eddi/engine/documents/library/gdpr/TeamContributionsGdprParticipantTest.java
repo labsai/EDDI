@@ -184,7 +184,8 @@ class TeamContributionsGdprParticipantTest {
         assertThrows(IllegalStateException.class, () -> participant.erase(USER));
         // The retry finds no document any more: the bytes are owed all the same.
         assertThrows(IllegalStateException.class, () -> participant.erase(USER));
-        assertThrows(IllegalStateException.class, () -> guard.verifyNoPendingRemovals(USER));
+        var owed = assertThrows(IllegalStateException.class, () -> guard.verifyNoPendingRemovals(USER));
+        assertTrue(owed.getMessage().contains("pending removal"), owed.getMessage());
 
         when(store.pendingTombstones(ENG.ownerKey())).thenReturn(0L);
         assertDoesNotThrow(() -> participant.erase(USER));

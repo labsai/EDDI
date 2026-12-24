@@ -191,7 +191,8 @@ team is the space — EDDI keeps no membership list of its own.
   again, counted from the last opening as before.
   The team coming back in that time ends the grace period, and a later loss
   starts a new one; so does putting another document into the library (an add or move that fails changes
-  nothing). The purge deletes only what was in the library when the period started. A directory that is off, cannot be read or knows no team at
+  nothing). The purge deletes only what was in the library when the period started. An add or move does not
+  reopen a closed library: once the team is back, the next hourly check does. A directory that is off, cannot be read or knows no team at
   all says nothing: no grace period starts, ends or completes. A person who
   never signs in again keeps their last teams in the directory until they are
   erased or removed there, so a team with only such members stays. The check is
