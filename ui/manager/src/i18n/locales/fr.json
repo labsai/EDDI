@@ -4693,6 +4693,7 @@
     "groupConversationsDeleted": "Conversations de groupe supprimées",
     "sharedArtifactsDeleted": "Artefacts partagés supprimés",
     "schedulesDeleted": "Planifications supprimées",
+    "teamDocumentsDeleted": "Documents d’équipe supprimés",
     "conversationsTruncated_one": "Les conversations ont été plafonnées — l’utilisateur en a {{count}} au total.",
     "conversationsTruncated_other": "Les conversations ont été plafonnées — l’utilisateur en a {{count}} au total.",
     "failedConversations_one": "{{count}} conversation n’a pas pu être lue et est absente du paquet.",

@@ -4656,6 +4656,7 @@
     "groupConversationsDeleted": "그룹 대화 삭제됨",
     "sharedArtifactsDeleted": "공유 아티팩트 삭제됨",
     "schedulesDeleted": "일정 삭제됨",
+    "teamDocumentsDeleted": "팀 문서 삭제됨",
     "conversationsTruncated_other": "대화가 상한에 걸렸습니다 — 이 사용자는 총 {{count}}개를 가지고 있습니다.",
     "failedConversations_other": "{{count}}개의 대화를 읽을 수 없어 번들에 포함되지 않았습니다.",
     "conversationsTruncated_one": "대화가 상한에 걸렸습니다 — 이 사용자는 총 {{count}}개를 가지고 있습니다.",

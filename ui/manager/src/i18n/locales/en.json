@@ -4697,6 +4697,7 @@
     "groupConversationsDeleted": "Group Conversations Deleted",
     "sharedArtifactsDeleted": "Shared Artifacts Deleted",
     "schedulesDeleted": "Schedules Deleted",
+    "teamDocumentsDeleted": "Team Documents Deleted",
     "conversationsTruncated_one": "Conversations were capped — the user has {{count}} in total.",
     "conversationsTruncated_other": "Conversations were capped — the user has {{count}} in total.",
     "failedConversations_one": "{{count}} conversation could not be read and is absent from the bundle.",

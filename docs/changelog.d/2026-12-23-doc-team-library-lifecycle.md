@@ -44,7 +44,8 @@ assert it (`LibraryStoreContract`).
   as it is. A turn whose token was withheld still withdraws a leaver's grants.
 - A pending removal of an erasure removes and clears nothing while the document is still there.
 - Without a decision for `on-contributor-erasure`, documents an earlier `keep` erasure pseudonymized also fail the step.
-- An orphaned team's documents show no `expiresAt`. The Manager counts `additionalDeleted` as something found.
+- An orphaned team's documents show no `expiresAt`. The Manager counts `additionalDeleted` as something found. It shows the number
+  of deleted team documents.
 - A purge that lost its lock's lease deletes nothing; a withdrawal leaves a document that moved meanwhile alone
   (MongoDB), and also removes a grant row committed while it waited (PostgreSQL).
 

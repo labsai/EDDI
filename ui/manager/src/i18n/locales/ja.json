@@ -4656,6 +4656,7 @@
     "groupConversationsDeleted": "グループ会話削除数",
     "sharedArtifactsDeleted": "共有成果物削除数",
     "schedulesDeleted": "スケジュール削除数",
+    "teamDocumentsDeleted": "チームドキュメント削除数",
     "conversationsTruncated_other": "会話は上限で打ち切られました — このユーザーの総数は {{count}} 件です。",
     "failedConversations_other": "{{count}} 件の会話を読み取れず、バンドルに含まれていません。",
     "conversationsTruncated_one": "会話は上限で打ち切られました — このユーザーの総数は {{count}} 件です。",

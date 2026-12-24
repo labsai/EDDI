@@ -4693,6 +4693,7 @@
     "groupConversationsDeleted": "Conversas de grupo eliminadas",
     "sharedArtifactsDeleted": "Artefactos partilhados eliminados",
     "schedulesDeleted": "Agendamentos eliminados",
+    "teamDocumentsDeleted": "Documentos de equipa eliminados",
     "conversationsTruncated_one": "As conversas foram limitadas — o utilizador tem {{count}} no total.",
     "conversationsTruncated_other": "As conversas foram limitadas — o utilizador tem {{count}} no total.",
     "failedConversations_one": "{{count}} conversa não pôde ser lida e está ausente do pacote.",

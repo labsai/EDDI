@@ -546,6 +546,14 @@ export function GdprPage() {
               label={t("gdpr.schedulesDeleted", "Schedules Deleted")}
               value={result.schedulesDeleted}
             />
+            {/* Reported only by a server with team libraries. */}
+            {typeof result.additionalDeleted?.teamDocumentsDeleted === "number" && (
+              <ResultCard
+                label={t("gdpr.teamDocumentsDeleted", "Team Documents Deleted")}
+                value={result.additionalDeleted.teamDocumentsDeleted}
+                testId="gdpr-team-documents-deleted"
+              />
+            )}
           </div>
         </div>
       )}

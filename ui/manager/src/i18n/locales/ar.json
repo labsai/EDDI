@@ -4804,6 +4804,7 @@
     "groupConversationsDeleted": "تم حذف المحادثات الجماعية",
     "sharedArtifactsDeleted": "تم حذف العناصر المشتركة",
     "schedulesDeleted": "تم حذف الجداول الزمنية",
+    "teamDocumentsDeleted": "تم حذف مستندات الفريق",
     "conversationsTruncated_zero": "لم تُقتطع أي محادثات.",
     "conversationsTruncated_one": "اقتُطعت المحادثات — لدى المستخدم محادثة واحدة إجمالاً.",
     "conversationsTruncated_two": "اقتُطعت المحادثات — لدى المستخدم محادثتان إجمالاً.",

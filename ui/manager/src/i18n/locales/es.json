@@ -4693,6 +4693,7 @@
     "groupConversationsDeleted": "Conversaciones de grupo eliminadas",
     "sharedArtifactsDeleted": "Artefactos compartidos eliminados",
     "schedulesDeleted": "Programaciones eliminadas",
+    "teamDocumentsDeleted": "Documentos de equipo eliminados",
     "conversationsTruncated_one": "Las conversaciones se limitaron — el usuario tiene {{count}} en total.",
     "conversationsTruncated_other": "Las conversaciones se limitaron — el usuario tiene {{count}} en total.",
     "failedConversations_one": "No se pudo leer {{count}} conversación y falta en el paquete.",

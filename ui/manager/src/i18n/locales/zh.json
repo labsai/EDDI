@@ -4656,6 +4656,7 @@
     "groupConversationsDeleted": "已删除群组会话",
     "sharedArtifactsDeleted": "已删除共享工件",
     "schedulesDeleted": "已删除计划任务",
+    "teamDocumentsDeleted": "已删除团队文档",
     "conversationsTruncated_other": "会话已被截断 — 该用户共有 {{count}} 个。",
     "failedConversations_other": "有 {{count}} 个会话无法读取，未包含在数据包中。",
     "conversationsTruncated_one": "会话已被截断 — 该用户共有 {{count}} 个。",

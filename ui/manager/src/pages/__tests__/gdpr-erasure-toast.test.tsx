@@ -85,11 +85,14 @@ describe("GDPR erasure toast", () => {
     await waitFor(() => expect(toastMock.success).toHaveBeenCalledTimes(1));
     expect(toastMock.info).not.toHaveBeenCalled();
     expect(screen.queryByTestId("gdpr-no-data")).not.toBeInTheDocument();
+    expect(screen.getByTestId("gdpr-team-documents-deleted")).toHaveTextContent("2");
   });
 
   it("still reports a complete erasure as a success", async () => {
     await erase();
     await waitFor(() => expect(toastMock.success).toHaveBeenCalledTimes(1));
     expect(toastMock.warning).not.toHaveBeenCalled();
+    // a server without team libraries does not report the counter
+    expect(screen.queryByTestId("gdpr-team-documents-deleted")).not.toBeInTheDocument();
   });
 });

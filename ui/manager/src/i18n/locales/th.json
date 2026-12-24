@@ -4656,6 +4656,7 @@
     "groupConversationsDeleted": "ลบการสนทนากลุ่มแล้ว",
     "sharedArtifactsDeleted": "ลบอาร์ติแฟกต์ที่แชร์แล้ว",
     "schedulesDeleted": "ลบกำหนดการแล้ว",
+    "teamDocumentsDeleted": "ลบเอกสารของทีมแล้ว",
     "conversationsTruncated_other": "การสนทนาถูกจำกัด — ผู้ใช้มีทั้งหมด {{count}} รายการ",
     "failedConversations_other": "ไม่สามารถอ่านการสนทนา {{count}} รายการ และไม่อยู่ในชุดข้อมูล",
     "conversationsTruncated_one": "การสนทนาถูกจำกัด — ผู้ใช้มีทั้งหมด {{count}} รายการ",

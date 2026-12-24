@@ -4656,6 +4656,7 @@
     "groupConversationsDeleted": "Gruppengespräche gelöscht",
     "sharedArtifactsDeleted": "Geteilte Artefakte gelöscht",
     "schedulesDeleted": "Zeitpläne gelöscht",
+    "teamDocumentsDeleted": "Teamdokumente gelöscht",
     "conversationsTruncated_one": "Gespräche wurden begrenzt — der Nutzer hat insgesamt {{count}}.",
     "conversationsTruncated_other": "Gespräche wurden begrenzt — der Nutzer hat insgesamt {{count}}.",
     "failedConversations_one": "{{count}} Gespräch konnte nicht gelesen werden und fehlt im Paket.",

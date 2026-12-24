@@ -4656,6 +4656,7 @@
     "groupConversationsDeleted": "समूह वार्तालाप हटाए गए",
     "sharedArtifactsDeleted": "साझा आर्टिफ़ैक्ट हटाए गए",
     "schedulesDeleted": "शेड्यूल हटाए गए",
+    "teamDocumentsDeleted": "टीम दस्तावेज़ हटाए गए",
     "conversationsTruncated_one": "वार्तालापों की सीमा लगी — उपयोगकर्ता के कुल {{count}} हैं।",
     "conversationsTruncated_other": "वार्तालापों की सीमा लगी — उपयोगकर्ता के कुल {{count}} हैं।",
     "failedConversations_one": "{{count}} वार्तालाप पढ़ा नहीं जा सका और बंडल में अनुपस्थित है।",
