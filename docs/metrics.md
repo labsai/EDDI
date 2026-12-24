@@ -965,7 +965,7 @@ eddi_document_job_refused_total             # Job requests refused; tag: reason 
 eddi_document_job_duration_seconds          # How long one stage of one run of a job took, however it ended (timer); tag: stage (outline, structure, summary)
 ```
 
-A steady `eddi_document_job_requeued_total` rate means runners keep dying or stalling mid-window; jobs that run out of `eddi.documents.processing.max-attempts` end `FAILED`. `eddi_document_jobs_cleanup_owed` staying above zero means a document index is unreachable or busy; the log names it. No tag carries a file name, a reference or a user id.
+A steady `eddi_document_job_requeued_total` rate means runners keep dying or stalling mid-window; jobs that run out of `eddi.documents.processing.max-attempts` end `FAILED`. `eddi_document_jobs_cleanup_owed` staying above zero usually means a document index is unreachable or busy, which the log names; after many deletions it can also be a backlog that a sweep had no time to finish. No tag carries a file name, a reference or a user id.
 
 ```text
 eddi_document_search_total                  # searchDocument calls that searched a document; tag: mode (lexical, or semantic when a document index answered)
