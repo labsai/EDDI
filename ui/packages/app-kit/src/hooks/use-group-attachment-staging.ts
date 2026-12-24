@@ -148,9 +148,9 @@ export function useGroupAttachmentStaging(enabled: boolean): GroupAttachmentStag
         t("groups.attachmentLimit", "At most {{max}} attachments per discussion", {
           max: MAX_GROUP_ATTACHMENTS,
         });
-      // The server's limits decide what one request can carry; a pick may beat
-      // the answer.
-      if (!currentAttachmentLimits().known) await loadAttachmentLimits(fetchAttachmentLimits);
+      // The server's limits decide what one request can carry: ask when they are
+      // unknown or old (fresh ones answer at once).
+      await loadAttachmentLimits(fetchAttachmentLimits);
       const staged = stagedRef.current;
       const room = MAX_GROUP_ATTACHMENTS - staged.length;
       if (room <= 0) {

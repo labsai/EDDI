@@ -3,6 +3,8 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { MAX_GROUP_ATTACHMENTS } from "@eddi/app-kit/lib/api/groups";
 import { DEFAULT_ATTACHMENT_LIMITS, loadAttachmentLimits, resetAttachmentLimits } from "@eddi/core";
 import { useGroupAttachmentStaging } from "@eddi/app-kit/hooks/use-group-attachment-staging";
+import { http, HttpResponse } from "msw";
+import { server } from "@eddi/app-kit/test/mocks/server";
 
 vi.mock("sonner", () => ({
   toast: { error: vi.fn(), warning: vi.fn(), success: vi.fn() },
@@ -58,6 +60,19 @@ describe("useGroupAttachmentStaging", () => {
       await result.current.addFiles([file("a.pdf", 15 * MB), file("b.pdf", 15 * MB), file("c.pdf", 5 * MB)]);
     });
     await waitFor(() => expect(result.current.attachments.map((a) => a.fileName)).toEqual(["a.pdf", "c.pdf"]));
+  });
+
+  it("asks again once its limits have expired", async () => {
+    resetAttachmentLimits();
+    await loadAttachmentLimits(async () => ({ maxSizeBytes: 40 * 1024 * 1024 }));
+    const now = vi.spyOn(Date, "now").mockReturnValue(10 ** 13);
+    server.use(http.get("*/conversations/attachment-limits", () => HttpResponse.json({ maxSizeBytes: 100 })));
+    const { result } = renderHook(() => useGroupAttachmentStaging(false));
+    await act(async () => {
+      await result.current.addFiles([file("big.pdf", 101)]);
+    });
+    expect(result.current.attachments).toHaveLength(0);
+    now.mockRestore();
   });
 
   it("still takes one file at the limit under the server's defaults", async () => {

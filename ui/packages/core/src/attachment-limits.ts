@@ -62,6 +62,8 @@ export function parseAttachmentLimits(raw: unknown): AttachmentLimits | null {
 /** How long an answer is used before it is asked for again, and after a failure. */
 const FRESH_MS = 5 * 60_000;
 const RETRY_MS = 60_000;
+/** Picks wait for the answer, so a request that never gets one is given up. */
+const TIMEOUT_MS = 5_000;
 
 let current = DEFAULT_ATTACHMENT_LIMITS;
 let nextLoadAt = 0;
@@ -90,12 +92,16 @@ export function loadAttachmentLimits(fetcher: () => Promise<unknown>): Promise<A
   if (Date.now() < nextLoadAt) return Promise.resolve(current);
   const mine = generation;
   let routeGone = false;
-  const load: Promise<AttachmentLimits> = fetcher()
-    .then(parseAttachmentLimits, (error: unknown) => {
-      routeGone = (error as { status?: number } | null)?.status === 404;
-      return null;
-    })
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const answer = fetcher().then(parseAttachmentLimits, (error: unknown) => {
+    routeGone = (error as { status?: number } | null)?.status === 404;
+    return null;
+  });
+  const timeout = new Promise<null>((resolve) => (timer = setTimeout(resolve, TIMEOUT_MS, null)));
+  // The race drops a late answer, so it cannot overwrite a newer one.
+  const load: Promise<AttachmentLimits> = Promise.race([answer, timeout])
     .then((loaded) => {
+      clearTimeout(timer);
       // Forgotten meanwhile (another server): a caller still waiting gets that one's answer.
       if (mine !== generation) return loadAttachmentLimits(fetcher);
       inFlight = null;

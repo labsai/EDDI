@@ -316,7 +316,7 @@ export function Composer({
   }, [conversationId, currentConversationRef]);
   /**
    * Cancels an upload by its id; `conversationId` is where the file is going.
-   * `waiting` while a picked file is held until the server's limits are known.
+   * `waiting` until a picked file has been checked against the server's limits.
    */
   const uploadsRef = useRef(
     new Map<number, { conversationId: string; controller: AbortController; waiting?: boolean }>(),
@@ -348,6 +348,15 @@ export function Composer({
   }, [attachments, conversationId, limits]);
   const atCapacity = pendingAttachments.length + uploading.length >= maxFiles;
   const cannotAttach = !conversationId || atCapacity || isProcessing || !!disabled;
+
+  /** The upload just cancelled: its button goes with the chip. */
+  const cancelledRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (cancelledRef.current === null || uploading.some((u) => u.id === cancelledRef.current)) return;
+    cancelledRef.current = null;
+    // After the commit: the attach button may only now be enabled, or still be at the cap.
+    [attachBtnRef.current, textareaRef.current].find((el) => el && !el.disabled)?.focus();
+  }, [uploading]);
 
   const linkBtnRef = useRef<HTMLButtonElement>(null);
   const [linkOpen, setLinkOpen] = useState(false);
@@ -484,16 +493,14 @@ export function Composer({
       if (fileInputRef.current) fileInputRef.current.value = "";
       if (!picked.length || !conversationId) return;
 
-      // A pick can beat the server's answer about its limits: only a file the
-      // defaults would refuse waits for it. Reserved first, so that nothing can
-      // be sent without it meanwhile.
-      const wait = !currentAttachmentLimits().known && picked.some((f) => attachmentSizeProblem(f));
+      // Reserved first, so that nothing can be sent without these files while
+      // limits that are unknown or old are asked for. Fresh ones answer at once.
       const reserved = reserve(
         conversationId,
         picked.map((file) => ({ name: file.name, file, send: (to, options) => uploadAttachment(to, file, options) })),
-        wait,
+        true,
       );
-      if (wait) await loadAttachmentLimits(fetchAttachmentLimits);
+      await loadAttachmentLimits(fetchAttachmentLimits);
       // Cancelled meanwhile, or another conversation is open.
       const live = reserved.filter(({ id, controller }) => {
         const keep = !controller.signal.aborted && currentConversationRef.current === conversationId;
@@ -575,8 +582,7 @@ export function Composer({
       uploadsRef.current.get(upload.id)?.controller.abort();
       setUploading((prev) => prev.filter((u) => u.id !== upload.id));
       announce(t("conversation.attach.cancelled", { file: upload.name }));
-      // The focused button goes with the chip.
-      attachBtnRef.current?.focus();
+      cancelledRef.current = upload.id;
     },
     [announce, t],
   );

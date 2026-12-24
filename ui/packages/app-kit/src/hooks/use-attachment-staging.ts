@@ -328,12 +328,9 @@ export function useAttachmentStaging(
       try {
         const { file, url } = entry;
         if (file) {
-          // A pick can beat the server's answer about its limits: only a file
-          // the defaults would refuse waits for it.
-          if (attachmentSizeProblem(file) && !currentAttachmentLimits().known) {
-            await loadAttachmentLimits(fetchAttachmentLimits);
-            if (controller.signal.aborted) return;
-          }
+          // A retry may come long after the pick: the limits may be old by now.
+          await loadAttachmentLimits(fetchAttachmentLimits);
+          if (controller.signal.aborted) return;
           const problem = attachmentSizeProblem(file);
           if (problem) {
             const message = describeSizeProblem(problem, file.name, say);
@@ -410,17 +407,27 @@ export function useAttachmentStaging(
     [uploadEntry],
   );
 
+  /** Moves on a discard, so that a pick still waiting then is dropped with the rest. */
+  const discardsRef = useRef(0);
+
   /**
-   * Run `start` once there is a conversation to upload into. Until its chips are
-   * up (`start` adds them before it first awaits), this counts as uploading.
+   * Run `start` once there is a conversation to upload into and the server's
+   * limits are fresh. Until its chips are up (`start` adds them before it first
+   * awaits), this counts as uploading.
    */
   const whenTargeted = useCallback(
     async (start: (targetId: string) => Promise<void> | undefined) => {
       let upload: Promise<void> | undefined;
       setWaiting((n) => n + 1);
+      const discards = discardsRef.current;
       try {
         const targetId = await uploadTarget();
-        if (targetId) upload = start(targetId);
+        if (targetId) {
+          await loadAttachmentLimits(fetchAttachmentLimits);
+          // Discarded, left or unmounted while waiting.
+          const stale = unmountedRef.current || conversationIdRef.current !== targetId;
+          if (!stale && discards === discardsRef.current) upload = start(targetId);
+        }
       } finally {
         setWaiting((n) => n - 1);
       }
@@ -501,6 +508,7 @@ export function useAttachmentStaging(
   );
 
   const discardAll = useCallback(() => {
+    discardsRef.current += 1;
     pendingRef.current.forEach(discardPending);
     pendingRef.current = [];
     setPendingAttachments([]);

@@ -1731,7 +1731,7 @@ ${unsent}` : draft.text));
         {allowAttachments && attachByLink && (
           <AttachByLink
             staging={attachByLink}
-            disabled={!hasConversation || isUploading || isSecretMode}
+            disabled={disabled || !hasConversation || isUploading || isSecretMode}
             className="h-11 w-11"
           />
         )}

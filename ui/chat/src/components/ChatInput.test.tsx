@@ -339,6 +339,7 @@ describe("ChatInput — attachments", () => {
     fireEvent.change(screen.getByTestId("chat-file-input"), {
       target: { files: [pdf("late.pdf")] },
     });
+    await vi.waitFor(() => expect(finish).toBeDefined());
     rerender(ui("conv-new"));
     finish({
       storageRef: "ref-late",
@@ -981,6 +982,50 @@ describe("ChatInput — large files, links and the server's limits", () => {
     await answer({ maxPerTurn: 2 });
     await waitFor(() => expect(screen.getAllByTestId("attachment-chip")).toHaveLength(2));
     expect(uploadAttachment).toHaveBeenCalledTimes(2);
+  });
+
+  it("waits for the server's cap before it drops small files", async () => {
+    const answer = heldLimits();
+    renderInput({ conversationId: "conv-1" });
+    pick(...Array.from({ length: 7 }, (_, i) => pdf(`f${i}.pdf`)));
+    await answer({ maxPerTurn: 7 });
+    await waitFor(() => expect(uploadAttachment).toHaveBeenCalledTimes(7));
+  });
+
+  it("asks again before a pick once its limits have expired", async () => {
+    const now = vi.spyOn(Date, "now");
+    try {
+      renderInput({ conversationId: "conv-1" });
+      await screen.findByTestId("attach-link-btn");
+      vi.mocked(fetchAttachmentLimits).mockClear();
+      pick(pdf("a.pdf"));
+      await screen.findByTestId("attachment-chip");
+      expect(fetchAttachmentLimits).not.toHaveBeenCalled();
+
+      now.mockReturnValue(10 ** 13);
+      vi.mocked(fetchAttachmentLimits).mockResolvedValue({ ...LIMITS, maxSizeBytes: MB, largeMaxSizeBytes: 0 });
+      pick(sized("b.pdf", 2 * MB));
+      await waitFor(() => expect(screen.getByTestId("transcript")).toHaveTextContent("b.pdf is too large"));
+      expect(uploadAttachment).toHaveBeenCalledTimes(1);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it("moves the focus to the message field when cancelling leaves the cap full", async () => {
+    vi.mocked(fetchAttachmentLimits).mockResolvedValue({ ...LIMITS, maxPerTurn: 2 });
+    vi.mocked(uploadAttachment).mockImplementation(() => new Promise(() => {}) as never);
+    try {
+      renderInput({ conversationId: "conv-1" });
+      await screen.findByTestId("attach-link-btn");
+      pick(pdf("a.pdf"), pdf("b.pdf"), pdf("c.pdf"));
+      await waitFor(() => expect(uploadAttachment).toHaveBeenCalledTimes(2));
+      expect(screen.getByTestId("chat-attach-btn")).toBeDisabled();
+      fireEvent.click(screen.getByRole("button", { name: "Cancel a.pdf" }));
+      expect(screen.getByTestId("chat-attach-btn")).toHaveFocus();
+    } finally {
+      vi.mocked(uploadAttachment).mockReset();
+    }
   });
 
   it("closes an open link form while a turn runs or the composer is disabled", async () => {

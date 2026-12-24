@@ -10,6 +10,7 @@ import { PendingAttachmentChip } from "@eddi/app-kit/components/chat/attachment-
 import { toSentAttachment, useAttachmentStaging, type ReadyAttachment } from "@eddi/app-kit/hooks/use-attachment-staging";
 import { useChatStore } from "@eddi/app-kit/hooks/use-chat";
 import { uploadAttachment, UPLOAD_CANCELLED } from "@eddi/app-kit/lib/api/attachments";
+import { loadAttachmentLimits } from "@eddi/core";
 
 const MB = 1024 * 1024;
 const LIMITS = {
@@ -32,6 +33,13 @@ function sized(name: string, size: number, type: string): File {
 beforeAll(() => {
   window.HTMLElement.prototype.scrollIntoView = vi.fn();
 });
+/** The composer, and the link button with it, is disabled until the agent's profile is read. */
+async function openLink() {
+  const button = await screen.findByTestId("attach-link-btn");
+  await waitFor(() => expect(button).toBeEnabled());
+  fireEvent.click(button);
+}
+
 beforeEach(() => {
   vi.spyOn(toast, "error").mockImplementation(() => "");
   vi.spyOn(toast, "warning").mockImplementation(() => "");
@@ -47,11 +55,13 @@ describe("the server's limits", () => {
     const uploads = vi.fn();
     server.use(http.post("*/conversations/conv1/attachments", () => (uploads(), HttpResponse.json({}, { status: 201 }))));
     const { result } = renderHook(() => useAttachmentStaging("conv1"));
-    await waitFor(async () => {
-      await act(async () => result.current.stageFiles([sized("a.txt", 3 * MB, "text/plain")]));
-      expect(result.current.pendingAttachments.slice(-1)[0]?.error).toBe("a.txt is too large. Files can be up to 2 MB.");
+    await act(async () => result.current.stageFiles([sized("a.txt", 3 * MB, "text/plain")]));
+    expect(result.current.pendingAttachments[0]).toMatchObject({
+      error: "a.txt is too large. Files can be up to 2 MB.",
+      status: "error",
+      canRetry: false,
     });
-    expect(result.current.pendingAttachments.slice(-1)[0]).toMatchObject({ status: "error", canRetry: false });
+    expect(uploads).not.toHaveBeenCalled();
   });
 
   it("waits for the server before it refuses a large PDF picked early", async () => {
@@ -65,13 +75,73 @@ describe("the server's limits", () => {
     );
     const { result } = renderHook(() => useAttachmentStaging("conv1"));
     await act(async () => void result.current.stageFiles([sized("scan.png", 30 * MB, "image/png")]));
-    expect(result.current.pendingAttachments[0]?.status).toBe("uploading");
+    expect(result.current.isUploading).toBe(true);
     await act(async () => answer());
     await waitFor(() =>
       expect(result.current.pendingAttachments[0]?.error).toBe(
         "scan.png is too large. Only PDF files can be larger than 20 MB (up to 500 MB).",
       ),
     );
+  });
+});
+
+describe("limits that are unknown or old", () => {
+  const uploads = vi.fn();
+  const takeUploads = () =>
+    server.use(
+      http.post("*/conversations/conv1/attachments", () => {
+        uploads();
+        return HttpResponse.json({ storageRef: `r${uploads.mock.calls.length}`, fileName: "a.txt" }, { status: 201 });
+      }),
+    );
+  const small = (n: number) => Array.from({ length: n }, (_, i) => new File(["x"], `f${i}.txt`, { type: "text/plain" }));
+  beforeEach(() => uploads.mockClear());
+
+  it("waits for the server's cap before it drops small files", async () => {
+    serveLimits({ maxPerTurn: 7 });
+    takeUploads();
+    const { result } = renderHook(() => useAttachmentStaging("conv1"));
+    await act(async () => result.current.stageFiles(small(7)));
+    expect(uploads).toHaveBeenCalledTimes(7);
+  });
+
+  it("asks again once they have expired, before it checks a file", async () => {
+    await loadAttachmentLimits(async () => LIMITS);
+    const now = vi.spyOn(Date, "now").mockReturnValue(10 ** 13);
+    serveLimits({ maxSizeBytes: MB, largeMaxSizeBytes: 0 });
+    takeUploads();
+    const { result } = renderHook(() => useAttachmentStaging("conv1"));
+    await act(async () => result.current.stageFiles([sized("b.txt", 2 * MB, "text/plain")]));
+    expect(result.current.pendingAttachments[0]?.status).toBe("error");
+    expect(uploads).not.toHaveBeenCalled();
+    now.mockRestore();
+  });
+
+  it("stages nothing that was discarded, or whose conversation was left, while it waited", async () => {
+    let answer = () => {};
+    const gate = new Promise<void>((resolve) => (answer = resolve));
+    server.use(http.get("*/conversations/attachment-limits", async () => (await gate, HttpResponse.json(LIMITS))));
+    takeUploads();
+    const { result, rerender } = renderHook((id: string) => useAttachmentStaging(id), { initialProps: "conv1" });
+    act(() => void result.current.stageFiles(small(1)));
+    act(() => result.current.discardAll());
+    act(() => void result.current.stageFiles(small(1)));
+    rerender("conv2");
+    await act(async () => answer());
+    await waitFor(() => expect(result.current.isUploading).toBe(false));
+    expect(result.current.pendingAttachments).toHaveLength(0);
+    expect(uploads).not.toHaveBeenCalled();
+  });
+
+  it("takes no link while a conversation is loading", async () => {
+    serveLimits();
+    renderWithProviders(<ChatPanel />);
+    await openLink();
+    await screen.findByTestId("attach-link-form");
+    act(() => useChatStore.setState({ loadingConversationId: "conv2" }));
+    expect(screen.getByTestId("attach-link-btn")).toBeDisabled();
+    expect(screen.queryByTestId("attach-link-form")).not.toBeInTheDocument();
+    act(() => useChatStore.setState({ loadingConversationId: null }));
   });
 });
 
@@ -96,7 +166,7 @@ describe("adding a file by link", () => {
       }),
     );
     renderWithProviders(<ChatPanel />);
-    fireEvent.click(await screen.findByTestId("attach-link-btn"));
+    await openLink();
     const field = await screen.findByTestId("attach-link-input");
     await waitFor(() => expect(field).toHaveFocus());
 

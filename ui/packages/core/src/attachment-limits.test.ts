@@ -189,6 +189,22 @@ describe("watchDocument", () => {
   });
 });
 
+describe("a request that never answers", () => {
+  it("settles after a few seconds, and its late answer changes nothing", async () => {
+    vi.useFakeTimers();
+    let late: (value: unknown) => void = () => {};
+    const stalled = loadAttachmentLimits(() => new Promise((resolve) => (late = resolve)));
+    await vi.advanceTimersByTimeAsync(5_000);
+    await expect(stalled).resolves.toMatchObject({ known: false });
+
+    vi.advanceTimersByTime(2 * 60_000);
+    await loadAttachmentLimits(async () => ({ ...LARGE, maxPerTurn: 9 }));
+    late(LARGE);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(currentAttachmentLimits().maxPerTurn).toBe(9);
+  });
+});
+
 describe("another API server", () => {
   it("forgets the old server's answer, and asks again", async () => {
     attachmentLimitsAreFor("https://a.example");

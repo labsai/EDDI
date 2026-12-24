@@ -14,6 +14,7 @@ The UIs had 20 MB and five files per message built in. Large PDF uploads could t
 - **Group discussions** use the server's ordinary file limit. Large files are not offered there, because that endpoint takes the bytes inline. All files together must also fit the request body as base64; before, files the pickers accepted could end in a bare `413` (two 15 MiB files under the defaults).
 - **Nothing is sent without a picked file:** Send waits while a file still waits for the server's limits or for the Operator's conversation to be created, and a group discussion cannot be submitted while files are being read. Such a file shows as a chip that can be cancelled. Files picked meanwhile count against the per-message cap.
 - **Limits follow the server:** the widget forgets them when `apiServer` changes, and a server that no longer has the endpoint gets the defaults again.
+- **A pick is checked against current limits:** unknown or expired ones are asked for before the per-message cap and the sizes are applied, and a request without an answer is given up after 5 seconds. The link button is disabled with the rest of the composer, and cancelling an upload leaves the focus on an enabled control.
 
 With large uploads off, the pickers behave as before, apart from the cancel button and the clearer texts.
 
