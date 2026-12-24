@@ -115,6 +115,12 @@ export function GdprPage() {
           toast.info(
             t("gdpr.noDataFoundToast", "No data found for this user id — nothing was deleted."),
           );
+        } else if (data.complete && data.reviewItems?.length) {
+          // Complete for the cascade, not for the person: what was kept still has
+          // to be looked at.
+          toast.warning(
+            t("gdpr.reviewToast", "Erasure finished, but kept documents still need review."),
+          );
         } else if (data.complete) {
           toast.success(
             t("gdpr.deleteSuccess", "User data deleted successfully"),
@@ -456,6 +462,31 @@ export function GdprPage() {
             </div>
           )}
 
+          {!!result.reviewItems?.length && (
+            <div
+              className="space-y-2 rounded-lg border border-warning/30 bg-warning/5 px-3 py-2"
+              data-testid="gdpr-review-items"
+            >
+              <p className="flex items-center gap-2 text-xs font-semibold text-warning">
+                <AlertTriangle className="h-4 w-4" />
+                {t("gdpr.reviewTitle", "Documents still need review")}
+              </p>
+              <p className="text-xs text-foreground">
+                {t(
+                  "gdpr.reviewBody",
+                  "These documents were kept and can still contain this user's data. Review each one before you report the erasure as fulfilled.",
+                )}
+              </p>
+              <ul className="max-h-48 list-disc space-y-1 overflow-y-auto ps-5 text-xs text-foreground">
+                {result.reviewItems.map((item, index) => (
+                  <li key={index} className="break-all">
+                    <code className="font-mono">{item}</code>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
           <AuditErasureSummary result={result} />
 
           <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
@@ -567,6 +598,8 @@ export function GdprPage() {
 /** True when the erasure cascade found nothing for the id — every counter it
  *  reported is zero. Counters an older EDDI omits are ignored, not read as 0. */
 function isNothingFound(r: GdprDeletionResult): boolean {
+  // Something was found if it was kept for review, whatever the counters say.
+  if (r.reviewItems?.length) return false;
   const counters = [
     r.memoriesDeleted,
     r.conversationsDeleted,

@@ -4715,6 +4715,9 @@
     "noDataFoundToast": "No se encontraron datos para este ID de usuario; no se eliminó nada.",
     "noDataFoundTitle": "No se encontraron datos para este ID de usuario",
     "noDataFoundBody": "No se eliminó nada para «{{userId}}». Revisa el ID por si hay errores tipográficos e inténtalo de nuevo.",
+    "reviewTitle": "Hay documentos pendientes de revisión",
+    "reviewBody": "Estos documentos se han conservado y aún pueden contener datos de este usuario. Revisa cada uno antes de dar el borrado por cumplido.",
+    "reviewToast": "Borrado terminado, pero los documentos conservados aún requieren revisión.",
     "confirmTypeLabel": "Escribe el ID de usuario «{{userId}}» para confirmar"
   },
   "mockBanner": {

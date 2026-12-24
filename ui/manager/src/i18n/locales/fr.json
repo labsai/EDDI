@@ -4715,6 +4715,9 @@
     "noDataFoundToast": "Aucune donnée trouvée pour cet identifiant utilisateur – rien n'a été supprimé.",
     "noDataFoundTitle": "Aucune donnée trouvée pour cet identifiant utilisateur",
     "noDataFoundBody": "Rien n'a été supprimé pour « {{userId}} ». Vérifiez l'identifiant (faute de frappe ?) puis réessayez.",
+    "reviewTitle": "Des documents restent à vérifier",
+    "reviewBody": "Ces documents ont été conservés et peuvent encore contenir des données de cet utilisateur. Vérifiez chacun d'eux avant de déclarer l'effacement effectué.",
+    "reviewToast": "Effacement terminé, mais les documents conservés restent à vérifier.",
     "confirmTypeLabel": "Saisissez l'identifiant utilisateur « {{userId}} » pour confirmer"
   },
   "mockBanner": {

@@ -4717,6 +4717,9 @@
     "noDataFoundToast": "No data found for this user id — nothing was deleted.",
     "noDataFoundTitle": "No data found for this user id",
     "noDataFoundBody": "Nothing was deleted for \"{{userId}}\". Check the id for typos, then try again.",
+    "reviewTitle": "Documents still need review",
+    "reviewBody": "These documents were kept and can still contain this user's data. Review each one before you report the erasure as fulfilled.",
+    "reviewToast": "Erasure finished, but kept documents still need review.",
     "confirmTypeLabel": "Type the user id \"{{userId}}\" to confirm"
   },
   "mockBanner": {
