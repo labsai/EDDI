@@ -66,6 +66,12 @@ class MongoUserMemoryStoreTest extends MongoTestBase {
         }
 
         @Test
+        @DisplayName("the cards of all users are paged by id")
+        void paging() throws Exception {
+            DocumentCardStoreChecks.cardsArePagedById(store);
+        }
+
+        @Test
         @DisplayName("a card survives the round trip: write, recall order, visibility, remove")
         void roundTrip() throws Exception {
             DocumentCardStoreChecks.cardRoundTrip(store);

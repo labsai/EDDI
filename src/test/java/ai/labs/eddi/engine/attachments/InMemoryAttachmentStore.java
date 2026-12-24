@@ -416,6 +416,29 @@ public class InMemoryAttachmentStore implements IAttachmentStore {
     }
 
     @Override
+    public synchronized Map<String, OwnerRef> currentOwners(Collection<String> rootRefs) {
+        Map<String, OwnerRef> found = new HashMap<>();
+        for (String ref : rootRefs) {
+            Attachment blob = blobs.get(ref);
+            if (blob == null || !root(ref).equals(ref)) {
+                continue;
+            }
+            LibraryEntry entry = library.get(ref);
+            found.put(ref, entry != null
+                    ? new OwnerRef(entry.scope(), entry.ownerKey(), entry.contributedBy())
+                    : owners.getOrDefault(ref, new OwnerRef(OwnerScope.CONVERSATION, blob.conversationId(), null)));
+        }
+        return found;
+    }
+
+    @Override
+    public synchronized List<LibraryEntry> pageOfLibrary(String ownerKey, String afterStorageRefOrNull, int limit) {
+        return library.values().stream().filter(e -> e.ownerKey().equals(ownerKey))
+                .filter(e -> afterStorageRefOrNull == null || e.storageRef().compareTo(afterStorageRefOrNull) > 0)
+                .sorted(Comparator.comparing(LibraryEntry::storageRef)).limit(LibraryStoreSupport.pageLimit(limit)).toList();
+    }
+
+    @Override
     public synchronized List<LibraryEntry> listByOwner(String ownerKey, String agentScopeOrNull, boolean includeRemoved, int offset, int limit) {
         List<LibraryEntry> all = library.values().stream().filter(e -> e.ownerKey().equals(ownerKey))
                 .filter(e -> agentScopeOrNull == null || e.agentScope() == null || e.agentScope().equals(agentScopeOrNull))

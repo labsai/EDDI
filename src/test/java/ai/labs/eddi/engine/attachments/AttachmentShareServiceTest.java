@@ -15,6 +15,7 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
+import ai.labs.eddi.modules.llm.tools.impl.LibrarySaveTool;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
@@ -23,6 +24,7 @@ import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doThrow;
@@ -116,12 +118,55 @@ class AttachmentShareServiceTest {
         }
 
         @Test
-        void exactNameWinsOverIndex() {
-            var s = new InMemoryAttachmentStore().put(REF_PDF, "a.pdf", "application/pdf", 1, SOURCE).put(REF_PNG, "1",
-                    "image/png", 1, SOURCE);
+        void aNameThatIsAnotherFilesNumber_isRefused() {
+            var s = new InMemoryAttachmentStore().put(REF_PDF, "a.pdf", "application/pdf", 1, SOURCE);
+            var shown = ConversationListing.of(SOURCE, s, Set.of(), List.of());
+            // a.pdf was published as number 1; then a file called "1" arrives.
+            s.put(REF_PNG, "1", "image/png", 1, SOURCE);
+            var now = ConversationListing.of(SOURCE, s, Set.of(), List.of());
+            var l = now.numberedAs(List.of(shown.entries().get(0).key(), now.entryForRoot(REF_PNG).orElseThrow().key()));
+
+            var r = service.resolveNames(l, List.of("1"));
+
+            assertTrue(r.resolved().isEmpty(), "neither file is guessed");
+            String reason = r.refused().get(0).reason();
+            assertTrue(reason.contains("'a.pdf'") && reason.contains("(2)"), reason);
+            // Each is still reachable: by its name, and by its own number.
+            assertEquals(List.of(AttachmentSelector.wholeFile(REF_PDF), AttachmentSelector.wholeFile(REF_PNG)),
+                    service.resolveNames(l, List.of("a.pdf", "2")).selectors());
+        }
+
+        @Test
+        void aNameThatIsTheNumberOfAFileThatIsGone_isRefused() {
+            var s = new InMemoryAttachmentStore().put(REF_PNG, "1", "image/png", 1, SOURCE);
+            var now = ConversationListing.of(SOURCE, s, Set.of(), List.of());
+            var l = now.numberedAs(List.of("an-entry-that-is-gone", now.entries().get(0).key()));
+
+            var r = service.resolveNames(l, List.of("1"));
+
+            assertTrue(r.resolved().isEmpty());
+            assertTrue(r.refused().get(0).reason().contains("no longer available"), r.refused().get(0).reason());
+        }
+
+        @Test
+        void aFileNamedAsItsOwnNumber_resolves() {
+            var s = new InMemoryAttachmentStore().put(REF_PNG, "1", "image/png", 1, SOURCE);
             var l = ConversationListing.of(SOURCE, s, Set.of(), List.of());
 
             assertEquals(List.of(AttachmentSelector.wholeFile(REF_PNG)), service.resolveNames(l, List.of("1")).selectors());
+        }
+
+        @Test
+        void libraryTools_refuseANameThatIsAnotherFilesNumber() {
+            var s = new InMemoryAttachmentStore().put(REF_PDF, "a.pdf", "application/pdf", 1, SOURCE).put(REF_PNG, "1", "image/png", 1,
+                    SOURCE);
+            var now = ConversationListing.of(SOURCE, s, Set.of(), List.of());
+            var l = now.numberedAs(List.of(now.entryForRoot(REF_PDF).orElseThrow().key(), now.entryForRoot(REF_PNG).orElseThrow().key()));
+
+            var lookup = LibrarySaveTool.lookup(null, "1", l, "Not added");
+
+            assertNull(lookup.root());
+            assertTrue(lookup.refusal().startsWith("Not added: ") && lookup.refusal().contains("'a.pdf'"), lookup.refusal());
         }
 
         @Test
@@ -170,8 +215,8 @@ class AttachmentShareServiceTest {
             assertTrue(reason.startsWith("ambiguous"), reason);
             assertFalse(reason.contains("2,") || reason.contains("(2"), reason);
             assertTrue(reason.contains("(3: application/pdf"), reason);
-            // and the bare number really does select the file with that name
-            assertEquals(1, service.resolveNames(l, List.of("2")).resolved().size());
+            // and the bare number, which is also another file's number, picks neither
+            assertTrue(service.resolveNames(l, List.of("2")).resolved().isEmpty());
         }
 
         @Test

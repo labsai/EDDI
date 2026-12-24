@@ -7,6 +7,7 @@ package ai.labs.eddi.engine.attachments;
 import ai.labs.eddi.engine.memory.model.Attachment;
 import org.jboss.logging.Logger;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
@@ -17,6 +18,9 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.SortedMap;
+import java.util.TreeMap;
+import java.util.stream.Collectors;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
@@ -39,12 +43,13 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * <p>
  * An entry's {@link Entry#displayName()} is what the model sees and writes
  * back: the file name, or {@value #UNNAMED} — never the {@code storageRef},
- * which is a capability a model must not hold. Entries are numbered from 1 in
- * listing order, so a model can also name an entry by its number. The order is
- * deterministic (display name, case-insensitive, then reference), so the same
- * files list the same way on every turn; but a file granted or uploaded later
- * can shift the numbers, so a number means something only against the listing
- * shown in the same turn.
+ * which is a capability a model must not hold. Entries are numbered from 1, so
+ * a model can also name an entry by its number. The order is deterministic
+ * (display name, case-insensitive, then reference), but a file granted or a
+ * part recorded later shifts the positions. The numbers are therefore those of
+ * the conversation's {@code numbering}, which {@code AttachmentListings} keeps
+ * and only ever extends: every tool prints {@link #numberOf} and takes
+ * {@link #byNumber}, never a position in {@link #entries}.
  * <p>
  * A listing records the conversation it was built for and the roots that
  * conversation withholds, so {@link AttachmentShareService#share} can refuse a
@@ -58,9 +63,12 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  *            the entries, in listing order
  * @param withheldRootRefs
  *            the roots the conversation withholds; never listed, never shared
+ * @param numbering
+ *            the {@link Entry#key() keys} of the entries the numbers 1, 2, …
+ *            stand for; {@code null} numbers {@code entries} as they are
  * @since 6.7.0
  */
-public record ConversationListing(String conversationId, List<Entry> entries, Set<String> withheldRootRefs) {
+public record ConversationListing(String conversationId, List<Entry> entries, Set<String> withheldRootRefs, List<String> numbering) {
 
     private static final Logger LOGGER = Logger.getLogger(ConversationListing.class);
 
@@ -80,6 +88,12 @@ public record ConversationListing(String conversationId, List<Entry> entries, Se
     public ConversationListing {
         entries = entries == null ? List.of() : List.copyOf(entries);
         withheldRootRefs = withheldRootRefs == null ? Set.of() : Set.copyOf(withheldRootRefs);
+        numbering = numbering == null ? entries.stream().map(Entry::key).toList() : List.copyOf(numbering);
+    }
+
+    /** A listing whose entries are numbered as they are. */
+    public ConversationListing(String conversationId, List<Entry> entries, Set<String> withheldRootRefs) {
+        this(conversationId, entries, withheldRootRefs, null);
     }
 
     /**
@@ -112,6 +126,16 @@ public record ConversationListing(String conversationId, List<Entry> entries, Se
             if (rootRef == null || rootRef.isBlank()) {
                 rootRef = selector.storageRef();
             }
+        }
+
+        /**
+         * What identifies the entry in a numbering: a digest of its selector, so that a
+         * kept numbering holds no storage reference, also not of a file erased since.
+         */
+        public String key() {
+            String identity = String.join("|", derived ? "part" : "file", selector.storageRef(), String.valueOf(selector.pages()),
+                    String.valueOf(selector.unit()), String.valueOf(selector.split()));
+            return DerivedBlobs.sha256Hex(identity.getBytes(StandardCharsets.UTF_8));
         }
 
         /** An entry whose root is its selector's own reference. */
@@ -285,6 +309,110 @@ public record ConversationListing(String conversationId, List<Entry> entries, Se
      */
     public boolean isWithheld(String rootRef) {
         return rootRef != null && withheldRootRefs.contains(rootRef);
+    }
+
+    /** This listing with the numbers of {@code keys}. */
+    public ConversationListing numberedAs(List<String> keys) {
+        return new ConversationListing(conversationId, entries, withheldRootRefs, keys);
+    }
+
+    /**
+     * The 1-based number of an entry, or {@code null} when the numbering has none
+     * for it.
+     */
+    public Integer numberOf(Entry entry) {
+        int index = numbering.indexOf(entry.key());
+        return index < 0 ? null : index + 1;
+    }
+
+    /**
+     * The entries by their number, in number order; one without a number is left
+     * out.
+     */
+    public SortedMap<Integer, Entry> numbered() {
+        SortedMap<Integer, Entry> numbered = new TreeMap<>();
+        for (Entry entry : entries) {
+            Integer number = numberOf(entry);
+            if (number != null) {
+                numbered.put(number, entry);
+            }
+        }
+        return numbered;
+    }
+
+    /**
+     * What a number the model wrote stands for.
+     *
+     * @param number
+     *            the number
+     * @param entry
+     *            its entry; {@code null} when that is not listed any more
+     */
+    public record Numbered(int number, Entry entry) {
+
+        /** The refusal for a number whose entry is gone. */
+        public String gone() {
+            return "number " + number + " of the list is no longer available. Call listAttachments again and use its numbers.";
+        }
+    }
+
+    /**
+     * The entry a 1-based number stands for.
+     *
+     * @return empty when {@code text} is not a number of the numbering
+     */
+    public Optional<Numbered> byNumber(String text) {
+        if (text == null || text.isEmpty() || text.length() > 9 || !text.chars().allMatch(Character::isDigit)) {
+            return Optional.empty();
+        }
+        int number = Integer.parseInt(text);
+        if (number < 1 || number > numbering.size()) {
+            return Optional.empty();
+        }
+        String key = numbering.get(number - 1);
+        return Optional.of(new Numbered(number, entries.stream().filter(e -> e.key().equals(key)).findFirst().orElse(null)));
+    }
+
+    /**
+     * Why {@code text} picks nothing when it is both the name of a listed file and
+     * the number of another one. A number is promised to keep standing for its
+     * file, so a file that is later given that number as its name must not take it
+     * over; the name is not overruled either, because the writer may mean that
+     * file. Refused also when the number's file is gone.
+     *
+     * @param text
+     *            what the model wrote, already matched against the file names
+     * @param namedRoots
+     *            the roots of the files that have that name; empty when none has
+     * @return empty when only one reading exists, or both are the same file
+     */
+    public Optional<String> nameNumberClash(String text, Set<String> namedRoots) {
+        Numbered numbered = namedRoots.isEmpty()
+                ? null
+                : byNumber(text).filter(n -> String.valueOf(n.number()).equals(text)).orElse(null);
+        if (numbered == null || (numbered.entry() != null && namedRoots.contains(numbered.entry().rootRef()))) {
+            return Optional.empty();
+        }
+        Entry published = numbered.entry();
+        List<String> displayNames = displayNames();
+        String ownNumbers = entries.stream().filter(e -> !e.derived() && namedRoots.contains(e.rootRef())).map(this::numberOf)
+                .filter(n -> n != null && !displayNames.contains(String.valueOf(n))).map(String::valueOf).collect(Collectors.joining(", "));
+        return Optional.of("'" + text + "' is both a file name and number " + text + " of the list, which is "
+                + (published == null ? "no longer available" : "'" + published.displayName() + "'") + ". "
+                + (ownNumbers.isEmpty()
+                        ? "Ask the user to rename the file called '" + text + "'."
+                        : "For the file called '" + text + "', use its number (" + ownNumbers + ").")
+                + (published == null ? "" : " For the other one, use its file name."));
+    }
+
+    /**
+     * The numbers of {@code candidates}, for a refusal that asks the model to pick
+     * one; empty when one of them has no number, so that the model has to list
+     * again rather than choose among some of them.
+     */
+    public List<Integer> numbersOf(List<Entry> candidates) {
+        List<Integer> numbers = candidates.stream().map(this::numberOf).toList();
+        return numbers.contains(null) ? List.of() : numbers;
     }
 
     /** The display names, in listing order (duplicates kept). */

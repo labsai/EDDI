@@ -12,17 +12,22 @@ import ai.labs.eddi.engine.documents.job.DocumentJob.ActingAs;
 import ai.labs.eddi.engine.documents.job.DocumentJob.Progress;
 import ai.labs.eddi.engine.documents.job.DocumentJob.Stage;
 import ai.labs.eddi.engine.documents.job.DocumentJob.State;
-import ai.labs.eddi.engine.documents.job.DocumentJobStage.Postponed.Outage;
 import ai.labs.eddi.engine.documents.job.DocumentJobStage.Postponed;
+import ai.labs.eddi.engine.documents.job.DocumentJobStage.Postponed.Outage;
+import ai.labs.eddi.engine.documents.job.IDocumentJobStore.JobPage;
 import ai.labs.eddi.engine.gdpr.GdprComplianceService;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -36,7 +41,6 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
-import jakarta.enterprise.inject.Instance;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -47,6 +51,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -361,6 +366,185 @@ public interface DocumentJobStoreContract {
         assertTrue(store().read(moved.id()).isEmpty(), "the clashing job is deleted");
         assertEquals(teams.id(), store().findByKey(team, root, BOTH, "cfg-1").orElseThrow().id());
         assertEquals(1, store().findByRoot(root, 10).size());
+    }
+
+    @Test
+    @DisplayName("one job is moved only while it has the owner the caller read; a clash keeps the new owner's job")
+    default void rekeyJob() {
+        String root = fresh("root-");
+        String read = fresh("conv-");
+        String library = fresh("tenant-");
+        String team = fresh("team-");
+        DocumentJob job = created(read, root, "u");
+
+        // Moved on by its event after the caller read it.
+        assertTrue(store().rekeyJob(job.id(), read, team, OwnerScope.TEAM));
+        assertFalse(store().rekeyJob(job.id(), read, library, OwnerScope.USER), "a later move is not undone");
+        DocumentJob now = store().read(job.id()).orElseThrow();
+        assertEquals(team, now.ownerKey());
+        assertEquals(OwnerScope.TEAM, now.ownerScope());
+
+        DocumentJob librarys = store()
+                .create(DocumentJob.queued(OwnerScope.USER, library, root, BOTH, "cfg-1", ActingAs.NOBODY, null, Instant.now()));
+        assertFalse(store().rekeyJob(job.id(), read, library, OwnerScope.USER));
+        assertTrue(store().read(job.id()).isPresent(), "nor is a job deleted that is no longer the one read");
+        assertFalse(store().rekeyJob(job.id(), team, library, OwnerScope.USER));
+        assertTrue(store().read(job.id()).isEmpty(), "the clashing job is deleted");
+        assertEquals(librarys.id(), store().findByRoot(root, 10).getFirst().id());
+        assertFalse(store().rekeyJob(fresh("no-job-"), read, library, OwnerScope.USER));
+    }
+
+    @Test
+    @DisplayName("paging by id sees every job once")
+    default void page() {
+        Set<String> mine = new HashSet<>();
+        for (int i = 0; i < 5; i++) {
+            mine.add(created(fresh("conv-"), fresh("root-"), "u").id());
+        }
+        List<String> seen = new ArrayList<>();
+        String last = null;
+        while (true) {
+            JobPage page = store().page(last, 2);
+            assertTrue(page.jobs().size() <= 2);
+            page.jobs().forEach(job -> seen.add(job.id()));
+            last = page.next();
+            if (last == null) {
+                break;
+            }
+        }
+        assertEquals(seen.size(), new HashSet<>(seen).size(), "no job twice");
+        assertTrue(seen.containsAll(mine));
+        assertTrue(store().page(null, 0).jobs().isEmpty());
+    }
+
+    /** Writes a raw value into a job's record, as a later release could. */
+    interface RawWrite {
+        void set(String jobId, String column, String value) throws Exception;
+    }
+
+    /**
+     * Paging over records with a scope or state this release does not know; run by
+     * the tests of the real stores, which can write such a record.
+     */
+    static void pagesOverUnreadableJobs(IDocumentJobStore store, String scopeColumn, RawWrite raw) throws Exception {
+        String root = fresh("root-");
+        List<String> ids = new ArrayList<>();
+        for (int i = 0; i < 5; i++) {
+            ids.add(store.create(queued(fresh("conv-"), root, "u")).id());
+        }
+        assertEquals(ids.stream().sorted().toList(), ids, "ids grow, so these are the last pages");
+        try {
+            raw.set(ids.get(1), scopeColumn, "GALAXY");
+            raw.set(ids.get(2), "state", "PAUSED_LATER");
+
+            JobPage unreadable = store.page(ids.get(0), 2);
+            assertEquals(List.of(), unreadable.jobs());
+            assertEquals(ids.get(2), unreadable.next(), "not the end: jobs follow");
+            assertEquals(List.of(ids.get(3), ids.get(4)), store.page(unreadable.next(), 2).jobs().stream().map(DocumentJob::id).toList());
+
+            JobPage mixed = store.page(ids.get(1), 2);
+            assertEquals(List.of(ids.get(3)), mixed.jobs().stream().map(DocumentJob::id).toList());
+            assertEquals(ids.get(3), mixed.next());
+        } finally {
+            store.deleteByRoot(root);
+        }
+    }
+
+    /**
+     * The sweep's cleanup of a deleted root that has a job of a later release too;
+     * on a real store.
+     */
+    static void deletesOnlyReadableJobs(IDocumentJobStore store, String scopeColumn, RawWrite raw) throws Exception {
+        String root = fresh("root-");
+        try {
+            DocumentJob ours = store.create(queued(fresh("conv-"), root, "u"));
+            DocumentJob laterScope = store.create(queued(fresh("conv-"), root, "u"));
+            DocumentJob laterState = store.create(queued(fresh("conv-"), root, "u"));
+            DocumentJob elsewhere = store.create(queued(fresh("conv-"), fresh("root-"), "u"));
+            raw.set(laterScope.id(), scopeColumn, "GALAXY");
+            raw.set(laterState.id(), "state", "PAUSED_LATER");
+
+            assertEquals(1L, store.deleteReadableByRoot(root));
+
+            assertTrue(store.read(ours.id()).isEmpty());
+            assertTrue(store.read(elsewhere.id()).isPresent());
+            raw.set(laterScope.id(), scopeColumn, OwnerScope.CONVERSATION.name());
+            raw.set(laterState.id(), "state", State.QUEUED.name());
+            assertEquals(laterScope, store.read(laterScope.id()).orElseThrow(), "as it was, for the release that wrote it");
+            assertEquals(laterState, store.read(laterState.id()).orElseThrow());
+        } finally {
+            store.deleteByRoot(root);
+        }
+    }
+
+    /**
+     * A sweep over a queued and a stale running job with a scope this release does
+     * not know, on a real store: neither changes, and the pass goes on.
+     */
+    @SuppressWarnings("unchecked")
+    static void sweepsPastUnreadableJobs(IDocumentJobStore store, String scopeColumn, RawWrite raw) throws Exception {
+        String root = fresh("root-");
+        try {
+            List<DocumentJob> later = new ArrayList<>();
+            for (int i = 0; i < 2; i++) {
+                later.add(store.create(DocumentJob.queued(OwnerScope.CONVERSATION, fresh("conv-"), root, BOTH, "cfg-1", ActingAs.NOBODY, "u",
+                        LONG_AGO.plusSeconds(i))));
+            }
+            later.set(1, store.claim(later.get(1).id(), "node-gone", LONG_AGO).orElseThrow());
+            for (DocumentJob job : later) {
+                raw.set(job.id(), scopeColumn, "GALAXY");
+            }
+            DocumentJob ours = store.create(DocumentJob.queued(OwnerScope.CONVERSATION, fresh("conv-"), root, BOTH, "cfg-1", ActingAs.NOBODY, "u",
+                    LONG_AGO.plusSeconds(5)));
+
+            IAttachmentStore attachments = mock(IAttachmentStore.class);
+            when(attachments.rootOf(anyString(), anyString())).thenAnswer(call -> call.getArgument(0));
+            Instance<IAttachmentStore> instance = mock(Instance.class);
+            when(instance.get()).thenReturn(attachments);
+            DocumentJobMetrics metrics = new DocumentJobMetrics(new SimpleMeterRegistry());
+            // The database is shared: room for whatever other tests left queued.
+            DocumentJobLimits limits = new DocumentJobLimits(1000, 1000, 1000, 1000, 1000, 3, Duration.ofMinutes(5));
+            DocumentJobService service = new DocumentJobService(store, instance, mock(GdprComplianceService.class), () -> limits, metrics, null,
+                    Clock.systemUTC());
+            List<DocumentJobStage> stages = BOTH.stream().map(stage -> DocumentJobSweeperTest.stage(stage, DocumentJobStage.Context::progress))
+                    .toList();
+            DocumentJobSweeper sweeper = new DocumentJobSweeper(store, service, () -> limits, metrics, () -> fresh("node-"), () -> stages,
+                    Clock.systemUTC());
+            DocumentReconciler reconciler = mock(DocumentReconciler.class);
+            when(reconciler.reconcile()).thenReturn(new DocumentReconciler.Outcome(0, 0));
+            sweeper.reconciler = mock(Instance.class);
+            when(sweeper.reconciler.isResolvable()).thenReturn(true);
+            when(sweeper.reconciler.get()).thenReturn(reconciler);
+
+            sweeper.sweep();
+            store.failStale(Instant.now(), 1);
+
+            assertEquals(State.READY, store.read(ours.id()).orElseThrow().state());
+            verify(reconciler).reconcile();
+            assertEquals(List.of(ours.id()), store.findByRoot(root, 10).stream().map(DocumentJob::id).toList());
+            assertEquals(List.of(ours.id()), store.findByRootWithout(root, Set.of(Stage.SUMMARY), 10).stream().map(DocumentJob::id).toList());
+            for (DocumentJob job : later) {
+                raw.set(job.id(), scopeColumn, OwnerScope.CONVERSATION.name());
+                assertEquals(job, store.read(job.id()).orElseThrow(), "not claimed, requeued or failed");
+            }
+        } finally {
+            store.deleteByRoot(root);
+        }
+    }
+
+    @Test
+    @DisplayName("an owner change keeps how often the job was re-opened")
+    default void rekeyKeepsReopens() {
+        String root = fresh("root-");
+        String conv = fresh("conv-");
+        DocumentJob job = created(conv, root, "u");
+        store().cancel(job.id(), "no");
+        store().reopen(job.id(), ActingAs.NOBODY, "u", Instant.now()).orElseThrow();
+
+        assertTrue(store().rekeyJob(job.id(), conv, fresh("team-"), OwnerScope.TEAM));
+        assertEquals(1, store().read(job.id()).orElseThrow().reopens(), "moved by the job");
+        assertEquals(1, store().rekeyOwner(root, fresh("tenant-"), OwnerScope.USER));
+        assertEquals(1, store().read(job.id()).orElseThrow().reopens(), "moved with its root");
     }
 
     @Test

@@ -92,8 +92,8 @@ public final class DocumentsConfigValidator {
             // --- end WP-5a.4 ---
             // --- WP-8.2: the modality bridge (figure descriptions, audio transcripts) ---
             "bridge.maxCostPerTurn", "bridge.images.type", "bridge.images.parameters", "bridge.images.inputPricePer1M",
-            "bridge.images.outputPricePer1M", "bridge.images.maxOutputTokens", "bridge.audio.type", "bridge.audio.parameters",
-            "bridge.audio.pricePerMinute",
+            "bridge.images.outputPricePer1M", "bridge.images.maxOutputTokens", "bridge.images.instructions", "bridge.images.request",
+            "bridge.audio.type", "bridge.audio.parameters", "bridge.audio.pricePerMinute",
             // --- end WP-8.2 ---
             // --- WP-6.2: semantic searchDocument in a document index ---
             "index.rag",

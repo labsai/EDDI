@@ -560,7 +560,8 @@ public class Conversation implements IConversation {
             return;
         }
         try {
-            List<Map<String, Object>> cards = DocumentCardWriter.recall(store, userId, agentId, memory.isPeerVerificationRequired(), tainted, max);
+            List<Map<String, Object>> cards = DocumentCardWriter.recall(store, propertiesHandler.getAttachmentStore(), userId, agentId,
+                    memory.isPeerVerificationRequired(), tainted, max);
             if (cards.isEmpty()) {
                 return;
             }

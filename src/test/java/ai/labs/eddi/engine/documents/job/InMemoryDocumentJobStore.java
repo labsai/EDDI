@@ -6,11 +6,16 @@ package ai.labs.eddi.engine.documents.job;
 
 import ai.labs.eddi.engine.attachments.AttachmentRootDeleted;
 import ai.labs.eddi.engine.attachments.OwnerScope;
+import ai.labs.eddi.engine.documents.index.DocumentIndexDirectory;
+import ai.labs.eddi.engine.documents.index.DocumentIndexLifecycleListener;
+import ai.labs.eddi.engine.documents.index.DocumentIndexing;
+import ai.labs.eddi.modules.rag.RagIngestionService;
 import ai.labs.eddi.engine.documents.job.DocumentJob.ActingAs;
 import ai.labs.eddi.engine.documents.job.DocumentJob.Progress;
 import ai.labs.eddi.engine.documents.job.DocumentJob.Stage;
 import ai.labs.eddi.engine.documents.job.DocumentJob.State;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.Set;
@@ -25,6 +30,8 @@ import java.util.Optional;
 import java.util.TreeMap;
 import java.util.UUID;
 import java.util.function.Predicate;
+
+import static org.mockito.Mockito.mock;
 import java.util.function.UnaryOperator;
 
 /**
@@ -197,6 +204,12 @@ public class InMemoryDocumentJobStore implements IDocumentJobStore {
         return removeWhere(j -> Objects.equals(j.rootRef(), rootRef));
     }
 
+    /** Every record held here is readable. */
+    @Override
+    public synchronized long deleteReadableByRoot(String rootRef) {
+        return deleteByRoot(rootRef);
+    }
+
     private static boolean ofUser(DocumentJob j, String userId) {
         return userId != null && (userId.equals(j.actingAs().userId()) || userId.equals(j.requestedBy()));
     }
@@ -283,21 +296,36 @@ public class InMemoryDocumentJobStore implements IDocumentJobStore {
     public synchronized int rekeyOwner(String rootRef, String newOwnerKey, OwnerScope newScope) {
         int moved = 0;
         for (DocumentJob j : List.copyOf(jobs.values())) {
-            if (!Objects.equals(j.rootRef(), rootRef) || Objects.equals(j.ownerKey(), newOwnerKey)) {
-                continue;
-            }
-            DocumentJob rekeyed = new DocumentJob(j.id(), newScope, newOwnerKey, j.rootRef(), j.stages(), j.configHash(), j.state(), j.actingAs(),
-                    j.requestedBy(), j.claimedBy(), j.heartbeatAt(), j.attempts(), j.claims(), j.reopens(), j.progress(), j.reason(),
-                    j.createdAt(), Instant.now());
-            boolean clash = jobs.values().stream().anyMatch(other -> !other.id().equals(j.id()) && other.sameKeyAs(rekeyed));
-            if (clash) {
-                jobs.remove(j.id());
-            } else {
-                jobs.put(j.id(), rekeyed);
+            if (Objects.equals(j.rootRef(), rootRef) && !Objects.equals(j.ownerKey(), newOwnerKey)
+                    && rekeyJob(j.id(), j.ownerKey(), newOwnerKey, newScope)) {
                 moved++;
             }
         }
         return moved;
+    }
+
+    @Override
+    public synchronized boolean rekeyJob(String jobId, String expectedOwnerKey, String newOwnerKey, OwnerScope newScope) {
+        DocumentJob j = jobs.get(jobId);
+        if (j == null || !Objects.equals(j.ownerKey(), expectedOwnerKey)) {
+            return false;
+        }
+        DocumentJob rekeyed = new DocumentJob(j.id(), newScope, newOwnerKey, j.rootRef(), j.stages(), j.configHash(), j.state(), j.actingAs(),
+                j.requestedBy(), j.claimedBy(), j.heartbeatAt(), j.attempts(), j.claims(), j.reopens(), j.progress(), j.reason(), j.createdAt(),
+                Instant.now());
+        if (jobs.values().stream().anyMatch(other -> !other.id().equals(j.id()) && other.sameKeyAs(rekeyed))) {
+            jobs.remove(j.id());
+            return false;
+        }
+        jobs.put(j.id(), rekeyed);
+        return true;
+    }
+
+    @Override
+    public synchronized JobPage page(String afterJobIdOrNull, int limit) {
+        List<DocumentJob> found = jobs.values().stream().filter(j -> afterJobIdOrNull == null || j.id().compareTo(afterJobIdOrNull) > 0)
+                .sorted(Comparator.comparing(DocumentJob::id)).limit(Math.max(0, limit)).toList();
+        return new JobPage(found, found.isEmpty() || found.size() < limit ? null : found.getLast().id());
     }
 
     private List<DocumentJob> newestFirst(Predicate<DocumentJob> filter, int max) {
@@ -360,11 +388,18 @@ public class InMemoryDocumentJobStore implements IDocumentJobStore {
     }
 
     /**
-     * Hands store announcements to the real lifecycle listener, as CDI would: for
-     * tests outside this package.
+     * Hands store announcements to the real lifecycle listeners, as CDI would: for
+     * tests outside this package. Both observe a deletion, in this order: the job
+     * listener cancels, the index listener removes the chunks and then the job
+     * records. Here no document index exists, so nothing can keep the records.
      */
     public void deliverDeletions(List<AttachmentRootDeleted> deletions) {
-        DocumentJobLifecycleListener listener = new DocumentJobLifecycleListener(this);
-        deletions.forEach(listener::onRootDeleted);
+        DocumentJobLifecycleListener jobListener = new DocumentJobLifecycleListener(this);
+        var indexListener = new DocumentIndexLifecycleListener(mock(DocumentIndexDirectory.class), mock(RagIngestionService.class), this,
+                mock(DocumentIndexing.class), Runnable::run, Duration.ZERO);
+        deletions.forEach(event -> {
+            jobListener.onRootDeleted(event);
+            indexListener.onRootDeleted(event);
+        });
     }
 }

@@ -218,12 +218,12 @@ class ScheduleFireExecutorTest {
         schedule.setName(DocumentJobSchedules.SCHEDULE_NAME);
         schedule.setMetadata(DocumentJobSchedules.sweeperMetadata());
 
-        when(sweeper.sweep()).thenReturn(new DocumentJobSweeper.Result(0, 0, 0, 0, 0));
+        when(sweeper.sweep()).thenReturn(new DocumentJobSweeper.Result(0, 0, 0, 0, 0, 0, 0));
         ScheduleFireLog idle = executor.fire(schedule, "node-1", 1);
         assertEquals(FireStatus.COMPLETED.name(), idle.status());
         verify(scheduleStore, never()).logFire(any());
 
-        when(sweeper.sweep()).thenReturn(new DocumentJobSweeper.Result(0, 1, 2, 2, 0));
+        when(sweeper.sweep()).thenReturn(new DocumentJobSweeper.Result(0, 1, 2, 2, 0, 0, 0));
         executor.fire(schedule, "node-1", 1);
         verify(scheduleStore).logFire(any());
 

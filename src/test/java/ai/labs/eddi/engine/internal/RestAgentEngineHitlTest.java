@@ -481,6 +481,26 @@ class RestAgentEngineHitlTest {
         }
 
         @Test
+        @DisplayName("detail=full leaves the file numbering out, for an administrator too")
+        void fullLeavesFileNumberingOut() throws Exception {
+            var snapshot = snapshotInState(ConversationState.AWAITING_HUMAN);
+            var step = new ConversationMemorySnapshot.ConversationStepSnapshot();
+            var workflow = new ConversationMemorySnapshot.WorkflowRunSnapshot();
+            workflow.getLifecycleTasks().add(new ConversationMemorySnapshot.ResultSnapshot("attachments:numbering", List.of("digest-1"), null,
+                    new Date(), null, false));
+            workflow.getLifecycleTasks().add(new ConversationMemorySnapshot.ResultSnapshot("output:text", "hi", null, new Date(), null, true));
+            step.getWorkflows().add(workflow);
+            snapshot.getConversationSteps().add(step);
+            doReturn(true).when(ownershipValidator).isAdmin(identity);
+
+            Response response = restAgentEngine.getApprovalStatus(CONVERSATION_ID, "full");
+
+            assertEquals(200, response.getStatus());
+            assertEquals(List.of("output:text"),
+                    workflow.getLifecycleTasks().stream().map(ConversationMemorySnapshot.ResultSnapshot::getKey).toList());
+        }
+
+        @Test
         @DisplayName("admin may read detail=full even when not paused")
         void adminFullWhenNotPaused() throws Exception {
             snapshotInState(ConversationState.ENDED);

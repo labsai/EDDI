@@ -49,7 +49,8 @@ public final class DocumentsDesignJson {
     public static final String BRIDGE_SET = """
             {"bridge": {
               "images": { "type": "openai", "parameters": { "modelName": "gpt-4o-mini", "apiKey": "${vault:openai-api-key}" },
-                          "inputPricePer1M": 0.15, "outputPricePer1M": 0.60, "maxOutputTokens": 300 },
+                          "inputPricePer1M": 0.15, "outputPricePer1M": 0.60, "maxOutputTokens": 300,
+                          "instructions": "Describe the figure in German.", "request": "Beschreibe die Abbildung." },
               "audio":  { "type": "openai", "parameters": { "modelName": "whisper-1", "apiKey": "${vault:openai-api-key}" },
                           "pricePerMinute": 0.006 },
               "maxCostPerTurn": 0.25 }}
@@ -59,8 +60,8 @@ public final class DocumentsDesignJson {
      * The keys of {@link #BRIDGE_SET}; a model's {@code parameters} map is one key.
      */
     public static final List<String> BRIDGE_KEYS = List.of("bridge.images.type", "bridge.images.parameters", "bridge.images.inputPricePer1M",
-            "bridge.images.outputPricePer1M", "bridge.images.maxOutputTokens", "bridge.audio.type", "bridge.audio.parameters",
-            "bridge.audio.pricePerMinute", "bridge.maxCostPerTurn");
+            "bridge.images.outputPricePer1M", "bridge.images.maxOutputTokens", "bridge.images.instructions", "bridge.images.request",
+            "bridge.audio.type", "bridge.audio.parameters", "bridge.audio.pricePerMinute", "bridge.maxCostPerTurn");
 
     /**
      * Every leaf key of {@link #FULL} that carries a value (the three design
