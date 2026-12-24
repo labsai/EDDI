@@ -498,6 +498,11 @@ public class OAuthTokenService implements AccessTokenSupplier {
                 increment("eddi.connection.token.refresh.claim.count", "outcome", "awaited");
                 return awaited.token();
             }
+            if (awaited.grantGone() && connection.getAuthType() != null && connection.getAuthType().isServiceAccount()) {
+                // Dropped because the provider refused it (discardRejected). There is no
+                // account to connect again: the connection's own credentials obtain a new one.
+                return mintServiceGrant(connection, tenantId, principal);
+            }
             if (awaited.grantGone()) {
                 // The grant was deleted mid-refresh — a disconnect, or the connection
                 // itself being removed. Retrying the claim can never succeed (the

@@ -192,6 +192,29 @@ class OAuthTokenServiceJwtBearerTest {
     }
 
     @Test
+    @DisplayName("a refresh that waits while the refused token is dropped obtains a new one")
+    void refreshDuringADropMintsAgain() throws Exception {
+        when(tokenClient.jwtBearer(any(), anyString())).thenReturn(new TokenResponse("ya29.first", null, Duration.ofHours(1), List.of()),
+                new TokenResponse("ya29.second", null, Duration.ofHours(1), List.of()));
+        var connection = connection();
+        String principal = ConnectionResolver.SERVICE_PRINCIPAL;
+        service.accessToken(connection, principal);
+        ConnectionGrant expired = grantStore.find("default", connection.getName(), principal).orElseThrow();
+        expired.setExpiresAt(Instant.now().minusSeconds(1));
+        grantStore.upsert(expired);
+        assertTrue(grantStore.claimRefresh("default", connection.getName(), principal, "first-request", Duration.ofMinutes(1)));
+        ExecutorService thread = Executors.newSingleThreadExecutor();
+        try {
+            Future<String> waiting = thread.submit(() -> service.accessToken(connection, principal));
+            assertThrows(TimeoutException.class, () -> waiting.get(400, TimeUnit.MILLISECONDS));
+            grantStore.delete("default", connection.getName(), principal);
+            assertEquals("ya29.second", waiting.get(5, TimeUnit.SECONDS));
+        } finally {
+            thread.shutdownNow();
+        }
+    }
+
+    @Test
     @DisplayName("a store failure while a refused token is dropped does not leave the refresh claim behind")
     void claimIsReleasedWhenTheStoreFails() {
         when(tokenClient.jwtBearer(any(), anyString())).thenReturn(new TokenResponse("ya29.first", null, Duration.ofHours(1), List.of()));
