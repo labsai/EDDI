@@ -97,11 +97,9 @@
       "artifactsHint": "टीम के सदस्य इन्हें अपने टूल से लिखते हैं। सर्वर पर अब भी रखा हर संस्करण आप पढ़ सकते हैं।"
     },
     "thread": {
-      "fileTooLarge": "फ़ाइल 20MB से कम होनी चाहिए",
       "fileTypeNotAllowed": "यह फ़ाइल प्रकार समर्थित नहीं है",
       "attachmentLimit": "प्रति संदेश अधिकतम {{max}} अटैचमेंट",
       "notForwarded": "फ़ाइल संग्रहीत लेकिन मॉडल के लिए बहुत बड़ी",
-      "uploadFailed": "अपलोड विफल: {{error}}",
       "noResponse": "कोई प्रतिक्रिया नहीं",
       "attachFile": "फ़ाइल संलग्न करें",
       "emptySubtitle": "{{name}} के साथ चैट शुरू करने के लिए संदेश भेजें।",
@@ -110,7 +108,6 @@
       "fromSession": "{{boardName}} सत्र से",
       "placeholder": "संदेश लिखें…",
       "questionLabel": "प्रश्न",
-      "removeAttachment": "संलग्नक हटाएँ",
       "responseLabel": "उत्तर",
       "send": "भेजें",
       "sendError": "क्षमा करें, एक त्रुटि हुई। कृपया पुनः प्रयास करें।",

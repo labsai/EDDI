@@ -1085,6 +1085,8 @@ export const useOperatorChatStore = create<OperatorChatStore>((set, get) => ({
             sizeBytes: a.sizeBytes,
             previewUrl: a.previewUrl,
             forwardableInline: a.forwardableInline,
+            storageRef: a.storageRef,
+            ...(a.reading ? { reading: a.reading } : {}),
           }))
         : undefined,
     };

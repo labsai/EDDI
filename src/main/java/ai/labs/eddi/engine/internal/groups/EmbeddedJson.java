@@ -6,6 +6,8 @@ package ai.labs.eddi.engine.internal.groups;
 
 import com.fasterxml.jackson.databind.JsonNode;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.function.Function;
 
 /**
@@ -94,6 +96,30 @@ public final class EmbeddedJson {
      */
     public static <T> Match<T> soleArrayMatch(String text, Function<String, T> parser) {
         return soleMatch(text, '[', ']', parser);
+    }
+
+    /**
+     * Every {@code [...]} span the parser accepts, for a caller that must see what
+     * {@link #soleArray} would refuse to choose between.
+     */
+    public static <T> Matches<T> allArrays(String text, Function<String, T> parser) {
+        List<T> values = new ArrayList<>();
+        int[] budget = {MAX_CANDIDATES, 0};
+        if (text != null) {
+            Match<T> match = nextMatch(text, 0, '[', ']', parser, budget);
+            while (match != null) {
+                values.add(match.value());
+                match = nextMatch(text, match.end(), '[', ']', parser, budget);
+            }
+        }
+        return new Matches<>(values, budget[1] == 0);
+    }
+
+    /**
+     * The accepted values in the order they appear; {@code complete} is
+     * {@code false} when the candidate budget ended the search before the text did.
+     */
+    public record Matches<T>(List<T> values, boolean complete) {
     }
 
     /**

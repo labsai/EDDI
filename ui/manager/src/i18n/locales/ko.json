@@ -5221,6 +5221,13 @@
     }
   },
   "groupWorkspace": {
+    "parkedRuns": {
+      "title": "옆으로 밀어 두고 사람을 기다리는 실행",
+      "hint": "그동안 새 실행이 시작됩니다. 이 실행들은 누군가 결정할 때까지 자기 작업을 유지합니다.",
+      "since": "{{date}}부터",
+      "tasks": "작업: {{names}}",
+      "open": "토론 열기"
+    },
     "addCadence": "케이던스 추가",
     "addTask": "작업 추가",
     "backToGroup": "그룹으로 돌아가기",

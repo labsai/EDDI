@@ -275,4 +275,17 @@ describe("group stream — Wave 0/1 events", () => {
     expect(result.current.streamState.artifactUpdates[1]!.created).toBe(false);
     expect(result.current.streamState.artifactUpdates[1]!.version).toBe(2);
   });
+
+  it("accumulates team_handoff events, a refused one included", async () => {
+    mockStreamGroupDiscussion.mockReturnValue(
+      events([
+        ev("team_handoff", { handoffId: "h1", targetAlias: "desk", targetGroupId: "g2", outcome: "FILED", mode: "AUTO", trigger: "DECISION", subject: "Acme" }),
+        ev("team_handoff", { handoffId: null, targetAlias: "desk", targetGroupId: "g2", outcome: "RUN_CAPPED", mode: null, trigger: "TOOL", subject: "Globex" }),
+        ev("group_complete", { state: "COMPLETED", synthesizedAnswer: "done" }),
+      ]),
+    );
+    const { result } = renderHook(() => useGroupDiscussionStream("g1"));
+    await act(async () => { await result.current.startStream("g1", "q"); });
+    expect(result.current.streamState.teamHandoffs.map((h) => h.outcome)).toEqual(["FILED", "RUN_CAPPED"]);
+  });
 });

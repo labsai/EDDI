@@ -466,7 +466,7 @@ class ConversationHitlService {
             // confirmed, as in the branches below — but only after the audit, the
             // notification and the bookmark, which this state change already owes.
             boolean withdrawalFailed = !pausedOnly
-                    && conversationService.disarmContinuations(conversationId) == ConversationContinuations.WITHDRAWAL_FAILED;
+                    && withdrawContinuations(conversationId, inFlightMemory) == ConversationContinuations.WITHDRAWAL_FAILED;
             conversationService.cacheConversationState(conversationId, ConversationState.EXECUTION_INTERRUPTED);
             if (pauseCancelled) {
                 // A pending human approval was terminally resolved outside resume:
@@ -508,7 +508,7 @@ class ConversationHitlService {
             // attempted — so the signal no longer reaches its decision: a withdrawal
             // that failed leaves a decision the recovery sweep could arm, and the
             // cancel is not confirmed, exactly as between two turns.
-            if (!pausedOnly && conversationService.disarmContinuations(conversationId) == ConversationContinuations.WITHDRAWAL_FAILED) {
+            if (!pausedOnly && withdrawContinuations(conversationId, inFlightMemory) == ConversationContinuations.WITHDRAWAL_FAILED) {
                 throw new ResourceStoreException("The pending continuation of the conversation could not be withdrawn");
             }
             if (!commitSettled) {
@@ -525,7 +525,7 @@ class ConversationHitlService {
         // is what cancelling that job means. Never on the approver's paused-only
         // cancel, which may stop a pending approval and nothing else.
         if (!pausedOnly) {
-            int withdrawn = conversationService.disarmContinuations(conversationId);
+            int withdrawn = withdrawContinuations(conversationId, inFlightMemory);
             if (withdrawn == ConversationContinuations.WITHDRAWAL_FAILED) {
                 // The stored decision is still there (the conversation stays READY, so
                 // the recovery sweep could arm the job again), or a schedule that can
@@ -548,6 +548,34 @@ class ConversationHitlService {
         // READY / ENDED / ERROR / EXECUTION_INTERRUPTED: nothing paused, nothing
         // running. Use endConversation to close a READY conversation.
         return IConversationService.CancelOutcome.NOTHING_TO_CANCEL;
+    }
+
+    /**
+     * Withdraws the conversation's continuations for a cancel, then stops a
+     * continuation turn that registered on this node after the cancel had looked
+     * for a running turn, and so was never signalled. Only a turn whose own
+     * continuation the withdrawal covers is stopped
+     * ({@link IConversationMemory#isContinuationWithdrawn}): a user's turn, or a
+     * job started after this cancel, runs on.
+     *
+     * @param signalled
+     *            the turn the cancel already signalled, or {@code null}
+     * @return as {@link ConversationService#disarmContinuations}; at least 1 when a
+     *         turn was stopped here
+     */
+    private int withdrawContinuations(String conversationId, IConversationMemory signalled) {
+        int withdrawn = conversationService.disarmContinuations(conversationId);
+        if (withdrawn == ConversationContinuations.WITHDRAWAL_FAILED) {
+            return withdrawn;
+        }
+        IConversationMemory running = inFlightConversations.get(conversationId);
+        if (running == null || running == signalled || !running.isContinuationWithdrawn()) {
+            return withdrawn;
+        }
+        running.setCancelled(true);
+        LOGGER.infof("Signalled a continuation turn of conversation %s that started while it was being cancelled",
+                sanitize(conversationId));
+        return Math.max(1, withdrawn);
     }
 
     /**
