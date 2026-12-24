@@ -21,7 +21,7 @@
   the same moment waits until that token is gone. A token less than a minute
   old is kept, so an account the provider refuses does not cost a token request per call. A key that no
   longer works at the token endpoint is tried on every use, as it was once its token had expired. Tokens of
-  users and mailboxes are never dropped.
+  users and mailboxes are never dropped. Replacing one takes none of the retries meant for throttling.
 - **A revoked grant stays revoked.** Its status was checked only before the refresh claim, so a grant
   marked `REVOKED` right after that read could be dropped as a refused token, or renewed and written back
   as active. It is now checked again under the claim, and before a new service token is stored.
@@ -34,6 +34,8 @@
 
 - The queued row is withdrawn only after the cursors are cleared, and the clearing is bound to the run.
   When it cannot be done, the row stays queued.
+- When the removal of such a file's vectors fails, a queued deletion takes the row's place. The cursors are
+  cleared before that deletion is queued, so a process that stops in between lists once too often, not never.
 - Work queued by an earlier build carries no listed size. Drained under a lowered limit before a new
   listing replaces it, it is still settled as done. No release is affected.
 - No API sets `REVOKED`; the checks are for a row edited in the database or by a later writer.

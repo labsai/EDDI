@@ -435,7 +435,8 @@ public class GraphClient {
             throws GraphException {
         Duration waited = Duration.ZERO;
         boolean renewed = false;
-        for (int attempt = 0;; attempt++) {
+        int attempt = 0;
+        while (true) {
             ResolvedCredential credential = credential(call, target);
             OutboundResponse<T> response = sendOnce(call, credential, method, target, body, contentType, mode, timeout);
             int status = response.status();
@@ -458,6 +459,7 @@ public class GraphClient {
                         throw new GraphException(GraphException.Kind.TRANSPORT, "Interrupted waiting out Graph throttling.", e);
                     }
                     waited = waited.plus(wait);
+                    attempt++;
                     continue;
                 }
                 count(call, "throttled");

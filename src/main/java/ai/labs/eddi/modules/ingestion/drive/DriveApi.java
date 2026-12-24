@@ -460,7 +460,8 @@ final class DriveApi {
         }
         awaitCooldown();
         boolean renewed = false;
-        for (int attempt = 0;; attempt++) {
+        int attempt = 0;
+        while (true) {
             pace(units);
             SourceException failure;
             try {
@@ -482,7 +483,8 @@ final class DriveApi {
                 }
                 if (response.status() == 401 && !renewed && context.credentials().rejected(connection, credential)) {
                     // The stored token was refused before it expired; once more with a new
-                    // one. A second 401 is the account's.
+                    // one. A second 401 is the account's. It counts as no attempt: those are
+                    // for answers that may pass by waiting.
                     renewed = true;
                     continue;
                 }
@@ -535,6 +537,7 @@ final class DriveApi {
                 // The sleep overran: no budget is left for another request.
                 throw givingUp(failure, arrived);
             }
+            attempt++;
         }
     }
 

@@ -2984,7 +2984,7 @@ public class IngestionPipeline {
             return;
         }
         collector.workOutcome = WorkOutcome.RELEASE;
-        collector.removalQueued = false;
+        collector.relistIfRemovalFails = false;
         collector.queuedForMedia = WorkPayloads.hasComparedKey(claim.versionToken());
         collector.mediaSettingsChanged = collector.queuedForMedia
                 && !claim.versionToken().equals(collector.queueToken(item));
@@ -3957,8 +3957,12 @@ public class IngestionPipeline {
          * Whether the queued work being processed was queued as a media file to index.
          */
         private boolean queuedForMedia;
-        /** Whether a deletion was queued while processing the current claimed row. */
-        private boolean removalQueued;
+        /**
+         * Whether the source must list in full should the removal of the current
+         * claimed row's vectors fail: the deletion queued in its place brings nothing
+         * back.
+         */
+        private boolean relistIfRemovalFails;
         /**
          * Whether that work would be queued under another version now: a media setting
          * changed since.
@@ -4962,8 +4966,10 @@ public class IngestionPipeline {
                 case Content.HtmlPage page -> onPage(document, page);
                 case Content.FileBytes file -> onFile(document, file);
                 case Content.Text text -> {
+                    boolean forget = document.overLimit() && (queuedForMedia || !item.hints().containsKey(WorkItem.HINT_MEDIA));
+                    relistIfRemovalFails = forget;
                     onText(document, text);
-                    if (document.overLimit() && (queuedForMedia || !item.hints().containsKey(WorkItem.HINT_MEDIA))) {
+                    if (forget) {
                         // Over a limit lowered since it was queued. An image queued only to have
                         // its vectors removed is done instead.
                         forgetWork();
@@ -5677,9 +5683,13 @@ public class IngestionPipeline {
          * be removed: the queued deletion takes its place, or it is tried again.
          */
         private WorkOutcome afterFailedRemoval(String documentId, MediaModality withheld, RuntimeException failure) {
-            boolean queued = queueRemoval(documentId, withheld);
-            removalQueued |= queued;
-            return queued ? WorkOutcome.RELEASE : WorkOutcome.retry(describe(failure));
+            // Owed before the deletion is queued: a process that stops in between lists
+            // once too often, not never. A run that cannot owe it no longer owns the
+            // source, and leaves the work as it is.
+            if (draining && relistIfRemovalFails && !oweListing()) {
+                return WorkOutcome.RELEASE;
+            }
+            return queueRemoval(documentId, withheld) ? WorkOutcome.RELEASE : WorkOutcome.retry(describe(failure));
         }
 
         /** {@link #removeDocumentChunks}, for this run. */
@@ -7232,9 +7242,12 @@ public class IngestionPipeline {
                 LOGGER.infof("Media '%s' of source '%s' was skipped: it is larger than settings.media.maxMediaBytes "
                         + "(%d bytes)", LogSanitizer.sanitize(document.displayName()),
                         LogSanitizer.sanitize(source.getName()), maxBytes);
+                boolean lowered = mediaSettingsChanged
+                        || file.bytes().length <= source.settings().mediaOrDefault().maxMediaBytesOrDefault();
+                relistIfRemovalFails = queuedForMedia && lowered;
                 // The picture indexed before is not this file any more: it leaves search.
                 withdrawMedia(document.documentId(), document.displayName(), null);
-                if (mediaSettingsChanged || file.bytes().length <= source.settings().mediaOrDefault().maxMediaBytesOrDefault()) {
+                if (lowered) {
                     // The limit was lowered, here or in the current version of the knowledge base,
                     // after the image was queued. A listing under this limit leaves it out; under a
                     // raised one it queues it again.
@@ -7303,6 +7316,7 @@ public class IngestionPipeline {
             LOGGER.infof("Media '%s' of source '%s' was skipped: settings.media does not read %s",
                     LogSanitizer.sanitize(document.displayName()), LogSanitizer.sanitize(source.getName()),
                     modality.id());
+            relistIfRemovalFails = queuedForMedia;
             withdrawMedia(document.documentId(), document.displayName(), modality);
             forgetMediaWork();
         }
@@ -7323,15 +7337,8 @@ public class IngestionPipeline {
 
         /** See {@link #forgetMediaWork}; for a document of any kind. */
         private void forgetWork() {
-            if (!draining) {
-                return;
-            }
-            if (workOutcome == WorkOutcome.DONE_OUTCOME) {
+            if (draining && workOutcome == WorkOutcome.DONE_OUTCOME) {
                 workOutcome = oweListing() ? WorkOutcome.FORGET : WorkOutcome.RELEASE;
-            } else if (removalQueued) {
-                // The removal failed and a queued deletion took this work's place. The
-                // deletion brings nothing back once it succeeds, so the listing is owed now.
-                oweListing();
             }
         }
 

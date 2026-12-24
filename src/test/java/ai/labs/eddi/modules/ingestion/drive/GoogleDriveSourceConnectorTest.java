@@ -1192,6 +1192,10 @@ class GoogleDriveSourceConnectorTest {
             var refusal = assertThrows(SourceException.class, () -> discover());
             assertEquals(SourceError.Kind.AUTH, refusal.error().kind());
             assertEquals(2, dropped.get(), "asked once per request");
+
+            var down = FakeDrive.error(503, "backendError", "Backend Error");
+            fake.script("%27fa%27", refused, down, down, down);
+            assertEquals(List.of("a"), discover().acceptedIds(), "the renewal takes none of the three retries");
         }
 
         @Test

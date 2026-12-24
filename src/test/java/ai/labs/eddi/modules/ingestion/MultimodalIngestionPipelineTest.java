@@ -786,6 +786,34 @@ class MultimodalIngestionPipelineTest {
     }
 
     @Test
+    @DisplayName("a run that can no longer owe the listing queues no removal in the image's place: the image stays queued")
+    void noRemovalWithoutTheListing() throws Exception {
+        source.getGoogleDrive().setChangeFeed(true);
+        run();
+        drive.file("img1", "bike.png", "image/png", FOLDER, ImageSegmenterTest.image(40, 40, "png"));
+        model.mediaFailure = new ProviderThrottledException("gemini", Duration.ofMinutes(1), false, null, null);
+        run();
+        var media = source.settings().getMedia();
+        source.settings().setMedia(null);
+        embeddingStore.withFailingRemovals(1);
+        cursorClearRefused = true;
+        pipeline.clock = () -> Instant.now().plus(Duration.ofDays(1));
+        drainOnly();
+        cursorClearRefused = false;
+        for (int day = 2; day <= 3; day++) {
+            Duration later = Duration.ofDays(day);
+            pipeline.clock = () -> Instant.now().plus(later);
+            drainOnly();
+        }
+        assertTrue(imageEntries().isEmpty(), "media is off");
+
+        source.settings().setMedia(media);
+        run();
+
+        assertEquals(2, imageEntries().size());
+    }
+
+    @Test
     @DisplayName("with media off, a drained image is not read again by every later run")
     void forgottenImageIsNotFetchedForEver() {
         queueTheImage();
