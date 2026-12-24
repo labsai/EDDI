@@ -58,7 +58,10 @@ may use `{task.id}`. An array that only refers to tasks, by id or by echoing the
 competes with the array that carries `passed`: the reply stays readable and a rejection is applied. When several arrays
 carry `passed`, none is chosen; under `PASS` their rejections are applied, and a pass only where no array rejects the
 task (only the rejections when the reply is too long to search to its end), instead of verifying everything. `FAIL` is
-unchanged. See [Group conversations](../group-conversations.md).
+unchanged. The transcript renders such arrays decoded, as applied, and shows a rejection that names no single task with
+the same reason-prefixed text the task's note holds: a note is traced to its verifier's entry by that text, so a member
+that requires peer verification is not shown the feedback of a verifier that does not verify. See
+[Group conversations](../group-conversations.md).
 
 ## fix(cluster): a full nonce cache no longer loses an erasure mark (2026-12-23)
 

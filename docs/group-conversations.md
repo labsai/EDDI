@@ -1210,12 +1210,15 @@ verifies nothing: every task of that pass is failed with the note *"Not verified
 cannot honour — which would be skipped again, so the tasks are failed once and no rework starts). A missing
 verdict is never a pass.
 
-**An unparseable verdict** (the verifier answered, but with no JSON array of verdict objects, or with two of
-them) auto-verifies every task of that pass by default, as before. The verdict is the one balanced JSON array in the
-reply that parses and holds an object naming a `subject`, so prose around it — including bracketed asides such as
-`Checked [details]: [...]` and unrelated arrays such as a list of sources — does not make it unparseable. A second
-such array does: the engine cannot tell which of the two the verifier meant, so the reply is unparseable and the
-policy below applies. It is no longer silent: it is logged as a warning naming the group and counted by
+**An unparseable verdict** (the verifier answered, but the reply holds no one JSON array of verdict objects to read)
+auto-verifies every task of that pass by default, as before. The verdict is the one balanced JSON array in the reply
+that parses and holds an object naming a `subject`, so prose around it — including bracketed asides such as `Checked
+[details]: [...]` and unrelated arrays such as a list of sources — does not make it unparseable. Lists that only
+refer to tasks do not compete with a list that carries `passed` (see below). Without such a list, a second array
+naming a `subject` does: the engine cannot tell which of the two the verifier meant, so the reply is unparseable and
+the policy below applies. Two or more lists that each carry a `passed` on a task are unreadable under `FAIL` only;
+under `PASS` their rejections and unrejected passes are applied, and unnamed tasks stay `COMPLETED`. An unparseable
+verdict is no longer silent: it is logged as a warning naming the group and counted by
 `eddi_group_verify_unparseable_total`. A steady rate means the moderator's model ignores the verdict format.
 
 That default fails open: a verifier that a reviewed result talks out of the format approves everything. Set
@@ -1253,7 +1256,7 @@ they are failed).
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `taskListConfig.onUnparseableVerdict` | `PASS` \| `FAIL` | `PASS` | What VERIFY does with the tasks a verdict left unsettled. After an **unreadable** verdict, `PASS` auto-verifies every task of the pass (the behaviour before 6.7) and `FAIL` fails them. After a **readable** one, a task it did not name, or named only by a label it shares with another task, stays `COMPLETED` and unchecked under `PASS` and is failed under `FAIL`; `FAIL` also reads an entry without `passed` as not passed |
+| `taskListConfig.onUnparseableVerdict` | `PASS` \| `FAIL` | `PASS` | What VERIFY does with the tasks a verdict left unsettled. After an **unreadable** verdict, `PASS` auto-verifies every task of the pass (the behaviour before 6.7) and `FAIL` fails them. Two rival lists that decide on tasks are the exception under `PASS`: every rejection and each pass no list rejects is applied, and unnamed tasks stay `COMPLETED`. After a **readable** one, a task it did not name, or named only by a label it shares with another task, stays `COMPLETED` and unchecked under `PASS` and is failed under `FAIL`; `FAIL` also reads an entry without `passed` as not passed |
 
 Task results reach the verifier, and a dependency's result reaches the task that depends on it, inside a
 ` ``` ` fence (a fence inside the result is broken), under the line that tells the model fenced text is quoted

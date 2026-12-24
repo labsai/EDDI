@@ -2323,9 +2323,7 @@ public class TaskForceEngine {
      * @return whether any task was failed
      */
     private boolean failAmbiguous(GroupConversation gc, Verdict rejection, GroupDiscussionEventListener listener) {
-        String reason = rejection.conflicting() ? NOTE_CONFLICTING_REJECTION : NOTE_AMBIGUOUS_REJECTION;
-        String feedback = rejection.feedback();
-        String note = feedback == null || feedback.isBlank() ? reason : reason + ": " + feedback;
+        String note = rejectionNote(rejection);
         boolean failed = false;
         for (TaskItem task : rejection.affected()) {
             TaskItem live = gc.getTaskList().findById(task.id());
@@ -2341,19 +2339,30 @@ public class TaskForceEngine {
         return failed;
     }
 
+    /**
+     * The verification note {@link #failAmbiguous} stores. The transcript renders
+     * the same text, since a note is traced to its verifier's entry by it
+     * ({@link TaskRecordView}).
+     */
+    private static String rejectionNote(Verdict rejection) {
+        String reason = rejection.conflicting() ? NOTE_CONFLICTING_REJECTION : NOTE_AMBIGUOUS_REJECTION;
+        String feedback = rejection.feedback();
+        return feedback == null || feedback.isBlank() ? reason : reason + ": " + feedback;
+    }
+
     private static String stringOrNull(Object value) {
         return value != null ? String.valueOf(value) : null;
     }
 
     /** Why a pass approved nothing, or {@code null} when it was applied. */
-    private static String notAppliedReason(Verdict pass, List<Verdict> verdicts) {
+    private static String notAppliedReason(Verdict pass, List<Verdict> verdicts, boolean rivals) {
         if (pass.conflicting()) {
             return "its id and its subject name different tasks, so this pass approved none of them";
         }
         if (pass.affected().size() > 1) {
             return pass.affected().size() + " tasks are shown with this label, so this pass approved none of them";
         }
-        return overruled(pass, verdicts, false) ? "another entry of this verdict rejects this task" : null;
+        return overruled(pass, verdicts, rivals) ? "another entry of this verdict rejects this task" : null;
     }
 
     /**
@@ -2389,12 +2398,20 @@ public class TaskForceEngine {
         try {
             // The verdicts the engine applied first, so a reply with a second array still
             // shows them, with their feedback decoded: a task's verification note is
-            // traced to the verifier's entry by that text (TaskRecordView).
+            // traced to the verifier's entry by that text (TaskRecordView). That holds
+            // for rival verdict arrays too, which tryParseVerificationJson applies
+            // unless missingPassedFails.
             var match = verdictArray(rawContent, tasks);
-            if (match == null) {
-                match = EmbeddedJson.soleArrayMatch(rawContent, this::readJsonList);
-            }
             List<?> items = match != null ? match.value() : null;
+            boolean rivals = false;
+            if (match == null && !missingPassedFails) {
+                items = rivalVerdictEntries(rawContent, tasks);
+                rivals = !items.isEmpty();
+            }
+            if (match == null && !rivals) {
+                match = EmbeddedJson.soleArrayMatch(rawContent, this::readJsonList);
+                items = match != null ? match.value() : null;
+            }
             if (items == null || items.isEmpty()) {
                 return rawContent;
             }
@@ -2407,7 +2424,7 @@ public class TaskForceEngine {
                 String subject = Objects.requireNonNullElse(verdict.named() != null
                         ? TaskBidEngine.subjectLine(verdict.named().subject())
                         : verdict.subject(), "Unknown Task");
-                String notApplied = verdict.passed() ? notAppliedReason(verdict, verdicts) : null;
+                String notApplied = verdict.passed() ? notAppliedReason(verdict, verdicts, rivals) : null;
                 if (verdict.conflicting()) {
                     subject += "** / **" + TaskBidEngine.subjectLine(verdict.subject());
                 }
@@ -2420,13 +2437,18 @@ public class TaskForceEngine {
                     sb.append(verdict.passed() ? "Passed" : "Failed").append("\n");
                 }
                 if (verdict.feedback() != null && !verdict.feedback().isBlank()) {
-                    sb.append(verdict.feedback()).append("\n");
+                    // A rejection without a target is stored with its reason in front
+                    // (failAmbiguous), so it is shown that way. Without feedback the note
+                    // is the engine's own and stays out of the verifier's entry.
+                    boolean untargeted = !verdict.passed() && verdict.target() == null && !verdict.affected().isEmpty();
+                    sb.append(untargeted ? rejectionNote(verdict) : verdict.feedback()).append("\n");
                 }
                 sb.append("\n");
             }
 
-            // Append any text outside the JSON (e.g. "Overall Assessment: ...")
-            String afterJson = rawContent.substring(match.end()).trim();
+            // Append any text outside the JSON (e.g. "Overall Assessment: ..."); rival
+            // arrays have no one end to take it from.
+            String afterJson = match != null ? rawContent.substring(match.end()).trim() : "";
             // Strip markdown code fence closing if present
             if (afterJson.startsWith("```")) {
                 afterJson = afterJson.substring(3).trim();
