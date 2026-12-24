@@ -1,4 +1,4 @@
-import { useRef, useState, type RefObject } from "react";
+import { useEffect, useId, useRef, useState, type RefObject } from "react";
 import * as DialogPrimitive from "@radix-ui/react-dialog";
 import { useTranslation } from "react-i18next";
 import { Button } from "@eddi/ui";
@@ -12,6 +12,8 @@ const DEFAULT_MAX_LENGTH = 280;
 export interface ChangeNoteDialogProps {
   /** The server's refusal while a reason is wanted, else null (closed). */
   refusal: string | null;
+  /** Which question this is: the next one starts afresh, though it may be worded the same. */
+  request: number;
   /** What was typed last, to start from. */
   typed: RefObject<string>;
   onCancel: () => void;
@@ -24,7 +26,7 @@ export interface ChangeNoteDialogProps {
  * open over another one that is still waiting for its request: only a nested
  * Radix layer gets focus and clicks there.
  */
-export function ChangeNoteDialog({ refusal, typed, onCancel, onConfirm }: ChangeNoteDialogProps) {
+export function ChangeNoteDialog({ refusal, request, typed, onCancel, onConfirm }: ChangeNoteDialogProps) {
   const { t } = useTranslation();
   // The deployment's limit, as the last refusal that named one said it: the
   // refusal of a credential names none, and must not shorten the reason.
@@ -49,7 +51,7 @@ export function ChangeNoteDialog({ refusal, typed, onCancel, onConfirm }: Change
             {t("changeNote.promptText", "This deployment records a reason with every configuration change.")}
           </DialogPrimitive.Description>
           {refusal !== null && (
-            <PromptBody refusal={refusal} maxLength={limit.current} typed={typed} onCancel={onCancel} onConfirm={onConfirm} />
+            <PromptBody key={request} refusal={refusal} maxLength={limit.current} typed={typed} onCancel={onCancel} onConfirm={onConfirm} />
           )}
         </DialogPrimitive.Content>
       </DialogPrimitive.Portal>
@@ -73,7 +75,12 @@ function PromptBody({
   const { t } = useTranslation();
   const [value, setValue] = useState(() => typed.current);
   const [refused, setRefused] = useState(false);
+  const [edited, setEdited] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  const refusalId = useId();
+  const rejected = !isMissingChangeNote(refusal);
+  // A question that replaces another in an open dialog gets no focus from Radix.
+  useEffect(() => inputRef.current?.focus(), []);
   const length = noteLength(value);
   const problem = length === 0 ? "missing" : length > maxLength ? "tooLong" : null;
 
@@ -88,8 +95,8 @@ function PromptBody({
 
   return (
     <div className="mt-4 space-y-4">
-      {!isMissingChangeNote(refusal) && (
-        <p className="text-sm text-destructive" role="alert" data-testid="change-note-refused">
+      {rejected && (
+        <p id={refusalId} className="text-sm text-destructive" role="alert" data-testid="change-note-refused">
           {refusal.includes("credentials")
             ? t("changeNote.refusedCredential", "That reason looks like it contains a password or key. Describe the change without it.")
             : refusal.includes("longer than")
@@ -102,12 +109,16 @@ function PromptBody({
           mode: "required",
           maxLength,
           value,
-          setValue,
+          setValue: (next: string) => {
+            setValue(next);
+            setEdited(true);
+          },
           problem,
           showProblem: problem === "tooLong" || (problem === "missing" && refused),
           inputRef,
         }}
         onEnter={submit}
+        errorId={rejected && !edited ? refusalId : undefined}
       />
       <div className="flex justify-end gap-2">
         <Button variant="outline" onClick={onCancel} data-testid="change-note-cancel">

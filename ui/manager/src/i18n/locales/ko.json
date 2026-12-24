@@ -1213,7 +1213,7 @@
     "noReason": "사유가 입력되지 않음",
     "client": "사용 도구: {{client}}",
     "restoredFrom": "v{{version}} 복원",
-    "compatible": "진행 중인 대화가 이 버전을 따릅니다",
+    "compatible": "기존 대화와 호환됨으로 표시됨",
     "actor": {
       "system": "{{productName}} 자체",
       "anonymous": "익명(로그인이 꺼져 있었음)",

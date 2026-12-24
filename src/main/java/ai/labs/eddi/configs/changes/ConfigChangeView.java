@@ -47,9 +47,13 @@ import java.time.Instant;
  *            true when the caller may read the resource but not edit it, so the
  *            note and the other details are withheld whether or not the row has
  *            them
+ * @param syntheticActor
+ *            {@code system} or {@code anonymous} when the row's author is one
+ *            of the server's own markers and not a person; absent for a person,
+ *            whatever their display name
  */
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public record ConfigChangeView(Integer resourceVersion, ChangeKind kind, Instant at, ChangeOrigin origin, String actorLabel, String actor,
         String note, String client, String via, String changesetId, Integer basedOnVersion, Integer restoredFrom, Boolean compatible,
-        boolean redacted) {
+        boolean redacted, String syntheticActor) {
 }

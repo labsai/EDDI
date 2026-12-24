@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
@@ -185,6 +185,58 @@ describe("ChangeNotePrompt", () => {
     await userEvent.type(input, "clean up{Enter}");
     await action;
     expect(sent).toEqual(["sk-1", "clean up"]);
+  });
+
+  it("starts a queued question empty, not with what answered the one before it", async () => {
+    const written = serveRequired();
+    let refused = 0;
+    server.events.on("response:mocked", ({ response }) => {
+      if (response.status === 400) refused += 1;
+    });
+    wrap(<ChangeNotePrompt client="manager" />);
+    const first = api.delete("/llmstore/llms/a?version=1");
+    const input = await screen.findByTestId("change-note-input");
+    fireEvent.click(document.body); // the user starts something else
+    const second = api.delete("/llmstore/llms/b?version=1");
+    await waitFor(() => expect(refused).toBe(2));
+    await act(async () => {});
+    await userEvent.type(input, "first");
+    // Clicked as a browser does it: act() would render the closed dialog before
+    // the queued question is asked, which a browser does not.
+    const env = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
+    const inAct = env.IS_REACT_ACT_ENVIRONMENT;
+    env.IS_REACT_ACT_ENVIRONMENT = false;
+    screen.getByTestId("change-note-confirm").click();
+    await first;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    env.IS_REACT_ACT_ENVIRONMENT = inAct;
+    await waitFor(() => expect(screen.getByTestId("change-note-input")).toHaveValue(""));
+    await userEvent.type(screen.getByTestId("change-note-input"), "second{Enter}");
+    await second;
+    expect(written.map((w) => w.note)).toEqual(["first", "second"]);
+    server.events.removeAllListeners("response:mocked");
+  });
+
+  it("ties the server's refusal to the input until the reason is edited", async () => {
+    server.use(
+      http.delete("*/llmstore/llms/:id", ({ request }) =>
+        request.headers.get("X-EDDI-Change-Note")
+          ? new HttpResponse("Change notes must not contain credentials", { status: 400 })
+          : new HttpResponse(REFUSAL, { status: 400 }),
+      ),
+    );
+    wrap(<ChangeNotePrompt client="manager" />);
+    const action = api.delete("/llmstore/llms/a?version=1").catch(() => "cancelled");
+    await userEvent.type(await screen.findByTestId("change-note-input"), "sk-1{Enter}");
+    await screen.findByTestId("change-note-refused");
+    const input = screen.getByTestId("change-note-input");
+    expect(input).toHaveAttribute("aria-invalid", "true");
+    expect(input).toHaveAccessibleDescription(/password or key/);
+    await userEvent.type(input, "x");
+    expect(input).not.toHaveAttribute("aria-invalid");
+    expect(input).not.toHaveAccessibleDescription(/password or key/);
+    await userEvent.click(screen.getByTestId("change-note-cancel"));
+    expect(await action).toBe("cancelled");
   });
 
   it("never repeats a request whose inner write was refused: it may have written something", async () => {
@@ -430,5 +482,88 @@ describe("ChangeNotePrompt", () => {
     wrap(<ChangeNotePrompt client="manager" />);
     await expect(api.delete("/llmstore/llms/a?version=1")).rejects.toThrow("Bad version");
     expect(screen.queryByTestId("change-note-prompt")).not.toBeInTheDocument();
+  });
+});
+
+/** The upload's transport is an XMLHttpRequest, so the token is its own to renew. */
+describe("uploadSourceFile and the access token", () => {
+  let token = 0;
+  let sent: (string | undefined)[] = [];
+  let answers: { status: number; body: string }[] = [];
+
+  class FakeXhr {
+    status = 0;
+    statusText = "";
+    responseText = "";
+    upload = {};
+    onload: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    onabort: (() => void) | null = null;
+    private headers: Record<string, string> = {};
+    open() {}
+    setRequestHeader(name: string, value: string) {
+      this.headers[name] = value;
+    }
+    abort() {
+      this.onabort?.();
+    }
+    send() {
+      sent.push(this.headers["Authorization"]);
+      const answer = answers.shift()!;
+      this.status = answer.status;
+      this.responseText = answer.body;
+      queueMicrotask(() => this.onload?.());
+    }
+  }
+
+  const OK = { status: 200, body: JSON.stringify({ stored: [], rejected: [] }) };
+  const file = new File(["x"], "a.txt");
+  const upload = (signal?: AbortSignal) => uploadSourceFile("kb", "src", 1, file, { signal });
+
+  beforeEach(() => {
+    token = 0;
+    sent = [];
+    answers = [];
+    vi.stubGlobal("XMLHttpRequest", FakeXhr);
+    api.setTokenRefresher(async () => {
+      api.setAuthToken(`t${++token}`);
+      return true;
+    });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    api.setTokenRefresher(null);
+    api.clearAuthToken();
+    api.setChangeNoteProvider(null);
+  });
+
+  it("renews the token before each attempt, the one with the reason included", async () => {
+    answers = [{ status: 400, body: REFUSAL }, OK];
+    api.setChangeNoteProvider({
+      action: () => 0,
+      ask: async () => ({ "X-EDDI-Change-Note": "why" }),
+      accepted: () => {},
+    });
+    await upload();
+    expect(sent).toEqual(["Bearer t1", "Bearer t2"]);
+  });
+
+  it("sends nothing when it is already cancelled", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    await expect(upload(controller.signal)).rejects.toMatchObject({ name: "AbortError" });
+    expect(sent).toEqual([]);
+  });
+
+  it("sends nothing when cancelled while the token is being renewed", async () => {
+    const controller = new AbortController();
+    api.setTokenRefresher(async () => {
+      controller.abort();
+      return true;
+    });
+    answers = [OK];
+    await expect(upload(controller.signal)).rejects.toMatchObject({ name: "AbortError" });
+    expect(sent).toEqual([]);
   });
 });

@@ -37,7 +37,7 @@ describe("ChangeHistoryPanel", () => {
         requests.push(new URL(request.url).pathname + new URL(request.url).search);
         return HttpResponse.json([
           row({ resourceVersion: 2, actorLabel: "Alice", origin: "MCP", via: "update_resource", note: "Lower temperature" }),
-          row({ kind: "CREATE", actorLabel: "system", origin: "SYSTEM" }),
+          row({ kind: "CREATE", actorLabel: "system", syntheticActor: "system", origin: "SYSTEM" }),
         ]);
       }),
     );
@@ -57,6 +57,28 @@ describe("ChangeHistoryPanel", () => {
     expect(rows[1]).toHaveTextContent("EDDI itself");
     expect(within(rows[1]!).getByTestId("change-history-no-reason")).toBeInTheDocument();
     expect(screen.queryByTestId("change-history-starts-late")).not.toBeInTheDocument();
+  });
+
+  it("names EDDI by the server's marker, not by a label that reads like one", async () => {
+    answer([
+      row({ resourceVersion: 3, actorLabel: "system" }),
+      row({ resourceVersion: 2, actorLabel: "anonymous" }),
+      row({ resourceVersion: 1, actorLabel: "anonymous", syntheticActor: "anonymous" }),
+    ]);
+    renderPanel();
+    await open();
+    const rows = await screen.findAllByTestId("change-history-row");
+    expect(rows[0]).toHaveTextContent("system");
+    expect(rows[0]).not.toHaveTextContent("EDDI itself");
+    expect(rows[1]).not.toHaveTextContent("sign-in was off");
+    expect(rows[2]).toHaveTextContent("Anonymous (sign-in was off)");
+  });
+
+  it("says what the compatible flag says, not what conversations did", async () => {
+    answer([row({ compatible: true })]);
+    renderPanel();
+    await open();
+    expect(await screen.findByTestId("change-history-row")).toHaveTextContent("Marked compatible with existing conversations");
   });
 
   it("shows a reason as text, never as markup", async () => {

@@ -1255,7 +1255,7 @@
     "noReason": "No reason given",
     "client": "Made with: {{client}}",
     "restoredFrom": "Restores v{{version}}",
-    "compatible": "Running conversations follow this version",
+    "compatible": "Marked compatible with existing conversations",
     "actor": {
       "system": "{{productName}} itself",
       "anonymous": "Anonymous (sign-in was off)",

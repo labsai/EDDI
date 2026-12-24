@@ -1213,7 +1213,7 @@
     "noReason": "Kein Grund angegeben",
     "client": "Erstellt mit: {{client}}",
     "restoredFrom": "Stellt v{{version}} wieder her",
-    "compatible": "Laufende Unterhaltungen folgen dieser Version",
+    "compatible": "Als kompatibel mit bestehenden Konversationen markiert",
     "actor": {
       "system": "{{productName}} selbst",
       "anonymous": "Anonym (Anmeldung war ausgeschaltet)",

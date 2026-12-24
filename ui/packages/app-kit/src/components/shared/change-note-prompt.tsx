@@ -45,6 +45,8 @@ interface PendingAnswer {
 export function ChangeNotePrompt({ client }: { client: ChangeClient }) {
   const { t } = useTranslation();
   const [refusal, setRefusal] = useState<string | null>(null);
+  /** Counts the questions asked, to tell one from the next. */
+  const [request, setRequest] = useState(0);
   const pending = useRef<PendingAnswer | null>(null);
   /** What was typed last, to correct rather than type again after a refusal. */
   const typed = useRef("");
@@ -92,6 +94,7 @@ export function ChangeNotePrompt({ client }: { client: ChangeClient }) {
         });
         pending.current = { action, promise, resolve, reject };
         setRefusal(reason);
+        setRequest((n) => n + 1);
         import("./change-note-dialog").then(
           (module) => setDialog(() => module.ChangeNoteDialog),
           // No dialog, no reason: the write fails like a cancelled one, so whoever
@@ -134,5 +137,5 @@ export function ChangeNotePrompt({ client }: { client: ChangeClient }) {
     [client],
   );
 
-  return Dialog && <Dialog refusal={refusal} typed={typed} onCancel={cancel} onConfirm={confirm} />;
+  return Dialog && <Dialog refusal={refusal} request={request} typed={typed} onCancel={cancel} onConfirm={confirm} />;
 }

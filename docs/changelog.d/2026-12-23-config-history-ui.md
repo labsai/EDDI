@@ -40,3 +40,9 @@ EDDI records every configuration change, but the rows could only be read in the 
 - The history no longer shows an email-shaped principal as the author's name below administrator.
 - The checkpoint card says a status it could not refresh is old, and its hint claims no more than [the audit ledger](../audit-ledger.md#checkpoints) does.
 - The vault-grant dialog is loaded at the first question, not with the app (about 5 KB off Workforce's first load); only a small host is. If it cannot be loaded, the deployment is cancelled with a message.
+- Below administrator the history shows no author name shaped like an email address, a display name included.
+- `ConfigChangeView` has a new field, `syntheticActor` (`system` or `anonymous`), so that the Manager no longer takes a person whose directory name reads like one for EDDI itself.
+- `GET /{store}/{collection}/{id}/changes` has no JAX-RS default for `limit` any more: the omitted default (20) stays within `eddi.rest.listing.max-limit` where that is set lower.
+- The paste-text ingest and the Files upload renew the access token before each attempt, so the resend after the reason question does not go with an expired one.
+- The reason dialog starts each queued question empty, and ties the server's refusal to the input for assistive technology until it is edited.
+- The compatibility detail reads "Marked compatible with existing conversations": it is the flag of the save, not what running conversations did.

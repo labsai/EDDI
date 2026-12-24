@@ -9,11 +9,14 @@ export function ChangeNoteField({
   disabled,
   onEnter,
   className,
+  errorId,
 }: {
   note: Omit<ChangeNoteState, "check" | "change" | "clear">;
   disabled?: boolean;
   onEnter?: () => void;
   className?: string;
+  /** An element saying why the server refused this value, while that still applies. */
+  errorId?: string;
 }) {
   const { t } = useTranslation();
   const id = useId();
@@ -51,12 +54,12 @@ export function ChangeNoteField({
         disabled={disabled}
         autoComplete="off"
         required={note.mode === "required"}
-        aria-invalid={problem ? true : undefined}
-        aria-describedby={`${id}-hint`}
+        aria-invalid={problem || errorId ? true : undefined}
+        aria-describedby={errorId ? `${errorId} ${id}-hint` : `${id}-hint`}
         placeholder={t("changeNote.placeholder", "For example: lower the temperature for the support bot")}
         className={cn(
           "w-full rounded-lg border bg-background px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50",
-          problem ? "border-destructive" : "border-input",
+          problem || errorId ? "border-destructive" : "border-input",
         )}
         data-testid="change-note-input"
       />

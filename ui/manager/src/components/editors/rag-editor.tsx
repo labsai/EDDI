@@ -780,9 +780,10 @@ function IngestionPanel({
         // Writes the knowledge base, so a deployment may ask for a reason first.
         const response = await api.withChangeNote(
           (noteHeaders) =>
-            fetch(`${api.getBaseUrl()}/ragstore/rags/${seg(kbId)}/ingest?${params.toString()}`, {
+            // Renews the token: the retry waited on a person typing a reason.
+            api.authorizedFetch(`${api.getBaseUrl()}/ragstore/rags/${seg(kbId)}/ingest?${params.toString()}`, {
               method: "POST",
-              headers: { "Content-Type": "text/plain", ...api.getAuthHeader(), ...noteHeaders },
+              headers: { "Content-Type": "text/plain", ...noteHeaders },
               body: content,
             }),
           async (r) => (r.status === 400 ? r.clone().text().catch(() => null) : null),

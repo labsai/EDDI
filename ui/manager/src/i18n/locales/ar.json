@@ -1261,7 +1261,7 @@
     "noReason": "لم يُذكر سبب",
     "client": "تم باستخدام: {{client}}",
     "restoredFrom": "يستعيد v{{version}}",
-    "compatible": "المحادثات الجارية تتبع هذا الإصدار",
+    "compatible": "مُعلَّم على أنه متوافق مع المحادثات الحالية",
     "actor": {
       "system": "{{productName}} نفسه",
       "anonymous": "مجهول (كان تسجيل الدخول معطلًا)",

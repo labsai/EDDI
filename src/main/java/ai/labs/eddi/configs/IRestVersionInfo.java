@@ -95,14 +95,15 @@ public interface IRestVersionInfo {
     @RolesAllowed({"eddi-admin", "eddi-editor"})
     @Produces(MediaType.APPLICATION_JSON)
     @Operation(description = "Read the change history of this resource, newest first: version, author, origin, date and reason. "
-            + "The reason and further details need edit access. Versions written before EDDI 6.8 have no entry.")
+            + "The reason and further details need edit access. Versions written before EDDI 6.8 have no entry. Once a deleted "
+            + "resource's descriptor is purged and workspaces are enforced, only an administrator reads the entries; others get "
+            + "an empty list, or 403 under admin-only legacy visibility.")
     default List<ConfigChangeView> readChanges(@PathParam("id") String id,
                                                @Parameter(description = "Page number, from 0.")
                                                @QueryParam("index")
                                                @DefaultValue("0") Integer index,
-                                               @Parameter(description = "Entries per page.")
-                                               @QueryParam("limit")
-                                               @DefaultValue("20") Integer limit) {
+                                               @Parameter(description = "Entries per page, 20 when omitted.")
+                                               @QueryParam("limit") Integer limit) {
         return ConfigChangeHistory.current().read(getResourceURI(), id, index, limit);
     }
 

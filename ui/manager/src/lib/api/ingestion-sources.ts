@@ -569,8 +569,17 @@ export async function uploadSourceFile(
   form.append("files", file, file.name);
   const url = `${api.getBaseUrl()}${base(kbId, sourceId)}/files?version=${version}`;
 
-  const send = (noteHeaders?: Record<string, string>) =>
-    new Promise<XMLHttpRequest>((resolve, reject) => {
+  const stopIfCancelled = () => {
+    if (options.signal?.aborted) throw new DOMException("Upload cancelled", "AbortError");
+  };
+
+  const send = async (noteHeaders?: Record<string, string>) => {
+    // An XHR renews no token itself, and the second attempt waited on a person
+    // typing a reason. A cancel before or during the renewal sends nothing.
+    stopIfCancelled();
+    await api.ensureFreshToken();
+    stopIfCancelled();
+    return new Promise<XMLHttpRequest>((resolve, reject) => {
       const request = new XMLHttpRequest();
       request.open("POST", url);
       for (const [header, value] of Object.entries({ ...api.getAuthHeader(), ...noteHeaders })) {
@@ -591,6 +600,7 @@ export async function uploadSourceFile(
       options.signal?.addEventListener("abort", () => request.abort(), { once: true });
       request.send(form);
     });
+  };
 
   const request = await api.withChangeNote(send, async (r) => (r.status === 400 ? r.responseText : null));
 

@@ -818,6 +818,7 @@ const CONFIG_CHANGES = [
     at: "2026-12-19T08:00:00.000Z",
     origin: "IMPORT",
     actorLabel: "anonymous",
+    syntheticActor: "anonymous",
     via: "zip import",
     changesetId: "7c0c2d3a-8f1b-4c55-b1de-2f60a1f3c9d4",
     redacted: false,

@@ -40,9 +40,10 @@ Every configuration store answers `GET /{store}/{collection}/{id}/changes`: that
 | Edit access | also `note`, `client`, `via`, `changesetId`, `basedOnVersion`, `restoredFrom` and `compatible` |
 | `eddi-admin` | also `actor`, the raw principal |
 
-- `actorLabel` is the name the user directory knows the person by, or `system` or `anonymous`. The directory knows people who signed in while ownership is recorded. A person it does not know has no label. Where the directory has no name for someone and their principal is an email address, only an administrator sees it.
+- `actorLabel` is the name the user directory knows the person by, or `system` or `anonymous`. The directory knows people who signed in while ownership is recorded. A person it does not know has no label. A label shaped like an email address, a principal or a display name, is shown to an administrator only.
+- `syntheticActor` is `system` or `anonymous` when the author is EDDI itself or a caller without sign-in, and absent for a person. Tell the two apart by this field: a person's display name can read the same.
 - `redacted` is `true` when the caller has view access only, so a missing `note` then means "not shown", not "none given". Other absent fields are fields the row does not have.
-- The list outlives the resource, and the same access levels apply after a delete. Once the descriptor of a deleted resource is purged as well (the orphan clean-up), nothing says whose it was: with workspaces enforced only an administrator still reads its rows, anyone else gets an empty list. An unknown id answers an empty list too.
+- The list outlives the resource, and the same access levels apply after a delete. Once the descriptor of a deleted resource is purged as well (the orphan clean-up), nothing says whose it was: with workspaces enforced only an administrator still reads its rows. What anyone else gets depends on [`eddi.workspaces.legacy-visibility`](workspaces.md): an empty list under `shared`, `403` under `admin-only`, where no one else may read a resource without an owner. An unknown id is answered the same way.
 
 In the Manager, **Change history** on an agent, a workflow, a configuration, a group, a channel or a connection shows the same list. On the first three, a version opens from there.
 

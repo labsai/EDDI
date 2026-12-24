@@ -1213,7 +1213,7 @@
     "noReason": "理由の記載なし",
     "client": "使用ツール: {{client}}",
     "restoredFrom": "v{{version}} を復元",
-    "compatible": "進行中の会話はこのバージョンに移行します",
+    "compatible": "既存の会話と互換性ありとしてマーク",
     "actor": {
       "system": "{{productName}} 自体",
       "anonymous": "匿名（サインインが無効でした）",

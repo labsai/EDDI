@@ -1213,7 +1213,7 @@
     "noReason": "未提供原因",
     "client": "使用工具：{{client}}",
     "restoredFrom": "恢复 v{{version}}",
-    "compatible": "进行中的对话会跟随此版本",
+    "compatible": "已标记为与现有对话兼容",
     "actor": {
       "system": "{{productName}} 自身",
       "anonymous": "匿名（当时未启用登录）",

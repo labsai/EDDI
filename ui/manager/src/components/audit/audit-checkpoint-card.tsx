@@ -56,7 +56,7 @@ export function AuditCheckpointCard() {
         <div className="mt-2 space-y-2 text-sm">
           {query.isError && <RefetchErrorNotice onRetry={() => void query.refetch()} />}
           {!status.enabled && (
-            <p className="text-muted-foreground">
+            <p className="text-muted-foreground" data-testid="audit-checkpoints-enable">
               {t(
                 "audit.checkpoints.offHint",
                 "No new checkpoints are written. With them, anyone holding the public key can check that the ledger entries a checkpoint covers were not removed or replaced. This does not prove what an entry says, and deleting the newest checkpoints is only noticed if you keep a copy of them outside this deployment. An operator switches them on with {{property}}.",
@@ -80,7 +80,7 @@ export function AuditCheckpointCard() {
             )
           )}
           {status.enabled && (
-            <p className="text-xs text-muted-foreground">
+            <p className="text-xs text-muted-foreground" data-testid="audit-checkpoints-interval">
               {t("audit.checkpoints.interval", "Interval: {{interval}}. A checkpoint is written when there are new entries.", {
                 interval: formatInterval(status.intervalSeconds, i18n.language),
               })}

@@ -1225,7 +1225,7 @@
     "noReason": "Sin motivo indicado",
     "client": "Hecho con: {{client}}",
     "restoredFrom": "Restaura v{{version}}",
-    "compatible": "Las conversaciones en curso siguen esta versión",
+    "compatible": "Marcada como compatible con las conversaciones existentes",
     "actor": {
       "system": "El propio {{productName}}",
       "anonymous": "Anónimo (el inicio de sesión estaba desactivado)",

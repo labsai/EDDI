@@ -29,6 +29,8 @@ export interface ConfigChange {
   origin: ConfigChangeOrigin;
   /** The directory's name for the author, or the literals `system` / `anonymous`. */
   actorLabel?: string;
+  /** Set when the author is the server's own marker and not a person, whose name could read the same. */
+  syntheticActor?: "system" | "anonymous";
   /** The raw principal; administrators only. */
   actor?: string;
   /** The author's own words. Plain text: never render it as markup. */

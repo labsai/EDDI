@@ -1225,7 +1225,7 @@
     "noReason": "Aucune raison indiquée",
     "client": "Effectué avec : {{client}}",
     "restoredFrom": "Restaure v{{version}}",
-    "compatible": "Les conversations en cours suivent cette version",
+    "compatible": "Marquée comme compatible avec les conversations existantes",
     "actor": {
       "system": "{{productName}} lui-même",
       "anonymous": "Anonyme (connexion désactivée)",

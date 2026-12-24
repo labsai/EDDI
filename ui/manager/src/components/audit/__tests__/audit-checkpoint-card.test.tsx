@@ -53,14 +53,14 @@ describe("AuditCheckpointCard", () => {
   it("says checkpoints are off and how they are switched on", async () => {
     mount(); // the default handler: a deployment with default settings
     expect(await screen.findByTestId("audit-checkpoints-state")).toHaveTextContent("Off");
-    expect(screen.getByText(/eddi\.audit\.checkpoints\.enabled=true/)).toBeInTheDocument();
+    expect(screen.getByTestId("audit-checkpoints-enable")).toHaveTextContent("eddi.audit.checkpoints.enabled=true");
     expect(screen.queryByTestId("audit-checkpoints-unpublished")).not.toBeInTheDocument();
   });
 
   it("shows the newest checkpoint and a sink that works", async () => {
     renderCard(on([LOG_OFF, { sink: "webhook", enabled: true, lastDeliveredNumber: 41, lastDeliveredAt: 1766484301000 }]));
     expect(await screen.findByTestId("audit-checkpoints-latest")).toHaveTextContent(/#41.*1,234/);
-    expect(screen.getByText(/Interval: 1 hour\./)).toBeInTheDocument();
+    expect(screen.getByTestId("audit-checkpoints-interval")).toHaveTextContent("1 hour");
     expect(screen.getByTestId("audit-checkpoints-sink-webhook")).toHaveTextContent("Working. #41 delivered");
     expect(screen.queryByTestId("audit-checkpoints-sink-log")).not.toBeInTheDocument();
   });
@@ -117,6 +117,6 @@ describe("AuditCheckpointCard", () => {
   it("says so when the status cannot be loaded", async () => {
     server.use(http.get(STATUS_URL, () => new HttpResponse(null, { status: 500 })));
     mount();
-    expect(await screen.findByRole("button", { name: "Retry" })).toBeInTheDocument();
+    expect(await screen.findByTestId("error-state-retry")).toBeInTheDocument();
   });
 });

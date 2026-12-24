@@ -260,8 +260,8 @@ function ChangeRow({
 }
 
 function actorName(t: TFunction, change: ConfigChange): string {
-  if (change.actorLabel === "system") return t("changeHistory.actor.system", "{{productName}} itself");
-  if (change.actorLabel === "anonymous") return t("changeHistory.actor.anonymous", "Anonymous (sign-in was off)");
+  if (change.syntheticActor === "system") return t("changeHistory.actor.system", "{{productName}} itself");
+  if (change.syntheticActor === "anonymous") return t("changeHistory.actor.anonymous", "Anonymous (sign-in was off)");
   // An administrator gets the raw principal, which still says who it was.
   return change.actorLabel ?? change.actor ?? t("changeHistory.actor.unknown", "Unknown person");
 }
@@ -309,7 +309,7 @@ function detailsOf(t: TFunction, change: ConfigChange): string[] {
     details.push(t("changeHistory.restoredFrom", "Restores v{{version}}", { version: change.restoredFrom }));
   }
   if (change.compatible === true) {
-    details.push(t("changeHistory.compatible", "Running conversations follow this version"));
+    details.push(t("changeHistory.compatible", "Marked compatible with existing conversations"));
   }
   return details;
 }

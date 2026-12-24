@@ -25,6 +25,7 @@ import io.quarkus.security.ForbiddenException;
 import io.quarkus.security.identity.SecurityIdentity;
 import jakarta.annotation.security.RolesAllowed;
 import jakarta.ws.rs.BadRequestException;
+import jakarta.ws.rs.DefaultValue;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -135,7 +136,7 @@ class ConfigChangeHistoryTest {
         var view = historyFor("bob", true, "eddi-editor").read(LLM_URI, ID, 0, 20).getFirst();
 
         assertEquals(new ConfigChangeView(4, ChangeKind.UPDATE, Instant.parse("2026-12-20T10:00:00Z"), ChangeOrigin.API, "Alice Example", null,
-                null, null, null, null, null, null, null, true), view);
+                null, null, null, null, null, null, null, true, null), view);
     }
 
     @Test
@@ -148,7 +149,7 @@ class ConfigChangeHistoryTest {
         var view = historyFor("bob", true, "eddi-editor").read(LLM_URI, ID, 0, 20).getFirst();
 
         assertEquals(new ConfigChangeView(4, ChangeKind.UPDATE, Instant.parse("2026-12-20T10:00:00Z"), ChangeOrigin.API, "Alice Example", null,
-                "Lower the temperature", "manager", "detail", "set-1", 3, 2, true, false), view);
+                "Lower the temperature", "manager", "detail", "set-1", 3, 2, true, false, null), view);
     }
 
     @Test
@@ -196,6 +197,32 @@ class ConfigChangeHistoryTest {
         var views = historyFor("bob", false, "eddi-editor").read(LLM_URI, ID, 0, 20);
 
         assertEquals(List.of("system", "anonymous"), views.stream().map(ConfigChangeView::actorLabel).toList());
+        assertEquals(List.of("system", "anonymous"), views.stream().map(ConfigChangeView::syntheticActor).toList());
+    }
+
+    @Test
+    @DisplayName("a person whose directory name reads \"system\" is not marked as EDDI itself")
+    void aPersonNamedSystemIsNotSynthetic() {
+        DirectoryUser someone = mock(DirectoryUser.class);
+        when(someone.label()).thenReturn("system");
+        when(directory.lookup(any())).thenReturn(Map.of("alice", someone));
+        when(changes.history(ID, 0, 20)).thenReturn(List.of(row("ai.labs.llm", "alice")));
+
+        var view = historyFor("bob", false, "eddi-editor").read(LLM_URI, ID, 0, 20).getFirst();
+
+        assertEquals("system", view.actorLabel());
+        assertNull(view.syntheticActor());
+    }
+
+    @Test
+    @DisplayName("an address set as a display name is not shown below administrator either")
+    void addressShapedDisplayNameIsNotALabel() {
+        var carol = new DirectoryUser("carol-sub", "sub-1", "carol", "carol@example.com", true, "Carol <carol@example.com>", List.of(),
+                Instant.EPOCH, Instant.EPOCH);
+        when(directory.lookup(any())).thenReturn(Map.of("carol-sub", carol));
+        when(changes.history(ID, 0, 20)).thenReturn(List.of(row("ai.labs.llm", "carol-sub")));
+
+        assertNull(historyFor("bob", false, "eddi-editor").read(LLM_URI, ID, 0, 20).getFirst().actorLabel());
     }
 
     @Test
@@ -235,7 +262,7 @@ class ConfigChangeHistoryTest {
     void wireFormat() throws Exception {
         var mapper = new ObjectMapper().registerModule(new JavaTimeModule());
         var json = mapper.readTree(mapper.writeValueAsString(new ConfigChangeView(1, ChangeKind.CREATE, Instant.EPOCH, ChangeOrigin.API, null,
-                null, null, null, null, null, null, null, null, true)));
+                null, null, null, null, null, null, null, null, true, null)));
 
         assertFalse(json.has("note"));
         assertFalse(json.has("actorLabel"));
@@ -248,5 +275,8 @@ class ConfigChangeHistoryTest {
         var method = IRestVersionInfo.class.getMethod("readChanges", String.class, Integer.class, Integer.class);
 
         assertArrayEquals(new String[]{"eddi-admin", "eddi-editor"}, method.getAnnotation(RolesAllowed.class).value());
+        // A JAX-RS default for the limit would be refused where the ceiling is set
+        // below it.
+        assertNull(method.getParameters()[2].getAnnotation(DefaultValue.class));
     }
 }
