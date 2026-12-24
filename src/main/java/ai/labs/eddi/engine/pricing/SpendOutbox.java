@@ -30,7 +30,9 @@ import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Supplier;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
@@ -112,6 +114,11 @@ public class SpendOutbox {
      */
     static final Duration WRITE_PAUSE = Duration.ofSeconds(10);
     private volatile Instant writesPausedUntil = Instant.MIN;
+
+    /** Held for a whole flush of {@link #inMemory}. */
+    private final ReentrantLock flushing = new ReentrantLock();
+    /** How long a shutdown waits for a flush already running. */
+    private static final Duration SHUTDOWN_WAIT = Duration.ofSeconds(10);
 
     /** Oldest first; guarded by itself. */
     private final ArrayDeque<SpendCharge> inMemory = new ArrayDeque<>();
@@ -279,16 +286,28 @@ public class SpendOutbox {
         if (store == null) {
             return;
         }
-        int failures = 0;
+        // Tenant counters and daily buckets fail apart: one run of failures must not
+        // keep the sweep from the other.
+        int tenantFailures = 0;
+        int dayFailures = 0;
         try {
-            for (int i = 0; i < MAX_PER_SWEEP && failures < MAX_FAILURES_IN_A_ROW; i++) {
+            for (int i = 0; i < MAX_PER_SWEEP && Math.min(tenantFailures, dayFailures) < MAX_FAILURES_IN_A_ROW; i++) {
                 Instant now = clock.instant();
                 Optional<SpendCharge> next = store.claimNext(now, now.plus(LEASE));
                 if (next.isEmpty()) {
                     return;
                 }
                 SpendCharge charge = next.get();
-                failures = tracked(charge, () -> replay(charge)) == Replay.FAILED ? failures + 1 : 0;
+                boolean tenant = charge.target() == SpendCharge.Target.TENANT_MONTH;
+                if ((tenant ? tenantFailures : dayFailures) >= MAX_FAILURES_IN_A_ROW) {
+                    continue; // not tried; due again when its lease ends
+                }
+                boolean failed = tracked(charge, () -> replay(charge)) == Replay.FAILED;
+                if (tenant) {
+                    tenantFailures = failed ? tenantFailures + 1 : 0;
+                } else {
+                    dayFailures = failed ? dayFailures + 1 : 0;
+                }
             }
         } catch (RuntimeException e) {
             LOGGER.debugf("The spend outbox could not be swept; retried with the next sweep: %s", sanitize(e.getMessage()));
@@ -344,14 +363,21 @@ public class SpendOutbox {
 
     /** Stores what waits in memory, or posts it directly without a store. */
     private void flushMemory() {
-        List<SpendCharge> waiting;
-        synchronized (inMemory) {
-            waiting = new ArrayList<>(inMemory);
-        }
-        for (SpendCharge charge : waiting) {
-            if (!tracked(charge, () -> flush(charge))) {
-                return;
+        // Two flushes of the same charge would take each other's stored row for one
+        // to delete.
+        flushing.lock();
+        try {
+            List<SpendCharge> waiting;
+            synchronized (inMemory) {
+                waiting = new ArrayList<>(inMemory);
             }
+            for (SpendCharge charge : waiting) {
+                if (!tracked(charge, () -> flush(charge))) {
+                    return;
+                }
+            }
+        } finally {
+            flushing.unlock();
         }
     }
 
@@ -426,12 +452,29 @@ public class SpendOutbox {
     void storeBeforeShutdown() {
         if (store != null) {
             writesPausedUntil = Instant.MIN;
-            flushMemory();
-            storeTenantChargesWithoutUser();
+            flushBeforeShutdown();
         }
         int left = inMemoryCount();
         if (left > 0) {
             LOGGER.warnf("Shutting down with %d spend charge(s) that could not be stored; they are lost", left);
+        }
+    }
+
+    private void flushBeforeShutdown() {
+        try {
+            if (!flushing.tryLock(SHUTDOWN_WAIT.toMillis(), TimeUnit.MILLISECONDS)) {
+                LOGGER.warn("Shutting down while a sweep is still storing what waits in memory");
+                return;
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return;
+        }
+        try {
+            flushMemory();
+            storeTenantChargesWithoutUser();
+        } finally {
+            flushing.unlock();
         }
     }
 
@@ -555,7 +598,11 @@ public class SpendOutbox {
             return Applied.NOTHING_TO_ADD;
         }
         SubjectKind kind = charge.target() == SpendCharge.Target.USER_DAY ? SubjectKind.USER : SubjectKind.TEAM;
-        return documentSpend.addOnce(charge.id(), kind, charge.subject(), charge.epochDay(), charge.usd(), oldestRetained).added()
+        // The cutoff as of the charge's day, not today: the store dates the bucket's
+        // expiry from it, and a late posting must not shorten that. Older buckets go
+        // with later writes and the sweep.
+        long cutoff = charge.epochDay() - Math.max(1, charge.retentionDays()) + 1;
+        return documentSpend.addOnce(charge.id(), kind, charge.subject(), charge.epochDay(), charge.usd(), cutoff).added()
                 ? Applied.ADDED
                 : Applied.ADDED_BEFORE;
     }

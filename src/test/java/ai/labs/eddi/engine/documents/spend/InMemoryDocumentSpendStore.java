@@ -28,13 +28,13 @@ public class InMemoryDocumentSpendStore implements IDocumentSpendStore {
     public synchronized DayPosting addOnce(String chargeId, SubjectKind kind, String subject, long epochDay, double usd, long oldestRetainedDay) {
         double amount = Double.isFinite(usd) && usd > 0.0 ? usd : 0.0;
         Key bucket = new Key(kind, subject, epochDay);
-        if (chargeId != null && !charges.computeIfAbsent(bucket, key -> ConcurrentHashMap.newKeySet()).add(chargeId)) {
-            return new DayPosting(buckets.get(bucket), false);
-        }
-        DaySpend after = buckets.merge(bucket, new DaySpend(kind, subject, epochDay, amount, 1L),
-                (held, added) -> new DaySpend(kind, subject, epochDay, held.spentUsd() + added.spentUsd(), held.calls() + 1L));
+        boolean added = chargeId == null || charges.computeIfAbsent(bucket, key -> ConcurrentHashMap.newKeySet()).add(chargeId);
+        DaySpend after = added
+                ? buckets.merge(bucket, new DaySpend(kind, subject, epochDay, amount, 1L),
+                        (held, more) -> new DaySpend(kind, subject, epochDay, held.spentUsd() + more.spentUsd(), held.calls() + 1L))
+                : buckets.get(bucket);
         delete(key -> key.kind() == kind && key.subject().equals(subject) && key.day() < oldestRetainedDay);
-        return new DayPosting(after, true);
+        return new DayPosting(after, added);
     }
 
     /** A bucket's charge ids go with it. */
@@ -50,7 +50,8 @@ public class InMemoryDocumentSpendStore implements IDocumentSpendStore {
     @Override
     public synchronized void removeUserCharge(String chargeId, long epochDay, double usd) {
         for (Key key : List.copyOf(buckets.keySet())) {
-            if (key.kind() == SubjectKind.USER && key.day() == epochDay && charges.getOrDefault(key, Set.of()).remove(chargeId)) {
+            Set<String> taken = charges.get(key);
+            if (key.kind() == SubjectKind.USER && key.day() == epochDay && taken != null && taken.remove(chargeId)) {
                 double amount = Double.isFinite(usd) && usd > 0.0 ? usd : 0.0;
                 buckets.computeIfPresent(key,
                         (k, held) -> new DaySpend(k.kind(), k.subject(), k.day(), held.spentUsd() - amount, held.calls() - 1));

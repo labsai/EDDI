@@ -72,7 +72,25 @@ class SpendOutboxTest {
     }
 
     private final TestClock clock = new TestClock();
-    private final InMemorySpendOutboxStore rows = new InMemorySpendOutboxStore();
+    private CountDownLatch inAdd;
+    private CountDownLatch releaseAdd;
+    private final InMemorySpendOutboxStore rows = new InMemorySpendOutboxStore() {
+        @Override
+        public void add(SpendCharge charge) {
+            CountDownLatch entered = inAdd;
+            if (entered != null && entered.getCount() > 0) {
+                entered.countDown();
+                try {
+                    releaseAdd.await(30, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+            super.add(charge);
+        }
+    };
+    private boolean daysDown;
+    private long oldestKept;
     private final List<SpendEvent> events = new ArrayList<>();
     private boolean countersDown;
     private boolean answerLost;
@@ -98,8 +116,11 @@ class SpendOutboxTest {
     private final InMemoryDocumentSpendStore days = new InMemoryDocumentSpendStore() {
         @Override
         public DayPosting addOnce(String chargeId, SubjectKind kind, String subject, long epochDay, double usd, long oldestRetainedDay) {
-            if (countersDown) {
+            if (countersDown || daysDown) {
                 throw new DocumentSpendStoreException("down", null);
+            }
+            if (kind == SubjectKind.USER) {
+                oldestKept = oldestRetainedDay;
             }
             if (kind == SubjectKind.USER && inCounter != null) {
                 inCounter.countDown();
@@ -455,6 +476,58 @@ class SpendOutboxTest {
         guard(writer(outbox)).retryPending(SpendErasureWriter.NAME, null, null);
         assertEquals(1.0, days.spent(SubjectKind.USER, USER, day(DECEMBER)));
         assertEquals(0L, guard().pendingRemovalBacklog());
+    }
+
+    @Test
+    @DisplayName("a charge replayed days later keeps its bucket for the full retention")
+    void replayKeepsTheFullRetention() {
+        countersDown = true;
+        chargeOneDollar();
+        countersDown = false;
+        clock.now = clock.now.plus(Duration.ofDays(20));
+        outbox.sweep();
+
+        assertEquals(day(DECEMBER) - DocumentSpendLimits.defaults().retentionDays() + 1, oldestKept);
+    }
+
+    @Test
+    @DisplayName("daily charges that keep failing do not hold up a tenant charge behind them")
+    void failingDailyChargesDoNotHoldUpTheTenant() {
+        daysDown = true;
+        for (int i = 0; i < 4; i++) {
+            chargeOneDollar();
+            clock.now = clock.now.plusSeconds(1);
+        }
+        countersDown = true;
+        chargeOneDollar();
+        countersDown = false;
+        double before = quotas.getMonthlyCost("acme");
+
+        outbox.sweep();
+
+        assertEquals(before + 1.0, quotas.getMonthlyCost("acme"));
+    }
+
+    @Test
+    @DisplayName("a shutdown flush during a sweep does not delete the charge the sweep stored")
+    void flushesDoNotRace() throws Exception {
+        countersDown = true;
+        rows.down = true;
+        chargeOneDollar();
+        rows.down = false;
+        inAdd = new CountDownLatch(1);
+        releaseAdd = new CountDownLatch(1);
+        Thread sweeping = Thread.ofVirtual().start(outbox::sweep);
+        assertTrue(inAdd.await(10, TimeUnit.SECONDS));
+
+        Thread stopping = Thread.ofVirtual().start(outbox::storeBeforeShutdown);
+        stopping.join(Duration.ofSeconds(1));
+        releaseAdd.countDown();
+        sweeping.join();
+        stopping.join();
+
+        assertEquals(3, rows.rows().size());
+        assertEquals(0, outbox.inMemoryCount());
     }
 
     @Test

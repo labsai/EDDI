@@ -152,6 +152,31 @@ public interface DocumentSpendStoreContract {
     }
 
     @Test
+    @DisplayName("a repeated posting applies the retention, too")
+    default void retentionOnARepeatedPosting() {
+        String user = fresh("user-");
+        String charge = fresh("charge-");
+        store().add(SubjectKind.USER, user, TODAY - 34, 1.0, TODAY - 34);
+        store().addOnce(charge, SubjectKind.USER, user, TODAY, 1.0, TODAY - 34);
+
+        assertFalse(store().addOnce(charge, SubjectKind.USER, user, TODAY, 1.0, TODAY - 33).added());
+
+        assertEquals(0.0, store().spent(SubjectKind.USER, user, TODAY - 34), "older than the retention: gone");
+        assertEquals(1.0, store().spent(SubjectKind.USER, user, TODAY), 1e-12);
+    }
+
+    @Test
+    @DisplayName("taking back a charge a bucket never took does nothing")
+    default void takingBackAnUnknownChargeDoesNothing() {
+        String user = fresh("user-");
+        store().add(SubjectKind.USER, user, TODAY, 1.0, TODAY - 34);
+
+        store().removeUserCharge(fresh("charge-"), TODAY, 1.0);
+
+        assertEquals(1.0, store().spent(SubjectKind.USER, user, TODAY), 1e-12);
+    }
+
+    @Test
     @DisplayName("deleteBefore removes every subject's expired buckets and keeps the rest")
     default void deleteBeforeSweepsAllSubjects() {
         String a = fresh("user-");
