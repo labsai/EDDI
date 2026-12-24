@@ -4329,6 +4329,16 @@ public class RestImportService extends AbstractBackupService implements IRestImp
                             if (currentDescriptorId != null) {
                                 DocumentDescriptor existingDescriptor = documentDescriptorStore.readDescriptor(
                                         currentDescriptorId.getId(), currentDescriptorId.getVersion());
+                                IResourceId described = existingDescriptor.getResource() == null
+                                        ? null
+                                        : RestUtilities.extractResourceId(existingDescriptor.getResource());
+                                if (described != null && described.getVersion() != null
+                                        && described.getVersion() > newResourceId.getVersion()) {
+                                    // A save after this import's write moved the descriptor on: it stays
+                                    // that save's, and only the imported version is recorded.
+                                    documentDescriptorStore.recordChange(newUri, ChangeKind.IMPORT);
+                                    return;
+                                }
 
                                 // Apply name/description from the ZIP's descriptor
                                 if (zipDescriptor != null && zipDescriptor.getName() != null) {
@@ -4363,6 +4373,11 @@ public class RestImportService extends AbstractBackupService implements IRestImp
                                     documentDescriptorStore.setDescriptor(
                                             currentDescriptorId.getId(), currentDescriptorId.getVersion(), existingDescriptor,
                                             ChangeKind.NONE);
+                                    if (newResourceId.getVersion() > 1) {
+                                        // A merge whose version a later save's catch-up filled in, which
+                                        // records nothing. Adds nothing when it is recorded already.
+                                        documentDescriptorStore.recordChange(newUri, ChangeKind.IMPORT);
+                                    }
                                 }
                             }
                         } catch (IResourceStore.ResourceNotFoundException e) {
