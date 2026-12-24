@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.integrations.email.ledger;
 
+import com.mongodb.client.model.Projections;
+import java.util.HashSet;
 import com.mongodb.MongoBulkWriteException;
 import com.mongodb.MongoWriteException;
 import com.mongodb.client.MongoCollection;
@@ -631,12 +633,25 @@ public class MongoEmailMessageLedger implements IEmailMessageLedger {
     }
 
     @Override
-    public boolean hasSendOutOfOtherRun(String integrationId, String mailRowId, String run, String recipient) {
+    public Set<String> sendOutRunsOtherThan(String integrationId, String mailRowId, String run, String recipient) {
         String mail = Pattern.quote(IEmailMessageLedger.sendOutMail(mailRowId));
-        return rows.find(Filters.and(Filters.eq(F_INTEGRATION, integrationId), Filters.eq(F_THREAD, "sendout"),
+        Set<String> runs = new HashSet<>();
+        for (Document row : rows.find(Filters.and(Filters.eq(F_INTEGRATION, integrationId), Filters.eq(F_THREAD, "sendout"),
                 Filters.eq(F_KIND, Kind.SENDOUT.name()), Filters.regex(F_SOURCE, mail),
                 Filters.not(Filters.regex(F_SOURCE, mail + Pattern.quote(run) + "$")), Filters.ne(F_STATE, State.SUPPRESSED.name()),
-                Filters.or(Filters.eq(F_RECIPIENT, recipient), Filters.eq(F_RECIPIENT, null)))).first() != null;
+                Filters.or(Filters.eq(F_RECIPIENT, recipient), Filters.eq(F_RECIPIENT, null)))).projection(Projections.include(F_SOURCE))) {
+            runs.add(IEmailMessageLedger.sendOutRunOf(row.getString(F_SOURCE)));
+        }
+        return runs;
+    }
+
+    @Override
+    public boolean noteSendOutUnconfirmed(String id, String note, Instant now) {
+        return rows.updateOne(
+                Filters.and(Filters.eq(F_ID, id), Filters.eq(F_KIND, Kind.SENDOUT.name()), Filters.eq(F_STATE, State.PENDING.name()),
+                        Filters.ne(F_NEXT, null)),
+                Updates.combine(Updates.set(F_NEXT, null), Updates.set(F_ERROR, note), Updates.set(F_UPDATED, Date.from(now))))
+                .getModifiedCount() == 1;
     }
 
     @Override

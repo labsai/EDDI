@@ -4,6 +4,18 @@
  */
 package ai.labs.eddi.integrations.email.sendout;
 
+import ai.labs.eddi.modules.apicalls.impl.ResolvedRequest;
+import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.LedgerEntry;
+import org.junit.jupiter.params.provider.EnumSource;
+import ai.labs.eddi.engine.hitl.tools.ApprovedCallScope;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.Executors;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Callable;
+import java.util.Set;
+import java.util.ArrayList;
+import java.lang.reflect.Proxy;
+import java.lang.reflect.InvocationTargetException;
 import ai.labs.eddi.configs.channels.model.EmailControl;
 import ai.labs.eddi.engine.mail.MailSendException;
 import ai.labs.eddi.engine.memory.IConversationMemory;
@@ -22,6 +34,8 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
 
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.doAnswer;
 import static ai.labs.eddi.integrations.email.sendout.SendOutTestSupport.AGENT;
 import static ai.labs.eddi.integrations.email.sendout.SendOutTestSupport.CONVERSATION;
 import static ai.labs.eddi.integrations.email.sendout.SendOutTestSupport.INTEGRATION;
@@ -134,9 +148,9 @@ public interface EmailSendOutRerunContract {
 
         submissions(support, BOB, 2);
         submissions(support, CAROL, 1);
-        assertFalse(ledger().hasSendOutOfOtherRun(INTEGRATION, "row-2", "run-9", BOB), "another inbound mail");
-        assertFalse(ledger().hasSendOutOfOtherRun("another", "row-1", "run-2", BOB), "another integration");
-        assertFalse(ledger().hasSendOutOfOtherRun(INTEGRATION, "row_1", "run-2", BOB), "the row id is no pattern");
+        assertEquals(Set.of(), ledger().sendOutRunsOtherThan(INTEGRATION, "row-2", "run-9", BOB), "another inbound mail");
+        assertEquals(Set.of(), ledger().sendOutRunsOtherThan("another", "row-1", "run-2", BOB), "another integration");
+        assertEquals(Set.of(), ledger().sendOutRunsOtherThan(INTEGRATION, "row_1", "run-2", BOB), "the row id is no pattern");
     }
 
     @ParameterizedTest
@@ -158,14 +172,14 @@ public interface EmailSendOutRerunContract {
         when(support.transport.send(anyString(), any(), any(), anyString()))
                 .thenThrow(new MailSendException(MailSendException.Category.CONNECT, false, "connection reset", null));
         assertTrue(toolOf(support, "run-1").execute(call("call-a", BOB, "Report"), null).contains("\"FAILED\""));
-        assertTrue(ledger().hasSendOutOfOtherRun(INTEGRATION, "row-1", "run-2", BOB));
+        assertEquals(Set.of("run-1"), ledger().sendOutRunsOtherThan(INTEGRATION, "row-1", "run-2", BOB));
 
         clear();
         support.sendOut(new EmailControl.SendOut(true, List.of("*@company.com"), null, "never", 1, false, null, null), List.of("company.com"));
         var decision = support.service.check(grant("run-1"), AGENT, args(BOB, "Report", "Hello"));
         toolOf(support, "run-1").execute(call("call-a", CAROL, "Report"), null);
         assertTrue(support.service.send(grant("run-1"), AGENT, CONVERSATION, "call-b", decision).contains("limit for today"));
-        assertFalse(ledger().hasSendOutOfOtherRun(INTEGRATION, "row-1", "run-2", BOB));
+        assertEquals(Set.of(), ledger().sendOutRunsOtherThan(INTEGRATION, "row-1", "run-2", BOB));
     }
 
     @Test
@@ -182,5 +196,152 @@ public interface EmailSendOutRerunContract {
         submissions(support, BOB, 1);
         assertEquals(1, ledger().findByIntegration(INTEGRATION, LedgerQuery.all(10)).rows().stream()
                 .filter(row -> row.state() == State.SUPPRESSED).count());
+    }
+
+    /** Runs {@code request} as the approved call, with the preview it paused on. */
+    private static String approved(SendMailTool tool, ToolExecutionRequest request, ResolvedRequest shown) {
+        var binding = new ApprovedCallScope.ApprovedCall("sendMail", request.id(), request.arguments(), shown.fingerprint(), false, shown.headers());
+        return ApprovedCallScope.run(null, CONVERSATION, null, binding, true,
+                () -> ApprovedCallScope.inConversation(CONVERSATION, () -> tool.execute(request, null)));
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = State.class, names = {"SENT", "PENDING", "FAILED"})
+    @DisplayName("an approved repeat with the same call id and text is sent exactly once, whatever the first run left behind")
+    default void approvedRepeatIsSentOnce(State firstRun) throws Exception {
+        SendOutTestSupport support = internalSends("never");
+        ToolExecutionRequest request = call("call-a", BOB, "Report");
+        switch (firstRun) {
+            case SENT -> assertTrue(toolOf(support, "run-1").execute(request, null).contains("\"SENT\""));
+            case PENDING -> sendAndDie(support, request);
+            default -> {
+                doThrow(new MailSendException(MailSendException.Category.CONNECT, false, "connection reset", null)).when(support.transport)
+                        .send(anyString(), any(), any(), anyString());
+                assertTrue(toolOf(support, "run-1").execute(request, null).contains("\"FAILED\""));
+                doReturn("250 OK").when(support.transport).send(anyString(), any(), any(), anyString());
+            }
+        }
+        assertEquals(List.of(firstRun),
+                ledger().findByIntegration(INTEGRATION, LedgerQuery.all(10)).rows().stream().map(LedgerEntry::state).toList());
+        submissions(support, BOB, 1);
+
+        SendMailTool secondRun = toolOf(support, "run-2");
+        assertEquals(Boolean.TRUE, secondRun.requiresApproval(request));
+        ResolvedRequest shown = secondRun.resolver().resolve(request);
+        String result = approved(secondRun, request, shown);
+        assertTrue(result.contains("\"SENT\""), result);
+        submissions(support, BOB, 2);
+
+        approved(secondRun, request, shown);
+        submissions(support, BOB, 2);
+
+        ledger().deleteByRecipient(BOB);
+        approved(secondRun, request, shown);
+        submissions(support, BOB, 2);
+    }
+
+    @Test
+    @DisplayName("the node dies while an approved repeat is sent: a second resume of that call does not send it again")
+    default void approvedRepeatInterrupted() throws Exception {
+        SendOutTestSupport support = internalSends("never");
+        ToolExecutionRequest request = call("call-a", BOB, "Report");
+        sendAndDie(support, request);
+        SendMailTool secondRun = toolOf(support, "run-2");
+        ResolvedRequest shown = secondRun.resolver().resolve(request);
+        doAnswer(sent -> {
+            throw new Error("the node died");
+        }).when(support.transport).send(anyString(), any(), any(), anyString());
+        assertThrows(Error.class, () -> approved(secondRun, request, shown));
+
+        assertFalse(approved(secondRun, request, shown).contains("\"SENT\""));
+        submissions(support, BOB, 2);
+    }
+
+    /**
+     * The ledger of one node, which runs {@code afterReserving} after each insert.
+     */
+    private static IEmailMessageLedger reserving(IEmailMessageLedger ledger, Callable<?> afterReserving) {
+        return (IEmailMessageLedger) Proxy.newProxyInstance(IEmailMessageLedger.class.getClassLoader(), new Class<?>[]{IEmailMessageLedger.class},
+                (proxy, method, arguments) -> {
+                    Object result;
+                    try {
+                        result = method.invoke(ledger, arguments);
+                    } catch (InvocationTargetException e) {
+                        throw e.getCause();
+                    }
+                    if ("insertIfAbsent".equals(method.getName())) {
+                        afterReserving.call();
+                    }
+                    return result;
+                });
+    }
+
+    private SendOutTestSupport node(IEmailMessageLedger ledger) {
+        SendOutTestSupport support = new SendOutTestSupport(Clock.fixed(RERUN_AT, ZoneOffset.UTC), ledger);
+        support.sendOut(new EmailControl.SendOut(true, List.of("*@company.com"), null, "never", 20, false, null, null), List.of("company.com"));
+        return support;
+    }
+
+    @Test
+    @DisplayName("two runs reserve before either looks again: exactly one of them sends")
+    default void runsReservingTogether() throws Exception {
+        CyclicBarrier bothReserved = new CyclicBarrier(2);
+        SendOutTestSupport one = node(reserving(ledger(), () -> bothReserved.await(30, TimeUnit.SECONDS)));
+        SendOutTestSupport two = node(reserving(ledger(), () -> bothReserved.await(30, TimeUnit.SECONDS)));
+        // The loser's row must be given up within the wait, also on a busy machine.
+        one.service.racePause = () -> Thread.sleep(500);
+        var first = one.service.check(grant("run-1"), AGENT, args(BOB, "Report", "Hello"));
+        var second = two.service.check(grant("run-2"), AGENT, args(BOB, "The report", "Hello"));
+        assertEquals(EmailSendOutService.Need.DIRECT, first.need());
+        assertEquals(EmailSendOutService.Need.DIRECT, second.need());
+
+        try (var nodes = Executors.newFixedThreadPool(2)) {
+            var a = nodes.submit(() -> one.service.send(grant("run-1"), AGENT, CONVERSATION, "call-a", first));
+            var b = nodes.submit(() -> two.service.send(grant("run-2"), AGENT, CONVERSATION, "call-b", second));
+            assertTrue(a.get(60, TimeUnit.SECONDS).contains("\"SENT\""), "the lower run waits for the other to give up");
+            assertTrue(b.get(60, TimeUnit.SECONDS).contains("\"NOT_SENT\""));
+        }
+        submissions(one, BOB, 1);
+        submissions(two, BOB, 0);
+    }
+
+    @Test
+    @DisplayName("the higher run looked again before the lower one reserved and is sending: the lower one does not send")
+    default void lowerRunArrivesLate() throws Exception {
+        SendOutTestSupport late = node(ledger());
+        late.service.racePause = () -> {
+        };
+        SendOutTestSupport early = node(ledger());
+        var lateMail = late.service.check(grant("run-1"), AGENT, args(BOB, "Report", "Hello"));
+        var earlyMail = early.service.check(grant("run-2"), AGENT, args(BOB, "Report", "Hello"));
+        assertEquals(EmailSendOutService.Need.DIRECT, lateMail.need());
+        List<String> lateResult = new ArrayList<>();
+        doAnswer(sending -> {
+            lateResult.add(late.service.send(grant("run-1"), AGENT, CONVERSATION, "call-a", lateMail));
+            return "250 OK";
+        }).when(early.transport).send(anyString(), any(), any(), anyString());
+
+        assertTrue(early.service.send(grant("run-2"), AGENT, CONVERSATION, "call-b", earlyMail).contains("\"SENT\""));
+
+        assertTrue(lateResult.get(0).contains("\"NOT_SENT\""), lateResult.toString());
+        submissions(early, BOB, 1);
+        submissions(late, BOB, 0);
+    }
+
+    @Test
+    @DisplayName("a send-out without a recorded outcome is noted once, and its sender can still record it")
+    default void unconfirmedIsNotedOnce() throws Exception {
+        SendOutTestSupport support = internalSends("never");
+        sendAndDie(support, call("call-a", BOB, "Report"));
+        LedgerEntry row = ledger().findByRecipient(BOB).get(0);
+
+        assertTrue(ledger().noteSendOutUnconfirmed(row.id(), "outcome_unknown", RERUN_AT));
+        assertFalse(ledger().noteSendOutUnconfirmed(row.id(), "outcome_unknown", RERUN_AT.plusSeconds(1)), "another node");
+
+        LedgerEntry noted = ledger().findById(row.id()).orElseThrow();
+        assertEquals(State.PENDING, noted.state());
+        assertEquals("outcome_unknown", noted.lastError());
+        assertTrue(ledger().complete(row.id(), noted.claimToken(), State.SENT, null, null, RERUN_AT));
+        assertFalse(ledger().noteSendOutUnconfirmed(row.id(), "outcome_unknown", RERUN_AT), "settled");
     }
 }

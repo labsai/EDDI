@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.integrations.email.ledger;
 
+import java.util.HashSet;
 import ai.labs.eddi.datastore.postgres.PostgresSanitizingDataSource;
 import ai.labs.eddi.datastore.postgres.PostgresSchema;
 import io.quarkus.arc.DefaultBean;
@@ -927,21 +928,39 @@ public class PostgresEmailMessageLedger implements IEmailMessageLedger {
     }
 
     @Override
-    public boolean hasSendOutOfOtherRun(String integrationId, String mailRowId, String run, String recipient) {
+    public Set<String> sendOutRunsOtherThan(String integrationId, String mailRowId, String run, String recipient) {
         String mail = IEmailMessageLedger.sendOutMail(mailRowId);
-        String sql = "SELECT 1 FROM " + TABLE + " WHERE integration_id = ? AND thread_key = 'sendout' AND kind = 'SENDOUT' "
+        String sql = "SELECT DISTINCT source_ref FROM " + TABLE + " WHERE integration_id = ? AND thread_key = 'sendout' AND kind = 'SENDOUT' "
                 + "AND position(? in source_ref) > 0 AND position(? in source_ref) = 0 AND state <> 'SUPPRESSED' "
-                + "AND (recipient = ? OR recipient IS NULL) LIMIT 1";
+                + "AND (recipient = ? OR recipient IS NULL)";
         try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setString(1, integrationId);
             statement.setString(2, mail);
             statement.setString(3, mail + run);
             statement.setString(4, recipient);
+            Set<String> runs = new HashSet<>();
             try (ResultSet rows = statement.executeQuery()) {
-                return rows.next();
+                while (rows.next()) {
+                    runs.add(IEmailMessageLedger.sendOutRunOf(rows.getString(1)));
+                }
             }
+            return runs;
         } catch (SQLException e) {
             throw new IllegalStateException("Failed to read email ledger rows", e);
+        }
+    }
+
+    @Override
+    public boolean noteSendOutUnconfirmed(String id, String note, Instant now) {
+        String sql = "UPDATE " + TABLE + " SET next_attempt_at = NULL, last_error = ?, updated_at = ? "
+                + "WHERE id = ? AND kind = 'SENDOUT' AND state = 'PENDING' AND next_attempt_at IS NOT NULL";
+        try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, note);
+            statement.setTimestamp(2, timestamp(now));
+            statement.setString(3, id);
+            return statement.executeUpdate() == 1;
+        } catch (SQLException e) {
+            throw new IllegalStateException("Failed to change an email ledger row", e);
         }
     }
 

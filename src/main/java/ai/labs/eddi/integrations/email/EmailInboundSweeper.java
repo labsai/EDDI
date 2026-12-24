@@ -272,9 +272,8 @@ public class EmailInboundSweeper {
     int surfaceUnconfirmedSendOuts(Instant now) {
         int surfaced = 0;
         for (LedgerEntry row : ledger.findDue(Kind.SENDOUT, State.PENDING, now, BATCH)) {
-            // No next attempt: the row is not due again. The claim stays, so a worker
-            // that is only slow can still record its outcome.
-            if (ledger.transition(row.id(), State.PENDING, State.PENDING, null, null, OUTCOME_UNKNOWN, false, now)) {
+            // Of several sweeping nodes one reports the row.
+            if (ledger.noteSendOutUnconfirmed(row.id(), OUTCOME_UNKNOWN, now)) {
                 surfaced++;
                 LOGGER.warnf("Email integration %s: the outcome of send-out %s was never recorded; the mail may have been sent. It is not sent "
                         + "again", sanitize(row.integrationId()), row.id());

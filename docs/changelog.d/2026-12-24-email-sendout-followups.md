@@ -10,29 +10,35 @@ person got a second mail.
 
 Each submission of a mail is now one *run*, named in the turn's send-out grant and in the ledger row's `sourceRef`. A
 send to a recipient that another run of the same mail already mailed needs approval, whatever `approveInternal` says,
-and the preview says "Possible repeat". The check is repeated after the row is reserved, so two runs at the same time
-cannot both send directly. It is not keyed on the text, because a second run may word the mail differently. Several
+and the preview says "Possible repeat". An approved repeat is sent exactly once, also when call id and text are those of
+the first run. The check is repeated after the row is reserved, so of two runs at the same time at most one sends
+directly: the run with the higher id gives up, the other waits up to two seconds for that, and if the wait is not enough
+neither sends. Rows written by a release before this one name no run, so a crash that spans the upgrade is not
+recognised as a repeat. The check is not keyed on the text, because a second run may word the mail differently. Several
 mails to one recipient within one run stay possible.
 
 ### Send-out details (#1742)
 
-- **The requester's copy is part of the approval.** `copyRequester` was read when the mail left, so switching it on
-  while an approval waited sent a copy the approver had not seen. The approval now pins it. Calls that paused before
-  the upgrade still run.
+- **No copy the approver was not shown.** `copyRequester` was read when the mail left, so switching it on while an
+  approval waited sent a copy the approver had not seen. The copy now also needs the line in the preview stored with the
+  paused call. The approval's pin is unchanged (recipient, subject, body), so switching the setting never refuses the
+  mail, and calls paused before the upgrade, or resumed after a rollback, still run.
 - **A send-out whose outcome was never recorded** stayed `PENDING` without notice, and the recipient's answer was
-  treated as a stranger's mail. The owners now get a notice (at most one a day), and the recipient's authenticated answer records the row as
+  treated as a stranger's mail. The owners now get a notice (at most one a day, one node reports each row), and the recipient's authenticated answer records the row as
   `SENT`. Without that answer the row is never marked `SENT`, and it is never sent again.
 - **A `replyWindow` longer than `eddi.email.ledger-retention`** saves with the warning
   `email.reply-window-exceeds-retention`.
 - **A ledger row of a kind this release does not know** is read as `UNKNOWN` instead of failing the page, lookup or
-  export that contains it. This helps future rollbacks; releases before this one still fail on `SENDOUT` rows.
+  export that contains it. `UNKNOWN` is not a value of the mail log's `kind` filter. This helps future rollbacks; releases before this one still fail on `SENDOUT` rows.
 
 ### The mail after an approval no longer names the gated tool (#1754)
 
 The pause notice left out what the model said ahead of a gated call ("I'll call refund_order for order 4711"), but the
 mail after the approval contained it. The pause now records which outputs of the step are such narration
 (`hitl:narration` in the step's conversation output, a list of positions), and email replies leave them out. The text
-itself stays in the conversation, so the Manager and the chat show it as before. A conversation that paused before the
+itself stays in the conversation, so the Manager and the chat show it as before. EDDI cannot tell narration from an
+answer the model writes ahead of the gated call, so such an answer is left out of the mail as well. A rerun drops the
+record together with the output. A conversation that paused before the
 upgrade has no such record, and its mail is as before.
 
 ### Origin taint of a conversation EDDI starts through its own API (#1572)

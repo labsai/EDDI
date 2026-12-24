@@ -877,16 +877,31 @@ public interface IEmailMessageLedger {
     }
 
     /**
-     * Whether another run of the inbound mail {@code mailRowId} than {@code run}
-     * already attempted a send-out to {@code recipient} (normalised). A mail is run
-     * again when its node died before the turn was stored; the second run has new
+     * The runs of the inbound mail {@code mailRowId} other than {@code run} that
+     * attempted a send-out to {@code recipient} (normalised). A mail is run again
+     * when its node died before the turn was stored; the second run has new
      * tool-call ids, so {@link #sendOutKey} does not recognise what the first one
      * sent. A row whose recipient was erased counts for every recipient, and a
      * failed one counts too, because a connection can break after the server took
      * the mail. Only {@link State#SUPPRESSED} rows, which were never submitted, do
-     * not.
+     * not. Rows an older release wrote name no run and are not found.
      */
-    boolean hasSendOutOfOtherRun(String integrationId, String mailRowId, String run, String recipient);
+    Set<String> sendOutRunsOtherThan(String integrationId, String mailRowId, String run, String recipient);
+
+    /** The run a send-out row's {@code sourceRef} names. */
+    static String sendOutRunOf(String sourceRef) {
+        return sourceRef.substring(sourceRef.lastIndexOf(':') + 1);
+    }
+
+    /**
+     * Notes on the {@link Kind#SENDOUT} row {@code id} that its outcome was never
+     * recorded: still {@link State#PENDING}, with {@code note} and no next attempt,
+     * so it is not due again. The claim stays, so a slow sender can still record
+     * its outcome.
+     *
+     * @return whether this call did it; of several nodes only one gets true
+     */
+    boolean noteSendOutUnconfirmed(String id, String note, Instant now);
 
     /**
      * Removes rows addressed to {@code recipient} (normalised), with their reply

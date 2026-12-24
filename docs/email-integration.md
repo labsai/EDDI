@@ -286,7 +286,7 @@ conversation integration, which always keeps a thread in one conversation.
 | `inputTemplate` | see below | The turn's input, a Qute template over `mail` (at most 4000 characters) |
 | `maxTurnsPerSenderPerDay` | `50` | Turns one sender address may start per UTC day; over it, the sender's further mail waits for the next day. `0` = no limit |
 | `dailyCostBudgetUsd` | *(none)* | The integration's spend per UTC day (priced LLM and tool cost of its turns, on top of the tenant's `maxMonthlyCostUsd`). When reached, polling pauses until the next UTC day |
-| `ownerNotifyAddresses` | *(empty)* | Up to 5 addresses told once a day when the integration stops on a limit ([Budgets](#budgets-and-quotas)) a mail was lost to a crash, or a send-out has no recorded outcome |
+| `ownerNotifyAddresses` | *(empty)* | Up to 5 addresses told once a day when the integration stops on a limit ([Budgets](#budgets-and-quotas)), a mail was lost to a crash, or a send-out has no recorded outcome |
 | `ownerDigest` | `off` | `daily`: the `ownerNotifyAddresses` also get one mail per UTC day with the previous day's mail counts by outcome ([Troubleshooting](#troubleshooting-why-didnt-eddi-act-on-a-mail)) |
 | `actWhen` | `always` | `always`: every mail that passes the guards runs a turn. `addressed`: only a mail that [addresses EDDI](#addressing-eddi) does; anything else is refused `not_addressed`. It depends on your senders' providers signing `To` (rule 3 there), so nothing preselects it: the Manager starts a new integration at `always` too, and saving `addressed` answers with the warning `email.addressed-needs-signed-to` |
 | `aliases` | *(empty)* | Up to 20 more addresses that deliver to this mailbox, comma-separated. They count as the integration's own: mail **from** them is refused like mail from `address`, mail **to** them [addresses EDDI](#addressing-eddi), a target's `addresses` may name them, and a reply never goes to one (or to a plus-address of one) even when `honorReplyTo` points there. Each address belongs to one integration. Only aliases that forward mail unchanged work, and distribution lists that add no list headers (an Exchange distribution group, for example). A mailing list such as Google Groups or Mailman adds `List-Id`, `List-Unsubscribe` or `Precedence: list`, and that mail is refused as a loop (`loop:*`) before addressing is looked at |
@@ -1386,9 +1386,10 @@ is refused before an approval is asked for, with a reason for the model that nam
 **The approval binds the mail.** A send that needs approval pauses like any [tool approval](hitl.md), on its own:
 neither the agent's `exempt`, nor `task-approvals.mode=replace`, nor a missing `toolApprovals` block, nor a target
 gate of `none` lets it through. The approver sees the recipient, the requester's copy, the subject and the body, and
-the pause pins a SHA-256 over recipient, subject and body, and whether the requester gets a copy. The copy leaves only
-when the preview showed it and `copyRequester` is still on, so a change while the approval waits can drop the copy but
-never add one. (A call that paused before this was pinned follows the setting at the time it is sent.) For a send that needs approval,
+the pause pins a SHA-256 over recipient, subject and body. The requester's copy leaves only when the stored preview
+showed it and `copyRequester` is still on, so a change while the approval waits can drop the copy but never add one, and
+never stops the mail. A call that paused before an upgrade follows the preview it stored. If a pause has no stored
+preview, the mail goes out without a copy. For a send that needs approval,
 the tool itself refuses unless it runs as that approved call and what it would send hashes as approved — so a path
 that never paused cannot send it either. (An internal send that needs no approval under `approveInternal` runs
 directly.) The
@@ -1400,7 +1401,11 @@ whatever the agent's timeout policy. Each call sends at most once.
 [submitted again](#how-a-mail-is-processed) and the model runs again, possibly with new tool-call ids and other
 wording. A send of that second run to a recipient the first run already mailed (or tried to mail) therefore needs a
 person's approval, also for an internal recipient whose sends normally go out directly; the approval says "Possible
-repeat". Other recipients, and several mails to one recipient within one run, are not affected.
+repeat". Once approved, the mail is sent once, even with the same call id and text as the first run's. Other recipients,
+and several mails to one recipient within one run, are not affected. If two runs reach the same recipient at the same
+moment, at most one sends directly: one gives up, and the other waits up to two seconds for that before it sends. If the
+wait is not enough, neither sends, and the model is told so. A row written by a release that did not record the run is
+not recognised: a crash during the upgrade itself, after such a send, can still repeat an internal mail.
 
 **What leaves.** One mail from the integration's address, to the recipient, the requester in `Cc` — the same message
 submitted to both. Over SMTP the copy is a submission of its own, and its failure does not undo the send; over Graph
@@ -2170,8 +2175,8 @@ the gated message ("I'll call refund_order for order 4711"). If EDDI cannot tell
 it leaves out the paused step's output; earlier output of that turn can still be included. The resume notice of an approval whose continuation pauses again on another
 tool call is built the same way.
 When the pause is decided, the sender gets the
-continuation after an approval (also without the model's text in the gated message; the Manager and the chat still show
-it), or a plain notice after a rejection, a cancellation or a timeout; the approver is
+continuation after an approval (also without the model's text in the gated message, and that includes a real answer the
+model wrote ahead of the call; the Manager and the chat still show it), or a plain notice after a rejection, a cancellation or a timeout; the approver is
 never named. Both go through the ledger like any reply, so a second observer or a node failover writes no second row (a crash between the relay's acceptance and the row's completion can still deliver one twice, as for any reply). A
 pause in a new conversation's `CONVERSATION_START` turn, before the mail's own turn, sends no notice; the mail waits
 in the mailbox until the conversation continues. The exception is the email approval gate's own wait before the

@@ -93,7 +93,7 @@ public class SendOutTestSupport {
         service = new EmailSendOutService(directory, store == null ? ledger : store, suppressions, transport, Duration.ofDays(30), clock);
     }
 
-    void sendOut(EmailControl.SendOut sendOut, List<String> internalDomains) {
+    public void sendOut(EmailControl.SendOut sendOut, List<String> internalDomains) {
         // staff (company.com) may send out; everyone else is the default role, which
         // never may.
         configuration.setEmailControl(new EmailControl(List.of(new EmailControl.SenderRole("staff", List.of("*@company.com"))),

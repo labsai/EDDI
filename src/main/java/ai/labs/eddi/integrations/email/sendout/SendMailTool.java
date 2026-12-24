@@ -29,15 +29,20 @@ import java.util.Objects;
  * <b>The approval binds the request.</b> A send that needs approval runs only
  * as the approved call itself ({@link ApprovedCallScope#approvedCall}), with a
  * fingerprint pinned when the call paused — SHA-256 over the resolved
- * recipient, subject, body and the requester's copy — and only when what is
- * about to be sent hashes the same. A copy the approver was not shown is not
- * sent, and neither is one switched off since. An approver may edit subject and
- * body, never the recipient: an amended call runs only when its recipient is
- * the approved one, and every check runs again on what is sent. The pause is
- * the first layer; this is the boundary, so a path that never paused (a gate
- * switched off, a {@code readOnlyTools} of {@code *}) still cannot send.
+ * recipient, subject and body — and only when what is about to be sent hashes
+ * the same. The requester's copy leaves only when the preview the approver saw
+ * showed it. An approver may edit subject and body, never the recipient: an
+ * amended call runs only when its recipient is the approved one, and every
+ * check runs again on what is sent. The pause is the first layer; this is the
+ * boundary, so a path that never paused (a gate switched off, a
+ * {@code readOnlyTools} of {@code *}) still cannot send.
  */
 public final class SendMailTool implements ApprovalBoundToolExecutor {
+
+    /** The preview's line for the requester's copy; absent when there is none. */
+    static final String HEADER_COPY = "Cc (the requester)";
+    /** The preview's line for a mail another run may have sent already. */
+    static final String HEADER_REPEAT = "Possible repeat";
 
     private final EmailSendOutService service;
     private final IConversationMemory memory;
@@ -93,18 +98,18 @@ public final class SendMailTool implements ApprovalBoundToolExecutor {
             Map<String, String> headers = new LinkedHashMap<>();
             headers.put("To", decision.recipient());
             if (grant != null && decision.copyRequester()) {
-                headers.put("Cc (the requester)", grant.requester());
+                headers.put(HEADER_COPY, grant.requester());
             }
             headers.put("Subject", decision.subject());
             headers.put("Recipient is", decision.internal() ? "internal" : "external");
             if (decision.repeated()) {
-                headers.put("Possible repeat", "this request was interrupted and runs again; its first run already attempted a mail to this "
+                headers.put(HEADER_REPEAT, "this request was interrupted and runs again; its first run already attempted a mail to this "
                         + "address");
             }
             // The body as the approver reads it: bidirectional overrides written out.
             // The fingerprint covers the body as it is sent.
             return new ResolvedRequest("SENDMAIL", "mailto:" + decision.recipient(), Map.of(), headers,
-                    EmailSendOutService.escapeForApprover(decision.body()), decision.fingerprint());
+                    EmailSendOutService.escapeForApprover(decision.body()), decision.hash());
         };
     }
 
@@ -130,15 +135,13 @@ public final class SendMailTool implements ApprovalBoundToolExecutor {
                 return service.result("NOT_APPROVED", refusal);
             }
         }
-        if (approved != null) {
-            // The copy was off when the approver saw the mail: switched on since, it is
-            // not added.
-            String approvedHash = service.hashOf(approved.approvedArguments());
-            if (approvedHash != null && EmailSendOutService.fingerprint(approvedHash, false).equals(approved.requestFingerprint())) {
-                decision = decision.withoutCopy();
-            }
+        // Only a copy the approver was shown leaves; without a preview that is not
+        // known, so none does. One switched off since is not in the decision.
+        if (approved != null && !approved.showed(HEADER_COPY)) {
+            decision = decision.withoutCopy();
         }
-        return service.send(grant, memory.getAgentId(), memory.getConversationId(), request.id(), decision);
+        return service.send(grant, memory.getAgentId(), memory.getConversationId(), request.id(), decision,
+                approved != null && approved.showed(HEADER_REPEAT));
     }
 
     /** The approved call {@code request} runs as, or null when it runs as none. */
@@ -157,13 +160,13 @@ public final class SendMailTool implements ApprovalBoundToolExecutor {
         if (approved == null) {
             return "This mail needs a person's approval before it is sent; it was not sent.";
         }
-        String approvedHash = service.hashOf(approved.approvedArguments());
-        if (!EmailSendOutService.isPinOf(approved.requestFingerprint(), approvedHash)) {
+        String pinned = approved.requestFingerprint();
+        if (pinned == null || !pinned.equals(service.hashOf(approved.approvedArguments()))) {
             return "The approval is not bound to this mail; it was not sent.";
         }
         if (!approved.amended()) {
             // Unamended: exactly the approved recipient, subject and body.
-            return approvedHash.equals(decision.hash()) ? null : "The mail changed after it was approved; it was not sent.";
+            return pinned.equals(decision.hash()) ? null : "The mail changed after it was approved; it was not sent.";
         }
         // Amended by the approver: subject and body may change, the recipient never.
         String approvedRecipient = service.recipientOf(approved.approvedArguments());

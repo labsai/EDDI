@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.integrations.email.ledger;
 
+import java.util.stream.Collectors;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -378,12 +379,20 @@ public class InMemoryEmailMessageLedger implements IEmailMessageLedger {
     }
 
     @Override
-    public synchronized boolean hasSendOutOfOtherRun(String integrationId, String mailRowId, String run, String recipient) {
+    public synchronized Set<String> sendOutRunsOtherThan(String integrationId, String mailRowId, String run, String recipient) {
         String mail = IEmailMessageLedger.sendOutMail(mailRowId);
         return rows.values().stream()
-                .anyMatch(r -> integrationId.equals(r.integrationId()) && r.kind() == Kind.SENDOUT && r.sourceRef() != null
+                .filter(r -> integrationId.equals(r.integrationId()) && r.kind() == Kind.SENDOUT && r.sourceRef() != null
                         && r.sourceRef().contains(mail) && !r.sourceRef().endsWith(mail + run) && r.state() != State.SUPPRESSED
-                        && (r.recipient() == null || r.recipient().equals(recipient)));
+                        && (r.recipient() == null || r.recipient().equals(recipient)))
+                .map(r -> IEmailMessageLedger.sendOutRunOf(r.sourceRef())).collect(Collectors.toSet());
+    }
+
+    @Override
+    public synchronized boolean noteSendOutUnconfirmed(String id, String note, Instant now) {
+        LedgerEntry r = rows.get(id);
+        return r != null && r.kind() == Kind.SENDOUT && r.nextAttemptAt() != null
+                && transition(id, State.PENDING, State.PENDING, null, null, note, false, now);
     }
 
     @Override
