@@ -3134,7 +3134,8 @@ millions of chunks:
   (`host`, `port`, `database`, `user`, password) instead of a new connection for every search,
   insert and delete. A pool opens at most `eddi.rag.pgvector.pool.max-size` connections (default
   `10`, see the [configuration reference](configuration-reference.md#knowledge-bases-rag)) and closes
-  idle ones after two minutes.
+  idle ones after two minutes. Each connection is checked when it is borrowed, so after a PostgreSQL
+  restart or failover the next search opens new ones instead of failing on the old.
 
 | Parameter | Default | Meaning |
 |---|---|---|

@@ -17,6 +17,7 @@ import dev.langchain4j.exception.RateLimitException;
 import dev.langchain4j.exception.RetriableException;
 import jakarta.ws.rs.WebApplicationException;
 
+import java.io.IOException;
 import java.net.ConnectException;
 import java.net.SocketTimeoutException;
 import java.net.UnknownHostException;
@@ -86,6 +87,19 @@ public final class LlmFailureClassifier {
                     + "|\\b429\\b|\\b50[234]\\b",
             Pattern.CASE_INSENSITIVE);
 
+    /**
+     * How the JDK's HTTP client and the socket layer word a connection the other
+     * side closed before the whole response had arrived — a keep-alive connection
+     * that expired as it was reused, a restarted proxy. There is no exception type
+     * for it, only an {@link IOException}, so it is matched on one and nowhere
+     * else.
+     */
+    private static final Pattern CONNECTION_DROPPED = Pattern.compile(
+            "header parser received no bytes|EOF reached while reading|fixed content-length: \\d+, bytes received"
+                    + "|chunked transfer encoding, state|GOAWAY received|broken pipe|connection reset"
+                    + "|connection was forcibly closed|connection was aborted",
+            Pattern.CASE_INSENSITIVE);
+
     /** "Please retry in 13.04s." (Gemini), "Please try again in 20ms." (OpenAI). */
     private static final Pattern RETRY_IN_MESSAGE = Pattern.compile("(?:retry|try again) in (\\d+(?:\\.\\d+)?)\\s*(ms|s|m)(?![a-z])",
             Pattern.CASE_INSENSITIVE);
@@ -148,6 +162,10 @@ public final class LlmFailureClassifier {
             }
             if (current instanceof ConnectException || current instanceof UnknownHostException) {
                 return new LlmFailure(FailureClass.TRANSIENT, null, "connection failure (" + current.getClass().getSimpleName() + ")");
+            }
+            if (current instanceof IOException && current.getMessage() != null
+                    && CONNECTION_DROPPED.matcher(current.getMessage()).find()) {
+                return new LlmFailure(FailureClass.TRANSIENT, null, "connection closed before the response was complete");
             }
         }
 

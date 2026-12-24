@@ -12,25 +12,37 @@ import dev.langchain4j.exception.InternalServerException;
 import dev.langchain4j.exception.InvalidRequestException;
 import dev.langchain4j.exception.ModelNotFoundException;
 import dev.langchain4j.exception.RateLimitException;
+import dev.langchain4j.internal.ExceptionMapper;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.ConnectException;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.net.SocketTimeoutException;
+import java.net.URI;
 import java.net.UnknownHostException;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.concurrent.TimeoutException;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -268,6 +280,57 @@ class LlmFailureClassifierTest {
     }
 
     // ----------------------------------------------------------------- helpers
+
+    @ParameterizedTest
+    @ValueSource(strings = {"HTTP/1.1 header parser received no bytes", "EOF reached while reading",
+            "fixed content-length: 512, bytes received: 40", "chunked transfer encoding, state: READING_LENGTH",
+            "/10.0.0.5:52114: GOAWAY received", "Broken pipe", "An existing connection was forcibly closed by the remote host"})
+    @DisplayName("a connection closed before the response was complete is retried, as langchain4j hands it over")
+    void droppedConnection(String message) {
+        RuntimeException mapped = ExceptionMapper.DEFAULT.mapException(new RuntimeException(new IOException(message)));
+
+        assertEquals(FailureClass.TRANSIENT, LlmFailureClassifier.classify(mapped).cls());
+        assertTrue(RetryConfiguration.isRetryableError(new LifecycleException("LLM call failed", mapped)));
+    }
+
+    @Test
+    @DisplayName("the same words outside an IOException, and any other IOException, stay unrecognised")
+    void droppedConnectionOnlyFromAnIoException() {
+        assertEquals(FailureClass.UNKNOWN, LlmFailureClassifier.classify(new IllegalStateException("EOF reached while reading")).cls());
+        assertEquals(FailureClass.UNKNOWN, LlmFailureClassifier.classify(new IOException("No space left on device")).cls());
+    }
+
+    @Test
+    @Timeout(30)
+    @DisplayName("the JDK client's own exception for a server that hangs up without answering is retried")
+    void serverHangsUpWithoutAnswering() throws Exception {
+        try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getLoopbackAddress());
+                HttpClient client = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build()) {
+            Thread.ofVirtual().start(() -> {
+                try (Socket socket = server.accept()) {
+                    InputStream in = socket.getInputStream();
+                    // read the whole request first: closing on unread bytes sends a reset instead
+                    int newlines = 0;
+                    int b;
+                    while (newlines < 2 && (b = in.read()) >= 0) {
+                        newlines = b == '\n' ? newlines + 1 : b == '\r' ? newlines : 0;
+                    }
+                } catch (IOException e) {
+                    // the client sees the closed connection either way
+                }
+            });
+            // a POST, as every model call is: the client itself repeats a GET that got no
+            // answer
+            HttpRequest request = HttpRequest
+                    .newBuilder(URI.create("http://" + server.getInetAddress().getHostAddress() + ":" + server.getLocalPort() + "/"))
+                    .timeout(Duration.ofSeconds(20)).POST(HttpRequest.BodyPublishers.noBody()).build();
+
+            IOException failure = assertThrows(IOException.class, () -> client.send(request, HttpResponse.BodyHandlers.ofString()));
+
+            assertFalse(failure instanceof HttpTimeoutException, "the server hung up; nothing may time out");
+            assertEquals(FailureClass.TRANSIENT, LlmFailureClassifier.classify(failure).cls(), () -> "not recognised: " + failure);
+        }
+    }
 
     private static void assertVerdict(Throwable failure, FailureClass expected, long retryAfterMs) {
         LlmFailure verdict = LlmFailureClassifier.classify(failure);

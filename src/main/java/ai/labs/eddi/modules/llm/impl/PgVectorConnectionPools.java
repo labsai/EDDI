@@ -8,7 +8,9 @@ import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import com.github.benmanes.caffeine.cache.RemovalCause;
 import io.agroal.api.AgroalDataSource;
+import io.agroal.api.configuration.AgroalConnectionPoolConfiguration.ConnectionValidator;
 import io.agroal.api.configuration.supplier.AgroalDataSourceConfigurationSupplier;
+import io.agroal.api.exceptionsorter.PostgreSQLExceptionSorter;
 import io.agroal.api.security.NamePrincipal;
 import io.agroal.api.security.SimplePassword;
 import org.jboss.logging.Logger;
@@ -54,6 +56,13 @@ import javax.sql.DataSource;
  * "nothing borrowed" check — and so is counted by it — or sees the pool closed
  * and borrows from its replacement. {@link #closeAll} closes every pool,
  * retired ones included.
+ * <p>
+ * <b>A dead connection is never lent.</b> A server restart, a failover or a
+ * firewall closes pooled connections without the pool noticing, so each one is
+ * checked when it is borrowed and replaced if it is dead. Without the check the
+ * pool lends the same dead connection again and again: being used, it is never
+ * idle long enough to be reaped, and every search, insert and delete on that
+ * login fails although the server is back.
  */
 final class PgVectorConnectionPools {
 
@@ -65,13 +74,19 @@ final class PgVectorConnectionPools {
     static final Duration REAP_TIMEOUT = Duration.ofMinutes(2);
 
     /**
-     * Connections are replaced after this long, so a server-side change (a
-     * failover, a rotated certificate) reaches every pool.
+     * Connections are replaced after this long, so a server-side change that leaves
+     * them open (a rotated certificate) reaches every pool.
      */
     static final Duration MAX_LIFETIME = Duration.ofMinutes(30);
 
     /** How long a caller waits for a free connection, or for a new one to open. */
     static final Duration ACQUISITION_TIMEOUT = Duration.ofSeconds(30);
+
+    /**
+     * How long the check of a borrowed connection waits for the server. A server
+     * that vanished without closing its connections does not answer at all.
+     */
+    static final int VALIDATION_TIMEOUT_SECONDS = 5;
 
     /** What a pool is opened with. The password is never logged. */
     record Login(String host, int port, String database, String user, String password, int maxSize) {
@@ -309,6 +324,10 @@ final class PgVectorConnectionPools {
                         .acquisitionTimeout(ACQUISITION_TIMEOUT)
                         .reapTimeout(REAP_TIMEOUT)
                         .maxLifetime(MAX_LIFETIME)
+                        .connectionValidator(ConnectionValidator.defaultValidatorWithTimeout(VALIDATION_TIMEOUT_SECONDS))
+                        .validateOnBorrow(true)
+                        // One that dies while it is borrowed is discarded, not returned
+                        .exceptionSorter(new PostgreSQLExceptionSorter())
                         .connectionFactoryConfiguration(factory -> factory
                                 .connectionProviderClass(Driver.class)
                                 .jdbcUrl(jdbcUrl(login.host(), login.port(), login.database()))
