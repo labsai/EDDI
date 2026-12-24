@@ -102,9 +102,11 @@ public class InMemoryDocumentJobStore implements IDocumentJobStore {
     }
 
     @Override
-    public synchronized Optional<DocumentJob> claim(String jobId, String instanceId, Instant now) {
+    public synchronized Optional<DocumentJob> claim(String jobId, String instanceId, Instant now, int maxPerUser, int maxPerTeam) {
         DocumentJob j = jobs.get(jobId);
-        if (j == null || j.state() != State.QUEUED) {
+        if (j == null || j.state() != State.QUEUED
+                || j.actingAs().userId() != null && countForUser(j.actingAs().userId(), State.RUNNING) >= maxPerUser
+                || j.ownerScope() == OwnerScope.TEAM && countForTeam(j.ownerKey(), State.RUNNING) >= maxPerTeam) {
             return Optional.empty();
         }
         DocumentJob claimed = with(j, State.RUNNING, instanceId, now, j.attempts() + 1, j.progress(), null, j.actingAs(), j.requestedBy());

@@ -50,7 +50,8 @@ class MongoDocumentJobStoreIT extends MongoTestBase implements DocumentJobStoreC
         List<Document> indexes = getDatabase().getCollection(MongoDocumentJobStore.COLLECTION).listIndexes().into(new ArrayList<>());
         List<String> names = indexes.stream().map(index -> index.getString("name")).toList();
         assertTrue(names.containsAll(List.of("idx_document_jobs_key", "idx_document_jobs_state_created", "idx_document_jobs_state_heartbeat",
-                "idx_document_jobs_state_claimed", "idx_document_jobs_root", "idx_document_jobs_user", "idx_document_jobs_requester")),
+                "idx_document_jobs_state_claimed", "idx_document_jobs_root", "idx_document_jobs_user", "idx_document_jobs_requester",
+                "idx_document_jobs_userPlace", "idx_document_jobs_teamPlace")),
                 names.toString());
         Document key = indexes.stream().filter(index -> "idx_document_jobs_key".equals(index.getString("name"))).findFirst().orElseThrow();
         assertEquals(Boolean.TRUE, key.getBoolean("unique"));

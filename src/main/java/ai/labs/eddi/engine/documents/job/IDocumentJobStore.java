@@ -97,10 +97,28 @@ public interface IDocumentJobStore {
      * {@code heartbeatAt = now}. Exactly one of any number of concurrent callers
      * gets the job.
      *
+     * <p>
+     * The two limits hold across all nodes and callers: however many claim at once,
+     * no more jobs of one user, or of one team library, are {@code RUNNING} than
+     * its limit says, and while there is room one of them gets it
+     * ({@link ClaimPlaces}). Two things may pass a limit: a running job whose
+     * document moves to a team, which does not stop for it, and a node of an
+     * earlier release, which only counts. A store whose unique indexes could not be
+     * created only counts too.
+     *
+     * @param maxPerUser
+     *            the most running jobs of the user the job acts as
+     * @param maxPerTeam
+     *            the most running jobs of the team library that owns the document
      * @return the claimed job; empty if it was not {@code QUEUED} (claimed by
-     *         someone else, cancelled, deleted)
+     *         someone else, cancelled, deleted) or a limit is reached
      */
-    Optional<DocumentJob> claim(String jobId, String instanceId, Instant now);
+    Optional<DocumentJob> claim(String jobId, String instanceId, Instant now, int maxPerUser, int maxPerTeam);
+
+    /** {@link #claim(String, String, Instant, int, int)} without a limit. */
+    default Optional<DocumentJob> claim(String jobId, String instanceId, Instant now) {
+        return claim(jobId, instanceId, now, Integer.MAX_VALUE, Integer.MAX_VALUE);
+    }
 
     /**
      * Records progress and the heartbeat time, if the caller still holds the claim

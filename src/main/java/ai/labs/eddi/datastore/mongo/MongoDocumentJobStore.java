@@ -5,6 +5,7 @@
 package ai.labs.eddi.datastore.mongo;
 
 import ai.labs.eddi.engine.attachments.OwnerScope;
+import ai.labs.eddi.engine.documents.job.ClaimPlaces;
 import ai.labs.eddi.engine.documents.job.DocumentJob;
 import ai.labs.eddi.engine.documents.job.DocumentJob.ActingAs;
 import ai.labs.eddi.engine.documents.job.DocumentJob.Progress;
@@ -26,6 +27,7 @@ import com.mongodb.client.model.Updates;
 import io.quarkus.arc.DefaultBean;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import org.bson.BsonType;
 import org.bson.Document;
 import org.bson.conversions.Bson;
 import org.bson.types.ObjectId;
@@ -60,6 +62,7 @@ import static com.mongodb.client.model.Filters.lt;
 import static com.mongodb.client.model.Filters.lte;
 import static com.mongodb.client.model.Filters.ne;
 import static com.mongodb.client.model.Filters.or;
+import static com.mongodb.client.model.Filters.type;
 import static com.mongodb.client.model.Projections.include;
 
 /**
@@ -77,8 +80,9 @@ import static com.mongodb.client.model.Projections.include;
  * <p>
  * Every state change is one {@code findOneAndUpdate}/{@code updateOne}/
  * {@code updateMany} whose filter carries the state it moves from (and, for a
- * runner's writes, {@code claimedBy} and {@code attempts}), so two nodes never
- * both win.
+ * runner's writes, {@code claimedBy} and {@code claims}), so two nodes never
+ * both win. A claim also takes a place among its user's and its team's running
+ * jobs, which partial unique indexes give out once ({@link ClaimPlaces}).
  *
  * @since 6.8.0
  */
@@ -112,6 +116,9 @@ public class MongoDocumentJobStore implements IDocumentJobStore {
     static final String F_ATTEMPTS = "attempts";
     static final String F_CLAIMS = "claims";
     static final String F_REOPENS = "reopens";
+    /** {@link ClaimPlaces}; meant only while the job is RUNNING. */
+    static final String F_USER_PLACE = "userPlace";
+    static final String F_TEAM_PLACE = "teamPlace";
     static final String F_WINDOWS_DONE = "windowsDone";
     static final String F_FAILED_WINDOWS = "failedWindows";
     static final String F_PAGES_DONE = "pagesDone";
@@ -122,6 +129,12 @@ public class MongoDocumentJobStore implements IDocumentJobStore {
     static final String F_UPDATED = "updatedAt";
 
     private static final List<String> ACTIVE = DocumentJob.names(State.QUEUED, State.RUNNING);
+    /**
+     * A queued job has no place: a claim sets its own, but a node of an earlier
+     * release does not, and would run the job with one that is another's by now.
+     */
+    private static final Bson NO_PLACES = Updates.combine(Updates.set(F_USER_PLACE, null), Updates.set(F_TEAM_PLACE, null));
+
     /**
      * The jobs of an owner scope this release knows (absent means the default): the
      * sweep neither starts nor fails the others, which a later release wrote.
@@ -166,6 +179,8 @@ public class MongoDocumentJobStore implements IDocumentJobStore {
                 index(deadline, Indexes.ascending(F_ROOT), new IndexOptions().name("idx_document_jobs_root"));
                 index(deadline, Indexes.ascending(F_USER, F_STATE), new IndexOptions().name("idx_document_jobs_user"));
                 index(deadline, Indexes.ascending(F_REQUESTED_BY), new IndexOptions().name("idx_document_jobs_requester"));
+                place(deadline, F_USER_PLACE);
+                place(deadline, F_TEAM_PLACE);
                 long remaining = Math.max(1L, TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime()));
                 pageCounts.withTimeout(remaining, TimeUnit.MILLISECONDS).createIndex(Indexes.ascending(F_PAGES_USER),
                         new IndexOptions().name("idx_document_job_pages_user"));
@@ -177,6 +192,12 @@ public class MongoDocumentJobStore implements IDocumentJobStore {
             }
             return indexesReady;
         }
+    }
+
+    /** Lets one running job at a time have a place. */
+    private void place(long deadlineNanos, String field) {
+        index(deadlineNanos, Indexes.ascending(field), new IndexOptions().name("idx_document_jobs_" + field).unique(true)
+                .partialFilterExpression(and(eq(F_STATE, State.RUNNING.name()), type(field, BsonType.STRING))));
     }
 
     private void index(long deadlineNanos, Bson keys, IndexOptions options) {
@@ -226,7 +247,8 @@ public class MongoDocumentJobStore implements IDocumentJobStore {
     @Override
     public Optional<DocumentJob> reopen(String jobId, ActingAs actingAs, String requestedBy, Instant now, DocumentJob judged) {
         ActingAs acting = actingAs == null ? ActingAs.NOBODY : actingAs;
-        Bson update = Updates.combine(Updates.set(F_STATE, State.QUEUED.name()), Updates.set(F_ATTEMPTS, 0), Updates.set(F_CLAIMED_BY, null),
+        Bson update = Updates.combine(Updates.set(F_STATE, State.QUEUED.name()), NO_PLACES, Updates.set(F_ATTEMPTS, 0),
+                Updates.set(F_CLAIMED_BY, null),
                 Updates.set(F_HEARTBEAT, null), Updates.set(F_REASON, null), Updates.set(F_USER, acting.userId()),
                 Updates.set(F_TEAMS, acting.teams()), Updates.set(F_TENANT, acting.tenantId()), Updates.set(F_REQUESTED_BY, requestedBy),
                 // Progress starts over; what was spent stays spent.
@@ -249,11 +271,53 @@ public class MongoDocumentJobStore implements IDocumentJobStore {
     }
 
     @Override
-    public Optional<DocumentJob> claim(String jobId, String instanceId, Instant now) {
-        Bson update = Updates.combine(Updates.set(F_STATE, State.RUNNING.name()), Updates.set(F_CLAIMED_BY, instanceId),
+    public Optional<DocumentJob> claim(String jobId, String instanceId, Instant now, int maxPerUser, int maxPerTeam) {
+        // Without the indexes the limits are only counted, as well as that can be done.
+        ensureIndexes();
+        try {
+            for (int i = 0; i < ClaimPlaces.TRIES; i++) {
+                Optional<DocumentJob> job = read(jobId).filter(found -> found.state() == State.QUEUED);
+                Optional<ClaimPlaces> places = job.flatMap(found -> ClaimPlaces.free(found, running(), maxPerUser, maxPerTeam));
+                if (places.isEmpty()) {
+                    return Optional.empty();
+                }
+                try {
+                    Document claimed = claim(job.get(), instanceId, now, places.get());
+                    if (claimed != null) {
+                        return Optional.of(fromDocument(claimed));
+                    }
+                } catch (MongoException e) {
+                    if (ErrorCategory.fromErrorCode(e.getCode()) != ErrorCategory.DUPLICATE_KEY) {
+                        throw e;
+                    }
+                }
+                // Another claim took the place, or the job changed: look again.
+            }
+            return Optional.empty();
+        } catch (MongoException e) {
+            throw new DocumentJobStoreException("Could not claim a document job", e);
+        }
+    }
+
+    /** What the running jobs of every node take. */
+    private List<ClaimPlaces.Running> running() {
+        List<ClaimPlaces.Running> running = new ArrayList<>();
+        for (Document job : jobs.find(eq(F_STATE, State.RUNNING.name()))
+                .projection(include(F_USER, F_OWNER_SCOPE, F_OWNER_KEY, F_USER_PLACE, F_TEAM_PLACE))) {
+            running.add(new ClaimPlaces.Running(job.getString(F_USER), job.getString(F_OWNER_SCOPE), job.getString(F_OWNER_KEY),
+                    new ClaimPlaces(job.getString(F_USER_PLACE), job.getString(F_TEAM_PLACE))));
+        }
+        return running;
+    }
+
+    /** The claimed job; null when it is no longer what was read. */
+    private Document claim(DocumentJob job, String instanceId, Instant now, ClaimPlaces places) {
+        Bson update = Updates.combine(Updates.set(F_USER_PLACE, places.user()), Updates.set(F_TEAM_PLACE, places.team()),
+                Updates.set(F_STATE, State.RUNNING.name()), Updates.set(F_CLAIMED_BY, instanceId),
                 Updates.set(F_HEARTBEAT, date(now)), Updates.set(F_UPDATED, date(now)), Updates.set(F_REASON, null),
                 Updates.inc(F_ATTEMPTS, 1), Updates.inc(F_CLAIMS, 1));
-        return findAndUpdate(and(eq(F_ID, jobId), eq(F_STATE, State.QUEUED.name())), update);
+        return jobs.findOneAndUpdate(and(eq(F_ID, job.id()), eq(F_STATE, State.QUEUED.name()), eq(F_USER, job.actingAs().userId()),
+                eq(F_OWNER_KEY, job.ownerKey())), update, new FindOneAndUpdateOptions().returnDocument(ReturnDocument.AFTER));
     }
 
     @Override
@@ -299,7 +363,7 @@ public class MongoDocumentJobStore implements IDocumentJobStore {
 
     @Override
     public int requeueStale(Instant staleBefore, int maxAttempts) {
-        Bson update = Updates.combine(Updates.set(F_STATE, State.QUEUED.name()), Updates.set(F_CLAIMED_BY, null),
+        Bson update = Updates.combine(Updates.set(F_STATE, State.QUEUED.name()), NO_PLACES, Updates.set(F_CLAIMED_BY, null),
                 Updates.set(F_REASON, DocumentJob.REASON_INTERRUPTED), Updates.set(F_UPDATED, date(Instant.now())));
         return updateMany(and(eq(F_STATE, State.RUNNING.name()), KNOWN_SCOPE, lt(F_HEARTBEAT, date(staleBefore)), lt(F_ATTEMPTS, maxAttempts)),
                 update);
@@ -389,7 +453,8 @@ public class MongoDocumentJobStore implements IDocumentJobStore {
         Bson asRead = and(eq(F_ID, jobId), eq(F_OWNER_KEY, expectedOwnerKey));
         try {
             return jobs.updateOne(asRead, Updates.combine(Updates.set(F_OWNER_KEY, newOwnerKey), Updates.set(F_OWNER_SCOPE, newScope.name()),
-                    Updates.set(F_UPDATED, date(Instant.now())))).getModifiedCount() > 0;
+                    // The place is the earlier owner's.
+                    Updates.set(F_TEAM_PLACE, null), Updates.set(F_UPDATED, date(Instant.now())))).getModifiedCount() > 0;
         } catch (MongoException e) {
             if (ErrorCategory.fromErrorCode(e.getCode()) != ErrorCategory.DUPLICATE_KEY) {
                 throw new DocumentJobStoreException("Could not move a document job to its root's owner", e);
@@ -496,7 +561,7 @@ public class MongoDocumentJobStore implements IDocumentJobStore {
     @Override
     public boolean postpone(String jobId, String instanceId, int claim, Progress progress, boolean countsAsAttempt,
                             String reason) {
-        List<Bson> updates = new ArrayList<>(List.of(Updates.set(F_STATE, State.QUEUED.name()), Updates.set(F_CLAIMED_BY, null),
+        List<Bson> updates = new ArrayList<>(List.of(Updates.set(F_STATE, State.QUEUED.name()), NO_PLACES, Updates.set(F_CLAIMED_BY, null),
                 progressUpdate(progress), Updates.set(F_REASON, reason), Updates.set(F_UPDATED, date(Instant.now()))));
         if (!countsAsAttempt) {
             updates.add(Updates.inc(F_ATTEMPTS, -1));

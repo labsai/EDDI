@@ -5,6 +5,7 @@
 package ai.labs.eddi.datastore.postgres;
 
 import ai.labs.eddi.engine.attachments.OwnerScope;
+import ai.labs.eddi.engine.documents.job.ClaimPlaces;
 import ai.labs.eddi.engine.documents.job.DocumentJob;
 import ai.labs.eddi.engine.documents.job.DocumentJob.ActingAs;
 import ai.labs.eddi.engine.documents.job.DocumentJob.Progress;
@@ -54,9 +55,11 @@ import java.util.stream.Stream;
  * carrying the state it moves from (and, for a runner's writes,
  * {@code claimed_by} and the never-reset claim counter {@code claims}):
  * PostgreSQL re-evaluates the condition on the latest row version after a
- * concurrent update commits, so two claimers never both win. The schema is
- * created on first use (the datasource bean is inactive on a MongoDB
- * deployment, so nothing touches it at construction).
+ * concurrent update commits, so two claimers never both win. A claim also takes
+ * a place among its user's and its team's running jobs, which partial unique
+ * indexes give out once ({@link ClaimPlaces}). The schema is created on first
+ * use (the datasource bean is inactive on a MongoDB deployment, so nothing
+ * touches it at construction).
  *
  * @since 6.8.0
  */
@@ -94,6 +97,8 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
                 reason TEXT,
                 created_at TIMESTAMPTZ NOT NULL,
                 updated_at TIMESTAMPTZ NOT NULL,
+                user_place TEXT,
+                team_place TEXT,
                 CONSTRAINT uq_document_jobs_key UNIQUE (owner_key, root_ref, stages, config_hash)
             )
             """;
@@ -104,7 +109,10 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
             "CREATE INDEX IF NOT EXISTS idx_document_jobs_claimed ON document_jobs (claimed_by) WHERE state = 'RUNNING'",
             "CREATE INDEX IF NOT EXISTS idx_document_jobs_root ON document_jobs (root_ref)",
             "CREATE INDEX IF NOT EXISTS idx_document_jobs_user ON document_jobs (acting_user_id, state)",
-            "CREATE INDEX IF NOT EXISTS idx_document_jobs_requester ON document_jobs (requested_by)"};
+            "CREATE INDEX IF NOT EXISTS idx_document_jobs_requester ON document_jobs (requested_by)",
+            // One running job at a time has a place (ClaimPlaces).
+            "CREATE UNIQUE INDEX IF NOT EXISTS uq_document_jobs_user_place ON document_jobs (user_place) WHERE state = 'RUNNING'",
+            "CREATE UNIQUE INDEX IF NOT EXISTS uq_document_jobs_team_place ON document_jobs (team_place) WHERE state = 'RUNNING'"};
 
     static final String PAGES_TABLE = "document_job_pages";
 
@@ -116,6 +124,12 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
                 PRIMARY KEY (user_id, day)
             )
             """;
+
+    /**
+     * A queued job has no place: a claim sets its own, but a node of an earlier
+     * release does not, and would run the job with one that is another's by now.
+     */
+    private static final String NO_PLACES = "user_place = NULL, team_place = NULL, ";
 
     /**
      * The jobs of an owner scope this release knows: the sweep neither starts nor
@@ -161,6 +175,8 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
         try (Connection connection = dataSourceInstance.get().getConnection(); Statement statement = connection.createStatement()) {
             statement.execute(CREATE_TABLE);
             statement.execute("ALTER TABLE document_jobs ADD COLUMN IF NOT EXISTS reopens INTEGER NOT NULL DEFAULT 0");
+            statement.execute("ALTER TABLE document_jobs ADD COLUMN IF NOT EXISTS user_place TEXT");
+            statement.execute("ALTER TABLE document_jobs ADD COLUMN IF NOT EXISTS team_place TEXT");
             for (String index : CREATE_INDEXES) {
                 statement.execute(index);
             }
@@ -248,7 +264,8 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
     public Optional<DocumentJob> reopen(String jobId, ActingAs actingAs, String requestedBy, Instant now, DocumentJob judged) {
         ActingAs acting = actingAs == null ? ActingAs.NOBODY : actingAs;
         ensureSchema();
-        String sql = "UPDATE document_jobs SET state = 'QUEUED', attempts = 0, claimed_by = NULL, heartbeat_at = NULL, reason = NULL, "
+        String sql = "UPDATE document_jobs SET state = 'QUEUED', " + NO_PLACES
+                + "attempts = 0, claimed_by = NULL, heartbeat_at = NULL, reason = NULL, "
                 + "acting_user_id = ?, acting_teams = ?, acting_tenant_id = ?, requested_by = ?, windows_done = 0, failed_windows = '{}', "
                 + "pages_done = 0, pages_total = NULL, reopens = reopens + 1, updated_at = ? WHERE id = ? AND state IN ('FAILED', 'CANCELLED') "
                 + (judged == null ? "" : "AND state = ? AND claims = ? AND reopens = ? AND reason IS NOT DISTINCT FROM ? ") + "RETURNING " + COLUMNS;
@@ -272,18 +289,70 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
     }
 
     @Override
-    public Optional<DocumentJob> claim(String jobId, String instanceId, Instant now) {
+    public Optional<DocumentJob> claim(String jobId, String instanceId, Instant now, int maxPerUser, int maxPerTeam) {
         ensureSchema();
-        String sql = "UPDATE document_jobs SET state = 'RUNNING', claimed_by = ?, heartbeat_at = ?, updated_at = ?, reason = NULL, "
-                + "attempts = attempts + 1, claims = claims + 1 WHERE id = ? AND state = 'QUEUED' RETURNING " + COLUMNS;
-        try (Connection connection = dataSourceInstance.get().getConnection(); PreparedStatement ps = connection.prepareStatement(sql)) {
+        try (Connection connection = dataSourceInstance.get().getConnection()) {
+            for (int i = 0; i < ClaimPlaces.TRIES; i++) {
+                Optional<DocumentJob> job;
+                try (PreparedStatement ps = connection
+                        .prepareStatement("SELECT " + COLUMNS + " FROM document_jobs WHERE id = ? AND state = 'QUEUED'")) {
+                    ps.setString(1, jobId);
+                    job = single(ps);
+                }
+                if (job.isEmpty()) {
+                    return Optional.empty();
+                }
+                Optional<ClaimPlaces> places = ClaimPlaces.free(job.get(), running(connection), maxPerUser, maxPerTeam);
+                if (places.isEmpty()) {
+                    return Optional.empty();
+                }
+                try {
+                    Optional<DocumentJob> claimed = claim(connection, job.get(), instanceId, now, places.get());
+                    if (claimed.isPresent()) {
+                        return claimed;
+                    }
+                } catch (SQLException e) {
+                    if (!UNIQUE_VIOLATION.equals(e.getSQLState())) {
+                        throw e;
+                    }
+                }
+                // Another claim took the place, or the job changed: look again.
+            }
+            return Optional.empty();
+        } catch (SQLException e) {
+            throw new DocumentJobStoreException("Could not claim a document job", e);
+        }
+    }
+
+    /** What the running jobs of every node take. */
+    private static List<ClaimPlaces.Running> running(Connection connection) throws SQLException {
+        try (PreparedStatement ps = connection.prepareStatement(
+                "SELECT acting_user_id, owner_scope, owner_key, user_place, team_place FROM document_jobs WHERE state = 'RUNNING'");
+                ResultSet rs = ps.executeQuery()) {
+            List<ClaimPlaces.Running> running = new ArrayList<>();
+            while (rs.next()) {
+                running.add(new ClaimPlaces.Running(rs.getString(1), rs.getString(2), rs.getString(3),
+                        new ClaimPlaces(rs.getString(4), rs.getString(5))));
+            }
+            return running;
+        }
+    }
+
+    /** The claimed job; empty when it is no longer what was read. */
+    private static Optional<DocumentJob> claim(Connection connection, DocumentJob job, String instanceId, Instant now, ClaimPlaces places)
+            throws SQLException {
+        try (PreparedStatement ps = connection.prepareStatement("UPDATE document_jobs SET state = 'RUNNING', claimed_by = ?, heartbeat_at = ?, "
+                + "updated_at = ?, reason = NULL, attempts = attempts + 1, claims = claims + 1, user_place = ?, team_place = ? "
+                + "WHERE id = ? AND state = 'QUEUED' AND acting_user_id IS NOT DISTINCT FROM ? AND owner_key = ? RETURNING " + COLUMNS)) {
             ps.setString(1, instanceId);
             ps.setObject(2, timestamp(now));
             ps.setObject(3, timestamp(now));
-            ps.setString(4, jobId);
+            ps.setString(4, places.user());
+            ps.setString(5, places.team());
+            ps.setString(6, job.id());
+            ps.setString(7, job.actingAs().userId());
+            ps.setString(8, job.ownerKey());
             return single(ps);
-        } catch (SQLException e) {
-            throw new DocumentJobStoreException("Could not claim a document job", e);
         }
     }
 
@@ -355,7 +424,7 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
 
     @Override
     public int requeueStale(Instant staleBefore, int maxAttempts) {
-        return update("UPDATE document_jobs SET state = 'QUEUED', claimed_by = NULL, reason = ?, updated_at = ? "
+        return update("UPDATE document_jobs SET state = 'QUEUED', " + NO_PLACES + "claimed_by = NULL, reason = ?, updated_at = ? "
                 + "WHERE state = 'RUNNING' AND " + KNOWN_SCOPE + " AND heartbeat_at < ? AND attempts < ?", DocumentJob.REASON_INTERRUPTED, now(),
                 timestamp(staleBefore),
                 maxAttempts);
@@ -456,8 +525,9 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
 
     private static boolean rekeyJob(Connection connection, String jobId, String expectedOwnerKey, String newOwnerKey, OwnerScope newScope)
             throws SQLException {
-        try (PreparedStatement ps = connection
-                .prepareStatement("UPDATE document_jobs SET owner_key = ?, owner_scope = ?, updated_at = ? WHERE id = ? AND owner_key = ?")) {
+        // The place in a team is the earlier owner's.
+        try (PreparedStatement ps = connection.prepareStatement(
+                "UPDATE document_jobs SET owner_key = ?, owner_scope = ?, updated_at = ?, team_place = NULL WHERE id = ? AND owner_key = ?")) {
             ps.setString(1, newOwnerKey);
             ps.setString(2, newScope.name());
             ps.setObject(3, now());
@@ -580,7 +650,8 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
                             String reason) {
         Progress p = progress == null ? Progress.NONE : progress;
         ensureSchema();
-        String sql = "UPDATE document_jobs SET state = 'QUEUED', claimed_by = NULL, windows_done = ?, failed_windows = ?, pages_done = ?, "
+        String sql = "UPDATE document_jobs SET state = 'QUEUED', " + NO_PLACES
+                + "claimed_by = NULL, windows_done = ?, failed_windows = ?, pages_done = ?, "
                 + "pages_total = ?, cost_usd = ?, reason = ?, updated_at = ?" + (countsAsAttempt ? "" : ", attempts = GREATEST(attempts - 1, 0)")
                 + " WHERE " + CLAIM_HELD_OR_FAILED_STALE;
         try (Connection connection = dataSourceInstance.get().getConnection(); PreparedStatement ps = connection.prepareStatement(sql)) {

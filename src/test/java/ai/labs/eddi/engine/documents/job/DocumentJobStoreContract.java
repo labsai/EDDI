@@ -30,6 +30,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -40,6 +41,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -451,6 +453,33 @@ public interface DocumentJobStoreContract {
     }
 
     /**
+     * For a test with raw access to the store: a job back in the queue has no
+     * place, so a node of an earlier release, which sets none, can still claim it.
+     */
+    static void queuedJobsHoldNoPlace(IDocumentJobStore store, RawWrite raw) throws Exception {
+        for (int way = 0; way < 3; way++) {
+            String user = fresh("user-");
+            DocumentJob job = store.create(queued(fresh("conv-"), fresh("root-"), user));
+            Instant started = Instant.now().minusSeconds(600);
+            DocumentJob claimed = store.claim(job.id(), "node-a", started, 1, 1).orElseThrow();
+            switch (way) {
+                case 0 -> assertTrue(store.postpone(job.id(), "node-a", claimed.claims(), Progress.NONE, true, "x"));
+                case 1 -> assertTrue(store.requeueStale(started.plusSeconds(300), 3) >= 1);
+                default -> {
+                    assertTrue(store.finish(job.id(), "node-a", claimed.claims(), State.FAILED, Progress.NONE, "x"));
+                    store.reopen(job.id(), new ActingAs(user, List.of(), null), user, Instant.now()).orElseThrow();
+                }
+            }
+            DocumentJob next = store.create(queued(fresh("conv-"), fresh("root-"), user));
+            assertTrue(store.claim(next.id(), "node-a", Instant.now(), 1, 1).isPresent());
+
+            raw.set(job.id(), "state", State.RUNNING.name());
+
+            assertEquals(2, store.countForUser(user, State.RUNNING));
+        }
+    }
+
+    /**
      * The sweep's cleanup of a deleted root that has a job of a later release too;
      * on a real store.
      */
@@ -545,6 +574,59 @@ public interface DocumentJobStoreContract {
         assertEquals(1, store().read(job.id()).orElseThrow().reopens(), "moved by the job");
         assertEquals(1, store().rekeyOwner(root, fresh("tenant-"), OwnerScope.USER));
         assertEquals(1, store().read(job.id()).orElseThrow().reopens(), "moved with its root");
+    }
+
+    @Test
+    @DisplayName("claims that race for a user's or a team's last places: exactly as many get through as there are, each time")
+    default void limitsHoldWhenClaimsRace() throws Exception {
+        String user = fresh("user-");
+        String team = fresh("team-");
+        for (boolean ofTeam : new boolean[]{false, true}) {
+            List<DocumentJob> waiting = new ArrayList<>();
+            for (int i = 0; i < 12; i++) {
+                waiting.add(store().create(DocumentJob.queued(ofTeam ? OwnerScope.TEAM : OwnerScope.CONVERSATION, ofTeam ? team : fresh("conv-"),
+                        fresh("root-"), BOTH, "cfg-1", new ActingAs(ofTeam ? fresh("user-") : user, List.of(), null), null, Instant.now())));
+            }
+            for (int round = 0; round < 4; round++) {
+                var next = new AtomicInteger();
+                List<DocumentJob> claimed = race(12, () -> {
+                    DocumentJob job = waiting.get(next.getAndIncrement());
+                    return store().claim(job.id(), "node-" + job.id(), Instant.now(), 3, 3).orElse(null);
+                }).stream().filter(Objects::nonNull).toList();
+                assertEquals(3, claimed.size());
+                assertEquals(3, ofTeam ? store().countForTeam(team, State.RUNNING) : store().countForUser(user, State.RUNNING));
+                for (DocumentJob job : claimed) {
+                    // One goes back to the queue, as after an outage, the others end.
+                    if (job == claimed.getFirst()) {
+                        assertTrue(store().postpone(job.id(), job.claimedBy(), job.claims(), Progress.NONE, true, "x"));
+                    } else {
+                        assertTrue(store().finish(job.id(), job.claimedBy(), job.claims(), State.READY, Progress.NONE, null));
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("a running job whose document moves keeps running, counts for its new team, and leaves its place in the earlier one")
+    default void movedJobGivesUpItsPlace() {
+        String from = fresh("team-");
+        String to = fresh("team-");
+        DocumentJob moving = teamJob(from);
+        store().claim(moving.id(), "node-a", Instant.now(), 5, 1).orElseThrow();
+        store().claim(teamJob(to).id(), "node-a", Instant.now(), 5, 1).orElseThrow();
+
+        assertTrue(store().rekeyJob(moving.id(), from, to, OwnerScope.TEAM));
+
+        assertEquals(State.RUNNING, store().read(moving.id()).orElseThrow().state());
+        assertTrue(store().claim(teamJob(from).id(), "node-a", Instant.now(), 5, 1).isPresent(), "its earlier team has the place again");
+        assertTrue(store().claim(teamJob(to).id(), "node-a", Instant.now(), 5, 2).isEmpty(), "two run for the new one");
+        assertTrue(store().claim(teamJob(to).id(), "node-a", Instant.now(), 5, 3).isPresent());
+    }
+
+    private DocumentJob teamJob(String team) {
+        return store().create(DocumentJob.queued(OwnerScope.TEAM, team, fresh("root-"), BOTH, "cfg-1",
+                new ActingAs(fresh("user-"), List.of(), null), null, Instant.now()));
     }
 
     @Test

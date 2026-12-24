@@ -571,29 +571,71 @@ class DocumentJobSweeperTest {
             private boolean lost;
 
             @Override
-            public synchronized Optional<DocumentJob> claim(String jobId, String instanceId, Instant now) {
+            public synchronized Optional<DocumentJob> claim(String jobId, String instanceId, Instant now, int maxPerUser, int maxPerTeam) {
                 if (!lost) {
                     lost = true;
-                    super.claim(jobId, "node-b/boot1", now);
+                    super.claim(jobId, "node-b/boot1", now, maxPerUser, maxPerTeam);
                 }
-                return super.claim(jobId, instanceId, now);
+                return super.claim(jobId, instanceId, now, maxPerUser, maxPerTeam);
             }
         };
         sweeper = new DocumentJobSweeper(store, service, () -> limits, null, () -> ME, () -> stages, clock);
-        OwnerScope scope = ofOneTeam ? OwnerScope.TEAM : OwnerScope.CONVERSATION;
-        List<DocumentJob> both = new ArrayList<>();
-        for (int i = 0; i < 2; i++) {
-            String user = ofOneTeam ? "u" + i : "u1";
-            String root = root();
-            when(attachments.getLibraryEntry("team-1", root)).thenReturn(Optional.of(new LibraryEntry(root, "Handbook", "handbook", OwnerScope.TEAM,
-                    "team-1", null, user, "handbook.pdf", "application/pdf", 10, 1, NOW, NOW, null, null)));
-            both.add(store.create(DocumentJob.queued(scope, ofOneTeam ? "team-1" : "conv-" + i, root, List.of(Stage.OUTLINE, Stage.STRUCTURE),
-                    "cfg", new ActingAs(user, List.of(), null), user, NOW.minusSeconds(60 - i))));
-        }
+        List<DocumentJob> both = twoOf(ofOneTeam);
 
         sweeper.lookAtQueue();
         assertEquals("node-b/boot1", now(both.get(0)).claimedBy());
         assertEquals(State.QUEUED, now(both.get(1)).state(), "the other node's job already takes the only place");
+    }
+
+    @ParameterizedTest(name = "of one team: {0}")
+    @ValueSource(booleans = {false, true})
+    @DisplayName("a request's own start and a sweep that both counted a free place before either claimed run one job, not two")
+    void overlappingLooksKeepTheLimit(boolean ofOneTeam) throws Exception {
+        limits = new DocumentJobLimits(4, 1, 1, 3, 50, 3, Duration.ofMinutes(5));
+        List<DocumentJob> both = new ArrayList<>();
+        store = new InMemoryDocumentJobStore() {
+            private boolean overlapped;
+
+            @Override
+            public synchronized Optional<DocumentJob> claim(String jobId, String instanceId, Instant now, int maxPerUser, int maxPerTeam) {
+                if (!overlapped) {
+                    // The sweep has counted; now the other look runs from its count to its claim.
+                    overlapped = true;
+                    assertTrue(claimsOnly("node-b/boot1").nudge(both.get(1).id()));
+                }
+                return super.claim(jobId, instanceId, now, maxPerUser, maxPerTeam);
+            }
+        };
+        both.addAll(twoOf(ofOneTeam));
+
+        claimsOnly(ME).sweep();
+
+        assertEquals(1, store.count(State.RUNNING));
+        assertEquals(State.RUNNING, now(both.get(1)).state());
+        assertEquals(State.QUEUED, now(both.get(0)).state());
+        assertEquals(0, now(both.get(0)).attempts(), "waiting for the place uses no attempt");
+    }
+
+    /** A node whose claimed jobs stay RUNNING. */
+    private DocumentJobSweeper claimsOnly(String name) {
+        var runner = new DocumentJobRunner(service, store, () -> attachments, null, DocumentJobRunLimits::defaults, () -> 5,
+                () -> Duration.ofSeconds(5), () -> 1_000_000L, null, task -> {
+                }, limits.maxConcurrent(), clock);
+        return new DocumentJobSweeper(store, service, () -> limits, null, () -> name, () -> stages, runner, clock);
+    }
+
+    /** Two queued jobs of one user, or of one team. */
+    private List<DocumentJob> twoOf(boolean oneTeam) throws Exception {
+        List<DocumentJob> both = new ArrayList<>();
+        for (int i = 0; i < 2; i++) {
+            String user = oneTeam ? "u" + i : "u1";
+            String root = root();
+            when(attachments.getLibraryEntry("team-1", root)).thenReturn(Optional.of(new LibraryEntry(root, "Handbook", "handbook", OwnerScope.TEAM,
+                    "team-1", null, user, "handbook.pdf", "application/pdf", 10, 1, NOW, NOW, null, null)));
+            both.add(store.create(DocumentJob.queued(oneTeam ? OwnerScope.TEAM : OwnerScope.CONVERSATION, oneTeam ? "team-1" : "conv-" + i, root,
+                    List.of(Stage.OUTLINE, Stage.STRUCTURE), "cfg", new ActingAs(user, List.of(), null), user, NOW.minusSeconds(60 - i))));
+        }
+        return both;
     }
 
     private DocumentJobSweeper nodeWithIndexStage(String name, boolean drained, List<String> ranOn) {
