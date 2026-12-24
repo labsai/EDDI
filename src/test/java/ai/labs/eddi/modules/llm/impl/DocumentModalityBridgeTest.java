@@ -550,6 +550,23 @@ class DocumentModalityBridgeTest {
     }
 
     @Test
+    @DisplayName("a store that no longer names the uploader when the call is settled, as after an erasure: no user is named")
+    void uploaderRemovedMeanwhile() throws Exception {
+        String key = "library:1";
+        store.promote(ROOT, OWNER_CONV, new OwnerRef(OwnerScope.TEAM, key, OWNER_USER), new LibraryMeta("Report", "report", null, null));
+        store = spy(store);
+        var release = new CountDownLatch(1);
+        var bridge = held(release);
+        part(bridge, turnOf(8_000), FIGURES, true).describe(figure("i-1"), LOADER);
+        doReturn(new OwnerRef(OwnerScope.TEAM, key, null)).when(store).ownerOf(ROOT, OWNER_CONV);
+        release.countDown();
+        eventually(() -> bridge.leftRunning() == 0, "never settled");
+
+        assertEquals(0.0, spent(), 1e-12);
+        verify(gate).record(argThat(payer -> payer.userId() == null && key.equals(payer.teamSpaceId())), eq(0.0011));
+    }
+
+    @Test
     @DisplayName("an answer nobody waits for any more is not lost to one failed write: it is written again")
     void storedAfterATransientFailure() throws Exception {
         store = spy(store);

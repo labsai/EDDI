@@ -171,7 +171,10 @@ class RenderExecutorTest {
             while (caller.getState() != Thread.State.TIMED_WAITING && System.nanoTime() < until) {
                 Thread.onSpinWait();
             }
-            LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(400));
+            long held = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(400);
+            while (System.nanoTime() < held) {
+                LockSupport.parkNanos(held - System.nanoTime()); // may return early
+            }
             release.countDown();
         });
         Duration total = Duration.ofSeconds(2);
