@@ -1815,9 +1815,12 @@ public class AuditLedgerService implements UserErasureParticipant {
 
     /**
      * {@code gdpr.user-erased} event id -> end of the window its first delivery
-     * here opened. See {@link #markUserErasedByEvent}.
+     * here opened. See {@link #markUserErasedByEvent}. Kept far longer than the bus
+     * redelivers an event, so that the bound is reached only by 10,000 erasures in
+     * that time.
      */
-    private final Cache<String, Instant> erasureEventWindows = Caffeine.newBuilder().maximumSize(10_000).build();
+    private final Cache<String, Instant> erasureEventWindows = Caffeine.newBuilder().maximumSize(10_000)
+            .expireAfterAccess(Duration.ofDays(30)).build();
 
     /**
      * Per erased user, how many of their queued entries were redacted on their way

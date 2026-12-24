@@ -180,7 +180,7 @@ public class PostgresHealthEventStore implements IHealthEventStore {
 
     /**
      * Runs the late index build with {@code launcher} instead of on a virtual
-     * thread — for tests, which build it synchronously ({@code Runnable::run}). Set
+     * thread — for tests, which record the task and build the index themselves. Set
      * before the first call.
      */
     public PostgresHealthEventStore withIndexBuildLauncher(Consumer<Runnable> launcher) {
