@@ -459,7 +459,7 @@ public class IngestedFileService {
             // The vectors go first. Deleting the file first and then failing to
             // remove its chunks would leave content in the knowledge base that the
             // operator can no longer see, let alone delete.
-            var vectors = pipeline.forgetDocument(ragConfigId, knowledgeBase, source, fileId);
+            var vectors = pipeline.forgetDocument(ragConfigId, knowledgeBase, source, fileId, claim.get());
             if (vectors == IngestionPipeline.ForgetOutcome.FAILED) {
                 // Kept, so there is still something to delete once the store recovers.
                 // Deleting it anyway stranded the chunks for good: the document is

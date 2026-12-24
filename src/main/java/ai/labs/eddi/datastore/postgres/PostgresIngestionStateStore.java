@@ -15,6 +15,7 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
 import javax.sql.DataSource;
+import java.sql.Array;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -23,9 +24,11 @@ import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.YearMonth;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -114,6 +117,20 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
                 listing_started_at TIMESTAMP,
                 updated_at TIMESTAMP NOT NULL,
                 PRIMARY KEY (source_id, partition_id)
+            )
+            """;
+
+    /**
+     * What a source owes that its work queue cannot hold — see
+     * {@link IIngestionStateStore#oweRemovals}.
+     */
+    private static final String CREATE_OWED_REMOVALS_TABLE = """
+            CREATE TABLE IF NOT EXISTS rag_ingestion_owed_removals (
+                source_id TEXT NOT NULL,
+                kind VARCHAR(16) NOT NULL,
+                removal_id TEXT NOT NULL,
+                recorded_at TIMESTAMP NOT NULL,
+                PRIMARY KEY (source_id, kind, removal_id)
             )
             """;
 
@@ -238,7 +255,16 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
             "ALTER TABLE rag_ingestion_runs ADD COLUMN IF NOT EXISTS media_skipped INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE rag_ingestion_runs ADD COLUMN IF NOT EXISTS media_captions_pending INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE rag_ingestion_runs ADD COLUMN IF NOT EXISTS media_native_embeds INTEGER NOT NULL DEFAULT 0",
-            "ALTER TABLE rag_ingestion_runs ADD COLUMN IF NOT EXISTS media_caption_calls INTEGER NOT NULL DEFAULT 0"};
+            "ALTER TABLE rag_ingestion_runs ADD COLUMN IF NOT EXISTS media_caption_calls INTEGER NOT NULL DEFAULT 0",
+            // The runs that may have written a document's chunks, and the last_ingested_at
+            // they were recorded with: a node of an earlier release moves that column and
+            // not the list, which then no longer counts.
+            "ALTER TABLE rag_ingestion_documents ADD COLUMN IF NOT EXISTS chunk_runs TEXT[]",
+            "ALTER TABLE rag_ingestion_documents ADD COLUMN IF NOT EXISTS chunk_runs_at TIMESTAMP"};
+
+    /** {@code chunk_runs} with one more run, cut to the newest. */
+    private static final String APPEND_CHUNK_RUN = "(array_append(rag_ingestion_documents.chunk_runs, ?::text))"
+            + "[GREATEST(1, COALESCE(cardinality(rag_ingestion_documents.chunk_runs), 0) + 2 - " + MAX_CHUNK_RUNS + "):]";
 
     /**
      * The claim's index: only rows with work to claim, by due time. Partial, so the
@@ -302,6 +328,7 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
                 statement.execute(CREATE_SOURCES_TABLE);
                 statement.execute(CREATE_CURSORS_TABLE);
                 statement.execute(CREATE_SPEND_TABLE);
+                statement.execute(CREATE_OWED_REMOVALS_TABLE);
                 statement.execute(CREATE_PENDING_CLEANUPS_TABLE);
                 statement.execute(CREATE_PENDING_CLEANUPS_INDEX);
                 for (String alter : ADD_FENCING_COLUMNS) {
@@ -359,8 +386,8 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
                 INSERT INTO rag_ingestion_documents
                     (source_id, document_id, content_hash, etag, last_modified,
                      first_ingested_at, last_ingested_at, last_run_id, missed_runs, tombstoned,
-                     fencing_run_id, citation_hash)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, FALSE, ?, ?)
+                     fencing_run_id, citation_hash, chunk_runs, chunk_runs_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, FALSE, ?, ?, ARRAY[?::text], ?)
                 ON CONFLICT (source_id, document_id) DO UPDATE SET
                     content_hash = EXCLUDED.content_hash,
                     etag = EXCLUDED.etag,
@@ -369,9 +396,11 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
                     last_run_id = EXCLUDED.last_run_id,
                     missed_runs = 0,
                     tombstoned = FALSE,
-                    citation_hash = EXCLUDED.citation_hash
+                    citation_hash = EXCLUDED.citation_hash,
+                    chunk_runs = %s,
+                    chunk_runs_at = EXCLUDED.chunk_runs_at
                 WHERE rag_ingestion_documents.fencing_run_id = EXCLUDED.fencing_run_id
-                """;
+                """.formatted(APPEND_CHUNK_RUN);
         Timestamp now = Timestamp.from(Instant.now());
         try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setString(1, sourceId);
@@ -384,6 +413,9 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
             statement.setString(8, runId);
             statement.setString(9, runId);
             statement.setString(10, citationHash);
+            statement.setString(11, runId);
+            statement.setTimestamp(12, now);
+            statement.setString(13, runId);
             if (statement.executeUpdate() == 0) {
                 fenced("record an ingested document", sourceId, documentId, runId);
             }
@@ -541,20 +573,154 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
     }
 
     @Override
-    public void markTombstoned(String sourceId, List<String> documentIds) {
+    public void markTombstoned(String sourceId, String runId, List<String> documentIds) {
         if (documentIds == null || documentIds.isEmpty()) {
             return;
         }
-        String sql = "UPDATE rag_ingestion_documents SET tombstoned = TRUE WHERE source_id = ? AND document_id = ?";
+        String sql = "UPDATE rag_ingestion_documents SET tombstoned = TRUE "
+                + "WHERE source_id = ? AND document_id = ? AND fencing_run_id = ?";
         try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
             for (String documentId : documentIds) {
                 statement.setString(1, sourceId);
                 statement.setString(2, documentId);
+                statement.setString(3, runId);
                 statement.addBatch();
             }
             statement.executeBatch();
         } catch (SQLException e) {
             throw new IngestionStateStoreException("Failed to tombstone documents", e);
+        }
+    }
+
+    @Override
+    public Optional<Set<String>> chunkRuns(String sourceId, String documentId) {
+        String sql = "SELECT chunk_runs FROM rag_ingestion_documents WHERE source_id = ? AND document_id = ? "
+                + "AND chunk_runs_at = last_ingested_at";
+        try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, sourceId);
+            statement.setString(2, documentId);
+            try (ResultSet resultSet = statement.executeQuery()) {
+                Array runs = resultSet.next() ? resultSet.getArray(1) : null;
+                return runs == null ? Optional.empty() : Optional.of(Set.copyOf(Arrays.asList((String[]) runs.getArray())));
+            }
+        } catch (SQLException e) {
+            throw new IngestionStateStoreException("Failed to read the runs that wrote a document", e);
+        }
+    }
+
+    @Override
+    public void startPublishing(String sourceId, String documentId, String runId) {
+        String sql = "UPDATE rag_ingestion_documents SET content_hash = NULL, etag = NULL, last_modified = NULL, "
+                + "chunk_runs = CASE WHEN chunk_runs IS NULL THEN NULL ELSE " + APPEND_CHUNK_RUN + " END "
+                + "WHERE source_id = ? AND document_id = ? AND fencing_run_id = ?";
+        try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, runId);
+            statement.setString(2, sourceId);
+            statement.setString(3, documentId);
+            statement.setString(4, runId);
+            statement.executeUpdate();
+        } catch (SQLException e) {
+            throw new IngestionStateStoreException("Failed to record that a document is being published", e);
+        }
+    }
+
+    @Override
+    public boolean oweRemovals(String sourceId, String runId, List<OwedRemoval> removals) {
+        IIngestionStateStore.requireFenceFor(runId, removals);
+        // The run row FOR SHARE, as saveCursor's fence: a reap waits for the insert, or
+        // has already made the run not RUNNING.
+        String fence = "SELECT 1 FROM rag_ingestion_runs WHERE run_id = ? AND source_id = ? AND status = 'RUNNING' FOR SHARE";
+        String insert = """
+                INSERT INTO rag_ingestion_owed_removals (source_id, kind, removal_id, recorded_at)
+                SELECT ?, ?, ?, ?
+                 WHERE (SELECT COUNT(*) FROM rag_ingestion_owed_removals WHERE source_id = ?) < ?
+                    OR EXISTS (SELECT 1 FROM rag_ingestion_owed_removals WHERE source_id = ? AND kind = ? AND removal_id = ?)
+                ON CONFLICT (source_id, kind, removal_id) DO UPDATE SET recorded_at = EXCLUDED.recorded_at
+                """;
+        try (Connection connection = connection()) {
+            boolean autoCommit = connection.getAutoCommit();
+            connection.setAutoCommit(false);
+            try {
+                if (runId != null) {
+                    try (PreparedStatement statement = connection.prepareStatement(fence)) {
+                        statement.setString(1, runId);
+                        statement.setString(2, sourceId);
+                        try (ResultSet rows = statement.executeQuery()) {
+                            if (!rows.next()) {
+                                connection.rollback();
+                                return false;
+                            }
+                        }
+                    }
+                }
+                boolean all = true;
+                try (PreparedStatement statement = connection.prepareStatement(insert)) {
+                    for (OwedRemoval removal : removals) {
+                        statement.setString(1, sourceId);
+                        statement.setString(2, removal.kind().name());
+                        statement.setString(3, removal.id());
+                        statement.setTimestamp(4, Timestamp.from(Instant.now()));
+                        statement.setString(5, sourceId);
+                        statement.setInt(6, MAX_OWED_REMOVALS);
+                        statement.setString(7, sourceId);
+                        statement.setString(8, removal.kind().name());
+                        statement.setString(9, removal.id());
+                        all &= statement.executeUpdate() > 0;
+                    }
+                }
+                connection.commit();
+                return all;
+            } catch (SQLException | RuntimeException e) {
+                connection.rollback();
+                throw e;
+            } finally {
+                connection.setAutoCommit(autoCommit);
+            }
+        } catch (SQLException e) {
+            throw new IngestionStateStoreException("Failed to record the removals a source owes", e);
+        }
+    }
+
+    @Override
+    public List<OwedRemoval> owedRemovals(String sourceId) {
+        String sql = "SELECT kind, removal_id FROM rag_ingestion_owed_removals WHERE source_id = ? ORDER BY recorded_at, removal_id";
+        List<OwedRemoval> owed = new ArrayList<>();
+        try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, sourceId);
+            try (ResultSet rows = statement.executeQuery()) {
+                while (rows.next()) {
+                    owed.add(new OwedRemoval(OwedRemoval.Kind.valueOf(rows.getString(1)), rows.getString(2)));
+                }
+            }
+        } catch (SQLException e) {
+            throw new IngestionStateStoreException("Failed to read the removals a source owes", e);
+        }
+        return owed;
+    }
+
+    @Override
+    public void settleOwedRemovals(String sourceId, String runId, List<OwedRemoval> removals) {
+        if (removals.isEmpty()) {
+            return;
+        }
+        String sql = """
+                DELETE FROM rag_ingestion_owed_removals
+                 WHERE source_id = ? AND kind = ? AND removal_id = ?
+                   AND EXISTS (SELECT 1 FROM rag_ingestion_runs
+                                WHERE run_id = ? AND source_id = ? AND status = 'RUNNING')
+                """;
+        try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            for (OwedRemoval removal : removals) {
+                statement.setString(1, sourceId);
+                statement.setString(2, removal.kind().name());
+                statement.setString(3, removal.id());
+                statement.setString(4, runId);
+                statement.setString(5, sourceId);
+                statement.addBatch();
+            }
+            statement.executeBatch();
+        } catch (SQLException e) {
+            throw new IngestionStateStoreException("Failed to settle the removals a source owes", e);
         }
     }
 
@@ -565,7 +731,7 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
         clearCursors(sourceId);
         String sql = """
                 UPDATE rag_ingestion_documents
-                   SET content_hash = NULL, etag = NULL, last_modified = NULL
+                   SET content_hash = NULL, etag = NULL, last_modified = NULL, chunk_runs = NULL
                  WHERE source_id = ?
                 """;
         try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
@@ -1143,6 +1309,10 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
             statement.setString(2, expectedGeneration);
             statement.executeUpdate();
         }
+        try (PreparedStatement statement = connection.prepareStatement("DELETE FROM rag_ingestion_owed_removals WHERE source_id = ?")) {
+            statement.setString(1, sourceId);
+            statement.executeUpdate();
+        }
         // In the same transaction: a cursor vouches for the state just purged, and kept
         // it would resume a change feed over an empty source.
         try (PreparedStatement statement = connection.prepareStatement("DELETE FROM rag_ingestion_cursors WHERE source_id = ?")) {
@@ -1345,6 +1515,7 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
                     "DELETE FROM rag_ingestion_documents WHERE source_id = ?",
                     "DELETE FROM rag_ingestion_runs WHERE source_id = ?",
                     "DELETE FROM rag_ingestion_cursors WHERE source_id = ?",
+                    "DELETE FROM rag_ingestion_owed_removals WHERE source_id = ?",
                     "DELETE FROM rag_ingestion_sources WHERE source_id = ?"}) {
                 try (PreparedStatement statement = connection.prepareStatement(sql)) {
                     statement.setString(1, sourceId);

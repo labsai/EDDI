@@ -869,6 +869,25 @@ class MultimodalIngestionPipelineTest {
     }
 
     @Test
+    @DisplayName("media switched off while the store cannot delete: the removal is queued, and applied by a run that lists nothing")
+    void aFailedMediaRemovalIsQueued() throws Exception {
+        String sourceKey = useUpload();
+        fileStore.store(sourceKey, "bike.png", "image/png", ImageSegmenterTest.image(16, 16, "png"));
+        run();
+        embeddingStore.withFailingRemoval();
+        source.settings().setMedia(null);
+        run();
+        assertEquals(2, embeddingStore.segments().size(), "the delete failed");
+        assertEquals(1, stateStore.workCounts(sourceKey, Instant.parse("2099-01-01T00:00:00Z")).outstanding());
+
+        embeddingStore.withWorkingRemoval();
+        pipeline.clock = () -> Instant.now().plus(Duration.ofHours(2));
+        pipeline.run(KB_RESOURCE_ID, knowledgeBase(), source, Mode.INGEST, null, IngestionRun.Trigger.CONTINUATION);
+
+        assertTrue(embeddingStore.segments().isEmpty());
+    }
+
+    @Test
     @DisplayName("an image replaced by one over a lowered maxMediaBytes: the old one leaves search")
     void uploadedImageReplacedOverTheLimit() throws Exception {
         var upload = new IngestionSource();

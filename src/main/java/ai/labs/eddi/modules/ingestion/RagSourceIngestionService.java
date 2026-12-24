@@ -392,7 +392,7 @@ public class RagSourceIngestionService {
             LOGGER.warnf("Source '%s' of knowledge base %s was removed while it was running; removing what the "
                     + "run wrote after that", LogSanitizer.sanitize(source.getName()),
                     LogSanitizer.sanitize(ragConfigId));
-            discardWhatTheRunWrote(ragConfigId, ranWith, source, runId);
+            discardWhatTheRunWrote(ragConfigId, ranWith, source, runId, now == null ? null : current);
             return;
         }
         // Compared by where the vectors live, the same test the save used to clear
@@ -461,12 +461,35 @@ public class RagSourceIngestionService {
         if (!forgetContent(ragConfigId, source, runId)) {
             return;
         }
-        if (!pipeline.forgetRun(ragConfigId, current, source, runId)) {
-            LOGGER.errorf("Source '%s' of knowledge base %s: what run %s wrote under its previous scope could NOT be "
-                    + "removed and stays retrievable until later complete runs stop listing it; purging the source's "
-                    + "state (DELETE /ragstore/rags/{id}/sources/{sourceId}/documents) and later complete runs sweep it",
-                    LogSanitizer.sanitize(source.getName()), LogSanitizer.sanitize(ragConfigId),
+        if (pipeline.forgetRun(ragConfigId, current, source, runId) == IngestionPipeline.ForgetOutcome.FAILED) {
+            oweRunRemoval(ragConfigId, source, runId);
+        }
+    }
+
+    /**
+     * Records that what an ended run wrote is still to be removed, for the source's
+     * next run to finish, and wakes one for a source without a schedule.
+     */
+    private void oweRunRemoval(String ragConfigId, IngestionSource source, String runId) {
+        boolean owed = false;
+        try {
+            owed = stateStore.oweRemovals(IngestionPipeline.stateKey(ragConfigId, source), null,
+                    List.of(IIngestionStateStore.OwedRemoval.run(runId)));
+        } catch (RuntimeException e) {
+            LOGGER.warnf(e, "Could not record the owed removal of run %s", LogSanitizer.sanitize(runId));
+        }
+        if (owed) {
+            LOGGER.warnf("Source '%s' of knowledge base %s: what run %s wrote could not be removed yet and stays retrievable; "
+                    + "the source's next run removes it", LogSanitizer.sanitize(source.getName()), LogSanitizer.sanitize(ragConfigId),
                     LogSanitizer.sanitize(runId));
+            if (continuations != null) {
+                continuations.arm(ragConfigId, sourceIdOf(source), Instant.now().plus(IngestionPipeline.MAX_WORK_RETRY_BACKOFF));
+            }
+        } else {
+            LOGGER.errorf("Source '%s' of knowledge base %s: what run %s wrote could NOT be removed, nor recorded for a retry; it "
+                    + "stays retrievable until the source's state is purged "
+                    + "(DELETE /ragstore/rags/{id}/sources/{sourceId}/documents) and later complete runs sweep it",
+                    LogSanitizer.sanitize(source.getName()), LogSanitizer.sanitize(ragConfigId), LogSanitizer.sanitize(runId));
         }
     }
 
@@ -520,9 +543,18 @@ public class RagSourceIngestionService {
      * this run's documents "unchanged", and its chunks are the ones just removed.
      * The cost is one re-embedding of what that run holds, in a race that needs a
      * save during a run.
+     *
+     * <p>
+     * A delete that fails is recorded: as the removal of the whole source where
+     * nothing that is still wanted shares the key and the place, and otherwise as
+     * this run's chunks, which the source's next run removes.
+     *
+     * @param replacedBy
+     *            the current configuration when it has a source of that id, of
+     *            another kind; {@code null} when the source is gone
      */
     private void discardWhatTheRunWrote(String ragConfigId, RagConfiguration ranWith, IngestionSource source,
-                                        String runId) {
+                                        String runId, RagConfiguration replacedBy) {
         String sourceKey = IngestionPipeline.stateKey(ragConfigId, source);
         Optional<String> claim = pipeline.claimForMaintenance(ragConfigId, source);
         boolean purged = false;
@@ -540,7 +572,24 @@ public class RagSourceIngestionService {
             if (!forgetContent(ragConfigId, source, runId)) {
                 return;
             }
-            boolean removed = pipeline.forgetRun(ragConfigId, ranWith, source, runId);
+            IngestionPipeline.ForgetOutcome outcome = pipeline.forgetRun(ragConfigId, ranWith, source, runId);
+            boolean removed = outcome == IngestionPipeline.ForgetOutcome.REMOVED;
+            if (outcome == IngestionPipeline.ForgetOutcome.FAILED) {
+                boolean shared = history == History.ANOTHER_RUN && replacedBy != null
+                        && Objects.equals(KnowledgeBaseStorage.locationKey(ragConfigId, ranWith),
+                                KnowledgeBaseStorage.locationKey(ragConfigId, replacedBy));
+                if (shared) {
+                    oweRunRemoval(ragConfigId, source, runId);
+                    return;
+                }
+                if (recordPendingCleanup(ragConfigId, ranWith, source, false, null)) {
+                    LOGGER.warnf("Source '%s' of knowledge base %s: what run %s wrote could not be removed yet; the removal is "
+                            + "recorded and retried on the knowledge base's next update or run, and at startup",
+                            LogSanitizer.sanitize(source.getName()), LogSanitizer.sanitize(ragConfigId),
+                            LogSanitizer.sanitize(runId));
+                    return;
+                }
+            }
             if (history == History.NO_RUNS) {
                 if (removed) {
                     // Takes the claim's own row with it, which is what releases the claim.
@@ -565,9 +614,8 @@ public class RagSourceIngestionService {
                         LogSanitizer.sanitize(source.getName()), LogSanitizer.sanitize(ragConfigId),
                         LogSanitizer.sanitize(runId));
             } else {
-                // Nothing records the delete as owed: the source belongs to the newer
-                // run now, and the orphan sweep only reaches these chunks if a later run
-                // starts from cleared state. Say so, rather than report a cleanup.
+                // The store cannot delete by metadata, or the removal could not be recorded:
+                // say so, rather than report a cleanup.
                 LOGGER.errorf("Source '%s' of knowledge base %s has been run again since it changed, and what run %s "
                         + "wrote could NOT be removed: those chunks stay retrievable until the source's state is purged "
                         + "(DELETE /ragstore/rags/{id}/sources/{sourceId}/documents) and later complete runs sweep "
@@ -1280,7 +1328,7 @@ public class RagSourceIngestionService {
             return IngestionReport.failed(null, source.effectiveId(), e.getMessage());
         }
         String sourceKey = IngestionPipeline.stateKey(ragConfigId, source);
-        if (stateStore.workCounts(sourceKey, Instant.now()).outstanding() == 0) {
+        if (stateStore.workCounts(sourceKey, Instant.now()).outstanding() == 0 && stateStore.owedRemovals(sourceKey).isEmpty()) {
             return IngestionReport.skipped(source.effectiveId(), "Nothing is queued for this source");
         }
         var heldUntil = pipeline.throttledUntil(ragConfigId, source);
@@ -1727,6 +1775,46 @@ public class RagSourceIngestionService {
     }
 
     /**
+     * Records the removals an update is about to owe, before it is stored.
+     *
+     * <p>
+     * From the moment the update is stored, a run of a source that replaced a
+     * removed one can start. While the removal is on record such a run is refused,
+     * so it cannot write what the removal, which matches by the source's key, would
+     * take. And a server that stops between storing the update and the removal
+     * leaves the record behind for a later retry.
+     *
+     * <p>
+     * When the update is not stored after all the record is left: the source is
+     * still there, and a later retry drops it.
+     *
+     * @return what was recorded, for {@link #discardRemovedSources}; a removal that
+     *         could not be recorded is missing and handled without a record
+     */
+    public List<PendingCleanup> announceRemovals(String ragConfigId, RagConfiguration previous, RagConfiguration updated) {
+        List<PendingCleanup> announced = new ArrayList<>();
+        for (IngestionSource source : sourcesToDiscard(previous, updated)) {
+            storePendingCleanup(ragConfigId, previous, source, false, null, ANNOUNCED).ifPresent(announced::add);
+        }
+        return announced;
+    }
+
+    /** {@link PendingCleanup#attempts} of a removal nothing has attempted yet. */
+    private static final int ANNOUNCED = -1;
+
+    /** How long an announced removal is left to the update that announced it. */
+    private static final Duration ANNOUNCEMENT_GRACE = Duration.ofMinutes(1);
+
+    /**
+     * Whether the update that announced a removal may not be stored yet. A retry
+     * would find the source still there and drop the record.
+     */
+    private static boolean justAnnounced(PendingCleanup cleanup) {
+        return cleanup.attempts() == ANNOUNCED && cleanup.recordedAt() != null
+                && Instant.now().isBefore(cleanup.recordedAt().plus(ANNOUNCEMENT_GRACE));
+    }
+
+    /**
      * The sources of {@code previous} that {@code updated} removes or changes in
      * kind.
      */
@@ -1773,8 +1861,15 @@ public class RagSourceIngestionService {
      * takes its running row, so the run stops before its next embedding, and what
      * it wrote in between is removed once it has stopped — see
      * {@link #cleanUpAfterRun}.
+     *
+     * <p>
+     * A removal {@linkplain #announceRemovals announced} before the update was
+     * stored is settled like any owed one: under the source's claim, against the
+     * configuration as it is by then, so it cannot take what a source re-added in
+     * between has written.
      */
-    public void discardRemovedSources(String ragConfigId, RagConfiguration previous, RagConfiguration updated) {
+    public void discardRemovedSources(String ragConfigId, RagConfiguration previous, RagConfiguration updated,
+                                      List<PendingCleanup> announced) {
         // Before this update's own removals, so one refused just now is not retried in
         // the same breath.
         retryPendingCleanups(ragConfigId);
@@ -1785,7 +1880,51 @@ public class RagSourceIngestionService {
                     LogSanitizer.sanitize(ragConfigId),
                     now == null ? "was removed" : "changed type",
                     source.isUpload() ? ", and its uploaded files," : "");
+            String prefix = IngestionPipeline.stateKey(ragConfigId, source) + "@";
+            PendingCleanup recorded = announced.stream().filter(cleanup -> cleanup.cleanupKey().startsWith(prefix)).findFirst().orElse(null);
+            if (recorded != null && settleAnnounced(ragConfigId, recorded, source)) {
+                continue;
+            }
             discardSourceContent(ragConfigId, previous, source);
+            IngestionSource identity = recorded == null ? null : readSource(recorded);
+            if (identity != null && identity.sameTypeAs(source)) {
+                // Done, or found impossible at a store that cannot delete. A removal that
+                // failed was recorded anew, and this leaves that record alone. (An earlier
+                // source of the other kind may still owe its files on this one.)
+                clearPendingCleanup(recorded);
+            }
+        }
+    }
+
+    /**
+     * Settles a removal its update announced, now that the update is stored.
+     *
+     * @return whether nothing is left to do here: it is settled, or the source is
+     *         part of the knowledge base again, whose runs a direct removal would
+     *         not be safe from; a later retry settles the record then
+     */
+    private boolean settleAnnounced(String ragConfigId, PendingCleanup recorded, IngestionSource source) {
+        try {
+            // A run still working for the removed source holds the claim. It is stopped, as
+            // purging its state would, and what it writes until it notices is taken back
+            // when it ends (cleanUpAfterRun).
+            stateStore.activeRun(IngestionPipeline.stateKey(ragConfigId, source))
+                    .ifPresent(run -> stateStore.finishRun(new IngestionRun(run.runId(), run.sourceId(), IngestionRun.Status.CANCELLED,
+                            null, Instant.now(), run.documentsSeen(), run.documentsIngested(), run.documentsUnchanged(),
+                            run.documentsFailed(), run.documentsTombstoned(), run.segmentsStored(), run.costUsd(),
+                            "Stopped because its source was removed or changed type", run.documentsSkipped(),
+                            WebCrawler.StopReason.CANCELLED.name(), run.trigger())));
+            settleOwed(recorded);
+            if (stillRecorded(recorded).isEmpty()) {
+                return true;
+            }
+            RagConfiguration current = currentKnowledgeBase(ragConfigId).orElse(null);
+            IngestionSource now = current == null ? null : current.findSource(sourceIdOf(source));
+            return now != null && now.sameTypeAs(source);
+        } catch (RuntimeException e) {
+            LOGGER.warnf(e, "Could not settle the removal of source %s of knowledge base %s; it stays owed",
+                    LogSanitizer.sanitize(source.getName()), LogSanitizer.sanitize(ragConfigId));
+            return true;
         }
     }
 
@@ -1901,6 +2040,12 @@ public class RagSourceIngestionService {
      */
     private boolean recordPendingCleanup(String ragConfigId, RagConfiguration knowledgeBase, IngestionSource source,
                                          boolean vectorsRemoved, String addressedDestination) {
+        return storePendingCleanup(ragConfigId, knowledgeBase, source, vectorsRemoved, addressedDestination, 0).isPresent();
+    }
+
+    /** {@link #recordPendingCleanup}, returning the record. */
+    private Optional<PendingCleanup> storePendingCleanup(String ragConfigId, RagConfiguration knowledgeBase, IngestionSource source,
+                                                         boolean vectorsRemoved, String addressedDestination, int attempts) {
         try {
             String destination;
             try {
@@ -1957,15 +2102,16 @@ public class RagSourceIngestionService {
                     owedGeneration = earlier.get().stateGeneration();
                 }
             }
-            stateStore.recordPendingCleanup(new PendingCleanup(key,
+            PendingCleanup owed = new PendingCleanup(key,
                     ragConfigId, jsonSerialization.serialize(remaining ? filesOnlyTarget(knowledgeBase) : deletionTarget(knowledgeBase)),
-                    jsonSerialization.serialize(identity), Instant.now(), destination, 0, null, remaining,
-                    UUID.randomUUID().toString(), owedGeneration));
-            return true;
+                    jsonSerialization.serialize(identity), Instant.now(), destination, attempts, null, remaining,
+                    UUID.randomUUID().toString(), owedGeneration);
+            stateStore.recordPendingCleanup(owed);
+            return Optional.of(owed);
         } catch (IOException | RuntimeException e) {
             LOGGER.errorf(e, "Could not record the refused removal of source %s of knowledge base %s for a retry",
                     LogSanitizer.sanitize(source.getName()), LogSanitizer.sanitize(ragConfigId));
-            return false;
+            return Optional.empty();
         }
     }
 
@@ -2105,6 +2251,12 @@ public class RagSourceIngestionService {
      * moves the startup sweep past it.
      */
     private void retryPendingCleanup(PendingCleanup recorded) {
+        if (!justAnnounced(recorded)) {
+            settleOwed(recorded);
+        }
+    }
+
+    private void settleOwed(PendingCleanup recorded) {
         String ragConfigId = recorded.ragConfigId();
         RagConfiguration target;
         IngestionSource source;

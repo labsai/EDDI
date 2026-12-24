@@ -29,6 +29,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -77,7 +78,7 @@ class RestRagStoreSourceIdentityTest {
             // What the cleanup is handed decides what is deleted: a stored source the
             // new body does not contain loses its vectors, its state and its files.
             var updated = ArgumentCaptor.forClass(RagConfiguration.class);
-            verify(sourceIngestionService).discardRemovedSources(eq(KB_ID), any(RagConfiguration.class), updated.capture());
+            verify(sourceIngestionService).discardRemovedSources(eq(KB_ID), any(RagConfiguration.class), updated.capture(), any());
             assertNotNull(updated.getValue().findSource(STORED_ID),
                     "the stored source must still be found in the new body, or its uploaded files are deleted");
         }
@@ -90,6 +91,20 @@ class RestRagStoreSourceIdentityTest {
             restRagStore.updateRag(KB_ID, 1, knowledgeBase(web("id-from-the-archive", "docs")));
 
             assertEquals(STORED_ID, written().getSources().get(0).getId());
+        }
+
+        @Test
+        @DisplayName("removals are on record before the update that causes them is stored")
+        void removalsAreAnnouncedBeforeTheWrite() throws Exception {
+            when(ragStore.read(eq(KB_ID), anyInt())).thenReturn(knowledgeBase(web(STORED_ID, "docs")));
+
+            restRagStore.updateRag(KB_ID, 1, knowledgeBase(web(null, "blog")));
+
+            var order = inOrder(sourceIngestionService, ragStore);
+            order.verify(sourceIngestionService).requireRemovalAuthorized(any(), any());
+            order.verify(sourceIngestionService).announceRemovals(eq(KB_ID), any(), any());
+            order.verify(ragStore).update(eq(KB_ID), anyInt(), any(RagConfiguration.class));
+            order.verify(sourceIngestionService).discardRemovedSources(eq(KB_ID), any(), any(), any());
         }
 
         @Test
@@ -114,7 +129,7 @@ class RestRagStoreSourceIdentityTest {
             assertNotNull(id);
             assertNotEquals(STORED_ID, id);
             var updated = ArgumentCaptor.forClass(RagConfiguration.class);
-            verify(sourceIngestionService).discardRemovedSources(eq(KB_ID), any(RagConfiguration.class), updated.capture());
+            verify(sourceIngestionService).discardRemovedSources(eq(KB_ID), any(RagConfiguration.class), updated.capture(), any());
             assertNull(updated.getValue().findSource(STORED_ID), "a source the body no longer has is still removed");
         }
     }

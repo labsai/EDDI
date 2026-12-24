@@ -2056,7 +2056,7 @@ class IngestionPipelineTest {
             // By the file's own id, which is what the vectors are keyed by — the
             // display name is not an identity.
             var removed = pipeline.forgetDocument(KB_RESOURCE_ID, knowledgeBase(), uploadSource(),
-                    stored.fileId());
+                    stored.fileId(), pipeline.claimForMaintenance(KB_RESOURCE_ID, uploadSource()).orElseThrow());
 
             assertEquals(IngestionPipeline.ForgetOutcome.REMOVED, removed);
             // Deferring this to the next run means a source with no cron keeps
@@ -2134,7 +2134,8 @@ class IngestionPipelineTest {
 
             // Thrown, not FAILED: the REST caller answers with the refusal's own status.
             assertThrows(SecretResolver.SecretNotGrantedException.class,
-                    () -> pipeline.forgetDocument(KB_RESOURCE_ID, knowledgeBase(), uploadSource(), stored.fileId()));
+                    () -> pipeline.forgetDocument(KB_RESOURCE_ID, knowledgeBase(), uploadSource(), stored.fileId(),
+                            pipeline.claimForMaintenance(KB_RESOURCE_ID, uploadSource()).orElseThrow()));
             assertFalse(stateStore.lookup(SOURCE_KEY, stored.fileId()).orElseThrow().tombstoned(),
                     "nothing was removed, so the document must not read as deleted");
             assertFalse(embeddingStore.segments().isEmpty());
@@ -2458,7 +2459,8 @@ class IngestionPipelineTest {
                     .thenThrow(new IllegalStateException("connection refused"));
 
             assertEquals(IngestionPipeline.ForgetOutcome.FAILED,
-                    pipeline.forgetDocument(KB_RESOURCE_ID, knowledgeBase(), uploadSource(), stored.fileId()));
+                    pipeline.forgetDocument(KB_RESOURCE_ID, knowledgeBase(), uploadSource(), stored.fileId(),
+                            pipeline.claimForMaintenance(KB_RESOURCE_ID, uploadSource()).orElseThrow()));
             assertFalse(stateStore.lookup(SOURCE_KEY, stored.fileId()).orElseThrow().tombstoned());
         }
 
@@ -2469,8 +2471,10 @@ class IngestionPipelineTest {
             when(storeFactory.getOrCreate(anyString(), any(RagConfiguration.class), any())).thenReturn(embeddingStore);
             when(storeFactory.getOrCreateForIngestion(anyString(), any(RagConfiguration.class), any())).thenReturn(embeddingStore);
 
-            var removed = uploadPipeline()
-                    .forgetDocument(KB_RESOURCE_ID, knowledgeBase(), uploadSource(), "secret.md");
+            var pipeline = uploadPipeline();
+            var removed = pipeline
+                    .forgetDocument(KB_RESOURCE_ID, knowledgeBase(), uploadSource(), "secret.md",
+                            pipeline.claimForMaintenance(KB_RESOURCE_ID, uploadSource()).orElseThrow());
 
             assertEquals(IngestionPipeline.ForgetOutcome.UNSUPPORTED, removed,
                     "the caller has to be able to tell the operator the chunks are still there");

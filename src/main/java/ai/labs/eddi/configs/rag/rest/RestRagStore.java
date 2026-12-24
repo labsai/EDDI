@@ -23,6 +23,7 @@ import ai.labs.eddi.configs.schema.IJsonSchemaCreator;
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.configs.workflows.IWorkflowStore;
 import ai.labs.eddi.datastore.IResourceStore.IResourceId;
+import ai.labs.eddi.modules.ingestion.IIngestionStateStore.PendingCleanup;
 import ai.labs.eddi.modules.ingestion.IngestionBudgets;
 import ai.labs.eddi.modules.ingestion.RagIngestionSchedules;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService;
@@ -276,12 +277,15 @@ public class RestRagStore implements IRestRagStore {
         // Before the write: a removal whose cleanup the vault grant would refuse is
         // refused here (403), rather than saved with its content left retrievable.
         sourceIngestionService.requireRemovalAuthorized(previous, ragConfiguration);
+        // On record before the write, so that no run of a source that takes a removed
+        // one's place can write what the removal is about to take.
+        List<PendingCleanup> announced = sourceIngestionService.announceRemovals(id, previous, ragConfiguration);
         Response response = restVersionInfo.update(id, version, ragConfiguration);
         releaseSupersededInMemoryStore(id, previous, ragConfiguration);
         forgetIngestionStateOnMove(id, previous, ragConfiguration);
         // Before the schedules, and only once the write succeeded: a source that is
         // gone from the document must not leave its documents answering questions.
-        discardRemovedSources(id, previous, ragConfiguration);
+        discardRemovedSources(id, previous, ragConfiguration, announced);
         syncIngestionSchedules(response, id, ragConfiguration, previousSourceIds);
         return withEmbeddingSpaceWarning(response, id, previous, ragConfiguration);
     }
@@ -451,9 +455,9 @@ public class RestRagStore implements IRestRagStore {
      * has to be visible — what is left behind is content the operator believes is
      * gone.
      */
-    private void discardRemovedSources(String id, RagConfiguration previous, RagConfiguration updated) {
+    private void discardRemovedSources(String id, RagConfiguration previous, RagConfiguration updated, List<PendingCleanup> announced) {
         try {
-            sourceIngestionService.discardRemovedSources(id, previous, updated);
+            sourceIngestionService.discardRemovedSources(id, previous, updated, announced);
         } catch (RuntimeException e) {
             LOGGER.errorf(e, "Could not remove what the sources dropped from knowledge base %s had ingested; "
                     + "their chunks stay retrievable and nothing lists them", LogSanitizer.sanitize(id));

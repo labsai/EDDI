@@ -13,6 +13,8 @@ import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.modules.ingestion.IIngestionStateStore.IngestionRun;
+import ai.labs.eddi.modules.ingestion.IIngestionStateStore.OwedRemoval;
+import ai.labs.eddi.modules.ingestion.IIngestionStateStore.PendingCleanup;
 import ai.labs.eddi.modules.ingestion.IngestionPipeline.IngestionReport;
 import ai.labs.eddi.modules.ingestion.IngestionPipeline.Mode;
 import ai.labs.eddi.modules.ingestion.connector.Coverage;
@@ -56,10 +58,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.function.Consumer;
-import java.util.logging.Handler;
-import java.util.logging.Level;
-import java.util.logging.LogRecord;
-import java.util.logging.Logger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -269,7 +267,7 @@ class RagSourceTypeChangeCleanupTest {
         chunkWrittenBy(oldRun, "https://example.com/before");
         stateStore.recordIngested(key(), "https://example.com/before", "h0", null, null, oldRun);
 
-        service.discardRemovedSources(KB_ID, knowledgeBase(oldTypeSource()), knowledgeBase(newTypeSource()));
+        service.discardRemovedSources(KB_ID, knowledgeBase(oldTypeSource()), knowledgeBase(newTypeSource()), List.of());
 
         chunkWrittenBy(oldRun, "https://example.com/late");
         stateStore.recordIngested(key(), "https://example.com/late", "h1", null, null, oldRun);
@@ -413,7 +411,7 @@ class RagSourceTypeChangeCleanupTest {
         embeddingStore.beforeRemove = () -> {
             throw new IllegalStateException("vector store is unwell");
         };
-        service.discardRemovedSources(KB_ID, knowledgeBase(oldTypeSource()), knowledgeBase(newTypeSource()));
+        service.discardRemovedSources(KB_ID, knowledgeBase(oldTypeSource()), knowledgeBase(newTypeSource()), List.of());
         embeddingStore.beforeRemove = () -> {
         };
         stateStore.finishRun(new IngestionRun(oldRun, key(), IngestionRun.Status.COMPLETED, null, null,
@@ -463,46 +461,128 @@ class RagSourceTypeChangeCleanupTest {
     }
 
     @Test
-    @DisplayName("a run-scoped delete that fails while another run holds the source is reported as an error, not a cleanup")
-    void aFailedRunScopedDeleteIsNotReportedAsDone() {
+    @DisplayName("a run-scoped delete that fails while another run holds the source is owed, and the source's next run does it")
+    void aFailedRunScopedDeleteIsOwed() {
         String oldRun = oldRunOutlivesTheSave();
         runNewType(context -> context.accept(WorkItem.prefetched(document("file-1"), context.partition())));
         embeddingStore.beforeRemove = () -> {
             throw new IllegalStateException("vector store is unwell");
         };
-        List<LogRecord> records = new ArrayList<>();
-        Handler handler = new Handler() {
-            @Override
-            public void publish(LogRecord record) {
-                records.add(record);
-            }
 
-            @Override
-            public void flush() {
-            }
-
-            @Override
-            public void close() {
-            }
-        };
-        Logger logger = Logger.getLogger(RagSourceIngestionService.class.getName());
-        Level previousLevel = logger.getLevel();
-        logger.setLevel(Level.ALL);
-        logger.addHandler(handler);
-        try {
-            service.cleanUpAfterRun(KB_ID, knowledgeBase(oldTypeSource()), oldTypeSource(), oldRun);
-        } finally {
-            logger.removeHandler(handler);
-            logger.setLevel(previousLevel);
-        }
-        List<String> seen = records.stream().map(record -> record.getLevel() + " " + record.getMessage()).toList();
+        service.cleanUpAfterRun(KB_ID, knowledgeBase(oldTypeSource()), oldTypeSource(), oldRun);
 
         assertEquals(1, chunks.segmentsOf("https://example.com/late").size(), "the delete failed");
-        assertTrue(records.stream().noneMatch(record -> String.valueOf(record.getMessage()).contains("removed only")),
-                "no record claims the cleanup happened: " + seen);
-        assertTrue(records.stream().anyMatch(record -> record.getLevel().intValue() >= Level.SEVERE.intValue()
-                && String.valueOf(record.getMessage()).contains("could NOT be removed")), String.valueOf(seen));
+        assertEquals(List.of(OwedRemoval.run(oldRun)), stateStore.owedRemovals(key()));
         assertTrue(stateStore.activeRun(key()).isEmpty(), "the claim is still released");
+
+        embeddingStore.beforeRemove = () -> {
+        };
+        runNewType(context -> context.accept(WorkItem.prefetched(document("file-1"), context.partition())));
+
+        assertTrue(chunks.segmentsOf("https://example.com/late").isEmpty());
+        assertEquals(1, chunks.segmentsOf("file-1").size());
+        assertEquals(List.of(), stateStore.owedRemovals(key()));
+    }
+
+    @Test
+    @DisplayName("what a run of a removed source left, and could not be deleted, is owed like any removed source's content")
+    void aFailedDeleteOfARemovedSourceIsOwed() throws Exception {
+        when(ragStore.read(KB_ID, 2)).thenReturn(emptyKnowledgeBase());
+        String oldRun = stateStore.startRun(key()).orElseThrow();
+        service.discardRemovedSources(KB_ID, knowledgeBase(oldTypeSource()), emptyKnowledgeBase(), List.of());
+        chunkWrittenBy(oldRun, "https://example.com/late");
+        embeddingStore.beforeRemove = () -> {
+            throw new IllegalStateException("vector store is unwell");
+        };
+
+        service.cleanUpAfterRun(KB_ID, knowledgeBase(oldTypeSource()), oldTypeSource(), oldRun);
+        assertEquals(1, stateStore.pendingCleanups(KB_ID).size());
+
+        embeddingStore.beforeRemove = () -> {
+        };
+        service.discardRemovedSources(KB_ID, emptyKnowledgeBase(), emptyKnowledgeBase(), List.of());
+
+        assertTrue(chunks.segmentsOf("https://example.com/late").isEmpty());
+        assertTrue(stateStore.pendingCleanups(KB_ID).isEmpty());
+    }
+
+    // === a removal announced before its update is stored ===
+
+    private static RagConfiguration emptyKnowledgeBase() {
+        RagConfiguration empty = knowledgeBase(oldTypeSource());
+        empty.setSources(List.of());
+        return empty;
+    }
+
+    @Test
+    @DisplayName("between the update and the removal, no run of the source that took the place can write")
+    void theReplacementWaitsForTheRemoval() {
+        String oldRun = stateStore.startRun(key()).orElseThrow();
+        chunkWrittenBy(oldRun, "https://example.com/before");
+        List<PendingCleanup> announced = service.announceRemovals(KB_ID, knowledgeBase(oldTypeSource()), knowledgeBase(newTypeSource()));
+        assertEquals(1, announced.size());
+
+        assertThrows(SourceCleanupPendingException.class, () -> service.requireNoConflictAt(KB_ID, newTypeSource(),
+                announced.getFirst().destination()));
+        service.discardRemovedSources(KB_ID, knowledgeBase(oldTypeSource()), knowledgeBase(newTypeSource()), announced);
+
+        assertTrue(chunks.segmentsOf("https://example.com/before").isEmpty());
+        assertTrue(stateStore.pendingCleanups(KB_ID).isEmpty());
+        assertTrue(stateStore.activeRun(key()).isEmpty(), "the removed source's run is stopped");
+        service.requireNoConflictAt(KB_ID, newTypeSource(), announced.getFirst().destination());
+    }
+
+    @Test
+    @DisplayName("a source added back before its removal got to run keeps what it has written since")
+    void aSourceAddedBackKeepsItsContent() throws Exception {
+        List<PendingCleanup> announced = service.announceRemovals(KB_ID, knowledgeBase(oldTypeSource()), emptyKnowledgeBase());
+        when(ragStore.read(KB_ID, 2)).thenReturn(knowledgeBase(oldTypeSource()));
+        String newRun = stateStore.startRun(key()).orElseThrow();
+        chunkWrittenBy(newRun, "https://example.com/new");
+
+        service.discardRemovedSources(KB_ID, knowledgeBase(oldTypeSource()), emptyKnowledgeBase(), announced);
+
+        assertEquals(1, chunks.segmentsOf("https://example.com/new").size());
+        assertTrue(stateStore.pendingCleanups(KB_ID).isEmpty(), "handed over to the source that is back");
+    }
+
+    @Test
+    @DisplayName("a retry that comes before the update is stored leaves the announcement alone")
+    void anAnnouncementOutlivesAnEarlyRetry() throws Exception {
+        List<PendingCleanup> announced = service.announceRemovals(KB_ID, knowledgeBase(oldTypeSource()), emptyKnowledgeBase());
+        when(ragStore.read(KB_ID, 2)).thenReturn(knowledgeBase(oldTypeSource()));
+        service.discardRemovedSources(KB_ID, knowledgeBase(oldTypeSource()), knowledgeBase(oldTypeSource()), List.of());
+        assertEquals(announced, stateStore.pendingCleanups(KB_ID));
+
+        chunkWrittenBy("run-1", "https://example.com/before");
+        when(ragStore.read(KB_ID, 2)).thenReturn(emptyKnowledgeBase());
+        service.discardRemovedSources(KB_ID, knowledgeBase(oldTypeSource()), emptyKnowledgeBase(), announced);
+
+        assertTrue(chunks.segmentsOf("https://example.com/before").isEmpty());
+    }
+
+    @Test
+    @DisplayName("an announced removal at a store that cannot delete is not owed for ever")
+    void anAnnouncedRemovalAtAStoreThatCannotDeleteIsFinal() throws Exception {
+        when(ragStore.read(KB_ID, 2)).thenReturn(emptyKnowledgeBase());
+        chunks.withoutRemovalSupport();
+        List<PendingCleanup> announced = service.announceRemovals(KB_ID, knowledgeBase(oldTypeSource()), emptyKnowledgeBase());
+
+        service.discardRemovedSources(KB_ID, knowledgeBase(oldTypeSource()), emptyKnowledgeBase(), announced);
+
+        assertTrue(stateStore.pendingCleanups(KB_ID).isEmpty());
+    }
+
+    @Test
+    @DisplayName("an announced removal that fails stays owed")
+    void anAnnouncedRemovalThatFailsStaysOwed() throws Exception {
+        when(ragStore.read(KB_ID, 2)).thenReturn(emptyKnowledgeBase());
+        chunks.withFailingRemoval();
+        List<PendingCleanup> announced = service.announceRemovals(KB_ID, knowledgeBase(oldTypeSource()), emptyKnowledgeBase());
+
+        service.discardRemovedSources(KB_ID, knowledgeBase(oldTypeSource()), emptyKnowledgeBase(), announced);
+
+        assertEquals(1, stateStore.pendingCleanups(KB_ID).size());
     }
 
     private static IResourceStore.IResourceId resourceId(int version) {

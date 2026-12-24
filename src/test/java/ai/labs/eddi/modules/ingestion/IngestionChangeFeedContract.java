@@ -190,7 +190,7 @@ public interface IngestionChangeFeedContract {
         String run = openRun(FEED_SOURCE);
         store().recordIngested(FEED_SOURCE, "doc-gone", "hash", null, null, run, null);
         store().recordFolderChain(FEED_SOURCE, "doc-gone", run, "/1sales/");
-        store().markTombstoned(FEED_SOURCE, List.of("doc-gone"));
+        store().markTombstoned(FEED_SOURCE, run, List.of("doc-gone"));
         store().enqueueWork(FEED_SOURCE, run, List.of(upsert("doc-new", "v1", "/1sales/")), now());
 
         assertEquals(List.of("doc-new"), under(FEED_SOURCE, "1sales"),
@@ -278,7 +278,7 @@ public interface IngestionChangeFeedContract {
         String run = openRun(FEED_SOURCE);
         store().recordIngested(FEED_SOURCE, "doc-a", "hash", null, null, run, null);
         assertTrue(store().lookup(FEED_SOURCE, "doc-a").orElseThrow().holdsAnything());
-        store().markTombstoned(FEED_SOURCE, List.of("doc-a"));
+        store().markTombstoned(FEED_SOURCE, run, List.of("doc-a"));
         assertFalse(store().lookup(FEED_SOURCE, "doc-a").orElseThrow().holdsAnything());
     }
 

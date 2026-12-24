@@ -1068,8 +1068,10 @@ scope lists — the whole source, once. Only that run's chunks go: chunks that *
 for files the new scope no longer lists stay retrievable until reconciliation removes them (see
 *Known limits* under Google Drive). The cleanup can also fail. If the content hashes cannot be
 forgotten, the run's chunks are deliberately kept, since removing them under rows that still call
-their documents unchanged would leave files the new scope lists out of the store. If the delete
-itself fails, the run's chunks stay retrievable. Either failure is logged as an error naming the run.
+their documents unchanged would leave files the new scope lists out of the store; that is logged as an
+error naming the run. If the delete itself fails, it is recorded with the source as owed, and the
+source's next run removes the chunks before it does anything else. A source without a `cron` is woken
+for it about an hour later.
 In-place title and link updates the run made to chunks of **earlier** runs are not undone either:
 those chunks keep the old scope's citation until they are embedded again or reconciled away.
 
@@ -1148,7 +1150,10 @@ inside a connection string as well, is not a move and keeps the state. Documents
 `sources[]`, changing its `type`, or deleting the last version of the knowledge base removes its chunks
 from the vector store and forgets its state — for a crawl as much as for uploaded files. A crawl used
 to be skipped on the theory that its documents come back on the next run; a removed source has no next
-run, so its chunks stayed retrievable with nothing left to list or delete them. An update whose
+run, so its chunks stayed retrievable with nothing left to list or delete them. The removal is on
+record before the update is stored, so a server that stops in between does not lose it, and a source
+that takes the removed one's place cannot run until it is done. A run still working for the removed
+source is stopped. An update whose
 removal the vault grant on the store's credential would refuse is refused itself (`403`). If the grant
 is narrowed between that check and the cleanup, the update is saved, the source's chunks (and an
 upload source's files) stay, and the removal is recorded: it is retried on the knowledge base's next
@@ -1844,8 +1849,8 @@ So a Drive source reads Drive's change feed between full listings:
    moved to another drive, moved out of the folders, into an excluded subtree, or renamed into an
    excluded pattern is queued as a **deletion** — only if the source holds anything for it; a file it
    never had is ignored. The drain removes a deletion's vectors, then tombstones it; a deletion whose
-   removal fails is retried like any failed document, never dropped, and a later complete listing does
-   not withdraw it. The one exception is an image queued for removal only because the source stopped
+   removal fails is [retried until it succeeds](#removals-that-fail-or-come-late), and a later complete
+   listing does not withdraw it. The one exception is an image queued for removal only because the source stopped
    reading images: that removal is dropped when the source reads images again. A row already gone, with nothing queued, gets no second deletion. The drain takes
    queued deletions before anything else, and applies them even when a cost ceiling, the segment budget
    or a throttle has stopped the run's embedding.
@@ -1959,16 +1964,15 @@ explanation.
 **Known limits.**
 
 - **A source changed while it ran, and run again before the old run ended.** The old run's cleanup
-  then removes only the chunks it wrote itself. If that delete fails, the failure is logged as an
-  error naming the run, and nothing records the delete as owed: those chunks stay retrievable until
-  the source's state is purged and later complete runs sweep them (*A purge forgets what a source ingested*, under [Ingestion Sources](#ingestion-sources)).
+  then removes only the chunks it wrote itself. If that delete fails, those chunks stay retrievable
+  until the source's next run, which [removes them](#removals-that-fail-or-come-late).
 - **A scope narrowed or redirected while a run is in flight.** The save does not stop the run: until
   it ends it lists the old scope, and what it publishes is retrievable. `timeBudgetMinutes` is not a
   hard stop here: the run checks its deadline between steps, so a Drive request or an embedding
   call already under way when the budget runs out finishes first, and the old scope stays active a
   little past the budget. Its cleanup then removes the chunks it wrote and the next run embeds the
   source again (*A run that loses its source stops*, under [Ingestion Sources](#ingestion-sources));
-  if that cleanup fails, they stay retrievable and the error is logged. Files that **earlier** runs
+  if that cleanup fails, they stay retrievable until the next run removes them. Files that **earlier** runs
   ingested from the part of the scope that was removed leave at the next complete listing, as for any
   scope change (see [Scoping by folder](#scoping-by-folder)), not after `tombstoneAfterMissedRuns`
   runs; until a run completes its listing they stay stored. A purge
@@ -2221,7 +2225,8 @@ Existing rows read as having no work; the columns are added on startup.
   nothing is removed. A budget stop leaves the rest due for the next run. Only a real failure (a 5xx, a
   timeout, a document that would not embed) counts an attempt, with a backoff of one minute doubling up
   to an hour; after `eddi.rag.ingestion.work.max-attempts` (default 5) the document is **failed for
-  good** until its version changes or **Retry failed** queues it again. A file that has no text is a
+  good** until its version changes or **Retry failed** queues it again. A queued deletion is never
+  given up: past those attempts it is tried once a day. A file that has no text is a
   verdict, not a failure, and is not retried.
 - **Continuations drain the rest.** When a run ends with work left, it arms the source's one-shot
   **continuation** schedule, `rag-ingestion-cont:{ragConfigId}:{sourceId}`, for when the next document
@@ -2241,6 +2246,33 @@ Existing rows read as having no work; the columns are added on startup.
 `eddi.rag.ingestion.work.claim-batch` (default 20) sets how many documents a drain claims at a time.
 The Manager shows the table under the source's run controls, with **Retry failed** when something has
 failed for good.
+
+#### Removals that fail or come late
+
+A document leaves the knowledge base when it is gone from the source, has no text any more, can no
+longer be read, or is an image the source no longer indexes. In each case its chunks are deleted from
+the vector store first, and it is marked gone after that.
+
+- **A delete that fails is queued** in the work table as a deletion. It is retried with the usual
+  backoff, by a continuation when the source has no `cron`, until it succeeds or the source reports the
+  document again. The document stays retrievable, and is not reported as removed, until then.
+- **What cannot be queued is recorded with the source**: a deletion whose work-table row could not be
+  written, and the chunks of a run that ended after its source had changed. The next run, a
+  continuation included, takes care of these first, so a change queued before a deletion is not
+  indexed after it. A source can owe up to 1,000 of them (`rag_ingestion_owed_removals` on PostgreSQL,
+  the source's row on MongoDB). Past that, or when the record cannot be written either, the next
+  listing has to report the deletion again, and no continuation runs before it.
+- **A late delete spares a newer version.** Each document's row lists the runs that wrote its chunks,
+  and a delete names those runs. If a server hangs in a delete, loses the source to another run, and
+  the delete then goes through, the chunks the other run has published are not matched, and the
+  document is not marked gone.
+- **Rows from before that list was kept** have none until the document is embedded again, and neither
+  has a document that a node of an earlier release embeds during a rolling upgrade. Their chunks are
+  deleted by document id, as before. If another run turns out to have taken over by then, the source's
+  documents are embedded again by its next run, so nothing stays missing. The same holds for the sweep
+  that follows a purge, which cannot name the runs it removes.
+- **A store that cannot delete by metadata** keeps the chunks. The run reports it
+  (`replaceUnsupported`) and nothing is retried.
 
 #### When the embedding provider throttles
 

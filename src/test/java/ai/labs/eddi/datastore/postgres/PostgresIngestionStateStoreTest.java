@@ -60,7 +60,7 @@ class PostgresIngestionStateStoreTest extends PostgresTestBase
     @BeforeEach
     void clean() throws Exception {
         truncateTables(dataSource, "rag_ingestion_documents", "rag_ingestion_runs", "rag_ingestion_sources", "rag_ingestion_pending_cleanups",
-                "rag_ingestion_cursors", "rag_ingestion_spend");
+                "rag_ingestion_cursors", "rag_ingestion_owed_removals", "rag_ingestion_spend");
     }
 
     @Override
@@ -186,6 +186,19 @@ class PostgresIngestionStateStoreTest extends PostgresTestBase
             statement.executeUpdate();
         } catch (SQLException e) {
             throw new IllegalStateException("could not set the claimer", e);
+        }
+    }
+
+    @Override
+    public void ingestedByAnEarlierRelease(String sourceId, String documentId) {
+        String sql = "UPDATE rag_ingestion_documents SET last_ingested_at = last_ingested_at + INTERVAL '5 seconds' "
+                + "WHERE source_id = ? AND document_id = ?";
+        try (Connection connection = dataSource.getConnection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, sourceId);
+            statement.setString(2, documentId);
+            statement.executeUpdate();
+        } catch (SQLException e) {
+            throw new IllegalStateException("could not write the document", e);
         }
     }
 

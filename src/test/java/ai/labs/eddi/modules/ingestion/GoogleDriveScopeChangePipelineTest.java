@@ -76,11 +76,11 @@ class GoogleDriveScopeChangePipelineTest {
         drive = new FakeDrive(DRIVE);
         stateStore = new InMemoryIngestionStateStore() {
             @Override
-            public synchronized void markTombstoned(String sourceId, List<String> documentIds) {
+            public synchronized void markTombstoned(String sourceId, String runId, List<String> documentIds) {
                 if (failTombstone) {
                     throw new IllegalStateException("state store is unwell");
                 }
-                super.markTombstoned(sourceId, documentIds);
+                super.markTombstoned(sourceId, runId, documentIds);
             }
         };
         embeddingStore = new RecordingEmbeddingStore();

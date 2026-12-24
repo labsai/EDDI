@@ -761,7 +761,7 @@ public interface IngestionWorkQueueContract {
         String second = openRun("src-removal");
 
         store().recordContentVersion("src-removal", "gone", second, null, null, null);
-        store().markTombstoned("src-removal", List.of("gone"));
+        store().markTombstoned("src-removal", second, List.of("gone"));
         assertTrue(store().cancelWork("src-removal", "gone", second));
 
         var state = store().lookup("src-removal", "gone").orElseThrow();
