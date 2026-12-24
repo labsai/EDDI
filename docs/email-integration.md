@@ -983,6 +983,12 @@ everything the one before it does.
   it fails); rule-driven calls are refused as anywhere else. A cadence added by mail
   therefore runs as a discussion without tools. To let it work with tools, delete it and have a person add it again. An
   action a phase runs on a result a person approved (`onApproved`) still runs.
+  **Cadences and discussions from before this rule have no gate.** The upgrade does not add one: a cadence a mail added
+  on an older version keeps running with tools and without approval, and so does a follow-up to, or a continuation of, a
+  discussion it started. Version 6.7.1 and earlier do not record that a mail was involved, so EDDI cannot find them for you.
+  After the upgrade, go through the cadences of every team that mail can reach. Delete each one that a mail added, or
+  whose author you cannot establish, and have a person add it again if it is still wanted. Close the discussions those
+  cadences started; cancel a paused one first.
   **While servers are updated one by one,** a server from before this rule still fires such a cadence without the gate:
   the stored gate is unknown to it. Switch cadences added by mail off until every server runs the new version, and before
   going back to an older one. A server on 6.3.0 or later refuses to resume a paused discussion that carries the gate: finish

@@ -20,7 +20,8 @@ discussion without a gate and ran its members' calls without any approval.
 - **A stored `none` never replaces a gate the fire already has (`EmailApprovalGate.withGateOf`)** when a schedule fire
   takes over the row it claimed.
 - Docs: `docs/email-integration.md`, `docs/hitl.md`, `docs/metrics.md`, `docs/mcp-server.md`. The first now says which
-  versions refuse a gated discussion and which run it without the gate.
+  versions refuse a gated discussion and which run it without the gate, and that cadences and discussions from before the
+  gate still run without one, with what to do about them.
 - Platform Operator: no change. Its prompt sends email approval questions to the `email-integration` page.
 
 ### Design decisions
@@ -29,6 +30,9 @@ discussion without a gate and ran its members' calls without any approval.
   transcript stays readable; a person cancels the discussion and starts a new one.
 - **Version 11 without a gate goes on.** Builds of `main` since #1773 store normal discussions that way; no release does.
   A gated one stored by such a build that lost its gate before an updated server took it on cannot be told apart.
+- **Data that never had a gate is not covered.** A cadence a mail added before #1773, and its discussions, still run
+  without approval. 6.7.1 and earlier store no mark for them, and later builds store only the mail origin, which a
+  cadence a person made also passes on when it pulls a task a mail filed.
 - **6.2 and earlier are not covered.** They drop the version together with the gate.
 
 ### Tests
