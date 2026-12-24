@@ -92,6 +92,9 @@ public class LexicalDocumentSearch {
     /** The most characters composed as one, and moved past at a snippet's edge. */
     static final int MAX_CLUSTER_CHARS = 32;
 
+    /** U+0300; every character below it stays as it is under NFC. */
+    private static final char FIRST_COMBINING_MARK = 0x0300;
+
     /** Conjoining Hangul vowels and final consonants. */
     private static final int HANGUL_VOWELS_FROM = 0x1160;
     private static final int HANGUL_FINALS_TO = 0x11FF;
@@ -391,7 +394,11 @@ public class LexicalDocumentSearch {
         int start = 0;
         while (start < text.length()) {
             int end = clusterEnd(text, start);
-            String part = end - start == 1 ? null : Normalizer.normalize(text.subSequence(start, end), Form.NFC);
+            // A single character can change under NFC too (U+F900), but none below the
+            // combining marks does.
+            String part = end - start == 1 && text.charAt(start) < FIRST_COMBINING_MARK
+                    ? null
+                    : Normalizer.normalize(text.subSequence(start, end), Form.NFC);
             int length = part == null ? 1 : part.length();
             if (origins.length < composed.length() + length) {
                 origins = Arrays.copyOf(origins, Math.max(origins.length * 2, composed.length() + length));
@@ -566,14 +573,15 @@ public class LexicalDocumentSearch {
         if (from > 0 && Character.isLowSurrogate(text.charAt(from))) {
             from++;
         }
-        if (to < text.length() && to > 0 && Character.isHighSurrogate(text.charAt(to - 1))) {
-            to--;
-        }
         // Neither edge separates a letter from its marks.
         for (int i = 0; from > 0 && from < to && i < MAX_CLUSTER_CHARS && combines(text.charAt(from)); i++) {
             from++;
         }
         for (int i = 0; to < text.length() && to > from && i < MAX_CLUSTER_CHARS && combines(text.charAt(to)); i++) {
+            to--;
+        }
+        // Checked after the marks: stepping off one can stop between a surrogate pair.
+        if (to < text.length() && to > from && Character.isHighSurrogate(text.charAt(to - 1))) {
             to--;
         }
         String cleaned = clean(text.subSequence(from, to));

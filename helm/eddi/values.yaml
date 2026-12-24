@@ -777,7 +777,8 @@ ingress:
   # the controller's 60 s default cuts them off) and, in cluster mode, a second
   # Ingress for /mcp that routes by client address — an MCP session lives on the
   # replica that opened it. Your own annotations win, whatever their value; one set
-  # to null is not rendered. Other controllers need the
+  # to null is not rendered. Except upstream-hash-by on the /mcp Ingress, which
+  # stays on the client address. Other controllers need the
   # equivalent settings by hand: see docs/kubernetes.md.
   nginxDefaults: true
   # The largest request body ingress-nginx lets through, as its proxy-body-size
@@ -786,7 +787,8 @@ ingress:
   # 1 MB refuses ordinary uploads. An annotation on the Ingress beats the
   # controller's ConfigMap: if you raised proxy-body-size there above 60 MB for
   # EDDI, set this to "" (no annotation, the controller's limit applies) or to
-  # your limit, or the chart lowers it. Raise it together with
+  # your limit, or the chart lowers it. A limit below 60 MB that you set there on
+  # purpose is raised the same way, with the same remedy. Raise it together with
   # QUARKUS_HTTP_LIMITS_MAX_BODY_SIZE for large uploads (docs/attachments-guide.md).
   proxyBodySize: 62914560
   readTimeoutSeconds: 300

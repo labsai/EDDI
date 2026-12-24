@@ -626,6 +626,24 @@ class LexicalDocumentSearchTest {
         }
 
         @Test
+        @DisplayName("moving the end off a mark does not split a supplementary character")
+        void wholeSupplementaryCharacters() {
+            String text = "needle " + "x".repeat(231) + "\uD801\uDC00\u0301 tail";
+
+            String snippet = LexicalDocumentSearch.snippet(text, List.of(new int[]{0, 0}));
+
+            assertTrue(snippet.codePoints().noneMatch(cp -> Character.getType(cp) == Character.SURROGATE), snippet);
+            assertTrue(snippet.endsWith("x…"), snippet);
+        }
+
+        @Test
+        @DisplayName("a character NFC replaces on its own reads the same with and without what follows it")
+        void singletonCharacter() {
+            assertEquals(List.of("姓\u8C48"), LexicalDocumentSearch.terms("姓\uF900\uFE00"));
+            assertEquals(List.of("姓\u8C48"), LexicalDocumentSearch.terms("姓\uF900"));
+        }
+
+        @Test
         @DisplayName("a run of combining marks is one character, however long, and costs no more than its length")
         void marksOnly() {
             String marks = String.valueOf(Normalizer.normalize("ü", Form.NFD).charAt(1)).repeat(50_000);

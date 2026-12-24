@@ -186,7 +186,8 @@ public class SingleSecurityHeadersFilter {
             return true;
         }
         return limits.containsAll(allowed)
-                && limits.stream().noneMatch(v -> v.startsWith("'nonce-") || v.startsWith("'sha") || v.equals("'strict-dynamic'"));
+                && limits.stream().map(v -> v.toLowerCase(Locale.ROOT))
+                        .noneMatch(v -> v.startsWith("'nonce-") || v.startsWith("'sha") || v.equals("'strict-dynamic'"));
     }
 
     private static Set<String> values(String value) {

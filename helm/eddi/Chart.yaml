@@ -66,8 +66,9 @@ type: application
 # 3.3.1: the ingress-nginx defaults set proxy-body-size (ingress.proxyBodySize) to
 # EDDI's own 60 MB body limit; the controller's 1 MB default refused ordinary
 # uploads. The annotation beats a limit in the controller's ConfigMap: where that
-# one is above 60 MB, set ingress.proxyBodySize to "" or to it. An annotation of
-# your own wins also when it is 0 or empty, and on the /mcp Ingress.
+# one is above 60 MB, or deliberately below it, set ingress.proxyBodySize to "" or
+# to it. An annotation of your own wins also when it is 0 or empty, and on the
+# /mcp Ingress, except upstream-hash-by there, which stays on the client address.
 version: 3.3.1
 appVersion: "6.7.1"
 home: https://eddi.technology

@@ -1005,6 +1005,12 @@ jobs:
           grep -qF 'nginx.ingress.kubernetes.io/proxy-body-size: "62914560"' <<<"$rendered" \
             || { echo "::error::the ingress keeps the controller's 1 MB body limit"; exit 1; }
           rendered=$(helm template eddi helm/eddi --set eddi.vaultMasterKey=$key --set mongodb.rootPassword=$mongopw \
+            "${optin[@]}" --set eddi.security.allowUnauthenticated=true --set eddi.messagingType=nats \
+            --set nats.externalUrl=nats://nats.example.com:4222 --set ingress.enabled=true --set ingress.className=nginx \
+            --set-string 'ingress.annotations.nginx\.ingress\.kubernetes\.io/upstream-hash-by=$request_uri')
+          grep -qF 'nginx.ingress.kubernetes.io/upstream-hash-by: $remote_addr' <<<"$rendered" \
+            || { echo "::error::a shared upstream-hash-by replaced the client affinity of /mcp"; exit 1; }
+          rendered=$(helm template eddi helm/eddi --set eddi.vaultMasterKey=$key --set mongodb.rootPassword=$mongopw \
             "${optin[@]}" --set eddi.security.allowUnauthenticated=true --set ingress.enabled=true --set ingress.className=nginx \
             --set-json 'ingress.annotations={"nginx.ingress.kubernetes.io/proxy-body-size":0}')
           grep -qF 'nginx.ingress.kubernetes.io/proxy-body-size: "0"' <<<"$rendered" \
