@@ -187,7 +187,7 @@ team is the space — EDDI keeps no membership list of its own.
   is **orphaned**: every conversation loses its access, a standing team's cadence run
   reads nothing, and only administrators reach the documents, for example to move them to another team.
   After `eddi.documents.team-library.orphan-grace-days` (90) they are deleted. The team's `retentionDays`
-  rests during that time: no document runs out while nobody can open it. Once the team is back it applies
+  rests during that time: no document runs out while nobody can open it, and none shows an `expiresAt`. Once the team is back it applies
   again, counted from the last opening as before.
   The team coming back in that time ends the grace period, and a later loss
   starts a new one; so does putting another document into the library (an add or move that fails changes

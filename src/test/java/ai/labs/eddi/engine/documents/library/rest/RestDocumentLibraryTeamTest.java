@@ -395,6 +395,19 @@ class RestDocumentLibraryTeamTest {
         }
 
         @Test
+        @DisplayName("WP-5b.3: while the team counts as gone its retention rests, so no active document shows when it runs out")
+        void noExpiryWhileOrphaned() {
+            f.as("carol", "engineering");
+            f.settingsStore.note(ENG.ownerKey(), ENG.spaceId());
+            f.settingsStore.markOrphaned(ENG.ownerKey(), Instant.now());
+
+            var listed = f.rest.listDocuments(null, null, null, null, null, "engineering").items();
+
+            assertFalse(listed.isEmpty());
+            listed.forEach(d -> assertNull(d.expiresAt()));
+        }
+
+        @Test
         @DisplayName("WP-5b.3: a move notes the target team, and is refused when that is impossible: an unnoted library is never cleaned up")
         void moveNotesTheTeam() {
             f.as("carol", "engineering", "sales");

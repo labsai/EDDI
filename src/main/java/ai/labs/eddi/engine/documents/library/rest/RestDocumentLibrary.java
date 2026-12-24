@@ -27,6 +27,7 @@ import ai.labs.eddi.engine.documents.library.audit.DocumentLibraryAudit.Surface;
 import ai.labs.eddi.engine.documents.library.LibraryAccessCheck;
 import ai.labs.eddi.engine.documents.library.LibraryIdentity;
 import ai.labs.eddi.engine.documents.library.LibraryIdentity.LibraryUser;
+import ai.labs.eddi.engine.documents.library.team.TeamLibraryRecord;
 import ai.labs.eddi.engine.documents.library.team.TeamLibraryLimits;
 import ai.labs.eddi.engine.documents.library.team.TeamLibraryRequests;
 import ai.labs.eddi.engine.documents.library.team.TeamLibraryRequests.TeamCaller;
@@ -956,6 +957,10 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
      */
     private Integer teamRetentionDays(TeamSpace space) {
         try {
+            // The team's retention rests while the team counts as gone.
+            if (teams.settings().register().record(space.ownerKey()).map(TeamLibraryRecord::orphanedSince).isPresent()) {
+                return null;
+            }
             return teams.settings().effective(space).retentionDays();
         } catch (RuntimeException e) {
             LOGGER.debugf("Could not read a team library's retention: %s", e.getClass().getSimpleName());
