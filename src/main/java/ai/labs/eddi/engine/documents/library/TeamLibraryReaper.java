@@ -48,7 +48,10 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * <b>Only a positive "gone" deletes.</b> The space is looked up again before
  * every batch, and the stored start read again: {@link State#UNKNOWN} — the
  * directory is off, unreadable or empty — neither starts, ends nor completes a
- * grace period.
+ * grace period. The purge deletes only what was in the library when the period
+ * started, a condition of the delete itself
+ * ({@link IAttachmentStore#deleteLibraryDocumentSavedBy}); what is left starts
+ * a period of its own. The team's retention rests while a period runs.
  * <p>
  * One node runs a pass (the system schedule's lease); should two overlap, the
  * stored start is written once and a deletion counts once. A pass is bounded:
@@ -113,17 +116,21 @@ public class TeamLibraryReaper {
                 return;
             }
             Counts orphans = new Counts();
+            boolean orphanStateKnown = true;
             try {
                 orphans(store, library, now, grace, purge, orphans);
             } catch (RuntimeException e) {
                 LOGGER.warnf("The orphan check of team library %s failed; retried at the next pass: %s", sanitize(library.spaceId()),
                         e.getClass().getSimpleName());
                 orphans.failed++;
+                orphanStateKnown = false;
             }
             orphaned.add(orphans);
             Counts retention = new Counts();
             try {
-                expire(store, library, now, expiry, retention);
+                if (orphanStateKnown) {
+                    expire(store, library, now, expiry, retention);
+                }
             } catch (RuntimeException e) {
                 LOGGER.warnf("The retention step of team library %s failed; retried at the next pass: %s", sanitize(library.spaceId()),
                         e.getClass().getSimpleName());
@@ -163,10 +170,19 @@ public class TeamLibraryReaper {
                 // for.
                 store.revokeGrantsOfTeam(ownerKey);
                 if (library.orphanedSince() != null && !library.orphanedSince().plus(grace).isAfter(now)) {
-                    DocumentLibraryReaper.step(store, meterRegistry, "orphaned",
-                            offset -> stillGone(library) ? store.listByOwner(ownerKey, null, true, offset, DocumentLibraryReaper.BATCH) : List.of(),
-                            (listed, current) -> true, counts, budget,
+                    Instant since = library.orphanedSince();
+                    // What is skipped stays listed, so the next batch starts after it too.
+                    DocumentLibraryReaper.step(store, meterRegistry, "orphaned", offset -> stillGone(library)
+                            ? store.listByOwner(ownerKey, null, true, offset + counts.skipped, DocumentLibraryReaper.BATCH)
+                            : List.of(), (listed, current) -> true,
+                            entry -> store.deleteLibraryDocumentSavedBy(ownerKey, entry.storageRef(), since), counts, budget,
                             deleted -> audit.deleted(spaceId, deleted.storageRef(), DeletionReason.ORPHANED));
+                    // Put in since the period started, and nothing started it over: it gets a
+                    // whole one now, rather than staying for good.
+                    if (counts.failed == 0 && !budget.spent() && stillGone(library)
+                            && !store.listByOwner(ownerKey, null, true, 0, 1).isEmpty()) {
+                        register.restartOrphaned(ownerKey, now);
+                    }
                 }
             }
         }
@@ -181,6 +197,11 @@ public class TeamLibraryReaper {
     private void expire(IAttachmentStore store, TeamLibraryRecord library, Instant now, Budget budget, Counts counts) {
         Optional<TeamSpace> team = TeamSpace.parse(library.spaceId()).filter(t -> t.ownerKey().equals(library.ownerKey()));
         if (team.isEmpty()) {
+            return;
+        }
+        // Read after the orphan step, which may just have started the grace period:
+        // nobody can open these documents then, so none of them runs out.
+        if (settings.register().record(library.ownerKey()).map(TeamLibraryRecord::orphanedSince).isPresent()) {
             return;
         }
         // Throws when the team's own setting cannot be read: nothing is deleted by a

@@ -835,6 +835,7 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
             LOGGER.warnf("Moving a team library document failed: %s", e.getClass().getSimpleName());
             throw unavailable("The document could not be moved right now.");
         }
+        teams.settings().restartGrace(to);
         library.audit().moved(actor(), Surface.REST, from.spaceId(), to.spaceId(), moved.storageRef());
         return teamView(caller, to, moved);
     }

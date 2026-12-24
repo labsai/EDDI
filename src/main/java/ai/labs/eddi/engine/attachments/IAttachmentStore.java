@@ -797,6 +797,17 @@ public interface IAttachmentStore {
     boolean deleteLibraryDocument(String ownerKey, String storageRef);
 
     /**
+     * {@link #deleteLibraryDocument}, but only a document that entered this library
+     * ({@link LibraryEntry#savedAt}, set by {@link #promote} and
+     * {@link #moveOwner}) no later than {@code savedNotAfter}. The condition is
+     * part of the delete itself, so a document put in since — also one moved in
+     * since it was listed — is kept. For the purge of a team that is gone.
+     *
+     * @return whether it was deleted
+     */
+    boolean deleteLibraryDocumentSavedBy(String ownerKey, String storageRef, Instant savedNotAfter);
+
+    /**
      * <b>User-owned</b> library documents whose retention has run out by
      * {@code now}: their own {@code retentionDays} (or the deployment default when
      * they have none) after their last access. A retention of zero never runs out.

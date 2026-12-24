@@ -41,6 +41,7 @@ import static ai.labs.eddi.engine.documents.library.rest.TeamLibraryRestFixture.
 import static ai.labs.eddi.engine.documents.library.rest.TeamLibraryRestFixture.code;
 import static ai.labs.eddi.engine.documents.library.rest.TeamLibraryRestFixture.status;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -404,6 +405,25 @@ class RestDocumentLibraryTeamTest {
             assertTrue(f.settingsStore.record(SALES.ownerKey()).isEmpty());
             f.rest.moveDocument(ENG_DOC, "engineering", new MoveLibraryDocumentRequest("sales"));
             assertEquals("team:sales", f.settingsStore.record(SALES.ownerKey()).orElseThrow().spaceId());
+        }
+
+        @Test
+        @DisplayName("a failed move leaves the target team's grace period as it was; a move that happened starts it over")
+        void moveAndTheGracePeriod() {
+            f.as("carol", "engineering", "sales");
+            Instant since = Instant.parse("2026-12-01T10:00:00Z");
+            f.settingsStore.note(SALES.ownerKey(), SALES.spaceId());
+            f.settingsStore.markOrphaned(SALES.ownerKey(), since);
+
+            assertEquals(404, status(() -> f.rest.moveDocument("no-such-ref", "engineering", new MoveLibraryDocumentRequest("sales"))));
+            f.store.refuseMoves = true;
+            assertEquals(409, status(() -> f.rest.moveDocument(ENG_DOC, "engineering", new MoveLibraryDocumentRequest("sales"))));
+            assertEquals(since, f.settingsStore.record(SALES.ownerKey()).orElseThrow().orphanedSince());
+
+            f.store.refuseMoves = false;
+            Instant before = Instant.now();
+            f.rest.moveDocument(ENG_DOC, "engineering", new MoveLibraryDocumentRequest("sales"));
+            assertFalse(f.settingsStore.record(SALES.ownerKey()).orElseThrow().orphanedSince().isBefore(before));
         }
 
         @Test

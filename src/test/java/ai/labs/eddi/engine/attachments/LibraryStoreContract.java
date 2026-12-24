@@ -24,6 +24,7 @@ import ai.labs.eddi.engine.documents.library.LibraryIdentity;
 import ai.labs.eddi.engine.documents.library.TeamLibraryReaper;
 import ai.labs.eddi.engine.documents.library.audit.DocumentLibraryAudit;
 import ai.labs.eddi.engine.documents.library.gdpr.TeamContributionsGdprParticipant;
+import ai.labs.eddi.engine.documents.library.gdpr.TeamDocumentCleanup;
 import ai.labs.eddi.engine.documents.library.team.InMemoryTeamLibrarySettingsStore;
 import ai.labs.eddi.engine.documents.library.team.TeamLibraryLimits;
 import ai.labs.eddi.engine.documents.library.team.TeamLibrarySettingsService;
@@ -33,6 +34,8 @@ import ai.labs.eddi.engine.documents.library.team.TeamSpaceLookup;
 import ai.labs.eddi.engine.documents.library.gdpr.LibraryDocumentsGdprParticipant;
 import ai.labs.eddi.engine.documents.library.gdpr.LibraryPendingDeletesGdprParticipant;
 import ai.labs.eddi.engine.gdpr.UserDataExport;
+import ai.labs.eddi.engine.gdpr.erasure.ErasureGuard;
+import ai.labs.eddi.engine.gdpr.erasure.TestErasureGuards;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
 
@@ -53,7 +56,9 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -996,7 +1001,9 @@ public interface LibraryStoreContract {
         assertEquals(Set.of(here, there, removed), new HashSet<>(refs(store().teamDocumentsContributedBy(LIB_USER, 0, 10))));
         var paged = new HashSet<String>();
         for (int offset = 0; offset < 3; offset++) {
-            paged.addAll(refs(store().teamDocumentsContributedBy(LIB_USER, offset, 1)));
+            List<String> page = refs(store().teamDocumentsContributedBy(LIB_USER, offset, 1));
+            assertEquals(1, page.size(), "the limit is honoured");
+            assertTrue(paged.add(page.getFirst()), "no page repeats one");
         }
         assertEquals(Set.of(here, there, removed), paged, "a stable order: no page repeats or drops one");
         assertTrue(store().teamDocumentsContributedBy(LIB_USER, 3, 10).isEmpty());
@@ -1054,6 +1061,61 @@ public interface LibraryStoreContract {
 
         assertNull(storedUploader(textView(kept, "u1", "late", ORIGIN).storageRef()));
         assertThrows(AttachmentStoreException.class, () -> textView(deleted, "u1", "late", ORIGIN));
+    }
+
+    /**
+     * The erasure runs between the writer's first read of the root and the write of
+     * the view. The team's settings are read in that window on PostgreSQL (before
+     * the transaction) and under the root's lock on GridFS, where the erasure then
+     * has to wait for the lock.
+     */
+    @Test
+    default void aViewStoredWhileItsUploaderIsErasedDoesNotKeepThem() throws Exception {
+        String root = teamDocument("raced", "raced", LIB_TEAM_KEY, LIB_USER, null);
+        ExecutorService erasing = Executors.newSingleThreadExecutor();
+        var erasure = new AtomicReference<Future<?>>();
+        TeamLibraryPolicy policy = mock(TeamLibraryPolicy.class);
+        when(policy.libraryLimits(anyString(), any())).thenAnswer(i -> {
+            if (erasure.get() == null) {
+                erasure.set(erasing.submit(() -> store().pseudonymizeTeamReferences(LIB_USER, "gdpr-erased:k1:6aba", true)));
+                try {
+                    erasure.get().get(2, TimeUnit.SECONDS);
+                } catch (TimeoutException waitingForTheLock) {
+                    // It goes on once this write releases the lock.
+                }
+            }
+            return i.getArgument(1);
+        });
+        setTeamLibraryPolicy(policy);
+        try {
+            String view = imageView(root, "i1", png("late"), ORIGIN).storageRef();
+            erasure.get().get(30, TimeUnit.SECONDS);
+            assertNull(storedUploader(view));
+            assertNull(storedUploader(root));
+        } finally {
+            setTeamLibraryPolicy(null);
+            erasing.shutdownNow();
+        }
+    }
+
+    @Test
+    default void thePurgeOfATeamThatIsGoneDeletesOnlyWhatWasInTheLibraryByThen() throws Exception {
+        String before = teamDocument("before", "before", LIB_TEAM_KEY, LIB_USER, null);
+        String view = textView(before, "u1", "its view", ORIGIN).storageRef();
+        String moved = teamDocument("moved", "moved", LIB_OTHER_TEAM_KEY, LIB_USER, null);
+        Thread.sleep(1100);
+        Instant since = Instant.now();
+        Thread.sleep(1100);
+        String after = teamDocument("after", "after", LIB_TEAM_KEY, LIB_USER, null);
+        store().moveOwner(moved, LIB_OTHER_TEAM_KEY, new OwnerRef(OwnerScope.TEAM, LIB_TEAM_KEY, null));
+
+        assertFalse(store().deleteLibraryDocumentSavedBy(LIB_TEAM_KEY, after, since), "added since");
+        assertFalse(store().deleteLibraryDocumentSavedBy(LIB_TEAM_KEY, moved, since), "moved in since");
+        assertFalse(store().deleteLibraryDocumentSavedBy(LIB_OTHER_TEAM_KEY, before, since), "another team's key");
+        assertTrue(store().deleteLibraryDocumentSavedBy(LIB_TEAM_KEY, before, since));
+
+        assertEquals(Set.of(after, moved), new HashSet<>(refs(store().listByOwner(LIB_TEAM_KEY, null, true, 0, 10))));
+        assertThrows(AttachmentStoreException.class, () -> store().load(view, ORIGIN));
     }
 
     @Test
@@ -1256,8 +1318,11 @@ public interface LibraryStoreContract {
         var settings = new TeamLibrarySettingsService(() -> register, () -> true, () -> new TeamLibraryLimits(500, 0, 365, false, 1));
         DocumentLibraryAudit audit = mock(DocumentLibraryAudit.class);
 
+        var cleanup = new AtomicReference<TeamDocumentCleanup>();
+        ErasureGuard guard = TestErasureGuards.withoutWritersButCleanup(cleanup::get);
+        cleanup.set(new TeamDocumentCleanup(this::store, () -> jobs, () -> guard));
         new TeamContributionsGdprParticipant(this::store, settings, audit, id -> "gdpr-erased:k1:abc",
-                () -> Optional.of(ContributorErasure.DELETE)).erase(ERASED_USER);
+                () -> Optional.of(ContributorErasure.DELETE), cleanup.get()).erase(ERASED_USER);
         jobs.deliverDeletions(rootDeletions());
         assertTrue(store().getLibraryEntry(contributed.ownerKey(), roots.get(contributed)).isEmpty(), "contributor erasure");
         assertEquals(0, lineageRows(roots.get(contributed)), "contributor erasure");
@@ -1269,7 +1334,9 @@ public interface LibraryStoreContract {
         when(spaces.lookup(anyString())).thenReturn(TeamSpaceLookup.State.EXISTS);
         when(spaces.lookup(orphaned.spaceId())).thenReturn(TeamSpaceLookup.State.GONE);
         setLastAccessed(roots.get(retained), now.minus(Duration.ofDays(366)));
-        var reaper = new DocumentLibraryReaper(store(), DocumentSettings.none(), new SimpleMeterRegistry(), Clock.fixed(now, ZoneOffset.UTC))
+        // After every document went into its library, as the grace period counts it.
+        var reaper = new DocumentLibraryReaper(store(), DocumentSettings.none(), new SimpleMeterRegistry(),
+                Clock.fixed(Instant.now().plusSeconds(60), ZoneOffset.UTC))
                 .withTeams(new TeamLibraryReaper(settings, spaces, audit, new SimpleMeterRegistry(), () -> 0));
         // The first pass marks the gone team, the next one deletes its documents.
         reaper.reap();

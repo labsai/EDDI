@@ -228,10 +228,14 @@ public class RestAttachmentUpload {
      * document the conversation opened from a team's library is not served any more
      * once its user has left that team.
      */
-    private void withdrawGrantsOfTeamsLeft(String conversationId, String ownerUserId) {
-        if (teamGrantPruner != null) {
-            teamGrantPruner.beforeDownload(conversationId, ownerUserId);
-        }
+    private boolean withdrawGrantsOfTeamsLeft(String conversationId, String ownerUserId) {
+        return teamGrantPruner == null || teamGrantPruner.beforeDownload(conversationId, ownerUserId);
+    }
+
+    /** When that could not be done, nothing is served. */
+    private static Response grantsUnchecked() {
+        return Response.status(Response.Status.SERVICE_UNAVAILABLE)
+                .entity(Map.of("error", "Access to team documents could not be checked. Please try again.")).build();
     }
 
     @POST
@@ -763,7 +767,10 @@ public class RestAttachmentUpload {
                                    @Parameter(description = "Storage reference of the attachment.")
                                    @PathParam("storageRef") String storageRef,
                                    @Suspended AsyncResponse asyncResponse) {
-        withdrawGrantsOfTeamsLeft(conversationId, requireExistingConversationOwner(conversationId));
+        if (!withdrawGrantsOfTeamsLeft(conversationId, requireExistingConversationOwner(conversationId))) {
+            asyncResponse.resume(grantsUnchecked());
+            return;
+        }
 
         CompletableFuture.runAsync(() -> {
             // The stream of a large download is closed by the response once it is sent;
@@ -903,7 +910,10 @@ public class RestAttachmentUpload {
                              @PathParam("storageRef") String storageRef,
                              @Suspended AsyncResponse asyncResponse) {
         // On the request thread: the caller must own the conversation.
-        withdrawGrantsOfTeamsLeft(conversationId, requireExistingConversationOwner(conversationId));
+        if (!withdrawGrantsOfTeamsLeft(conversationId, requireExistingConversationOwner(conversationId))) {
+            asyncResponse.resume(grantsUnchecked());
+            return;
+        }
 
         CompletableFuture.runAsync(() -> {
             try {

@@ -36,6 +36,7 @@ import dev.langchain4j.model.chat.response.ChatResponseMetadata;
 import dev.langchain4j.model.chat.response.StreamingChatResponseHandler;
 import dev.langchain4j.model.output.FinishReason;
 import ai.labs.eddi.engine.lifecycle.ConversationEventSink;
+import ai.labs.eddi.engine.lifecycle.exceptions.LifecycleException;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import ai.labs.eddi.engine.documents.library.team.TeamGrantPruner;
 import org.junit.jupiter.api.BeforeEach;
@@ -54,6 +55,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -178,11 +181,24 @@ class LlmTaskEmptyInputTest {
         when(memory.getConversationId()).thenReturn("conv-1");
         when(memory.getUserId()).thenReturn("alice");
         llmTask.teamGrantPruner = mock(TeamGrantPruner.class);
+        when(llmTask.teamGrantPruner.beforeTurn("conv-1", "alice")).thenReturn(true);
         liveModel();
         run(greetingTask());
         var order = inOrder(llmTask.teamGrantPruner, chatModelRegistry);
         order.verify(llmTask.teamGrantPruner).beforeTurn("conv-1", "alice");
         order.verify(chatModelRegistry, atLeastOnce()).getOrCreate(anyString(), any(), any());
+    }
+
+    @Test
+    @DisplayName("WP-5b.3: the task does not run while the grants of teams left cannot be withdrawn")
+    void stopsWhenGrantsCannotBeWithdrawn() throws Exception {
+        when(memory.getConversationId()).thenReturn("conv-1");
+        when(memory.getUserId()).thenReturn("alice");
+        llmTask.teamGrantPruner = mock(TeamGrantPruner.class);
+
+        assertThrows(LifecycleException.class, () -> run(greetingTask()));
+
+        verifyNoInteractions(chatModelRegistry);
     }
 
     private static boolean hasConversationalContent(List<ChatMessage> messages) {

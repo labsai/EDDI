@@ -139,7 +139,13 @@ public class PostgresTeamLibrarySettingsStore implements ITeamLibrarySettingsSto
     @Override
     public void note(String ownerKey, String spaceId) {
         update("INSERT INTO team_library_settings (owner_key, space_id) VALUES (?, ?) ON CONFLICT (owner_key) DO UPDATE "
-                + "SET space_id = EXCLUDED.space_id, orphaned_since = NULL", ownerKey, spaceId);
+                + "SET space_id = EXCLUDED.space_id", ownerKey, spaceId);
+    }
+
+    @Override
+    public boolean restartOrphaned(String ownerKey, Instant since) {
+        return update("UPDATE team_library_settings SET orphaned_since = ? WHERE owner_key = ? AND orphaned_since IS NOT NULL", millis(since),
+                ownerKey) > 0;
     }
 
     @Override

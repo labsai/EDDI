@@ -108,12 +108,16 @@ class TeamLibrarySettingsStoreParityTest extends MongoTestBase {
         assertEquals(Instant.parse("2026-12-01T10:00:00.123Z"), store.record(key).orElseThrow().orphanedSince(), storeName);
 
         store.note(key, team.spaceId());
-        assertNull(store.record(key).orElseThrow().orphanedSince(), storeName + ": a document put in gets a whole grace period");
+        assertEquals(Instant.parse("2026-12-01T10:00:00.123Z"), store.record(key).orElseThrow().orphanedSince(),
+                storeName + ": noting ahead of a write that may fail changes nothing");
+        assertTrue(store.restartOrphaned(key, since.plusSeconds(60)), storeName);
+        assertEquals(Instant.parse("2026-12-01T10:01:00.123Z"), store.record(key).orElseThrow().orphanedSince(), storeName);
         assertEquals(Optional.of(settings), store.read(key), storeName);
 
-        assertTrue(store.markOrphaned(key, since), storeName);
         assertTrue(store.clearOrphaned(key), storeName);
         assertFalse(store.clearOrphaned(key), storeName);
+        assertNull(store.record(key).orElseThrow().orphanedSince(), storeName);
+        assertFalse(store.restartOrphaned(key, since), storeName + ": nothing runs");
         assertNull(store.record(key).orElseThrow().orphanedSince(), storeName);
         assertEquals(Optional.of(settings), store.read(key), storeName);
         assertFalse(store.markOrphaned(freshTeam(storeName).ownerKey(), since), storeName + ": an unknown library is not created");

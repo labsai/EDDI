@@ -26,7 +26,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.TreeSet;
 import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 
@@ -41,7 +40,8 @@ import java.util.function.UnaryOperator;
  * person, which no code can tell;</li>
  * <li>{@code delete}: every document they added is deleted, soft-removed ones
  * included, also those an earlier erasure under {@code keep} left behind.
- * Counted as {@value #DELETED}.</li>
+ * Counted as {@value #DELETED}. Bytes and jobs that could not be removed with a
+ * document keep the step failing ({@link TeamDocumentCleanup});</li>
  * </ul>
  * In both, the person also goes from documents <b>others</b> added: as the
  * approver, as the one it was added for, and as the uploader the file records.
@@ -77,22 +77,24 @@ public class TeamContributionsGdprParticipant implements IGdprParticipant {
     private final DocumentLibraryAudit audit;
     private final UnaryOperator<String> pseudonyms;
     private final Supplier<Optional<ContributorErasure>> decision;
+    private final TeamDocumentCleanup cleanup;
 
     @Inject
     public TeamContributionsGdprParticipant(Instance<IAttachmentStore> store, TeamLibrarySettingsService teams, DocumentLibraryAudit audit,
-            GdprPseudonymizer pseudonymizer) {
+            GdprPseudonymizer pseudonymizer, TeamDocumentCleanup cleanup) {
         this(() -> store.isResolvable() ? store.get() : null, teams, audit, pseudonymizer::pseudonymFor,
-                () -> TeamLifecycleSettings.onContributorErasure(ConfigProvider.getConfig()));
+                () -> TeamLifecycleSettings.onContributorErasure(ConfigProvider.getConfig()), cleanup);
     }
 
     /** For tests: explicit parts. */
     public TeamContributionsGdprParticipant(Supplier<IAttachmentStore> store, TeamLibrarySettingsService teams, DocumentLibraryAudit audit,
-            UnaryOperator<String> pseudonyms, Supplier<Optional<ContributorErasure>> decision) {
+            UnaryOperator<String> pseudonyms, Supplier<Optional<ContributorErasure>> decision, TeamDocumentCleanup cleanup) {
         this.store = store;
         this.teams = teams;
         this.audit = audit;
         this.pseudonyms = pseudonyms;
         this.decision = decision;
+        this.cleanup = cleanup;
     }
 
     @Override
@@ -151,7 +153,6 @@ public class TeamContributionsGdprParticipant implements IGdprParticipant {
 
     private long delete(IAttachmentStore attachments, String userId, String pseudonym) {
         Names names = new Names();
-        TreeSet<String> libraries = new TreeSet<>();
         long deleted = 0;
         int failed = 0;
         for (String contributor : List.of(userId, pseudonym)) {
@@ -162,9 +163,11 @@ public class TeamContributionsGdprParticipant implements IGdprParticipant {
                     .teamDocumentsContributedBy(contributor, failedHere, BATCH)) {
                 for (LibraryEntry entry : page) {
                     try {
-                        if (attachments.deleteLibraryDocument(entry.ownerKey(), entry.storageRef())) {
+                        cleanup.owe(userId, entry);
+                        boolean gone = attachments.deleteLibraryDocument(entry.ownerKey(), entry.storageRef());
+                        cleanup.owe(userId, entry);
+                        if (gone) {
                             deleted++;
-                            libraries.add(entry.ownerKey());
                             audit.deleted(names.spaceIdOrNull(entry.ownerKey()), entry.storageRef(), DeletionReason.CONTRIBUTOR_ERASED);
                         } else {
                             // Gone, or moved to another team since it was listed: listed again
@@ -179,11 +182,12 @@ public class TeamContributionsGdprParticipant implements IGdprParticipant {
             }
             failed += failedHere;
         }
-        long pending = libraries.stream().mapToLong(attachments::pendingTombstones).sum();
-        if (failed > 0 || pending > 0) {
-            throw new IllegalStateException(("%d document(s) the person added to teams' libraries were deleted, %d could not be deleted, and %d "
-                    + "stored object(s) still await deletion from their blob backend; retry the erasure").formatted(deleted, failed, pending));
+        if (failed > 0) {
+            throw new IllegalStateException(("%d document(s) the person added to teams' libraries were deleted and %d could not be deleted; retry "
+                    + "the erasure").formatted(deleted, failed));
         }
+        // Also what earlier attempts owe: a retry no longer finds their documents.
+        cleanup.settle(userId);
         return deleted;
     }
 

@@ -276,15 +276,19 @@ public class DocumentLibraryService {
         return this;
     }
 
+    private TeamLibrarySettingsService teamSettings() {
+        return directTeamSettings != null
+                ? directTeamSettings
+                : teamSettingsInstance != null && teamSettingsInstance.isResolvable() ? teamSettingsInstance.get() : null;
+    }
+
     /**
      * Notes the team before a document goes into its library. Refused as
      * unavailable when that fails: a library nobody noted could never be told from
      * one whose team is gone.
      */
     private void noteTeam(TeamSpace team) throws LibraryRefusal {
-        TeamLibrarySettingsService settings = directTeamSettings != null
-                ? directTeamSettings
-                : teamSettingsInstance != null && teamSettingsInstance.isResolvable() ? teamSettingsInstance.get() : null;
+        TeamLibrarySettingsService settings = teamSettings();
         if (settings == null) {
             return;
         }
@@ -950,6 +954,10 @@ public class DocumentLibraryService {
             LOGGER.warnf("Adding a file of conversation '%s' to a team library failed: %s", sanitize(caller.conversationId()),
                     e.getClass().getSimpleName());
             throw refuse(Reason.UNAVAILABLE, "The file could not be added to the team library right now.");
+        }
+        TeamLibrarySettingsService register = teamSettings();
+        if (register != null) {
+            register.restartGrace(team);
         }
         meterRegistry.counter(METER_DOCUMENTS, "scope", "team").increment();
         audit().added(caller.user().userId(), surface, team.spaceId(), saved.storageRef(), approval);

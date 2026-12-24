@@ -596,10 +596,11 @@ was added for, and as the uploader recorded on the file and its views. These are
 - **Repeatable.** A second erasure under `keep` counts and lists the same documents again, found by the pseudonym.
   After the audit signing key was rotated the pseudonym is a new one, and documents of earlier erasures are no longer listed.
   Changing the value to `delete` and erasing again also deletes what an earlier erasure kept, within the same limit.
-- **Partial failure.** Under `delete`, a document that cannot be deleted, or whose bytes still wait in a blob
-  backend, makes `teamDocumentsDeleted` a failed step; the others are deleted all the same. Retry the erasure. The
-  retry finds the documents that are left; it no longer sees bytes of documents already deleted, which the hourly
-  [reaper](scheduling.md#document-library-reaper) finishes.
+- **Partial failure.** Under `delete`, a document that cannot be deleted, whose bytes still wait in a blob
+  backend, or whose jobs cannot be removed makes `teamDocumentsDeleted` a failed step; the others are deleted all the
+  same. Retry the erasure. Bytes and jobs still owed are recorded as pending removals, so every retry keeps failing
+  (`teamDocumentsDeleted`, `asyncWritePending`) until they are gone; EDDI also retries them by itself every five
+  minutes.
 - **Background jobs** the person started or requested on a team's document are cancelled and deleted
   (`documentJobs`); under `delete`, so are other members' jobs on the deleted document.
 - **Feature switched off.** Documents left in a library are still erased. Without the property the step

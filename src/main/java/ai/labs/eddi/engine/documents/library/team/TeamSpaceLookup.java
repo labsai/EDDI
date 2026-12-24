@@ -72,10 +72,13 @@ public class TeamSpaceLookup {
             if (directory == null) {
                 return State.UNKNOWN;
             }
+            // Another team first, this one last: a sign-in between the two reads then
+            // shows as the team, never as gone.
+            boolean knowsOthers = directory.searchTeams("", 2).stream().anyMatch(team -> !spaceId.equals(team));
             if (directory.teamExists(spaceId)) {
                 return State.EXISTS;
             }
-            return directory.searchTeams("", 1).isEmpty() ? State.UNKNOWN : State.GONE;
+            return knowsOthers ? State.GONE : State.UNKNOWN;
         } catch (RuntimeException e) {
             LOGGER.warnf("Could not look up a team's space; its library is left as it is: %s", e.getClass().getSimpleName());
             return State.UNKNOWN;

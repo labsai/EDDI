@@ -2089,7 +2089,8 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
             // insert and then deletes it with the lineage (delete() locks the root
             // FOR UPDATE before it deletes; deleteByConversation() deletes the
             // lineage again in a statement after its wait).
-            String ownerKey = lockRoot(conn, rootRef, from);
+            LockedRoot locked = lockRoot(conn, rootRef, from);
+            String ownerKey = locked.ownerKey();
             Attachment existing = findByContent(conn, ownerKey, rootRef, sha256);
             if (existing != null) {
                 if (kind == Kind.PDF_SLICE) {
@@ -2130,7 +2131,7 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
                 }
             }
             String storageRef = UUID.randomUUID().toString();
-            insertDerived(conn, storageRef, from, ownerKey, filename, resolvedMime, bytes,
+            insertDerived(conn, storageRef, from, locked, filename, resolvedMime, bytes,
                     derivation.resolved(rootRef, parentRef, sha256));
             stored[0] = storageRef;
             return new Attachment(storageRef, filename, resolvedMime, bytes.length, from.conversationId());
@@ -2161,12 +2162,19 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
     }
 
     /**
-     * Locks the root's row for the rest of the transaction and returns its owner
-     * key; a root that is gone is not found, and one whose owner changed since it
-     * was read makes the write start over ({@link OwnerChangedException}).
+     * What a view takes from its root as it is under the lock: an erasure may have
+     * cleared the uploader since the root was first read.
      */
-    private static String lockRoot(Connection conn, String rootRef, Lineage expected) throws SQLException, AttachmentStoreException {
-        try (PreparedStatement ps = conn.prepareStatement("SELECT conversation_id, COALESCE(owner_key, conversation_id), owner_scope "
+    private record LockedRoot(String ownerKey, String userId) {
+    }
+
+    /**
+     * Locks the root's row for the rest of the transaction and returns what it
+     * records now; a root that is gone is not found, and one whose owner changed
+     * since it was read makes the write start over ({@link OwnerChangedException}).
+     */
+    private static LockedRoot lockRoot(Connection conn, String rootRef, Lineage expected) throws SQLException, AttachmentStoreException {
+        try (PreparedStatement ps = conn.prepareStatement("SELECT conversation_id, COALESCE(owner_key, conversation_id), owner_scope, user_id "
                 + "FROM attachments WHERE storage_ref = ? AND root_ref IS NULL FOR SHARE")) {
             ps.setString(1, rootRef);
             try (ResultSet rs = ps.executeQuery()) {
@@ -2178,7 +2186,7 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
                         || OwnerScope.fromStored(rs.getString(3)) != OwnerScope.fromStored(expected.ownerScope())) {
                     throw new OwnerChangedException();
                 }
-                return ownerKey;
+                return new LockedRoot(ownerKey, rs.getString(4));
             }
         }
     }
@@ -2218,7 +2226,7 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
                 derivedMaxTextBytesPerSource);
     }
 
-    private static void insertDerived(Connection conn, String storageRef, Lineage root, String ownerKey, String filename, String mime,
+    private static void insertDerived(Connection conn, String storageRef, Lineage root, LockedRoot locked, String filename, String mime,
                                       byte[] bytes, Derivation derivation)
             throws SQLException {
         // clock_timestamp(), not the column default NOW(): NOW() is the transaction's
@@ -2233,13 +2241,13 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
             ps.setString(1, storageRef);
             ps.setString(2, root.conversationId());
             ps.setString(3, root.tenantId());
-            ps.setString(4, root.userId());
+            ps.setString(4, locked.userId());
             ps.setString(5, filename);
             ps.setString(6, mime);
             ps.setLong(7, bytes.length);
             ps.setBytes(8, bytes);
             ps.setString(9, OwnerScope.fromStored(root.ownerScope()).name());
-            ps.setString(10, ownerKey);
+            ps.setString(10, locked.ownerKey());
             ps.setString(11, derivation.rootRef());
             ps.setString(12, derivation.parentRef());
             ps.setString(13, derivation.kind().name());
@@ -2791,6 +2799,14 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
     }
 
     @Override
+    public boolean deleteLibraryDocumentSavedBy(String ownerKey, String storageRef, Instant savedNotAfter) {
+        if (savedNotAfter == null) {
+            throw new IllegalArgumentException("The purge needs the start of the grace period");
+        }
+        return storageRef != null && deleteLibraryRoots(ownerKey, storageRef, savedNotAfter) > 0;
+    }
+
+    @Override
     public boolean deleteLibraryDocument(String ownerKey, String storageRef) {
         return storageRef != null && deleteLibraryRoots(ownerKey, storageRef) > 0;
     }
@@ -2804,6 +2820,14 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
      * {@code storeDerived} committed while it waited.
      */
     private long deleteLibraryRoots(String ownerKey, String storageRef) {
+        return deleteLibraryRoots(ownerKey, storageRef, null);
+    }
+
+    /**
+     * With {@code savedNotAfter}, only a root saved by then: part of the locking
+     * SELECT, so a move that committed while it waited is seen.
+     */
+    private long deleteLibraryRoots(String ownerKey, String storageRef, Instant savedNotAfter) {
         if (ownerKey == null) {
             return 0;
         }
@@ -2815,10 +2839,15 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
                 roots.clear();
                 located.clear();
                 try (PreparedStatement ps = conn.prepareStatement("SELECT storage_ref, owner_scope, conversation_id, user_id FROM attachments "
-                        + "WHERE owner_key = ? AND " + LIBRARY_ROOT + (storageRef != null ? " AND storage_ref = ?" : "") + " FOR UPDATE")) {
+                        + "WHERE owner_key = ? AND " + LIBRARY_ROOT + (storageRef != null ? " AND storage_ref = ?" : "")
+                        + (savedNotAfter != null ? " AND saved_at <= ?" : "") + " FOR UPDATE")) {
                     ps.setString(1, ownerKey);
+                    int next = 2;
                     if (storageRef != null) {
-                        ps.setString(2, storageRef);
+                        ps.setString(next++, storageRef);
+                    }
+                    if (savedNotAfter != null) {
+                        ps.setTimestamp(next, Timestamp.from(savedNotAfter));
                     }
                     try (ResultSet rs = ps.executeQuery()) {
                         while (rs.next()) {
@@ -2923,7 +2952,12 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
         ensureSchema();
         executeUpdate("UPDATE attachments SET approved_by = ? WHERE owner_scope = 'TEAM' AND approved_by = ?", pseudonym, userId);
         executeUpdate("UPDATE attachments SET on_behalf_of = ? WHERE owner_scope = 'TEAM' AND on_behalf_of = ?", pseudonym, userId);
-        executeUpdate("UPDATE attachments SET user_id = NULL WHERE owner_scope = 'TEAM' AND user_id = ?", userId);
+        // Twice: the first waits for a view being stored under a root it locks, and
+        // only
+        // a statement started after that sees the view.
+        for (int run = 0; run < 2; run++) {
+            executeUpdate("UPDATE attachments SET user_id = NULL WHERE owner_scope = 'TEAM' AND user_id = ?", userId);
+        }
         // Last: it is what a retry finds the documents by.
         return contributions
                 ? executeUpdate("UPDATE attachments SET contributed_by = ? WHERE owner_scope = 'TEAM' AND contributed_by = ?", pseudonym, userId)
@@ -2936,16 +2970,20 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
             return 0;
         }
         // One statement, both shapes; the UPDATE locks the roots, as a grant does.
+        // What the conversation holds first, each branch through its own index; an OR
+        // over the array and the subquery would scan every attachment.
         return revoke("""
                 WITH roots AS (
                     UPDATE attachments SET grants = array_remove(grants, ?)
-                    WHERE owner_scope = 'TEAM' AND root_ref IS NULL AND NOT (owner_key = ANY(?))
-                      AND (grants @> ARRAY[?]::text[] OR storage_ref IN (SELECT storage_ref FROM attachment_grants WHERE conversation_id = ?))
+                    WHERE storage_ref IN (
+                            SELECT storage_ref FROM attachments WHERE grants @> ARRAY[?]::text[]
+                            UNION
+                            SELECT storage_ref FROM attachment_grants WHERE conversation_id = ?)
+                      AND owner_scope = 'TEAM' AND root_ref IS NULL AND NOT (owner_key = ANY(?))
                     RETURNING storage_ref),
                 gone AS (DELETE FROM attachment_grants WHERE conversation_id = ? AND storage_ref IN (SELECT storage_ref FROM roots))
-                SELECT count(*) FROM roots""", conversationId, keptOwnerKeys == null ? List.<String>of() : keptOwnerKeys, conversationId,
-                conversationId,
-                conversationId);
+                SELECT count(*) FROM roots""", conversationId, conversationId, conversationId,
+                keptOwnerKeys == null ? List.<String>of() : keptOwnerKeys, conversationId);
     }
 
     @Override

@@ -387,6 +387,9 @@ public class InMemoryAttachmentStore implements IAttachmentStore {
         return entry;
     }
 
+    /** Every move is then refused, as into a full library. */
+    public boolean refuseMoves;
+
     @Override
     public synchronized LibraryEntry moveOwner(String storageRef, String oldOwnerKey, OwnerRef newOwner) throws AttachmentStoreException {
         LibraryStoreSupport.requireLibraryOwner(newOwner);
@@ -398,7 +401,7 @@ public class InMemoryAttachmentStore implements IAttachmentStore {
             throw new AttachmentNotFoundException("Library document not found");
         }
         long count = library.values().stream().filter(x -> x.ownerKey().equals(newOwner.ownerKey())).count();
-        if (libraryMaxDocuments > 0 && count >= libraryMaxDocuments) {
+        if (refuseMoves || libraryMaxDocuments > 0 && count >= libraryMaxDocuments) {
             throw new AttachmentQuotaExceededException(AttachmentQuotaExceededException.SCOPE_LIBRARY,
                     "The library is full: %d of %d documents. Remove a document first.".formatted(count, libraryMaxDocuments));
         }
@@ -463,6 +466,11 @@ public class InMemoryAttachmentStore implements IAttachmentStore {
 
     @Override
     public synchronized long deleteByOwner(String ownerKey) {
+        throw new UnsupportedOperationException();
+    }
+
+    @Override
+    public synchronized boolean deleteLibraryDocumentSavedBy(String ownerKey, String storageRef, Instant savedNotAfter) {
         throw new UnsupportedOperationException();
     }
 

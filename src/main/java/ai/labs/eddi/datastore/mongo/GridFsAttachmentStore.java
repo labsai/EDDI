@@ -2336,8 +2336,11 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
                     .append(META_PAGE, derivation.page())
                     .append(META_SHA256, sha256)
                     .append(META_LAST_ACCESSED_AT, new Date());
-            if (userId != null) {
-                metadata.append(META_USER_ID, userId);
+            // As the root records it now, under the lock: an erasure may have cleared it
+            // since the root was first read.
+            String uploader = meta(current, META_USER_ID);
+            if (uploader != null) {
+                metadata.append(META_USER_ID, uploader);
             }
             uploaded = gridFSBucket.uploadFromStream(filename != null ? filename : "unnamed", new ByteArrayInputStream(bytes),
                     new GridFSUploadOptions().metadata(metadata));
@@ -2971,6 +2974,14 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
     }
 
     @Override
+    public boolean deleteLibraryDocumentSavedBy(String ownerKey, String storageRef, Instant savedNotAfter) {
+        if (savedNotAfter == null) {
+            throw new IllegalArgumentException("The purge needs the start of the grace period");
+        }
+        return storageRef != null && deleteLibraryRoots(ownerKey, storageRef, Filters.lte("metadata." + META_SAVED_AT, Date.from(savedNotAfter))) > 0;
+    }
+
+    @Override
     public boolean deleteLibraryDocument(String ownerKey, String storageRef) {
         return storageRef != null && deleteLibraryRoots(ownerKey, storageRef) > 0;
     }
@@ -2983,6 +2994,11 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
      * writer, which checks its root after the upload.
      */
     private long deleteLibraryRoots(String ownerKey, String storageRef) {
+        return deleteLibraryRoots(ownerKey, storageRef, Filters.empty());
+    }
+
+    /** With {@code only}, which each root must still match when it is deleted. */
+    private long deleteLibraryRoots(String ownerKey, String storageRef, Bson only) {
         if (ownerKey == null) {
             return 0;
         }
@@ -3004,8 +3020,8 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
                 List<String[]> held = new ArrayList<>();
                 try {
                     lockAll(List.of(new Lock(AttachmentLockOrder.Scope.SOURCE, canonicalRef(candidate))), held);
-                    GridFSFile root = primaryReadBucket.find(Filters.and(Filters.eq("_id", candidate.getObjectId()), libraryRoots(ownerKey)))
-                            .first();
+                    GridFSFile root = primaryReadBucket
+                            .find(Filters.and(Filters.eq("_id", candidate.getObjectId()), libraryRoots(ownerKey), only)).first();
                     if (root == null) {
                         continue;
                     }
@@ -3109,8 +3125,7 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
         LibraryStoreSupport.requirePseudonym(userId, pseudonym);
         replaceTeamReference(META_APPROVED_BY, userId, pseudonym);
         replaceTeamReference(META_ON_BEHALF_OF, userId, pseudonym);
-        filesCollection.updateMany(Filters.and(TEAM_OWNED, Filters.eq("metadata." + META_USER_ID, userId)),
-                Updates.unset("metadata." + META_USER_ID));
+        clearTeamUploader(userId);
         // Last: it is what a retry finds the documents by.
         return contributions
                 ? filesCollection.updateMany(Filters.and(TEAM_OWNED, Filters.eq("metadata." + META_CONTRIBUTED_BY, userId)),
@@ -3118,6 +3133,32 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
                                 Updates.unset("metadata." + META_UNFINISHED_ADD_FROM)))
                         .getModifiedCount()
                 : 0;
+    }
+
+    /**
+     * Removes the uploader from the person's files in team libraries, one lineage
+     * at a time under its source lock: {@code storeDerived} holds it while it
+     * copies the root's uploader onto a view.
+     */
+    private void clearTeamUploader(String userId) {
+        Bson uploadedByThem = Filters.and(TEAM_OWNED, Filters.eq("metadata." + META_USER_ID, userId));
+        Set<String> lineages = new LinkedHashSet<>();
+        for (GridFSFile file : primaryReadBucket.find(uploadedByThem)) {
+            lineages.add(meta(file, META_ROOT_REF) != null ? meta(file, META_ROOT_REF) : canonicalRef(file));
+        }
+        for (String rootRef : lineages) {
+            List<String[]> held = new ArrayList<>();
+            try {
+                lockAll(List.of(new Lock(AttachmentLockOrder.Scope.SOURCE, rootRef)), held);
+                filesCollection.updateMany(
+                        Filters.and(uploadedByThem, Filters.or(Filters.eq("metadata." + META_ROOT_REF, rootRef), refFilter(rootRef))),
+                        Updates.unset("metadata." + META_USER_ID));
+            } catch (AttachmentStoreException e) {
+                throw new IllegalStateException("Could not remove the uploader from team documents; retry", e);
+            } finally {
+                releaseAll(held);
+            }
+        }
     }
 
     private void replaceTeamReference(String field, String userId, String pseudonym) {

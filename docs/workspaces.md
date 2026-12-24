@@ -157,7 +157,8 @@ team is the space — EDDI keeps no membership list of its own.
   member: opening a team document gives the conversation its own read grant. When
   the user has left the team, the grant is withdrawn the next time their own token
   reaches the conversation — before an LLM task of their next turn reads a file, and
-  before the conversation serves a file for download. A turn that is not the user's own (an
+  before the conversation serves a file for download. If that check itself fails, no file is read: the LLM
+  task fails, and a download or structure request answers `503`. A turn that is not the user's own (an
   approver's, a schedule) withdraws nothing. A document moved to another team
   counts as that team's from then on. A removed document cannot be read while it is removed (restoring it restores the
   earlier grants), and a purge deletes it for good. Past the per-document grant
@@ -185,9 +186,12 @@ team is the space — EDDI keeps no membership list of its own.
   working directory that knows other teams knows nobody in this one, the library
   is **orphaned**: every conversation loses its access, a standing team's cadence run
   reads nothing, and only administrators reach the documents, for example to move them to another team.
-  After `eddi.documents.team-library.orphan-grace-days` (90) they are deleted.
+  After `eddi.documents.team-library.orphan-grace-days` (90) they are deleted. The team's `retentionDays`
+  rests during that time: no document runs out while nobody can open it. Once the team is back it applies
+  again, counted from the last opening as before.
   The team coming back in that time ends the grace period, and a later loss
-  starts a new one; so does putting another document into the library. A directory that is off, cannot be read or knows no team at
+  starts a new one; so does putting another document into the library (an add or move that fails changes
+  nothing). The purge deletes only what was in the library when the period started. A directory that is off, cannot be read or knows no team at
   all says nothing: no grace period starts, ends or completes. A person who
   never signs in again keeps their last teams in the directory until they are
   erased or removed there, so a team with only such members stays. The check is

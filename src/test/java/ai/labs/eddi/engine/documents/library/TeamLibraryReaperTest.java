@@ -84,6 +84,14 @@ class TeamLibraryReaperTest {
             }
             return documents.removeIf(d -> d.storageRef().equals(i.getArgument(1)));
         });
+        // As the real stores: only what was in the library by then.
+        when(store.deleteLibraryDocumentSavedBy(anyString(), anyString(), any())).thenAnswer(i -> {
+            if (undeletable.contains(i.<String>getArgument(1))) {
+                throw new IllegalStateException("backend down");
+            }
+            Instant by = i.getArgument(2);
+            return documents.removeIf(d -> d.storageRef().equals(i.getArgument(1)) && !d.savedAt().isAfter(by));
+        });
         when(spaces.lookup(anyString())).thenReturn(State.EXISTS);
         register.note(ENG.ownerKey(), ENG.spaceId());
     }
@@ -99,7 +107,11 @@ class TeamLibraryReaperTest {
     }
 
     private void document(String ref, TeamSpace team, Instant lastAccessed, boolean removed) {
-        documents.add(new LibraryEntry(ref, "Title", ref, OwnerScope.TEAM, team.ownerKey(), null, "user-1", "a.pdf", "application/pdf", 1, 1, START,
+        document(ref, team, START, lastAccessed, removed);
+    }
+
+    private void document(String ref, TeamSpace team, Instant saved, Instant lastAccessed, boolean removed) {
+        documents.add(new LibraryEntry(ref, "Title", ref, OwnerScope.TEAM, team.ownerKey(), null, "user-1", "a.pdf", "application/pdf", 1, 1, saved,
                 lastAccessed, removed ? START : null, null));
     }
 
@@ -164,13 +176,56 @@ class TeamLibraryReaperTest {
         when(spaces.lookup(ENG.spaceId())).thenReturn(State.GONE);
         reapOn(0);
         reapOn(95);
-        // As every add and move does first.
+        // As every add and move does: noted first, and the grace period started over
+        // once the document is in.
         register.note(ENG.ownerKey(), ENG.spaceId());
-        document("moved-in", ENG, START.plus(Duration.ofDays(96)), false);
+        document("moved-in", ENG, START.plus(Duration.ofDays(96)), START.plus(Duration.ofDays(96)), false);
+        register.restartOrphaned(ENG.ownerKey(), START.plus(Duration.ofDays(96)));
         reapOn(96);
         reapOn(180);
         assertEquals(1, documents.size());
         assertEquals(1, reapOn(186).orphaned());
+    }
+
+    @Test
+    @DisplayName("a document put in while the purge runs is kept, and gets a whole grace period of its own")
+    void addedWhileThePurgeRuns() {
+        document("old", ENG, START, false);
+        register.markOrphaned(ENG.ownerKey(), START);
+        when(spaces.lookup(ENG.spaceId())).thenReturn(State.GONE);
+        // The team came back and added a file after the check, before the listing.
+        when(store.revokeGrantsOfTeam(ENG.ownerKey())).thenAnswer(i -> {
+            document("new", ENG, START.plus(Duration.ofDays(100)), START.plus(Duration.ofDays(100)), false);
+            return 0L;
+        });
+
+        assertEquals(1, reapOn(100).orphaned());
+
+        assertEquals(List.of("new"), documents.stream().map(LibraryEntry::storageRef).toList());
+        assertEquals(START.plus(Duration.ofDays(100)), orphanedSince(ENG), "what is left starts a period of its own");
+    }
+
+    @Test
+    @DisplayName("the team's retention rests while the space is gone, from the first pass on")
+    void retentionWaitsForTheGracePeriod() {
+        register.write(ENG.ownerKey(), new TeamLibrarySettings(ENG.spaceId(), null, null, 30, false, null));
+        document("stale", ENG, START.minus(Duration.ofDays(31)), false);
+        when(spaces.lookup(ENG.spaceId())).thenReturn(State.GONE);
+        reapOn(0);
+        reapOn(40);
+        when(spaces.lookup(ENG.spaceId())).thenReturn(State.UNKNOWN);
+        reapOn(50);
+        assertEquals(1, documents.size());
+    }
+
+    @Test
+    @DisplayName("an orphan step that failed leaves the retention for the next pass")
+    void retentionWaitsForTheOrphanStep() {
+        register.write(ENG.ownerKey(), new TeamLibrarySettings(ENG.spaceId(), null, null, 30, false, null));
+        document("stale", ENG, START.minus(Duration.ofDays(31)), false);
+        when(spaces.lookup(ENG.spaceId())).thenThrow(new IllegalStateException("down"));
+        assertEquals(1, reapOn(0).failed());
+        assertEquals(1, documents.size());
     }
 
     @Test
@@ -242,14 +297,14 @@ class TeamLibraryReaperTest {
         }
         document("sales", SALES, START.minus(Duration.ofDays(400)), false);
         undeletable.addAll(Set.of("d0", "d1"));
-        when(store.revokeGrantsOfTeam(ENG.ownerKey())).thenThrow(new IllegalStateException("down"));
-        when(spaces.lookup(ENG.spaceId())).thenReturn(State.GONE);
+        when(store.revokeGrantsOfTeam(SALES.ownerKey())).thenThrow(new IllegalStateException("down"));
+        when(spaces.lookup(SALES.spaceId())).thenReturn(State.GONE);
 
         var result = reapOn(0);
 
-        assertEquals(119, result.expired());
-        assertEquals(3, result.failed(), "two documents and the orphan step");
-        assertEquals(2, documents.size());
+        assertEquals(118, result.expired());
+        assertEquals(3, result.failed(), "two documents and the other team's orphan step");
+        assertEquals(3, documents.size());
         assertEquals(Set.of(ENG.ownerKey(), SALES.ownerKey()), register.checked.keySet());
     }
 

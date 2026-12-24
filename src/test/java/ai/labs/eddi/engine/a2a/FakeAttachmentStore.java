@@ -304,6 +304,11 @@ final class FakeAttachmentStore implements IAttachmentStore {
     }
 
     @Override
+    public boolean deleteLibraryDocumentSavedBy(String ownerKey, String storageRef, Instant savedNotAfter) {
+        throw new UnsupportedOperationException("not used by the inbound A2A tests");
+    }
+
+    @Override
     public boolean deleteLibraryDocument(String ownerKey, String storageRef) {
         throw new UnsupportedOperationException("not used by the inbound A2A tests");
     }

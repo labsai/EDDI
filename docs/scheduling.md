@@ -914,7 +914,7 @@ Each fire, on whichever node holds the schedule's claim, runs four independent s
    (30) days ago. Until then a removed document can be restored.
 3. **Teams**, with the [team library](workspaces.md#team-document-libraries) on. For each team library:
    deletes the active documents nobody opened for the shorter of `eddi.documents.library.retention-days` and the
-   team's `retentionDays`; and checks that the team still exists. The library of a team that is gone is closed
+   team's `retentionDays` (not while the team is gone); and checks that the team still exists. The library of a team that is gone is closed
    to every conversation, the start of its grace period is stored, and after
    `eddi.documents.team-library.orphan-grace-days` (90) its documents are deleted. Only a positive answer
    that the team is gone counts, asked again before every batch of deletions: when the user directory is off,

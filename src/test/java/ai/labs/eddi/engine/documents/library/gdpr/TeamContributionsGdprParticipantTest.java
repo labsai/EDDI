@@ -7,6 +7,9 @@ package ai.labs.eddi.engine.documents.library.gdpr;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.LibraryEntry;
 import ai.labs.eddi.engine.attachments.OwnerScope;
+import ai.labs.eddi.engine.documents.job.IDocumentJobStore;
+import ai.labs.eddi.engine.gdpr.erasure.ErasureGuard;
+import ai.labs.eddi.engine.gdpr.erasure.TestErasureGuards;
 import ai.labs.eddi.engine.documents.library.audit.DocumentLibraryAudit;
 import ai.labs.eddi.engine.documents.library.audit.DocumentLibraryAudit.DeletionReason;
 import ai.labs.eddi.engine.documents.library.team.InMemoryTeamLibrarySettingsStore;
@@ -27,6 +30,7 @@ import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -34,6 +38,8 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.reset;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -57,6 +63,9 @@ class TeamContributionsGdprParticipantTest {
     private Optional<ContributorErasure> decision = Optional.of(ContributorErasure.KEEP);
     private IAttachmentStore store;
     private TeamContributionsGdprParticipant participant;
+    private final IDocumentJobStore jobs = mock(IDocumentJobStore.class);
+    private final ErasureGuard guard = TestErasureGuards.withoutWritersButCleanup(() -> this.cleanup);
+    private TeamDocumentCleanup cleanup;
 
     @BeforeEach
     void setUp() {
@@ -78,8 +87,9 @@ class TeamContributionsGdprParticipantTest {
             return documents.removeIf(d -> d.ownerKey().equals(i.getArgument(0)) && d.storageRef().equals(i.getArgument(1)));
         });
         var teams = new TeamLibrarySettingsService(() -> register, () -> false, TeamLibraryLimits::defaults);
+        cleanup = new TeamDocumentCleanup(() -> store, () -> jobs, () -> guard);
         participant = new TeamContributionsGdprParticipant(() -> store, teams, audit, id -> "gdpr-erased:k1:" + Integer.toHexString(id.hashCode()),
-                () -> decision);
+                () -> decision, cleanup);
     }
 
     private static LibraryEntry by(LibraryEntry d, String contributor) {
@@ -172,6 +182,30 @@ class TeamContributionsGdprParticipantTest {
         document("handbook", ENG, USER, false);
         when(store.pendingTombstones(ENG.ownerKey())).thenReturn(1L);
         assertThrows(IllegalStateException.class, () -> participant.erase(USER));
+        // The retry finds no document any more: the bytes are owed all the same.
+        assertThrows(IllegalStateException.class, () -> participant.erase(USER));
+        assertThrows(IllegalStateException.class, () -> guard.verifyNoPendingRemovals(USER));
+
+        when(store.pendingTombstones(ENG.ownerKey())).thenReturn(0L);
+        assertDoesNotThrow(() -> participant.erase(USER));
+        assertEquals(0, guard.pendingRemovalBacklog(), "nothing is owed any more");
+    }
+
+    @Test
+    @DisplayName("delete: jobs the job store could not remove keep the erasure incomplete until it can")
+    void jobsLeft() {
+        decision = Optional.of(ContributorErasure.DELETE);
+        document("handbook", ENG, USER, false);
+        doThrow(new IllegalStateException("down")).when(jobs).deleteByRoot("ref-handbook");
+
+        assertThrows(IllegalStateException.class, () -> participant.erase(USER));
+        assertTrue(documents.isEmpty());
+        assertThrows(IllegalStateException.class, () -> participant.erase(USER));
+
+        reset(jobs);
+        assertDoesNotThrow(() -> participant.erase(USER));
+        verify(jobs).cancelByRoot("ref-handbook");
+        verify(jobs).deleteByRoot("ref-handbook");
     }
 
     @Test

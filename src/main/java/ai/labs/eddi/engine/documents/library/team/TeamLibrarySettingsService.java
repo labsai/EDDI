@@ -14,6 +14,7 @@ import jakarta.inject.Inject;
 import org.eclipse.microprofile.config.ConfigProvider;
 import org.jboss.logging.Logger;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.function.BooleanSupplier;
@@ -129,6 +130,20 @@ public class TeamLibrarySettingsService implements TeamExternalShare, TeamLibrar
      */
     public void noteTeam(TeamSpace team) {
         register().note(team.ownerKey(), team.spaceId());
+    }
+
+    /**
+     * Gives a document that just went into the library of a team that is gone a
+     * grace period of its own. After the write, never before: a write that fails
+     * must change nothing. Never throws — the reaper keeps what was put in after a
+     * period started, and starts one over for it.
+     */
+    public void restartGrace(TeamSpace team) {
+        try {
+            register().restartOrphaned(team.ownerKey(), Instant.now());
+        } catch (RuntimeException e) {
+            LOGGER.warnf("Could not restart a team library's grace period; the next pass does: %s", e.getClass().getSimpleName());
+        }
     }
 
     /**

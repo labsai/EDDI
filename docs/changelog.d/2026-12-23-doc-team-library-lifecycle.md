@@ -27,6 +27,19 @@
 A document's summaries and summary jobs go with it on each of these deletions; the two attachment store ITs now
 assert it (`LibraryStoreContract`).
 
+**After review**
+
+- The purge of a gone team's library deletes only documents that were in it when the grace period started, as a
+  condition of the delete in both stores (`deleteLibraryDocumentSavedBy`). Noting a team no longer ends a grace
+  period; a successful add or move starts it over. The team's retention rests while a period runs.
+- A lookup cannot answer "gone" for a team that signs in while it is asked.
+- A failed grant withdrawal stops the LLM task, and answers a download or structure request with 503.
+- Under `delete`, blob deletions and job removals still owed are pending removals of the erasure guard, so a retry
+  keeps failing until they are done (`TeamDocumentCleanup`).
+- A view stored while its uploader is erased records nobody (both stores).
+- The Manager says when kept documents still need review, also when every counter is zero.
+- PostgreSQL withdraws a leaver's grants through the indexes instead of scanning the attachments.
+
 **Not in this change:** erasure of the workspace handoff records (WP-7.4), and what the Platform Operator says about
 team libraries (WP-5b.5).
 

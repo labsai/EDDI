@@ -49,33 +49,39 @@ public class TeamGrantPruner {
         this.environment = environment;
     }
 
-    /** Before an LLM task of the conversation reads any file. Never throws. */
-    public void beforeTurn(String conversationId, String conversationUserId) {
-        if (environment.enabled() && !environment.approverBound()) {
-            prune(conversationId, conversationUserId, environment.identity());
-        }
+    /**
+     * Before an LLM task of the conversation reads any file. Never throws.
+     *
+     * @return {@code false} when what the conversation holds could not be checked:
+     *         no file may then be read
+     */
+    public boolean beforeTurn(String conversationId, String conversationUserId) {
+        return !environment.enabled() || environment.approverBound()
+                || prune(conversationId, conversationUserId, environment.identity());
     }
 
     /**
      * Before the conversation serves a file to the current request. Never throws.
+     *
+     * @return {@code false} when what the conversation holds could not be checked:
+     *         nothing may then be served
      */
-    public void beforeDownload(String conversationId, String conversationUserId) {
-        if (environment.enabled() && identities.isResolvable()) {
-            prune(conversationId, conversationUserId, identities.get().capture());
-        }
+    public boolean beforeDownload(String conversationId, String conversationUserId) {
+        return !environment.enabled() || !identities.isResolvable()
+                || prune(conversationId, conversationUserId, identities.get().capture());
     }
 
-    private void prune(String conversationId, String conversationUserId, CallerIdentity identity) {
+    private boolean prune(String conversationId, String conversationUserId, CallerIdentity identity) {
         if (conversationId == null || identity == null || identity.userId() == null
                 || !Objects.equals(identity.userId(), conversationUserId)) {
-            return;
+            return true;
         }
         if (identity.teamSubjects().isEmpty() && !identity.hasToken()) {
             // No token to read teams from: unknown, not "in no team".
-            return;
+            return true;
         }
         if (!attachmentStore.isResolvable()) {
-            return;
+            return true;
         }
         Set<String> current = identity.teamSubjects().stream().flatMap(subject -> TeamSpace.parse(subject).stream()).map(TeamSpace::ownerKey)
                 .collect(Collectors.toSet());
@@ -85,9 +91,11 @@ public class TeamGrantPruner {
                 LOGGER.infof("Conversation '%s' lost its access to %d team document(s): its user is no longer a member", sanitize(conversationId),
                         withdrawn);
             }
+            return true;
         } catch (RuntimeException e) {
-            LOGGER.warnf("Could not check conversation '%s' for documents of teams its user has left; checked again at the next turn: %s",
+            LOGGER.warnf("Could not check conversation '%s' for documents of teams its user has left; no file is read until that works: %s",
                     sanitize(conversationId), e.getClass().getSimpleName());
+            return false;
         }
     }
 }

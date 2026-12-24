@@ -398,9 +398,9 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
                 return;
             }
 
-            if (teamGrantPruner != null) {
-                // Before anything of this task reads a file.
-                teamGrantPruner.beforeTurn(memory.getConversationId(), memory.getUserId());
+            // Before anything of this task reads a file.
+            if (teamGrantPruner != null && !teamGrantPruner.beforeTurn(memory.getConversationId(), memory.getUserId())) {
+                throw new LifecycleException("Access to team documents could not be checked. Please try again.");
             }
 
             // === HITL tool-pause resume detection ===

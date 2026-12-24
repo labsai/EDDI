@@ -11,8 +11,11 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -29,7 +32,30 @@ class TeamSpaceLookupTest {
     @BeforeEach
     void setUp() {
         lookup = new TeamSpaceLookup(() -> active, () -> directory);
+        when(directory.searchTeams("", 2)).thenReturn(List.of("team:sales"));
         when(directory.searchTeams("", 1)).thenReturn(List.of("team:sales"));
+    }
+
+    @Test
+    @DisplayName("a sign-in that brings the team back into an empty directory while it is asked: not gone")
+    void restoredWhileAsked() {
+        var signedIn = new AtomicBoolean();
+        when(directory.teamExists(ENG)).thenAnswer(i -> signedIn.get());
+        for (int limit = 1; limit <= 2; limit++) {
+            when(directory.searchTeams("", limit)).thenAnswer(i -> {
+                // Signs in during the first read; the directory was empty before.
+                boolean before = signedIn.getAndSet(true);
+                return before ? List.of(ENG) : List.of();
+            });
+        }
+        assertNotEquals(State.GONE, lookup.lookup(ENG));
+        // doAnswer: stubbing with when() would run the answers above and sign in early.
+        doAnswer(i -> signedIn.getAndSet(true)).when(directory).teamExists(ENG);
+        for (int limit = 1; limit <= 2; limit++) {
+            doAnswer(i -> signedIn.get() ? List.of(ENG) : List.of()).when(directory).searchTeams("", limit);
+        }
+        signedIn.set(false);
+        assertNotEquals(State.GONE, lookup.lookup(ENG), "a sign-in between the two reads");
     }
 
     @Test
@@ -44,9 +70,13 @@ class TeamSpaceLookupTest {
     @DisplayName("no directory, a failing one, an empty one or an unnamed team: unknown")
     void unknown() {
         assertEquals(State.UNKNOWN, lookup.lookup(null));
-        when(directory.searchTeams("", 1)).thenReturn(List.of());
+        for (int limit = 1; limit <= 2; limit++) {
+            when(directory.searchTeams("", limit)).thenReturn(List.of());
+        }
         assertEquals(State.UNKNOWN, lookup.lookup(ENG), "a directory without any team says nothing about this one");
-        when(directory.searchTeams("", 1)).thenThrow(new IllegalStateException("down"));
+        for (int limit = 1; limit <= 2; limit++) {
+            when(directory.searchTeams("", limit)).thenThrow(new IllegalStateException("down"));
+        }
         assertEquals(State.UNKNOWN, lookup.lookup(ENG));
         when(directory.teamExists(ENG)).thenThrow(new IllegalStateException("down"));
         assertEquals(State.UNKNOWN, lookup.lookup(ENG));

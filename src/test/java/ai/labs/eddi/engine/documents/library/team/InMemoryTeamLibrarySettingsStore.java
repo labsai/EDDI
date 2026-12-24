@@ -42,7 +42,8 @@ public class InMemoryTeamLibrarySettingsStore implements ITeamLibrarySettingsSto
     @Override
     public void note(String ownerKey, String spaceId) {
         requireUp();
-        register.put(ownerKey, new TeamLibraryRecord(ownerKey, spaceId, null));
+        TeamLibraryRecord old = register.get(ownerKey);
+        register.put(ownerKey, new TeamLibraryRecord(ownerKey, spaceId, old == null ? null : old.orphanedSince()));
     }
 
     @Override
@@ -68,6 +69,17 @@ public class InMemoryTeamLibrarySettingsStore implements ITeamLibrarySettingsSto
         requireUp();
         TeamLibraryRecord old = register.get(ownerKey);
         if (old == null || old.orphanedSince() != null) {
+            return false;
+        }
+        register.put(ownerKey, new TeamLibraryRecord(ownerKey, old.spaceId(), since));
+        return true;
+    }
+
+    @Override
+    public boolean restartOrphaned(String ownerKey, Instant since) {
+        requireUp();
+        TeamLibraryRecord old = register.get(ownerKey);
+        if (old == null || old.orphanedSince() == null) {
             return false;
         }
         register.put(ownerKey, new TeamLibraryRecord(ownerKey, old.spaceId(), since));

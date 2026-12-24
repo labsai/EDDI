@@ -22,6 +22,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Predicate;
 
 /**
  * One maintenance pass over every library, run by the
@@ -261,6 +262,13 @@ public class DocumentLibraryReaper {
      */
     static void step(IAttachmentStore store, MeterRegistry meterRegistry, String reason, Function<Integer, List<LibraryEntry>> dueFrom,
                      StillDue stillDue, Counts counts, Budget budget, Consumer<LibraryEntry> onDeleted) {
+        step(store, meterRegistry, reason, dueFrom, stillDue, entry -> store.deleteLibraryDocument(entry.ownerKey(), entry.storageRef()), counts,
+                budget, onDeleted);
+    }
+
+    /** As above, with the delete to use: one that carries its own condition. */
+    static void step(IAttachmentStore store, MeterRegistry meterRegistry, String reason, Function<Integer, List<LibraryEntry>> dueFrom,
+                     StillDue stillDue, Predicate<LibraryEntry> delete, Counts counts, Budget budget, Consumer<LibraryEntry> onDeleted) {
         while (!budget.spent()) {
             List<LibraryEntry> page = dueFrom.apply(counts.failed);
             if (page.isEmpty()) {
@@ -275,7 +283,7 @@ public class DocumentLibraryReaper {
                         counts.skipped++;
                         continue;
                     }
-                    if (store.deleteLibraryDocument(listed.ownerKey(), listed.storageRef())) {
+                    if (delete.test(listed)) {
                         counts.deleted++;
                         meterRegistry.counter(METER_REAPED, "reason", reason).increment();
                         onDeleted.accept(listed);

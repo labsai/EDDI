@@ -44,11 +44,19 @@ public interface ITeamLibrarySettingsStore {
      * Records that the team library {@code ownerKey} belongs to {@code spaceId}.
      * Before a document goes into it: an owner key cannot be turned back into a
      * team, so a library nobody noted can neither be named nor be told from one
-     * whose team is gone. Ends a running grace period, so that a document put into
-     * the library of a team that is gone gets a whole one of its own; the settings
-     * stay.
+     * whose team is gone. A running grace period and the settings stay: the write
+     * that follows may fail ({@link #restartOrphaned} once it succeeded).
      */
     void note(String ownerKey, String spaceId);
+
+    /**
+     * Starts a running grace period over at {@code since}, after a document went
+     * into the library of a team that is gone: it gets a whole period of its own.
+     * The library stays orphaned.
+     *
+     * @return whether one was running
+     */
+    boolean restartOrphaned(String ownerKey, Instant since);
 
     /** The record of {@code ownerKey}; empty when the library was never noted. */
     Optional<TeamLibraryRecord> record(String ownerKey);

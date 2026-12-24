@@ -17,6 +17,7 @@ import java.util.Map;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -107,12 +108,14 @@ class TeamGrantPrunerTest {
     }
 
     @Test
-    @DisplayName("a store that fails does not fail the turn")
+    @DisplayName("a store that fails: the caller is told that nothing may be read, without an exception")
     void failure() {
         bound = identity("jwt", "carol");
         when(store.revokeTeamGrants(any(), any())).thenThrow(new IllegalStateException("down"));
-        assertDoesNotThrow(() -> pruner.beforeTurn(CONV, "carol"));
+        assertDoesNotThrow(() -> assertFalse(pruner.beforeTurn(CONV, "carol"), "nothing may be read now"));
         verify(store).revokeTeamGrants(CONV, Set.of());
         verifyNoMoreInteractions(store);
+        when(identities.capture()).thenReturn(bound);
+        assertFalse(pruner.beforeDownload(CONV, "carol"));
     }
 }

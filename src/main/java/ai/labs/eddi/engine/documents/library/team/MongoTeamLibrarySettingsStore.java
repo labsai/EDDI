@@ -75,8 +75,13 @@ public class MongoTeamLibrarySettingsStore implements ITeamLibrarySettingsStore 
 
     @Override
     public void note(String ownerKey, String spaceId) {
-        collection.updateOne(Filters.eq(ID, ownerKey), Updates.combine(Updates.set(SPACE_ID, spaceId), Updates.unset(ORPHANED_SINCE)),
-                new UpdateOptions().upsert(true));
+        collection.updateOne(Filters.eq(ID, ownerKey), Updates.set(SPACE_ID, spaceId), new UpdateOptions().upsert(true));
+    }
+
+    @Override
+    public boolean restartOrphaned(String ownerKey, Instant since) {
+        return collection.updateOne(Filters.and(Filters.eq(ID, ownerKey), Filters.ne(ORPHANED_SINCE, null)),
+                Updates.set(ORPHANED_SINCE, Date.from(since))).getMatchedCount() > 0;
     }
 
     @Override
