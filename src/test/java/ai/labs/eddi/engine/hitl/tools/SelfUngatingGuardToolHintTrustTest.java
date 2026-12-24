@@ -118,6 +118,9 @@ class SelfUngatingGuardToolHintTrustTest {
         assertEquals(SelfUngatingGuard.HINT_UNVERIFIABLE_REASON, SelfUngatingGuard.refusal("PATCH", URI, patch, broken));
         assertEquals(SelfUngatingGuard.HINT_UNVERIFIABLE_REASON,
                 SelfUngatingGuard.refusal("PATCH", URI.substring(0, URI.indexOf('?')), patch, storing(TRUSTED)));
+        // An encoded second version would be compared in place of the patched one.
+        assertEquals(SelfUngatingGuard.HINT_UNVERIFIABLE_REASON,
+                SelfUngatingGuard.refusal("PATCH", URI.replace("?", "?x=%26version%3D1&"), patch, storing(TRUSTED)));
     }
 
     @ParameterizedTest

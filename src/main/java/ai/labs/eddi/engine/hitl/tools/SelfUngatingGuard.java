@@ -329,9 +329,16 @@ public final class SelfUngatingGuard {
         if (storedMcps == null || !target.find() || !version.find()) {
             return HINT_UNVERIFIABLE_REASON;
         }
+        String versionDigits = version.group(1);
+        // Exactly one: the URI is decoded here, so an encoded "&version=1" inside
+        // another parameter would otherwise name a different version from the one
+        // the store patches.
+        if (version.find()) {
+            return HINT_UNVERIFIABLE_REASON;
+        }
         JsonNode stored;
         try {
-            stored = storedMcps.mcpConfigOf(target.group(1), Integer.valueOf(version.group(1)));
+            stored = storedMcps.mcpConfigOf(target.group(1), Integer.valueOf(versionDigits));
         } catch (Exception e) {
             return HINT_UNVERIFIABLE_REASON;
         }
