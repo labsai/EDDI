@@ -21,6 +21,7 @@ import {
   uploadAttachment,
   deleteAttachment,
   attachmentLimitsAreFor,
+  loadAttachmentLimits,
   fetchAttachmentLimits,
   resetAttachmentLimits,
   uploadAttachmentFromUrl,
@@ -1012,7 +1013,7 @@ describe("ChatInput — large files, links and the server's limits", () => {
     }
   });
 
-  it("moves the focus to the message field when cancelling leaves the cap full", async () => {
+  it("returns the focus to an enabled control after cancelling", async () => {
     vi.mocked(fetchAttachmentLimits).mockResolvedValue({ ...LIMITS, maxPerTurn: 2 });
     vi.mocked(uploadAttachment).mockImplementation(() => new Promise(() => {}) as never);
     try {
@@ -1023,6 +1024,14 @@ describe("ChatInput — large files, links and the server's limits", () => {
       expect(screen.getByTestId("chat-attach-btn")).toBeDisabled();
       fireEvent.click(screen.getByRole("button", { name: "Cancel a.pdf" }));
       expect(screen.getByTestId("chat-attach-btn")).toHaveFocus();
+      // Where the button stays disabled (the cap went down), the message field takes it.
+      const now = vi.spyOn(Date, "now").mockReturnValue(10 ** 13);
+      await act(() => loadAttachmentLimits(async () => ({ ...LIMITS, maxPerTurn: 1 })));
+      now.mockRestore();
+      expect(screen.getByTestId("chat-attach-btn")).toBeDisabled();
+      const cancel = screen.getByRole("button", { name: "Cancel b.pdf" });
+      act(() => cancel.focus());
+      fireEvent.click(cancel);
     } finally {
       vi.mocked(uploadAttachment).mockReset();
     }
