@@ -976,6 +976,27 @@ public interface IAttachmentStore {
     }
 
     /**
+     * Thrown when another writer held what this write needs, for longer than the
+     * store waits (its quota lock, or a file whose owner was changing): the same
+     * call works a moment later.
+     */
+    class AttachmentBusyException extends AttachmentStoreException {
+        public AttachmentBusyException(String message) {
+            super(message);
+        }
+    }
+
+    /**
+     * Thrown when a stored file is there but cannot be used: its bytes, or a part
+     * of them, are gone or cannot be decoded. Reading it again changes nothing.
+     */
+    class AttachmentDamagedException extends AttachmentStoreException {
+        public AttachmentDamagedException(String message) {
+            super(message);
+        }
+    }
+
+    /**
      * Thrown when storing a blob would exceed a quota. {@link #getScope()} says
      * which: {@code "conversation"} or {@code "user"}, {@code "library"} for a
      * library's own bucket ({@link #promote}, and media views of a library

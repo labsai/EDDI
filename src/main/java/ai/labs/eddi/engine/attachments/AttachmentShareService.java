@@ -500,7 +500,7 @@ public class AttachmentShareService {
                 try {
                     // The one place a unit becomes pages; given pages are kept as sent.
                     effective = structure.resolve(e.rootRef(), sourceConversationId, selector.unit(), selector.pages(), selector.split(),
-                            policy.split());
+                            policy.split(), policy.time());
                 } catch (SelectorException ex) {
                     countRefusal(Refusal.PART_INVALID);
                     refused.add(new ShareResult.Refused(name, ex.getMessage()));

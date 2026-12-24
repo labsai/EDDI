@@ -52,6 +52,14 @@ public class AttachmentTextExtractor {
      */
     public static final int DEFAULT_MAX_CHARS = 50_000;
 
+    /**
+     * Put before the text of a PDF that opens without a password but is encrypted
+     * by an owner password: the paths that read tables, figures and audio refuse
+     * such a file, and text alone would look like all there is.
+     */
+    static final String PROTECTED_NOTE = "[This PDF is protected by an owner password: only its text is shown here. Its tables, figures "
+            + "and embedded audio cannot be read; a copy without the protection is needed for them.]\n\n";
+
     private static final String TRUNCATION_MARK = "\n\n[Content truncated - showing first ";
     private static final String TRUNCATION_SUFFIX_FMT = TRUNCATION_MARK + "%d characters]";
 
@@ -282,7 +290,7 @@ public class AttachmentTextExtractor {
             BoundedPdfLoader.requireWithinCap(document);
             LOGGER.debugf("Extracted %d characters from PDF (%d of %d pages)",
                     text.length(), lastPage, totalPages);
-            return cap(text, cap);
+            return noted(document, cap(text, cap));
         }
     }
 
@@ -331,7 +339,7 @@ public class AttachmentTextExtractor {
             BoundedPdfLoader.requireWithinCap(document);
             LOGGER.debugf("Extracted text from PDF pages %d-%d (%d characters)",
                     startPage, effectiveEnd, text.length());
-            return cap(text, cap);
+            return noted(document, cap(text, cap));
         }
     }
 
@@ -354,6 +362,11 @@ public class AttachmentTextExtractor {
             BoundedPdfLoader.requireWithinCap(document);
             return new PdfInfo(pages, title, author, subject, creator, creationDate);
         }
+    }
+
+    /** {@code text} with {@link #PROTECTED_NOTE} where it applies. */
+    private static String noted(PDDocument document, String text) {
+        return document.isEncrypted() && !text.isBlank() ? PROTECTED_NOTE + text : text;
     }
 
     private String cap(String text, int maxChars) {

@@ -4,6 +4,12 @@
  */
 package ai.labs.eddi.modules.llm.impl;
 
+import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentNotFoundException;
+import ai.labs.eddi.engine.attachments.LibraryMeta;
+import ai.labs.eddi.engine.memory.IData;
+import ai.labs.eddi.engine.org.OrgContext;
+import ai.labs.eddi.engine.org.OrgTestLayout;
+import ai.labs.eddi.engine.org.OrgId;
 import ai.labs.eddi.engine.pricing.model.UnpricedPolicy;
 import ai.labs.eddi.engine.pricing.model.ModelPriceEntry;
 import ai.labs.eddi.engine.pricing.model.ModelPriceCatalog;
@@ -46,25 +52,36 @@ import dev.langchain4j.exception.HttpException;
 import dev.langchain4j.model.chat.ChatModel;
 import jakarta.inject.Provider;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import io.quarkus.runtime.ShutdownEvent;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.net.ConnectException;
 import java.net.SocketTimeoutException;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
 import java.util.OptionalDouble;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -74,7 +91,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyDouble;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
@@ -110,6 +131,16 @@ class DocumentModalityBridgeTest {
     private final AtomicInteger transcribeCalls = new AtomicInteger();
     private final AtomicReference<String> answer = new AtomicReference<>("A bar chart of revenue by region.");
     private final AtomicReference<RuntimeException> failure = new AtomicReference<>();
+    /** How long the model takes to answer. */
+    private volatile long answerAfterMs;
+    /**
+     * What the passes measure their time with. It stands still unless a test moves
+     * it: how long a slow machine takes to get to a call then takes nothing off the
+     * time that call has.
+     */
+    private final AtomicLong passClock = new AtomicLong();
+    /** What an answer moves {@link #passClock} by, in place of taking time. */
+    private volatile Duration answerCosts = Duration.ZERO;
     private final AtomicReference<Bridge.Model> described = new AtomicReference<>();
 
     @BeforeEach
@@ -134,18 +165,26 @@ class DocumentModalityBridgeTest {
         return bridge(spendGate, Map.of());
     }
 
+    private DocumentModalityBridge onPassClock(DocumentModalityBridge bridge) {
+        bridge.nanoTime = passClock::get;
+        return bridge;
+    }
+
     /** A bridge whose global variables are {@code vars}: name → value. */
     private DocumentModalityBridge bridge(DocumentSpendGate spendGate, Map<String, String> vars) {
-        return new DocumentModalityBridge(store, spendGate, DocumentSettings.none(), new SimpleMeterRegistry(),
+        return onPassClock(new DocumentModalityBridge(store, spendGate, DocumentSettings.none(), new SimpleMeterRegistry(),
                 (model, image, mime, access) -> () -> {
                     describeCalls.incrementAndGet();
                     described.set(model);
+                    Thread.sleep(answerAfterMs);
+                    passClock.addAndGet(answerCosts.toNanos());
                     if (failure.get() != null) {
                         throw failure.get();
                     }
                     return new ModelAnswer(answer.get(), Map.of("inputTokens", 1_000, "outputTokens", 100));
                 }, (model, audio, mime, access) -> () -> {
                     transcribeCalls.incrementAndGet();
+                    Thread.sleep(answerAfterMs);
                     if (failure.get() != null) {
                         throw failure.get();
                     }
@@ -154,7 +193,7 @@ class DocumentModalityBridgeTest {
                     var out = new HashMap<>(params);
                     out.replaceAll((k, v) -> v.startsWith("${vars:") ? vars.getOrDefault(v.substring(7, v.length() - 1), v) : v);
                     return out;
-                });
+                }));
     }
 
     private static Bridge.Model variableVision() {
@@ -293,6 +332,308 @@ class DocumentModalityBridgeTest {
         assertEquals("a daily document spend ceiling is set and the file has no owner to count it against", result.refusal());
         assertEquals(0, describeCalls.get());
         assertEquals(0.0, spend.spent(SubjectKind.USER, GRANTEE_USER, TODAY), 1e-12, "never the grantee's bucket");
+    }
+
+    /** A turn the engine gives up on in {@code ms}. */
+    private static ConversationMemory turnOf(long ms) {
+        ConversationMemory memory = memory(OWNER_CONV, OWNER_USER);
+        memory.setTurnAbandonedAtEpochMs(System.currentTimeMillis() + ms);
+        return memory;
+    }
+
+    private static AudioBlock clip() {
+        return new AudioBlock(2, 50f, 1, "a-1", "audio/mpeg", CLIP.length, 30.0, "ceo.mp3");
+    }
+
+    /** What one figure is charged when no answer says what it cost. */
+    private static final double ESTIMATE = (DocumentSettings.DEFAULT_ESTIMATE_TOKENS_PER_IMAGE + 400) / 1_000_000.0;
+    private static final Bridge FIGURES = new Bridge(VISION, null, 0.25);
+
+    private double spent() {
+        return spend.spent(SubjectKind.USER, OWNER_USER, TODAY);
+    }
+
+    private static void eventually(BooleanSupplier condition, String what) throws InterruptedException {
+        long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+        while (!condition.getAsBoolean()) {
+            assertTrue(System.nanoTime() < until, what);
+            Thread.sleep(10);
+        }
+    }
+
+    /** A vision model that answers when {@code release} opens. */
+    private DocumentModalityBridge held(CountDownLatch release) {
+        return onPassClock(new DocumentModalityBridge(store, gate, DocumentSettings.none(), new SimpleMeterRegistry(),
+                (model, image, mime, access) -> () -> {
+                    describeCalls.incrementAndGet();
+                    release.await();
+                    return new ModelAnswer(answer.get(), Map.of("inputTokens", 1_000, "outputTokens", 100));
+                }, (model, audio, mime, access) -> () -> null));
+    }
+
+    @Test
+    @DisplayName("a call needing more than half of the turn holds it no longer than that, is finished without it, charged once at its "
+            + "real usage, and the next turn has the text for nothing")
+    void slowCallOutlivesItsTurn() throws Exception {
+        var release = new CountDownLatch(1);
+        var bridge = held(release);
+        var turn = turnOf(12_000);
+        long started = System.nanoTime();
+        MediaBridge part = part(bridge, turn, FIGURES, true);
+        Bridged cut = part.describe(figure("i-1"), LOADER);
+        assertTrue(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started) < 10_000, "half of the turn is 6 seconds");
+        passClock.addAndGet(Duration.ofSeconds(6).toNanos()); // what it waited
+
+        assertEquals(DocumentModalityBridge.STILL_RUNNING, cut.refusal());
+        assertEquals(DocumentModalityBridge.TURN_TIME_USED, part.describe(figure("i-2"), LOADER).refusal());
+        assertEquals(0.0, spent(), 1e-12, "not charged before it is known what it cost");
+        assertEquals(1, bridge.leftRunning());
+        verify(gate, never()).releaseHolds(any(), any());
+        IData<Object> turnsOwn = turn.getCurrentStep().getData(DocumentModalityBridge.SPENT_KEY);
+        assertEquals(ESTIMATE, ((Number) turnsOwn.getResult()).doubleValue(), 1e-12, "the turn's budget counts it");
+
+        release.countDown();
+        eventually(() -> bridge.leftRunning() == 0, "never settled");
+        assertEquals(0.0011, spent(), 1e-12);
+        verify(gate, times(1)).releaseHolds(any(), any());
+        assertEquals(answer.get(), part(bridge, memory(OWNER_CONV, OWNER_USER), FIGURES, true).describe(figure("i-1"), LOADER).text());
+        assertEquals(1, describeCalls.get());
+        assertEquals(0.0011, spent(), 1e-12);
+    }
+
+    @Test
+    @DisplayName("a turn that arrives while the call still runs waits for it instead of sending another, and pays nothing")
+    void nextTurnJoins() throws Exception {
+        var release = new CountDownLatch(1);
+        var bridge = held(release);
+        part(bridge, turnOf(8_000), FIGURES, true).describe(figure("i-1"), LOADER);
+        assertEquals(DocumentModalityBridge.STILL_RUNNING, part(bridge, turnOf(200), FIGURES, true).describe(figure("i-1"), LOADER).refusal(),
+                "no time to wait: told so, and nothing is sent");
+
+        var next = memory(OWNER_CONV, OWNER_USER);
+        var joined = new AtomicReference<Bridged>();
+        Thread waiting = Thread.ofPlatform().start(() -> joined.set(part(bridge, next, FIGURES, true).describe(figure("i-1"), LOADER)));
+        eventually(() -> waiting.getState() == Thread.State.TIMED_WAITING, "never waited");
+        release.countDown();
+        waiting.join(10_000);
+
+        assertEquals(answer.get(), joined.get().text());
+        assertEquals(1, describeCalls.get());
+        assertEquals(0.0011, spent(), 1e-12);
+        assertNull(next.getCurrentStep().getData(DocumentModalityBridge.SPENT_KEY));
+        assertNull(next.getCurrentStep().getData(DocumentModalityBridge.CALLS_KEY));
+    }
+
+    @Test
+    @DisplayName("a call left running ends at its own time limit: charged once at the estimate, nothing stored, and the medium is free again")
+    void leftCallTimesOut() throws Exception {
+        var bridge = held(new CountDownLatch(1));
+        bridge.callTimeout = Duration.ofSeconds(7);
+        assertEquals(DocumentModalityBridge.STILL_RUNNING, part(bridge, turnOf(8_000), FIGURES, true).describe(figure("i-1"), LOADER).refusal());
+        eventually(() -> bridge.leftRunning() == 0, "ran past its limit");
+
+        assertEquals(ESTIMATE, spent(), 1e-12);
+        assertTrue(store.derivedRefs(ROOT, Derivation.Kind.DESCRIPTION).isEmpty());
+        part(bridge, turnOf(8_000), FIGURES, true).describe(figure("i-1"), LOADER);
+        assertEquals(2, describeCalls.get());
+        bridge.onShutdown(new ShutdownEvent());
+    }
+
+    @Test
+    @DisplayName("within a turn, a call that passes its own limit is called a model that did not answer, and stops the modality")
+    void ownTimeLimit() {
+        var bridge = held(new CountDownLatch(1));
+        bridge.callTimeout = Duration.ofMillis(200);
+        MediaBridge part = part(bridge, memory(OWNER_CONV, OWNER_USER), FIGURES, true);
+        assertEquals("the bridge model did not answer in time", part.describe(figure("i-1"), LOADER).refusal());
+        assertEquals("the bridge model failed earlier in this turn", part.describe(figure("i-2"), LOADER).refusal());
+        assertEquals(ESTIMATE, spent(), 1e-12);
+    }
+
+    @Test
+    @DisplayName("a file erased while the call runs: nothing is stored for it and no counter comes back under its user")
+    void erasedMeanwhile() throws Exception {
+        store.owner(ROOT, new OwnerRef(OwnerScope.CONVERSATION, OWNER_CONV, OWNER_USER));
+        var release = new CountDownLatch(1);
+        var bridge = held(release);
+        part(bridge, turnOf(8_000), FIGURES, true).describe(figure("i-1"), LOADER);
+        store.delete(ROOT, OWNER_CONV);
+        release.countDown();
+        eventually(() -> bridge.leftRunning() == 0, "never settled");
+
+        assertTrue(store.derivedRefs(ROOT, Derivation.Kind.DESCRIPTION).isEmpty());
+        assertEquals(0.0, spent(), 1e-12);
+        verify(gate).record(argThat(payer -> payer.userId() == null), anyDouble());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"USER, false, true", "USER, true, false", "TEAM, false, false"})
+    @DisplayName("a library document whose reader loses it while the call runs: the user who still has it pays; no user is named "
+            + "when it was deleted, nor for a team document, which outlives its contributor's erasure")
+    void libraryFileOutlivesItsReader(OwnerScope scope, boolean deleted, boolean userPays) throws Exception {
+        String key = "library:1";
+        store.promote(ROOT, OWNER_CONV, new OwnerRef(scope, key, OWNER_USER), new LibraryMeta("Report", "report", null, null));
+        store = spy(store);
+        var release = new CountDownLatch(1);
+        var bridge = held(release);
+        part(bridge, turnOf(8_000), FIGURES, true).describe(figure("i-1"), LOADER);
+        // what both stores answer once the conversation or its grant is gone
+        doThrow(new AttachmentNotFoundException("Attachment not found")).when(store).ownerOf(ROOT, OWNER_CONV);
+        if (deleted) {
+            doReturn(Optional.empty()).when(store).getLibraryEntry(key, ROOT);
+        }
+        release.countDown();
+        eventually(() -> bridge.leftRunning() == 0, "never settled");
+
+        assertEquals(userPays ? 0.0011 : 0.0, spent(), 1e-12);
+        verify(gate).record(argThat(payer -> userPays == (payer.userId() != null)
+                && Objects.equals(payer.teamSpaceId(), scope == OwnerScope.TEAM ? key : null)), anyDouble());
+    }
+
+    @Test
+    @DisplayName("with several orgs, the shutdown thread settles a call as the org that made it")
+    void shutdownSettlesInTheOrg() throws Exception {
+        OrgId acme = OrgId.of("acme");
+        OrgTestLayout.inMultiMode(() -> {
+            var charged = new AtomicReference<Optional<OrgId>>(Optional.empty());
+            var released = new AtomicReference<Optional<OrgId>>(Optional.empty());
+            doAnswer(call -> {
+                charged.set(OrgContext.current());
+                return call.callRealMethod();
+            }).when(gate).record(any(), anyDouble());
+            doAnswer(call -> {
+                released.set(OrgContext.current());
+                return call.callRealMethod();
+            }).when(gate).releaseHolds(any(), any());
+            var bridge = held(new CountDownLatch(1));
+            OrgContext.runAs(acme, () -> part(bridge, turnOf(8_000), FIGURES, true).describe(figure("i-1"), LOADER));
+            assertEquals(1, bridge.leftRunning());
+
+            bridge.onShutdown(new ShutdownEvent());
+
+            assertEquals(Optional.of(acme), charged.get());
+            assertEquals(Optional.of(acme), released.get());
+            assertEquals(ESTIMATE, spent(), 1e-12);
+            return null;
+        });
+    }
+
+    @Test
+    @DisplayName("the node stops: calls still running are charged at the estimate, once, whatever they answer later")
+    void nodeStops() throws Exception {
+        var answering = new CountDownLatch(1);
+        var ended = new CountDownLatch(1);
+        var bridge = onPassClock(new DocumentModalityBridge(store, gate, DocumentSettings.none(), new SimpleMeterRegistry(),
+                (model, image, mime, access) -> () -> {
+                    while (true) { // a client that does not notice the interrupt
+                        try {
+                            answering.await();
+                            break;
+                        } catch (InterruptedException e) {
+                            // goes on
+                        }
+                    }
+                    ended.countDown();
+                    return new ModelAnswer(answer.get(), Map.of("inputTokens", 1_000, "outputTokens", 100));
+                }, (model, audio, mime, access) -> () -> null));
+        part(bridge, turnOf(8_000), FIGURES, true).describe(figure("i-1"), LOADER);
+
+        bridge.onShutdown(new ShutdownEvent());
+        assertEquals(ESTIMATE, spent(), 1e-12);
+        assertEquals(0, bridge.leftRunning());
+        answering.countDown();
+        assertTrue(ended.await(10, TimeUnit.SECONDS));
+        bridge.onShutdown(new ShutdownEvent());
+        Thread.sleep(100);
+        assertEquals(ESTIMATE, spent(), 1e-12);
+        verify(gate, times(1)).releaseHolds(any(), any());
+    }
+
+    @Test
+    @DisplayName("only so many calls run on at once: a further one is cancelled with its turn, and charged at the estimate")
+    void leftoversAreBounded() throws Exception {
+        var release = new CountDownLatch(1);
+        var bridge = held(release);
+        int turns = DocumentModalityBridge.MAX_LEFT_RUNNING + 1;
+        var refusals = new ConcurrentLinkedQueue<String>();
+        List<Thread> all = new ArrayList<>();
+        for (int i = 0; i < turns; i++) {
+            String id = "i-" + i;
+            all.add(Thread.ofPlatform().start(() -> refusals.add(part(bridge, turnOf(8_000), FIGURES, true).describe(figure(id), LOADER).refusal())));
+        }
+        for (Thread turn : all) {
+            turn.join(15_000);
+        }
+        assertEquals(turns, describeCalls.get());
+        assertEquals(DocumentModalityBridge.MAX_LEFT_RUNNING, Collections.frequency(refusals, DocumentModalityBridge.STILL_RUNNING));
+        assertEquals(1, Collections.frequency(refusals, DocumentModalityBridge.TURN_TIME_USED));
+        assertEquals(DocumentModalityBridge.MAX_LEFT_RUNNING, bridge.leftRunning());
+        eventually(() -> Math.abs(spent() - ESTIMATE) < 1e-12, "the cancelled one is charged");
+        release.countDown();
+        eventually(() -> bridge.leftRunning() == 0, "never settled");
+        assertEquals(ESTIMATE + DocumentModalityBridge.MAX_LEFT_RUNNING * 0.0011, spent(), 1e-9);
+        verify(gate, times(turns)).releaseHolds(any(), any());
+    }
+
+    @Test
+    @DisplayName("a transcription runs on in the same way")
+    void audioRunsOn() throws Exception {
+        answerAfterMs = 6_000;
+        var bridge = bridge(gate);
+        var both = new Bridge(null, WHISPER, 0.25);
+        assertEquals(DocumentModalityBridge.STILL_RUNNING, part(bridge, turnOf(8_000), both, true).transcribe(clip(), LOADER).refusal());
+        assertEquals("Welcome to the annual meeting.", part(bridge, memory(OWNER_CONV, OWNER_USER), both, true).transcribe(clip(), LOADER).text());
+        assertEquals(1, transcribeCalls.get());
+        assertEquals(0.003, spent(), 1e-12);
+    }
+
+    @Test
+    @DisplayName("a slow model describes the figures that fit; the rest say that the turn's time ended it, and no call is cut off")
+    void slowModelDescribesWhatFits() {
+        answerCosts = Duration.ofMillis(700);
+        MediaBridge part = part(bridge(gate), turnOf(11_000), new Bridge(VISION, null, 5.0), true);
+        List<Bridged> all = new ArrayList<>();
+        for (int i = 1; i <= 20; i++) {
+            all.add(part.describe(figure("i-" + i), LOADER));
+        }
+        long tookMs = TimeUnit.NANOSECONDS.toMillis(passClock.get());
+
+        // Half of the turn, 5.5 seconds, and none is started with less than 3 left.
+        long done = all.stream().filter(b -> b.text() != null).count();
+        assertTrue(done == 3 || done == 4, done + " described");
+        assertEquals(done, describeCalls.get(), "every request that went out was answered");
+        assertTrue(all.stream().filter(b -> b.text() == null).allMatch(b -> DocumentModalityBridge.TURN_TIME_USED.equals(b.refusal())),
+                all.toString());
+        assertTrue(tookMs < 5_500, tookMs + " ms");
+    }
+
+    @Test
+    @DisplayName("after a slow first call the next ones are made only while one as slow would fit; the rest is left for the next request")
+    void slowFirstCall() {
+        answerCosts = Duration.ofSeconds(8);
+        MediaBridge part = part(bridge(gate), turnOf(40_000), new Bridge(VISION, null, 5.0), true); // 20 seconds for the pass
+        assertNotNull(part.describe(figure("i-1"), LOADER).text());
+        answerCosts = Duration.ofSeconds(1);
+        int more = 0;
+        while (part.describe(figure("i-" + (more + 2)), LOADER).text() != null) {
+            more++;
+        }
+        // 12 seconds were left, less what this test took to start; the last call begins
+        // with 8 or more.
+        assertTrue(more >= 3 && more <= 5, more + " more");
+        assertTrue(passClock.get() <= Duration.ofSeconds(13).toNanos(), "7 to 9 seconds of the pass are not used");
+        assertEquals(DocumentModalityBridge.TURN_TIME_USED, part.describe(figure("i-20"), LOADER).refusal());
+    }
+
+    @Test
+    @DisplayName("a description stored earlier is used when the turn has no time for a call")
+    void cachedWithoutTime() {
+        var bridge = bridge(gate);
+        part(bridge, memory(OWNER_CONV, OWNER_USER), new Bridge(VISION, null, 0.25), true).describe(figure("i-1"), LOADER);
+        MediaBridge late = part(bridge, turnOf(1_000), new Bridge(VISION, null, 0.25), true);
+        assertEquals("A bar chart of revenue by region.", late.describe(figure("i-1"), LOADER).text());
+        assertEquals(DocumentModalityBridge.TURN_TIME_USED, late.describe(figure("i-2"), LOADER).refusal());
+        assertEquals(1, describeCalls.get());
     }
 
     @Test

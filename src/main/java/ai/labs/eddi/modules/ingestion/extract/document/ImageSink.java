@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.modules.ingestion.extract.document;
 
+import java.time.Duration;
+
 /**
  * Where the extractor hands each image it takes from a unit, one at a time,
  * while the document is still open: so that a unit's images are never all held
@@ -47,11 +49,56 @@ public interface ImageSink {
     }
 
     /**
-     * Rendering this document's pages took longer than its deadline: the work was
-     * abandoned, and nothing of it was kept. A sink that can remember it disables
-     * rendering for the document.
+     * Why no rendering of a page is made now, as a clause that completes "not
+     * included: …", or null: it may be made. Asked before anything is rendered, and
+     * again after renderings were cut short, for what to tell of the rest.
      */
-    default void renderTimedOut() {
+    default String whyNotRendered(int page) {
+        return null;
+    }
+
+    /**
+     * The most time an earlier drawing of the page had that was cut short or failed
+     * slowly; zero: there was none. The pages with the least are drawn first, equal
+     * ones in page order; {@linkplain #renderFailedBefore those that failed} come
+     * after all others.
+     */
+    default Duration renderTimeHad(int page) {
+        return Duration.ZERO;
+    }
+
+    /**
+     * Whether the last drawing of the page failed for a reason of its own
+     * ({@link #renderFailed}), which more time does not help.
+     */
+    default boolean renderFailedBefore(int page) {
+        return false;
+    }
+
+    /**
+     * The deadline stopped the drawing of a page. Told once per read at most, after
+     * what was drawn before was {@linkplain #accept accepted}.
+     *
+     * @param page
+     *            1-based; 0 when the time was over before any page was begun
+     * @param had
+     *            how long it was drawn; less than {@code given} by what opening the
+     *            document and the pages before it took
+     * @param alone
+     *            whether no other page took the read's time
+     * @param given
+     *            the time all drawings of this read had. Only a page that was alone
+     *            and itself had nearly the operator's whole limit is known to be
+     *            too slow
+     */
+    default void renderCut(int page, Duration had, boolean alone, Duration given) {
+    }
+
+    /**
+     * A page could not be drawn for a reason of its own, which took {@code took}:
+     * later reads should have the others first.
+     */
+    default void renderFailed(int page, Duration took) {
     }
 
     /**

@@ -14,12 +14,20 @@ import org.junit.jupiter.api.Test;
 import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.InstantSource;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.LockSupport;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -27,6 +35,12 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.spy;
 
 @DisplayName("PdfPageRenderer: bounded page and region renders on the render executor")
 class PdfPageRendererTest {
@@ -117,10 +131,165 @@ class PdfPageRendererTest {
                 ExtractionLimits.defaults(), 40_000_000);
         long took = System.nanoTime() - started;
         Result result = done(outcome);
-        assertTrue(result.overran());
+        assertTrue(result.cut().alone());
         assertEquals(PdfPageRenderer.TOO_SLOW, result.images().getFirst().failure());
         assertTrue(took < 2 * timeout.toNanos(), "returned after " + took / 1_000_000 + " ms");
         assertThreadFreed(executor);
+    }
+
+    private static List<Request> pages(int count) {
+        var size = PdfPageRenderer.size(612, 792, 36, 1568, 40_000_000);
+        return IntStream.rangeClosed(1, count).mapToObj(p -> new Request(p, null, "p-" + p, ImageBlock.Origin.PAGE_RENDER, size)).toList();
+    }
+
+    private static List<String> failures(Result result) {
+        return result.images().stream().map(PdfPageRenderer.Rendered::failure).toList();
+    }
+
+    private static final Duration HOUR = Duration.ofHours(1);
+
+    /** What the played clock is ahead of the real one. */
+    private Duration ahead = Duration.ZERO;
+
+    /**
+     * Four scanned pages with an hour to draw them, on a clock that is ahead: what
+     * a page takes does not depend on the machine.
+     *
+     * @param opening
+     *            what opening the document takes
+     * @param minutes
+     *            what drawing the image of each page takes
+     */
+    private Result drawFor(Duration opening, int... minutes) throws Exception {
+        var images = new AtomicInteger();
+        var normalizer = spy(new ImageNormalizer());
+        doAnswer(call -> {
+            ahead = ahead.plusMinutes(minutes[images.getAndIncrement()]);
+            return call.callRealMethod();
+        }).when(normalizer).check(any(), any(), anyLong(), anyInt());
+        var asked = new AtomicInteger();
+        InstantSource clock = () -> {
+            if (asked.getAndIncrement() == 1) {
+                ahead = ahead.plus(opening); // the first time asked is the start
+            }
+            return Instant.now().plus(ahead);
+        };
+        return done(new PdfPageRenderer(new RenderExecutor(1, 1), normalizer, clock).render(RenderFixtures.scans(4), pages(4), HOUR,
+                ExtractionLimits.defaults(), 40_000_000));
+    }
+
+    private static void assertMinutes(int expected, Duration duration) {
+        assertEquals(expected, duration.toMillis() / 60_000.0, 2, duration.toString());
+    }
+
+    @Test
+    @DisplayName("a page the deadline cuts after others were drawn is not too slow: it and the rest come in the next read")
+    void cutAfterOthersIsNotTooSlow() throws Exception {
+        Result result = drawFor(Duration.ZERO, 1, 1, 100);
+        assertFalse(result.cut().alone());
+        assertEquals(3, result.cut().page(), "not page 4, which was never begun");
+        assertMinutes(58, result.cut().had());
+        assertEquals(Arrays.asList(null, null, PdfPageRenderer.OUT_OF_TIME, PdfPageRenderer.OUT_OF_TIME), failures(result));
+    }
+
+    @Test
+    @DisplayName("what opening the document took is not the page's: it says how long the page itself was drawn")
+    void slowOpening() throws Exception {
+        Result result = drawFor(Duration.ofMinutes(50), 20);
+        assertEquals(1, result.cut().page());
+        assertTrue(result.cut().alone());
+        assertMinutes(10, result.cut().had());
+        assertEquals(HOUR, result.given());
+        assertEquals(Arrays.asList(PdfPageRenderer.TOO_SLOW, PdfPageRenderer.OUT_OF_TIME, PdfPageRenderer.OUT_OF_TIME,
+                PdfPageRenderer.OUT_OF_TIME), failures(result));
+    }
+
+    @Test
+    @DisplayName("a document that opens only after the deadline is reported as one: the time was the opening's, not page 1's")
+    void openedTooLate() throws Exception {
+        Result result = drawFor(Duration.ofMinutes(61));
+        assertEquals(new PdfPageRenderer.Cut(0, HOUR, true), result.cut());
+        assertEquals(Collections.nCopies(4, PdfPageRenderer.OUT_OF_TIME), failures(result));
+        assertTrue(result.failedPages().isEmpty());
+    }
+
+    @Test
+    @DisplayName("the same when the deadline ends the check of the page tree, not when the file itself is refused")
+    void pageTreeTooLate() {
+        byte[] wide = PdfFixtures.sharedKidsOfNumbers(4, 5_000);
+        var late = new AtomicInteger();
+        // The deadline lies in the past once the document is loaded.
+        var renderer = new PdfPageRenderer(new RenderExecutor(1, 1), new ImageNormalizer(),
+                () -> late.getAndIncrement() == 0 ? Instant.now().minus(HOUR).minus(HOUR) : Instant.now());
+        assertEquals(new PdfPageRenderer.Cut(0, HOUR, true),
+                done(renderer.render(wide, pages(2), HOUR, ExtractionLimits.defaults(), 40_000_000)).cut());
+
+        assertInstanceOf(RenderExecutor.Failed.class, new PdfPageRenderer(new RenderExecutor(1, 1), new ImageNormalizer())
+                .render(PdfFixtures.deepPageTree(500), pages(2), HOUR, ExtractionLimits.defaults(), 40_000_000));
+    }
+
+    @Test
+    @DisplayName("a page that fails at once is told too, with the time it took")
+    void failedAtOnce() throws Exception {
+        var normalizer = spy(new ImageNormalizer());
+        doThrow(new IOException("a broken image")).when(normalizer).check(any(), any(), anyLong(), anyInt());
+        Result result = done(new PdfPageRenderer(new RenderExecutor(1, 1), normalizer).render(RenderFixtures.scans(2), pages(2), HOUR,
+                ExtractionLimits.defaults(), 40_000_000));
+        assertEquals(Set.of(1, 2), result.failedPages().keySet());
+        assertNull(result.cut());
+    }
+
+    @Test
+    @DisplayName("a page stuck inside one operator costs the pages drawn before it nothing; alone, it is too slow, and only it")
+    void stuckAfterOthers() throws Exception {
+        for (int stuckAt : new int[]{3, 1}) {
+            var images = new AtomicInteger();
+            var normalizer = spy(new ImageNormalizer());
+            doAnswer(call -> {
+                if (images.incrementAndGet() == stuckAt) {
+                    long until = System.nanoTime() + Duration.ofSeconds(6).toNanos();
+                    while (System.nanoTime() < until) {
+                        LockSupport.parkNanos(1_000_000);
+                    }
+                }
+                return call.callRealMethod();
+            }).when(normalizer).check(any(), any(), anyLong(), anyInt());
+            var outcome = new PdfPageRenderer(new RenderExecutor(1, 1), normalizer).render(RenderFixtures.scans(4), pages(4),
+                    Duration.ofSeconds(2), ExtractionLimits.defaults(), 40_000_000);
+            if (stuckAt == 1) {
+                assertTrue(done(outcome).cut().alone());
+                assertEquals(1, done(outcome).cut().page());
+                assertEquals(Arrays.asList(PdfPageRenderer.TOO_SLOW, PdfPageRenderer.OUT_OF_TIME, PdfPageRenderer.OUT_OF_TIME,
+                        PdfPageRenderer.OUT_OF_TIME), failures(done(outcome)));
+            } else {
+                assertFalse(done(outcome).cut().alone());
+                assertEquals(3, done(outcome).cut().page());
+                assertEquals(Arrays.asList(null, null, PdfPageRenderer.OUT_OF_TIME, PdfPageRenderer.OUT_OF_TIME), failures(done(outcome)));
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("a page that comes after one that used much of the time and could not be drawn is not judged either")
+    void stuckAfterASlowFailure() throws Exception {
+        var images = new AtomicInteger();
+        var normalizer = spy(new ImageNormalizer());
+        doAnswer(call -> {
+            long until = System.nanoTime() + Duration.ofSeconds(images.incrementAndGet() == 1 ? 1 : 6).toNanos();
+            while (System.nanoTime() < until) {
+                LockSupport.parkNanos(1_000_000);
+            }
+            throw new IOException("a broken image: the page is not drawn whole");
+        }).when(normalizer).check(any(), any(), anyLong(), anyInt());
+
+        Result result = done(new PdfPageRenderer(new RenderExecutor(1, 1), normalizer).render(RenderFixtures.scans(2), pages(2),
+                Duration.ofSeconds(2), ExtractionLimits.defaults(), 40_000_000));
+
+        assertFalse(result.cut().alone());
+        assertEquals(2, result.cut().page());
+        assertEquals(Set.of(1), result.failedPages().keySet());
+        assertNull(result.images().getFirst().bytes());
+        assertEquals(PdfPageRenderer.OUT_OF_TIME, failures(result).getLast());
     }
 
     private static void assertThreadFreed(RenderExecutor executor) throws InterruptedException {
@@ -142,7 +311,7 @@ class PdfPageRendererTest {
         byte[] pdf = RenderFixtures.heavyStrokes(200_000);
         var outcome = renderer.render(pdf, List.of(new Request(1, null, "p-1", ImageBlock.Origin.PAGE_RENDER, size)), Duration.ofSeconds(2),
                 ExtractionLimits.defaults(), 40_000_000);
-        assertTrue(done(outcome).overran(), "stopped by its own check, not abandoned by the executor");
+        assertTrue(done(outcome).cut().alone(), "stopped by its own check, not abandoned by the executor");
         assertThreadFreed(executor);
     }
 

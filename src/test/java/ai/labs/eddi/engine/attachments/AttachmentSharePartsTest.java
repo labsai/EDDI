@@ -162,7 +162,7 @@ class AttachmentSharePartsTest {
                     ShareParties.UNKNOWN);
 
             assertTrue(result.shared().isEmpty());
-            verify(spied, times(5)).resolve(any(), any(), any(), any(), any(), any());
+            verify(spied, times(5)).resolve(any(), any(), any(), any(), any(), any(), any());
             assertEquals(295.0, registry.counter(AttachmentShareService.REFUSED_METER, "reason", Refusal.FILES_PER_SHARE.tag()).count());
         }
 
@@ -209,7 +209,7 @@ class AttachmentSharePartsTest {
         @Test
         void aFaultWhileResolving_refusesThatFileOnly() throws Exception {
             var failing = mock(DocumentStructureService.class);
-            when(failing.resolve(any(), any(), any(), any(), any(), any())).thenThrow(new IllegalStateException("driver fault"));
+            when(failing.resolve(any(), any(), any(), any(), any(), any(), any())).thenThrow(new IllegalStateException("driver fault"));
             var withFailing = new AttachmentShareService(store, registry, null, failing);
 
             ShareResult result = withFailing.share(A, listingOf(A, List.of()),

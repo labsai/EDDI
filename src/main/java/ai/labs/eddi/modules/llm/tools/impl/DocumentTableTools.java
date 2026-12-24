@@ -8,6 +8,7 @@ import ai.labs.eddi.engine.attachments.AttachmentSelector;
 import ai.labs.eddi.engine.attachments.ConversationListing;
 import ai.labs.eddi.engine.documents.DocumentStructureService;
 import ai.labs.eddi.engine.documents.EffectiveDocumentsConfig;
+import ai.labs.eddi.engine.documents.ReadTime;
 import ai.labs.eddi.engine.documents.SelectorException;
 import ai.labs.eddi.engine.documents.UnitBlocks;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
@@ -25,6 +26,7 @@ import ai.labs.eddi.modules.ingestion.extract.document.SplitConfig;
 import ai.labs.eddi.modules.ingestion.extract.document.TableBlock;
 import ai.labs.eddi.modules.llm.tools.TurnCounter;
 import ai.labs.eddi.utils.LogSanitizer;
+import ai.labs.eddi.utils.StringUtilities;
 import dev.langchain4j.agent.tool.P;
 import dev.langchain4j.agent.tool.Tool;
 import jakarta.enterprise.inject.Vetoed;
@@ -152,7 +154,8 @@ public class DocumentTableTools {
         int lastRead;
         int pageCount;
         try {
-            DocumentManifest manifest = structure.manifest(root.rootRef(), conversationId, split);
+            ReadTime time = ReadTime.of(memory);
+            DocumentManifest manifest = structure.manifest(root.rootRef(), conversationId, split, false, time);
             pageCount = manifest.pageCount();
             if (wanted.page() > pageCount) {
                 return "'" + root.displayName() + "' has " + pageCount + (pageCount == 1 ? " page" : " pages") + "; there is no page "
@@ -160,19 +163,19 @@ public class DocumentTableTools {
             }
             lastRead = (int) Math.min(pageCount, (long) wanted.page() + MAX_PAGES_READ - 1);
             AttachmentSelector selector = structure.resolve(root.rootRef(), conversationId, null, wanted.page() + "-" + lastRead, null,
-                    split);
+                    split, time);
             // No images, no renders, no automatic files: the table itself is what is asked
             // for.
             var detectOnly = new EffectiveDocumentsConfig.Tables(EffectiveDocumentsConfig.TableImage.NEVER, tables.format(),
                     Integer.MAX_VALUE);
-            UnitBlocks read = structure.blocks(selector, conversationId, split, null, detectOnly, ExtractionLimits.defaults());
+            UnitBlocks read = structure.blocks(selector, conversationId, split, null, null, detectOnly, ExtractionLimits.defaults(), time);
             for (Block block : read.blocks()) {
                 if (block instanceof TableBlock t && t.firstPage() == wanted.page()) {
                     found.add(t);
                 }
             }
         } catch (SelectorException e) {
-            return "Could not export a table of '" + root.displayName() + "': " + e.getMessage() + ".";
+            return "Could not export a table of '" + root.displayName() + "': " + StringUtilities.endSentence(e.getMessage());
         } catch (RuntimeException e) {
             LOGGER.warnf("exportTable failed in conversation '%s': %s", LogSanitizer.sanitize(conversationId), e.getClass().getSimpleName());
             return "Could not export a table of '" + root.displayName() + "': the document could not be read.";
@@ -195,7 +198,8 @@ public class DocumentTableTools {
         try {
             stored = structure.storeTable(root.rootRef(), conversationId, chosenTable, chosen);
         } catch (SelectorException e) {
-            return "Could not export table " + chosenTable.tableId() + " of '" + root.displayName() + "': " + e.getMessage() + ".";
+            return "Could not export table " + chosenTable.tableId() + " of '" + root.displayName() + "': "
+                    + StringUtilities.endSentence(e.getMessage());
         }
         if (stored.storageRef() == null) {
             return "Table " + chosenTable.tableId() + " of '" + root.displayName() + "' was not exported: " + stored.refusal() + ".";

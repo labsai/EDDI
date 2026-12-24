@@ -12,6 +12,7 @@ import ai.labs.eddi.engine.documents.DocumentParts;
 import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.documents.DocumentStructureService;
 import ai.labs.eddi.engine.documents.EffectiveDocumentsConfig;
+import ai.labs.eddi.engine.documents.ReadTime;
 import ai.labs.eddi.engine.documents.SelectorException;
 import ai.labs.eddi.engine.documents.SelectorResolver;
 import ai.labs.eddi.engine.documents.UnitBlocks;
@@ -258,7 +259,7 @@ public class DocumentTools {
         }
         DocumentManifest manifest;
         try {
-            manifest = structure.manifest(root.rootRef(), memory.getConversationId(), split);
+            manifest = structure.manifest(root.rootRef(), memory.getConversationId(), split, false, ReadTime.of(memory));
         } catch (SelectorException e) {
             return "Could not describe '" + root.displayName() + "': " + StringUtilities.endSentence(e.getMessage());
         } catch (RuntimeException e) {
@@ -302,7 +303,7 @@ public class DocumentTools {
         AttachmentSelector selector;
         try {
             // The only place a unit becomes pages.
-            selector = structure.resolve(root.rootRef(), conversationId, part.unit(), part.pages(), null, split);
+            selector = resolvePart(root, part);
         } catch (SelectorException e) {
             if (largeDocument && e.reason() == SelectorException.Reason.NOT_FOUND) {
                 // The listing found the file, so "not found" here is the file being too
@@ -449,9 +450,9 @@ public class DocumentTools {
                 }
                 try {
                     // The only place a unit becomes pages.
-                    pages = structure.resolve(root.rootRef(), conversationId, part.unit(), null, null, split).pages();
+                    pages = structure.resolve(root.rootRef(), conversationId, part.unit(), null, null, split, ReadTime.of(memory)).pages();
                 } catch (SelectorException e) {
-                    return "Could not search " + part.unit() + " of '" + root.displayName() + "': " + e.getMessage() + ".";
+                    return "Could not search " + part.unit() + " of '" + root.displayName() + "': " + StringUtilities.endSentence(e.getMessage());
                 } catch (RuntimeException e) {
                     LOGGER.warnf("searchDocument could not resolve a unit in conversation '%s': %s", LogSanitizer.sanitize(conversationId),
                             e.getClass().getSimpleName());
@@ -466,10 +467,7 @@ public class DocumentTools {
 
         String indexNote = null;
         if (index != null && semantic != null && indexing != null) {
-            Availability availability = indexing.availability(root.rootRef(), conversationId, index);
-            if (availability.state() == DocumentIndexing.State.NOT_REQUESTED) {
-                availability = indexing.request(root.rootRef(), conversationId, memory.getUserId(), index);
-            }
+            Availability availability = indexing.request(root.rootRef(), conversationId, memory.getUserId(), index);
             if (availability.state() == DocumentIndexing.State.READY) {
                 DocumentSearchResult found = null;
                 try {
@@ -485,7 +483,8 @@ public class DocumentTools {
                     return renderSearch(root.displayName(), found, within, total != null ? total : recordedPageCount(root), null, null);
                 }
             } else {
-                indexNote = "Semantic search is not available for this document: " + availability.sentence() + ". This search is lexical.";
+                indexNote = "Semantic search is not available for this document: " + StringUtilities.endSentence(availability.sentence())
+                        + " This search is lexical.";
             }
         }
 
@@ -571,7 +570,7 @@ public class DocumentTools {
     /** The blocks of pages {@code first..last}, read in the turn. */
     private UnitBlocks readPages(ConversationListing.Entry root, int first, int last, ExtractionLimits limits) {
         return structure.blocks(new AttachmentSelector(root.rootRef(), first + "-" + last, null, null), memory.getConversationId(), split,
-                null, limits);
+                null, null, null, limits, ReadTime.of(memory));
     }
 
     /** The closing note of a read that stopped because the text was too long. */
@@ -595,9 +594,9 @@ public class DocumentTools {
         Integer pageCount = knownPageCount;
         if (pageCount == null) {
             try {
-                pageCount = structure.manifest(root.rootRef(), conversationId, split).pageCount();
+                pageCount = structure.manifest(root.rootRef(), conversationId, split, false, ReadTime.of(memory)).pageCount();
             } catch (SelectorException e) {
-                return Inline.refused(null, "Could not search '" + root.displayName() + "': " + e.getMessage() + ".");
+                return Inline.refused(null, "Could not search '" + root.displayName() + "': " + StringUtilities.endSentence(e.getMessage()));
             } catch (RuntimeException e) {
                 LOGGER.warnf("searchDocument failed in conversation '%s': %s", LogSanitizer.sanitize(conversationId),
                         e.getClass().getSimpleName());
@@ -643,7 +642,7 @@ public class DocumentTools {
                 coveredTo = first;
             }
         } catch (SelectorException e) {
-            return Inline.refused(pageCount, "Could not search '" + root.displayName() + "': " + e.getMessage() + ".");
+            return Inline.refused(pageCount, "Could not search '" + root.displayName() + "': " + StringUtilities.endSentence(e.getMessage()));
         } catch (RuntimeException e) {
             LOGGER.warnf("searchDocument failed in conversation '%s': %s", LogSanitizer.sanitize(conversationId), e.getClass().getSimpleName());
             return Inline.refused(pageCount, "Could not search '" + root.displayName() + "': the document could not be read.");
@@ -690,6 +689,30 @@ public class DocumentTools {
     /** Whether a document is read as a large one by this task. */
     private boolean largeDocument(ConversationListing.Entry root) {
         return processing != null && isLarge(root);
+    }
+
+    /**
+     * The pages of a part. A page range needs only the number of pages, which an
+     * upload records; for a file stored another way it is counted here when its
+     * structure cannot be read — a PDF with an owner password has no structure for
+     * us, but its text can be read page by page.
+     */
+    private AttachmentSelector resolvePart(ConversationListing.Entry root, Part part) {
+        String conversationId = memory.getConversationId();
+        try {
+            return structure.resolve(root.rootRef(), conversationId, part.unit(), part.pages(), null, split, ReadTime.of(memory));
+        } catch (SelectorException e) {
+            if (e.reason() != SelectorException.Reason.UNREADABLE || part.pages() == null || tooLargeToLoad(root)
+                    || recordedPageCount(root) != null) {
+                throw e;
+            }
+            try {
+                store.setPageCount(root.rootRef(), textExtractor.extractPdfInfo(store.load(root.rootRef(), conversationId)).numberOfPages());
+            } catch (IAttachmentStore.AttachmentStoreException | AttachmentExtractionException | RuntimeException uncounted) {
+                throw e;
+            }
+            return structure.resolve(root.rootRef(), conversationId, part.unit(), part.pages(), null, split, ReadTime.of(memory));
+        }
     }
 
     private Integer recordedPageCount(ConversationListing.Entry root) {
@@ -917,7 +940,7 @@ public class DocumentTools {
         try {
             manifest = structure.availableManifest(root.rootRef(), conversationId, split);
         } catch (SelectorException e) {
-            return "Could not describe '" + root.displayName() + "': " + e.getMessage() + ".";
+            return "Could not describe '" + root.displayName() + "': " + StringUtilities.endSentence(e.getMessage());
         } catch (RuntimeException e) {
             LOGGER.warnf("describeDocument failed in conversation '%s': %s", LogSanitizer.sanitize(conversationId),
                     e.getClass().getSimpleName());

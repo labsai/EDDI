@@ -172,8 +172,21 @@ public class InMemoryAttachmentStore implements IAttachmentStore {
     }
 
     @Override
-    public synchronized boolean delete(String storageRef, String requestingConversationId) {
-        throw new UnsupportedOperationException();
+    public synchronized boolean delete(String storageRef, String requestingConversationId) throws AttachmentStoreException {
+        readable(storageRef, requestingConversationId);
+        List<String> lineage = new ArrayList<>(List.of(storageRef));
+        derivations.forEach((ref, derivation) -> {
+            if (storageRef.equals(derivation.rootRef())) {
+                lineage.add(ref);
+            }
+        });
+        for (String ref : lineage) {
+            blobs.remove(ref);
+            bytes.remove(ref);
+            derivations.remove(ref);
+            grants.remove(ref);
+        }
+        return true;
     }
 
     @Override

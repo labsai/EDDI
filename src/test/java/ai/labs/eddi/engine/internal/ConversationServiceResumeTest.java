@@ -213,8 +213,11 @@ class ConversationServiceResumeTest {
             doReturn(agent).when(agentFactory).getAgent(ENV, AGENT_ID, AGENT_VERSION);
             var stateAtContinueTime = new AtomicReference<ConversationState>();
             var callerAtContinueTime = new AtomicReference<CallerIdentity>();
+            var resumedMemory = new AtomicReference<IConversationMemory>();
+            var msLeftWhileResumed = new AtomicReference<Long>();
             doAnswer(inv -> {
                 IConversationMemory memoryArg = inv.getArgument(0);
+                resumedMemory.set(memoryArg);
                 stateAtContinueTime.set(memoryArg.getConversationState());
                 return conversation;
             }).when(agent).continueConversation(any(IConversationMemory.class), any(), any());
@@ -223,6 +226,7 @@ class ConversationServiceResumeTest {
             // still in scope, so it would report the right answer for the wrong reason.
             doAnswer(inv -> {
                 callerAtContinueTime.set(callerIdentityContext.current());
+                msLeftWhileResumed.set(resumedMemory.get().getTurnAbandonedAtEpochMs().orElse(0) - System.currentTimeMillis());
                 return null;
             }).when(conversation).resume(any());
 
@@ -278,6 +282,10 @@ class ConversationServiceResumeTest {
             // ${caller:...} in the resumed turn fails closed.
             assertEquals(dispatcher, callerAtContinueTime.get(),
                     "the resumed pipeline must run as the caller bound by whoever dispatched the resume");
+
+            // Work on a document in the resumed turn leaves time for the answer only when
+            // the turn knows its end.
+            assertTrue(msLeftWhileResumed.get() > 0 && msLeftWhileResumed.get() <= AGENT_TIMEOUT * 1000L, msLeftWhileResumed.get() + " ms");
 
             // Assert: memory was stored after resume — via the state-guarded store so
             // a concurrent terminal end/cancel can never be clobbered.

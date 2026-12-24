@@ -21,6 +21,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
+import java.util.function.UnaryOperator;
 
 /**
  * The threads page renders run on: a fixed, small number of platform daemon
@@ -95,8 +96,26 @@ public final class RenderExecutor {
     public record Done<T>(T value) implements Outcome<T> {
     }
 
-    /** The render did not end in time and was abandoned. */
-    public record TimedOut<T>() implements Outcome<T> {
+    /**
+     * The render did not end in time and was abandoned.
+     *
+     * @param waited
+     *            how long it had waited for its thread
+     */
+    public record TimedOut<T>(Duration waited) implements Outcome<T> {
+        public TimedOut() {
+            this(Duration.ZERO);
+        }
+    }
+
+    /** Work that is told how long it waited for its thread. */
+    @FunctionalInterface
+    interface Work<T> {
+        /**
+         * @param stop
+         *            turns true once the work has been abandoned; to be checked often
+         */
+        T run(BooleanSupplier stop, Duration waited);
     }
 
     /** Every thread is taken and the queue is full: nothing was run. */
@@ -118,25 +137,42 @@ public final class RenderExecutor {
     public <T> Outcome<T> run(Function<BooleanSupplier, T> work, Duration timeout) {
         Objects.requireNonNull(work, "work");
         Objects.requireNonNull(timeout, "timeout");
-        long budget = Math.max(0, timeout.toNanos());
+        return run((stop, waited) -> work.apply(stop), waited -> timeout, timeout);
+    }
+
+    /**
+     * {@link #run(Function, Duration)} for a caller whose waiting and working share
+     * one time: a thread that is not free within {@code queueWait} is {@link Busy},
+     * and {@code timeoutAfter} says how long the work may take after the wait it
+     * had.
+     */
+    <T> Outcome<T> run(Work<T> work, UnaryOperator<Duration> timeoutAfter, Duration queueWait) {
+        Objects.requireNonNull(work, "work");
+        Objects.requireNonNull(timeoutAfter, "timeoutAfter");
+        Objects.requireNonNull(queueWait, "queueWait");
         // QUEUED → RUNNING when a thread takes the task, QUEUED → WITHDRAWN when the
         // caller gives up first: a task that never started is never run, and never
         // reported as a timeout.
         AtomicInteger state = new AtomicInteger(QUEUED);
-        AtomicLong startedAt = new AtomicLong();
+        long submittedAt = System.nanoTime();
+        AtomicLong startedAt = new AtomicLong(submittedAt);
+        // Set, with startedAt, before the state says RUNNING.
+        AtomicLong budget = new AtomicLong();
         AtomicBoolean cancelled = new AtomicBoolean();
         AtomicBoolean late = new AtomicBoolean();
-        BooleanSupplier stop = () -> cancelled.get() || System.nanoTime() - startedAt.get() > budget;
+        BooleanSupplier stop = () -> cancelled.get() || System.nanoTime() - startedAt.get() > budget.get();
         Future<T> future;
         try {
             // The caller's org binding rides along: the render itself is pure CPU on
             // bytes, but a hook it calls must never run unscoped on a pooled thread.
             future = executor.submit(OrgPropagation.wrap((Callable<T>) () -> {
                 startedAt.set(System.nanoTime());
+                Duration waited = Duration.ofNanos(startedAt.get() - submittedAt);
+                budget.set(Math.max(0, timeoutAfter.apply(waited).toNanos()));
                 if (!state.compareAndSet(QUEUED, RUNNING)) {
                     return null; // withdrawn while it waited
                 }
-                T value = work.apply(stop);
+                T value = work.run(stop, waited);
                 if (stop.getAsBoolean()) {
                     late.set(true); // it ended because it was stopped, or after its time
                 }
@@ -148,30 +184,34 @@ public final class RenderExecutor {
         try {
             T value;
             try {
-                value = future.get(budget, TimeUnit.NANOSECONDS);
+                value = future.get(Math.max(0, queueWait.toNanos()), TimeUnit.NANOSECONDS);
             } catch (TimeoutException waited) {
                 if (state.compareAndSet(QUEUED, WITHDRAWN)) {
                     future.cancel(false);
-                    return new Busy<>(); // every thread was busy for the whole timeout
+                    return new Busy<>(); // every thread was busy for the whole wait
                 }
                 // Running: it gets its whole timeout from the moment it started.
-                long left = startedAt.get() + budget - System.nanoTime();
+                long left = startedAt.get() + budget.get() - System.nanoTime();
                 value = future.get(Math.max(0, left), TimeUnit.NANOSECONDS);
             }
-            return late.get() ? new TimedOut<>() : new Done<>(value);
+            return late.get() ? new TimedOut<>(waited(submittedAt, startedAt)) : new Done<>(value);
         } catch (TimeoutException e) {
             abandon(cancelled, future);
-            return new TimedOut<>();
+            return new TimedOut<>(waited(submittedAt, startedAt));
         } catch (InterruptedException e) {
             abandon(cancelled, future);
             Thread.currentThread().interrupt();
             return new Failed<>(e);
         } catch (ExecutionException e) {
-            if (late.get() || cancelled.get() || System.nanoTime() - startedAt.get() > budget) {
-                return new TimedOut<>(); // it threw because it was stopped
+            if (late.get() || cancelled.get() || System.nanoTime() - startedAt.get() > budget.get()) {
+                return new TimedOut<>(waited(submittedAt, startedAt)); // it threw because it was stopped
             }
             return new Failed<>(e.getCause() != null ? e.getCause() : e);
         }
+    }
+
+    private static Duration waited(long submittedAt, AtomicLong startedAt) {
+        return Duration.ofNanos(startedAt.get() - submittedAt);
     }
 
     private static void abandon(AtomicBoolean cancelled, Future<?> future) {

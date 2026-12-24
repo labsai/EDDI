@@ -6,6 +6,7 @@ package ai.labs.eddi.engine.documents;
 
 import ai.labs.eddi.engine.attachments.AttachmentSelector;
 import ai.labs.eddi.engine.attachments.Derivation;
+import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentStoreException;
 import ai.labs.eddi.engine.attachments.InMemoryAttachmentStore;
 import ai.labs.eddi.engine.documents.EffectiveDocumentsConfig.ImageMode;
 import ai.labs.eddi.engine.documents.EffectiveDocumentsConfig.PageRender;
@@ -16,6 +17,7 @@ import ai.labs.eddi.modules.ingestion.extract.PdfPageRenderer;
 import ai.labs.eddi.modules.ingestion.extract.PdfStructureExtractor;
 import ai.labs.eddi.modules.ingestion.extract.RenderFixtures;
 import ai.labs.eddi.modules.ingestion.extract.document.ImageBlock;
+import ai.labs.eddi.modules.ingestion.extract.document.NoteBlock;
 import ai.labs.eddi.modules.ingestion.extract.document.SplitConfig;
 import ai.labs.eddi.modules.ingestion.extract.document.TextBlock;
 import io.micrometer.core.instrument.Counter;
@@ -24,13 +26,18 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
+import java.time.Instant;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.spy;
 
 /**
@@ -141,23 +148,138 @@ class DocumentStructureServiceRenderTest {
         assertTrue(second.blocks().stream().anyMatch(b -> b instanceof TextBlock t && t.text().contains("limit of 2 rendered")),
                 second.blocks().toString());
         assertEquals(2, store.derivedRefs(PDF, Derivation.Kind.IMAGE).size());
+        // The ones stored before are still found, whole or among others.
+        assertEquals(2, imageBlocks(read("1-2", null, TABLES)).size());
+        assertEquals(2, imageBlocks(read("1-3", null, TABLES)).size());
+    }
+
+    private UnitBlocks readIn(Duration share) {
+        return readIn("1-1", share);
+    }
+
+    private UnitBlocks readIn(String pages, Duration share) {
+        return service.blocks(new AttachmentSelector(PDF, pages, null, null), OWNER, SplitConfig.defaults(),
+                images(PageRender.ALWAYS, 72), null, NO_TABLES, ExtractionLimits.defaults(),
+                share == null ? ReadTime.NO_TURN : new ReadTime(Instant.now().plus(share), Instant.now().plus(share.multipliedBy(2))));
+    }
+
+    private static boolean says(UnitBlocks blocks, String text) {
+        return blocks.blocks().stream().anyMatch(b -> b instanceof TextBlock t && t.text().contains(text));
+    }
+
+    private double cutByTurns() {
+        return count(DocumentStructureService.METER_REFUSED, "reason", "RENDER_CUT_BY_TURN");
+    }
+
+    private List<String> warnings() {
+        return service.manifest(PDF, OWNER, SplitConfig.defaults()).warnings().stream().filter(warning -> warning.contains("rendered")).toList();
+    }
+
+    /** Whether anything was decided for good. */
+    private boolean disabled() {
+        return warnings().stream().anyMatch(RenderVerdicts::isOne);
+    }
+
+    /**
+     * Opens eight pages that take equally long to draw, at least 400 ms.
+     *
+     * @return time for about three and a half of them, on the machine running this
+     */
+    private Duration openEightSteadyPages() throws Exception {
+        int strokes = 50;
+        long page = 0;
+        while (page < Duration.ofMillis(400).toNanos()) {
+            strokes *= 2;
+            page = Long.MAX_VALUE;
+            for (int i = 0; i < 2; i++) {
+                open(RenderFixtures.slowPages(strokes));
+                assertFalse(disabled());
+                long started = System.nanoTime();
+                assertEquals(1, imageBlocks(readIn(null)).size());
+                page = Math.min(page, System.nanoTime() - started);
+            }
+        }
+        int[] all = new int[8];
+        Arrays.fill(all, strokes);
+        open(RenderFixtures.slowPages(all));
+        assertFalse(disabled());
+        return Duration.ofNanos(page * 7 / 2);
+    }
+
+    /** Reads all eight pages until they are drawn; each read must bring some. */
+    private int readsUntilDrawn(Duration share) {
+        int drawn = 0;
+        int reads = 0;
+        while (drawn < 8) {
+            UnitBlocks blocks = readIn("1-8", share);
+            reads++;
+            int now = imageBlocks(blocks).size();
+            assertTrue(now > drawn, "read " + reads + ": " + blocks.blocks());
+            assertFalse(disabled(), "read " + reads);
+            drawn = now;
+        }
+        return reads;
     }
 
     @Test
-    @DisplayName("a render that times out disables rendering for the document: a manifest warning, then placeholders")
+    @DisplayName("a long scan whose pages are quick is drawn over several reads: the page cut last never disables rendering")
+    void healthyPagesOverSeveralReads() throws Exception {
+        Duration limit = openEightSteadyPages();
+        doReturn(limit).when(settings).renderDeadline();
+        assertTrue(readsUntilDrawn(null) > 1, "nothing was cut");
+        assertEquals(0, count(DocumentStructureService.METER_REFUSED, "reason", "RENDER_TIMEOUT"));
+    }
+
+    @Test
+    @DisplayName("turns that each bring pages go on to the last one: none of them counts as a try without result")
+    void healthyPagesOverSeveralTurns() throws Exception {
+        Duration share = openEightSteadyPages();
+        doReturn(share.multipliedBy(4)).when(settings).renderDeadline();
+        assertTrue(readsUntilDrawn(share) > 1, "nothing was cut");
+        assertEquals(0, cutByTurns());
+    }
+
+    @Test
+    @DisplayName("the read that reaches the document's limit names that one, not its own")
+    void theLimitThatWasReached() throws Exception {
+        open(RenderFixtures.scans(5));
+        doReturn(4).when(settings).renderMaxPagesPerDocument();
+        assertEquals(3, imageBlocks(read("1-3", images(PageRender.ALWAYS, 72), NO_TABLES)).size());
+        UnitBlocks last = read("4-5", images(PageRender.ALWAYS, 72), NO_TABLES);
+        assertEquals(1, imageBlocks(last).size());
+        assertTrue(says(last, DocumentStructureService.RENDER_DOCUMENT_CAP.formatted(4)), last.blocks().toString());
+
+        open(RenderFixtures.scans(5));
+        doReturn(2).when(settings).renderMaxPagesPerWindow();
+        assertTrue(says(read("1-5", images(PageRender.ALWAYS, 72), NO_TABLES), "this read's limit of 2 renderings was reached"));
+    }
+
+    @Test
+    @DisplayName("a turn with no time left draws nothing, and says so")
+    void noTimeAtAll() throws Exception {
+        open(RenderFixtures.textThenScan());
+        UnitBlocks blocks = service.blocks(new AttachmentSelector(PDF, "1-2", null, null), OWNER, SplitConfig.defaults(),
+                images(PageRender.SCANNED, 72), null, NO_TABLES, ExtractionLimits.defaults(), new ReadTime(Instant.now(), Instant.now()));
+        assertTrue(says(blocks, PdfStructureExtractor.RENDER_NO_TIME), blocks.blocks().toString());
+        assertEquals(0, cutByTurns(), "not an attempt");
+        assertEquals(1, imageBlocks(read("1-2", images(PageRender.SCANNED, 72), NO_TABLES)).size());
+    }
+
+    @Test
+    @DisplayName("a page that is too slow is noted in the manifest: a warning, then placeholders, on every node")
     void timeoutDisables() throws Exception {
         open(RenderFixtures.loopingForms(1000, true));
         doReturn(Duration.ofSeconds(2)).when(settings).renderDeadline();
         UnitBlocks first = read("1-1", images(PageRender.ALWAYS, 72), NO_TABLES);
         assertTrue(imageBlocks(first).isEmpty());
         assertEquals(1, count(DocumentStructureService.METER_REFUSED, "reason", "RENDER_TIMEOUT"));
-        assertTrue(service.manifest(PDF, OWNER, SplitConfig.defaults()).warnings().contains(DocumentStructureService.WARNING_RENDER_DISABLED));
+        assertEquals(List.of(RenderVerdicts.slowPage(1, Duration.ofSeconds(2))), warnings());
 
         // a fresh service reads the stored manifest; nothing is rendered again
         var fresh = new DocumentStructureService(store, new PdfStructureExtractor(), settings, meters);
         UnitBlocks again = fresh.blocks(new AttachmentSelector(PDF, "1-1", null, null), OWNER, SplitConfig.defaults(),
                 images(PageRender.ALWAYS, 72), NO_TABLES, ExtractionLimits.defaults());
-        assertTrue(again.blocks().stream().anyMatch(b -> b instanceof TextBlock t && t.text().contains(DocumentStructureService.RENDER_DISABLED)),
+        assertTrue(again.blocks().stream().anyMatch(b -> b instanceof TextBlock t && t.text().contains(DocumentStructureService.PAGE_TOO_SLOW)),
                 again.blocks().toString());
         assertEquals(1, count(DocumentStructureService.METER_REFUSED, "reason", "RENDER_TIMEOUT"));
     }
@@ -181,5 +303,17 @@ class DocumentStructureServiceRenderTest {
         UnitBlocks blocks = read("2-2", both, NO_TABLES);
         assertEquals(List.of(ImageBlock.Origin.PAGE_RENDER), imageBlocks(blocks).stream().map(ImageBlock::origin).toList());
         assertEquals(0, count(DocumentStructureService.METER_IMAGES_EXTRACTED, "origin", "EMBEDDED"));
+    }
+
+    @Test
+    @DisplayName("an image that cannot be stored is told once, also when the part is read again without a page that takes too much")
+    void toldOnce() throws Exception {
+        open(RenderFixtures.withHeavyPage(RenderFixtures.scans(3), 3, 29_000_000));
+        doThrow(new AttachmentStoreException("disk")).when(store).storeDerived(any(), any(), any(), argThat(d -> d.kind() == Derivation.Kind.IMAGE),
+                any());
+        UnitBlocks blocks = read("1-3", new EffectiveDocumentsConfig.Images(ImageMode.EMBEDDED, PageRender.NEVER, 20, 1568, 1, 72), TABLES);
+        assertTrue(blocks.blocks().stream().anyMatch(b -> b instanceof NoteBlock n && n.page() == 3), blocks.blocks().toString());
+        assertEquals(2, blocks.errors().size(), blocks.errors().toString());
+        assertEquals(2, count(DocumentStructureService.METER_REFUSED, "reason", "IMAGE_NOT_STORED"));
     }
 }

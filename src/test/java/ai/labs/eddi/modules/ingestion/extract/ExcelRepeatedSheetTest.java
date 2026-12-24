@@ -86,13 +86,18 @@ class ExcelRepeatedSheetTest {
     @Test
     @DisplayName("the time budget is checked between worksheets, not only inside one")
     void deadlineIsCheckedBetweenSheets() {
-        // Far below the per-sheet event check: no sheet alone would ever reach it.
+        // Far below the per-sheet event check: no sheet alone would ever reach it. The
+        // check also stops an interrupted thread, which a small file always meets: the
+        // clock may not move at all while such a file is read.
         byte[] file = workbook(3, sheet("<row r=\"1\"><c r=\"A1\" t=\"inlineStr\"><is><t>x</t></is></c></row>"));
-        var limits = ExtractionLimits.defaults().withMaxDuration(Duration.ofNanos(1));
+        Thread.currentThread().interrupt();
+        try {
+            var refused = assertThrows(UnreadableDocumentException.class, () -> extractor.extract(file, ExtractionLimits.defaults()));
 
-        var refused = assertThrows(UnreadableDocumentException.class, () -> extractor.extract(file, limits));
-
-        assertTrue(refused.getMessage().contains("too long"), refused.getMessage());
+            assertTrue(refused.getMessage().contains("too long"), refused.getMessage());
+        } finally {
+            Thread.interrupted();
+        }
     }
 
     @Test

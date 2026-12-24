@@ -1088,6 +1088,7 @@ class ConversationStepRunner {
         // whichever
         // gives up on the turn before its store call started keeps it from starting.
         DeferredDelivery writeGate = processingTurn != null ? processingTurn.deferredDelivery : new DeferredDelivery();
+        tellTurnItsEnd(conversationMemory, processingTurn != null ? processingTurn.callerGivesUpAtEpochMs() : 0);
         return waitForExecutionFinishOrTimeout(loggingContext, conversationId, conversationMemory,
                 runtime.submitCallable(executeConversation, new IRuntime.IFinishedExecution<>() {
                     @Override
@@ -2109,6 +2110,24 @@ class ConversationStepRunner {
             }
         }
         return ceiling ? ErrorKind.COST_CEILING : ErrorKind.TENANT_BUDGET;
+    }
+
+    /**
+     * Tells the memory of a turn about to be submitted when it is given up on, so
+     * work that may take long can leave time for the rest of the turn.
+     */
+    void tellTurnItsEnd(IConversationMemory memory, long callerGivesUpAtMs) {
+        memory.setTurnAbandonedAtEpochMs(abandonedAtEpochMs(System.currentTimeMillis(), agentTimeout, callerGivesUpAtMs));
+    }
+
+    /**
+     * When a turn that starts at {@code nowMs} is given up on: after the watchdog's
+     * {@code agentTimeoutSeconds}, or when its caller stops waiting
+     * ({@code callerGivesUpAtMs}, 0 = not known) if that is earlier.
+     */
+    static long abandonedAtEpochMs(long nowMs, int agentTimeoutSeconds, long callerGivesUpAtMs) {
+        long watchdog = nowMs + TimeUnit.SECONDS.toMillis(Math.max(0, agentTimeoutSeconds));
+        return callerGivesUpAtMs > 0 ? Math.min(watchdog, callerGivesUpAtMs) : watchdog;
     }
 
     private TurnWait awaitTurn(Map<String, String> loggingContext, String conversationId, IConversationMemory memory, Future<Void> future,

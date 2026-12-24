@@ -166,7 +166,7 @@ public class PdfSliceBuilder {
         try (PDDocument source = BoundedPdfLoader.load(pdf,
                 MemoryUsageSetting.setupMainMemoryOnly(limits.maxUncompressedBytes()).streamCache)) {
             if (source.isEncrypted()) {
-                throw new UnreadableDocumentException("This PDF is encrypted. Upload a copy without a password.");
+                throw new UnreadableDocumentException(PdfWindowReader.PROTECTED);
             }
             int pageCount = source.getNumberOfPages();
             if (lastPage > pageCount) {

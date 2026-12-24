@@ -6,6 +6,7 @@ package ai.labs.eddi.modules.llm.tools.impl;
 
 import ai.labs.eddi.modules.ingestion.extract.BoundedPdfLoaderTest;
 import ai.labs.eddi.modules.ingestion.extract.BoundedTextStripper;
+import ai.labs.eddi.modules.ingestion.extract.PdfFixtures;
 import ai.labs.eddi.modules.llm.tools.impl.AttachmentTextExtractor.AttachmentExtractionException;
 import ai.labs.eddi.modules.llm.tools.impl.AttachmentTextExtractor.PdfInfo;
 import org.apache.pdfbox.Loader;
@@ -68,6 +69,27 @@ class AttachmentTextExtractorTest {
         @Test
         void shouldHandleNullMime() {
             assertFalse(extractor.canExtractText(null));
+        }
+    }
+
+    @Nested
+    class ProtectedPdf {
+
+        @Test
+        void textOfAPdfWithAnOwnerPasswordSaysThatItIsNotAll() throws Exception {
+            byte[] pdf = PdfFixtures.ownerProtected(PdfFixtures.plain(2), "");
+            for (String text : List.of(extractor.extractPdfText(pdf), extractor.extractPdfText(pdf, 1, 1, 0),
+                    extractor.extractPdfTextInReadingOrder(pdf, 1, 1, 0))) {
+                assertTrue(text.startsWith(AttachmentTextExtractor.PROTECTED_NOTE), text);
+                assertTrue(text.length() > AttachmentTextExtractor.PROTECTED_NOTE.length(), "the text is still delivered");
+            }
+            assertFalse(extractor.extractPdfText(PdfFixtures.plain(2)).contains("protected"));
+        }
+
+        @Test
+        void aPdfThatNeedsAPasswordStaysRefused() {
+            byte[] pdf = PdfFixtures.ownerProtected(PdfFixtures.plain(2), "secret");
+            assertThrows(AttachmentExtractionException.class, () -> extractor.extractPdfText(pdf));
         }
     }
 

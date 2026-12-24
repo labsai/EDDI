@@ -10,6 +10,8 @@ import ai.labs.eddi.engine.attachments.InMemoryAttachmentStore;
 import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.documents.DocumentStructureService;
 import ai.labs.eddi.engine.documents.EffectiveDocumentsConfig;
+import ai.labs.eddi.engine.documents.ReadTime;
+import ai.labs.eddi.engine.documents.SelectorException;
 import ai.labs.eddi.engine.httpclient.outbound.OutboundHttp;
 import ai.labs.eddi.engine.memory.ConversationMemory;
 import ai.labs.eddi.engine.memory.IData;
@@ -34,19 +36,26 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 
 /**
  * {@link AttachmentForwarder} with ordered blocks, end to end over the real
@@ -190,6 +199,31 @@ class AttachmentForwarderBlocksTest {
         }
 
         @Test
+        @DisplayName("a part that cannot be read with its figures and has no text: the true reason, not only that it has no text")
+        void unreadablePart() {
+            structure = spy(structure);
+            doThrow(new SelectorException(SelectorException.Reason.UNREADABLE, "This PDF expands to more than 128 MB while it is read."))
+                    .when(structure).blocks(any(), any(), any(), any(), any(), any(), any(), any());
+            attach(pages("6-6"));
+            String sent = unfenced(send(forwarder(), false, true, config(WITH_IMAGES)).getFirst());
+            assertEquals("[Attachment: report.pdf — p.6 — not forwarded: those pages have no extractable text, and with their figures they "
+                    + "could not be read: This PDF expands to more than 128 MB while it is read. No other part of the file was sent instead.]", sent);
+
+            attach(pages("5-5"));
+            assertTrue(unfenced(send(forwarder(), false, true, config(WITH_IMAGES)).getFirst()).contains("Text on page 5"), "its text is sent");
+        }
+
+        @Test
+        @DisplayName("an unforeseen failure is not quoted to the model")
+        void unforeseenFailure() {
+            structure = spy(structure);
+            doThrow(new IllegalStateException("secret-host")).when(structure).blocks(any(), any(), any(), any(), any(), any(), any(), any());
+            attach(pages("6-6"));
+            String sent = unfenced(send(forwarder(), false, true, config(WITH_IMAGES)).getFirst());
+            assertTrue(sent.contains("those pages have no extractable text. No other part"), sent);
+        }
+
+        @Test
         @DisplayName("no vision, a scanned page: named as one, not as a figure")
         void scannedPage() {
             attach(pages("5-6"));
@@ -250,6 +284,21 @@ class AttachmentForwarderBlocksTest {
             assertTrue(unfenced(sent.get(0)).startsWith("[Attachment report.pdf — p.3–4 (application/pdf) — text of pages 3–4 only"),
                     unfenced(sent.get(0)));
             assertTrue(store.derivedRefs(REF, Derivation.Kind.IMAGE).isEmpty());
+        }
+
+        @Test
+        @DisplayName("every read of one pass is given the same end of the turn's time, half of it for renderings, not a new share each")
+        void oneTimeForAllReads() {
+            memory.setTurnAbandonedAtEpochMs(System.currentTimeMillis() + 100_000);
+            structure = spy(structure);
+            attach(pages("1-1"), pages("2-2"), pages("3-3"));
+            send(forwarder(), false, true, config(WITH_IMAGES));
+
+            var time = ArgumentCaptor.forClass(ReadTime.class);
+            verify(structure, times(3)).blocks(any(), any(), any(), any(), any(), any(), any(), time.capture());
+            assertEquals(1, Set.copyOf(time.getAllValues()).size(), time.getAllValues().toString());
+            long half = time.getValue().forRenders().toMillis();
+            assertTrue(half > 30_000 && half <= 50_000, half + " ms");
         }
 
         @Test

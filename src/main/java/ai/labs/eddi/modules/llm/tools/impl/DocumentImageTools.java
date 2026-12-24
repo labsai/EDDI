@@ -8,6 +8,7 @@ import ai.labs.eddi.engine.attachments.AttachmentSelector;
 import ai.labs.eddi.engine.attachments.ConversationListing;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.documents.DocumentStructureService;
+import ai.labs.eddi.engine.documents.ReadTime;
 import ai.labs.eddi.engine.documents.EffectiveDocumentsConfig;
 import ai.labs.eddi.engine.documents.SelectorException;
 import ai.labs.eddi.engine.documents.SelectorResolver;
@@ -152,8 +153,10 @@ public class DocumentImageTools {
         AttachmentSelector selector;
         UnitBlocks read;
         try {
-            selector = structure.resolve(root.rootRef(), conversationId, part.unit(), part.pages(), null, split);
-            read = structure.blocks(selector, conversationId, split, images, tables, ExtractionLimits.defaults());
+            ReadTime time = ReadTime.of(memory);
+            selector = structure.resolve(root.rootRef(), conversationId, part.unit(), part.pages(), null, split, time);
+            read = structure.blocks(selector, conversationId, split, images, null, tables, ExtractionLimits.defaults(),
+                    time);
         } catch (SelectorException e) {
             return "Could not extract images from " + DocumentTools.echo(requested) + " of '" + root.displayName() + "': "
                     + StringUtilities.endSentence(e.getMessage());

@@ -14,6 +14,7 @@ import ai.labs.eddi.engine.runtime.IRuntime;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
 import java.lang.reflect.Field;
 import java.util.Map;
@@ -121,6 +122,21 @@ class ConversationStepRunnerCallerGoneTest {
         verify(service, never()).countTurnSkippedForCaller();
         verify(store).getConversationState(ID);
         verify(runtime).submitCallable(any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("the turn knows when it is given up on: by the watchdog, or by its caller if that is earlier")
+    void turnKnowsItsEnd() throws Exception {
+        for (long callerWaitsMs : new long[]{20_000, 500_000}) {
+            IConversationMemory memory = mock(IConversationMemory.class);
+            long before = System.currentTimeMillis();
+            runner.runConversationStep(Environment.production, memory, ID, Map.of(), () -> null, null, m -> {
+            }, null, turnWhoseCallerGivesUpAt(before + callerWaitsMs));
+            ArgumentCaptor<Long> end = ArgumentCaptor.forClass(Long.class);
+            verify(memory).setTurnAbandonedAtEpochMs(end.capture());
+            long expected = before + Math.min(callerWaitsMs, 60_000);
+            assertTrue(end.getValue() >= expected && end.getValue() < expected + 10_000, end.getValue() - before + " ms");
+        }
     }
 
     @Test

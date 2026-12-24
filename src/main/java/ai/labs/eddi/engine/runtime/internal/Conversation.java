@@ -1069,7 +1069,7 @@ public class Conversation implements IConversation {
             var extraction = AttachmentContextExtractor.resolveAndGuard(
                     parsedAttachments, propertiesHandler.getAttachmentStore(),
                     conversationMemory.getConversationId(), propertiesHandler.getMaxAttachmentsPerTurn(),
-                    propertiesHandler.getAttachmentPartResolver());
+                    propertiesHandler.getAttachmentPartResolver(conversationMemory));
 
             // Supplied attachments replace a rerun's earlier ones, even when every one is
             // refused: a refused replacement must not leave the previous run's file, or its

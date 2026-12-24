@@ -105,6 +105,19 @@ class DocumentToolsTest {
         assertTrue(ToolCacheService.isConversationBound(DocumentTools.class));
     }
 
+    @Test
+    @DisplayName("a PDF with only an owner password: its text is read with a note, and the refusal of its structure says that the text can be")
+    void ownerProtected() {
+        store.put(BOOK, "book.pdf", "application/pdf", PdfFixtures.ownerProtected(PdfFixtures.plain(3), ""), CONV);
+
+        String text = tools().readDocumentUnit("book.pdf", "p1");
+        assertTrue(text.contains(AttachmentTextExtractor.PROTECTED_NOTE.strip()), text);
+        assertTrue(tools().readDocumentUnit("book.pdf", "p9").startsWith("Could not read"), "the file has three pages");
+        String structure = tools().describeDocument("book.pdf");
+        assertTrue(structure.contains("tables, figures and audio cannot be read") && structure.contains("text can still be read"), structure);
+        assertFalse(structure.contains("without a password."), "it needs none: " + structure);
+    }
+
     @Nested
     @DisplayName("describeDocument")
     class Describe {

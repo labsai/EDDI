@@ -35,6 +35,7 @@ import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.documents.DocumentStructureService;
+import ai.labs.eddi.engine.documents.ReadTime;
 import ai.labs.eddi.engine.documents.library.LibraryIdentity;
 import ai.labs.eddi.engine.audit.AuditLedgerService;
 import ai.labs.eddi.engine.audit.IAuditEntryCollector;
@@ -807,6 +808,11 @@ public class ConversationService implements IConversationService, UserErasurePar
          */
         void callerGivesUpAt(Long epochMs) {
             callerGivesUpAtEpochMs = epochMs != null && epochMs > 0 ? epochMs : 0;
+        }
+
+        /** When the caller stops waiting, in epoch milliseconds; 0 = not known. */
+        long callerGivesUpAtEpochMs() {
+            return callerGivesUpAtEpochMs;
         }
 
         /**
@@ -3978,7 +3984,7 @@ public class ConversationService implements IConversationService, UserErasurePar
             }
 
             @Override
-            public AttachmentContextExtractor.PartResolver getAttachmentPartResolver() {
+            public AttachmentContextExtractor.PartResolver getAttachmentPartResolver(IConversationMemory memory) {
                 // No task is known when a turn arrives: the receiving split is the one an
                 // agent gets without split settings - every agent's while no split.* key
                 // is available to designers.
@@ -3986,7 +3992,8 @@ public class ConversationService implements IConversationService, UserErasurePar
                 DocumentStructureService structure = documentStructureService;
                 return structure == null
                         ? null
-                        : (storageRef, conversationId, unit, pages, split) -> structure.partResolver(structure.deploymentSplit())
+                        : (storageRef, conversationId, unit, pages, split) -> structure
+                                .partResolver(structure.deploymentSplit(), ReadTime.of(memory))
                                 .resolve(storageRef, conversationId, unit, pages, split);
             }
 
@@ -4554,6 +4561,14 @@ public class ConversationService implements IConversationService, UserErasurePar
     boolean waitForExecutionFinishOrTimeout(Map<String, String> loggingContext, String conversationId,
                                             IConversationMemory memory, Future<Void> future) {
         return conversationStepRunner.waitForExecutionFinishOrTimeout(loggingContext, conversationId, memory, future);
+    }
+
+    /**
+     * See {@link ConversationStepRunner#tellTurnItsEnd}; a resumed turn has no
+     * caller's limit.
+     */
+    void tellTurnItsEnd(IConversationMemory memory) {
+        conversationStepRunner.tellTurnItsEnd(memory, 0);
     }
 
     /** See {@link ConversationStepRunner#waitForExecutionFinishOrTimeout}. */

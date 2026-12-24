@@ -11,6 +11,7 @@ import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.documents.DocumentCard;
 import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.documents.DocumentStructureService;
+import ai.labs.eddi.engine.documents.ReadTime;
 import ai.labs.eddi.engine.documents.EffectiveDocumentsConfig;
 import ai.labs.eddi.engine.documents.SelectorException;
 import ai.labs.eddi.engine.documents.SelectorResolver;
@@ -366,7 +367,10 @@ public class AttachmentForwarder {
                         documents != null && documents.audio() != null ? documents.audio().maxDurationSeconds() : 0),
                 capabilityService.supportsVision(provider, model, visionOverride),
                 capabilityService.supportsAudio(provider, model, audioOverride), record,
-                modalityBridge != null && documents != null ? modalityBridge.open(memory, documents.bridge(), record) : null);
+                modalityBridge != null && documents != null ? modalityBridge.open(memory, documents.bridge(), record) : null,
+                // One for the whole pass: every file's renderings together take at most half of
+                // what the turn has left.
+                ReadTime.of(memory));
 
         Set<String> carded = new HashSet<>();
         for (Attachment att : attachments) {
@@ -922,12 +926,14 @@ public class AttachmentForwarder {
         Sizes sizes = Sizes.beforeSlice(maxForwardBytes, maxAggregateBytes - aggregate[0]);
         Form form = DocumentForwardPlanner.plan(selector, capabilities, sizes, documents);
         String reason = capabilities.documents() ? null : "the model has no native document support";
+        String unreadable = null;
         if (form == Form.BLOCKS) {
-            List<Content> produced = blocksOf(ref, selector, name, part, range, conversationId, capabilities, extracts, errors, blocks,
+            BlocksRead produced = blocksOf(ref, selector, name, part, range, conversationId, capabilities, extracts, errors, blocks,
                     capabilities.documents() ? "this agent asks for parts as text and figures" : reason, null);
-            if (produced != null) {
-                return produced;
+            if (produced.contents() != null) {
+                return produced.contents();
             }
+            unreadable = produced.unreadable();
             if (capabilities.documents()) {
                 reason = "the part could not be read as text and figures";
             }
@@ -971,26 +977,28 @@ public class AttachmentForwarder {
         // A slice that could not go is replaced as the planner says for a slice that
         // does not fit: blocks when the task takes images, else the text below.
         if (slicePlanned && DocumentForwardPlanner.plan(selector, capabilities, sizes.withSlice(Long.MAX_VALUE), documents) == Form.BLOCKS) {
-            List<Content> produced = blocksOf(ref, selector, name, part, range, conversationId, capabilities, extracts, errors, blocks,
+            BlocksRead produced = blocksOf(ref, selector, name, part, range, conversationId, capabilities, extracts, errors, blocks,
                     reason, reason);
-            if (produced != null) {
-                return produced;
+            if (produced.contents() != null) {
+                return produced.contents();
             }
+            unreadable = produced.unreadable();
         }
         // A fallback from a PDF is recorded only when the text was actually sent;
         // a part that ends in a note records the note instead.
         boolean fellBack = capabilities.documents();
-        return List.of(rangeText(root, ref, range, part, conversationId, extracts, errors, reason, fellBack));
+        return List.of(rangeText(root, ref, range, part, conversationId, extracts, errors, reason, fellBack, unreadable));
     }
 
     /**
      * What one {@link #forward} call carries for the ordered-blocks forms: the
      * task's documents configuration, the request's budget (shared with every other
      * file of the request through the running byte total), whether the model sees
-     * images, and whether this pass records errors and meters.
+     * images, whether this pass records errors and meters, and the time its reads
+     * share.
      */
     private record BlocksRequest(EffectiveDocumentsConfig documents, ForwardBudget budget, boolean vision, boolean audio, boolean record,
-            DocumentModalityBridge.Session bridge) {
+            DocumentModalityBridge.Session bridge, ReadTime time) {
     }
 
     /**
@@ -1090,7 +1098,7 @@ public class AttachmentForwarder {
         SplitConfig split = DocumentStructureService.splitConfig(documents.split());
         DocumentManifest manifest;
         try {
-            manifest = documentStructureService.manifest(ref, conversationId, split, hearsAudio(capabilities, documents));
+            manifest = documentStructureService.manifest(ref, conversationId, split, hearsAudio(capabilities, documents), blocks.time());
         } catch (RuntimeException e) {
             LOGGER.debugf("A PDF could not be expanded for conversation='%s': %s", LogSanitizer.sanitize(conversationId),
                     e.getClass().getSimpleName());
@@ -1133,7 +1141,7 @@ public class AttachmentForwarder {
             var selector = new AttachmentSelector(ref, range.text(), unit.id(), split.hash());
             String part = ConversationListing.partName(name, selector);
             List<Content> produced = blocksOf(ref, selector, name, part, range, conversationId, capabilities, extracts, errors, blocks,
-                    reason, null, charsLeft);
+                    reason, null, charsLeft).contents();
             if (produced == null) {
                 remaining.addAll(0, included.subList(i, included.size()));
                 break;
@@ -1164,10 +1172,22 @@ public class AttachmentForwarder {
         return coalesce(contents);
     }
 
+    /**
+     * What {@link #blocksOf} brought.
+     *
+     * @param contents
+     *            the part, or null when it cannot be read as blocks
+     * @param unreadable
+     *            why not, in words that describe the file and never quote it; null
+     *            when it was read, or when no more can be said
+     */
+    private record BlocksRead(List<Content> contents, String unreadable) {
+    }
+
     /** {@link #blocksOf} with the default character allowance. */
-    private List<Content> blocksOf(String ref, AttachmentSelector selector, String name, String part, SelectorResolver.PageRange range,
-                                   String conversationId, DocumentForwardPlanner.Capabilities capabilities, List<String> extracts,
-                                   List<String> errors, BlocksRequest blocks, String reason, String fellBackReason) {
+    private BlocksRead blocksOf(String ref, AttachmentSelector selector, String name, String part, SelectorResolver.PageRange range,
+                                String conversationId, DocumentForwardPlanner.Capabilities capabilities, List<String> extracts,
+                                List<String> errors, BlocksRequest blocks, String reason, String fellBackReason) {
         return blocksOf(ref, selector, name, part, range, conversationId, capabilities, extracts, errors, blocks, reason, fellBackReason,
                 textExtractor.getDefaultMaxChars());
     }
@@ -1175,8 +1195,8 @@ public class AttachmentForwarder {
     /**
      * {@link Form#BLOCKS}: the part read as blocks and handed to
      * {@link DocumentContentAssembler} — the only thing this branch does beyond
-     * reading. {@code null} when the part cannot be read as blocks: the caller then
-     * sends its text.
+     * reading. Without contents when the part cannot be read as blocks: the caller
+     * then sends its text.
      *
      * @param fellBackReason
      *            why a document-capable model gets blocks instead of a PDF, for
@@ -1185,11 +1205,11 @@ public class AttachmentForwarder {
      * @param maxChars
      *            the most characters of text to read
      */
-    private List<Content> blocksOf(String ref, AttachmentSelector selector, String name, String part, SelectorResolver.PageRange range,
-                                   String conversationId, DocumentForwardPlanner.Capabilities capabilities, List<String> extracts,
-                                   List<String> errors, BlocksRequest blocks, String reason, String fellBackReason, int maxChars) {
+    private BlocksRead blocksOf(String ref, AttachmentSelector selector, String name, String part, SelectorResolver.PageRange range,
+                                String conversationId, DocumentForwardPlanner.Capabilities capabilities, List<String> extracts,
+                                List<String> errors, BlocksRequest blocks, String reason, String fellBackReason, int maxChars) {
         if (documentStructureService == null || blocks == null) {
-            return null;
+            return new BlocksRead(null, null);
         }
         EffectiveDocumentsConfig documents = blocks.documents();
         EffectiveDocumentsConfig.Images images = DocumentForwardPlanner.withImages(documents) ? documents.images() : null;
@@ -1212,11 +1232,12 @@ public class AttachmentForwarder {
         try {
             read = documentStructureService.blocks(selector, conversationId,
                     documents != null ? DocumentStructureService.splitConfig(documents.split()) : null, images, audio, tables,
-                    ExtractionLimits.defaults().withMaxCharacters(Math.max(1, maxChars)));
+                    ExtractionLimits.defaults().withMaxCharacters(Math.max(1, maxChars)), blocks.time());
         } catch (RuntimeException e) {
-            LOGGER.debugf("A PDF part could not be read as blocks for conversation='%s': %s", LogSanitizer.sanitize(conversationId),
-                    e.getClass().getSimpleName());
-            return null;
+            LOGGER.warnf("A PDF part could not be read with its figures for conversation='%s'; its text is sent if it has any: %s",
+                    LogSanitizer.sanitize(conversationId), LogSanitizer.sanitize(e.toString()));
+            return new BlocksRead(null,
+                    e instanceof SelectorException unread && unread.reason() == SelectorException.Reason.UNREADABLE ? e.getMessage() : null);
         }
         errors.addAll(read.errors());
         var assembler = new DocumentContentAssembler(blocks.record() ? meterRegistry : null, tables, read.tableRefs().keySet());
@@ -1233,7 +1254,7 @@ public class AttachmentForwarder {
         if (fellBackReason != null) {
             errors.add("Attachment '" + part + "' was sent as text and figures: " + fellBackReason + ".");
         }
-        return produced;
+        return new BlocksRead(produced, null);
     }
 
     /**
@@ -1340,7 +1361,7 @@ public class AttachmentForwarder {
      * whole rest of the document.
      */
     private Content rangeText(byte[] root, String ref, SelectorResolver.PageRange range, String part, String conversationId,
-                              List<String> extracts, List<String> errors, String reason, boolean fellBack) {
+                              List<String> extracts, List<String> errors, String reason, boolean fellBack, String unreadable) {
         Integer pageCount = pageCount(root, ref, conversationId);
         if (pageCount == null) {
             return partNote(errors, part, "the PDF could not be read");
@@ -1358,7 +1379,9 @@ public class AttachmentForwarder {
         try {
             String text = textExtractor.extractPdfText(root, read.from(), read.to(), textExtractor.getDefaultMaxChars());
             if (text == null || text.isBlank()) {
-                return partNote(errors, part, "those pages have no extractable text");
+                return partNote(errors, part, unreadable == null
+                        ? "those pages have no extractable text"
+                        : "those pages have no extractable text, and with their figures they could not be read: " + unreadable);
             }
             // Third-party page text: fenced like extractInline, and the fenced form is
             // persisted.
