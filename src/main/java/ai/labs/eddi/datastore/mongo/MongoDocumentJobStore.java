@@ -36,9 +36,11 @@ import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Date;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
@@ -55,6 +57,7 @@ import static com.mongodb.client.model.Filters.lt;
 import static com.mongodb.client.model.Filters.lte;
 import static com.mongodb.client.model.Filters.ne;
 import static com.mongodb.client.model.Filters.or;
+import static com.mongodb.client.model.Projections.include;
 
 /**
  * MongoDB {@link IDocumentJobStore}: one document per job in
@@ -105,6 +108,7 @@ public class MongoDocumentJobStore implements IDocumentJobStore {
     static final String F_HEARTBEAT = "heartbeatAt";
     static final String F_ATTEMPTS = "attempts";
     static final String F_CLAIMS = "claims";
+    static final String F_REOPENS = "reopens";
     static final String F_WINDOWS_DONE = "windowsDone";
     static final String F_FAILED_WINDOWS = "failedWindows";
     static final String F_PAGES_DONE = "pagesDone";
@@ -216,14 +220,15 @@ public class MongoDocumentJobStore implements IDocumentJobStore {
                 Updates.set(F_TEAMS, acting.teams()), Updates.set(F_TENANT, acting.tenantId()), Updates.set(F_REQUESTED_BY, requestedBy),
                 // Progress starts over; what was spent stays spent.
                 Updates.set(F_WINDOWS_DONE, 0), Updates.set(F_FAILED_WINDOWS, List.of()), Updates.set(F_PAGES_DONE, 0),
-                Updates.set(F_PAGES_TOTAL, null), Updates.set(F_UPDATED, date(now)));
+                Updates.set(F_PAGES_TOTAL, null), Updates.set(F_UPDATED, date(now)), Updates.inc(F_REOPENS, 1));
         return findAndUpdate(and(eq(F_ID, jobId), in(F_STATE, REOPENABLE)), update);
     }
 
     @Override
     public Optional<DocumentJob> claim(String jobId, String instanceId, Instant now) {
         Bson update = Updates.combine(Updates.set(F_STATE, State.RUNNING.name()), Updates.set(F_CLAIMED_BY, instanceId),
-                Updates.set(F_HEARTBEAT, date(now)), Updates.set(F_UPDATED, date(now)), Updates.inc(F_ATTEMPTS, 1), Updates.inc(F_CLAIMS, 1));
+                Updates.set(F_HEARTBEAT, date(now)), Updates.set(F_UPDATED, date(now)), Updates.set(F_REASON, null),
+                Updates.inc(F_ATTEMPTS, 1), Updates.inc(F_CLAIMS, 1));
         return findAndUpdate(and(eq(F_ID, jobId), eq(F_STATE, State.QUEUED.name())), update);
     }
 
@@ -238,7 +243,13 @@ public class MongoDocumentJobStore implements IDocumentJobStore {
         requireFinishState(terminal);
         Bson update = Updates.combine(Updates.set(F_STATE, terminal.name()), progressUpdate(progress), Updates.set(F_REASON, reason),
                 Updates.set(F_UPDATED, date(Instant.now())));
-        return updateOne(claimHeld(jobId, instanceId, claim), update);
+        return updateOne(claimHeldOrFailedStale(jobId, instanceId, claim), update);
+    }
+
+    /** The claim is held, or {@link #failStale} ended the job under it. */
+    private static Bson claimHeldOrFailedStale(String jobId, String instanceId, int claim) {
+        return or(claimHeld(jobId, instanceId, claim), and(eq(F_ID, jobId), eq(F_STATE, State.FAILED.name()),
+                eq(F_REASON, DocumentJob.REASON_ATTEMPTS_EXHAUSTED), eq(F_CLAIMED_BY, instanceId), eq(F_CLAIMS, claim)));
     }
 
     static void requireFinishState(State terminal) {
@@ -265,7 +276,7 @@ public class MongoDocumentJobStore implements IDocumentJobStore {
     @Override
     public int requeueStale(Instant staleBefore, int maxAttempts) {
         Bson update = Updates.combine(Updates.set(F_STATE, State.QUEUED.name()), Updates.set(F_CLAIMED_BY, null),
-                Updates.set(F_UPDATED, date(Instant.now())));
+                Updates.set(F_REASON, DocumentJob.REASON_INTERRUPTED), Updates.set(F_UPDATED, date(Instant.now())));
         return updateMany(and(eq(F_STATE, State.RUNNING.name()), lt(F_HEARTBEAT, date(staleBefore)), lt(F_ATTEMPTS, maxAttempts)), update);
     }
 
@@ -388,6 +399,28 @@ public class MongoDocumentJobStore implements IDocumentJobStore {
     }
 
     @Override
+    public long countWaitingPlaces(String userId, String exceptRoot) {
+        if (userId == null) {
+            return 0L;
+        }
+        // One read for both counts; a user's waiting jobs are few (the limit itself).
+        long summaries = 0;
+        Set<String> roots = new HashSet<>();
+        try {
+            for (Document job : jobs.find(and(eq(F_USER, userId), eq(F_STATE, State.QUEUED.name()))).projection(include(F_ROOT, F_STAGES))) {
+                if (String.valueOf(job.getString(F_STAGES)).contains(Stage.SUMMARY.name())) {
+                    summaries++;
+                } else if (!Objects.equals(job.getString(F_ROOT), exceptRoot)) {
+                    roots.add(job.getString(F_ROOT));
+                }
+            }
+        } catch (MongoException e) {
+            throw new DocumentJobStoreException("Could not count document jobs", e);
+        }
+        return summaries + roots.size();
+    }
+
+    @Override
     public long countForTeam(String teamOwnerKey, State state) {
         return teamOwnerKey == null
                 ? 0L
@@ -397,13 +430,14 @@ public class MongoDocumentJobStore implements IDocumentJobStore {
     // --- WP-4.3b ---
 
     @Override
-    public boolean postpone(String jobId, String instanceId, int claim, Progress progress, boolean countsAsAttempt) {
+    public boolean postpone(String jobId, String instanceId, int claim, Progress progress, boolean countsAsAttempt,
+                            String reason) {
         List<Bson> updates = new ArrayList<>(List.of(Updates.set(F_STATE, State.QUEUED.name()), Updates.set(F_CLAIMED_BY, null),
-                progressUpdate(progress), Updates.set(F_UPDATED, date(Instant.now()))));
+                progressUpdate(progress), Updates.set(F_REASON, reason), Updates.set(F_UPDATED, date(Instant.now()))));
         if (!countsAsAttempt) {
             updates.add(Updates.inc(F_ATTEMPTS, -1));
         }
-        return updateOne(claimHeld(jobId, instanceId, claim), Updates.combine(updates));
+        return updateOne(claimHeldOrFailedStale(jobId, instanceId, claim), Updates.combine(updates));
     }
 
     /** The key of one user's count for one day. */
@@ -583,6 +617,7 @@ public class MongoDocumentJobStore implements IDocumentJobStore {
                 .append(F_STATE, job.state().name()).append(F_USER, job.actingAs().userId()).append(F_TEAMS, job.actingAs().teams())
                 .append(F_TENANT, job.actingAs().tenantId()).append(F_REQUESTED_BY, job.requestedBy()).append(F_CLAIMED_BY, job.claimedBy())
                 .append(F_HEARTBEAT, date(job.heartbeatAt())).append(F_ATTEMPTS, job.attempts()).append(F_CLAIMS, job.claims())
+                .append(F_REOPENS, job.reopens())
                 .append(F_WINDOWS_DONE, p.windowsDone())
                 .append(F_FAILED_WINDOWS, p.failedWindows()).append(F_PAGES_DONE, p.pagesDone()).append(F_PAGES_TOTAL, p.pagesTotal())
                 .append(F_COST, p.costUsd()).append(F_REASON, job.reason()).append(F_CREATED, date(job.createdAt()))
@@ -599,7 +634,7 @@ public class MongoDocumentJobStore implements IDocumentJobStore {
                 document.getString(F_CONFIG_HASH), State.valueOf(document.getString(F_STATE)),
                 new ActingAs(document.getString(F_USER), document.getList(F_TEAMS, String.class), document.getString(F_TENANT)),
                 document.getString(F_REQUESTED_BY), document.getString(F_CLAIMED_BY), instant(document, F_HEARTBEAT), intValue(document, F_ATTEMPTS),
-                intValue(document, F_CLAIMS),
+                intValue(document, F_CLAIMS), intValue(document, F_REOPENS),
                 progress, document.getString(F_REASON), instant(document, F_CREATED), instant(document, F_UPDATED));
     }
 

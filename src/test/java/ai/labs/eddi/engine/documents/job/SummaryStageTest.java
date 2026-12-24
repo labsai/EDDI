@@ -4,7 +4,7 @@
  */
 package ai.labs.eddi.engine.documents.job;
 
-import ai.labs.eddi.engine.documents.job.DocumentJobStage.Postponed;
+import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentDamagedException;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentStoreException;
 import ai.labs.eddi.engine.attachments.Derivation;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
@@ -14,6 +14,8 @@ import ai.labs.eddi.engine.documents.DocumentParts;
 import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.documents.job.DocumentJob.ActingAs;
 import ai.labs.eddi.engine.documents.job.DocumentJob.Progress;
+import ai.labs.eddi.engine.documents.job.DocumentJob.Stage;
+import ai.labs.eddi.engine.documents.job.DocumentJob.State;
 import ai.labs.eddi.engine.documents.job.DocumentJobStage.Refused;
 import ai.labs.eddi.engine.documents.spend.DocumentSpendGate;
 import ai.labs.eddi.engine.documents.spend.DocumentSpendGate.Admission;
@@ -22,6 +24,7 @@ import ai.labs.eddi.engine.documents.summary.SummaryModel;
 import ai.labs.eddi.engine.documents.summary.SummaryPrompts;
 import ai.labs.eddi.engine.documents.summary.SummaryRequest;
 import ai.labs.eddi.engine.documents.summary.SummaryTreePlannerFixtures;
+import ai.labs.eddi.engine.gdpr.GdprComplianceService;
 import ai.labs.eddi.engine.pricing.ModelPriceCatalogs;
 import ai.labs.eddi.engine.pricing.PriceCatalogSnapshot;
 import ai.labs.eddi.engine.pricing.SpendOwner;
@@ -49,21 +52,29 @@ import org.mockito.ArgumentCaptor;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Supplier;
+import jakarta.enterprise.inject.Instance;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.spy;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -460,6 +471,118 @@ class SummaryStageTest {
     }
 
     @Test
+    @DisplayName("the store goes away during a call: what the call cost stays on the job and with its user, and counts at the next attempt")
+    void checkBreaksDuringACall() throws Exception {
+        DocumentJob waiting = breakDuringACall(null);
+        assertEquals(State.QUEUED, waiting.state(), waiting.reason());
+        assertEquals(3 * 0.0044, waiting.progress().costUsd(), 1e-9);
+        assertPayer(USER);
+    }
+
+    @Test
+    @DisplayName("a call is paid without the user when the job is gone by then, and by the user when even that cannot be read")
+    void whoPaysAfterABrokenCheck() throws Exception {
+        breakDuringACall(Optional::empty);
+        assertPayer(null);
+        reset(spendGate);
+        breakDuringACall(() -> {
+            throw new DocumentJobStoreException("Failed to read", new SQLException("refused", "08001"));
+        });
+        assertPayer(USER);
+    }
+
+    private void assertPayer(String user) throws Exception {
+        ArgumentCaptor<SpendOwner> payers = ArgumentCaptor.forClass(SpendOwner.class);
+        verify(spendGate, times(3)).record(payers.capture(), anyDouble());
+        assertTrue(payers.getAllValues().stream().allMatch(owner -> Objects.equals(user, owner.userId())));
+        assertEquals(0, storedSummaries());
+    }
+
+    /**
+     * Runs a summary whose heartbeats fail from the first model call on.
+     *
+     * @param read
+     *            what a read of the job answers from then on; null: the job
+     * @return the job afterwards
+     */
+    private DocumentJob breakDuringACall(Supplier<Optional<DocumentJob>> read) throws Exception {
+        ModelPriceCatalogs.publish(PriceCatalogSnapshot.of(
+                new ModelPriceCatalog(1, UnpricedPolicy.ALLOW, null, null, List.of(ModelPriceEntry.of("openai", "gpt-4o-mini", 2.0, 8.0))),
+                UnpricedPolicy.ALLOW));
+        SystemSpendMeter.install(new SystemSpendMeter(mock(TenantQuotaService.class), new SpendSinks(List.of()), spendGate));
+        flatDocument(3);
+        CountDownLatch broken = new CountDownLatch(1);
+        AtomicBoolean down = new AtomicBoolean();
+        var jobs = new InMemoryDocumentJobStore() {
+            @Override
+            public synchronized boolean heartbeat(String jobId, String instanceId, int claim, Progress progress, Instant now) {
+                if (down.get()) {
+                    broken.countDown();
+                    throw new DocumentJobStoreException("Failed to write", new SQLException("refused", "08001"));
+                }
+                return super.heartbeat(jobId, instanceId, claim, progress, now);
+            }
+
+            @Override
+            public synchronized Optional<DocumentJob> read(String jobId) {
+                return down.get() && read != null ? read.get() : super.read(jobId);
+            }
+        };
+        @SuppressWarnings("unchecked")
+        Instance<IAttachmentStore> instance = mock(Instance.class);
+        when(instance.get()).thenReturn(store);
+        var service = new DocumentJobService(jobs, instance, mock(GdprComplianceService.class), DocumentJobLimits::defaults, null, null,
+                Clock.systemUTC());
+        var runner = new DocumentJobRunner(service, jobs, () -> store, null, DocumentJobRunLimits::defaults, () -> 5, () -> Duration.ofSeconds(5),
+                () -> 1_000_000L, null, Runnable::run, 1, Clock.systemUTC());
+        SummaryRequest request = request(5.0, null, List.of());
+        request.store(store, BOOK, CONV);
+        DocumentJob job = jobs.create(DocumentJob.queued(OwnerScope.CONVERSATION, CONV, BOOK, EnumSet.of(Stage.SUMMARY),
+                summaries.configHash(request), new ActingAs(USER, List.of(), null), USER, Instant.now()));
+        SummaryStage slow = new SummaryStage(summaries, (root, conversation, split) -> Optional.ofNullable(manifest),
+                (content, instructions, model, agent) -> {
+                    down.set(true);
+                    try {
+                        assertTrue(broken.await(20, TimeUnit.SECONDS));
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                    return new SummarizationResult("summary", 1000, 300, null);
+                }, () -> spendGate, task -> Thread.ofVirtual().start(task));
+        slow.heartbeatEvery = Duration.ofMillis(10);
+
+        runner.run(jobs.claim(job.id(), "node-a", Instant.now()).orElseThrow(), "node-a", Map.of(Stage.SUMMARY, slow));
+
+        down.set(false);
+        return jobs.read(job.id()).orElseThrow();
+    }
+
+    @Test
+    @DisplayName("a part the store cannot take now is the store's trouble: the job waits, the other parts are kept; a refusal ends it")
+    void partCannotBeStored() throws Exception {
+        for (boolean passes : new boolean[]{true, false}) {
+            InMemoryAttachmentStore failing = spy(new InMemoryAttachmentStore().put(BOOK, "book.pdf", "application/pdf", 1, CONV));
+            store = failing;
+            flatDocument(3);
+            FakeContext context = new FakeContext(job(request(5.0, null, List.of())), failing);
+            var failure = passes
+                    ? new AttachmentStoreException("Failed to store", new SQLException("refused", "08001"))
+                    : new AttachmentStoreException("The view is refused.");
+            doThrow(failure).doCallRealMethod().when(failing).storeDerived(any(), eq("text/plain"), eq("summary.txt"), any(), any());
+
+            Exception thrown = assertThrows(Exception.class, () -> stage().run(context));
+
+            if (passes) {
+                assertEquals(failure, thrown);
+                assertTrue(StoreFailure.of(thrown, false).orElseThrow().mayPass());
+            } else {
+                assertInstanceOf(Refused.class, thrown);
+            }
+            assertEquals(2, storedSummaries());
+        }
+    }
+
+    @Test
     @DisplayName("the claim is renewed while a slow model call runs")
     void heartbeatDuringASlowCall() throws Exception {
         manifest = new DocumentManifest(BOOK, "sha", 1, SplitStrategy.OUTLINE, List.of(new DocumentUnit("u1", "One", 1, null, 1, 1, 100, 0, 0, 0)),
@@ -509,13 +632,13 @@ class SummaryStageTest {
     }
 
     @Test
-    @DisplayName("unread windows that cannot be looked up postpone the summary instead of storing 'no text'")
-    void unreadLookupFailurePostpones() throws Exception {
+    @DisplayName("unread windows that cannot be looked up stop the summary with the store's failure instead of storing 'no text'")
+    void unreadLookupFailureStops() throws Exception {
         flatDocument(2);
         InMemoryAttachmentStore broken = spy(store);
         doThrow(new AttachmentStoreException("down")).when(broken).listDerived(BOOK, Derivation.Kind.MANIFEST_PART, CONV);
 
-        assertThrows(Postponed.class, () -> stage().run(new FakeContext(job(request(5.0, null, List.of())), broken)));
+        assertThrows(AttachmentStoreException.class, () -> stage().run(new FakeContext(job(request(5.0, null, List.of())), broken)));
 
         assertTrue(calls.isEmpty());
         assertEquals(0, storedSummaries());
@@ -533,13 +656,15 @@ class SummaryStageTest {
     }
 
     @Test
-    @DisplayName("a scan part that cannot be decoded, or names other pages than it holds, postpones instead of caching 'no text'")
-    void badScanPartPostpones() throws Exception {
+    @DisplayName("a scan part that cannot be decoded, or names other pages than it holds, ends the job as damaged instead of caching 'no text'")
+    void badScanPartIsDamaged() throws Exception {
         flatDocument(2);
         store.storeDerived("not json".getBytes(StandardCharsets.UTF_8), DocumentParts.MIME, DocumentParts.scanFileName(1, 1),
                 Derivation.of(BOOK, Derivation.Kind.MANIFEST_PART, DocumentParts.windowUnit(1, 1)), CONV);
 
-        assertThrows(Postponed.class, () -> stage().run(new FakeContext(job(request(5.0, null, List.of())), store)));
+        var failure = assertThrows(AttachmentDamagedException.class,
+                () -> stage().run(new FakeContext(job(request(5.0, null, List.of())), store)));
+        assertFalse(StoreFailure.of(failure, false).orElseThrow().mayPass());
         assertThrows(AttachmentStoreException.class, () -> DocumentParts.readUnreadWindows(store, BOOK, CONV));
         assertTrue(calls.isEmpty());
         assertEquals(0, storedSummaries());

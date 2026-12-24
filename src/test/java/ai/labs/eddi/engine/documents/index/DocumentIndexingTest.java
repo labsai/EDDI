@@ -154,7 +154,21 @@ class DocumentIndexingTest {
     }
 
     @Test
-    @DisplayName("a failed index job is reported and never re-opened by a search")
+    @DisplayName("an index job parked by the daily page limit says so, and when it continues")
+    void waitsForTomorrow() {
+        DocumentJob parked = indexJob(OWNER_CONV, OWNER_CONV, DocumentJob.State.QUEUED);
+        when(jobs.statusOfRootWithout(eq(ROOT), any())).thenReturn(List.of(parked));
+        when(jobs.waitsForDailyPages(parked)).thenReturn(true);
+
+        Availability availability = indexing.request(ROOT, CONV, "user-1", INDEX);
+
+        assertEquals(State.PENDING, availability.state());
+        assertTrue(availability.sentence().contains("max-pages-per-user-per-day"), availability.sentence());
+        assertTrue(availability.sentence().contains("continues after midnight UTC"), availability.sentence());
+    }
+
+    @Test
+    @DisplayName("an index job that failed for good is reported and not re-opened by a search")
     void failedJobIsNotReopened() {
         when(jobs.statusOfRootWithout(eq(ROOT), any())).thenReturn(List.of(indexJob(OWNER_CONV, OWNER_CONV, DocumentJob.State.FAILED)));
 

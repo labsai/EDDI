@@ -4,14 +4,21 @@
  */
 package ai.labs.eddi.engine.documents.job;
 
+import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.OwnerScope;
+import ai.labs.eddi.engine.documents.index.DocumentIndexEligibility.Reference;
+import ai.labs.eddi.engine.documents.index.DocumentIndexJobs;
 import ai.labs.eddi.engine.documents.job.DocumentJob.ActingAs;
 import ai.labs.eddi.engine.documents.job.DocumentJob.Progress;
 import ai.labs.eddi.engine.documents.job.DocumentJob.Stage;
 import ai.labs.eddi.engine.documents.job.DocumentJob.State;
+import ai.labs.eddi.engine.documents.job.DocumentJobStage.Postponed.Outage;
+import ai.labs.eddi.engine.documents.job.DocumentJobStage.Postponed;
+import ai.labs.eddi.engine.gdpr.GdprComplianceService;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
@@ -27,7 +34,9 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
+import jakarta.enterprise.inject.Instance;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -36,6 +45,9 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /**
  * The {@link IDocumentJobStore} contract, run against a real database by
@@ -393,6 +405,38 @@ public interface DocumentJobStoreContract {
         assertEquals(0, store().countForUser(null, State.QUEUED));
     }
 
+    @Test
+    @DisplayName("a document's reading and index jobs take one waiting place, each summary its own; the excepted document's is left out")
+    default void waitingPlaces() {
+        String user = fresh("user-");
+        String node = fresh("node-");
+        String first = fresh("root-");
+        String second = fresh("root-");
+        List<Stage> index = List.of(Stage.OUTLINE, Stage.STRUCTURE, Stage.INDEX);
+        List<Stage> summary = List.of(Stage.OUTLINE, Stage.STRUCTURE, Stage.SUMMARY);
+        assertEquals(0, store().countWaitingPlaces(user, null));
+        queued(first, BOTH, "read", user);
+        queued(first, index, "index", user);
+        assertEquals(1, store().countWaitingPlaces(user, null));
+        assertEquals(0, store().countWaitingPlaces(user, first));
+        DocumentJob running = queued(second, index, "index", user);
+        assertEquals(2, store().countWaitingPlaces(user, null));
+        assertEquals(1, store().countWaitingPlaces(user, first));
+        queued(first, summary, "focus-1", user);
+        queued(first, summary, "focus-2", user);
+        assertEquals(4, store().countWaitingPlaces(user, null));
+        assertEquals(3, store().countWaitingPlaces(user, first));
+        store().claim(running.id(), node, Instant.now());
+        assertEquals(3, store().countWaitingPlaces(user, null));
+        assertEquals(0, store().countWaitingPlaces(fresh("user-"), null));
+        assertEquals(0, store().countWaitingPlaces(null, null));
+    }
+
+    private DocumentJob queued(String root, List<Stage> stages, String hash, String user) {
+        return store().create(DocumentJob.queued(OwnerScope.CONVERSATION, "conv-" + root, root, stages, hash, new ActingAs(user, List.of(), null),
+                user, Instant.now()));
+    }
+
     // ------------------------------------------------------------ WP-4.3b:
     // postpone and daily page counts
 
@@ -403,9 +447,11 @@ public interface DocumentJobStoreContract {
         DocumentJob claimed = store().claim(job.id(), "node-a", Instant.now()).orElseThrow();
         Progress progress = new Progress(2, List.of("w11-20"), 20, 35, 0.0);
 
-        assertFalse(store().postpone(job.id(), "node-b", claimed.claims(), progress, false), "another instance does not hold the claim");
-        assertFalse(store().postpone(job.id(), "node-a", claimed.claims() + 1, progress, false), "a stale claim does not hold it");
-        assertTrue(store().postpone(job.id(), "node-a", claimed.claims(), progress, false));
+        assertFalse(store().postpone(job.id(), "node-b", claimed.claims(), progress, false, "the daily pages are used up"),
+                "another instance does not hold the claim");
+        assertFalse(store().postpone(job.id(), "node-a", claimed.claims() + 1, progress, false, "the daily pages are used up"),
+                "a stale claim does not hold it");
+        assertTrue(store().postpone(job.id(), "node-a", claimed.claims(), progress, false, "the daily pages are used up"));
 
         DocumentJob read = store().read(job.id()).orElseThrow();
         assertEquals(State.QUEUED, read.state());
@@ -413,12 +459,159 @@ public interface DocumentJobStoreContract {
         assertEquals(0, read.attempts());
         assertEquals(claimed.claims(), read.claims());
         assertEquals(progress, read.progress());
-        assertFalse(store().postpone(job.id(), "node-a", claimed.claims(), progress, false), "a queued job is not held");
+        assertEquals("the daily pages are used up", read.reason());
+        assertTrue(read.delayed(), "also with no attempt counted");
+        assertFalse(store().postpone(job.id(), "node-a", claimed.claims(), progress, false, "the daily pages are used up"),
+                "a queued job is not held");
 
         DocumentJob again = store().claim(job.id(), "node-a", Instant.now()).orElseThrow();
         assertEquals(claimed.claims() + 1, again.claims(), "the fencing token keeps counting");
-        assertTrue(store().postpone(job.id(), "node-a", again.claims(), progress, true));
+        assertNull(again.reason(), "a running job waits for nothing");
+        assertTrue(store().postpone(job.id(), "node-a", again.claims(), progress, true, "the document store could not be reached"));
         assertEquals(1, store().read(job.id()).orElseThrow().attempts(), "a postponement that counts keeps the attempt");
+        assertEquals("the document store could not be reached", store().read(job.id()).orElseThrow().waitsFor());
+    }
+
+    @Test
+    @DisplayName("a job put back because its runner stopped reporting says so, and its next claim clears it")
+    default void requeuedJobSaysItWasInterrupted() {
+        DocumentJob job = created(fresh("conv-"), fresh("root-"), fresh("user-"));
+        Instant long_ago = Instant.now().minus(Duration.ofDays(30));
+        store().claim(job.id(), "node-a", long_ago).orElseThrow();
+        assertTrue(store().requeueStale(long_ago.plusSeconds(60), 3) >= 1);
+
+        DocumentJob waiting = store().read(job.id()).orElseThrow();
+        assertEquals(DocumentJob.REASON_INTERRUPTED, waiting.reason());
+        assertEquals(DocumentJob.REASON_INTERRUPTED, waiting.waitsFor());
+        assertNull(store().claim(job.id(), "node-b", Instant.now()).orElseThrow().reason());
+    }
+
+    @Test
+    @DisplayName("every request that runs an ended job again is counted, and the count outlives its next end")
+    default void reopensAreCounted() {
+        DocumentJob job = created(fresh("conv-"), fresh("root-"), fresh("user-"));
+        assertEquals(0, job.reopens());
+        for (int i = 1; i <= 3; i++) {
+            DocumentJob claimed = store().claim(job.id(), "node-a", Instant.now()).orElseThrow();
+            assertTrue(store().finish(job.id(), "node-a", claimed.claims(), State.FAILED, Progress.NONE, "x"));
+            assertEquals(i, store().reopen(job.id(), ActingAs.NOBODY, null, Instant.now()).orElseThrow().reopens());
+            assertEquals(i, store().read(job.id()).orElseThrow().reopens());
+        }
+    }
+
+    @Test
+    @DisplayName("a runner cut off from this store corrects the end the staleness rule wrote, under its own claim only, and no other end")
+    default void aStaleEndIsCorrected() {
+        DocumentJob job = created(fresh("conv-"), fresh("root-"), fresh("user-"));
+        Instant long_ago = Instant.now().minus(Duration.ofDays(30));
+        DocumentJob claimed = store().claim(job.id(), "node-a", long_ago).orElseThrow();
+        assertTrue(store().failStale(long_ago.plusSeconds(60), 1) >= 1);
+        assertEquals(DocumentJob.REASON_ATTEMPTS_EXHAUSTED, store().read(job.id()).orElseThrow().reason());
+        String outage = DocumentJob.outageReason(1, "the document store could not be reached");
+
+        assertFalse(store().finish(job.id(), "node-b", claimed.claims(), State.FAILED, Progress.NONE, outage));
+        assertFalse(store().finish(job.id(), "node-a", claimed.claims() + 1, State.FAILED, Progress.NONE, outage));
+        assertTrue(store().finish(job.id(), "node-a", claimed.claims(), State.FAILED, Progress.NONE, outage));
+        assertTrue(store().read(job.id()).orElseThrow().endedByOutage());
+        assertFalse(store().finish(job.id(), "node-a", claimed.claims(), State.READY, Progress.NONE, null), "it is ended now");
+        assertFalse(store().heartbeat(job.id(), "node-a", claimed.claims(), Progress.NONE, Instant.now()));
+    }
+
+    @Test
+    @DisplayName("a postponement owed by a runner cut off from this store takes back the end the staleness rule wrote, under its own claim only")
+    default void aStaleEndIsPostponed() {
+        for (boolean counts : new boolean[]{true, false}) {
+            DocumentJob job = created(fresh("conv-"), fresh("root-"), fresh("user-"));
+            Instant long_ago = Instant.now().minus(Duration.ofDays(30));
+            DocumentJob claimed = store().claim(job.id(), "node-a", long_ago).orElseThrow();
+            assertTrue(store().failStale(long_ago.plusSeconds(60), 1) >= 1);
+            Progress spent = new Progress(1, List.of(), 5, 9, 0.5);
+
+            assertFalse(store().postpone(job.id(), "node-b", claimed.claims(), spent, counts, "a limit"));
+            assertFalse(store().postpone(job.id(), "node-a", claimed.claims() + 1, spent, counts, "a limit"));
+            assertTrue(store().postpone(job.id(), "node-a", claimed.claims(), spent, counts, "a limit"));
+            DocumentJob waiting = store().read(job.id()).orElseThrow();
+            assertEquals(State.QUEUED, waiting.state());
+            assertEquals("a limit", waiting.reason());
+            assertEquals(counts ? 1 : 0, waiting.attempts());
+            assertEquals(0.5, waiting.progress().costUsd());
+
+            DocumentJob again = store().claim(job.id(), "node-a", Instant.now()).orElseThrow();
+            assertTrue(store().finish(job.id(), "node-a", again.claims(), State.FAILED, Progress.NONE, "another end"));
+            assertFalse(store().postpone(job.id(), "node-a", again.claims(), spent, counts, "a limit"), "an end the runner wrote stays");
+        }
+    }
+
+    @Test
+    @DisplayName("a job that met an outage: a healthy one passes it, its attempts are spaced, and once it failed a later request runs it again")
+    default void outageAndRecovery() throws Exception {
+        MutableClock clock = new MutableClock(DocumentJob.millis(Instant.now()));
+        IAttachmentStore attachments = mock(IAttachmentStore.class);
+        when(attachments.rootOf(anyString(), anyString())).thenAnswer(call -> call.getArgument(0));
+        @SuppressWarnings("unchecked")
+        Instance<IAttachmentStore> instance = mock(Instance.class);
+        when(instance.get()).thenReturn(attachments);
+        DocumentJobLimits limits = new DocumentJobLimits(1, 1, 2, 3, 1_000, 3, Duration.ofDays(20_000));
+        var service = new DocumentJobService(store(), instance, mock(GdprComplianceService.class), () -> limits, null, null, clock);
+        AtomicBoolean down = new AtomicBoolean(true);
+        String broken = "65f0aa11bb22cc33dd44ee77";
+        // The one stage: jobs other tests left in the store need others too.
+        DocumentJobStage index = new DocumentJobStage() {
+            @Override
+            public Stage stage() {
+                return Stage.INDEX;
+            }
+
+            @Override
+            public Progress run(Context context) {
+                if (down.get() && DocumentIndexJobs.indexOf(context.job().configHash()).orElseThrow().id().equals(broken)) {
+                    throw new Postponed("unreachable", true, "the vector store could not be reached", Outage.DOCUMENT_INDEX);
+                }
+                return context.progress();
+            }
+        };
+        String node = fresh("node-");
+        List<Runnable> waiting = new ArrayList<>();
+        var runner = new DocumentJobRunner(service, store(), () -> attachments, null, DocumentJobRunLimits::defaults, () -> 5,
+                () -> Duration.ofSeconds(5), () -> 1_000_000L, null, waiting::add, 1, clock);
+        var sweeper = new DocumentJobSweeper(store(), service, () -> limits, null, () -> node, () -> List.of(index), runner, clock);
+        runner.whenRoom(sweeper::startWaiting);
+        Runnable sweep = () -> {
+            sweeper.sweep();
+            while (!waiting.isEmpty()) {
+                waiting.removeFirst().run();
+            }
+        };
+        String owner = fresh("conv-");
+        String user = fresh("user-");
+        var request = new DocumentJobService.Request(OwnerScope.CONVERSATION, owner, fresh("root-"), List.of(Stage.INDEX),
+                DocumentIndexJobs.configHash("structure-v1", new Reference(broken, null), owner), new ActingAs(user, List.of(), null), user);
+        String delayed = service.request(request).job().id();
+        String other = fresh("conv-");
+        String healthy = service.request(new DocumentJobService.Request(OwnerScope.CONVERSATION, other, fresh("root-"), List.of(Stage.INDEX),
+                DocumentIndexJobs.configHash("structure-v1", new Reference("65f0aa11bb22cc33dd44ee88", null), other),
+                new ActingAs(other, List.of(), null), other)).job().id();
+
+        sweep.run();
+        assertEquals(State.READY, store().read(healthy).orElseThrow().state());
+        assertTrue(store().read(delayed).orElseThrow().delayed());
+        sweep.run();
+        assertEquals(1, store().read(delayed).orElseThrow().attempts(), "not due yet");
+        for (int i = 0; i < 2; i++) {
+            clock.advance(Duration.ofSeconds(60));
+            sweep.run();
+        }
+        DocumentJob failed = store().read(delayed).orElseThrow();
+        assertEquals(State.FAILED, failed.state());
+        assertTrue(failed.endedByOutage(), failed.reason());
+        assertFalse(service.mayRunAgain(failed));
+
+        down.set(false);
+        clock.advance(DocumentJobService.FIRST_COOL_DOWN);
+        assertTrue(service.mayRunAgain(failed));
+        assertEquals(delayed, service.request(request).job().id());
+        sweep.run();
+        assertEquals(State.READY, store().read(delayed).orElseThrow().state());
     }
 
     @Test

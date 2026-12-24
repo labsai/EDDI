@@ -39,12 +39,16 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.SocketException;
 import java.nio.file.Path;
-import java.time.Clock;
+import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
-import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
 
@@ -53,7 +57,12 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.reset;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
 
 /**
@@ -73,20 +82,21 @@ class IndexJobRunTest {
     @TempDir
     Path dir;
 
+    private IAttachmentStore store;
     private InMemoryDocumentJobStore jobs;
     private DocumentJobService service;
     private DocumentJobSweeper sweeper;
     private DocumentIndexing indexing;
+    private MutableClock clock;
     private SemanticDocumentSearch search;
     private InMemoryEmbeddingStore<TextSegment> vectors;
 
     @BeforeEach
     @SuppressWarnings("unchecked")
     void setUp() {
-        Clock clock = Clock.fixed(Instant.parse("2026-12-20T10:00:00Z"), ZoneOffset.UTC);
+        clock = new MutableClock(Instant.parse("2026-12-20T10:00:00Z"));
         jobs = new InMemoryDocumentJobStore();
-        IAttachmentStore store = new InMemoryAttachmentStore().put(ROOT, "manual.pdf", "application/pdf", PdfFixtures.outlined(3, 4),
-                CONVERSATION);
+        store = spy(new InMemoryAttachmentStore().put(ROOT, "manual.pdf", "application/pdf", PdfFixtures.outlined(3, 4), CONVERSATION));
         Instance<IAttachmentStore> instance = mock(Instance.class);
         when(instance.get()).thenReturn(store);
         DocumentJobMetrics metrics = new DocumentJobMetrics(new SimpleMeterRegistry());
@@ -150,13 +160,81 @@ class IndexJobRunTest {
         assertEquals(12, result.searched().get(0).to());
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"listDerived", "open", "ownerOf", "mid-stream"})
+    @DisplayName("an attachment store that cannot be read while the document is indexed: the job waits, and is done once it is back")
+    void storeOutageWhileIndexing(String at) throws Exception {
+        var down = new IAttachmentStore.AttachmentStoreException("Failed to read an attachment",
+                new SQLException("Connection to db refused", "08001"));
+        var job = indexing.request(ROOT, CONVERSATION, "user-1", INDEX).job();
+        doAnswer(call -> { // the index stage begins with this call: the ones before it still read
+            switch (at) {
+                case "listDerived" -> throw down;
+                case "open" -> doThrow(down).when(store).open(anyString(), anyString());
+                case "ownerOf" -> doThrow(down).when(store).ownerOf(anyString(), anyString());
+                default -> doReturn(new InputStream() {
+                    @Override
+                    public int read() throws IOException {
+                        throw new SocketException("Connection reset");
+                    }
+                }).when(store).open(anyString(), anyString());
+            }
+            return call.callRealMethod();
+        }).when(store).listDerived(anyString(), any(), anyString());
+        sweeper.sweep();
+        DocumentJob waiting = jobs.read(job.id()).orElseThrow();
+        assertEquals(State.QUEUED, waiting.state(), at + ": " + waiting.reason());
+        assertEquals(1, waiting.attempts(), at);
+        assertEquals(12, waiting.progress().pagesDone(), "it was the index stage that met it");
+
+        reset(store);
+        clock.advance(SWEEP);
+        sweeper.sweep();
+        assertEquals(State.READY, jobs.read(job.id()).orElseThrow().state(), at);
+    }
+
+    private static final Duration SWEEP = Duration.ofSeconds(DocumentJobSchedules.SWEEP_INTERVAL_SECONDS);
+
     @Test
-    @DisplayName("an index job does not stand for the document's reading job")
-    void readingStatusIgnoresTheIndexJob() {
+    @DisplayName("an outage that outlasts every attempt: later searches ask again, not before the cool-down, and the document is indexed")
+    void indexedAfterALongOutage() throws Exception {
+        String id = indexing.request(ROOT, CONVERSATION, "user-1", INDEX).job().id();
+        doThrow(new IAttachmentStore.AttachmentStoreException("Failed to read an attachment",
+                new SQLException("Connection to db refused", "08001"))).when(store)
+                .listDerived(anyString(), any(), anyString());
+        sweeper.sweep();
+        Availability delayed = indexing.request(ROOT, CONVERSATION, "user-1", INDEX);
+        assertEquals(DocumentIndexing.State.PENDING, delayed.state());
+        assertTrue(delayed.sentence().contains("delayed") && delayed.sentence().contains("tried again automatically"), delayed.sentence());
+        for (int i = 0; i < 2; i++) {
+            clock.advance(SWEEP);
+            sweeper.sweep();
+        }
+        assertEquals(State.FAILED, jobs.read(id).orElseThrow().state());
+
+        reset(store); // the outage ends
+        clock.advance(DocumentJobService.FIRST_COOL_DOWN.minusSeconds(1));
+        Availability early = indexing.request(ROOT, CONVERSATION, "user-1", INDEX);
+        assertEquals(DocumentIndexing.State.UNAVAILABLE, early.state(), "no new attempts on every search");
+        assertTrue(early.sentence().contains("15 minutes"), early.sentence());
+        assertEquals(State.FAILED, jobs.read(id).orElseThrow().state());
+
+        clock.advance(Duration.ofSeconds(1));
+        assertEquals(DocumentIndexing.State.PENDING, indexing.request(ROOT, CONVERSATION, "user-1", INDEX).state());
+        sweeper.sweep();
+        assertEquals(DocumentIndexing.State.READY, indexing.request(ROOT, CONVERSATION, "user-1", INDEX).state());
+        assertEquals(id, indexing.availability(ROOT, CONVERSATION, INDEX).job().id(), "the same job");
+    }
+
+    @Test
+    @DisplayName("an index job that read every page is the document read, unless it cut it into other windows")
+    void readingStatusCountsTheIndexJob() {
         indexing.request(ROOT, CONVERSATION, "user-1", INDEX);
         sweeper.sweep();
 
         var processing = new DocumentProcessing(() -> service, () -> null, () -> 5);
-        assertEquals(DocumentProcessing.Phase.NOT_STARTED, processing.status(ROOT).phase());
+        assertEquals(DocumentProcessing.Phase.READY, processing.status(ROOT).phase());
+        var otherWindows = new DocumentProcessing(() -> service, () -> null, () -> 7);
+        assertEquals(DocumentProcessing.Phase.NOT_STARTED, otherWindows.status(ROOT).phase());
     }
 }

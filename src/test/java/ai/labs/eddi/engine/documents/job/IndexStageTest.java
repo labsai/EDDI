@@ -12,11 +12,16 @@ import ai.labs.eddi.engine.attachments.IAttachmentStore.OwnerRef;
 import ai.labs.eddi.engine.attachments.InMemoryAttachmentStore;
 import ai.labs.eddi.engine.attachments.OwnerScope;
 import ai.labs.eddi.engine.caching.CacheFactory;
+import ai.labs.eddi.engine.cluster.lease.LeaseHandle;
+import ai.labs.eddi.engine.cluster.lease.LeaseUnavailableException.Reason;
+import ai.labs.eddi.engine.cluster.lease.LeaseUnavailableException;
+import ai.labs.eddi.engine.cluster.lease.LocalLeaseManager;
 import ai.labs.eddi.engine.documents.DocumentParts;
 import ai.labs.eddi.engine.documents.index.DocumentIndexEligibility.Reference;
 import ai.labs.eddi.engine.documents.index.DocumentIndexJobs;
 import ai.labs.eddi.engine.documents.job.DocumentJob.ActingAs;
 import ai.labs.eddi.engine.documents.job.DocumentJob.Progress;
+import ai.labs.eddi.engine.documents.job.DocumentJobStage.Postponed.Outage;
 import ai.labs.eddi.engine.documents.job.DocumentJobStage.Postponed;
 import ai.labs.eddi.engine.documents.job.DocumentJobStage.Refused;
 import ai.labs.eddi.engine.documents.spend.DocumentSpendGate;
@@ -29,34 +34,49 @@ import ai.labs.eddi.modules.ingestion.extract.document.TextBlock;
 import ai.labs.eddi.modules.llm.impl.EmbeddingModelFactory;
 import ai.labs.eddi.modules.llm.impl.EmbeddingStoreFactory;
 import ai.labs.eddi.modules.rag.PreparedSegment;
+import ai.labs.eddi.modules.rag.RagFailures;
 import ai.labs.eddi.modules.rag.RagIngestionService;
 import dev.langchain4j.data.embedding.Embedding;
 import dev.langchain4j.data.segment.TextSegment;
+import dev.langchain4j.exception.AuthenticationException;
 import dev.langchain4j.model.embedding.EmbeddingModel;
 import dev.langchain4j.model.output.Response;
 import dev.langchain4j.store.embedding.EmbeddingMatch;
 import dev.langchain4j.store.embedding.EmbeddingSearchRequest;
+import dev.langchain4j.store.embedding.EmbeddingStore;
+import dev.langchain4j.store.embedding.filter.Filter;
 import dev.langchain4j.store.embedding.inmemory.InMemoryEmbeddingStore;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.sql.SQLException;
+import java.io.IOException;
+import java.net.ConnectException;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyDouble;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
@@ -74,19 +94,26 @@ class IndexStageTest {
 
     private final InMemoryEmbeddingStore<TextSegment> vectors = new InMemoryEmbeddingStore<>();
     private InMemoryAttachmentStore store;
+    private EmbeddingModelFactory models;
+    private EmbeddingStoreFactory stores;
     private RagIngestionService ingestion;
     private RagConfiguration config;
     private DocumentSpendGate spendGate;
     private IndexStage stage;
+    /** Thrown by every embedding call, when set. */
+    private RuntimeException modelFailure;
 
     @BeforeEach
     void setUp() throws Exception {
         store = new InMemoryAttachmentStore().put(BOOK, "book.pdf", "application/pdf", 1, CONV);
-        var models = mock(EmbeddingModelFactory.class);
-        var stores = mock(EmbeddingStoreFactory.class);
+        models = mock(EmbeddingModelFactory.class);
+        stores = mock(EmbeddingStoreFactory.class);
         EmbeddingModel model = new EmbeddingModel() {
             @Override
             public Response<List<Embedding>> embedAll(List<TextSegment> segments) {
+                if (modelFailure != null) {
+                    throw modelFailure;
+                }
                 return Response.from(segments.stream().map(s -> Embedding.from(new float[]{1f, 0f})).toList());
             }
         };
@@ -212,6 +239,135 @@ class IndexStageTest {
         verify(watched, times(allowed)).appendPrepared(any(), any(), any(), any(), any(), any());
         verify(watched, never()).finalizePrepared(any(), any(), any(), any());
         assertEquals(Set.of("previous index"), texts());
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"connect", "add", "replace"})
+    @DisplayName("a vector store that cannot be reached sends the job back to the queue as an attempt, with a reason without the driver's text")
+    void unreachableStoreIsNamed(String at) throws Exception {
+        var down = new IllegalStateException(new SQLException("Connection to db.internal:5432 refused, user eddi", "08001"));
+        EmbeddingStore<TextSegment> broken = spy(vectors);
+        switch (at) {
+            case "connect" -> when(stores.getOrCreateKeepingDocuments(anyString(), any(), any())).thenThrow(down);
+            case "add" -> {
+                doThrow(down).when(broken).addAll(any(), any());
+                when(stores.getOrCreateKeepingDocuments(anyString(), any(), any())).thenReturn(broken);
+            }
+            default -> {
+                doThrow(down).when(broken).removeAll(any(Filter.class));
+                when(stores.getOrCreate(anyString(), any(), any())).thenReturn(broken);
+            }
+        }
+
+        var postponed = assertThrows(Postponed.class, () -> stage.run(new FakeContext(job(CONV), store, Integer.MAX_VALUE)));
+
+        assertTrue(postponed.countsAsAttempt(), "an outage that never ends does not postpone forever");
+        assertEquals("the vector store of the document index could not be reached", postponed.lastReason());
+        assertEquals(postponed.lastReason(), postponed.getMessage());
+    }
+
+    /**
+     * Leases that are refused from the {@code from}-th on, or are lost while held.
+     */
+    private static final class Leases extends LocalLeaseManager {
+        private final int from;
+        private final Reason refusal;
+        private int asked;
+
+        Leases(int from, Reason refusal) {
+            this.from = from;
+            this.refusal = refusal;
+        }
+
+        @Override
+        public CompletionStage<LeaseHandle> acquireKey(String key, Duration maxWait) {
+            if (++asked < from) {
+                return super.acquireKey(key, maxWait);
+            }
+            if (refusal != null) {
+                return CompletableFuture.failedFuture(new LeaseUnavailableException(refusal, null, "at nats.internal"));
+            }
+            LeaseHandle lost = mock(LeaseHandle.class);
+            when(lost.isLost()).thenReturn(true);
+            return CompletableFuture.completedFuture(lost);
+        }
+
+        @Override
+        public boolean refusesNewLeases() {
+            return refusal == Reason.DRAINING;
+        }
+    }
+
+    static Stream<Arguments> leases() {
+        return Stream.of(Arguments.of(Reason.DRAINING, false, Outage.NONE), Arguments.of(Reason.SHUTTING_DOWN, false, Outage.NONE),
+                Arguments.of(Reason.TIMEOUT, true, Outage.NONE), Arguments.of(Reason.DEGRADED, true, Outage.DOCUMENT_INDEX),
+                Arguments.of(null, true, Outage.NONE));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("leases")
+    @DisplayName("a lease that is refused or lost sends the job back to the queue; a drained or stopping node uses up no attempt")
+    void withoutTheLease(Reason refusal, boolean counts, Outage outage) {
+        previousIndex();
+        // the first window, the second one, and the removal of the previous index
+        for (int from = 1; from <= 3; from++) {
+            var leases = new Leases(from, refusal);
+            var service = new RagIngestionService(models, stores, new CacheFactory(), leases);
+            stage = new IndexStage(reference -> config, service, () -> spendGate);
+            assertEquals(refusal == Reason.DRAINING, stage.paused());
+
+            var postponed = assertThrows(Postponed.class, () -> stage.run(new FakeContext(job(CONV), store, Integer.MAX_VALUE)));
+
+            assertEquals(counts, postponed.countsAsAttempt());
+            assertEquals(outage, postponed.outage());
+            assertFalse(postponed.waitsFor().contains("internal"), postponed.waitsFor());
+            assertEquals(from, leases.asked);
+            assertEquals(Set.of("previous index"), texts(), "nothing partial stays");
+        }
+    }
+
+    @Test
+    @DisplayName("during an outage the partial chunks cannot be removed either: the job still waits")
+    void outageAlsoFailsTheDiscard() {
+        var down = new IllegalStateException(new ConnectException("Connection refused: db.internal"));
+        EmbeddingStore<TextSegment> broken = spy(vectors);
+        doThrow(down).when(broken).addAll(any(), any());
+        doThrow(down).when(broken).removeAll(any(Filter.class));
+        when(stores.getOrCreateKeepingDocuments(anyString(), any(), any())).thenReturn(broken);
+        when(stores.getOrCreate(anyString(), any(), any())).thenReturn(broken);
+
+        assertThrows(Postponed.class, () -> stage.run(new FakeContext(job(CONV), store, Integer.MAX_VALUE)));
+    }
+
+    @Test
+    @DisplayName("an embedding provider that cannot be reached sends the job back too; one that refuses the key does not")
+    void unreachableProvider() {
+        modelFailure = new IllegalStateException(new ConnectException("Connection refused: embed.internal"));
+        var postponed = assertThrows(Postponed.class, () -> stage.run(new FakeContext(job(CONV), store, Integer.MAX_VALUE)));
+        assertTrue(postponed.countsAsAttempt());
+        assertEquals("the embedding provider of the document index could not be reached", postponed.lastReason());
+
+        var refusal = new IllegalStateException(new IOException("HTTP 401 invalid api key"));
+        modelFailure = refusal;
+        assertEquals(refusal,
+                assertThrows(IllegalStateException.class, () -> stage.run(new FakeContext(job(CONV), store, Integer.MAX_VALUE))));
+    }
+
+    @Test
+    @DisplayName("what the stage throws for refused credentials still says so")
+    void refusedCredentials() {
+        modelFailure = new AuthenticationException("401 sk-live-abc");
+        var thrown = assertThrows(RuntimeException.class, () -> stage.run(new FakeContext(job(CONV), store, Integer.MAX_VALUE)));
+        assertEquals("the embedding provider refused the configured credentials", RagFailures.credentialsRefused(thrown).orElseThrow());
+    }
+
+    @Test
+    @DisplayName("a vector store that answers with an error is not reported as unreachable")
+    void refusingStoreIsNotUnreachable() {
+        when(stores.getOrCreateKeepingDocuments(anyString(), any(), any()))
+                .thenThrow(new IllegalStateException(new SQLException("permission denied", "42501")));
+
+        assertThrows(IllegalStateException.class, () -> stage.run(new FakeContext(job(CONV), store, Integer.MAX_VALUE)));
     }
 
     @Test

@@ -79,11 +79,17 @@ import java.util.stream.Collectors;
  * @param claims
  *            how many times it has ever been claimed; never reset, so it is the
  *            fencing token of a claim
+ * @param reopens
+ *            how many times it was put back in the queue by a request after it
+ *            had ended; never reset, so that a job which keeps ending is asked
+ *            for less and less often ({@code DocumentJobService.coolDown})
  * @param progress
  *            what the runner has reported
  * @param reason
  *            why it ended {@link State#FAILED} or {@link State#CANCELLED}, in a
- *            sentence without personal data; null otherwise
+ *            sentence without personal data; for a {@link State#QUEUED} job,
+ *            the clause that says why its last claim put it back; null
+ *            otherwise
  * @param createdAt
  *            when it was first requested
  * @param updatedAt
@@ -91,8 +97,8 @@ import java.util.stream.Collectors;
  * @since 6.8.0
  */
 public record DocumentJob(String id, OwnerScope ownerScope, String ownerKey, String rootRef, List<Stage> stages, String configHash,
-        State state, ActingAs actingAs, String requestedBy, String claimedBy, Instant heartbeatAt, int attempts, int claims, Progress progress,
-        String reason, Instant createdAt, Instant updatedAt) {
+        State state, ActingAs actingAs, String requestedBy, String claimedBy, Instant heartbeatAt, int attempts, int claims, int reopens,
+        Progress progress, String reason, Instant createdAt, Instant updatedAt) {
 
     /** The longest {@link #configHash} a job accepts. */
     public static final int MAX_CONFIG_HASH_LENGTH = 128;
@@ -107,6 +113,35 @@ public record DocumentJob(String id, OwnerScope ownerScope, String ownerKey, Str
     public static final String REASON_ATTEMPTS_EXHAUSTED = "It stopped reporting progress too many times (eddi.documents.processing.max-attempts).";
     /** {@link #reason} of a job cancelled on request. */
     public static final String REASON_CANCELLED = "It was cancelled.";
+
+    /**
+     * How the {@link #reason} of a job begins whose attempts all met an outage;
+     * {@link #endedByOutage} reads it back.
+     */
+    private static final String REASON_OUTAGE = "It could not continue after ";
+
+    /**
+     * How the {@link #reason} of a job begins that ran out of time and stored
+     * something first; {@link #endedByTime} reads it back.
+     */
+    private static final String REASON_TIME = "It read a part of the document before its time was up";
+
+    /**
+     * As {@link #REASON_TIME}, when the time was up only in a stage after the
+     * reading.
+     */
+    private static final String REASON_TIME_LATER = "It read the document, but its time was up";
+
+    /** {@link #reason} of a queued job whose last run stopped reporting. */
+    public static final String REASON_INTERRUPTED = "the last attempt was interrupted";
+
+    /** A job no request has put back in the queue. */
+    public DocumentJob(String id, OwnerScope ownerScope, String ownerKey, String rootRef, List<Stage> stages, String configHash,
+            State state, ActingAs actingAs, String requestedBy, String claimedBy, Instant heartbeatAt, int attempts, int claims, Progress progress,
+            String reason, Instant createdAt, Instant updatedAt) {
+        this(id, ownerScope, ownerKey, rootRef, stages, configHash, state, actingAs, requestedBy, claimedBy, heartbeatAt, attempts, claims, 0,
+                progress, reason, createdAt, updatedAt);
+    }
 
     public DocumentJob {
         stages = canonical(stages);
@@ -207,10 +242,68 @@ public record DocumentJob(String id, OwnerScope ownerScope, String ownerKey, Str
                 actingAs == null ? ActingAs.NOBODY : actingAs, requestedBy, null, null, 0, 0, Progress.NONE, null, now, now);
     }
 
+    /**
+     * The {@link #reason} of a job that met an outage at every attempt.
+     *
+     * @param what
+     *            what could not be reached: a clause without personal data
+     */
+    static String outageReason(int attempts, String what) {
+        return REASON_OUTAGE + attempts + " attempts (" + DocumentJobLimits.MAX_ATTEMPTS + "): " + what + ".";
+    }
+
+    /** Whether the job failed only because of an outage, which passes. */
+    public boolean endedByOutage() {
+        return state == State.FAILED && reason != null && reason.startsWith(REASON_OUTAGE);
+    }
+
+    /**
+     * The {@link #reason} of a job that ran out of time.
+     *
+     * @param progressed
+     *            whether the run stored something a later one continues after; only
+     *            then is the job run again ({@link #endedByTime})
+     * @param stage
+     *            the stage the time ended in
+     */
+    static String timeReason(long minutes, boolean progressed, Stage stage) {
+        String limit = " (" + minutes + " minutes, eddi.documents.processing.max-job-minutes)";
+        if (progressed && stage != Stage.OUTLINE && stage != Stage.STRUCTURE) {
+            return REASON_TIME_LATER + " in the " + stage.name().toLowerCase(Locale.ROOT) + " stage" + limit + "; what it read is kept.";
+        }
+        return progressed
+                ? REASON_TIME + limit + "; what it read is kept."
+                : "Its time was up" + limit + " before it had stored anything new that another run could continue from.";
+    }
+
+    /**
+     * Whether the job ran out of time after storing a part of the document that it
+     * had not stored before: another run continues after that part.
+     */
+    public boolean endedByTime() {
+        return state == State.FAILED && reason != null && (reason.startsWith(REASON_TIME) || reason.startsWith(REASON_TIME_LATER));
+    }
+
+    /**
+     * Whether the job waits for another attempt after a claim that put it back in
+     * the queue; {@link #waitsFor} says why.
+     */
+    public boolean delayed() {
+        return state == State.QUEUED && (attempts > 0 || reason != null);
+    }
+
+    /** Why a {@link #delayed} job waits: a clause without a final full stop. */
+    public String waitsFor() {
+        if (reason == null || reason.isBlank()) {
+            return "an earlier attempt did not finish";
+        }
+        return reason.endsWith(".") ? reason.substring(0, reason.length() - 1) : reason;
+    }
+
     /** The same job with another id (the store's). */
     public DocumentJob withId(String newId) {
         return new DocumentJob(newId, ownerScope, ownerKey, rootRef, stages, configHash, state, actingAs, requestedBy, claimedBy, heartbeatAt,
-                attempts, claims, progress, reason, createdAt, updatedAt);
+                attempts, claims, reopens, progress, reason, createdAt, updatedAt);
     }
 
     /**

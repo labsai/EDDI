@@ -33,6 +33,7 @@ import ai.labs.eddi.modules.llm.impl.SummarizationService;
 import ai.labs.eddi.modules.llm.impl.SummarizationService.SummarizationResult;
 import ai.labs.eddi.modules.llm.pricing.MeteredTokenUsage;
 import ai.labs.eddi.secrets.SecretAccess;
+import ai.labs.eddi.utils.StringUtilities;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
@@ -168,18 +169,13 @@ public class SummaryStage implements DocumentJobStage {
         IAttachmentStore store = context.attachments();
         String root = job.rootRef();
         String hash = DocumentSummaryService.requestHashOf(job.configHash()).orElseThrow(() -> new Refused("The job names no summary request."));
-        SummaryRequest request;
-        try {
-            request = SummaryRequest.find(store, root, hash, conversation)
-                    .orElseThrow(() -> new Refused("Its summary request is no longer stored; ask for the summary again."));
-        } catch (AttachmentStoreException e) {
-            throw new Postponed("the attachment store could not be read", true);
-        }
+        SummaryRequest request = SummaryRequest.find(store, root, hash, conversation)
+                .orElseThrow(() -> new Refused("Its summary request is no longer stored; ask for the summary again."));
         SummaryModel model;
         try {
             model = summaries.model(request);
         } catch (SummaryModel.Unusable e) {
-            throw new Refused("Summaries are not available: " + e.getMessage() + ".");
+            throw new Refused("Summaries are not available: " + StringUtilities.endSentence(e.getMessage()));
         }
         DocumentManifest manifest = manifests.find(root, conversation, request.split())
                 .orElseThrow(() -> new Refused("The document's structure is not stored, so it cannot be summarized."));
@@ -187,7 +183,7 @@ public class SummaryStage implements DocumentJobStage {
         try {
             plan = DocumentSummaryService.plan(manifest, request);
         } catch (PlanException e) {
-            throw new Refused("The summary was not started: " + e.getMessage() + ".");
+            throw new Refused("The summary was not started: " + StringUtilities.endSentence(e.getMessage()));
         }
         Map<String, SummaryCacheKey> keys = new HashMap<>();
         List<Node> pending = new ArrayList<>();
@@ -201,14 +197,9 @@ public class SummaryStage implements DocumentJobStage {
         if (pending.isEmpty()) {
             return context.progress();
         }
-        List<int[]> unread;
-        try {
-            unread = DocumentParts.readUnreadWindows(store, root, conversation);
-        } catch (AttachmentStoreException | RuntimeException e) {
-            // Not known is not "none": a window that could not be read would be cached as
-            // having no text.
-            throw new Postponed("the attachment store could not be read", true);
-        }
+        // Not known is not "none": a window that could not be read would be cached as
+        // having no text. So a part that cannot be read ends the run.
+        List<int[]> unread = DocumentParts.readUnreadWindows(store, root, conversation);
         int outputTokens = request.leafOutputTokens();
         double ceiling = request.maxCostPerDocument();
         Estimate estimate = DocumentSummaryService.estimate(plan, model, outputTokens, pending::contains, false);
@@ -216,7 +207,8 @@ public class SummaryStage implements DocumentJobStage {
         double prior = context.progress().costUsd();
         // The guard the acceptance names: over the ceiling, not one model call.
         if (prior + estimate.usd() > ceiling) {
-            throw new Refused("The summary was not started: its " + pending.size() + " model calls would cost about " + estimate.formatted()
+            throw new Refused("The summary was not started: its " + DocumentSummaryService.modelCalls(pending.size()) + " would cost about "
+                    + estimate.formatted()
                     + (prior > 0 ? " on top of " + DocumentSummaryService.formatUsd(prior) + " already spent" : "")
                     + ", above the per-document ceiling of " + DocumentSummaryService.formatUsd(ceiling)
                     + " (documents.large.summary.maxCostPerDocument). Summarize fewer units, or raise the ceiling.");
@@ -298,9 +290,13 @@ public class SummaryStage implements DocumentJobStage {
                     double batchSpent = 0.0;
                     await(context, progress, calls.values());
                     // Every call that was made is paid for, also when the run may no longer
-                    // publish; then without the user, who may just have been erased.
+                    // publish; then without the user, who may just have been erased. When
+                    // that could not be checked, and the job is not known to be gone, the user
+                    // pays: a daily ceiling must not miss what was spent during an outage.
                     boolean publish = context.mayPublish();
-                    SpendOwner payer = publish ? owner : new SpendOwner(owner.ownerKey(), null, owner.teamSpaceId(), owner.tenantId());
+                    SpendOwner payer = publish || context.unchecked()
+                            ? owner
+                            : new SpendOwner(owner.ownerKey(), null, owner.teamSpaceId(), owner.tenantId());
                     Map<Node, String> texts = new LinkedHashMap<>();
                     for (Map.Entry<Node, CompletableFuture<SummarizationResult>> call : calls.entrySet()) {
                         Node node = call.getKey();
@@ -335,6 +331,7 @@ public class SummaryStage implements DocumentJobStage {
                     if (!context.heartbeat(progress)) {
                         return context.progress();
                     }
+                    AttachmentStoreException mayPass = null;
                     for (Map.Entry<Node, String> made : texts.entrySet()) {
                         Node node = made.getKey();
                         if (!context.mayPublish()) {
@@ -345,11 +342,18 @@ public class SummaryStage implements DocumentJobStage {
                         } catch (AttachmentStoreException e) {
                             LOGGER.warnf("A summary part of document job %s could not be stored: %s", sanitize(job.id()),
                                     e.getClass().getSimpleName());
-                            failed = true;
+                            if (StoreFailure.of(e, false).filter(StoreFailure::mayPass).isPresent()) {
+                                mayPass = e;
+                            } else {
+                                failed = true;
+                            }
                             continue;
                         }
                         results.put(node.id(), made.getValue());
                         done++;
+                    }
+                    if (mayPass != null) {
+                        throw mayPass; // the store's trouble, not the model's: the job waits
                     }
                     if (failed && stop == null) {
                         stop = "a model call failed or returned nothing";
@@ -364,7 +368,7 @@ public class SummaryStage implements DocumentJobStage {
         }
         if (stop != null) {
             summaries.partial();
-            throw new Refused("The summary stopped after " + done + " of " + pending.size() + " model calls: " + stop
+            throw new Refused("The summary stopped after " + done + " of " + DocumentSummaryService.modelCalls(pending.size()) + ": " + stop
                     + ". The finished parts are kept and reused when the summary is asked for again.");
         }
         return progress;

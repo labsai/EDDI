@@ -24,7 +24,8 @@ import java.nio.file.Path;
  * (derived blobs with a unit id), so a re-run after a crash skips what exists.
  * <p>
  * A job is claimed only when every one of its stages has an implementation on
- * the claiming instance; a job whose stage no bean implements stays queued.
+ * the claiming instance that is not {@link #paused}; a job whose stage no bean
+ * implements stays queued.
  * <p>
  * Besides returning or throwing, a stage ends its job in two named ways:
  * {@link Postponed} puts it back in the queue (a limit that frees up by itself,
@@ -37,6 +38,14 @@ public interface DocumentJobStage {
 
     /** The stage this bean runs. */
     Stage stage();
+
+    /**
+     * Whether this node cannot run the stage for now. A job that has the stage is
+     * then not claimed here, and waits for another node or for the pause to end.
+     */
+    default boolean paused() {
+        return false;
+    }
 
     /**
      * Runs the stage for a claimed job.
@@ -66,6 +75,16 @@ public interface DocumentJobStage {
 
         /** Whether a heartbeat already said to stop. */
         boolean stopped();
+
+        /**
+         * Whether the run was told to stop only because a check could not be made, and
+         * may still hold its claim. The claim is read once more to answer: false when
+         * the job is gone, as after an erasure of its user, or no longer this run's;
+         * true when it is still held, or that cannot be read either.
+         */
+        default boolean unchecked() {
+            return false;
+        }
 
         /** The limits this run is held to. */
         DocumentJobRunLimits runLimits();
@@ -105,7 +124,8 @@ public interface DocumentJobStage {
 
         /**
          * Throws {@link Refused} once this run has taken longer than
-         * {@link DocumentJobRunLimits#maxJobDuration()}. Called before each window.
+         * {@link DocumentJobRunLimits#maxJobDuration()}. Called before each window. The
+         * reason says whether a later request continues ({@link #windowStored}).
          */
         void checkTime();
 
@@ -120,6 +140,14 @@ public interface DocumentJobStage {
          *         {@link #stopped()} is true: the stage returns and writes nothing)
          */
         boolean chargePages(int pages);
+
+        /**
+         * Told once this run has stored something a later run of the job continues
+         * after: only then may a job that ran out of time be continued by a new request
+         * ({@link DocumentJob#endedByTime()}).
+         */
+        default void windowStored() {
+        }
 
         /**
          * Whether the run may store a derived part of the root now: it still holds its
@@ -143,11 +171,28 @@ public interface DocumentJobStage {
      */
     final class Postponed extends RuntimeException {
 
-        private final boolean countsAsAttempt;
+        /** What could not be reached, and so which other jobs would meet it too. */
+        public enum Outage {
+            /** Nothing: a limit of the job's own. */
+            NONE,
+            /** The document index the job names, its vector store or its provider. */
+            DOCUMENT_INDEX,
+            /** The attachment store, which every job needs. */
+            ATTACHMENT_STORE
+        }
 
-        /** A postponement that does not use up one of the job's attempts. */
+        private final boolean countsAsAttempt;
+        private final String lastReason;
+        private final Outage outage;
+
+        /**
+         * A postponement that does not use up one of the job's attempts.
+         *
+         * @param message
+         *            what the job waits for, shown to users and models
+         */
         public Postponed(String message) {
-            this(message, false);
+            this(message, false, message, Outage.NONE);
         }
 
         /**
@@ -156,10 +201,35 @@ public interface DocumentJobStage {
          *            {@code eddi.documents.processing.max-attempts} (a store that could
          *            not be reached), so that a cause that never goes away does not
          *            postpone forever
+         * @param lastReason
+         *            what the job's reason names when no attempt is left: a clause
+         *            without the final full stop, shown to users and models, so never
+         *            text of a store or provider
+         * @param outage
+         *            what could not be reached
          */
-        public Postponed(String message, boolean countsAsAttempt) {
+        public Postponed(String message, boolean countsAsAttempt, String lastReason, Outage outage) {
             super(message, null, false, false);
             this.countsAsAttempt = countsAsAttempt;
+            this.lastReason = lastReason;
+            this.outage = outage;
+        }
+
+        public Outage outage() {
+            return outage;
+        }
+
+        /** What stopped every attempt, for the reason of a job that has none left. */
+        public String lastReason() {
+            return lastReason;
+        }
+
+        /**
+         * What the job waits for now, for those who ask while it does: the limit a
+         * postponement without an outage names in its message.
+         */
+        public String waitsFor() {
+            return outage == Outage.NONE ? getMessage() : lastReason;
         }
 
         public boolean countsAsAttempt() {

@@ -7,8 +7,6 @@ package ai.labs.eddi.engine.documents.job;
 import ai.labs.eddi.engine.attachments.Derivation;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentDerivedCapException;
-import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentNotFoundException;
-import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentStoreException;
 import ai.labs.eddi.engine.documents.DocumentParts;
 import ai.labs.eddi.engine.documents.job.DocumentJob.Progress;
 import ai.labs.eddi.engine.documents.job.DocumentJob.Stage;
@@ -101,10 +99,6 @@ public class OutlineStage implements DocumentJobStage {
                     Derivation.of(root, Derivation.Kind.MANIFEST_PART, DocumentParts.OUTLINE_UNIT), conversation);
         } catch (AttachmentDerivedCapException e) {
             throw new Refused(StructureStage.capReached(e));
-        } catch (AttachmentNotFoundException e) {
-            throw e;
-        } catch (AttachmentStoreException e) {
-            throw new Postponed("the attachment store could not be written: " + sanitize(e.getMessage()), true);
         }
         recordPageCount(store, root, outline.pageCount(), context);
         return outline;

@@ -1062,7 +1062,7 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
         if (located.locator() == null) {
             return located.data();
         }
-        try (InputStream in = openLocated(located.locator(), 0, -1)) {
+        try (InputStream in = BlobStreams.whole(openLocated(located.locator(), 0, -1), located.sizeBytes())) {
             return in.readAllBytes();
         } catch (IOException e) {
             throw new AttachmentStoreException("Failed to read the attachment's bytes from its blob backend", e);
@@ -1078,7 +1078,7 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
                     : new InlineSliceInputStream(storageRef, 0, located.sizeBytes());
         }
         try {
-            return openLocated(located.locator(), 0, -1);
+            return BlobStreams.whole(openLocated(located.locator(), 0, -1), located.sizeBytes());
         } catch (IOException e) {
             throw new AttachmentStoreException("Failed to open the attachment's bytes in its blob backend", e);
         }
@@ -1100,7 +1100,7 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
             return new ByteArrayInputStream(data, from, count);
         }
         try {
-            return openLocated(located.locator(), offset, length);
+            return BlobStreams.wholeRange(openLocated(located.locator(), offset, length), located.sizeBytes(), offset, length);
         } catch (IOException e) {
             throw new AttachmentStoreException("Failed to open the attachment's bytes in its blob backend", e);
         }
@@ -1164,7 +1164,7 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
                 BlobLocator locator = key != null ? new BlobLocator(rs.getString("blob_backend"), key) : null;
                 byte[] data = rs.getBytes("data");
                 if (locator == null && data == null && !rs.getBoolean("has_inline")) {
-                    throw new AttachmentStoreException("Attachment " + storageRef + " has no bytes");
+                    throw new AttachmentDamagedException("Attachment " + storageRef + " has no bytes");
                 }
                 located = new Located(size, data, locator);
                 slice = Kind.PDF_SLICE.name().equals(rs.getString("kind"));
@@ -2038,7 +2038,7 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
                     return storeDerivedOnce(conn, from, bytes, resolvedMime, filename, derivation, sha256, libraryLimits);
                 } catch (OwnerChangedException e) {
                     if (attempt >= OWNER_CHANGE_ATTEMPTS) {
-                        throw new AttachmentStoreException("The owner of this file changed while a view of it was being stored. Please retry.");
+                        throw new AttachmentBusyException("The owner of this file changed while a view of it was being stored. Please retry.");
                     }
                 }
             }
@@ -3101,7 +3101,7 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
             return new ByteArrayInputStream(inline != null && offset < size ? inline : new byte[0]);
         }
         try {
-            return openLocated(locator, offset, length);
+            return BlobStreams.wholeRange(openLocated(locator, offset, length), size, offset, length);
         } catch (IOException e) {
             throw new AttachmentStoreException("Failed to open the attachment's bytes in its blob backend", e);
         }

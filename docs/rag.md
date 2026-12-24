@@ -770,7 +770,9 @@ chunk set per page, with the page as chunk metadata. Image captions and summarie
 Once the job is `READY` (or `PARTIAL`: the pages of windows it could not read are not indexed, and the
 answer names the pages searched), every later search of that document by a task with the same index is
 **semantic** and its first line says `Semantic search`. A failed index job is reported and not retried by
-a search; the document itself stays readable and searchable lexically.
+a search, except that a job ended by an outage, or by its time limit after it had read a further part, is asked for
+again by a search made 15 minutes or more after its last attempt; the wait grows each time, up to a day,
+since an index job embeds the document from the start on every attempt ([background jobs](document-handover.md#background-jobs-for-large-documents)); the document itself stays readable and searchable lexically.
 
 **Before every write** the job reads the index's configuration again and refuses if it is no longer
 eligible (the job fails, the document's own reading job does not); it reads the root's owner and refuses if

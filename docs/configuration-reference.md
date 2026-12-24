@@ -808,9 +808,9 @@ Background processing of large documents runs as **document jobs**, swept every 
 | `eddi.documents.processing.max-concurrent` | `2` | Jobs running at once on one instance. Further jobs stay queued |
 | `eddi.documents.processing.max-concurrent-per-user` | `1` | Jobs running at once for one user, across the cluster. Further jobs of that user stay queued; other users' jobs go first |
 | `eddi.documents.processing.max-concurrent-per-team` | `2` | Jobs running at once on one team library's documents |
-| `eddi.documents.processing.max-queued-per-user` | `3` | Jobs one user may have waiting. A further request is refused, naming this property; the document stays readable page by page |
+| `eddi.documents.processing.max-queued-per-user` | `3` | Documents one user may have waiting to be read or indexed (a document counts once, however many such jobs it has); each waiting summary counts as one too. A further request is refused, naming this property; the document stays readable page by page |
 | `eddi.documents.processing.max-queued` | `50` | Jobs the deployment may have waiting. A further request is refused, naming this property |
-| `eddi.documents.processing.max-attempts` | `3` | How many times a job may be claimed. A running job whose heartbeat goes stale is put back in the queue until it has used them up, then ends `FAILED` |
+| `eddi.documents.processing.max-attempts` | `3` | How many times a job may be claimed. A running job whose heartbeat goes stale, or that could not reach the vector store, the embedding provider or the attachment store, or could not find or read its file there, is put back in the queue until it has used them up, then ends `FAILED`. Attempts after an outage start at least 45 seconds apart, and a job an outage ended [can run again](document-handover.md#background-jobs-for-large-documents) 15 minutes later, a wait that doubles each time up to a day |
 | `eddi.documents.processing.heartbeat-stale-seconds` | `300` | How old a running job's heartbeat may get before the sweeper puts it back in the queue (its node crashed or stalled). At least `30` |
 
 #### Documents: background job runner
@@ -821,7 +821,7 @@ What one running job may do ([document-handover.md → Background jobs](document
 |---|---|---|
 | `eddi.documents.processing.max-pages` | `5000` | Pages one document may have for background processing. A longer one is refused after its page count is read: the job ends `FAILED`, naming this property, before any window is read |
 | `eddi.documents.processing.max-pages-per-user-per-day` | `20000` | Pages the jobs of one user may read per day (UTC). A job that reaches it goes back to the queue, without using up an attempt, and continues the next day after the windows it stored. Counted per window, so the count can end one window above it. The daily counts are kept 7 days and erased with the user |
-| `eddi.documents.processing.max-job-minutes` | `120` | How long one run of a job may take. A longer run ends `FAILED`, naming this property; the windows it stored stay, and a new request continues after them. Also the whole-read deadline of each read the job makes (instead of `eddi.documents.structure.read-deadline-seconds`, a turn's). At least `1` |
+| `eddi.documents.processing.max-job-minutes` | `120` | How long one run of a job may take. A longer run ends `FAILED`, naming this property; the windows it stored stay, and when there is a new one among them, a search or document tool call 15 minutes or more later continues after them. A run that stored none, such as an index job that spent its time writing the index, is not repeated. Also the whole-read deadline of each read the job makes (instead of `eddi.documents.structure.read-deadline-seconds`, a turn's). At least `1` |
 
 #### Documents: large documents
 

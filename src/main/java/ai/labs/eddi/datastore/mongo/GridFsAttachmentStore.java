@@ -92,6 +92,7 @@ import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 import java.util.function.LongSupplier;
+import java.util.function.Supplier;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
@@ -675,7 +676,7 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
             // counts it.
             if (!holdsAll(held)) {
                 deleteIfPresent(uploaded);
-                throw new AttachmentStoreException("Too many concurrent uploads for this conversation. Please retry.");
+                throw new AttachmentBusyException("Too many concurrent uploads for this conversation. Please retry.");
             }
         } finally {
             releaseAll(held);
@@ -1012,7 +1013,7 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
             }
         }
         try {
-            return openLocated(locator, 0, -1);
+            return BlobStreams.whole(openLocated(locator, 0, -1), sizeOf(file));
         } catch (IOException e) {
             throw new AttachmentStoreException("Failed to open the attachment's bytes in its blob backend", e);
         }
@@ -1092,7 +1093,7 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
                 }
                 return BlobStreams.limit(in, length);
             }
-            return openLocated(locator, offset, length);
+            return BlobStreams.wholeRange(openLocated(locator, offset, length), sizeOf(file), offset, length);
         } catch (IOException | MongoException e) {
             throw new AttachmentStoreException("Failed to open the attachment's bytes", e);
         }
@@ -1519,9 +1520,12 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
         BlobLocator locator = locatorOf(file);
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         if (locator == null) {
-            gridFSBucket.downloadToStream(file.getObjectId(), out);
+            reading(() -> {
+                gridFSBucket.downloadToStream(file.getObjectId(), out);
+                return out;
+            });
         } else {
-            try (InputStream in = openLocated(locator, 0, -1)) {
+            try (InputStream in = BlobStreams.whole(openLocated(locator, 0, -1), size)) {
                 in.transferTo(out);
             } catch (IOException e) {
                 throw new AttachmentStoreException("Failed to read the attachment's bytes from its blob backend", e);
@@ -2191,7 +2195,7 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
                 return storeDerivedOnce(bytes, resolvedMime, filename, derivation, requestingConversationId, sha256);
             } catch (OwnerChangedException e) {
                 if (attempt >= OWNER_CHANGE_ATTEMPTS) {
-                    throw new AttachmentStoreException("The owner of this file changed while a view of it was being stored. Please retry.");
+                    throw new AttachmentBusyException("The owner of this file changed while a view of it was being stored. Please retry.");
                 }
             }
         }
@@ -2258,7 +2262,7 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
                 // may have been taken over by another, which replaced this view: nothing
                 // is cleaned up or handed out on a claim that has lapsed.
                 if (!holdsAll(held)) {
-                    throw new AttachmentStoreException("A view of this file was being stored concurrently. Please retry.");
+                    throw new AttachmentBusyException("A view of this file was being stored concurrently. Please retry.");
                 }
                 if (kind == Kind.PDF_SLICE) {
                     // Reused, so recently used: the slice just handed out is not the
@@ -2289,7 +2293,7 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
                 // Handed out only while it is still there and the claim still stands: a
                 // writer that took the lock over meanwhile may have replaced it.
                 if (!holdsAll(held) || primaryReadBucket.find(Filters.eq("_id", duplicate.getObjectId())).first() == null) {
-                    throw new AttachmentStoreException("A view of this file was being stored concurrently. Please retry.");
+                    throw new AttachmentBusyException("A view of this file was being stored concurrently. Please retry.");
                 }
                 return toAttachment(duplicate, canonicalRef(duplicate));
             }
@@ -2358,7 +2362,7 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
             // later sees it in the lineage and counts it.
             if (!holdsAll(held)) {
                 deleteIfPresent(uploaded);
-                throw new AttachmentStoreException("A view of this file was being stored concurrently. Please retry.");
+                throw new AttachmentBusyException("A view of this file was being stored concurrently. Please retry.");
             }
             // Replaced only now that the new version is stored: a failed upload must not
             // cost the owner the view it had.
@@ -2465,12 +2469,12 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
     }
 
     /** The root file of {@code file}'s lineage, or {@code null} if it is gone. */
-    private GridFSFile rootFileOf(GridFSFile file) {
+    private GridFSFile rootFileOf(GridFSFile file) throws AttachmentStoreException {
         String rootRef = meta(file, META_ROOT_REF);
         if (rootRef == null) {
             return file;
         }
-        return primaryReadBucket.find(Filters.and(refFilter(rootRef), ROOTS_ONLY)).first();
+        return reading(() -> primaryReadBucket.find(Filters.and(refFilter(rootRef), ROOTS_ONLY)).first());
     }
 
     private GridFSFile readable(String storageRef, String requester) throws AttachmentStoreException {
@@ -2516,7 +2520,8 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
             filter = Filters.and(filter, Filters.eq("metadata." + META_KIND, kind.name()));
         }
         List<Attachment> results = new ArrayList<>();
-        for (GridFSFile file : primaryReadBucket.find(filter).sort(Sorts.ascending("uploadDate", "_id"))) {
+        Bson lineage = filter;
+        for (GridFSFile file : reading(() -> primaryReadBucket.find(lineage).sort(Sorts.ascending("uploadDate", "_id")).into(new ArrayList<>()))) {
             results.add(toAttachment(file, canonicalRef(file)));
         }
         stillReadable(root, requestingConversationId, rootRef);
@@ -2527,9 +2532,9 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
     public Optional<Attachment> findDerived(String rootRef, Kind kind, String unitId, String requestingConversationId)
             throws AttachmentStoreException {
         GridFSFile root = readableRoot(rootRef, requestingConversationId);
-        GridFSFile match = primaryReadBucket.find(Filters.and(Filters.eq("metadata." + META_ROOT_REF, canonicalRef(root)),
+        GridFSFile match = reading(() -> primaryReadBucket.find(Filters.and(Filters.eq("metadata." + META_ROOT_REF, canonicalRef(root)),
                 Filters.eq("metadata." + META_KIND, kind.name()), Filters.eq("metadata." + META_UNIT_ID, unitId)))
-                .sort(Sorts.descending("uploadDate", "_id")).first();
+                .sort(Sorts.descending("uploadDate", "_id")).first());
         stillReadable(root, requestingConversationId, rootRef);
         return match == null ? Optional.empty() : Optional.of(toAttachment(match, canonicalRef(match)));
     }
@@ -2542,7 +2547,7 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
      * root after the views were read, so it could have read them then.
      */
     private void stillReadable(GridFSFile root, String requester, String askedFor) throws AttachmentStoreException {
-        GridFSFile current = primaryReadBucket.find(Filters.eq("_id", root.getObjectId())).first();
+        GridFSFile current = reading(() -> primaryReadBucket.find(Filters.eq("_id", root.getObjectId())).first());
         if (current == null || !mayRead(current, requester)) {
             throw new AttachmentNotFoundException("Attachment not found: " + askedFor);
         }
@@ -2572,7 +2577,7 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
         // From the primary, whichever ref was asked: a root ref may have been read from
         // a lagging secondary that does not have the count setPageCount just wrote,
         // while a derived ref resolves its root on the primary.
-        GridFSFile current = primaryReadBucket.find(Filters.eq("_id", root.getObjectId())).first();
+        GridFSFile current = reading(() -> primaryReadBucket.find(Filters.eq("_id", root.getObjectId())).first());
         if (current == null) {
             throw new AttachmentNotFoundException("Attachment not found: " + rootRef);
         }
@@ -3257,7 +3262,7 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
                 }
                 return BlobStreams.limit(in, length);
             }
-            return openLocated(locator, offset, length);
+            return BlobStreams.wholeRange(openLocated(locator, offset, length), sizeOf(file), offset, length);
         } catch (IOException e) {
             throw new AttachmentStoreException("Failed to open the attachment's bytes", e);
         }
@@ -3345,7 +3350,7 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
             // before it saw this reservation, and one that took it over later counts it.
             if (!holdsAll(held)) {
                 reservationsCollection.deleteOne(Filters.eq("_id", id));
-                throw new AttachmentStoreException("Too many concurrent uploads for this conversation. Please retry.");
+                throw new AttachmentBusyException("Too many concurrent uploads for this conversation. Please retry.");
             }
             return new QuotaReservation(id, owner.ownerKey(), bytes, count, stored.getDate(RESERVATION_EXPIRES_AT).toInstant());
         } finally {
@@ -3471,7 +3476,7 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
                 return token;
             }
             if (System.nanoTime() > deadline) {
-                throw new AttachmentStoreException("Too many concurrent uploads for this " + key.substring(0, key.indexOf(':'))
+                throw new AttachmentBusyException("Too many concurrent uploads for this " + key.substring(0, key.indexOf(':'))
                         + ". Please retry.");
             }
             try {
@@ -3489,7 +3494,7 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
      */
     private void requireHolding(List<String[]> held) throws AttachmentStoreException {
         if (!holdsAll(held)) {
-            throw new AttachmentStoreException("The library was being changed concurrently. Please retry.");
+            throw new AttachmentBusyException("The library was being changed concurrently. Please retry.");
         }
     }
 
@@ -3522,10 +3527,25 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
      * listDerived} or a store (all of which read the primary) may not have reached
      * a lagging secondary yet, and must not be reported as not found.
      */
-    private GridFSFile findFileByRef(String storageRef) {
+    private GridFSFile findFileByRef(String storageRef) throws AttachmentStoreException {
         Bson filter = refFilter(storageRef);
-        GridFSFile file = gridFSBucket.find(filter).first();
-        return file != null || primaryReadBucket == gridFSBucket ? file : primaryReadBucket.find(filter).first();
+        return reading(() -> {
+            GridFSFile file = gridFSBucket.find(filter).first();
+            return file != null || primaryReadBucket == gridFSBucket ? file : primaryReadBucket.find(filter).first();
+        });
+    }
+
+    /**
+     * What {@code query} answers; the driver's failure is the store's, as in the
+     * PostgreSQL store: a caller tells a database that is away from another error
+     * by the cause.
+     */
+    private static <R> R reading(Supplier<R> query) throws AttachmentStoreException {
+        try {
+            return query.get();
+        } catch (MongoException e) {
+            throw new AttachmentStoreException("Could not read an attachment", e);
+        }
     }
 
     private Bson refFilter(String storageRef) {

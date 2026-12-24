@@ -103,6 +103,8 @@ public interface IDocumentJobStore {
 
     /**
      * Ends a running job in a terminal state, if the caller still holds the claim.
+     * A job that {@link #failStale} failed under this very claim is corrected: its
+     * runner was cut off from this store, not gone, and knows how the job ended.
      *
      * @param terminal
      *            {@link State#READY}, {@link State#PARTIAL} or {@link State#FAILED}
@@ -146,7 +148,8 @@ public interface IDocumentJobStore {
     /**
      * Puts back in the queue every {@code RUNNING} job whose heartbeat is older
      * than {@code staleBefore} and that has been claimed fewer than
-     * {@code maxAttempts} times. Its claim is cleared; its attempts are kept.
+     * {@code maxAttempts} times. Its claim is cleared; its attempts are kept; its
+     * reason is {@link DocumentJob#REASON_INTERRUPTED}.
      *
      * @return how many were re-queued
      */
@@ -223,6 +226,21 @@ public interface IDocumentJobStore {
     long countForUser(String userId, State state);
 
     /**
+     * How many places of a user's waiting limit are taken: each document with
+     * {@code QUEUED} jobs that read or index it counts <b>once</b>, however many
+     * such jobs it has, and each {@code QUEUED} {@link Stage#SUMMARY} job counts by
+     * itself (a document can have any number of those, one per focus).
+     *
+     * @param userId
+     *            the user the jobs act as
+     * @param exceptRoot
+     *            a document whose reading and index jobs are left out, or
+     *            {@code null}: what the others take is what a further such job of
+     *            that document is measured against
+     */
+    long countWaitingPlaces(String userId, String exceptRoot);
+
+    /**
      * Jobs in a state on roots a team library owns ({@link OwnerScope#TEAM}, by
      * owner key).
      */
@@ -233,13 +251,18 @@ public interface IDocumentJobStore {
     /**
      * Puts a running job back in the queue on its runner's behalf, if the caller
      * still holds the claim: {@code RUNNING → QUEUED}, the claim cleared, the
-     * progress recorded. Unless {@code countsAsAttempt}, the claim is given back
-     * ({@code attempts − 1}), so a job that waits for a limit to free up is not
-     * failed for it by {@link #failStale}. {@code claims} is never decremented.
+     * progress and why it waits recorded. Unless {@code countsAsAttempt}, the claim
+     * is given back ({@code attempts − 1}), so a job that waits for a limit to free
+     * up is not failed for it by {@link #failStale}. {@code claims} is never
+     * decremented. A job that {@link #failStale} failed under this very claim goes
+     * back too, as in {@link #finish}.
      *
+     * @param reason
+     *            a clause that says what the job waits for, shown to users and
+     *            models; the next {@link #claim} clears it
      * @return false when the caller no longer holds the claim
      */
-    boolean postpone(String jobId, String instanceId, int claim, Progress progress, boolean countsAsAttempt);
+    boolean postpone(String jobId, String instanceId, int claim, Progress progress, boolean countsAsAttempt, String reason);
 
     /**
      * Adds {@code pages} to a user's count for {@code day}, if that count is below

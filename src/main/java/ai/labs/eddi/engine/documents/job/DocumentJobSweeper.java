@@ -11,6 +11,9 @@ import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.documents.job.DocumentJob.Stage;
 import ai.labs.eddi.engine.documents.job.DocumentJob.State;
 import ai.labs.eddi.engine.documents.job.DocumentJobService.Allowance;
+import ai.labs.eddi.engine.org.OrgJobs;
+import io.quarkus.runtime.ShutdownEvent;
+import io.quarkus.scheduler.Scheduled;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 import jakarta.enterprise.inject.Instance;
@@ -18,14 +21,21 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.Deque;
 import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
@@ -58,7 +68,12 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * A job just requested may also be started at once on the requesting node
  * ({@link DocumentJobRequested}): through {@link #nudge}, which applies the
  * same checks and the same claim to that one job. Correctness rests on the
- * sweep; the nudge only saves the wait for the next one.
+ * sweep; the nudge only saves the wait for the next one. So does a run that
+ * ends: the node then looks for the next waiting job at once
+ * ({@link #startWaiting}), so a full queue drains as fast as its jobs run. And
+ * every node takes the same look once a minute ({@link #lookAtQueue}): the
+ * sweep may fall to the same node each time, and that one may be busy, or
+ * drained and without the right to run what waits.
  *
  * @since 6.8.0
  */
@@ -75,6 +90,23 @@ public class DocumentJobSweeper {
     private final Supplier<List<DocumentJobStage>> stages;
     private final DocumentJobRunner runner;
     private final Clock clock;
+    private final ReentrantLock roomLock = new ReentrantLock();
+    private volatile boolean stopping;
+
+    /**
+     * How long after the start (or last sign of life) of an attempt the next one of
+     * the same job may start. Shorter than a sweep's interval, so that a job
+     * postponed after one sweep is due at the next; long enough that three attempts
+     * never pass within seconds of an outage.
+     */
+    static final Duration RETRY_AFTER = Duration.ofSeconds(45);
+
+    /**
+     * Whether the last job this node started had an attempt behind it: then a fresh
+     * one goes first, else one of those that are due. So neither holds up the
+     * other, however many of either there are.
+     */
+    private volatile boolean lastWasRetry;
 
     /** Daily page counts older than this many days are pruned by a sweep. */
     static final int PAGE_COUNT_RETENTION_DAYS = 7;
@@ -113,6 +145,7 @@ public class DocumentJobSweeper {
             NodeIdentity node, Instance<DocumentJobStage> stageBeans, DocumentJobRunner runner) {
         this(store, service, settings::jobLimits, metrics, () -> node.nodeId() + "/" + node.bootId(), () -> stageBeans.stream().toList(),
                 runner, Clock.systemUTC());
+        runner.whenRoom(this::startWaiting);
     }
 
     /**
@@ -179,20 +212,98 @@ public class DocumentJobSweeper {
             metrics.requeued(requeued);
         }
 
+        runner.forgetHeldBack();
         Pass pass = new Pass(current, now, instanceId.get(), handlers());
-        if (!pass.handlers.isEmpty()) {
-            for (DocumentJob job : store.queuedRoundRobin(IDocumentJobStore.QUEUE_SCAN)) {
-                if (pass.free <= 0 || runner.available() <= 0) {
-                    break;
-                }
-                consider(job, pass);
-            }
-        }
+        considerQueue(pass, job -> true);
         store.prunePageCounts(pass.today.minusDays(PAGE_COUNT_RETENTION_DAYS));
         if (metrics != null) {
             metrics.observed(store.count(State.QUEUED), store.count(State.RUNNING));
         }
         return new Result(failed, requeued, pass.claimed, pass.finished, pass.cancelled);
+    }
+
+    /**
+     * {@link #consider} for the queued jobs that qualify, while there is room:
+     * fresh jobs and those due for another attempt in turn, the fresh ones
+     * round-robin across owners, the others the longest untried first.
+     */
+    private void considerQueue(Pass pass, Predicate<DocumentJob> qualifies) {
+        if (pass.handlers.isEmpty() || pass.free <= 0 || runner.available() <= 0) {
+            return;
+        }
+        Deque<DocumentJob> fresh = new ArrayDeque<>();
+        List<DocumentJob> tried = new ArrayList<>();
+        for (DocumentJob job : store.queuedRoundRobin(IDocumentJobStore.QUEUE_SCAN)) {
+            if (job.attempts() == 0) {
+                fresh.add(job);
+            } else if (isDue(job, pass.now)) {
+                tried.add(job);
+            }
+        }
+        tried.sort(Comparator.comparing(DocumentJob::heartbeatAt, Comparator.nullsFirst(Comparator.naturalOrder())));
+        Deque<DocumentJob> again = new ArrayDeque<>(tried);
+        while (pass.free > 0 && runner.available() > 0 && !(fresh.isEmpty() && again.isEmpty())) {
+            boolean retry = fresh.isEmpty() || !lastWasRetry && !again.isEmpty();
+            DocumentJob job = (retry ? again : fresh).poll();
+            if (qualifies.test(job)) {
+                consider(job, pass);
+            }
+        }
+    }
+
+    /** Whether a queued job may be tried now: see {@link #RETRY_AFTER}. */
+    private static boolean isDue(DocumentJob job, Instant now) {
+        return job.attempts() == 0 || job.heartbeatAt() == null || !job.heartbeatAt().plus(RETRY_AFTER).isAfter(now);
+    }
+
+    /**
+     * A run ended, or a minute is over: starts the next waiting jobs on this node
+     * now, by the sweep's own order, limits and claim, instead of leaving the room
+     * unused until the next sweep. It cannot spin: it runs once per ended run and
+     * once a minute, and passes over the jobs this node put back in the queue since
+     * its last sweep, and over those that need what a run since then could not
+     * reach, so that neither holds up the others.
+     * <p>
+     * A job with an attempt behind it takes part once it is due
+     * ({@link #RETRY_AFTER}). Were it left to the sweep, a steady stream of fresh
+     * jobs could keep every place taken whenever a sweep looks. Never throws.
+     *
+     * @return how many jobs it claimed
+     */
+    int startWaiting() {
+        if (stopping) {
+            return 0;
+        }
+        // One look at a time: two runs that end together would both count the same
+        // free places of a user.
+        roomLock.lock();
+        try {
+            Pass pass = new Pass(limits.get(), clock.instant(), instanceId.get(), handlers());
+            considerQueue(pass, job -> !stopping && !runner.isParked(job.id()) && !runner.isHeldBack(job));
+            return pass.claimed;
+        } catch (RuntimeException e) {
+            LOGGER.debugf("The next document job was not started at once; the next sweep starts it: %s", sanitize(e.getMessage()));
+            return 0;
+        } finally {
+            roomLock.unlock();
+        }
+    }
+
+    /**
+     * Every node's own look at the queue, whoever holds the sweep. The job's claim
+     * and the limits decide, as in {@link #startWaiting}, so nodes that look
+     * together start each job once.
+     */
+    @Scheduled(every = "60s", delayed = "60s", identity = "document-job-queue-look", concurrentExecution = Scheduled.ConcurrentExecution.SKIP)
+    void lookAtQueue() {
+        OrgJobs.run("job:DocumentJobSweeper.lookAtQueue", () -> {
+            startWaiting();
+        });
+    }
+
+    /** The node goes down: what waits is for the other nodes. */
+    void onShutdown(@Observes ShutdownEvent event) {
+        stopping = true;
     }
 
     /**
@@ -238,8 +349,16 @@ public class DocumentJobSweeper {
         }
         if (mine.isEmpty()) {
             runner.release();
+            // Another node was faster, so what was counted before is out of date.
+            if (user != null) {
+                pass.runningPerUser.remove(user);
+            }
+            if (team != null) {
+                pass.runningPerTeam.remove(team);
+            }
             return;
         }
+        lastWasRetry = job.attempts() > 0;
         pass.claimed++;
         pass.free--;
         if (user != null) {
@@ -281,7 +400,7 @@ public class DocumentJobSweeper {
                 return false;
             }
             Pass pass = new Pass(limits.get(), clock.instant(), instanceId.get(), handlers());
-            if (pass.free <= 0 || pass.handlers.isEmpty()) {
+            if (pass.free <= 0 || pass.handlers.isEmpty() || !isDue(job.get(), pass.now)) {
                 return false;
             }
             consider(job.get(), pass);
@@ -292,10 +411,14 @@ public class DocumentJobSweeper {
         }
     }
 
+    /** The stages this node can run now; none once it goes down. */
     private Map<Stage, DocumentJobStage> handlers() {
         Map<Stage, DocumentJobStage> byStage = new EnumMap<>(Stage.class);
+        if (stopping) {
+            return byStage;
+        }
         for (DocumentJobStage stage : stages.get()) {
-            if (stage.stage() != null) {
+            if (stage.stage() != null && !stage.paused()) {
                 byStage.putIfAbsent(stage.stage(), stage);
             }
         }

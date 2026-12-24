@@ -1183,6 +1183,11 @@ public class KvLeaseManager implements IConversationLeaseManager {
         return draining;
     }
 
+    @Override
+    public boolean refusesNewLeases() {
+        return draining || shuttingDown;
+    }
+
     private static LeaseUnavailableException drainingRefusal() {
         return new LeaseUnavailableException(LeaseUnavailableException.Reason.DRAINING, null,
                 "node is drained by an administrator and takes no new turns");

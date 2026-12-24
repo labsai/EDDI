@@ -267,6 +267,11 @@ class DocumentJobRecoveryIT extends MongoTestBase {
         }
 
         @Override
+        public void windowStored() {
+            inner.windowStored();
+        }
+
+        @Override
         public boolean chargePages(int pages) {
             return inner.chargePages(pages);
         }
@@ -318,6 +323,47 @@ class DocumentJobRecoveryIT extends MongoTestBase {
     private static DocumentManifest refless(DocumentManifest m) {
         return new DocumentManifest(null, m.sha256(), m.pageCount(), m.splitUsed(), m.units(), m.embeddedFiles(), m.warnings(),
                 m.repeatedImages());
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("databases")
+    @DisplayName("an index job a drained node gave back runs on a node that never holds the sweep")
+    void drainedNodeHoldsTheSweep(String name, Supplier<Stores> factory) throws Exception {
+        Stores stores = factory.get();
+        MutableClock clock = new MutableClock();
+        Node node = new Node(stores, clock, "node-a/1", -1);
+        String conversation = hex();
+        String root = store(stores.attachments(), conversation);
+        DocumentJob job = stores.jobs().create(DocumentJob.queued(OwnerScope.CONVERSATION, conversation, root, List.of(Stage.INDEX), "cfg",
+                new ActingAs(USER, List.of(), null), USER, clock.now.minusSeconds(60)));
+        DocumentJobSweeper drained = indexing(stores, node.service, clock, "node-a/1", true);
+        DocumentJobSweeper idle = indexing(stores, node.service, clock, "node-b/1", false);
+
+        drained.sweep();
+        assertEquals(State.QUEUED, stores.jobs().read(job.id()).orElseThrow().state());
+        idle.lookAtQueue();
+        assertEquals(State.READY, stores.jobs().read(job.id()).orElseThrow().state());
+    }
+
+    private static DocumentJobSweeper indexing(Stores stores, DocumentJobService service, Clock clock, String instanceId, boolean drained) {
+        DocumentJobStage index = new DocumentJobStage() {
+            @Override
+            public Stage stage() {
+                return Stage.INDEX;
+            }
+
+            @Override
+            public boolean paused() {
+                return drained;
+            }
+
+            @Override
+            public Progress run(Context context) {
+                return context.progress();
+            }
+        };
+        return new DocumentJobSweeper(stores.jobs(), service, () -> new DocumentJobLimits(2, 1, 2, 3, 50, 3, Duration.ofMinutes(5)), null,
+                () -> instanceId, () -> List.of(index), clock);
     }
 
     @ParameterizedTest(name = "{0}")

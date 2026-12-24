@@ -98,6 +98,15 @@ public final class DocumentIndexJobs {
         return configHash != null && configHash.endsWith(OWNER_MARKER + ownerDigest(ownerKey));
     }
 
+    /**
+     * Whether an index job's hash was made from the reading job's hash
+     * {@code structureHash}: both cut the document into the same windows, so what
+     * one stores the other reads.
+     */
+    public static boolean readsWindowsOf(String configHash, String structureHash) {
+        return configHash != null && configHash.startsWith(structureHash + INDEX_MARKER);
+    }
+
     /** Whether {@code job} builds a semantic index. */
     public static boolean isIndexJob(DocumentJob job) {
         return job != null && job.stages().contains(Stage.INDEX);

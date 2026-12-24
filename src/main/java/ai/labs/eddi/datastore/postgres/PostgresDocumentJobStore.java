@@ -81,6 +81,7 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
                 heartbeat_at TIMESTAMPTZ,
                 attempts INTEGER NOT NULL DEFAULT 0,
                 claims INTEGER NOT NULL DEFAULT 0,
+                reopens INTEGER NOT NULL DEFAULT 0,
                 windows_done INTEGER NOT NULL DEFAULT 0,
                 failed_windows TEXT[],
                 pages_done INTEGER NOT NULL DEFAULT 0,
@@ -114,11 +115,14 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
 
     private static final String COLUMNS = "id, owner_scope, owner_key, root_ref, stages, config_hash, state, acting_user_id, acting_teams, "
             + "acting_tenant_id, requested_by, claimed_by, heartbeat_at, attempts, windows_done, failed_windows, pages_done, pages_total, "
-            + "cost_usd, reason, created_at, updated_at, claims";
+            + "cost_usd, reason, created_at, updated_at, claims, reopens";
 
     private static final String ACTIVE = "state IN ('QUEUED', 'RUNNING')";
     private static final String OF_USER = "(acting_user_id = ? OR requested_by = ?)";
     private static final String CLAIM_HELD = "id = ? AND state = 'RUNNING' AND claimed_by = ? AND claims = ?";
+    /** The claim is held, or {@link #failStale} ended the job under it. */
+    private static final String CLAIM_HELD_OR_FAILED_STALE = "id = ? AND claimed_by = ? AND claims = ? "
+            + "AND (state = 'RUNNING' OR (state = 'FAILED' AND reason = ?))";
     private static final String UNIQUE_VIOLATION = "23505";
 
     private final Instance<DataSource> dataSourceInstance;
@@ -141,6 +145,7 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
         }
         try (Connection connection = dataSourceInstance.get().getConnection(); Statement statement = connection.createStatement()) {
             statement.execute(CREATE_TABLE);
+            statement.execute("ALTER TABLE document_jobs ADD COLUMN IF NOT EXISTS reopens INTEGER NOT NULL DEFAULT 0");
             for (String index : CREATE_INDEXES) {
                 statement.execute(index);
             }
@@ -156,7 +161,7 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
     @Override
     public DocumentJob create(DocumentJob job) {
         ensureSchema();
-        String sql = "INSERT INTO document_jobs (" + COLUMNS + ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+        String sql = "INSERT INTO document_jobs (" + COLUMNS + ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
                 + "ON CONFLICT (owner_key, root_ref, stages, config_hash) DO NOTHING";
         try (Connection connection = dataSourceInstance.get().getConnection()) {
             for (int attempt = 0; attempt < 3; attempt++) {
@@ -210,6 +215,7 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
         ps.setObject(21, timestamp(job.createdAt()));
         ps.setObject(22, timestamp(job.updatedAt()));
         ps.setInt(23, job.claims());
+        ps.setInt(24, job.reopens());
     }
 
     @Override
@@ -229,7 +235,7 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
         ensureSchema();
         String sql = "UPDATE document_jobs SET state = 'QUEUED', attempts = 0, claimed_by = NULL, heartbeat_at = NULL, reason = NULL, "
                 + "acting_user_id = ?, acting_teams = ?, acting_tenant_id = ?, requested_by = ?, windows_done = 0, failed_windows = '{}', "
-                + "pages_done = 0, pages_total = NULL, updated_at = ? WHERE id = ? AND state IN ('FAILED', 'CANCELLED') "
+                + "pages_done = 0, pages_total = NULL, reopens = reopens + 1, updated_at = ? WHERE id = ? AND state IN ('FAILED', 'CANCELLED') "
                 + "RETURNING " + COLUMNS;
         try (Connection connection = dataSourceInstance.get().getConnection(); PreparedStatement ps = connection.prepareStatement(sql)) {
             ps.setString(1, acting.userId());
@@ -247,8 +253,8 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
     @Override
     public Optional<DocumentJob> claim(String jobId, String instanceId, Instant now) {
         ensureSchema();
-        String sql = "UPDATE document_jobs SET state = 'RUNNING', claimed_by = ?, heartbeat_at = ?, updated_at = ?, attempts = attempts + 1, claims = claims + 1 "
-                + "WHERE id = ? AND state = 'QUEUED' RETURNING " + COLUMNS;
+        String sql = "UPDATE document_jobs SET state = 'RUNNING', claimed_by = ?, heartbeat_at = ?, updated_at = ?, reason = NULL, "
+                + "attempts = attempts + 1, claims = claims + 1 WHERE id = ? AND state = 'QUEUED' RETURNING " + COLUMNS;
         try (Connection connection = dataSourceInstance.get().getConnection(); PreparedStatement ps = connection.prepareStatement(sql)) {
             ps.setString(1, instanceId);
             ps.setObject(2, timestamp(now));
@@ -285,13 +291,14 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
         Progress p = progress == null ? Progress.NONE : progress;
         ensureSchema();
         String sql = "UPDATE document_jobs SET state = ?, windows_done = ?, failed_windows = ?, pages_done = ?, pages_total = ?, cost_usd = ?, "
-                + "reason = ?, updated_at = ? WHERE " + CLAIM_HELD;
+                + "reason = ?, updated_at = ? WHERE " + CLAIM_HELD_OR_FAILED_STALE;
         try (Connection connection = dataSourceInstance.get().getConnection(); PreparedStatement ps = connection.prepareStatement(sql)) {
             ps.setString(1, terminal.name());
             int i = bindProgress(connection, ps, p, 2);
             ps.setString(i++, reason);
             ps.setObject(i++, timestamp(Instant.now()));
             bindClaim(ps, i, jobId, instanceId, claim);
+            ps.setString(i + 3, DocumentJob.REASON_ATTEMPTS_EXHAUSTED);
             return ps.executeUpdate() > 0;
         } catch (SQLException e) {
             throw new DocumentJobStoreException("Could not finish a document job", e);
@@ -327,8 +334,9 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
 
     @Override
     public int requeueStale(Instant staleBefore, int maxAttempts) {
-        return update("UPDATE document_jobs SET state = 'QUEUED', claimed_by = NULL, updated_at = ? "
-                + "WHERE state = 'RUNNING' AND heartbeat_at < ? AND attempts < ?", now(), timestamp(staleBefore), maxAttempts);
+        return update("UPDATE document_jobs SET state = 'QUEUED', claimed_by = NULL, reason = ?, updated_at = ? "
+                + "WHERE state = 'RUNNING' AND heartbeat_at < ? AND attempts < ?", DocumentJob.REASON_INTERRUPTED, now(), timestamp(staleBefore),
+                maxAttempts);
     }
 
     @Override
@@ -469,6 +477,17 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
     }
 
     @Override
+    public long countWaitingPlaces(String userId, String exceptRoot) {
+        if (userId == null) {
+            return 0L;
+        }
+        String summary = "stages LIKE '%" + Stage.SUMMARY.name() + "%'";
+        return count("SELECT COUNT(*) FILTER (WHERE " + summary + ") + COUNT(DISTINCT root_ref) FILTER (WHERE NOT (" + summary
+                + ") AND root_ref IS DISTINCT FROM CAST(? AS TEXT)) FROM document_jobs WHERE acting_user_id = ? AND state = 'QUEUED'", exceptRoot,
+                userId);
+    }
+
+    @Override
     public long countForTeam(String teamOwnerKey, State state) {
         return teamOwnerKey == null
                 ? 0L
@@ -479,16 +498,19 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
     // --- WP-4.3b ---
 
     @Override
-    public boolean postpone(String jobId, String instanceId, int claim, Progress progress, boolean countsAsAttempt) {
+    public boolean postpone(String jobId, String instanceId, int claim, Progress progress, boolean countsAsAttempt,
+                            String reason) {
         Progress p = progress == null ? Progress.NONE : progress;
         ensureSchema();
         String sql = "UPDATE document_jobs SET state = 'QUEUED', claimed_by = NULL, windows_done = ?, failed_windows = ?, pages_done = ?, "
-                + "pages_total = ?, cost_usd = ?, updated_at = ?" + (countsAsAttempt ? "" : ", attempts = GREATEST(attempts - 1, 0)")
-                + " WHERE " + CLAIM_HELD;
+                + "pages_total = ?, cost_usd = ?, reason = ?, updated_at = ?" + (countsAsAttempt ? "" : ", attempts = GREATEST(attempts - 1, 0)")
+                + " WHERE " + CLAIM_HELD_OR_FAILED_STALE;
         try (Connection connection = dataSourceInstance.get().getConnection(); PreparedStatement ps = connection.prepareStatement(sql)) {
             int i = bindProgress(connection, ps, p, 1);
+            ps.setString(i++, reason);
             ps.setObject(i++, now());
             bindClaim(ps, i, jobId, instanceId, claim);
+            ps.setString(i + 3, DocumentJob.REASON_ATTEMPTS_EXHAUSTED);
             return ps.executeUpdate() > 0;
         } catch (SQLException e) {
             throw new DocumentJobStoreException("Could not put a document job back in the queue", e);
@@ -646,7 +668,7 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
                 State.valueOf(rs.getString("state")),
                 new ActingAs(rs.getString("acting_user_id"), strings(rs.getArray("acting_teams")), rs.getString("acting_tenant_id")),
                 rs.getString("requested_by"), rs.getString("claimed_by"), instant(rs, "heartbeat_at"), rs.getInt("attempts"), rs.getInt("claims"),
-                progress,
+                rs.getInt("reopens"), progress,
                 rs.getString("reason"), instant(rs, "created_at"), instant(rs, "updated_at"));
     }
 
