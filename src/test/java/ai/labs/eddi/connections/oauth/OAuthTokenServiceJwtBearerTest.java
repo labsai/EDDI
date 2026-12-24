@@ -9,6 +9,7 @@ import ai.labs.eddi.configs.connections.model.AuthType;
 import ai.labs.eddi.configs.connections.model.ConnectionConfiguration;
 import ai.labs.eddi.configs.connections.model.OAuthConfig;
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
+import ai.labs.eddi.connections.grants.IConnectionGrantStore;
 import ai.labs.eddi.connections.ConnectionException;
 import ai.labs.eddi.connections.ConnectionResolver;
 import ai.labs.eddi.connections.CredentialReferenceResolver;
@@ -21,6 +22,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.util.concurrent.TimeoutException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -32,6 +34,9 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -65,6 +70,8 @@ class OAuthTokenServiceJwtBearerTest {
     private OAuthTokenClient tokenClient;
     private SecretResolver secretResolver;
     private IConnectionStore connectionStore;
+    private ISecretProvider secretProvider;
+    private GlobalVariableResolver globalVariableResolver;
     private OAuthTokenService service;
 
     @BeforeEach
@@ -74,7 +81,7 @@ class OAuthTokenServiceJwtBearerTest {
         connectionStore = mock(IConnectionStore.class);
         lenient().when(connectionStore.idOfName(anyString(), anyString())).thenReturn("connection-1");
         lenient().when(connectionStore.readByName(anyString(), anyString())).thenAnswer(inv -> connection());
-        ISecretProvider secretProvider = mock(ISecretProvider.class);
+        secretProvider = mock(ISecretProvider.class);
         lenient().when(secretProvider.sealAll(anyString(), any(), any())).thenAnswer(i -> {
             List<String> plaintexts = i.getArgument(1);
             List<ISecretProvider.SealedValue> sealed = new ArrayList<>();
@@ -94,9 +101,13 @@ class OAuthTokenServiceJwtBearerTest {
         // resolveValue followed by a separate fingerprint read.
         lenient().when(secretResolver.resolveWithBinding(anyString(), any(), any()))
                 .thenReturn(new SecretResolver.BoundValue(KEY_MATERIAL, "binding-1"));
-        GlobalVariableResolver globalVariableResolver = mock(GlobalVariableResolver.class);
+        globalVariableResolver = mock(GlobalVariableResolver.class);
         lenient().when(globalVariableResolver.resolveValue(anyString())).thenAnswer(i -> i.getArgument(0));
-        service = new OAuthTokenService(grantStore, tokenClient, secretProvider,
+        service = serviceOn(grantStore);
+    }
+
+    private OAuthTokenService serviceOn(IConnectionGrantStore store) {
+        return new OAuthTokenService(store, tokenClient, secretProvider,
                 new CredentialReferenceResolver(secretResolver, globalVariableResolver), new SimpleMeterRegistry(), connectionStore);
     }
 
@@ -129,6 +140,7 @@ class OAuthTokenServiceJwtBearerTest {
                 new TokenResponse("ya29.second", null, Duration.ofHours(1), List.of()));
         var connection = connection();
         String principal = ConnectionResolver.SERVICE_PRINCIPAL;
+        service.rejectedAwait = Duration.ofMillis(100);
         service.accessToken(connection, principal);
 
         assertFalse(service.discardRejected(connection, principal, "ya29.first"), "just obtained: the account is refused, not a stale token");
@@ -149,6 +161,52 @@ class OAuthTokenServiceJwtBearerTest {
         assertTrue(service.discardRejected(connection, principal, "ya29.first"), "an older request: its token was replaced already");
         assertEquals("ya29.second", service.accessToken(connection, principal), "and the new one stays");
         verify(tokenClient, times(2)).jwtBearer(any(), anyString());
+    }
+
+    @Test
+    @DisplayName("two requests refused together: the second waits until the token is gone, so it never gets it again")
+    void secondRefusedRequestWaitsForTheFirst() throws Exception {
+        when(tokenClient.jwtBearer(any(), anyString())).thenReturn(new TokenResponse("ya29.first", null, Duration.ofHours(1), List.of()),
+                new TokenResponse("ya29.second", null, Duration.ofHours(1), List.of()));
+        var connection = connection();
+        String principal = ConnectionResolver.SERVICE_PRINCIPAL;
+        service.accessToken(connection, principal);
+        ConnectionGrant aged = grantStore.find("default", connection.getName(), principal).orElseThrow();
+        aged.setLastRefreshAt(Instant.now().minus(OAuthTokenService.MIN_REJECTED_AGE).minusSeconds(1));
+        grantStore.upsert(aged);
+        assertTrue(grantStore.claimRefresh("default", connection.getName(), principal, "first-request", Duration.ofMinutes(1)));
+        ExecutorService thread = Executors.newSingleThreadExecutor();
+        try {
+            Future<String> second = thread.submit(() -> {
+                assertTrue(service.discardRejected(connection, principal, "ya29.first"));
+                return service.accessToken(connection, principal);
+            });
+            assertThrows(TimeoutException.class, () -> second.get(300, TimeUnit.MILLISECONDS));
+            ConnectionGrant claimed = grantStore.find("default", connection.getName(), principal).orElseThrow();
+            assertTrue(grantStore.deleteIfClaimed("default", connection.getName(), principal, "first-request", claimed.getVersion(),
+                    claimed.getAccessTokenIv()));
+            assertEquals("ya29.second", second.get(5, TimeUnit.SECONDS));
+        } finally {
+            thread.shutdownNow();
+        }
+    }
+
+    @Test
+    @DisplayName("a store failure while a refused token is dropped does not leave the refresh claim behind")
+    void claimIsReleasedWhenTheStoreFails() {
+        when(tokenClient.jwtBearer(any(), anyString())).thenReturn(new TokenResponse("ya29.first", null, Duration.ofHours(1), List.of()));
+        var connection = connection();
+        String principal = ConnectionResolver.SERVICE_PRINCIPAL;
+        service.accessToken(connection, principal);
+        ConnectionGrant aged = grantStore.find("default", connection.getName(), principal).orElseThrow();
+        aged.setLastRefreshAt(Instant.now().minus(OAuthTokenService.MIN_REJECTED_AGE).minusSeconds(1));
+        grantStore.upsert(aged);
+        var failing = spy(grantStore);
+        doThrow(new IllegalStateException("store")).when(failing).deleteIfClaimed(any(), any(), any(), any(), anyLong(), any());
+        var broken = serviceOn(failing);
+
+        assertThrows(IllegalStateException.class, () -> broken.discardRejected(connection, principal, "ya29.first"));
+        assertTrue(grantStore.claimRefresh("default", connection.getName(), principal, "next", Duration.ofMinutes(1)), "no claim is left");
     }
 
     @Test

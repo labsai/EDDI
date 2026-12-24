@@ -31,6 +31,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -1304,6 +1305,9 @@ public class OAuthTokenService implements AccessTokenSupplier {
      * it on every request would call the token endpoint on every request.
      */
     static final Duration MIN_REJECTED_AGE = Duration.ofSeconds(60);
+    private static final Duration REJECTED_POLL_INTERVAL = Duration.ofMillis(50);
+    /** How long {@link #awaitReplaced} waits; shortened by a test. */
+    volatile Duration rejectedAwait = Duration.ofSeconds(5);
 
     @Override
     public boolean discardRejected(ConnectionConfiguration connection, String principal, String rejectedToken) {
@@ -1331,19 +1335,44 @@ public class OAuthTokenService implements AccessTokenSupplier {
         // replacing the token already.
         String claimId = newClaimId();
         if (!grantStore.claimRefresh(tenantId, connection.getName(), principal, claimId, REFRESH_LEASE)) {
+            awaitReplaced(tenantId, connection, principal, grant.getAccessTokenIv());
             return true;
         }
-        // Only this token: one stored meanwhile stays.
-        ConnectionGrant claimed = grantStore.find(tenantId, connection.getName(), principal).orElse(null);
-        if (claimed == null || !grantStore.deleteIfClaimed(tenantId, connection.getName(), principal, claimId, claimed.getVersion(),
-                grant.getAccessTokenIv())) {
-            grantStore.releaseRefresh(tenantId, connection.getName(), principal, claimId);
-            return true;
+        try {
+            // Only this token: one stored meanwhile stays.
+            ConnectionGrant claimed = grantStore.find(tenantId, connection.getName(), principal).orElse(null);
+            if (claimed == null || !grantStore.deleteIfClaimed(tenantId, connection.getName(), principal, claimId, claimed.getVersion(),
+                    grant.getAccessTokenIv())) {
+                return true;
+            }
+        } finally {
+            releaseQuietly(tenantId, connection.getName(), principal, claimId);
         }
         increment("eddi.connection.token.refresh.count", "outcome", "rejected_early");
         LOGGER.infof("The provider refused the stored access token of connection '%s' before it expired; a new one is requested",
                 sanitize(connection.getName()));
         return true;
+    }
+
+    /**
+     * Waits until the refused token is gone, a few seconds at most. The caller
+     * resolves again at once and tries only once more: it must not get the same
+     * token back.
+     */
+    private void awaitReplaced(String tenantId, ConnectionConfiguration connection, String principal, String refusedIv) {
+        Instant deadline = Instant.now().plus(rejectedAwait);
+        while (Instant.now().isBefore(deadline)) {
+            ConnectionGrant current = grantStore.find(tenantId, connection.getName(), principal).orElse(null);
+            if (current == null || !Objects.equals(refusedIv, current.getAccessTokenIv())) {
+                return;
+            }
+            try {
+                Thread.sleep(REJECTED_POLL_INTERVAL.toMillis());
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+        }
     }
 
     @Override

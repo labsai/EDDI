@@ -13,7 +13,8 @@
   `TIME_LIMIT` instead of `COMPLETED`. Coverage, and so removals, are unchanged; the Manager's text for it no
   longer says that nothing was treated as deleted, and it shows a pause instead of a green tick.
 - **A service token refused before it expires is replaced.** Google Drive and Microsoft Graph calls
-  (files and mail) that get a `401` drop the stored token and try once more. A token less than a minute
+  (files and mail) that get a `401` drop the stored token and try once more; a second call refused at
+  the same moment waits until that token is gone. A token less than a minute
   old is kept, so an account the provider refuses does not cost a token request per call. A key that no
   longer works at the token endpoint is tried on every use, as it was once its token had expired. Tokens of
   users and mailboxes are never dropped.
