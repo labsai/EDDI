@@ -430,7 +430,7 @@ public class GraphMailTransport implements MailTransport {
                 long floor = parsed.filter(p -> p.mailbox().equals(settings.graphMailbox()))
                         .map(GraphCursor::floor)
                         .orElse(clock.get().minus(1, ChronoUnit.DAYS).getEpochSecond());
-                current = new GraphCursor(settings.graphMailbox(), folderId, floor, Set.of(), null, 0, 0, -1);
+                current = new GraphCursor(settings.graphMailbox(), folderId, floor, Set.of(), null, 0, 0, -1, 0);
                 reset = true;
             }
             try {
@@ -491,7 +491,7 @@ public class GraphMailTransport implements MailTransport {
                 if (nextLink == null) {
                     after = after.atEnd(asOf);
                     if (after.dueForRenewal(asOf)) {
-                        after = renewed(after, asOf);
+                        after = renewed(after, position.endedAt(), asOf);
                     }
                 }
                 List<Listed> listed = listed(body).stream().filter(l -> !done.contains(GraphCursor.key(l.id()))).toList();
@@ -524,16 +524,19 @@ public class GraphMailTransport implements MailTransport {
          * The new chain reaches {@link #RENEWAL_OVERLAP} back, not just to
          * {@code asOf}: a message released from quarantine or moved into the folder
          * keeps its old received time. What was processed has been moved away, and the
-         * ledger deduplicates the rest.
+         * ledger deduplicates the rest. After a pause in polling the reach counts from
+         * {@code endedBefore}, the last time the old chain was at its end: the round
+         * that ended the pause may have been cut short.
          * <p>
          * A chain that reached the cap before it caught up (a long outage) may have
          * been cut short. The same floor then lists what has not been moved yet, as far
          * back as the ledger remembers.
          */
-        private GraphCursor renewed(GraphCursor chain, Instant asOf) {
+        private GraphCursor renewed(GraphCursor chain, long endedBefore, Instant asOf) {
             if (!chain.cutShort()) {
-                Duration overlap = known().compareTo(RENEWAL_OVERLAP) < 0 ? known() : RENEWAL_OVERLAP;
-                return chain.renewed(Math.max(chain.floor(), asOf.minus(overlap).getEpochSecond()), asOf);
+                Instant complete = endedBefore == 0 ? asOf : Instant.ofEpochSecond(endedBefore);
+                long reach = Math.max(complete.minus(RENEWAL_OVERLAP).getEpochSecond(), asOf.minus(known()).getEpochSecond());
+                return chain.renewed(Math.max(chain.floor(), reach), asOf);
             }
             long floor = Math.max(chain.floor(), asOf.minus(known()).getEpochSecond());
             LOGGER.warnf("Email integration %s: one Graph delta returned %d messages, the most Microsoft documents; listing again from %s for "

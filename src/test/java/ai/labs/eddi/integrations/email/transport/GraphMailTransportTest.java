@@ -279,6 +279,18 @@ class GraphMailTransportTest {
         }
 
         @Test
+        void afterAPauseANewChainReachesBackToBeforeIt() throws Exception {
+            // The round after the pause may have been cut at the cap: what it left out
+            // arrived during the pause.
+            GraphCursor before = chain(100).atEnd(NOW.minus(10, ChronoUnit.DAYS)).counting(GraphCursor.CHAIN_CAP);
+            GraphCursor next = caughtUp(before, Map.of());
+            assertEquals(0, next.listed());
+            assertEquals(NOW.minus(10, ChronoUnit.DAYS).minus(GraphMailTransport.RENEWAL_OVERLAP).getEpochSecond(), next.floor());
+            transport.ledgerRetention = Duration.ofDays(3);
+            assertEquals(NOW.minus(2, ChronoUnit.DAYS).getEpochSecond(), caughtUp(before, Map.of()).floor(), "never beyond the ledger");
+        }
+
+        @Test
         void aRetentionOfZeroMeansTheDefault() throws Exception {
             transport.ledgerRetention = Duration.ZERO;
             assertEquals(NOW.minus(GraphMailTransport.RENEWAL_OVERLAP).getEpochSecond(),
@@ -287,7 +299,7 @@ class GraphMailTransportTest {
 
         private GraphCursor renewedAt(Instant when, int listed, int caughtUp) {
             GraphCursor chain = chain(0).renewed(chain(0).floor(), when).at(BASE + "/delta?$deltatoken=d1", Set.of());
-            return caughtUp < 0 ? chain.counting(listed) : chain.counting(caughtUp).atEnd(when).counting(listed - caughtUp);
+            return caughtUp < 0 ? chain.counting(listed) : chain.counting(caughtUp).atEnd(when).counting(listed - caughtUp).atEnd(NOW);
         }
 
         @Test

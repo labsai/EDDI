@@ -166,7 +166,7 @@ cannot.
   (`eddi_email_poll_cursor_resets_total`).
 - Microsoft caps a filtered message delta at 5,000 messages [[M12]](#sources) and does not say whether that is per
   request round or for the life of the delta token. EDDI therefore starts a new delta once 2,500 messages were
-  listed and it has caught up, 1,000 of them new or a day after it caught up, reaching back seven days (less when
+  listed and it has caught up, 1,000 of them new or a day after it caught up, reaching back seven days before the last poll that had read everything (less when
   `eddi.email.ledger-retention` is shorter); the ledger drops the repeats. Mail received more than seven
   days ago and moved into the folder after that is not picked up. If 5,000 come back before it has caught up, for
   example after a long outage, it logs a warning and lists again from the same start, as far back as
