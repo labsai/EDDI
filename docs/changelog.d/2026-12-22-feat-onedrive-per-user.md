@@ -18,7 +18,7 @@ that person's OneDrive with their own `PER_USER` grant. Rules and limits:
 
 **Independent review:** it found that an administrator writing in the owner's conversation got answers, that
 moving the vector store stranded documents, and that a direct ingestion could finish after an erasure. These are
-fixed with tests. Moving the store now removes the documents from the old one, and a copy or export made by
+fixed with tests. The store can no longer be changed (second review below), and a copy or export made by
 somebody else leaves the sources out. What was not changed is listed under known limits.
 
 **Also fixed:** a permanent delete that followed an ordinary delete of any knowledge base answered 404
@@ -36,14 +36,10 @@ somebody else leaves the sources out. What was not changed is listed under known
 
 **Second independent review**, of the fixes above. Fixed, each with a test:
 
-- A source run that was writing while its personal knowledge base moved to another store could leave chunks in the
-  old one, where no deletion or erasure looks. The move now stops the run first, and the run removes what it wrote.
-- A move that failed half-way left an emptied store whose documents counted as unchanged, so they were never read
-  again. They are forgotten before the removal now.
 - Merging or upgrading from an export made by somebody other than the owner arrived without sources, which counted
   as "all removed" and deleted what they had ingested. The stored sources are kept.
 - An import, sync or upgrade that named another vector store moved the knowledge base, and removed its documents. It
-  keeps its own store now; only the owner's own save moves it.
+  keeps its own store now.
 - A redacted source id is replaced on merge, sync and upgrade too, not only on create, unless the stored source has the
   placeholder for its id itself.
 - An export could redact a source's name (`HR-Policies-2023-Q4`), by which an import recognises it, and a crawler's user agent.
@@ -65,12 +61,10 @@ somebody else leaves the sources out. What was not changed is listed under known
 
 **Known limits:** against a pgvector server that drops packets instead of refusing them, a borrow can wait 2 seconds
 for each idle pooled connection. A credential of no known shape pasted into a source's folder or filter field leaves
-an export as written. If the old
-store cannot be reached at the moment a stopped run takes back its last chunks, they stay there and an ERROR names
-the run. The note to the model that a knowledge base was not searched is marked as retrieved content, like
+an export as written. The note to the model that a knowledge base was not searched is marked as retrieved content, like
 the rest of the context. An erasure is several steps, not one transaction; a failed one can be repeated. A run
-taken over between the account check and its delete can still remove what the successor wrote; the successor's next
-run embeds it again.
+taken over between the last ownership check and its delete can still remove what the successor wrote (see the second
+review below).
 
 **Review of the pull request** (CodeRabbit). Fixed, each with a test:
 
@@ -78,13 +72,32 @@ run embeds it again.
 - An erasure that failed late could not be repeated (the owner was gone already), a failed rewrite of the stored
   versions could lose the knowledge base's id, and files that could not be deleted did not fail it. The owner is
   marked `erasure-pending:<userId>` (a reserved principal) until everything is gone.
-- A move removed from the old store before the save, so a failed save lost documents ingested directly. It saves
-  first; a removal that fails stays owed and is retried, and the move is not refused because the old store is down.
 - A run that only continued queued work did not check whether another account was linked.
 - An export kept a `?api_key=` value in a restored crawl filter or path.
 - A SharePoint path restriction was dropped when the ingestion state could not be read (same for Drive), an
   exclusion of the library's root by id did not apply to named folders, and a root named by id was not retrievable.
 - A failed connection lookup during ingestion was counted as `purpose=call`.
+
+**Second review** (CodeRabbit). Fixed, each with a test:
+
+- **A personal knowledge base can no longer change its vector store**; the save is refused (400). This removes the
+  move, its owed clean-up and its retry, which four findings were about. Allowing it only while empty
+  would need a new protocol against a run that starts after the check, and there is no way to empty one in place
+  (direct ingestion has no per-document delete). The `${vars:…}` route was already refused.
+- A stale update on one node could put the erased owner back. The update now writes only over the row it checked,
+  and the erasure's hold writes only over the row it read.
+- A permanent delete removed the content and was then refused because an older version was still in use.
+- Erasure left the name and description in earlier descriptor versions.
+- Linking another account left claims a closed run still held. A complete listing withdraws those too now.
+- A run taken over while it removed the old account's chunks left their documents counted as unchanged, so they
+  were never embedded again. Every content hash is forgotten after the removal, whoever owns the source. What
+  remains: the successor records a document before that and its chunks are removed; it stays missing until it
+  changes.
+- Purging a scoped SharePoint source dropped the recorded folder ids, which opened a path exclusion again. A source
+  whose scope names a path or excludes anything now answers nothing until its root and folders are recorded; folders
+  to read by id apply at once. So does a new `excludeFolders` path until the
+  next run. Every run of a scoped source reads the library's root (one request), and excluding the root by id
+  applies to every source scope, not only to named folders.
 
 Deleting a personal knowledge base stays open to whoever may delete the configuration (a leaver's, say); it reads
 nothing.
