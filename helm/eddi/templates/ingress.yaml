@@ -12,7 +12,8 @@
   controller-wide limit applies. A release whose reused values predate the key
   gets the default.
   Every annotation the operator sets wins over these, also 0 and "" (which `merge`
-  would take for unset); null removes one of them. Numbers are written as strings,
+  would take for unset); null removes one of them. Only the
+  hash key of the /mcp Ingress stays the chart's, as it always did. Numbers are written as strings,
   the only thing Kubernetes accepts, and never as 1.048576e+08.
 */}}
 {{- $nginx := and .Values.ingress.nginxDefaults (eq (toString (default "" .Values.ingress.className)) "nginx") }}
@@ -34,7 +35,9 @@
 {{- $mcpAnnotations := set (deepCopy $defaults) "nginx.ingress.kubernetes.io/upstream-hash-by" "$remote_addr" }}
 {{- range $key, $value := (.Values.ingress.annotations | default dict) }}
 {{- range $target := list $annotations $mcpAnnotations }}
-{{- if kindIs "invalid" $value }}
+{{- if and (eq $key "nginx.ingress.kubernetes.io/upstream-hash-by") (hasKey $target $key) }}
+{{- /* /mcp only: a key meant for the other paths must not take a session off its replica. */}}
+{{- else if kindIs "invalid" $value }}
 {{- $_ := unset $target $key }}
 {{- else }}
 {{- $_ := set $target $key (include "eddi.annotationValue" $value) }}

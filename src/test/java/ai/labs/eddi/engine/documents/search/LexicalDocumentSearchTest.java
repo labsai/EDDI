@@ -42,6 +42,7 @@ import java.util.function.IntFunction;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -623,6 +624,33 @@ class LexicalDocumentSearchTest {
                 assertEquals('u', snippet.charAt(1), snippet);
                 assertEquals(letter.charAt(1), snippet.charAt(snippet.length() - 2), snippet);
             }
+        }
+
+        @Test
+        @DisplayName("moving an end back off a mark never cuts a character of two code units in half")
+        void wholeSupplementaryCharacters() {
+            String mark = Character.toString(0x0301);
+            String pair = Character.toString(0x10400);
+
+            String end = LexicalDocumentSearch.snippet("needle " + "x".repeat(231) + pair + mark + " tail", List.of(new int[]{0, 0}));
+            assertEquals("needle " + "x".repeat(231) + "…", end);
+
+            String musicalMark = Character.toString(0x1D165);
+            String start = "x".repeat(300) + musicalMark + "y".repeat(400);
+            for (int at = 300; at < 420; at++) {
+                String snippet = LexicalDocumentSearch.snippet(start, List.of(new int[]{at, 0}));
+                assertFalse(snippet.chars().anyMatch(c -> Character.isSurrogate((char) c)) && !snippet.contains(musicalMark), snippet);
+                assertNotEquals(musicalMark.codePointAt(0), snippet.codePointAt(1), snippet);
+            }
+        }
+
+        @Test
+        @DisplayName("an ideograph with another composed form is the same word with and without a variation selector")
+        void singleCharacterForms() {
+            String ideograph = Character.toString(0xF900);
+            String name = Character.toString(0x59D3) + ideograph;
+
+            assertEquals(LexicalDocumentSearch.terms(name), LexicalDocumentSearch.terms(name + Character.toString(0xFE00)));
         }
 
         @Test

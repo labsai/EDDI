@@ -92,6 +92,9 @@ public class LexicalDocumentSearch {
     /** The most characters composed as one, and moved past at a snippet's edge. */
     static final int MAX_CLUSTER_CHARS = 32;
 
+    /** The first character whose composed form (NFC) may be another text. */
+    private static final char FIRST_NOT_COMPOSED = 0x0300;
+
     /** Conjoining Hangul vowels and final consonants. */
     private static final int HANGUL_VOWELS_FROM = 0x1160;
     private static final int HANGUL_FINALS_TO = 0x11FF;
@@ -391,7 +394,11 @@ public class LexicalDocumentSearch {
         int start = 0;
         while (start < text.length()) {
             int end = clusterEnd(text, start);
-            String part = end - start == 1 ? null : Normalizer.normalize(text.subSequence(start, end), Form.NFC);
+            // Below U+0300 every character is its own composed form; above it also a single
+            // one can have another (some ideographs).
+            String part = end - start == 1 && text.charAt(start) < FIRST_NOT_COMPOSED
+                    ? null
+                    : Normalizer.normalize(text.subSequence(start, end), Form.NFC);
             int length = part == null ? 1 : part.length();
             if (origins.length < composed.length() + length) {
                 origins = Arrays.copyOf(origins, Math.max(origins.length * 2, composed.length() + length));
@@ -570,11 +577,11 @@ public class LexicalDocumentSearch {
             to--;
         }
         // Neither edge separates a letter from its marks.
-        for (int i = 0; from > 0 && from < to && i < MAX_CLUSTER_CHARS && combines(text.charAt(from)); i++) {
-            from++;
+        for (int i = 0; from > 0 && from < to && i < MAX_CLUSTER_CHARS && combines(Character.codePointAt(text, from)); i++) {
+            from += Character.charCount(Character.codePointAt(text, from));
         }
-        for (int i = 0; to < text.length() && to > from && i < MAX_CLUSTER_CHARS && combines(text.charAt(to)); i++) {
-            to--;
+        for (int i = 0; to < text.length() && to > from && i < MAX_CLUSTER_CHARS && combines(Character.codePointAt(text, to)); i++) {
+            to -= Character.charCount(Character.codePointBefore(text, to));
         }
         String cleaned = clean(text.subSequence(from, to));
         return (from > 0 ? "…" : "") + cleaned + (to < text.length() ? "…" : "");
