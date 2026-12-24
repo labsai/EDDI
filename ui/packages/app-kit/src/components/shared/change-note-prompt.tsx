@@ -59,8 +59,9 @@ export function ChangeNotePrompt({ client }: { client: ChangeClient }) {
     const onAction = (event: Event) => {
       // Typing is not starting something; Enter and shortcuts are.
       if (event instanceof KeyboardEvent && event.key !== "Enter" && !event.ctrlKey && !event.metaKey) return;
-      // Answering the question is part of the action that was asked about.
-      if (event.target instanceof Element && event.target.closest('[data-testid="change-note-prompt"]')) return;
+      // Answering a question an action asked (this prompt, a deploy's vault
+      // grant) is part of that action.
+      if (event.target instanceof Element && event.target.closest("[data-continues-action]")) return;
       actions.current += 1;
     };
     for (const type of ACTION_EVENTS) window.addEventListener(type, onAction, true);

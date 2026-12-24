@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -11,6 +11,8 @@ import { uploadSourceFile } from "@/lib/api/ingestion-sources";
 import { ChangeNoteField } from "@eddi/app-kit/components/shared/change-note-field";
 import { ChangeNotePrompt } from "@eddi/app-kit/components/shared/change-note-prompt";
 import { AlertDialog } from "@eddi/app-kit/components/ui/alert-dialog";
+import { GrantRequiredDialog } from "@eddi/app-kit/components/secrets/grant-required-dialog";
+import { renderWithProviders } from "@eddi/app-kit/test/test-utils";
 
 /** `ChangeNotePolicy`'s refusal, as `ConfigChangeRequestFilter` answers it (text/plain). */
 const REFUSAL =
@@ -386,6 +388,41 @@ describe("ChangeNotePrompt", () => {
     await userEvent.keyboard("{Enter}");
     await action;
     expect(sent).toEqual([`${long}sk-1`, long]);
+  });
+
+  it("does not take a click beside its own panel for a new action", async () => {
+    const written = serveRequired();
+    wrap(<ChangeNotePrompt client="manager" />);
+    const action = (async () => {
+      await api.post("/llmstore/llms", {});
+      await api.post("/llmstore/llms", {});
+    })();
+    const input = await screen.findByTestId("change-note-input");
+    const overlay = screen.getByTestId("change-note-prompt").previousElementSibling as HTMLElement;
+    fireEvent.click(overlay);
+    await userEvent.type(input, "one reason{Enter}");
+    await action;
+    expect(written.map((w) => w.note)).toEqual(["one%20reason", "one%20reason"]);
+  });
+
+  it("keeps one reason across the vault grant question a deploy asks half way", async () => {
+    const written = serveRequired();
+    renderWithProviders(
+      <>
+        <ChangeNotePrompt client="manager" />
+        <GrantRequiredDialog
+          request={{ agentId: "a1", version: 1, environment: "production", enforcement: "WARN", source: "preflight", issues: [] }}
+          onDecision={() => {}}
+        />
+      </>,
+    );
+    const first = api.post("/llmstore/llms", {});
+    await userEvent.type(await screen.findByTestId("change-note-input"), "new team{Enter}");
+    await first;
+    await userEvent.click(screen.getByTestId("grant-required-cancel"));
+    await api.post("/llmstore/llms", {});
+    expect(written).toHaveLength(2);
+    expect(written[1]!.changeset).toBe(written[0]!.changeset);
   });
 
   it("leaves any other refusal alone", async () => {

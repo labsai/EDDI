@@ -92,26 +92,29 @@ export function GrantRequiredDialog({ request, onDecision }: GrantRequiredDialog
     [],
   );
   return (
-    <AccessibleDialog
-      open={request !== null}
-      onClose={() => {
-        if (busyOwnerRef.current) return;
-        onDecision("cancel");
-      }}
-      title={title}
-      maxWidth="max-w-lg"
-      testId="grant-required-dialog"
-    >
-      {request && (
-        <GrantRequiredBody
-          key={`${request.agents?.map((a) => a.agentId).join(",") ?? request.agentId}/${request.version}/${request.source}/${request.offerAllowAll !== false}`}
-          request={request}
-          onDecision={onDecision}
-          busy={busy}
-          busyControl={busyControl}
-        />
-      )}
-    </AccessibleDialog>
+    // Asked in the middle of a deploy: a change note given before it still holds.
+    <div className="contents" data-continues-action>
+      <AccessibleDialog
+        open={request !== null}
+        onClose={() => {
+          if (busyOwnerRef.current) return;
+          onDecision("cancel");
+        }}
+        title={title}
+        maxWidth="max-w-lg"
+        testId="grant-required-dialog"
+      >
+        {request && (
+          <GrantRequiredBody
+            key={`${request.agents?.map((a) => a.agentId).join(",") ?? request.agentId}/${request.version}/${request.source}/${request.offerAllowAll !== false}`}
+            request={request}
+            onDecision={onDecision}
+            busy={busy}
+            busyControl={busyControl}
+          />
+        )}
+      </AccessibleDialog>
+    </div>
   );
 }
 

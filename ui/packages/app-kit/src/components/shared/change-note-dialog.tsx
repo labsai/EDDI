@@ -34,12 +34,13 @@ export function ChangeNoteDialog({ refusal, typed, onCancel, onConfirm }: Change
   return (
     <DialogPrimitive.Root open={refusal !== null} onOpenChange={(open) => !open && onCancel()}>
       <DialogPrimitive.Portal>
-        <DialogPrimitive.Overlay className="fixed inset-0 z-[110] bg-black/50" />
+        <DialogPrimitive.Overlay data-continues-action className="fixed inset-0 z-[110] bg-black/50" />
         <DialogPrimitive.Content
           className="fixed inset-x-0 top-[50%] z-[110] mx-auto max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-md translate-y-[-50%] overflow-y-auto rounded-xl border border-border bg-card p-5 shadow-lg"
           // A click that missed the panel must not throw away what was typed, nor the change.
           onInteractOutside={(e) => e.preventDefault()}
           data-testid="change-note-prompt"
+          data-continues-action
         >
           <DialogPrimitive.Title className="text-lg font-semibold text-foreground">
             {t("changeNote.promptTitle", "Why are you making this change?")}
