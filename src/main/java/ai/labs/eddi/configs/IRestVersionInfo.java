@@ -11,6 +11,7 @@ import io.quarkus.security.ForbiddenException;
 import jakarta.annotation.security.RolesAllowed;
 import org.eclipse.microprofile.openapi.annotations.Operation;
 import org.eclipse.microprofile.openapi.annotations.parameters.Parameter;
+import org.eclipse.microprofile.openapi.annotations.responses.APIResponse;
 
 import jakarta.ws.rs.*;
 import jakarta.ws.rs.core.MediaType;
@@ -53,6 +54,8 @@ public interface IRestVersionInfo {
     @Path("/{id}/currentversion")
     @RolesAllowed({"eddi-admin", "eddi-editor"})
     @Operation(description = "Redirect to latest version.")
+    @APIResponse(responseCode = "303", description = "Redirect to latest resource version")
+    @APIResponse(responseCode = "404", description = "Resource not found")
     default Response redirectToLatestVersion(@PathParam("id") String id) {
         requireCurrentVersionAccess(id);
         try {
