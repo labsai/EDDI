@@ -45,6 +45,18 @@ public interface ConfigChangeStoreContract {
     }
 
     @Test
+    default void appendIfAbsentKeepsTheFirstRowOfAnId() {
+        IConfigChangeStore store = changeStore();
+        String id = "0123456789abcdef01234567";
+
+        ConfigChange first = store.appendIfAbsent(id, row("i1", 2, ChangeKind.UPDATE, T0, "alice"));
+
+        assertEquals(id, first.id());
+        assertNull(store.appendIfAbsent(id, row("i1", 2, ChangeKind.UPDATE, T0.plusSeconds(1), "bob")));
+        assertEquals(List.of(first), store.history("i1", 0, 10));
+    }
+
+    @Test
     default void historyIsNewestFirstAndPaged() {
         IConfigChangeStore store = changeStore();
         store.append(row("h1", 1, ChangeKind.CREATE, T0, "alice"));
