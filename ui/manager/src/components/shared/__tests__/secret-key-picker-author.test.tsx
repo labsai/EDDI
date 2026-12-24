@@ -1,11 +1,12 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { http, HttpResponse } from "msw";
 import { renderWithProviders, userEvent } from "@eddi/app-kit/test/test-utils";
 import { server } from "@eddi/app-kit/test/mocks/server";
 import { SecretKeyPicker } from "@eddi/app-kit/components/shared/secret-key-picker";
 import { AuthContext, GUEST_CONTEXT } from "@eddi/app-kit/components/auth/auth-context";
+import { listSecretKeys, type SecretKeyUsage } from "@eddi/app-kit/lib/api/secrets";
 
 /**
  * The picker for someone who builds agents but does not manage the vault. The
@@ -186,12 +187,12 @@ describe("SecretKeyPicker — for an editor", () => {
     renderPicker({ value: "${vault:somewhere}" });
     await screen.findByText("somewhere");
     await new Promise((r) => setTimeout(r, 100));
-    expect(screen.queryByTitle(/not found in the vault/i)).not.toBeInTheDocument();
+    expect(screen.queryByTestId("secret-key-picker-key-missing")).not.toBeInTheDocument();
   });
 
   it("does call it missing when the list is complete", async () => {
     renderPicker({ value: "${vault:somewhere}" });
-    expect(await screen.findByTitle(/not found in the vault/i)).toBeInTheDocument();
+    expect(await screen.findByTestId("secret-key-picker-key-missing")).toBeInTheDocument();
   });
 
   it("says why there is no dropdown when the list is refused", async () => {
@@ -222,23 +223,48 @@ describe("SecretKeyPicker — for an editor", () => {
     expect(calls).toBe(3);
   }, 10_000);
 
-  it("keeps the dropdown when a later refresh fails", async () => {
+  async function renderAndRefresh(status: number, value = "") {
     const client = new QueryClient();
     render(
       <QueryClientProvider client={client}>
         <AuthContext.Provider value={{ ...GUEST_CONTEXT, method: "keycloak", roles: ["eddi-editor"] }}>
-          <SecretKeyPicker value="" onChange={onChange} />
+          <SecretKeyPicker value={value} onChange={onChange} />
         </AuthContext.Provider>
       </QueryClientProvider>,
     );
-    await open();
+    const user = await open();
     await screen.findByTestId("vault-key-open-key");
-    server.use(http.get("*/secretstore/keys", () => new HttpResponse(null, { status: 403 })));
-    await client.refetchQueries({ queryKey: ["secrets", "keys"] });
+    server.use(http.get("*/secretstore/keys", () => new HttpResponse(null, { status })));
+    await act(() => client.refetchQueries({ queryKey: ["secrets", "keys"] }));
+    return { client, user };
+  }
+
+  it("keeps the dropdown when a later refresh fails for a moment", async () => {
+    const { client } = await renderAndRefresh(500);
     expect(client.getQueryState(["secrets", "keys", "", "agent"])?.status).toBe("error");
     expect(screen.getByTestId("secret-key-picker-vault-btn")).toBeInTheDocument();
     expect(screen.queryByTestId("secret-key-picker-keys-unavailable")).not.toBeInTheDocument();
     expect(screen.getByTestId("vault-key-open-key")).toBeInTheDocument();
+  }, 10_000);
+
+  it("drops the names it had when a later refresh is refused, also if the one after fails", async () => {
+    const { client } = await renderAndRefresh(403, "half-typed");
+    expect(await screen.findByTestId("secret-key-picker-keys-unavailable")).toHaveTextContent("${vault:key-name}");
+    expect(screen.queryByTestId("vault-key-open-key")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("secret-key-picker-vault-btn")).not.toBeInTheDocument();
+    server.use(http.get("*/secretstore/keys", () => new HttpResponse(null, { status: 500 })));
+    await act(() => client.refetchQueries({ queryKey: ["secrets", "keys"] }));
+    expect(screen.queryByTestId("secret-key-picker-vault-btn")).not.toBeInTheDocument();
+    expect(screen.getByTestId("secret-key-picker-input")).toHaveValue("half-typed");
+    expect(onChange).not.toHaveBeenCalled();
+  }, 10_000);
+
+  it("says why the list is missing beside a reference that is already there", async () => {
+    server.use(http.get("*/secretstore/keys", () => new HttpResponse(null, { status: 503 })));
+    renderPicker({ value: "${vault:open-key}" });
+    expect(await screen.findByTestId("secret-key-picker-keys-unavailable")).toBeInTheDocument();
+    expect(screen.getByTestId("secret-key-picker-clear")).toBeInTheDocument();
+    expect(onChange).not.toHaveBeenCalled();
   });
 
   it("does not tell an editor to store a typed key themselves", async () => {
@@ -251,5 +277,27 @@ describe("SecretKeyPicker — for an editor", () => {
     await waitFor(() => expect(storeCalls).toBeGreaterThan(0));
     await open();
     expect(await screen.findByTestId("vault-key-open-key")).toBeInTheDocument();
+  });
+});
+
+/** The default mock has to answer by the rules of `RestSecretKeys`, or editor flows are tested against another server. */
+describe("the key listing mock", () => {
+  async function states(usage: SecretKeyUsage, agentId?: string) {
+    const listing = await listSecretKeys(agentId, usage);
+    return Object.fromEntries(listing!.keys.map((k) => [k.keyName, k.state]));
+  }
+
+  it("applies grants and host limits as each usage does", async () => {
+    // openai-api-key: every agent, no host limit. google-gemini-key: agent5 among others, host limit.
+    expect(await states("agent", "agent5")).toMatchObject({
+      "openai-api-key": "NO_HOST_LIMIT",
+      "google-gemini-key": "AVAILABLE",
+    });
+    expect(await states("knowledge-base", "agent5")).toMatchObject({ "google-gemini-key": "AGENT_NOT_GRANTED" });
+    expect(await states("channel")).toMatchObject({
+      "openai-api-key": "NO_HOST_LIMIT",
+      "google-gemini-key": "AVAILABLE",
+    });
+    expect(await states("signing")).toMatchObject({ "openai-api-key": "AVAILABLE", "google-gemini-key": "AVAILABLE" });
   });
 });

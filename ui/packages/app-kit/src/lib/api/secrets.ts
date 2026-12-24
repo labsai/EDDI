@@ -405,12 +405,15 @@ export type SecretKeyUsage = "agent" | "knowledge-base" | "channel" | "signing";
  * The key names of the shared vault, for whoever builds agents (admin and editor).
  * With `agentId`, a key granted to that agent counts as available.
  */
-export async function listSecretKeys(agentId?: string, usage: SecretKeyUsage = "agent"): Promise<SecretKeyListing> {
+export async function listSecretKeys(agentId?: string, usage: SecretKeyUsage = "agent"): Promise<SecretKeyListing | null> {
   const query = new URLSearchParams({ usage });
   if (agentId) query.set("agentId", agentId);
   const res = await api.authorizedFetch(`${api.getBaseUrl()}/secretstore/keys?${query}`, {
     headers: api.getAuthHeader(),
   });
+  // A refusal is an answer, not a failed load: as data it replaces the names
+  // fetched before, and a later failed refresh cannot bring them back.
+  if (res.status === 403) return null;
   if (!res.ok) {
     await throwVaultError(res, "list vault keys");
   }

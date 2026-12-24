@@ -19,17 +19,21 @@ admin-only secret store. The store answered 403 and the dropdown disappeared wit
   four tests that move the clock now wait for that timer.
 - The permission map has a new `secrets.list` capability, pinned to the endpoint's roles.
 
+- The listing is answered with `Cache-Control: private, no-store`. A refused refresh (403) drops the names the picker had; after
+  any other failed refresh it keeps them. A failed listing is also reported beside a field that already holds a reference.
+
 **Decisions**
 
 - A separate resource instead of a widened method on `IRestSecretStore`, so nothing the store returns can reach an editor by accident.
 - Editors see the names of locked keys, except when workspaces are enforced: there a name can tell one team what another works on.
-- A key without `allowedHosts` counts as locked, because any configuration could send it anywhere. This is advice in the picker; what
+- A key without `allowedHosts` counts as locked, because any configuration could send it anywhere. A signing field is the
+  exception: its secret is never sent anywhere. This is advice in the picker; what
   a hand-typed reference may do is unchanged.
 - Secrets typed into conversations are left out, because their names carry a hash of the user's id. Agents' signing keys are left out
   too, since no reference may resolve them. With workspaces enforced, so are keys that agent setup named after an agent.
 
 **Known limits:** HTTP call configurations have no key picker for anybody, so an editor still types the reference there. A workspace's own
-keys are not listed in the picker; it points to the Workspaces page. Keys stored before `allowedHosts` existed show as locked until an
-administrator limits their hosts.
+keys are not listed in the picker; it points to the Workspaces page. Keys stored before `allowedHosts` existed show as locked, except in signing fields,
+until an administrator limits their hosts.
 
 **Next:** opening the setup wizard to editors, then sending the request to administrators inside EDDI.

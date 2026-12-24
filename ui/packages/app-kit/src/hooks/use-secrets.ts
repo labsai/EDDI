@@ -46,14 +46,17 @@ export function useSecrets(tenantId: string, options: { enabled?: boolean } = {}
   });
 }
 
-/** The vault's key names for someone who builds agents but does not manage the vault. */
+/**
+ * The vault's key names for someone who builds agents but does not manage the
+ * vault. `data` is null when the server says this caller may not have them.
+ */
 export function useSecretKeys(agentId: string | undefined, options: { enabled?: boolean; usage?: SecretKeyUsage } = {}) {
   const usage = options.usage ?? "agent";
   return useQuery({
     queryKey: secretKeys.keys(agentId ?? "", usage),
     queryFn: () => listSecretKeys(agentId, usage),
     enabled: options.enabled ?? true,
-    // A refusal, a missing endpoint or a missing vault will not change on a retry.
+    // A client error, a missing endpoint or a missing vault will not change on a retry.
     retry: (failures, error) =>
       failures < 2 && !(error instanceof SecretsError && error.status !== undefined && (error.status < 500 || error.status === 503)),
   });

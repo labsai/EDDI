@@ -175,6 +175,14 @@ class RestSecretKeysTest {
     }
 
     @Test
+    @DisplayName("what one caller was shown is not kept by a cache for the next")
+    void notCached() throws Exception {
+        stored(key("open", ALL, HOST));
+
+        assertEquals("private, no-store", rest.listKeys(null, null).getHeaderString("Cache-Control"));
+    }
+
+    @Test
     @DisplayName("a blank agent id is not looked up")
     void blankAgent() throws Exception {
         stored(key("open", ALL, HOST));

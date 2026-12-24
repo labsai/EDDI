@@ -932,7 +932,7 @@ All endpoints in this table are under the base path `/secretstore/secrets` and r
 
 | State | Meaning | What an administrator does |
 | --- | --- | --- |
-| `AVAILABLE` | Open to every agent, or granted to the agent in `?agentId=`, and limited to named hosts | Nothing |
+| `AVAILABLE` | Open to every agent, or granted to the agent in `?agentId=`, and limited to named hosts (no host limit is asked of `signing`) | Nothing |
 | `AGENT_NOT_GRANTED` | Granted to other agents only | [Adds the agent](#adding-one-agent-to-a-grant) |
 | `NO_HOST_LIMIT` | May be sent to any host | Sets [`allowedHosts`](#destination-allow-list-allowedhosts) |
 
@@ -946,6 +946,7 @@ What a key is for decides which checks apply, so a client names it in `?usage=`:
 | `signing` | Not checked | Not checked: a signing secret is never sent anywhere |
 
 - It never returns a value, a grant list or a host list. The description comes only with an `AVAILABLE` key.
+- The answer depends on the caller, so it is sent with `Cache-Control: private, no-store`.
 - `agentId` counts only if the caller may edit that agent.
 - With [workspaces](workspaces.md) enforced, a non-administrator gets neither the locked keys, nor keys reserved for other agents under any `usage`, nor the ones agent setup named after an agent (`setup.<agent>.….apiKey`).
 - Never listed: secrets that users typed into a conversation, agents' private signing keys, and a space's own secrets, which its members see on the space endpoints.

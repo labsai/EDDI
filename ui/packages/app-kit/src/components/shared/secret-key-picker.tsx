@@ -923,12 +923,14 @@ export function SecretKeyPicker({
   const authorView = !mayManage || vaultHealth?.forbidden === true;
   const { data: secrets, isLoading: storeLoading } = useSecrets(tenantId, { enabled: !authorView });
   const {
-    data: keyListing,
+    data: keyAnswer,
     isLoading: keysLoading,
     error: keysError,
   } = useSecretKeys(agentId, { enabled: authorView, usage });
-  // A failed refresh keeps the list it had; only a list that never came is a failure.
-  const keysFailed = keysError !== null && !keyListing;
+  // A refusal drops the names; any other failed refresh keeps the list it had.
+  const keysRefused = keyAnswer === null;
+  const keyListing = keyAnswer ?? undefined;
+  const keysFailed = keysRefused || (keysError !== null && !keyListing);
   const ownKeysPossible = authorView && keyListing?.workspacesEnforced === true;
   const secretsLoading = authorView ? keysLoading : storeLoading;
 
@@ -1229,6 +1231,22 @@ export function SecretKeyPicker({
     if (focusWasInPopup) inputRef.current?.focus();
   }, [closePopup]);
 
+  // The key list could not be read. Without this the picker simply was not
+  // there, and nobody could tell why.
+  const keysUnavailableNote = authorView && keysFailed && !readOnly && (
+    <p className="mt-1 text-[11px] text-muted-foreground" data-testid={`${testId}-keys-unavailable`}>
+      {keysError instanceof SecretsError && keysError.code === VAULT_NOT_CONFIGURED
+        ? t("secretPicker.noVault", "No API keys can be stored on this system yet. Ask an administrator to set up the vault.")
+        : keysRefused || (keysError instanceof SecretsError && (keysError.status ?? 500) < 500)
+          ? t("secretPicker.keysUnavailable", {
+              example: "${vault:key-name}",
+              defaultValue:
+                "The list of stored keys is not available to you. Ask an administrator for the key's name and type {{example}}.",
+            })
+          : t("secretPicker.keysLoadFailed", "The stored keys could not be loaded. Reload the page to try again.")}
+    </p>
+  );
+
   // The reason a list never came is written under the field, where the popup
   // would cover it, and the button to close the popup is gone by then.
   const listUnavailable = authorView && keysFailed;
@@ -1401,6 +1419,7 @@ export function SecretKeyPicker({
           {/* Warning if key not found in vault */}
           {!secretsLoading && !currentKeyExists && currentVaultKey && (
             <span
+              data-testid={`${testId}-key-missing`}
               title={t(
                 "secretPicker.keyNotFound",
                 "This key was not found in the vault",
@@ -1449,6 +1468,7 @@ export function SecretKeyPicker({
             </span>
           </p>
         )}
+        {keysUnavailableNote}
       </div>
     );
   }
@@ -1634,21 +1654,7 @@ export function SecretKeyPicker({
         </div>
       )}
 
-      {/* The key list could not be read. Without this the picker simply was not
-          there, and nobody could tell why. */}
-      {authorView && keysFailed && !readOnly && (
-        <p className="mt-1 text-[11px] text-muted-foreground" data-testid={`${testId}-keys-unavailable`}>
-          {keysError instanceof SecretsError && keysError.code === VAULT_NOT_CONFIGURED
-            ? t("secretPicker.noVault", "No API keys can be stored on this system yet. Ask an administrator to set up the vault.")
-            : keysError instanceof SecretsError && (keysError.status ?? 500) < 500
-              ? t("secretPicker.keysUnavailable", {
-                  example: "${vault:key-name}",
-                  defaultValue:
-                    "The list of stored keys is not available to you. Ask an administrator for the key's name and type {{example}}.",
-                })
-              : t("secretPicker.keysLoadFailed", "The stored keys could not be loaded. Reload the page to try again.")}
-        </p>
-      )}
+      {keysUnavailableNote}
 
       {/* Vault suggestion popup */}
       {popupOpen && (

@@ -85,7 +85,9 @@ public class RestSecretKeys implements IRestSecretKeys {
                     .toList();
             // Always true for a confined caller: whether something was left out is
             // itself something they should not learn.
-            return Response.ok(new SecretKeyView.Listing(keys, confined || keys.size() < stored.size(), enforcing)).build();
+            // The answer differs by caller: no cache may hand it to the next one.
+            return Response.ok(new SecretKeyView.Listing(keys, confined || keys.size() < stored.size(), enforcing))
+                    .header("Cache-Control", "private, no-store").build();
         } catch (ISecretProvider.SecretProviderException e) {
             LOGGER.error("Failed to list the vault keys for agent authors", e);
             return Response.status(Response.Status.INTERNAL_SERVER_ERROR).entity(Map.of("error", "Failed to list vault keys")).build();
