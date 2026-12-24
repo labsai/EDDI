@@ -80,6 +80,8 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 public class GraphMailTransport implements MailTransport {
 
     private static final Logger LOGGER = Logger.getLogger(GraphMailTransport.class);
+    private static final String NOT_LISTED = "Email integration %s: not listing mail received before %s (the listing should reach back to %s): "
+            + "the ledger may have forgotten it, and it could run twice. Such mail still in the folder is not processed";
 
     /** Sent on every request: ids survive a move. */
     static final String PREFER_IMMUTABLE_ID = "IdType=\"ImmutableId\"";
@@ -538,7 +540,12 @@ public class GraphMailTransport implements MailTransport {
         private GraphCursor renewed(GraphCursor chain, long endedBefore, Instant asOf) {
             if (!chain.cutShort()) {
                 Instant complete = endedBefore == 0 ? asOf : Instant.ofEpochSecond(endedBefore);
-                long reach = Math.max(complete.minus(RENEWAL_OVERLAP).getEpochSecond(), asOf.minus(known()).getEpochSecond());
+                Instant oldest = asOf.minus(known());
+                if (complete.isBefore(oldest)) {
+                    // The round that ended the pause may have left mail out from before that.
+                    LOGGER.warnf(NOT_LISTED, sanitize(integrationId), oldest, complete);
+                }
+                long reach = Math.max(complete.minus(RENEWAL_OVERLAP).getEpochSecond(), oldest.getEpochSecond());
                 return chain.renewed(Math.max(chain.floor(), reach), asOf);
             }
             long floor = Math.max(chain.floor(), asOf.minus(known()).getEpochSecond());
@@ -561,9 +568,7 @@ public class GraphMailTransport implements MailTransport {
                 return chain;
             }
             Instant oldest = now.minus(known());
-            LOGGER.warnf("Email integration %s: not listing mail received before %s (the delta started at %s): the ledger may have "
-                    + "forgotten it, and it could run twice. Such mail still in the folder is not processed", sanitize(integrationId), oldest,
-                    Instant.ofEpochSecond(chain.floor()));
+            LOGGER.warnf(NOT_LISTED, sanitize(integrationId), oldest, Instant.ofEpochSecond(chain.floor()));
             return chain.floored(oldest.getEpochSecond());
         }
 

@@ -1539,9 +1539,15 @@ public class EmailInboundProcessor {
                         || earlier.state() != State.RECEIVED && earlier.state() != State.CLAIMED && earlier.state() != State.TURN_SUBMITTED) {
                     continue;
                 }
-                var snapshot = conversationService.readConversation(earlier.conversationId(), false, true, List.of());
-                if (snapshot != null && target.getTargetId().equals(snapshot.getAgentId())) {
-                    return true;
+                try {
+                    var snapshot = conversationService.readConversation(earlier.conversationId(), false, true, List.of());
+                    if (snapshot != null && target.getTargetId().equals(snapshot.getAgentId())) {
+                        return true;
+                    }
+                } catch (Exception e) {
+                    // This one does not count; a later one may still be running.
+                    LOGGER.debugf("Email integration %s: the conversation of an approved mail could not be read: %s", sanitize(integrationId),
+                            e.getMessage());
                 }
             }
         } catch (Exception e) {

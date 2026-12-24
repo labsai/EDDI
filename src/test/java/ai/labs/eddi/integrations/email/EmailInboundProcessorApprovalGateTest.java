@@ -522,6 +522,22 @@ class EmailInboundProcessorApprovalGateTest {
     }
 
     @Test
+    @DisplayName("firstContact: an earlier mail whose conversation cannot be read does not hide the approved one that runs")
+    void unreadableConversationDoesNotEndTheCheck() throws Exception {
+        IntegrationContext ctx = context(Map.of(), target(ApprovalPolicy.FIRST_CONTACT));
+        Instant earlier = Instant.now().minus(Duration.ofMinutes(1));
+        for (int i = 0; i < 8; i++) {
+            ledger.put(new LedgerEntry("broken" + i, INTEGRATION, Kind.TRIGGER, Direction.IN, "<broken" + i + "@supplier.com>", "conv-broken",
+                    "imap:INBOX:0:" + (100 + i), "in:broken" + i, "alice@supplier.com", State.TURN_SUBMITTED, 1, null, null, null, null, earlier,
+                    earlier, earlier.plus(Duration.ofDays(30)), EmailApprovalNotes.START_APPROVED, (String) null));
+        }
+        when(conversations.readConversation(eq("conv-broken"), any(), any(), any())).thenThrow(new IllegalStateException("unreadable"));
+        approvedFirstMail(State.TURN_SUBMITTED, EmailApprovalNotes.START_APPROVED);
+
+        assertEquals(Disposition.DEFERRED, processor.process(ctx, EmailTestMail.mail().polled(1), Instant.now()));
+    }
+
+    @Test
     @DisplayName("firstContact: the wait ends after a while, and a first mail nobody approved is not waited for")
     void waitForTheApprovedFirstMailIsBounded() throws Exception {
         IntegrationContext ctx = context(Map.of(), target(ApprovalPolicy.FIRST_CONTACT));

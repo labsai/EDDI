@@ -28,7 +28,11 @@
 - **Graph cursor (review):** the new counters travel inside the `settled` field, so a worker from before them reads the
   cursor and continues its link instead of starting a new delta from a day back.
 - **Old mail after a long pause (review):** a delta listed from its start reaches back only as far as the ledger
-  remembers when its start is older than `eddi.email.ledger-retention`. Older mail is left in the folder, with a WARN.
+  remembers when its start is older than `eddi.email.ledger-retention`. Older mail is left in the folder, with a WARN, also when a
+  delta that had caught up is renewed after such a pause.
+- **A retry that would come after its ledger row expires is a failure now (review)**, recorded and reported to the owners.
+  With a short `eddi.email.ledger-retention` a throttled reply could disappear without a word.
+- **First contact (review):** one earlier mail whose conversation cannot be read no longer hides an approved one that runs.
 - **Retry-After (review)** counts from the failure, not from the start of the attempt.
 - **Known limit:** a build of `main` with send-out but without `UNKNOWN` reads such a send as not sent and drops the
   reply correlation. No release has send-out; the guide says to upgrade every node.

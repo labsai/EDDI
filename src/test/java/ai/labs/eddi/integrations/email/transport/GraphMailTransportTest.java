@@ -26,6 +26,7 @@ import java.security.MessageDigest;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.HexFormat;
@@ -33,6 +34,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.logging.Handler;
+import java.util.logging.Level;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -344,6 +349,39 @@ class GraphMailTransportTest {
             String position = cursor.toMailboxCursor().position();
             assertEquals(6, position.split("\\|", -1).length, position);
             assertEquals(cursor, GraphCursor.parse(cursor.toMailboxCursor()).orElseThrow());
+        }
+
+        @Test
+        void aRenewalAfterAPauseLongerThanTheLedgerRemembersSaysSo() throws Exception {
+            List<String> logged = new ArrayList<>();
+            Handler handler = new Handler() {
+                @Override
+                public void publish(LogRecord record) {
+                    logged.add(String.valueOf(record.getMessage()));
+                }
+
+                @Override
+                public void flush() {
+                }
+
+                @Override
+                public void close() {
+                }
+            };
+            Logger logger = Logger.getLogger(GraphMailTransport.class.getName());
+            Level level = logger.getLevel();
+            logger.setLevel(Level.ALL);
+            logger.addHandler(handler);
+            try {
+                caughtUp(chain(100).atEnd(NOW.minus(10, ChronoUnit.DAYS)).counting(GraphCursor.CHAIN_CAP), Map.of());
+                assertTrue(logged.stream().noneMatch(m -> m.contains("not listing mail received before")), logged.toString());
+
+                caughtUp(chain(100).atEnd(NOW.minus(40, ChronoUnit.DAYS)).counting(GraphCursor.CHAIN_CAP), Map.of());
+                assertEquals(1, logged.stream().filter(m -> m.contains("not listing mail received before")).count(), logged.toString());
+            } finally {
+                logger.removeHandler(handler);
+                logger.setLevel(level);
+            }
         }
 
         private GraphCursor listedFrom(GraphCursor cursor) throws Exception {

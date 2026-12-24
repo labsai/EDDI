@@ -74,10 +74,10 @@ public final class LedgerRetry {
 
     /**
      * After a failed attempt of the claimed {@code row}: {@code onFail} when the
-     * failure is permanent or the row has no attempt left — it is the caller that
-     * ends the row, since what a failure records differs — otherwise the row is
-     * rescheduled after its backoff with {@code error}, and {@code onRetry} runs
-     * when this claim still held it.
+     * failure is permanent, the row has no attempt left or it expires before the
+     * next one — it is the caller that ends the row, since what a failure records
+     * differs — otherwise the row is rescheduled after its backoff with
+     * {@code error}, and {@code onRetry} runs when this claim still held it.
      */
     public void deferOrFail(LedgerEntry row, String error, boolean permanent, Instant now, Runnable onFail, Runnable onRetry) {
         deferOrFail(row, error, permanent, null, now, onFail, onRetry);
@@ -91,9 +91,13 @@ public final class LedgerRetry {
      */
     public void deferOrFail(LedgerEntry row, String error, boolean permanent, Duration retryAfter, Instant now, Runnable onFail,
                             Runnable onRetry) {
-        if (permanent || row.attempts() >= maxAttempts) {
+        Instant next = now.plus(delay(row.attempts(), retryAfter));
+        // An expired row is deleted, and nobody hears of it: with a short retention a
+        // retry that would come too late is a failure now.
+        boolean expiresFirst = row.expiresAt() != null && !next.isBefore(row.expiresAt());
+        if (permanent || row.attempts() >= maxAttempts || expiresFirst) {
             onFail.run();
-        } else if (ledger.reschedule(row.id(), row.claimToken(), now.plus(delay(row.attempts(), retryAfter)), error, now)) {
+        } else if (ledger.reschedule(row.id(), row.claimToken(), next, error, now)) {
             onRetry.run();
         }
     }
