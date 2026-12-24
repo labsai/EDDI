@@ -35,7 +35,7 @@ describe("McpCallsEditor: the server's read-only marks", () => {
     const user = userEvent.setup();
     const onChange = vi.fn();
     renderWithProviders(<McpCallsEditor data={stored} onChange={onChange} />);
-    await user.click(screen.getByRole("button", { name: /Tool Governance/ }));
+    await user.click(screen.getByTestId("mcp-governance-toggle"));
     expect(screen.getByTestId("mcp-trust-tool-hints")).not.toBeChecked();
     await user.click(screen.getByTestId("mcp-trust-tool-hints"));
     expect(onChange).toHaveBeenCalledWith({ ...stored, trustToolHints: true });

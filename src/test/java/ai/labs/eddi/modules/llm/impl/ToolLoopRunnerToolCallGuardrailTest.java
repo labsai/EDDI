@@ -37,6 +37,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyDouble;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -420,6 +421,29 @@ class ToolLoopRunnerToolCallGuardrailTest {
 
             verify(f.calculatorTool, never()).calculate(anyString());
             assertTrue(toolResultsSeen(chatModel).get(0).contains("NOT_EXECUTED"));
+        }
+
+        @Test
+        @DisplayName("a call refused for want of a gate is announced as blocked, never as sent for approval")
+        void refusedCallIsNotAnnouncedAsSentForApproval() throws Exception {
+            var chatModel = model(toolBatch(calc("c1", "acme")), text("I could not."));
+
+            f.run(chatModel, task(entry("regex-filter", "require_approval", "patterns", "acme")), null);
+
+            verify(f.sink, never()).onGuardrailTriggered(anyString(), anyString(), eq("require_approval"), anyString());
+            verify(f.sink).onGuardrailTriggered(eq("regex-filter"), eq("tool_call"), eq("block"), anyString());
+        }
+
+        @Test
+        @DisplayName("a call that does pause is announced as sent for approval, once")
+        void pausedCallIsAnnounced() {
+            var chatModel = model(toolBatch(calc("c1", "acme")));
+
+            assertThrows(ToolApprovalRequiredException.class,
+                    () -> f.run(chatModel, task(entry("regex-filter", "require_approval", "patterns", "acme")), gateExempting(null)));
+
+            verify(f.sink).onGuardrailTriggered(eq("regex-filter"), eq("tool_call"), eq("require_approval"), anyString());
+            verify(f.sink, never()).onGuardrailTriggered(anyString(), anyString(), eq("block"), anyString());
         }
 
         @Test

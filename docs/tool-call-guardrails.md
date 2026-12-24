@@ -155,7 +155,7 @@ An agent cannot remove its own guardrails: an approved call that writes an LLM c
 Every finding is recorded like any other guardrail outcome, with phase `tool_call`:
 
 - an audit record under `audit:guardrail:tool_call:<type>`, with `tool`, `field` and `stage` (`live` or `resume`) next to the usual `phase`, `type`, `action`, `reason`;
-- a `guardrail_triggered` event on the conversation's event stream;
+- a `guardrail_triggered` event on the conversation's event stream. For a `require_approval` finding it is sent once the gate has decided: `require_approval` when the call waits for a human, `block` when it is refused instead (no active gate, a group member's turn, the pause limit);
 - `eddi_guardrail_triggered_total{phase="tool_call"}`;
 - a `tool_call_guardrail` step in the tool trace.
 

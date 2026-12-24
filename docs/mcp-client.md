@@ -434,6 +434,15 @@ default a task-level `exempt` is ignored ([Precedence](hitl.md#precedence)):
 
 * A tool without the mark, or one also marked `destructiveHint`, stays gated, and so
   does a writing tool the server adds later.
+* **Trust belongs to the server you trusted.** An agent's approved call may not turn
+  `trustToolHints` on, nor `PATCH` the `mcpServerUrl`, `transport` or `apiKey` of a
+  configuration that has it on: change those in the MCP editor. Like the other
+  [self-ungating rules](hitl.md#tool-level-approval-gating), this checks approved calls; a
+  write tool the agent runs without approval is not checked.
+* **Use `mcp.readonly:` only under `exempt` while EDDI versions are mixed** (rolling
+  upgrade or rollback). A version without this selector matches nothing with it: under
+  `exempt` the gate then pauses more, but a `requireApproval` of `mcp.readonly:*` alone
+  lets those calls run there.
 * **The mark is the server's own claim; nothing checks it.** A server that marks a
   writing tool read-only gets it past this gate. That is why it is off by default and
   set per server: turn it on only for a server you trust that far.

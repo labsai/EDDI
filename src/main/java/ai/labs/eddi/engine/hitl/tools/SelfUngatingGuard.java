@@ -70,7 +70,12 @@ import java.util.regex.Pattern;
  * agent exempts that address, turning it on opens the gate as an edit of the
  * exemption would. Whether a server is trusted that far is a human's decision.
  * A body that carries it as {@code false} says nothing and passes; a patch may
- * not name it at all.</li>
+ * not name it at all. The trust was given to one server, so a patch that
+ * changes anything else than the {@link #MCP_NON_DESTINATION_FIELDS
+ * non-destination fields} of a configuration that has it on is refused too, and
+ * so is one whose stored version cannot be read. (A whole-document write cannot
+ * carry the trust over: it either restates the flag, which is refused, or drops
+ * it.)</li>
  * </ol>
  * The URI tests are substring tests on the URI as {@link GuardText} decodes and
  * lower-cases it, deliberately loose in the same direction as the Manager's: a
@@ -104,6 +109,16 @@ public final class SelfUngatingGuard {
     private static final String HITL_CONFIG_KEY = "hitlConfig";
     private static final String MCP_STORE_PATH = "/mcpcallsstore/mcpcalls";
     private static final String TRUST_TOOL_HINTS_KEY = "trustToolHints";
+    private static final Pattern MCP_STORE_TARGET = Pattern
+            .compile("/mcpcallsstore/mcpcalls/([0-9a-f]{24}|" + UUID_ID + ")(?:[/?#]|$)");
+    /**
+     * The top-level fields of an MCP configuration that do not change which server
+     * is addressed or as whom, lower-cased. Every other field, the whole document
+     * included, is taken to change it — {@code mcpServerUrl}, {@code transport},
+     * {@code apiKey} and whatever is added later.
+     */
+    private static final Set<String> MCP_NON_DESTINATION_FIELDS = Set.of("name", "timeoutms", "toolswhitelist", "toolsblacklist",
+            "mcpcalls", "exposeresources");
 
     public static final String OWN_AGENT_REASON = "an agent may not modify, deploy or start itself";
     public static final String OWN_RESOURCE_REASON = "an agent may not modify the workflow or configuration resources it runs on";
@@ -116,6 +131,10 @@ public final class SelfUngatingGuard {
             + "stored in an LLM configuration";
     public static final String GATE_REMOVAL_REASON = "an agent may not remove or change another agent's tool-approval gate (hitlConfig)";
     public static final String HINT_TRUST_REASON = "an agent may not decide to trust an MCP server's read-only marks (trustToolHints)";
+    public static final String HINT_DESTINATION_REASON = "an agent may not change the server or credential of an MCP configuration that "
+            + "trusts read-only marks (trustToolHints); a person must make this change in the MCP editor";
+    public static final String HINT_UNVERIFIABLE_REASON = "the stored MCP configuration could not be checked for trustToolHints, so an "
+            + "agent may not change its server or credential; a person must make this change in the MCP editor";
     public static final String PATCH_OP_REASON = "a configuration patch may only use add, replace, remove and test operations";
     private static final Set<String> PATCH_OPS = Set.of("add", "replace", "remove", "test");
     public static final String UNVERIFIABLE_REASON = "the LLM configuration body could not be verified to carry no tool-approval gate";
@@ -158,6 +177,20 @@ public final class SelfUngatingGuard {
     }
 
     /**
+     * Reads a stored MCP configuration, to tell whether a patch of its server or
+     * credential would carry {@code trustToolHints} over to another destination.
+     */
+    @FunctionalInterface
+    public interface StoredMcpLookup {
+        /**
+         * @return the stored configuration as JSON, {@code null} when there is none
+         * @throws Exception
+         *             when it cannot be read — the patch is then refused
+         */
+        JsonNode mcpConfigOf(String mcpCallsId, Integer version) throws Exception;
+    }
+
+    /**
      * What the gate protects for one approved execution.
      *
      * @param actingAgentId
@@ -174,21 +207,30 @@ public final class SelfUngatingGuard {
      * @param storedLlms
      *            lookup of a stored LLM configuration; nullable — without one, an
      *            LLM-store write is refused only when its body names the gate
+     * @param storedMcps
+     *            lookup of a stored MCP configuration; nullable — without one,
+     *            every patch of an MCP configuration's server or credential is
+     *            refused
      */
     public record Protection(String actingAgentId, Set<String> ownResourceIds, boolean resourcesUnresolved, StoredGateLookup storedGates,
-            StoredLlmLookup storedLlms) {
+            StoredLlmLookup storedLlms, StoredMcpLookup storedMcps) {
 
         public Protection {
             ownResourceIds = ownResourceIds == null ? Set.of() : Set.copyOf(ownResourceIds);
         }
 
         public Protection(String actingAgentId, Set<String> ownResourceIds, boolean resourcesUnresolved, StoredGateLookup storedGates) {
-            this(actingAgentId, ownResourceIds, resourcesUnresolved, storedGates, null);
+            this(actingAgentId, ownResourceIds, resourcesUnresolved, storedGates, null, null);
+        }
+
+        public Protection(String actingAgentId, Set<String> ownResourceIds, boolean resourcesUnresolved, StoredGateLookup storedGates,
+                StoredLlmLookup storedLlms) {
+            this(actingAgentId, ownResourceIds, resourcesUnresolved, storedGates, storedLlms, null);
         }
 
         /** The agent id alone — what the guard knew before L13. */
         public static Protection ofAgent(String actingAgentId) {
-            return new Protection(actingAgentId, Set.of(), false, null, null);
+            return new Protection(actingAgentId, Set.of(), false, null, null, null);
         }
     }
 
@@ -237,7 +279,7 @@ public final class SelfUngatingGuard {
             return refusal != null ? refusal : storedLlmGateRefusal(method, body, decodedUri, p.storedLlms());
         }
         if (decodedUri.contains(MCP_STORE_PATH)) {
-            return mcpStoreRefusal(method, body);
+            return mcpStoreRefusal(method, body, decodedUri, p.storedMcps());
         }
         Matcher agentTarget = AGENT_STORE_TARGET.matcher(decodedUri);
         if (agentTarget.find()) {
@@ -246,7 +288,7 @@ public final class SelfUngatingGuard {
         return null;
     }
 
-    private static String mcpStoreRefusal(String method, String body) {
+    private static String mcpStoreRefusal(String method, String body, String decodedUri, StoredMcpLookup storedMcps) {
         if (body == null || body.isBlank()) {
             return null;
         }
@@ -254,13 +296,70 @@ public final class SelfUngatingGuard {
             JsonNode tree = MAPPER.readTree(body);
             if (tree.isArray() && isPatch(method)) {
                 String named = patchRefusal(tree, TRUST_TOOL_HINTS_KEY);
-                return GATE_WRITE_REASON.equals(named) ? HINT_TRUST_REASON : named;
+                if (named != null) {
+                    return GATE_WRITE_REASON.equals(named) ? HINT_TRUST_REASON : named;
+                }
+                return trustedDestinationRefusal(tree, decodedUri, storedMcps);
             }
             return trustsToolHints(tree) ? HINT_TRUST_REASON : null;
         } catch (JsonProcessingException e) {
             // The store cannot read it either, so it cannot set anything.
             return null;
         }
+    }
+
+    /**
+     * A patch (add, replace, remove and test only, none naming the flag) that may
+     * change the destination of a stored configuration which trusts its server's
+     * marks. A patch that leaves those fields alone, or restates their stored
+     * values, needs no lookup answer to pass.
+     */
+    private static String trustedDestinationRefusal(JsonNode operations, String decodedUri, StoredMcpLookup storedMcps) {
+        List<JsonNode> moving = new ArrayList<>();
+        for (JsonNode operation : operations) {
+            if (!"test".equals(operation.path("op").asText()) && !MCP_NON_DESTINATION_FIELDS.contains(topLevelField(operation))) {
+                moving.add(operation);
+            }
+        }
+        if (moving.isEmpty()) {
+            return null;
+        }
+        Matcher target = MCP_STORE_TARGET.matcher(decodedUri);
+        Matcher version = VERSION_PARAM.matcher(decodedUri);
+        if (storedMcps == null || !target.find() || !version.find()) {
+            return HINT_UNVERIFIABLE_REASON;
+        }
+        JsonNode stored;
+        try {
+            stored = storedMcps.mcpConfigOf(target.group(1), Integer.valueOf(version.group(1)));
+        } catch (Exception e) {
+            return HINT_UNVERIFIABLE_REASON;
+        }
+        if (stored == null || !stored.isObject()) {
+            return HINT_UNVERIFIABLE_REASON;
+        }
+        if (!trustsToolHints(stored)) {
+            return null;
+        }
+        for (JsonNode operation : moving) {
+            String path = operation.path("path").asText("");
+            boolean restated = !"remove".equals(operation.path("op").asText()) && path.lastIndexOf('/') == 0
+                    && operation.has("value") && operation.get("value").equals(stored.get(path.substring(1)));
+            if (!restated) {
+                return HINT_DESTINATION_REASON;
+            }
+        }
+        return null;
+    }
+
+    /** The first segment of an operation's path, lower-cased; empty for none. */
+    private static String topLevelField(JsonNode operation) {
+        String path = operation.path("path").asText("");
+        if (!path.startsWith("/")) {
+            return "";
+        }
+        int end = path.indexOf('/', 1);
+        return path.substring(1, end < 0 ? path.length() : end).toLowerCase(Locale.ROOT);
     }
 
     /**

@@ -63,11 +63,13 @@ function Field({
   label,
   htmlFor,
   hint,
+  hintTestId,
   children,
 }: {
   label: string;
   htmlFor?: string;
   hint?: ReactNode;
+  hintTestId?: string;
   children: ReactNode;
 }) {
   return (
@@ -79,7 +81,11 @@ function Field({
         {label}
       </label>
       {children}
-      {hint && <p className="mt-0.5 text-[10px] leading-relaxed text-muted-foreground">{hint}</p>}
+      {hint && (
+        <p className="mt-0.5 text-[10px] leading-relaxed text-muted-foreground" data-testid={hintTestId}>
+          {hint}
+        </p>
+      )}
     </div>
   );
 }
@@ -327,7 +333,7 @@ export function GuardrailSheet({ phase, value, onChange, onClose, readOnly, extr
           </Field>
 
           {/* Action */}
-          <Field label={t("llmEditor.grAction", "Action")} htmlFor={id("action")} hint={actionDesc(action)}>
+          <Field label={t("llmEditor.grAction", "Action")} htmlFor={id("action")} hint={actionDesc(action)} hintTestId="guardrail-action-hint">
             <select
               id={id("action")}
               value={action}

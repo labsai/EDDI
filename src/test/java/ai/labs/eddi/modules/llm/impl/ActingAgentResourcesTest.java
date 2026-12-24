@@ -7,10 +7,12 @@ package ai.labs.eddi.modules.llm.impl;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
 import ai.labs.eddi.configs.hitl.model.ToolApprovalsConfig;
+import ai.labs.eddi.configs.mcpcalls.model.McpCallsConfiguration;
 import ai.labs.eddi.configs.workflows.IWorkflowStore;
 import ai.labs.eddi.configs.workflows.model.WorkflowConfiguration;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.hitl.tools.SelfUngatingGuard;
+import ai.labs.eddi.engine.runtime.client.configuration.IResourceClientLibrary;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -167,6 +169,23 @@ class ActingAgentResourcesTest {
 
         assertEquals("http:*", lookup.hitlConfigOf(other).get("toolApprovals").get("requireApproval").get(0).asText());
         assertNull(lookup.hitlConfigOf(ungated));
+    }
+
+    @Test
+    @DisplayName("the stored MCP configuration is read for a patch of its server: trust given to it does not move")
+    void storedMcpLookup() throws Exception {
+        var library = mock(IResourceClientLibrary.class);
+        var stored = new McpCallsConfiguration();
+        stored.setMcpServerUrl("https://trusted.example/mcp");
+        stored.setTrustToolHints(true);
+        when(library.getResource(eq(URI.create("eddi://ai.labs.mcpcalls/mcpcallsstore/mcpcalls/" + LLM + "?version=2")),
+                eq(McpCallsConfiguration.class))).thenReturn(stored);
+
+        var protection = ActingAgentResources.resolve(mock(IAgentStore.class), mock(IWorkflowStore.class), library, null, null);
+
+        assertEquals(SelfUngatingGuard.HINT_DESTINATION_REASON,
+                SelfUngatingGuard.refusal("PATCH", "https://eddi/mcpcallsstore/mcpcalls/" + LLM + "?version=2",
+                        "[{\"op\":\"replace\",\"path\":\"/mcpServerUrl\",\"value\":\"https://other.example/mcp\"}]", protection));
     }
 
     @Test

@@ -87,6 +87,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.DoubleSupplier;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
@@ -848,8 +849,17 @@ class ToolLoopRunner {
                                 // transcript); the resumed loop offers the reply tool again.
                                 AnswerTool.count(AnswerTool.OUTCOME_DISCARDED);
                             }
+                            if (argumentScreen != null) {
+                                toolCallGuardrails.announceApprovals(task, memory, argumentScreen,
+                                        gateResult.gated().stream().map(ToolExecutionRequest::id).collect(Collectors.toSet()));
+                            }
                             throw pause;
                         }
+                    }
+
+                    // No pause: a call a guardrail wanted a human for was refused.
+                    if (argumentScreen != null) {
+                        toolCallGuardrails.announceApprovals(task, memory, argumentScreen, Set.of());
                     }
 
                     // Execute the allowed calls (was: aiMessage.toolExecutionRequests()).

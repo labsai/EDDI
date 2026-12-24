@@ -1213,6 +1213,7 @@ export function McpCallsEditor({
       {/* Tool Governance */}
       <McpSection
         label={t("mcpcallsEditor.toolGovernance", "Tool Governance")}
+        toggleTestId="mcp-governance-toggle"
         icon={ShieldCheck}
         defaultOpen={
           (data.toolsWhitelist?.length ?? 0) > 0 ||

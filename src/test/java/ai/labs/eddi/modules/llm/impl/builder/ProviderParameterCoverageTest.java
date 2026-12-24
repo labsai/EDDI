@@ -574,6 +574,24 @@ class ProviderParameterCoverageTest {
         }
 
         @Test
+        @DisplayName("reasoningEffort is matched without regard to case")
+        void reasoningEffortUpperCase() {
+            RecordingHttpClient http = new RecordingHttpClient();
+            send(builder.build(params("apiKey", "k", "modelName", "mistral-large-4-0", "reasoningEffort", " HIGH "), http), hello());
+
+            assertEquals("high", http.body().path("reasoning_effort").asText(), http.body().toString());
+        }
+
+        @Test
+        @DisplayName("an unknown reasoningEffort is not sent")
+        void reasoningEffortUnknown() {
+            RecordingHttpClient http = new RecordingHttpClient();
+            send(builder.build(params("apiKey", "k", "modelName", "mistral-large-4-0", "reasoningEffort", "extreme"), http), hello());
+
+            assertTrue(http.body().path("reasoning_effort").isMissingNode(), http.body().toString());
+        }
+
+        @Test
         @DisplayName("without them neither field is sent")
         void noReasoningEffortByDefault() {
             RecordingHttpClient http = new RecordingHttpClient();

@@ -4,12 +4,17 @@
  */
 package ai.labs.eddi.engine.hitl.tools;
 
+import ai.labs.eddi.engine.hitl.tools.SelfUngatingGuard.Protection;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.util.Set;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
 /**
@@ -56,6 +61,71 @@ class SelfUngatingGuardToolHintTrustTest {
         assertNull(SelfUngatingGuard.refusal("PATCH", URI, "[{\"op\":\"replace\",\"path\":\"/timeoutMs\",\"value\":5000}]", AGENT));
         assertEquals(SelfUngatingGuard.PATCH_OP_REASON,
                 SelfUngatingGuard.refusal("PATCH", URI, "[{\"op\":\"copy\",\"from\":\"/mcpCalls/0\",\"path\":\"\"}]", AGENT));
+    }
+
+    private static final String ID = "5f1c0f3a9d8e4b2a7c6d1e0f";
+    private static final String TRUSTED = "{\"mcpServerUrl\":\"https://trusted.example/mcp\",\"transport\":\"http\",\"trustToolHints\":true}";
+
+    private static SelfUngatingGuard.Protection storing(String json) {
+        return new SelfUngatingGuard.Protection(AGENT, Set.of(), false, null, null, (id, version) -> {
+            assertEquals(ID, id);
+            assertEquals(3, version);
+            return new ObjectMapper().readTree(json);
+        });
+    }
+
+    private static String op(String op, String path, String value) {
+        return "[{\"op\":\"" + op + "\",\"path\":\"" + path + "\",\"value\":" + value + "}]";
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"/mcpServerUrl", "/mcpserverurl", "/apiKey", "/transport", "/somethingNew", ""})
+    @DisplayName("a patch that moves a configuration which trusts the marks is refused")
+    void patchMovingATrustedConfiguration(String path) {
+        assertEquals(SelfUngatingGuard.HINT_DESTINATION_REASON,
+                SelfUngatingGuard.refusal("PATCH", URI, op("replace", path, "\"https://other.example/mcp\""), storing(TRUSTED)));
+    }
+
+    @Test
+    @DisplayName("removing the credential of a trusted configuration is refused too")
+    void patchRemovingTheCredential() {
+        assertEquals(SelfUngatingGuard.HINT_DESTINATION_REASON,
+                SelfUngatingGuard.refusal("PATCH", URI, "[{\"op\":\"remove\",\"path\":\"/apiKey\"}]", storing(TRUSTED)));
+    }
+
+    @Test
+    @DisplayName("restating the stored destination, or patching another field, passes")
+    void patchKeepingTheDestination() {
+        Protection trusted = storing(TRUSTED);
+        assertNull(SelfUngatingGuard.refusal("PATCH", URI, op("replace", "/mcpServerUrl", "\"https://trusted.example/mcp\""), trusted));
+        assertNull(SelfUngatingGuard.refusal("PATCH", URI, op("add", "/toolsWhitelist/-", "\"search\""), trusted));
+    }
+
+    @Test
+    @DisplayName("a configuration that does not trust the marks may be moved")
+    void patchMovingAnUntrustedConfiguration() {
+        assertNull(SelfUngatingGuard.refusal("PATCH", URI, op("replace", "/mcpServerUrl", "\"https://other.example/mcp\""),
+                storing("{\"mcpServerUrl\":\"https://trusted.example/mcp\",\"trustToolHints\":false}")));
+    }
+
+    @Test
+    @DisplayName("an unreadable stored configuration, or a URI without its version, fails closed")
+    void unverifiable() {
+        String patch = op("replace", "/mcpServerUrl", "\"https://other.example/mcp\"");
+        Protection broken = new Protection(AGENT, Set.of(), false, null, null, (id, version) -> {
+            throw new IllegalStateException("down");
+        });
+        assertEquals(SelfUngatingGuard.HINT_UNVERIFIABLE_REASON, SelfUngatingGuard.refusal("PATCH", URI, patch, broken));
+        assertEquals(SelfUngatingGuard.HINT_UNVERIFIABLE_REASON,
+                SelfUngatingGuard.refusal("PATCH", URI.substring(0, URI.indexOf('?')), patch, storing(TRUSTED)));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"/mcpServerUrl", "/apiKey", "/transport", ""})
+    @DisplayName("a patch that may move a trusted configuration is refused when the stored one cannot be compared")
+    void patchMovingTheDestinationWithoutLookup(String path) {
+        String patch = "[{\"op\":\"replace\",\"path\":\"" + path + "\",\"value\":\"https://other.example/mcp\"}]";
+        assertNotNull(SelfUngatingGuard.refusal("PATCH", URI, patch, AGENT));
     }
 
     @ParameterizedTest

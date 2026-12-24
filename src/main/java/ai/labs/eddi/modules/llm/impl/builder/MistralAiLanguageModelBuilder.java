@@ -21,6 +21,7 @@ import java.util.Set;
 
 import static ai.labs.eddi.modules.llm.impl.builder.ModelParameterValues.booleanOrNull;
 import static ai.labs.eddi.modules.llm.impl.builder.ModelParameterValues.doubleValue;
+import static ai.labs.eddi.modules.llm.impl.builder.ModelParameterValues.enumValue;
 import static ai.labs.eddi.modules.llm.impl.builder.ModelParameterValues.intValue;
 import static ai.labs.eddi.modules.llm.impl.builder.ModelParameterValues.longValue;
 import static ai.labs.eddi.modules.llm.impl.builder.ModelParameterValues.objectMap;
@@ -68,6 +69,12 @@ public class MistralAiLanguageModelBuilder implements ILanguageModelBuilder {
     static final String KEY_SEND_THINKING = "sendThinking";
     static final String KEY_CUSTOM_HEADERS = "customHeaders";
     static final String KEY_REASONING_EFFORT = "reasoningEffort";
+    /**
+     * Mistral's {@code reasoning_effort} values
+     * (https://docs.mistral.ai/api/endpoint/chat), as the model-parameters catalog
+     * lists them. Which of them a model accepts differs.
+     */
+    private static final List<String> REASONING_EFFORT_VALUES = List.of("none", "minimal", "low", "medium", "high", "xhigh", "max");
     static final String KEY_CUSTOM_PARAMETERS = "customParameters";
 
     @Override
@@ -113,7 +120,7 @@ public class MistralAiLanguageModelBuilder implements ILanguageModelBuilder {
                 stringList(p, KEY_STOP_SEQUENCES), doubleValue(p, KEY_FREQUENCY_PENALTY), doubleValue(p, KEY_PRESENCE_PENALTY),
                 booleanOrNull(p, KEY_STRICT_JSON_SCHEMA), booleanOrNull(p, KEY_RETURN_THINKING), booleanOrNull(p, KEY_SEND_THINKING),
                 longValue(p, KEY_TIMEOUT), booleanOrNull(p, KEY_LOG_REQUESTS), booleanOrNull(p, KEY_LOG_RESPONSES),
-                stringMap(p, KEY_CUSTOM_HEADERS), stringValue(p, KEY_REASONING_EFFORT), objectMap(p, KEY_CUSTOM_PARAMETERS));
+                stringMap(p, KEY_CUSTOM_HEADERS), enumValue(p, KEY_REASONING_EFFORT, REASONING_EFFORT_VALUES), objectMap(p, KEY_CUSTOM_PARAMETERS));
     }
 
     /**

@@ -113,7 +113,7 @@ describe("TaskToolCallGuardrailsSection", () => {
     fireEvent.click(screen.getByTestId("tool-call-guardrail-edit-0"));
     fireEvent.change(screen.getByTestId("guardrail-action"), { target: { value: "require_approval" } });
     expect(last(spy).toolCallGuardrails).toEqual([{ type: "expression", tools: ["mcp:pay"], action: "require_approval" }]);
-    expect(screen.getByText(/waits for a human, even if tool approvals exempt it/)).toBeInTheDocument();
+    expect(screen.getByTestId("guardrail-action-hint")).toHaveTextContent(/waits for a human, even if tool approvals exempt it/);
     expect(screen.queryByTestId("guardrail-fail-open-approval-warning")).toBeNull();
     fireEvent.change(screen.getByTestId("guardrail-fail-mode"), { target: { value: "open" } });
     expect(screen.getByTestId("guardrail-fail-open-approval-warning")).toBeInTheDocument();
