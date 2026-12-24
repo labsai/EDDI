@@ -64,6 +64,18 @@ import javax.sql.DataSource;
  * pool lends the same dead connection again and again: being used, it is never
  * idle long enough to be reaped, and every search, insert and delete on that
  * login fails although the server is back.
+ * <p>
+ * <b>A borrow ends.</b> Each check is bounded by
+ * {@link #VALIDATION_TIMEOUT_SECONDS}, and a borrow stops replacing connections
+ * that fail it once {@link #VALIDATION_BUDGET} has passed since it began: the
+ * caller then gets an {@code SQLException}, never an unchecked connection. That
+ * takes about a minute at most (the budget, one check that began within it, and
+ * one more {@link #ACQUISITION_TIMEOUT} to open the connection in hand), longer
+ * only if the borrow also had to wait for a free connection first. A login is
+ * limited to the same {@link #ACQUISITION_TIMEOUT}. The one query with which
+ * the pool reads the default isolation level on its first connection has no
+ * limit of its own: a server that answers the login and never that query still
+ * holds the borrower.
  */
 final class PgVectorConnectionPools {
 
@@ -86,10 +98,25 @@ final class PgVectorConnectionPools {
     /**
      * How long the check of a borrowed connection waits for the server. A server
      * that vanished without closing its connections does not answer at all, and a
-     * borrower may then check every idle connection of the pool in turn, so this
-     * times {@code maxSize} (10 by default) adds to {@link #ACQUISITION_TIMEOUT}.
+     * borrower may then check every idle connection of the pool in turn: this times
+     * {@code maxSize}, 20 seconds with the default of 10, within
+     * {@link #VALIDATION_BUDGET}.
      */
     static final int VALIDATION_TIMEOUT_SECONDS = 2;
+
+    /**
+     * How long one borrow may go on replacing connections that fail the check. The
+     * pool has no limit of its own: it takes or opens another connection after each
+     * failure, with a new {@link #ACQUISITION_TIMEOUT} each time, so a server that
+     * accepts logins but answers the check too slowly would keep the caller, and
+     * the pool's read lock, for ever.
+     */
+    static final Duration VALIDATION_BUDGET = Duration.ofSeconds(30);
+
+    /** The borrow in progress on this thread, for {@link #check}. */
+    private static final ScopedValue<Borrow> BORROW = ScopedValue.newInstance();
+
+    private static final ConnectionValidator DEFAULT_CHECK = ConnectionValidator.defaultValidatorWithTimeout(VALIDATION_TIMEOUT_SECONDS);
 
     private static final ExceptionSorter CONNECTION_FAILURES = new PostgreSQLExceptionSorter();
 
@@ -99,6 +126,18 @@ final class PgVectorConnectionPools {
         @Override
         public String toString() {
             return "Login[" + host + ":" + port + "/" + database + ", user=" + user + "]";
+        }
+    }
+
+    /** One call of {@link #connection}; used by the borrowing thread only. */
+    private static final class Borrow {
+        /** {@link System#nanoTime} after which no more connections are checked. */
+        final long deadline;
+        boolean checked;
+        boolean gaveUp;
+
+        Borrow(Duration budget) {
+            this.deadline = System.nanoTime() + budget.toNanos();
         }
     }
 
@@ -129,13 +168,25 @@ final class PgVectorConnectionPools {
 
     private final Cache<String, Pooled> pools;
 
+    private final Duration validationBudget;
+
     PgVectorConnectionPools() {
         this(PgVectorConnectionPools::create);
     }
 
+    /** For tests: real pools with a shorter {@link #VALIDATION_BUDGET}. */
+    PgVectorConnectionPools(Duration validationBudget) {
+        this(PgVectorConnectionPools::create, validationBudget);
+    }
+
     /** For tests: {@code factory} opens a pool for a login. */
     PgVectorConnectionPools(Function<Login, AgroalDataSource> factory) {
+        this(factory, VALIDATION_BUDGET);
+    }
+
+    private PgVectorConnectionPools(Function<Login, AgroalDataSource> factory, Duration validationBudget) {
         this.factory = factory;
+        this.validationBudget = validationBudget;
         this.pools = Caffeine.newBuilder()
                 .maximumSize(MAX_POOLS)
                 .executor(Runnable::run)
@@ -180,6 +231,7 @@ final class PgVectorConnectionPools {
      */
     Connection connection(String key, Login login) throws SQLException {
         closeIdleRetired();
+        Borrow borrow = new Borrow(validationBudget);
         for (int attempt = 0; attempt < 2; attempt++) {
             // pool() may evict, and so run the removal listener, which takes a write lock:
             // it must stay outside the read lock below
@@ -187,13 +239,44 @@ final class PgVectorConnectionPools {
             pool.lock.readLock().lock();
             try {
                 if (!pool.closed) {
-                    return pool.dataSource.getConnection();
+                    return borrow(pool.dataSource, borrow, login);
                 }
             } finally {
                 pool.lock.readLock().unlock();
             }
         }
         throw new SQLException("The pgvector connection pool for " + login + " was closed concurrently with the borrow; try again.");
+    }
+
+    private static Connection borrow(AgroalDataSource dataSource, Borrow borrow, Login login) throws SQLException {
+        Connection connection = ScopedValue.where(BORROW, borrow).call(() -> dataSource.getConnection());
+        if (!borrow.gaveUp) {
+            return connection;
+        }
+        // Not checked, so not lent: back to the pool, which checks it on its next
+        // borrow
+        connection.close();
+        throw new SQLException("No usable connection for " + login + ": the connections kept failing the check", "08001");
+    }
+
+    /**
+     * The check the pool runs on each connection it is about to lend. A pool that
+     * is told "dead" takes or opens another one and asks again, with no limit, and
+     * treats an exception from here the same way. So once the borrow has spent its
+     * budget, "usable" is the one answer that ends it; {@link #borrow} then turns
+     * the connection away. The first check of a borrow always runs, however long
+     * the borrow waited for a connection.
+     */
+    private static boolean check(Connection connection) {
+        Borrow borrow = BORROW.isBound() ? BORROW.get() : null;
+        if (borrow != null) {
+            if (borrow.checked && System.nanoTime() - borrow.deadline >= 0) {
+                borrow.gaveUp = true;
+                return true;
+            }
+            borrow.checked = true;
+        }
+        return DEFAULT_CHECK.isValid(connection);
     }
 
     private Pooled pool(String key, Login login) {
@@ -317,7 +400,7 @@ final class PgVectorConnectionPools {
         return "jdbc:postgresql://" + h + ":" + port + "/" + URLEncoder.encode(database, StandardCharsets.UTF_8);
     }
 
-    private static AgroalDataSource create(Login login) {
+    static AgroalDataSource create(Login login) {
         var configuration = new AgroalDataSourceConfigurationSupplier()
                 // activeCount() tells an evicted pool with borrowed connections from an idle
                 // one
@@ -329,7 +412,7 @@ final class PgVectorConnectionPools {
                         .acquisitionTimeout(ACQUISITION_TIMEOUT)
                         .reapTimeout(REAP_TIMEOUT)
                         .maxLifetime(MAX_LIFETIME)
-                        .connectionValidator(ConnectionValidator.defaultValidatorWithTimeout(VALIDATION_TIMEOUT_SECONDS))
+                        .connectionValidator(PgVectorConnectionPools::check)
                         .validateOnBorrow(true)
                         // One that dies while it is borrowed is discarded, not returned
                         .exceptionSorter(PgVectorConnectionPools::endsConnection)
@@ -339,6 +422,9 @@ final class PgVectorConnectionPools {
                                 .principal(new NamePrincipal(login.user()))
                                 .credential(new SimplePassword(login.password()))
                                 .jdbcProperty("ApplicationName", "EDDI pgvector")
+                                // the driver otherwise waits for ever for a server that takes the
+                                // TCP connection and never answers the login
+                                .jdbcProperty("loginTimeout", Long.toString(ACQUISITION_TIMEOUT.toSeconds()))
                                 .autoCommit(true)));
         try {
             return AgroalDataSource.from(configuration);

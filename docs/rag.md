@@ -3135,7 +3135,11 @@ millions of chunks:
   insert and delete. A pool opens at most `eddi.rag.pgvector.pool.max-size` connections (default
   `10`, see the [configuration reference](configuration-reference.md#knowledge-bases-rag)) and closes
   idle ones after two minutes. Each connection is checked when it is borrowed, so after a PostgreSQL
-  restart or failover the next search opens new ones instead of failing on the old.
+  restart or failover the next search opens new ones instead of failing on the old. The check waits at
+  most 2 seconds. If the server accepts logins but connections keep failing it, a search stops replacing
+  them after 30 seconds and fails, usually within a minute. The same happens to a pool of more than 15
+  connections whose server vanished without closing them: the first searches fail while dead ones are
+  discarded.
 
 | Parameter | Default | Meaning |
 |---|---|---|

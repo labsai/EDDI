@@ -334,7 +334,7 @@ class LlmFailureClassifierTest {
             // a POST, as every model call is: the client itself repeats a GET that got no
             // answer
             HttpRequest request = HttpRequest
-                    .newBuilder(URI.create("http://" + server.getInetAddress().getHostAddress() + ":" + server.getLocalPort() + "/"))
+                    .newBuilder(new URI("http", null, server.getInetAddress().getHostAddress(), server.getLocalPort(), "/", null, null))
                     .timeout(Duration.ofSeconds(20)).POST(HttpRequest.BodyPublishers.noBody()).build();
 
             IOException failure = assertThrows(IOException.class, () -> client.send(request, HttpResponse.BodyHandlers.ofString()));

@@ -55,6 +55,17 @@ class PgVectorConnectionPoolsTest {
         assertFalse(PgVectorConnectionPools.endsConnection(new SQLException("x")));
     }
 
+    @Test
+    @DisplayName("a login is limited: the driver alone would wait for ever for a server that never answers it")
+    void loginIsLimited() {
+        try (AgroalDataSource pool = PgVectorConnectionPools
+                .create(new PgVectorConnectionPools.Login("localhost", 5432, "db", "user", "secret", 1))) {
+            var factory = pool.getConfiguration().connectionPoolConfiguration().connectionFactoryConfiguration();
+
+            assertEquals("30", factory.jdbcProperties().getProperty("loginTimeout"));
+        }
+    }
+
     /**
      * A fake pool: refuses to lend once closed, and reports a settable borrow
      * count.
