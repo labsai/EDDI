@@ -132,6 +132,28 @@ class TeamHandoffToolsProvider implements ToolSourceProvider {
     private record CallKey(String callId, String arguments) {
     }
 
+    /**
+     * Pins the files of a call, and says why files approved earlier can no longer
+     * move.
+     *
+     * @param offer
+     *            {@code null} when no target may take files this turn
+     */
+    private record FilesResolver(FilesOffer offer, TeamHandoffFiles files, List<HandoffTarget> targets) implements ToolRequestResolver {
+
+        @Override
+        public ResolvedRequest resolve(ToolExecutionRequest request) {
+            return offer == null ? null : resolveFiles(offer, request);
+        }
+
+        @Override
+        public String refusalReason(ToolExecutionRequest request) {
+            HandoffTarget target = HandoffPolicies.findTarget(targets, aliasOf(request.arguments()));
+            String refusal = target == null || files.spaceFor(target).isPresent() ? null : files.refusalFor(target);
+            return refusal == null ? null : "no file can go to that team now, so nothing was handed off: " + refusal;
+        }
+    }
+
     TeamHandoffToolsProvider(LiveDiscussionRegistry liveDiscussionRegistry, IAgentGroupStore groupStore, TeamHandoffService service) {
         this(liveDiscussionRegistry, groupStore, service, null);
     }
@@ -176,10 +198,11 @@ class TeamHandoffToolsProvider implements ToolSourceProvider {
         if (toolContext.files() != null && toolContext.files().offered()) {
             filesOffer = new FilesOffer(toolContext.files(), toolContext.targets(), new ConcurrentHashMap<>());
         }
-        FilesOffer offer = filesOffer;
-        Map<String, ToolRequestResolver> resolvers = offer == null
+        // Also when no target may take files now: a call approved while one could is
+        // told what changed.
+        Map<String, ToolRequestResolver> resolvers = toolContext.files() == null
                 ? Map.of()
-                : Map.of(TeamHandoffTool.TOOL_NAME, request -> resolveFiles(offer, request));
+                : Map.of(TeamHandoffTool.TOOL_NAME, new FilesResolver(filesOffer, toolContext.files(), toolContext.targets()));
         return new ToolContribution(List.of(tool.specification()), Map.of(TeamHandoffTool.TOOL_NAME, tool.executor()),
                 Map.of(TeamHandoffTool.TOOL_NAME, TeamHandoffTool.SOURCE_TAG), Map.of(), List.of(),
                 Map.of(TeamHandoffTool.TOOL_NAME, TeamHandoffTool.TOOL_NAME), resolvers);

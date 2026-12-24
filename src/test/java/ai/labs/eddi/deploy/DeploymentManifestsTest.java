@@ -3209,6 +3209,15 @@ class DeploymentManifestsTest {
             String ingress = read(HELM_TEMPLATES.resolve("ingress.yaml"));
             assertTrue(ingress.contains("nginx.ingress.kubernetes.io/proxy-read-timeout"), "SSE needs a read timeout above 60 s");
             assertTrue(ingress.contains("nginx.ingress.kubernetes.io/proxy-buffering\" \"off\""), "SSE must not be buffered");
+            Matcher bodyLimit = Pattern.compile("(?m)^quarkus\\.http\\.limits\\.max-body-size=(\\d+)M$")
+                    .matcher(read(Path.of("src/main/resources/application.properties")));
+            assertTrue(bodyLimit.find(), "quarkus.http.limits.max-body-size is given in M");
+            long bodyLimitBytes = Long.parseLong(bodyLimit.group(1)) * 1024 * 1024;
+            assertEquals(bodyLimitBytes, chartValues().path("ingress").path("proxyBodySize").asLong(),
+                    "the controller's 1 MB default refuses uploads EDDI accepts; the Ingress must allow EDDI's own body limit");
+            assertTrue(ingress.contains("(dig \"proxyBodySize\" " + bodyLimitBytes + " .Values.ingress)"),
+                    "a release that reuses values without the key gets the same limit");
+            assertFalse(ingress.contains("merge "), "merge takes an annotation of 0 or \"\" for unset and overrides the operator's");
             assertTrue(ingress.contains("path: /mcp") && ingress.contains("upstream-hash-by"), "/mcp needs client affinity");
             assertTrue(chartValues().path("autoscaling").path("targetMemoryUtilizationPercentage").isNull(),
                     "a JVM's memory never shrinks back: a memory target ratchets the HPA to maxReplicas");
@@ -3656,9 +3665,11 @@ class DeploymentManifestsTest {
             assertTrue(helpers.contains("9223372036853727231 }}{{ fail "), "a size the 1 MiB of framing would overflow must fail");
             assertTrue(helpers.contains("(ne $v (printf \"%d\" $bytes))") && helpers.contains("(ne $v (float64 $bytes))"),
                     "a number int64 cannot hold, or a fraction, must fail instead of rendering another size");
-            assertGuarded(stripGoComments(read(HELM_TEMPLATES.resolve("ingress.yaml"))), "{{- if include \"eddi.largeUploadBytes\" . }}",
-                    "\\{\\{- \\$_ := set \\$annotations \"nginx\\.ingress\\.kubernetes\\.io/proxy-body-size\" "
-                            + "\\(include \"eddi\\.largeUploadBodyBytes\" \\. \\| default \"" + 60L * 1024 * 1024 + "\"\\) }}");
+            String ingress = stripGoComments(read(HELM_TEMPLATES.resolve("ingress.yaml")));
+            assertTrue(
+                    ingress.contains("{{- $largeBody := include \"eddi.largeUploadBodyBytes\" . }}")
+                            && ingress.contains("{{- $bodySize = $largeBody }}"),
+                    "the Ingress body limit no longer follows a large upload limit");
         }
 
         /** {@code body} (a regex) must follow {@code guard} directly. */
@@ -3696,7 +3707,7 @@ class DeploymentManifestsTest {
          * The chart version this test is written against. Bump it in the same commit as
          * helm/eddi/Chart.yaml — see chartVersionRecordsTheBreakingChange.
          */
-        private static final String EXPECTED_CHART_VERSION = "3.3.0";
+        private static final String EXPECTED_CHART_VERSION = "3.3.1";
 
         /**
          * This release removes {@code manager.*}, {@code monitoring.*} and

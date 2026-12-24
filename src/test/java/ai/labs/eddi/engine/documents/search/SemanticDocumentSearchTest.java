@@ -127,6 +127,21 @@ class SemanticDocumentSearchTest {
     }
 
     @Test
+    @DisplayName("a snippet is cut between characters, never inside one or before its mark")
+    void snippetsKeepWholeCharacters() {
+        int max = LexicalDocumentSearch.SNIPPET_CHARS;
+        String emoji = Character.toString(0x1F600);
+        String accented = "e" + Character.toString(0x0301);
+        when(ingestion.searchPrepared(anyString(), any(), any(), anyString(), anyInt(), anyDouble(), any(), any(), any())).thenReturn(List.of(
+                match(1, "x".repeat(max - 1) + emoji + "tail", 0.9), match(2, "x".repeat(max - 1) + accented + "tail", 0.8)));
+
+        var passages = search.search(ready(List.of()), ROOT, "q", null, 5, null, ACCESS).passages();
+
+        assertEquals("x".repeat(max - 1) + "…", passages.get(0).snippet());
+        assertEquals("x".repeat(max - 1) + "…", passages.get(1).snippet());
+    }
+
+    @Test
     @DisplayName("only a ready index is searched")
     void refusesANotReadyIndex() {
         Availability pending = new Availability(State.PENDING, new Reference(INDEX_ID, null), null, ROOT_OWNER, null, "building");

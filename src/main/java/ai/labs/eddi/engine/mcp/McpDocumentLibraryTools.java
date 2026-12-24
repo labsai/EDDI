@@ -110,7 +110,7 @@ public class McpDocumentLibraryTools {
                                        @ToolArg(description = "Also list removed (hidden) documents; of a team only those you contributed, or all for an administrator. Default: false",
                                                 required = false) Boolean includeRemoved,
                                        @ToolArg(description = "Documents to skip. Default: 0", required = false) Integer offset,
-                                       @ToolArg(description = "Page size. Default: 50, at most the deployment's listing limit",
+                                       @ToolArg(description = "Page size. Default: 50, also for 0 or a negative number; at most the deployment's listing limit",
                                                 required = false) Integer limit) {
         requireAnyRole(identity, authEnabled, McpToolTiers.of("list_library_documents"));
         try {
@@ -152,7 +152,7 @@ public class McpDocumentLibraryTools {
                                         @ToolArg(description = "A team space (team:<path>): search that team's library instead of yours",
                                                  required = false) String team,
                                         @ToolArg(description = "Documents to skip. Default: 0", required = false) Integer offset,
-                                        @ToolArg(description = "Page size. Default: 50, at most the deployment's listing limit",
+                                        @ToolArg(description = "Page size. Default: 50, also for 0 or a negative number; at most the deployment's listing limit",
                                                  required = false) Integer limit) {
         requireAnyRole(identity, authEnabled, McpToolTiers.of("search_library_document"));
         if (isBlank(query)) {

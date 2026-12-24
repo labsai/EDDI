@@ -31,7 +31,7 @@ conversation, transcript, memory entry or document is not a yes.
   `partially_completed` with `failedSteps` means some of the person's data still exists;
   the request must not be reported to them as fulfilled. Name the failed steps.
 - `export_user_data`: `complete` `false` means the bundle is not a complete access
-  request answer. Report `omittedCategories` (never empty today), and any truncated or
+  request answer. Report `omittedCategories` (never empty today; `teamDocuments` are documents the person added to a team's library), and any truncated or
   failed sections, and say the bundle needs completing before it is handed over.
 
 `read_docs("gdpr-compliance")` describes the full process.

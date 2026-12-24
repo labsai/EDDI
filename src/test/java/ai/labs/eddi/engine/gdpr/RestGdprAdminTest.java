@@ -166,7 +166,7 @@ class RestGdprAdminTest {
         assertFalse(untruncated.complete());
         // Group conversations and shared artifacts are exported since the 2026-10-17
         // review (L9); schedules and journal entries are still not.
-        assertEquals(List.of("schedules", "journalEntries"),
+        assertEquals(List.of("schedules", "journalEntries", "teamDocuments"),
                 untruncated.omittedCategories(),
                 "and the caller is told which categories, not merely that something is missing");
     }

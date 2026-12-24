@@ -25,6 +25,8 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
 import java.nio.charset.StandardCharsets;
+import java.text.Normalizer.Form;
+import java.text.Normalizer;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -225,6 +227,17 @@ class EgressGateTest {
                     legacy.refused().stream().map(ShareResult.Refused::reason).toList());
             assertTrue(current.files().size() + current.refused().size() == 1, current.refusalText());
             assertFalse(legacy.refusalText() != null && legacy.refusalText().contains("not found"), legacy.refusalText());
+        }
+
+        @Test
+        @DisplayName("a file whose name is stored decomposed is found under its composed name")
+        void otherUnicodeSpelling() {
+            store.put("65a1b2c3d4e5f60718293aff", Normalizer.normalize("Übung.pdf", Form.NFD), "application/pdf", PDF_BYTES, CONV);
+
+            EgressGate.Outcome outcome = clearApproved(List.of("Übung.pdf"), OPEN);
+
+            assertTrue(outcome.cleared(), outcome.refusalText());
+            assertEquals(1, outcome.files().size());
         }
 
         @Test

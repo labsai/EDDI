@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.engine.attachments;
 
+import ai.labs.eddi.utils.UnicodeText;
+
 import java.util.Collection;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -93,11 +95,12 @@ public final class SelectorText {
      *            be {@code null})
      */
     public static Parsed parse(String text, Collection<String> knownNames) {
-        String trimmed = text == null ? "" : text.strip();
+        // A name written the other way Unicode allows is the same name.
+        String trimmed = UnicodeText.asKnown(knownNames, text == null ? "" : text.strip());
         if (knownNames != null && knownNames.contains(trimmed)) {
             return new Parsed(trimmed, null, null);
         }
-        String current = currentSpelling(trimmed);
+        String current = UnicodeText.asKnown(knownNames, currentSpelling(trimmed));
         if (knownNames != null && !current.equals(trimmed) && knownNames.contains(current)) {
             return new Parsed(current, null, null);
         }
@@ -105,7 +108,7 @@ public final class SelectorText {
         if (hash <= 0 || hash == trimmed.length() - 1) {
             return new Parsed(trimmed, null, null);
         }
-        String name = trimmed.substring(0, hash);
+        String name = UnicodeText.asKnown(knownNames, trimmed.substring(0, hash));
         String suffix = trimmed.substring(hash + 1);
         if (UNIT.matcher(suffix).matches()) {
             return new Parsed(name, suffix, null);

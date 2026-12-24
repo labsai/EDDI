@@ -8,6 +8,8 @@ import ai.labs.eddi.engine.attachments.LibraryEntry;
 import ai.labs.eddi.engine.documents.library.DocumentLibraryService;
 import ai.labs.eddi.engine.documents.library.QualifiedName;
 import ai.labs.eddi.engine.documents.library.team.TeamSpace;
+import com.fasterxml.jackson.annotation.JsonFormat;
+import com.fasterxml.jackson.annotation.JsonFormat.Shape;
 
 import java.time.Instant;
 
@@ -18,6 +20,10 @@ import java.time.Instant;
  * would be a second way in. {@code ref} is the document's own reference, which
  * only its owner is ever shown and which every path of the library authorizes
  * against the caller's owner key.
+ * <p>
+ * The times are ISO-8601 strings on every surface: declared here, because the
+ * MCP tools serialize with a mapper that writes an {@link Instant} as epoch
+ * seconds.
  *
  * @param ref
  *            the document's reference, for the paths below
@@ -63,8 +69,9 @@ import java.time.Instant;
  * @since 6.8.0
  */
 public record LibraryDocumentView(String ref, String name, String title, String scope, String team, String agentId, String mimeType,
-        long sizeBytes, Integer pageCount, String processingState, Instant savedAt, Instant lastAccessedAt, Instant removedAt,
-        Instant expiresAt, String contributedBy) {
+        long sizeBytes, Integer pageCount, String processingState, @JsonFormat(shape = Shape.STRING) Instant savedAt,
+        @JsonFormat(shape = Shape.STRING) Instant lastAccessedAt, @JsonFormat(shape = Shape.STRING) Instant removedAt,
+        @JsonFormat(shape = Shape.STRING) Instant expiresAt, String contributedBy) {
 
     /**
      * The view of a personal library document.

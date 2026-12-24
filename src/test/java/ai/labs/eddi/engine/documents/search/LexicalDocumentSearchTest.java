@@ -33,6 +33,8 @@ import org.junit.jupiter.api.Test;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.text.Normalizer.Form;
+import java.text.Normalizer;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -40,6 +42,7 @@ import java.util.function.IntFunction;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -582,6 +585,81 @@ class LexicalDocumentSearchTest {
             assertTrue(snippet.startsWith("…") && snippet.endsWith("…"), snippet);
             assertTrue(snippet.contains("the torque setting is 40 Nm"), snippet);
             assertTrue(snippet.length() <= LexicalDocumentSearch.SNIPPET_CHARS + 2, snippet);
+        }
+
+        @Test
+        @DisplayName("words match whichever way Unicode writes them, and the snippet is the document's own text")
+        void otherUnicodeSpelling() throws Exception {
+            String composed = "Die Prüfung der Übergänge im Gerät. 한국어 문서";
+            String decomposed = Normalizer.normalize(composed, Form.NFD);
+            for (String text : List.of(composed, decomposed)) {
+                String before = Normalizer.normalize("ü", text.equals(composed) ? Form.NFC : Form.NFD) + " z ";
+                List<Block> blocks = List.of(new TextBlock(1, 0f, 0, before.repeat(100) + text + " ende".repeat(100), false));
+                for (String word : List.of("Prüfung", "übergänge", "한국어")) {
+                    for (Form form : List.of(Form.NFC, Form.NFD)) {
+                        DocumentSearchResult result = search.searchBlocks(blocks, Normalizer.normalize(word, form), new PageSpan(1, 1), null, 5,
+                                null);
+
+                        assertEquals(1, result.matching(), word + " as " + form);
+                        String snippet = result.passages().getFirst().snippet();
+                        assertTrue(snippet.contains(text), snippet);
+                        assertFalse(Character.getType(snippet.charAt(1)) == Character.NON_SPACING_MARK, snippet);
+                        assertTrue(snippet.length() <= LexicalDocumentSearch.SNIPPET_CHARS + 2, snippet);
+                    }
+                }
+            }
+            assertEquals(LexicalDocumentSearch.terms(composed), LexicalDocumentSearch.terms(decomposed));
+        }
+
+        @Test
+        @DisplayName("neither end of a snippet separates a letter from its mark")
+        void wholeCharacters() {
+            String letter = Normalizer.normalize("ü", Form.NFD);
+            for (int shift = 0; shift < 2; shift++) {
+                String text = letter.repeat(200) + " ".repeat(shift + 1) + "torque " + letter.repeat(200);
+                int at = text.indexOf("torque");
+
+                String snippet = LexicalDocumentSearch.snippet(text, List.of(new int[]{at, 0}));
+
+                assertEquals('u', snippet.charAt(1), snippet);
+                assertEquals(letter.charAt(1), snippet.charAt(snippet.length() - 2), snippet);
+            }
+        }
+
+        @Test
+        @DisplayName("moving an end back off a mark never cuts a character of two code units in half")
+        void wholeSupplementaryCharacters() {
+            String mark = Character.toString(0x0301);
+            String pair = Character.toString(0x10400);
+
+            String end = LexicalDocumentSearch.snippet("needle " + "x".repeat(231) + pair + mark + " tail", List.of(new int[]{0, 0}));
+            assertEquals("needle " + "x".repeat(231) + "…", end);
+
+            String musicalMark = Character.toString(0x1D165);
+            String start = "x".repeat(300) + musicalMark + "y".repeat(400);
+            for (int at = 300; at < 420; at++) {
+                String snippet = LexicalDocumentSearch.snippet(start, List.of(new int[]{at, 0}));
+                assertFalse(snippet.chars().anyMatch(c -> Character.isSurrogate((char) c)) && !snippet.contains(musicalMark), snippet);
+                assertNotEquals(musicalMark.codePointAt(0), snippet.codePointAt(1), snippet);
+            }
+        }
+
+        @Test
+        @DisplayName("an ideograph with another composed form is the same word with and without a variation selector")
+        void singleCharacterForms() {
+            String ideograph = Character.toString(0xF900);
+            String name = Character.toString(0x59D3) + ideograph;
+
+            assertEquals(LexicalDocumentSearch.terms(name), LexicalDocumentSearch.terms(name + Character.toString(0xFE00)));
+            assertEquals(List.of(Character.toString(0x59D3) + Character.toString(0x8C48)), LexicalDocumentSearch.terms(name));
+        }
+
+        @Test
+        @DisplayName("a run of combining marks is one character, however long, and costs no more than its length")
+        void marksOnly() {
+            String marks = String.valueOf(Normalizer.normalize("ü", Form.NFD).charAt(1)).repeat(50_000);
+
+            assertEquals(List.of("torque"), LexicalDocumentSearch.terms("a" + marks + " torque"));
         }
 
         @Test

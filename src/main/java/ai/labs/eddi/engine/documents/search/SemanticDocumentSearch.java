@@ -188,10 +188,10 @@ public class SemanticDocumentSearch {
 
     private static String snippet(String text) {
         String cleaned = LexicalDocumentSearch.clean(text == null ? "" : text);
-        return cleaned.length() <= SNIPPET_CHARS ? cleaned : cleaned.substring(0, SNIPPET_CHARS) + "…";
+        return cut(cleaned, SNIPPET_CHARS);
     }
 
     private static String cut(String text, int max) {
-        return text.length() <= max ? text : text.substring(0, max) + "…";
+        return text.length() <= max ? text : text.substring(0, LexicalDocumentSearch.wholeEnd(text, 0, max)) + "…";
     }
 }

@@ -5,19 +5,46 @@
   cuts off and its response buffering holds back; and an MCP (Streamable HTTP)
   session lives on the replica that answered `initialize`, so in cluster mode
   /mcp gets an Ingress of its own that hashes on the client address (annotations
-  apply per Ingress, so the main one stays round-robin). Annotations the operator
-  sets win over these.
+  apply per Ingress, so the main one stays round-robin).
+  ingress.proxyBodySize is EDDI's own body limit (quarkus.http.limits.max-body-size,
+  60M): the controller's 1 MB default refuses an ordinary attachment or an import
+  with its own 413 before EDDI sees it. Empty renders no annotation, so a
+  controller-wide limit applies. A release whose reused values predate the key
+  gets the default.
+  Every annotation the operator sets wins over these, also 0 and "" (which `merge`
+  would take for unset); null removes one of them. The exception is
+  upstream-hash-by on the /mcp Ingress, which stays on the client address: a value
+  chosen for the other paths need not be the same for every request of a session.
+  Numbers are written as strings,
+  the only thing Kubernetes accepts, and never as 1.048576e+08.
 */}}
 {{- $nginx := and .Values.ingress.nginxDefaults (eq (toString (default "" .Values.ingress.className)) "nginx") }}
 {{- $timeout := toString (.Values.ingress.readTimeoutSeconds | default 300) }}
-{{- $annotations := dict }}
+{{- $defaults := dict }}
 {{- if $nginx }}
-{{- $annotations = dict "nginx.ingress.kubernetes.io/proxy-buffering" "off" "nginx.ingress.kubernetes.io/proxy-read-timeout" $timeout "nginx.ingress.kubernetes.io/proxy-send-timeout" $timeout }}
-{{- if include "eddi.largeUploadBytes" . }}
-{{- $_ := set $annotations "nginx.ingress.kubernetes.io/proxy-body-size" (include "eddi.largeUploadBodyBytes" . | default "62914560") }}
+{{- $defaults = dict "nginx.ingress.kubernetes.io/proxy-buffering" "off" "nginx.ingress.kubernetes.io/proxy-read-timeout" $timeout "nginx.ingress.kubernetes.io/proxy-send-timeout" $timeout }}
+{{- $bodySize := include "eddi.annotationValue" (dig "proxyBodySize" 62914560 .Values.ingress) }}
+{{- /* Large uploads need more than the plain default; an emptied proxyBodySize stays empty. */}}
+{{- $largeBody := include "eddi.largeUploadBodyBytes" . }}
+{{- if and $largeBody (regexMatch "^[1-9][0-9]*$" $bodySize) (gt (int64 $largeBody) (int64 $bodySize)) }}
+{{- $bodySize = $largeBody }}
+{{- end }}
+{{- if $bodySize }}
+{{- $_ := set $defaults "nginx.ingress.kubernetes.io/proxy-body-size" $bodySize }}
 {{- end }}
 {{- end }}
-{{- $annotations = merge (deepCopy (.Values.ingress.annotations | default dict)) $annotations }}
+{{- $annotations := deepCopy $defaults }}
+{{- $mcpAnnotations := deepCopy $defaults }}
+{{- range $key, $value := (.Values.ingress.annotations | default dict) }}
+{{- range $target := list $annotations $mcpAnnotations }}
+{{- if kindIs "invalid" $value }}
+{{- $_ := unset $target $key }}
+{{- else }}
+{{- $_ := set $target $key (include "eddi.annotationValue" $value) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- $_ := set $mcpAnnotations "nginx.ingress.kubernetes.io/upstream-hash-by" "$remote_addr" }}
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
@@ -67,8 +94,10 @@ metadata:
   name: {{ include "eddi.fullname" . }}-mcp
   labels:
     {{- include "eddi.labels" . | nindent 4 }}
+  {{- with $mcpAnnotations }}
   annotations:
-    {{- toYaml (merge (dict "nginx.ingress.kubernetes.io/upstream-hash-by" "$remote_addr") $annotations) | nindent 4 }}
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
 spec:
   ingressClassName: {{ .Values.ingress.className | quote }}
   {{- if .Values.ingress.tls }}

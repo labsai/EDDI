@@ -226,6 +226,14 @@ the root credential. Hex, so it needs no URI encoding.
 {{- $v -}}
 {{- end }}
 
+{{/*
+A scalar as the string an annotation has to be: a number out of a values file is a
+float to Helm, which would print 104857600 as 1.048576e+08. Null is empty.
+*/}}
+{{- define "eddi.annotationValue" -}}
+{{- if kindIs "invalid" . }}{{ else if and (kindIs "float64" .) (eq (float64 (int64 .)) .) }}{{ int64 . }}{{ else }}{{ toString . }}{{ end }}
+{{- end }}
+
 {{- /*
   A size in bytes as plain digits, or nothing when it is unset or 0. Call it with
   (dict "name" <value path> "value" <value>). A number from a values file is a
