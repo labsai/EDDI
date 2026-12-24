@@ -118,7 +118,7 @@ class DocumentJobSweeperTest {
     void runsAQueuedJobToReady() {
         DocumentJob job = queue("conv-1", "u1");
         DocumentJobSweeper.Result result = sweeper.sweep();
-        assertEquals(new DocumentJobSweeper.Result(0, 0, 1, 1, 0), result);
+        assertEquals(new DocumentJobSweeper.Result(0, 0, 1, 1, 0, 0, 0), result);
         assertEquals(List.of("OUTLINE:" + job.id(), "STRUCTURE:" + job.id()), ran);
         DocumentJob read = store.read(job.id()).orElseThrow();
         assertEquals(State.READY, read.state());
@@ -127,6 +127,20 @@ class DocumentJobSweeperTest {
         assertEquals(2, read.progress().windowsDone());
         assertEquals(0.0, gauge("eddi.document.jobs.queued"));
         assertTrue(sweeper.sweep().isEmpty(), "nothing left to do");
+    }
+
+    @Test
+    @DisplayName("every pass reconciles, and what it repaired makes the pass worth a fire log")
+    @SuppressWarnings("unchecked")
+    void reconciles() {
+        DocumentReconciler reconciler = mock(DocumentReconciler.class);
+        when(reconciler.reconcile()).thenReturn(new DocumentReconciler.Outcome(3, 2));
+        sweeper.reconciler = mock(Instance.class);
+        when(sweeper.reconciler.isResolvable()).thenReturn(true);
+        when(sweeper.reconciler.get()).thenReturn(reconciler);
+
+        assertEquals(new DocumentJobSweeper.Result(0, 0, 0, 0, 0, 3, 2), sweeper.sweep());
+        assertEquals(2.0, gauge("eddi.document.jobs.cleanup.owed"));
     }
 
     @Test

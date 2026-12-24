@@ -12,6 +12,7 @@ import ai.labs.eddi.engine.documents.library.LibraryIdentity;
 import ai.labs.eddi.engine.documents.library.LibraryRetention;
 import ai.labs.eddi.engine.documents.spend.DocumentSpendLimits;
 import ai.labs.eddi.modules.ingestion.extract.PdfWindowReader;
+import io.smallrye.config.Expressions;
 import jakarta.enterprise.context.ApplicationScoped;
 import org.eclipse.microprofile.config.Config;
 import org.eclipse.microprofile.config.ConfigProvider;
@@ -982,6 +983,31 @@ public class DocumentSettings {
      */
     public Integer libraryRetentionFor(Integer designerDays) {
         return LibraryRetention.forDocument(designerDays, libraryLimits().defaultRetentionDays(), libraryUnlimitedRetentionAllowed());
+    }
+
+    /**
+     * The transcription model of an {@code openai} {@code documents.bridge.audio}
+     * whose parameters name none.
+     */
+    public static final String BRIDGE_AUDIO_DEFAULT_MODEL = "eddi.documents.bridge.audio.default-model-name";
+
+    /** The built-in {@link #BRIDGE_AUDIO_DEFAULT_MODEL}. */
+    public static final String DEFAULT_BRIDGE_AUDIO_MODEL = "whisper-1";
+
+    /**
+     * {@link #BRIDGE_AUDIO_DEFAULT_MODEL}. A value with a {@code ${vars:…}}
+     * reference is returned as written, for the bridge to resolve: Config would
+     * read it as the property {@code vars} with a default. Every other value has
+     * its {@code ${…}} property expressions expanded; a value cannot use both.
+     * Explicit settings return the default.
+     */
+    public String bridgeAudioDefaultModel() {
+        if (explicit) {
+            return DEFAULT_BRIDGE_AUDIO_MODEL;
+        }
+        Supplier<Optional<String>> configured = () -> ConfigProvider.getConfig().getOptionalValue(BRIDGE_AUDIO_DEFAULT_MODEL, String.class);
+        return Expressions.withoutExpansion(configured).filter(raw -> raw.contains("${vars:")).or(configured).map(String::strip)
+                .filter(name -> !name.isEmpty()).orElse(DEFAULT_BRIDGE_AUDIO_MODEL);
     }
 
     /**

@@ -146,7 +146,8 @@ public interface IDocumentJobStore {
     /**
      * Puts back in the queue every {@code RUNNING} job whose heartbeat is older
      * than {@code staleBefore} and that has been claimed fewer than
-     * {@code maxAttempts} times. Its claim is cleared; its attempts are kept.
+     * {@code maxAttempts} times. Its claim is cleared; its attempts are kept. A job
+     * with an owner scope this release does not know is left alone.
      *
      * @return how many were re-queued
      */
@@ -155,7 +156,7 @@ public interface IDocumentJobStore {
     /**
      * Fails every {@code RUNNING} job whose heartbeat is older than
      * {@code staleBefore} and that has been claimed {@code maxAttempts} times or
-     * more.
+     * more. A job with an owner scope this release does not know is left alone.
      *
      * @return how many were failed
      */
@@ -165,7 +166,7 @@ public interface IDocumentJobStore {
      * Up to {@code limit} queued jobs, round-robin across owners: each owner's
      * oldest first, then each owner's second oldest, …; owners in the order of
      * their oldest job. Reads at most {@link #QUEUE_SCAN} queued jobs, oldest
-     * first.
+     * first. A job this release cannot read (see {@link JobPage}) is left out.
      */
     List<DocumentJob> queuedRoundRobin(int limit);
 
@@ -177,6 +178,13 @@ public interface IDocumentJobStore {
 
     /** Deletes every job of a root; returns how many. */
     long deleteByRoot(String rootRef);
+
+    /**
+     * As {@link #deleteByRoot}, but leaves the jobs this release cannot read (see
+     * {@link JobPage}): the sweep's cleanup of a root found gone, which must not
+     * take what a later release needs for its own.
+     */
+    long deleteReadableByRoot(String rootRef);
 
     /**
      * Cancels every {@code QUEUED} or {@code RUNNING} job a user acts as or
@@ -200,7 +208,41 @@ public interface IDocumentJobStore {
      */
     int rekeyOwner(String rootRef, String newOwnerKey, OwnerScope newScope);
 
-    /** The jobs of a root, newest first, at most {@code max}. */
+    /**
+     * {@link #rekeyOwner} for one job, only while it still has the owner key the
+     * caller read on it, so a decision made on an earlier read never undoes a later
+     * move.
+     *
+     * @return whether it was moved
+     */
+    boolean rekeyJob(String jobId, String expectedOwnerKey, String newOwnerKey, OwnerScope newScope);
+
+    /**
+     * A page of all jobs, in the order of their ids.
+     *
+     * @param afterJobIdOrNull
+     *            {@link JobPage#next} of the page before; {@code null} for the
+     *            first page
+     */
+    JobPage page(String afterJobIdOrNull, int limit);
+
+    /**
+     * A page of jobs.
+     *
+     * @param jobs
+     *            the jobs this release can read. A record with a scope or state it
+     *            does not know (written by a later release) is left out, so a page
+     *            can be empty although others follow
+     * @param next
+     *            where the next page starts; {@code null} after the last page
+     */
+    record JobPage(List<DocumentJob> jobs, String next) {
+    }
+
+    /**
+     * The jobs of a root, newest first, at most {@code max}. A job this release
+     * cannot read is left out.
+     */
     List<DocumentJob> findByRoot(String rootRef, int max);
 
     /**
@@ -210,7 +252,11 @@ public interface IDocumentJobStore {
      */
     List<DocumentJob> findByRootWithout(String rootRef, Set<Stage> excluded, int max);
 
-    /** The jobs a user acts as or requested, newest first, at most {@code max}. */
+    /**
+     * The jobs a user acts as or requested, newest first, at most {@code max}.
+     * Fails on a job this release cannot read, so that a data export does not leave
+     * one out silently.
+     */
     List<DocumentJob> findByUser(String userId, int max);
 
     /** Jobs in a state, deployment-wide. */

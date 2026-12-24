@@ -735,6 +735,10 @@ public class DocumentsConfig {
             private Double outputPricePer1M;
             /** The longest description, in output tokens. */
             private Integer maxOutputTokens;
+            /** The system message of a description call; else the built-in one. */
+            private String instructions;
+            /** The text sent with the figure; else the built-in one. */
+            private String request;
 
             public Double getInputPricePer1M() {
                 return inputPricePer1M;
@@ -758,6 +762,22 @@ public class DocumentsConfig {
 
             public void setMaxOutputTokens(Integer maxOutputTokens) {
                 this.maxOutputTokens = maxOutputTokens;
+            }
+
+            public String getInstructions() {
+                return instructions;
+            }
+
+            public void setInstructions(String instructions) {
+                this.instructions = instructions;
+            }
+
+            public String getRequest() {
+                return request;
+            }
+
+            public void setRequest(String request) {
+                this.request = request;
             }
         }
 

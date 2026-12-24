@@ -274,6 +274,16 @@ final class FakeAttachmentStore implements IAttachmentStore {
     }
 
     @Override
+    public Map<String, OwnerRef> currentOwners(Collection<String> rootRefs) {
+        throw new UnsupportedOperationException("not used by the inbound A2A tests");
+    }
+
+    @Override
+    public List<LibraryEntry> pageOfLibrary(String ownerKey, String afterStorageRefOrNull, int limit) {
+        throw new UnsupportedOperationException("not used by the inbound A2A tests");
+    }
+
+    @Override
     public List<LibraryEntry> listByOwner(String ownerKey, String agentScopeOrNull, boolean includeRemoved, int offset, int limit) {
         throw new UnsupportedOperationException("not used by the inbound A2A tests");
     }

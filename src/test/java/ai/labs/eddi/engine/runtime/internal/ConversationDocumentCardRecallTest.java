@@ -9,6 +9,11 @@ import ai.labs.eddi.configs.properties.model.Property;
 import ai.labs.eddi.configs.properties.model.Property.Scope;
 import ai.labs.eddi.configs.properties.model.Property.Visibility;
 import ai.labs.eddi.configs.properties.model.UserMemoryEntry;
+import ai.labs.eddi.engine.attachments.IAttachmentStore;
+import ai.labs.eddi.engine.attachments.LibraryEntry;
+import ai.labs.eddi.engine.attachments.OwnerScope;
+import ai.labs.eddi.engine.documents.library.DocumentCardWriter;
+import ai.labs.eddi.engine.documents.library.LibraryIdentity;
 import ai.labs.eddi.engine.lifecycle.IConversation;
 import ai.labs.eddi.engine.lifecycle.ILifecycleManager;
 import ai.labs.eddi.engine.memory.ConversationMemory;
@@ -32,6 +37,7 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -171,7 +177,13 @@ class ConversationDocumentCardRecallTest {
     @DisplayName("a card a mail-started conversation wrote is shown to a tainted conversation only")
     void taintedCard() throws Exception {
         Instant t = Instant.parse("2026-12-01T10:00:00Z");
-        storedCards(card("clean", Visibility.global, null, t), card("mailed", Visibility.global, null, t.plusSeconds(60)).withOrigin("email"));
+        String ownerKey = LibraryIdentity.ownerKeyOf(USER);
+        UserMemoryEntry mailed = DocumentCardWriter.card(USER, mailedDocument(ownerKey, null));
+        storedCards(card("clean", Visibility.global, null, t), new UserMemoryEntry("id-mailed", USER, mailed.key(), mailed.value(), "document",
+                Visibility.global, null, List.of(), null, false, 0, t.plusSeconds(60), t.plusSeconds(60)).withOrigin("email"));
+        IAttachmentStore library = mock(IAttachmentStore.class);
+        when(handler.getAttachmentStore()).thenReturn(library);
+        when(library.pageOfLibrary(eq(ownerKey), isNull(), anyInt())).thenReturn(List.of(mailedDocument(ownerKey, null)));
 
         start(5);
         assertEquals(List.of("mine/clean"), names());
@@ -180,6 +192,18 @@ class ConversationDocumentCardRecallTest {
         memory.setOrigin("email");
         start(5);
         assertEquals(List.of("mine/mailed", "mine/clean"), names());
+
+        when(library.pageOfLibrary(eq(ownerKey), isNull(), anyInt())).thenReturn(List.of(mailedDocument(ownerKey, t)));
+        memory = new ConversationMemory("aabbccddeeff112233445568", AGENT, 1, USER);
+        memory.setOrigin("email");
+        start(1);
+        assertEquals(List.of("mine/clean"), names(), "its document was removed: hidden, and no slot taken");
+    }
+
+    private static LibraryEntry mailedDocument(String ownerKey, Instant removedAt) {
+        Instant t = Instant.parse("2026-12-01T10:00:00Z");
+        return new LibraryEntry("6560a1b2c3d4e5f6a7b8c9d0", "mailed.pdf", "mailed", OwnerScope.USER, ownerKey, null, USER, "mailed.pdf",
+                "application/pdf", 10, 4, t, t, removedAt, null);
     }
 
     private List<Object> names() {

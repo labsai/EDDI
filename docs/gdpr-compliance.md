@@ -545,14 +545,16 @@ each of their conversations, and every node drains its asynchronous writers — 
     lookup) and deletes every document, soft-removed ones included, with its derived views (text
     parts, images, slices), the grants that let conversations read it and the library's quota
     reservations, and returns the number of documents. Each deletion is announced, which removes the
-    document's background jobs (not durably; `documentJobs` deletes the user's job records itself), its memory card (cards are user memories, so the memory erasure has
+    document's background jobs (`documentJobs` also deletes the user's job records itself), its memory card (cards are user memories, so the memory erasure has
     usually removed them already) and its cached structure. The participant has no in-flight work of its
     own: document jobs are stopped by `documentJobs`. The export lists the user's documents, removed ones
     included, under `documents` in the `libraryDocuments` section of `additionalData` — qualified name,
     title, file name, type, size, pages, scope (`self` / `global`), saved, last opened, removed, retention —
     with their derived views as `derivedViews`, one line per kind (`kind`, `count`, `totalBytes`):
     **metadata only, never the bytes**, a storage reference, an owner key or an agent id; at most 1,000
-    documents, past that the section says `"truncated": true`. The documents themselves are downloaded
+    documents, past that the section says `"truncated": true`. They are listed in the order of their
+    internal references, not of use, so that a document opened during the export is neither missed nor
+    listed twice. The documents themselves are downloaded
     through the library, not through the export. A removed one cannot be downloaded (`404`) until it is
     restored (`POST /documentlibrary/documents/{ref}/restore`), which is possible only while it is in the
     removal grace period
@@ -570,8 +572,9 @@ each of their conversations, and every node drains its asynchronous writers — 
     document in a document index ([rag.md](rag.md#indexing-and-semantic-search)) go with the document:
     when a file is deleted — by the cascade, with the user's conversations, by `libraryDocuments` or by `teamDocumentsDeleted` — its
     chunks are deleted from every document index by the file's reference, whatever owner they were written
-    under. A delete an index refuses at that moment is retried in the background a few times and logged as
-    an error if it never succeeds; it does not fail the step that deleted the file. The
+    under. A delete an index refuses at that moment is retried in the background a few times and then
+    logged as an error; the [document job sweeper](scheduling.md#document-job-sweeper) goes on trying as long
+    as a job record of the file exists (erasing the user deletes the records). It does not fail the step that deleted the file. The
     `documentIndexChunks` participant runs after `libraryDocuments` and is the safety net for the personal
     library: in every RAG configuration flagged `documentIndex` it deletes every chunk whose `sourceKey` is
     the user's personal `doclib|<ownerKey>`, whatever a missed delete left there, and returns the

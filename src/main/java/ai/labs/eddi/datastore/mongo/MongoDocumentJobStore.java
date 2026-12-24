@@ -43,10 +43,13 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BiConsumer;
+import java.util.stream.Stream;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 import static com.mongodb.client.model.Filters.and;
 import static com.mongodb.client.model.Filters.eq;
+import static com.mongodb.client.model.Filters.gt;
 import static com.mongodb.client.model.Filters.gte;
 import static com.mongodb.client.model.Filters.in;
 import static com.mongodb.client.model.Filters.regex;
@@ -115,6 +118,14 @@ public class MongoDocumentJobStore implements IDocumentJobStore {
     static final String F_UPDATED = "updatedAt";
 
     private static final List<String> ACTIVE = DocumentJob.names(State.QUEUED, State.RUNNING);
+    /**
+     * The jobs of an owner scope this release knows (absent means the default): the
+     * sweep neither starts nor fails the others, which a later release wrote.
+     */
+    private static final Bson KNOWN_SCOPE = in(F_OWNER_SCOPE,
+            Stream.concat(Stream.of(OwnerScope.values()).map(OwnerScope::name), Stream.of("", null)).toList());
+    /** The jobs of a state this release knows. */
+    private static final Bson KNOWN_STATE = in(F_STATE, DocumentJob.names(State.values()));
     private static final List<String> REOPENABLE = DocumentJob.names(State.FAILED, State.CANCELLED);
 
     private final MongoCollection<Document> jobs;
@@ -266,14 +277,16 @@ public class MongoDocumentJobStore implements IDocumentJobStore {
     public int requeueStale(Instant staleBefore, int maxAttempts) {
         Bson update = Updates.combine(Updates.set(F_STATE, State.QUEUED.name()), Updates.set(F_CLAIMED_BY, null),
                 Updates.set(F_UPDATED, date(Instant.now())));
-        return updateMany(and(eq(F_STATE, State.RUNNING.name()), lt(F_HEARTBEAT, date(staleBefore)), lt(F_ATTEMPTS, maxAttempts)), update);
+        return updateMany(and(eq(F_STATE, State.RUNNING.name()), KNOWN_SCOPE, lt(F_HEARTBEAT, date(staleBefore)), lt(F_ATTEMPTS, maxAttempts)),
+                update);
     }
 
     @Override
     public int failStale(Instant staleBefore, int maxAttempts) {
         Bson update = Updates.combine(Updates.set(F_STATE, State.FAILED.name()), Updates.set(F_REASON, DocumentJob.REASON_ATTEMPTS_EXHAUSTED),
                 Updates.set(F_UPDATED, date(Instant.now())));
-        return updateMany(and(eq(F_STATE, State.RUNNING.name()), lt(F_HEARTBEAT, date(staleBefore)), gte(F_ATTEMPTS, maxAttempts)), update);
+        return updateMany(and(eq(F_STATE, State.RUNNING.name()), KNOWN_SCOPE, lt(F_HEARTBEAT, date(staleBefore)), gte(F_ATTEMPTS, maxAttempts)),
+                update);
     }
 
     @Override
@@ -281,7 +294,8 @@ public class MongoDocumentJobStore implements IDocumentJobStore {
         if (limit <= 0) {
             return List.of();
         }
-        List<DocumentJob> oldestFirst = find(eq(F_STATE, State.QUEUED.name()), Sorts.ascending(F_CREATED, F_ID), QUEUE_SCAN);
+        List<DocumentJob> oldestFirst = findReadable(and(eq(F_STATE, State.QUEUED.name()), KNOWN_SCOPE), Sorts.ascending(F_CREATED, F_ID),
+                QUEUE_SCAN);
         return IDocumentJobStore.roundRobin(oldestFirst, limit);
     }
 
@@ -292,8 +306,17 @@ public class MongoDocumentJobStore implements IDocumentJobStore {
 
     @Override
     public long deleteByRoot(String rootRef) {
+        return deleteOfRoot(eq(F_ROOT, rootRef));
+    }
+
+    @Override
+    public long deleteReadableByRoot(String rootRef) {
+        return deleteOfRoot(and(eq(F_ROOT, rootRef), KNOWN_SCOPE, KNOWN_STATE));
+    }
+
+    private long deleteOfRoot(Bson filter) {
         try {
-            return jobs.deleteMany(eq(F_ROOT, rootRef)).getDeletedCount();
+            return jobs.deleteMany(filter).getDeletedCount();
         } catch (MongoException e) {
             throw new DocumentJobStoreException("Could not delete the document jobs of a root", e);
         }
@@ -325,23 +348,10 @@ public class MongoDocumentJobStore implements IDocumentJobStore {
         int moved = 0;
         try {
             for (Document job : jobs.find(and(eq(F_ROOT, rootRef), ne(F_OWNER_KEY, newOwnerKey)))) {
-                Object id = job.get(F_ID);
                 // Only move the job if it still has the owner this read saw: a concurrent owner
                 // change must not be undone.
-                Object observedOwnerKey = job.get(F_OWNER_KEY);
-                try {
-                    if (jobs.updateOne(and(eq(F_ID, id), eq(F_OWNER_KEY, observedOwnerKey)),
-                            Updates.combine(Updates.set(F_OWNER_KEY, newOwnerKey), Updates.set(F_OWNER_SCOPE, scope.name()),
-                                    Updates.set(F_UPDATED, date(Instant.now()))))
-                            .getModifiedCount() > 0) {
-                        moved++;
-                    }
-                } catch (MongoException e) {
-                    if (ErrorCategory.fromErrorCode(e.getCode()) != ErrorCategory.DUPLICATE_KEY) {
-                        throw e;
-                    }
-                    // The new owner already has this work queued or done: that job covers it.
-                    jobs.deleteOne(eq(F_ID, id));
+                if (rekeyJob(job.getString(F_ID), job.getString(F_OWNER_KEY), newOwnerKey, scope)) {
+                    moved++;
                 }
             }
             return moved;
@@ -351,8 +361,49 @@ public class MongoDocumentJobStore implements IDocumentJobStore {
     }
 
     @Override
+    public boolean rekeyJob(String jobId, String expectedOwnerKey, String newOwnerKey, OwnerScope newScope) {
+        Bson asRead = and(eq(F_ID, jobId), eq(F_OWNER_KEY, expectedOwnerKey));
+        try {
+            return jobs.updateOne(asRead, Updates.combine(Updates.set(F_OWNER_KEY, newOwnerKey), Updates.set(F_OWNER_SCOPE, newScope.name()),
+                    Updates.set(F_UPDATED, date(Instant.now())))).getModifiedCount() > 0;
+        } catch (MongoException e) {
+            if (ErrorCategory.fromErrorCode(e.getCode()) != ErrorCategory.DUPLICATE_KEY) {
+                throw new DocumentJobStoreException("Could not move a document job to its root's owner", e);
+            }
+        }
+        try {
+            // The new owner already has this work queued or done: that job covers it.
+            jobs.deleteOne(asRead);
+            return false;
+        } catch (MongoException e) {
+            throw new DocumentJobStoreException("Could not remove a document job its root's owner already has", e);
+        }
+    }
+
+    @Override
+    public JobPage page(String afterJobIdOrNull, int limit) {
+        if (limit <= 0) {
+            return new JobPage(List.of(), null);
+        }
+        List<DocumentJob> found = new ArrayList<>();
+        int rows = 0;
+        String last = null;
+        try {
+            Bson filter = afterJobIdOrNull == null ? new Document() : gt(F_ID, afterJobIdOrNull);
+            for (Document document : jobs.find(filter).sort(Sorts.ascending(F_ID)).limit(limit)) {
+                rows++;
+                last = document.getString(F_ID);
+                addReadable(found, document);
+            }
+        } catch (MongoException e) {
+            throw new DocumentJobStoreException("Could not read document jobs", e);
+        }
+        return new JobPage(found, rows < limit ? null : last);
+    }
+
+    @Override
     public List<DocumentJob> findByRoot(String rootRef, int max) {
-        return find(eq(F_ROOT, rootRef), Sorts.descending(F_CREATED, F_ID), max);
+        return findReadable(eq(F_ROOT, rootRef), Sorts.descending(F_CREATED, F_ID), max);
     }
 
     @Override
@@ -361,7 +412,7 @@ public class MongoDocumentJobStore implements IDocumentJobStore {
         filters.add(eq(F_ROOT, rootRef));
         // The stages are stored as their names joined; no name is part of another.
         excluded.forEach(stage -> filters.add(not(regex(F_STAGES, stage.name()))));
-        return find(and(filters), Sorts.descending(F_CREATED, F_ID), max);
+        return findReadable(and(filters), Sorts.descending(F_CREATED, F_ID), max);
     }
 
     @Override
@@ -519,14 +570,32 @@ public class MongoDocumentJobStore implements IDocumentJobStore {
         }
     }
 
+    /** Adds the job, or passes over one this release cannot read. */
+    private static void addReadable(List<DocumentJob> jobs, Document document) {
+        try {
+            jobs.add(fromDocument(document));
+        } catch (RuntimeException e) {
+            LOGGER.debugf("Document job %s is left out: this release cannot read it (%s)", document.get(F_ID), e.getClass().getSimpleName());
+        }
+    }
+
+    /** As {@link #find}, without the jobs this release cannot read. */
+    private List<DocumentJob> findReadable(Bson filter, Bson sort, int max) {
+        return find(filter, sort, max, MongoDocumentJobStore::addReadable);
+    }
+
     private List<DocumentJob> find(Bson filter, Bson sort, int max) {
+        return find(filter, sort, max, (found, document) -> found.add(fromDocument(document)));
+    }
+
+    private List<DocumentJob> find(Bson filter, Bson sort, int max, BiConsumer<List<DocumentJob>, Document> add) {
         if (max <= 0) {
             return List.of();
         }
         try {
             List<DocumentJob> found = new ArrayList<>();
             for (Document document : jobs.find(filter).sort(sort).limit(max)) {
-                found.add(fromDocument(document));
+                add.accept(found, document);
             }
             return found;
         } catch (MongoException e) {
