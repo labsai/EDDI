@@ -449,6 +449,19 @@ class DocumentToolsTest {
         }
 
         @Test
+        @DisplayName("a file uploaded under the name of a published number does not take that number over")
+        void nameThatIsAPublishedNumber() {
+            read().listAttachments();
+            memory.startNextStep();
+            store.put(LATE, "3", "text/plain", "another file".getBytes(StandardCharsets.UTF_8), CONV);
+
+            String described = tools().describeDocument("3"); // plain.pdf's number
+            assertTrue(described.contains("'plain.pdf'") && !described.startsWith("Structure of"), described);
+            assertTrue(share("3").shared().isEmpty(), "nothing is handed on under an unclear name");
+            assertTrue(tools().describeDocument("plain.pdf").startsWith("Structure of 'plain.pdf'"));
+        }
+
+        @Test
         @DisplayName("without listAttachments, the first tool that takes a number sets the numbers")
         void firstUse() {
             assertTrue(tools().describeDocument("3").startsWith("Structure of 'plain.pdf'"));

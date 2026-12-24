@@ -51,6 +51,23 @@ class ReadAttachmentToolTest {
         return new Attachment(ref, name, mime, size, CONV);
     }
 
+    @Test
+    void aFileNamedLikeAPublishedNumber_doesNotTakeThatNumberOver() throws Exception {
+        Attachment notes = att("r1", "notes.txt", "text/plain", 12);
+        when(store.listAccessible(CONV)).thenReturn(List.of(notes));
+        when(store.load("r1", CONV)).thenReturn("the notes".getBytes(StandardCharsets.UTF_8));
+        when(store.load("r2", CONV)).thenReturn("another file".getBytes(StandardCharsets.UTF_8));
+        assertTrue(tool.listAttachments().contains("1. notes.txt"));
+
+        when(store.listAccessible(CONV)).thenReturn(List.of(notes, att("r2", "1", "text/plain", 12)));
+
+        String answer = tool.readAttachment("1", 0);
+        assertFalse(answer.contains("another file") || answer.contains("the notes"), answer);
+        assertTrue(answer.contains("'notes.txt'") && answer.contains("(2)"), answer);
+        assertTrue(tool.readAttachment("notes.txt", 0).contains("the notes"));
+        assertTrue(tool.readAttachment("2", 0).contains("another file"));
+    }
+
     // ==================== listAttachments ====================
 
     @Test

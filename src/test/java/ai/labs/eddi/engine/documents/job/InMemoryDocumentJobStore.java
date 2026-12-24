@@ -6,11 +6,16 @@ package ai.labs.eddi.engine.documents.job;
 
 import ai.labs.eddi.engine.attachments.AttachmentRootDeleted;
 import ai.labs.eddi.engine.attachments.OwnerScope;
+import ai.labs.eddi.engine.documents.index.DocumentIndexDirectory;
+import ai.labs.eddi.engine.documents.index.DocumentIndexLifecycleListener;
+import ai.labs.eddi.engine.documents.index.DocumentIndexing;
+import ai.labs.eddi.modules.rag.RagIngestionService;
 import ai.labs.eddi.engine.documents.job.DocumentJob.ActingAs;
 import ai.labs.eddi.engine.documents.job.DocumentJob.Progress;
 import ai.labs.eddi.engine.documents.job.DocumentJob.Stage;
 import ai.labs.eddi.engine.documents.job.DocumentJob.State;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.Set;
@@ -25,6 +30,8 @@ import java.util.Optional;
 import java.util.TreeMap;
 import java.util.UUID;
 import java.util.function.Predicate;
+
+import static org.mockito.Mockito.mock;
 import java.util.function.UnaryOperator;
 
 /**
@@ -361,11 +368,18 @@ public class InMemoryDocumentJobStore implements IDocumentJobStore {
     }
 
     /**
-     * Hands store announcements to the real lifecycle listener, as CDI would: for
-     * tests outside this package.
+     * Hands store announcements to the real lifecycle listeners, as CDI would: for
+     * tests outside this package. Both observe a deletion, in this order: the job
+     * listener cancels, the index listener removes the chunks and then the job
+     * records. Here no document index exists, so nothing can keep the records.
      */
     public void deliverDeletions(List<AttachmentRootDeleted> deletions) {
-        DocumentJobLifecycleListener listener = new DocumentJobLifecycleListener(this);
-        deletions.forEach(listener::onRootDeleted);
+        DocumentJobLifecycleListener jobListener = new DocumentJobLifecycleListener(this);
+        var indexListener = new DocumentIndexLifecycleListener(mock(DocumentIndexDirectory.class), mock(RagIngestionService.class), this,
+                mock(DocumentIndexing.class), Runnable::run, Duration.ZERO);
+        deletions.forEach(event -> {
+            jobListener.onRootDeleted(event);
+            indexListener.onRootDeleted(event);
+        });
     }
 }

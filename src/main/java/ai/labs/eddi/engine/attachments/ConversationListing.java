@@ -20,6 +20,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.SortedMap;
 import java.util.TreeMap;
+import java.util.stream.Collectors;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
@@ -370,6 +371,38 @@ public record ConversationListing(String conversationId, List<Entry> entries, Se
         }
         String key = numbering.get(number - 1);
         return Optional.of(new Numbered(number, entries.stream().filter(e -> e.key().equals(key)).findFirst().orElse(null)));
+    }
+
+    /**
+     * Why {@code text} picks nothing when it is both the name of a listed file and
+     * the number of another one. A number is promised to keep standing for its
+     * file, so a file that is later given that number as its name must not take it
+     * over; the name is not overruled either, because the writer may mean that
+     * file. Refused also when the number's file is gone.
+     *
+     * @param text
+     *            what the model wrote, already matched against the file names
+     * @param namedRoots
+     *            the roots of the files that have that name; empty when none has
+     * @return empty when only one reading exists, or both are the same file
+     */
+    public Optional<String> nameNumberClash(String text, Set<String> namedRoots) {
+        Numbered numbered = namedRoots.isEmpty()
+                ? null
+                : byNumber(text).filter(n -> String.valueOf(n.number()).equals(text)).orElse(null);
+        if (numbered == null || (numbered.entry() != null && namedRoots.contains(numbered.entry().rootRef()))) {
+            return Optional.empty();
+        }
+        Entry published = numbered.entry();
+        List<String> displayNames = displayNames();
+        String ownNumbers = entries.stream().filter(e -> !e.derived() && namedRoots.contains(e.rootRef())).map(this::numberOf)
+                .filter(n -> n != null && !displayNames.contains(String.valueOf(n))).map(String::valueOf).collect(Collectors.joining(", "));
+        return Optional.of("'" + text + "' is both a file name and number " + text + " of the list, which is "
+                + (published == null ? "no longer available" : "'" + published.displayName() + "'") + ". "
+                + (ownNumbers.isEmpty()
+                        ? "Ask the user to rename the file called '" + text + "'."
+                        : "For the file called '" + text + "', use its number (" + ownNumbers + ").")
+                + (published == null ? "" : " For the other one, use its file name."));
     }
 
     /**

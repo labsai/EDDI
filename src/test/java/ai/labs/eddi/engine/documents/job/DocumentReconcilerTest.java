@@ -6,11 +6,18 @@ package ai.labs.eddi.engine.documents.job;
 
 import ai.labs.eddi.configs.properties.IUserMemoryStore;
 import ai.labs.eddi.configs.properties.model.UserMemoryEntry;
+import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.engine.attachments.AttachmentOwnerChanged;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.OwnerRef;
 import ai.labs.eddi.engine.attachments.LibraryEntry;
 import ai.labs.eddi.engine.attachments.OwnerScope;
+import ai.labs.eddi.engine.documents.index.DocumentIndexDirectory;
+import ai.labs.eddi.engine.documents.index.DocumentIndexDirectory.Index;
+import ai.labs.eddi.engine.documents.index.DocumentIndexEligibility.Reference;
+import ai.labs.eddi.engine.documents.index.DocumentIndexJobs;
+import ai.labs.eddi.engine.documents.index.DocumentIndexLifecycleListener;
+import ai.labs.eddi.engine.documents.index.DocumentIndexing;
 import ai.labs.eddi.engine.documents.job.DocumentJob.ActingAs;
 import ai.labs.eddi.engine.documents.job.DocumentJob.Progress;
 import ai.labs.eddi.engine.documents.job.DocumentJob.Stage;
@@ -20,11 +27,14 @@ import ai.labs.eddi.engine.documents.job.IDocumentJobStore.JobPage;
 import ai.labs.eddi.engine.documents.library.DocumentCardWriter;
 import ai.labs.eddi.engine.documents.library.LibraryIdentity;
 import ai.labs.eddi.engine.security.TurnOrigin;
+import ai.labs.eddi.modules.rag.RagIngestionService;
+import ai.labs.eddi.modules.rag.RagIngestionService.DeleteOutcome;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -45,6 +55,7 @@ import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 @DisplayName("DocumentReconciler")
@@ -82,12 +93,13 @@ class DocumentReconcilerTest {
             }
             jobs.deleteReadableByRoot(root);
             return true;
-        }, event -> {
+        }, () -> event -> {
             if (event.rootRef().equals(failingRoot)) {
                 throw new IllegalStateException("index unreachable");
             }
             chunksRemoved.add(event);
             clock.addAndGet(chunkDeleteTime);
+            return true;
         }, clock::get);
     }
 
@@ -194,6 +206,52 @@ class DocumentReconcilerTest {
         assertEquals(job, jobs.read(job.id()).orElseThrow());
         assertTrue(deleted.isEmpty());
         assertTrue(chunksRemoved.isEmpty());
+    }
+
+    @Test
+    @DisplayName("a lost move whose chunks could not be removed is not settled: the job keeps the former owner and the next pass tries again")
+    void unfinishedMoveIsFoundAgain() {
+        var directory = mock(DocumentIndexDirectory.class);
+        when(directory.cached()).thenReturn(List.of(new Index("index-1", new RagConfiguration())));
+        var ingestion = mock(RagIngestionService.class);
+        when(ingestion.deleteByDocumentId(eq("index-1"), any(), eq("root-1"))).thenReturn(DeleteOutcome.BUSY);
+        var indexing = mock(DocumentIndexing.class);
+        // The retries never run: the node stops before they could.
+        var index = new DocumentIndexLifecycleListener(directory, ingestion, jobs, indexing, task -> {
+        }, Duration.ZERO);
+        var over = new DocumentReconciler(jobs, instance(attachments), instance(memories), index);
+        DocumentJob job = jobs.create(DocumentJob.queued(OwnerScope.CONVERSATION, "conv-1", "root-1", DocumentIndexJobs.STAGES,
+                DocumentIndexJobs.configHash("s", new Reference("index-1", null), "conv-1"), new ActingAs(USER, List.of(), null), USER, WRITTEN));
+        owners.put("root-1", new OwnerRef(OwnerScope.USER, LIBRARY, USER));
+
+        assertEquals(new Outcome(0, 1), over.reconcile());
+        assertEquals("conv-1", jobs.read(job.id()).orElseThrow().ownerKey(), "the mismatch is still to be seen");
+        verifyNoInteractions(indexing);
+
+        when(ingestion.deleteByDocumentId(eq("index-1"), any(), eq("root-1"))).thenReturn(DeleteOutcome.DELETED);
+        assertEquals(new Outcome(1, 0), over.reconcile());
+        assertEquals(LIBRARY, jobs.read(job.id()).orElseThrow().ownerKey());
+        verify(indexing).requestFor(eq(OwnerScope.USER), eq(LIBRARY), eq("root-1"), eq(new Reference("index-1", null)), any(), any());
+    }
+
+    @Test
+    @DisplayName("a library that cannot be read does not keep another user's cards from being compared")
+    void oneUnreadableLibraryDoesNotHoldUpTheOthers() throws Exception {
+        String other = "user-other-0a1b2c3d";
+        UserMemoryEntry stale = DocumentCardWriter.card(other, entry("gone", null));
+        UserMemoryEntry othersCard = new UserMemoryEntry("m3", other, DocumentCardWriter.cardKey(LibraryIdentity.ownerKeyOf(other), "gone"),
+                stale.value(), stale.category(), stale.visibility(), null, List.of(), null, false, 0, WRITTEN, WRITTEN);
+        when(memories.pageOfDocumentCards(isNull(), anyInt()))
+                .thenReturn(List.of(card("m1", "gone"), card("m2", "also-gone"), othersCard));
+        when(attachments.pageOfLibrary(eq(LIBRARY), isNull(), anyInt())).thenThrow(new IllegalStateException("unreadable"));
+        when(attachments.pageOfLibrary(eq(LibraryIdentity.ownerKeyOf(other)), isNull(), anyInt())).thenReturn(List.of());
+
+        assertEquals(1, reconciler.reconcile().repaired());
+
+        verify(memories).deleteEntryIfUnchanged(eq("m3"), any());
+        verify(memories, never()).deleteEntryIfUnchanged(eq("m1"), any());
+        verify(memories, never()).deleteEntryIfUnchanged(eq("m2"), any());
+        verify(attachments).pageOfLibrary(eq(LIBRARY), isNull(), anyInt()); // read once, not per card
     }
 
     @Test
@@ -340,7 +398,8 @@ class DocumentReconcilerTest {
     void unreadablePage() {
         IDocumentJobStore store = mock(IDocumentJobStore.class);
         when(store.page(any(), anyInt())).thenReturn(new JobPage(List.of(), "job-100"));
-        var over = new DocumentReconciler(store, instance(attachments), instance(memories), () -> root -> false, chunksRemoved::add, clock::get);
+        var over = new DocumentReconciler(store, instance(attachments), instance(memories), () -> root -> false, () -> chunksRemoved::add,
+                clock::get);
 
         over.reconcile();
         over.reconcile();

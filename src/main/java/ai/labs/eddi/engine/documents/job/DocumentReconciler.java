@@ -27,7 +27,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.function.Consumer;
 import java.util.function.LongSupplier;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
@@ -55,9 +54,12 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * ({@link DocumentIndexLifecycleListener#deletedRootCleanup}). Until then the
  * job is cancelled and its record stays, so that the next pass over it tries
  * again. An index that failed is not tried for the pass's other roots.</li>
- * <li>A job under another owner than its root's: its index chunks are removed
- * as after any move, and the job is moved, unless its owner changed since it
- * was read.</li>
+ * <li>A job under another owner than its root's: the root's index chunks are
+ * removed and, only once every index confirmed that, the root is asked to be
+ * indexed for its owner and the job is moved, unless its owner changed since it
+ * was read ({@link DocumentIndexLifecycleListener#movedRootCleanup}). Until
+ * then the job stays where it is, so that the next pass over it tries
+ * again.</li>
  * <li>A card whose document is not in its user's library, or is removed there:
  * the card is deleted, unless it was written since it was read. The card of a
  * removed document that carries a mail's taint stays: nothing else records the
@@ -86,8 +88,9 @@ public class DocumentReconciler {
      * @param repaired
      *            roots, jobs and cards put right
      * @param owed
-     *            deleted roots among the jobs it looked at whose index chunks could
-     *            not all be removed yet; their job records stay
+     *            deleted or moved roots among the jobs it looked at whose index
+     *            chunks could not all be removed yet; their job records stay, a
+     *            moved root's under the former owner
      */
     public record Outcome(int repaired, int owed) {
     }
@@ -96,7 +99,7 @@ public class DocumentReconciler {
     private final Instance<IAttachmentStore> attachments;
     private final Instance<IUserMemoryStore> memories;
     private final Supplier<Predicate<String>> deletedRootCleanup;
-    private final Consumer<AttachmentOwnerChanged> chunksOfMovedRoot;
+    private final Supplier<Predicate<AttachmentOwnerChanged>> movedRootCleanup;
     private final LongSupplier nanoTime;
 
     private String lastJob;
@@ -107,18 +110,18 @@ public class DocumentReconciler {
             DocumentIndexLifecycleListener index) {
         // Not the events: their job observers act on every job of the root, readable or
         // not, whatever owner it has by then.
-        this(jobs, attachments, memories, index::deletedRootCleanup, index::onOwnerChanged, System::nanoTime);
+        this(jobs, attachments, memories, index::deletedRootCleanup, index::movedRootCleanup, System::nanoTime);
     }
 
     /** Explicit collaborators (tests). */
     DocumentReconciler(IDocumentJobStore jobs, Instance<IAttachmentStore> attachments, Instance<IUserMemoryStore> memories,
-            Supplier<Predicate<String>> deletedRootCleanup, Consumer<AttachmentOwnerChanged> chunksOfMovedRoot,
+            Supplier<Predicate<String>> deletedRootCleanup, Supplier<Predicate<AttachmentOwnerChanged>> movedRootCleanup,
             LongSupplier nanoTime) {
         this.jobs = jobs;
         this.attachments = attachments;
         this.memories = memories;
         this.deletedRootCleanup = deletedRootCleanup;
-        this.chunksOfMovedRoot = chunksOfMovedRoot;
+        this.movedRootCleanup = movedRootCleanup;
         this.nanoTime = nanoTime;
     }
 
@@ -158,7 +161,9 @@ public class DocumentReconciler {
         }
         Map<String, OwnerRef> owners = store.currentOwners(page.jobs().stream().map(DocumentJob::rootRef).distinct().toList());
         int repaired = 0;
-        Set<String> moved = new HashSet<>();
+        // Each moved root, with whether the chunks of its former owner are gone.
+        Map<String, Boolean> moved = new HashMap<>();
+        Predicate<AttachmentOwnerChanged> chunksOfMovedRoot = movedRootCleanup.get();
         // Each deleted root, with the position a pass that is to begin at it starts
         // from.
         Map<String, String> gone = new LinkedHashMap<>();
@@ -175,7 +180,7 @@ public class DocumentReconciler {
                     gone.putIfAbsent(job.rootRef(), handled != null ? handled : before);
                     // A running one stops at its next heartbeat and lets go of the index.
                     jobs.cancel(job.id(), DocumentJob.REASON_ROOT_DELETED);
-                } else if (moveToOwner(job, owner, moved)) {
+                } else if (moveToOwner(job, owner, moved, chunksOfMovedRoot)) {
                     repaired++;
                 }
             } catch (RuntimeException e) {
@@ -184,7 +189,12 @@ public class DocumentReconciler {
             handled = job.id();
         }
         int removed = removeDeletedRoots(gone, start);
-        return new Outcome(repaired + removed, gone.size() - removed);
+        int unmoved = (int) moved.values().stream().filter(done -> !done).count();
+        if (unmoved > 0) {
+            LOGGER.warnf("The index chunks of %d moved documents could not all be removed; their jobs stay under the former owner, and a later "
+                    + "pass tries again", unmoved);
+        }
+        return new Outcome(repaired + removed, gone.size() - removed + unmoved);
     }
 
     private boolean timeIsUp(long start) {
@@ -232,32 +242,47 @@ public class DocumentReconciler {
     }
 
     /**
-     * @param done
-     *            the roots this pass already moved
+     * @param moved
+     *            the roots this pass already tried, with whether their chunks are
+     *            gone
      */
-    private boolean moveToOwner(DocumentJob job, OwnerRef owner, Set<String> done) {
+    private boolean moveToOwner(DocumentJob job, OwnerRef owner, Map<String, Boolean> moved, Predicate<AttachmentOwnerChanged> cleanup) {
         String root = job.rootRef();
         if (owner.scope() == null || owner.ownerKey() == null || owner.ownerKey().equals(job.ownerKey())) {
             return false;
         }
-        if (done.add(root)) {
-            chunksOfMovedRoot.accept(new AttachmentOwnerChanged(root, job.ownerKey(), owner.ownerKey(), owner.scope()));
+        if (!moved.containsKey(root)) {
+            // Set first: an attempt that throws has not removed them either.
+            moved.put(root, false);
+            moved.put(root, cleanup.test(new AttachmentOwnerChanged(root, job.ownerKey(), owner.ownerKey(), owner.scope())));
         }
-        return jobs.rekeyJob(job.id(), job.ownerKey(), owner.ownerKey(), owner.scope());
+        return moved.get(root) && jobs.rekeyJob(job.id(), job.ownerKey(), owner.ownerKey(), owner.scope());
     }
 
     private int reconcileCards(IAttachmentStore store, IUserMemoryStore memory) throws Exception {
         List<UserMemoryEntry> page = memory.pageOfDocumentCards(lastCard, CARDS_PER_PASS);
         lastCard = page.size() < CARDS_PER_PASS ? null : page.getLast().id();
         Map<String, Map<String, Boolean>> documentsOfUser = new HashMap<>();
+        Set<String> unreadable = new HashSet<>();
         int removed = 0;
         for (UserMemoryEntry card : page) {
             String ownerKey = LibraryIdentity.ownerKeyOf(card.userId());
             if (ownerKey == null || !UserMemoryWriteRules.isDocumentCardKey(card.key())) {
                 continue;
             }
-            Boolean documentRemoved = documentsOfUser.computeIfAbsent(card.userId(), user -> DocumentCardWriter.removedByCardKey(store, ownerKey))
-                    .get(card.key());
+            if (unreadable.contains(card.userId())) {
+                continue;
+            }
+            Map<String, Boolean> documents;
+            try {
+                documents = documentsOfUser.computeIfAbsent(card.userId(), user -> DocumentCardWriter.removedByCardKey(store, ownerKey));
+            } catch (RuntimeException e) {
+                // Not an empty library: that would delete every card of the user.
+                unreadable.add(card.userId());
+                LOGGER.warnf("A user's library could not be read, so their memory cards are not compared now: %s", sanitize(e.getMessage()));
+                continue;
+            }
+            Boolean documentRemoved = documents.get(card.key());
             boolean stale = documentRemoved == null || (documentRemoved && !card.isTainted());
             if (stale && memory.deleteEntryIfUnchanged(card.id(), card.updatedAt())) {
                 removed++;

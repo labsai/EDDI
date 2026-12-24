@@ -1109,11 +1109,12 @@ public class DocumentTools {
     /**
      * The PDF {@code file} names in the conversation's listing: an exact display
      * name, then a unique case-insensitive one, then a number of the conversation's
-     * numbering ({@link AttachmentListings}). A recorded part names its root. A
-     * part suffix ({@code report.pdf#u3}) is kept for {@code readDocumentUnit}.
-     * Anything else is "not found" — the same answer whether the file exists
-     * elsewhere or nowhere. While the store cannot say which files are withheld,
-     * every name is refused with a request to try again.
+     * numbering ({@link AttachmentListings}); a text that names one file and
+     * numbers another picks neither. A recorded part names its root. A part suffix
+     * ({@code report.pdf#u3}) is kept for {@code readDocumentUnit}. Anything else
+     * is "not found" — the same answer whether the file exists elsewhere or
+     * nowhere. While the store cannot say which files are withheld, every name is
+     * refused with a request to try again.
      */
     Lookup lookup(String file) {
         WithheldFiles withheld = AttachmentContextExtractor.withheldFiles(memory, store);
@@ -1131,6 +1132,11 @@ public class DocumentTools {
             List<ConversationListing.Entry> exact = listing.entries().stream().filter(e -> e.displayName().equals(name)).toList();
             if (exact.isEmpty()) {
                 exact = listing.entries().stream().filter(e -> e.displayName().equalsIgnoreCase(name)).toList();
+            }
+            Optional<String> clash = listing.nameNumberClash(name,
+                    exact.stream().map(ConversationListing.Entry::rootRef).collect(Collectors.toSet()));
+            if (clash.isPresent()) {
+                return new Lookup(null, null, "No file was picked: " + clash.get());
             }
             if (exact.stream().map(ConversationListing.Entry::rootRef).distinct().count() > 1) {
                 List<Integer> numbers = listing.numbersOf(exact);

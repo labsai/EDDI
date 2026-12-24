@@ -15,6 +15,12 @@ one goes on from there. A job record with an owner scope or state this release d
 rollback, is passed over by the whole sweep: it is not started, requeued, failed or deleted with a readable
 job of the same document, and no longer stops the sweep. It still counts towards the job limits of its user and the deployment.
 
+**A lost move is settled only when the former owner's chunks are gone** (#1739). The sweep removed them and
+moved the job even when an index was busy or unreachable, with a retry in memory only. A node stopping then
+left a job that looked right beside chunks that were not. The job now stays under the former owner until every
+index confirmed the delete, is counted in `eddi_document_jobs_cleanup_owed`, and is tried again. A move whose
+event does arrive still moves the jobs at once and retries the delete in memory.
+
 **The job records of a deleted document go last** (#1739). They were deleted at once, although an index that
 was busy or unreachable had only been scheduled for a retry in memory. A node stopping then lost the only
 record that a cleanup was owed, and the document's chunks stayed in the index. Now the jobs are cancelled at
@@ -43,7 +49,8 @@ print or take a number use it: `readAttachment`, the document tools, handing fil
 or team, and saving to a library. A number whose file is gone or withheld is refused and never given to
 another file. The numbering is kept on the conversation step, as digests without storage references, and
 is left out of every conversation read and approval view. Existing conversations are numbered at the first
-use. Two turns that ran at once on nodes cut off from each other can have given one number to two files; once
+use. A text that is one file's name and another file's number, such as a file called `2` beside number 2 of
+the list, now picks neither in any tool: until now the name won, so an added file could take the number over. Two turns that ran at once on nodes cut off from each other can have given one number to two files; once
 both are stored, that number is refused, and a file left without a number gets a new one.
 
 **The document bridge's prompts and default transcription model are configurable** (#1741).
@@ -60,7 +67,8 @@ and already stored configurations are not refused; the problem is logged.
 
 - The repair runs in the existing sweeper, under its schedule claim, rather than in a job of its own.
 - The index listener deletes the job records of a deleted document, because it alone knows when the chunks are
-  gone; the job listener only cancels. Erasing a user still deletes the user's records at once, so a chunk
+  gone; the job listener only cancels. Erasing a user still deletes the user's records at once (also for a team document deleted by a
+  contributor's erasure), so a chunk
   delete still owed then is retried in memory only, and the final error says that nothing tries again.
 - The structure cache is not reconciled: it is per node, expires after 30 minutes, and each read checks
   access against the store.

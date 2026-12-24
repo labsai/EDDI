@@ -24,10 +24,12 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.SortedMap;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 
 /**
  * Built-in LLM tool for reading the current conversation's uploaded attachments
@@ -272,7 +274,8 @@ public class ReadAttachmentTool {
      * then ignoring case), then a number of the conversation's numbering
      * ({@link AttachmentListings}). A name several files share is refused with
      * their numbers, never answered with the first of them; a number whose file is
-     * gone is refused, never answered with another file.
+     * gone is refused, never answered with another file; a text that names one file
+     * and numbers another is refused ({@link ConversationListing#nameNumberClash}).
      */
     private Lookup resolve(String nameOrRef, Set<String> withheldRefs) {
         if (nameOrRef == null || nameOrRef.isBlank()) {
@@ -290,6 +293,13 @@ public class ReadAttachmentTool {
         List<Attachment> named = attachments.stream().filter(a -> a.filename() != null && wanted.equals(a.filename().strip())).toList();
         if (named.isEmpty()) {
             named = attachments.stream().filter(a -> a.filename() != null && a.filename().strip().equalsIgnoreCase(wanted)).toList();
+        }
+        if (!named.isEmpty() && wanted.chars().allMatch(Character::isDigit)) {
+            Optional<String> clash = AttachmentListings.current(memory, attachmentStore, withheldRefs)
+                    .nameNumberClash(wanted, named.stream().map(Attachment::storageRef).collect(Collectors.toSet()));
+            if (clash.isPresent()) {
+                return new Lookup(null, "No file was read: " + clash.get());
+            }
         }
         if (named.size() > 1) {
             return new Lookup(null, ambiguity(wanted, named, withheldRefs));
@@ -310,7 +320,7 @@ public class ReadAttachmentTool {
 
     /**
      * The refusal for a name several files share. A number that is itself a file
-     * name is not offered: the name would win over it.
+     * name is not offered: it would be refused as unclear.
      */
     private String ambiguity(String wanted, List<Attachment> named, Set<String> withheldRefs) {
         ConversationListing listing = AttachmentListings.current(memory, attachmentStore, withheldRefs);

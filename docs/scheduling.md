@@ -890,8 +890,9 @@ Each fire, on whichever node holds the schedule's claim:
    index, and the job records go, because no later pass could remove them either. An index that failed, or
    a list of indexes that could not be read, is not tried again in the same pass; the other jobs of the
    pass are repaired first, and one warning and the gauge `eddi_document_jobs_cleanup_owed` give the number
-   of deleted documents still owed a cleanup. A job still under an earlier
-   owner is moved to the document's current one. A card whose document is no longer in the user's library
+   of deleted or moved documents still owed a cleanup. A job still under an earlier
+   owner is moved to the document's current one, once every index confirmed that the chunks written under the
+   earlier owner are gone; until then it stays, and the next pass over it tries again. A card whose document is no longer in the user's library
    is deleted, and so is the card of a removed document that can still be restored, unless the card carries
    the taint of a [mail-started conversation](email-integration.md#a-mail-cannot-change-its-own-rules):
    the sweep leaves that one until the document is deleted, because nothing else records the taint, and it

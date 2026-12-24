@@ -176,9 +176,10 @@ public class LibrarySaveTool {
 
     /**
      * The file {@code file} names in the listing: an exact display name, then a
-     * unique case-insensitive one, then a number of the listing's numbering. A part
-     * or a recorded view names its root file. Anything else is "not found" — the
-     * same answer whether the file exists elsewhere or nowhere.
+     * unique case-insensitive one, then a number of the listing's numbering (a text
+     * that names one file and numbers another picks neither). A part or a recorded
+     * view names its root file. Anything else is "not found" — the same answer
+     * whether the file exists elsewhere or nowhere.
      */
     public static Lookup lookup(DocumentLibraryService library, String file, ConversationListing listing, String refusedPrefix) {
         String name = SelectorText.parse(file, listing.displayNames()).name();
@@ -187,6 +188,11 @@ public class LibrarySaveTool {
             List<ConversationListing.Entry> exact = listing.entries().stream().filter(e -> e.displayName().equals(name)).toList();
             if (exact.isEmpty()) {
                 exact = listing.entries().stream().filter(e -> e.displayName().equalsIgnoreCase(name)).toList();
+            }
+            Optional<String> clash = listing.nameNumberClash(name,
+                    exact.stream().map(ConversationListing.Entry::rootRef).collect(Collectors.toSet()));
+            if (clash.isPresent()) {
+                return new Lookup(null, refusedPrefix + ": " + clash.get());
             }
             if (exact.stream().map(ConversationListing.Entry::rootRef).distinct().count() > 1) {
                 List<Integer> numbers = listing.numbersOf(exact);

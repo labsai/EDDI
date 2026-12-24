@@ -101,8 +101,8 @@ public class DocumentJobSweeper {
      *            jobs moved to their root's owner, roots found gone whose jobs were
      *            removed, and memory cards removed ({@link DocumentReconciler})
      * @param owed
-     *            deleted roots whose index chunks could not all be removed yet
-     *            ({@link DocumentReconciler.Outcome#owed})
+     *            deleted or moved roots whose index chunks could not all be removed
+     *            yet ({@link DocumentReconciler.Outcome#owed})
      */
     public record Result(int failed, int requeued, int claimed, int finished, int cancelled, int reconciled, int owed) {
 

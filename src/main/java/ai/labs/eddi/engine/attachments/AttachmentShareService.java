@@ -224,13 +224,14 @@ public class AttachmentShareService {
     /**
      * Resolves what a model wrote to entries of {@code listing}: an exact display
      * name first, then a number of the listing's numbering. A name that matches
-     * several entries is refused with their numbers, and a number whose entry is
-     * gone is refused. A name with a part suffix ({@code #u3}, {@code #p4-9}) on a
-     * listed file resolves to an entry for that part — its unit is turned into
-     * pages only when it is shared ({@link #share}, under the policy's split) — or
-     * is refused when this service has no document structure. Anything else is "not
-     * found" — the same text whether the file exists somewhere else or nowhere, so
-     * the answer is no oracle.
+     * several entries is refused with their numbers, a number whose entry is gone
+     * is refused, and so is a text that names one file and numbers another
+     * ({@link ConversationListing#nameNumberClash}). A name with a part suffix
+     * ({@code #u3}, {@code #p4-9}) on a listed file resolves to an entry for that
+     * part — its unit is turned into pages only when it is shared ({@link #share},
+     * under the policy's split) — or is refused when this service has no document
+     * structure. Anything else is "not found" — the same text whether the file
+     * exists somewhere else or nowhere, so the answer is no oracle.
      */
     public Resolution resolveNames(ConversationListing listing, List<String> names) {
         ConversationListing list = listing != null ? listing : ConversationListing.empty();
@@ -255,9 +256,16 @@ public class AttachmentShareService {
                     matches.add(i);
                 }
             }
+            Optional<String> clash = list.nameNumberClash(parsed.name(),
+                    matches.stream().map(i -> list.entries().get(i).rootRef()).collect(Collectors.toSet()));
+            if (clash.isPresent()) {
+                countRefusal(Refusal.AMBIGUOUS);
+                refused.add(new ShareResult.Refused(requested, "ambiguous: " + clash.get()));
+                continue;
+            }
             if (matches.size() > 1) {
                 // A number is only an alias when no file is itself named that: a bare
-                // "2" selects the file called "2" first, so it is never offered then.
+                // "2" is then unclear, so it is never offered.
                 // Each number with the type and size listAttachments also shows: the
                 // model sees no numbered list, so this is how it tells which is which.
                 List<ConversationListing.Entry> named = matches.stream().map(list.entries()::get).toList();

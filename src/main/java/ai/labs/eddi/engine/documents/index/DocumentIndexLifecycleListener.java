@@ -209,6 +209,40 @@ public class DocumentIndexLifecycleListener {
             LOGGER.warnf("Could not remove the index chunks of root %s after its owner changed: %s", sanitize(event.rootRef()),
                     sanitize(e.getMessage()));
         }
+        reindex(event, indexJobs);
+    }
+
+    /**
+     * The cleanup of moved roots for <b>one</b> pass of the sweep that found a job
+     * under a former owner. It removes the root's chunks from every document index
+     * and, only when every one confirmed that, asks for the root to be indexed for
+     * its new owner, and answers whether it did; when not, the job is left where it
+     * is, so that a later pass finds it again. What failed for one root is not
+     * tried again for the next ones, as in {@link #deletedRootCleanup}. Never
+     * throws.
+     */
+    public Predicate<AttachmentOwnerChanged> movedRootCleanup() {
+        Failures failed = new Failures();
+        return event -> {
+            if (failed.jobStore) {
+                return false;
+            }
+            try {
+                List<DocumentJob> indexJobs = readIndexJobs(event.rootRef());
+                if (!deletePass(event.rootRef(), indexesOf(indexJobs), new HashSet<>(), failed)) {
+                    return false;
+                }
+                reindex(event, indexJobs);
+                return true;
+            } catch (RuntimeException e) {
+                failed.jobStore = true;
+                LOGGER.warnf("Could not remove the index chunks of moved root %s: %s", sanitize(event.rootRef()), sanitize(e.getMessage()));
+                return false;
+            }
+        };
+    }
+
+    private void reindex(AttachmentOwnerChanged event, List<DocumentJob> indexJobs) {
         // One new job per index the root was indexed in, acting as whom the newest
         // job of that index acted as.
         Map<Reference, DocumentJob> byIndex = new LinkedHashMap<>();
@@ -234,11 +268,23 @@ public class DocumentIndexLifecycleListener {
     /** The root's index jobs, newest first; empty when they cannot be read. */
     private List<DocumentJob> indexJobs(String rootRef) {
         try {
-            return jobs.findByRootWithout(rootRef, Set.of(Stage.SUMMARY), MAX_JOBS).stream().filter(DocumentIndexJobs::isIndexJob).toList();
+            return readIndexJobs(rootRef);
         } catch (RuntimeException e) {
             LOGGER.debugf("The index jobs of root %s could not be read: %s", sanitize(rootRef), sanitize(e.getMessage()));
             return List.of();
         }
+    }
+
+    private List<DocumentJob> readIndexJobs(String rootRef) {
+        return jobs.findByRootWithout(rootRef, Set.of(Stage.SUMMARY), MAX_JOBS).stream().filter(DocumentIndexJobs::isIndexJob).toList();
+    }
+
+    private static Set<String> indexesOf(List<DocumentJob> indexJobs) {
+        Set<String> named = new LinkedHashSet<>();
+        for (DocumentJob job : indexJobs) {
+            DocumentIndexJobs.indexOf(job.configHash()).map(Reference::id).ifPresent(named::add);
+        }
+        return named;
     }
 
     /**
@@ -247,10 +293,7 @@ public class DocumentIndexLifecycleListener {
      * or read — is tried again in the background.
      */
     void deleteEverywhere(String rootRef, List<DocumentJob> indexJobs) {
-        Set<String> named = new LinkedHashSet<>();
-        for (DocumentJob job : indexJobs) {
-            DocumentIndexJobs.indexOf(job.configHash()).map(Reference::id).ifPresent(named::add);
-        }
+        Set<String> named = indexesOf(indexJobs);
         Set<String> done = new HashSet<>();
         BooleanSupplier pass = () -> deletePass(rootRef, named, done, new Failures());
         if (!pass.getAsBoolean()) {

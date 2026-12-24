@@ -962,7 +962,7 @@ Background document jobs and their sweeper ([scheduling.md → Document job swee
 ```text
 eddi_document_jobs_queued                   # Jobs waiting, deployment-wide, as the last sweep on this node counted them (gauge; take the max across nodes)
 eddi_document_jobs_running                  # Jobs running, deployment-wide, as the last sweep on this node counted them (gauge)
-eddi_document_jobs_cleanup_owed             # Deleted documents, among the jobs the last sweep on this node looked at, whose index chunks could not all be removed yet (gauge)
+eddi_document_jobs_cleanup_owed             # Deleted or moved documents, among the jobs the last sweep on this node looked at, whose index chunks could not all be removed yet (gauge)
 eddi_document_job_requeued_total            # Running jobs put back in the queue because their heartbeat went stale (a node crashed or stalled)
 eddi_document_job_refused_total             # Job requests refused; tag: reason (queued_per_user, queued_deployment, processing_restricted, root_not_found, invalid, unavailable)
 eddi_document_job_duration_seconds          # How long one stage of one run of a job took, however it ended (timer); tag: stage (outline, structure, summary)
