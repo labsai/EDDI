@@ -122,7 +122,7 @@ class SpendOutboxTest {
         }
 
         @Override
-        public void removeUserCharge(String chargeId, long epochDay, double usd) {
+        public synchronized void removeUserCharge(String chargeId, long epochDay, double usd) {
             if (removalsDown) {
                 throw new DocumentSpendStoreException("down", null);
             }
