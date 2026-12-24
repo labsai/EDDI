@@ -48,6 +48,7 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -93,7 +94,7 @@ class DocumentJobStoreFailureIT extends MongoTestBase {
     }
 
     /** One job of one stage, read by {@code how}. */
-    private final class Run {
+    private static final class Run {
         private final MutableClock clock = new MutableClock();
         private final Stores stores;
         private final DocumentJobService service;
@@ -105,7 +106,7 @@ class DocumentJobStoreFailureIT extends MongoTestBase {
         private String part;
 
         @SuppressWarnings("unchecked")
-        private Run(Stores stores, String root, String conversationOfRoot) {
+        private Run(Stores stores, String root, String conversationOfRoot, Path dir) {
             this.stores = stores;
             this.store = stores.attachments();
             Instance<IAttachmentStore> instance = mock(Instance.class);
@@ -171,13 +172,15 @@ class DocumentJobStoreFailureIT extends MongoTestBase {
             return keys;
         }
         try (Connection connection = PostgresTestBase.createDataSourceInstance().get().getConnection()) {
-            try (ResultSet table = connection.createStatement().executeQuery("SELECT to_regclass('attachment_chunks')")) {
+            try (Statement statement = connection.createStatement();
+                    ResultSet table = statement.executeQuery("SELECT to_regclass('attachment_chunks')")) {
                 table.next();
                 if (table.getString(1) == null) {
                     return keys;
                 }
             }
-            try (ResultSet rs = connection.createStatement().executeQuery("SELECT DISTINCT blob_key FROM attachment_chunks")) {
+            try (Statement statement = connection.createStatement();
+                    ResultSet rs = statement.executeQuery("SELECT DISTINCT blob_key FROM attachment_chunks")) {
                 while (rs.next()) {
                     keys.add(rs.getString(1));
                 }
@@ -232,7 +235,7 @@ class DocumentJobStoreFailureIT extends MongoTestBase {
         boolean mongo = "mongo".equals(name);
         Stores stores = factory.get();
         Large large = large(stores, mongo);
-        Run run = new Run(stores, large.root(), large.conversation());
+        Run run = new Run(stores, large.root(), large.conversation(), dir);
         run.how = how;
         run.part = large.root();
         List<MongoClient> clients = new ArrayList<>();
@@ -378,7 +381,7 @@ class DocumentJobStoreFailureIT extends MongoTestBase {
     }
 
     private void assertDamaged(Stores stores, Large large, String ref, Read how) {
-        Run run = new Run(stores, large.root(), large.conversation());
+        Run run = new Run(stores, large.root(), large.conversation(), dir);
         run.how = how;
         run.part = ref;
         DocumentJob failed = run.attempt(stores.attachments());
@@ -401,7 +404,7 @@ class DocumentJobStoreFailureIT extends MongoTestBase {
         Stores stores = factory.get();
         Large large = large(stores, "mongo".equals(name));
         removeObject("mongo".equals(name), large.keys().iterator().next());
-        Run run = new Run(stores, large.root(), large.conversation());
+        Run run = new Run(stores, large.root(), large.conversation(), dir);
         run.how = how;
         run.part = large.root();
         for (int i = 1; i <= 2; i++) {
