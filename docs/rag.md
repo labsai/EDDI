@@ -1152,7 +1152,9 @@ from the vector store and forgets its state — for a crawl as much as for uploa
 to be skipped on the theory that its documents come back on the next run; a removed source has no next
 run, so its chunks stayed retrievable with nothing left to list or delete them. The removal is on
 record before the update is stored, so a server that stops in between does not lose it, and a source
-that takes the removed one's place cannot run until it is done. A run still working for the removed
+that takes the removed one's place cannot run until it is done. The record alone deletes nothing: a later
+retry first checks that the version after the one the update replaced no longer has the source, and drops
+the record if the update was refused or never stored. A retry leaves the record alone for its first minute. A run still working for the removed
 source is stopped. An update whose
 removal the vault grant on the store's credential would refuse is refused itself (`403`). If the grant
 is narrowed between that check and the cleanup, the update is saved, the source's chunks (and an
@@ -2269,8 +2271,23 @@ the vector store first, and it is marked gone after that.
 - **Rows from before that list was kept** have none until the document is embedded again, and neither
   has a document that a node of an earlier release embeds during a rolling upgrade. Their chunks are
   deleted by document id, as before. If another run turns out to have taken over by then, the source's
-  documents are embedded again by its next run, so nothing stays missing. The same holds for the sweep
-  that follows a purge, which cannot name the runs it removes.
+  documents are embedded again by its next run that lists. The same holds for the sweep
+  that follows a purge, which cannot name the runs it removes, and for a document that more than 25
+  attempts in a row could store but not finish, because the vector store refused each delete.
+  **What can stay missing:** a document the other run records at the very moment its chunks are deleted
+  can end up marked as embedded without them, and a feed cursor saved then can skip the new listing. It
+  takes a server that hangs past its claim in such a delete. Purge the source's state and run it to
+  recover.
+- **A source without a `cron`** gets a continuation for queued and recorded deletions. A removal owed for a
+  source that was removed or changed type is retried on the knowledge base's next update or run, and at
+  startup. When no deletion can be queued or recorded at all, nothing wakes the source: it waits for
+  **Run now**.
+- **A server that dies while it stores a new page or uploaded file** can leave some of its chunks behind. The next run
+  that embeds the document removes them. If the document disappears from the source before that, they stay
+  retrievable until the source is purged and its next complete runs have swept them.
+- **After restoring the database from a backup older than the vector store**, purge the state of every
+  source and run it. The restored rows do not know the chunks written since, so a later deletion would
+  not remove them.
 - **A store that cannot delete by metadata** keeps the chunks. The run reports it
   (`replaceUnsupported`) and nothing is retried.
 
@@ -2435,7 +2452,8 @@ monthly cost budget are described with the settings above; three more are off un
     the next `cron` fire, so discovery can be 24 hours plus one cron interval late. A source without a `cron`
     waits for **Run now**, with no upper bound. Downloads leave part of each day's units to listings, so
     a backlog cannot use up the day before the next listing: the estimate for one full listing (below),
-    at most a quarter of the ceiling. A listing may spend the whole ceiling.
+    at most a quarter of the ceiling. A listing may spend the whole ceiling. That part is held back all
+    day, also once the day's listing has run, so downloads never get the full ceiling.
   - **Removing images a source may no longer read** needs no budget. A Google Drive source whose images
     are switched off reports it as a deletion. An uploaded image after `settings.media` is switched off
     or over a lowered `maxMediaBytes`, and a changed Drive image after the current version withdrew

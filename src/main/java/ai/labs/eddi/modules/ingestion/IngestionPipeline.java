@@ -3176,6 +3176,11 @@ public class IngestionPipeline {
         }
 
         @Override
+        public boolean readsPastUnstoredCursor() {
+            return collector.sizeRefusal != null;
+        }
+
+        @Override
         public void checkpoint(String next) {
             store(next, true);
         }
@@ -3549,6 +3554,11 @@ public class IngestionPipeline {
          * withdrawn: the drain leaves them alone.
          */
         private final Set<String> notWithdrawn = new HashSet<>();
+        /**
+         * Those of {@link #notWithdrawn} not reported live since: their deletion has to
+         * be queued, not only their older work withdrawn.
+         */
+        private final Set<String> removalDue = new HashSet<>();
 
         /**
          * Deleted documents whose removal is recorded as owed
@@ -4577,6 +4587,7 @@ public class IngestionPipeline {
         void process(WorkItem item, SourceConnector connector, SourceContext context) {
             if (item.action() != WorkItem.Action.DELETE) {
                 listed.add(item.documentId());
+                removalDue.remove(item.documentId());
             }
             switch (item.action()) {
                 case UNCHANGED -> {
@@ -5293,6 +5304,7 @@ public class IngestionPipeline {
          */
         private void holdBack(String documentId) {
             notWithdrawn.add(documentId);
+            removalDue.add(documentId);
             if (!oweDocuments(List.of(documentId))) {
                 disarmContinuation();
             }
@@ -5359,6 +5371,7 @@ public class IngestionPipeline {
                             settleOwed(List.of(removal.id()));
                         } else {
                             notWithdrawn.add(removal.id());
+                            removalDue.add(removal.id());
                         }
                     }
                     case RUN -> removeRunChunks(removal);
@@ -5452,11 +5465,22 @@ public class IngestionPipeline {
          * deleted: before the drain could index them, and after it, so that one stuck
          * withdrawal does not cost the rest of the queue its continuation. The cursor
          * stays held either way, so the deletions are replayed.
+         *
+         * <p>
+         * A document whose chunks are not removed yet has its deletion queued in place
+         * of the withdrawn work. Unless that succeeds the deletion stays owed.
          */
         void retryWithdrawals() {
             notWithdrawn.removeIf(documentId -> {
                 try {
-                    stateStore.cancelWork(sourceKey, documentId, runId);
+                    Optional<DocumentState> row = stateStore.lookup(sourceKey, documentId);
+                    if (!row.map(DocumentState::deletionPending).orElse(false)) {
+                        stateStore.cancelWork(sourceKey, documentId, runId);
+                        if (removalDue.contains(documentId) && !row.map(DocumentState::tombstoned).orElse(false)
+                                && !queueRemoval(documentId, null)) {
+                            return false;
+                        }
+                    }
                     settleOwed(List.of(documentId));
                     return true;
                 } catch (RuntimeException e) {
@@ -5620,8 +5644,9 @@ public class IngestionPipeline {
                         LogSanitizer.sanitize(documentId), LogSanitizer.sanitize(source.getName()));
                 // Queued, the deletion is tried again after a backoff; never dropped.
                 workOutcome = WorkOutcome.retry(describe(e));
-                if (!draining && withdrawn) {
-                    // Applied where it was found, so nothing is queued yet.
+                if (!draining) {
+                    // Applied where it was found, so nothing is queued yet. It also replaces
+                    // older work that could not be withdrawn.
                     queueRemoval(documentId, null);
                 }
                 return;
@@ -6525,6 +6550,13 @@ public class IngestionPipeline {
                     // And again before the delete: a large addAll takes time too.
                     embeddingStore = store();
                     if (!removeSupersededChunks(embeddingStore, documentId)) {
+                        if (superseded && !known) {
+                            // The document had no row that could name this run as a writer, so
+                            // no later removal would find these chunks.
+                            embeddingStore.removeAll(metadataKey(METADATA_DOCUMENT_ID).isEqualTo(documentId)
+                                    .and(metadataKey(METADATA_SOURCE_KEY).isEqualTo(sourceKey))
+                                    .and(metadataKey(METADATA_RUN_ID).isEqualTo(runId)));
+                        }
                         ownershipUnverified(documentId, known);
                         // The new chunks are in and the superseded ones are not removed:
                         // the caller must not record the new hash, or the next unchanged

@@ -257,23 +257,28 @@ public interface IIngestionStateStore extends IngestionWorkQueue {
      */
     void markTombstoned(String sourceId, String runId, List<String> documentIds);
 
-    /**
-     * How many runs {@link #chunkRuns} keeps per document. A list grows by one or
-     * two entries each time its document is embedded; only the newest matter.
-     */
+    /** How many entries {@link #chunkRuns} can hold per document. */
     int MAX_CHUNK_RUNS = 50;
+
+    /**
+     * What {@link #recordIngested} keeps of the list, the newest entries. The rest
+     * of {@link #MAX_CHUNK_RUNS} is for runs that publish the document but cannot
+     * finish it, because the store does not delete what they replace.
+     */
+    int KEPT_CHUNK_RUNS = MAX_CHUNK_RUNS / 2;
 
     /**
      * The runs that may have written chunks of one document, for a delete that must
      * not match the chunks of a run that takes over while it is under way.
      *
      * <p>
-     * Complete when it is present: {@link #recordIngested} starts the list, once
-     * every other run's chunks have been removed, and {@link #startPublishing} adds
-     * a run before it writes. Empty when nothing vouches for the list: the document
-     * was last ingested before the list was kept (or by a node of such a release),
-     * was never ingested, or its content was {@linkplain #invalidateContent
-     * forgotten}, which can mean another store.
+     * Complete when it is present: {@link #recordIngested} vouches for the list,
+     * once every other run's chunks have been removed, and {@link #startPublishing}
+     * adds a run before it writes. Empty when nothing vouches for the list: the
+     * document was last ingested before the list was kept (or by a node of such a
+     * release), was never ingested, its content was {@linkplain #invalidateContent
+     * forgotten}, which can mean another store, or more than
+     * {@link #MAX_CHUNK_RUNS} entries were needed.
      */
     Optional<Set<String>> chunkRuns(String sourceId, String documentId);
 
@@ -282,6 +287,11 @@ public interface IIngestionStateStore extends IngestionWorkQueue {
      * {@link #recordContentVersion} with {@code null}s, and adds {@code runId} to
      * its {@link #chunkRuns}. Written right before the run publishes the document's
      * new chunks. Fenced on {@code runId}, and ignored for a document with no row.
+     *
+     * <p>
+     * Added to a list nothing vouches for too: this run may write its chunks after
+     * a later one has recorded the document, and is then in the list that run
+     * vouches for. A full list stops counting.
      */
     void startPublishing(String sourceId, String documentId, String runId);
 
@@ -995,7 +1005,8 @@ public interface IIngestionStateStore extends IngestionWorkQueue {
      *            this record's identity within its key: a removal recorded again
      *            under the key is a new record with a new id, and every write a
      *            retry makes is scoped to the id it read. {@code null} for a record
-     *            written before ids were
+     *            written before ids were. Opaque to the store: a removal announced
+     *            before its update is stored names the version it replaces here
      * @param stateGeneration
      *            the generation of the source's state ({@link #stateGeneration})
      *            when the removal was owed — the state the owed vectors belong to,

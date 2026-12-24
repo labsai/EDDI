@@ -119,6 +119,14 @@ public final class RecordingEmbeddingStore implements EmbeddingStore<TextSegment
         return this;
     }
 
+    private Runnable beforeNextAdd;
+
+    /** Runs {@code action} before the next document's chunks reach the store. */
+    public RecordingEmbeddingStore beforeNextAdd(Runnable action) {
+        this.beforeNextAdd = action;
+        return this;
+    }
+
     private Runnable afterNextAdd;
 
     /** Runs {@code action} once the next document's chunks are in the store. */
@@ -235,6 +243,11 @@ public final class RecordingEmbeddingStore implements EmbeddingStore<TextSegment
 
     @Override
     public List<String> addAll(List<Embedding> embeddings, List<TextSegment> textSegments) {
+        if (beforeNextAdd != null) {
+            Runnable action = beforeNextAdd;
+            beforeNextAdd = null;
+            action.run();
+        }
         segments.addAll(textSegments);
         if (afterNextAdd != null) {
             Runnable action = afterNextAdd;

@@ -12,6 +12,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -218,28 +219,42 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
 
         documents.put(documentKey, new DocumentState(sourceId, documentId, contentHash,
                 etag, lastModified, firstIngestedAt, now, runId, 0, false, citationHash));
-        chunkRuns.computeIfAbsent(documentKey, any -> new ArrayList<>()).add(runId);
+        appendChunkRun(documentKey, runId, KEPT_CHUNK_RUNS);
+        chunkRunsComplete.add(documentKey);
     }
 
-    /** The runs that may have written each document's chunks; absent = unknown. */
+    private void appendChunkRun(String documentKey, String runId, int kept) {
+        List<String> known = chunkRuns.computeIfAbsent(documentKey, any -> new ArrayList<>());
+        known.add(runId);
+        known.subList(0, Math.max(0, known.size() - kept)).clear();
+    }
+
+    /** Documents whose {@link #chunkRuns} count. */
+    private final Set<String> chunkRunsComplete = new HashSet<>();
+    /** The runs that may have written each document's chunks. */
     private final Map<String, List<String>> chunkRuns = new HashMap<>();
 
     @Override
     public synchronized Optional<Set<String>> chunkRuns(String sourceId, String documentId) {
-        return Optional.ofNullable(chunkRuns.get(key(sourceId, documentId))).map(Set::copyOf);
+        String documentKey = key(sourceId, documentId);
+        return Optional.ofNullable(chunkRuns.get(documentKey)).filter(any -> chunkRunsComplete.contains(documentKey)).map(Set::copyOf);
     }
 
     /** For a test: a document as ingested before the runs were recorded. */
     public synchronized void forgetChunkRuns(String sourceId, String documentId) {
         chunkRuns.remove(key(sourceId, documentId));
+        chunkRunsComplete.remove(key(sourceId, documentId));
     }
 
     @Override
     public synchronized void startPublishing(String sourceId, String documentId, String runId) {
         recordContentVersion(sourceId, documentId, runId, null, null, null);
-        List<String> known = chunkRuns.get(key(sourceId, documentId));
-        if (known != null && owns(key(sourceId, documentId), runId)) {
-            known.add(runId);
+        String documentKey = key(sourceId, documentId);
+        if (documents.containsKey(documentKey) && owns(documentKey, runId)) {
+            if (chunkRuns.getOrDefault(documentKey, List.of()).size() >= MAX_CHUNK_RUNS) {
+                chunkRunsComplete.remove(documentKey);
+            }
+            appendChunkRun(documentKey, runId, MAX_CHUNK_RUNS);
         }
     }
 
@@ -395,7 +410,7 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
     @Override
     public synchronized void invalidateContent(String sourceId) {
         clearCursors(sourceId);
-        chunkRuns.keySet().removeIf(documentKey -> documentKey.startsWith(sourceId + KEY_SEPARATOR));
+        chunkRunsComplete.removeIf(documentKey -> documentKey.startsWith(sourceId + KEY_SEPARATOR));
         for (Map.Entry<String, DocumentState> entry : documents.entrySet()) {
             DocumentState state = entry.getValue();
             if (state.sourceId().equals(sourceId)) {
@@ -582,6 +597,7 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
             fencingGenerations.remove(documentKey);
             folderChains.remove(documentKey);
             chunkRuns.remove(documentKey);
+            chunkRunsComplete.remove(documentKey);
         }
         owedRemovals.remove(sourceId);
         long claimGeneration = runGenerations.getOrDefault(claimId, 0L);
@@ -730,6 +746,7 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
         fencingGenerations.keySet().removeIf(documentKey -> documentKey.startsWith(prefix));
         work.keySet().removeIf(documentKey -> documentKey.startsWith(prefix));
         chunkRuns.keySet().removeIf(documentKey -> documentKey.startsWith(prefix));
+        chunkRunsComplete.removeIf(documentKey -> documentKey.startsWith(prefix));
         owedRemovals.remove(sourceId);
     }
 

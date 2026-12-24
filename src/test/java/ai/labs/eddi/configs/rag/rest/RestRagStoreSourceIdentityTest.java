@@ -102,7 +102,7 @@ class RestRagStoreSourceIdentityTest {
 
             var order = inOrder(sourceIngestionService, ragStore);
             order.verify(sourceIngestionService).requireRemovalAuthorized(any(), any());
-            order.verify(sourceIngestionService).announceRemovals(eq(KB_ID), any(), any());
+            order.verify(sourceIngestionService).announceRemovals(eq(KB_ID), eq(1), any(), any());
             order.verify(ragStore).update(eq(KB_ID), anyInt(), any(RagConfiguration.class));
             order.verify(sourceIngestionService).discardRemovedSources(eq(KB_ID), any(), any(), any());
         }

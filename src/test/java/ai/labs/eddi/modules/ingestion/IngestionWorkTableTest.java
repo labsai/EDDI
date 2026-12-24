@@ -256,6 +256,29 @@ class IngestionWorkTableTest {
     }
 
     @Test
+    @DisplayName("what a stalled run stores after its successor goes with the document's later deletion")
+    void aLatePublishIsRemovedWithTheDocument() {
+        list("v1", "a");
+        run();
+        // As ingested by a release that kept no list of runs.
+        stateStore.forgetChunkRuns(sourceKey(), "a");
+        list("v2", "a");
+        embeddingStore.beforeNextAdd(() -> {
+            reap();
+            list("v3", "a");
+            run();
+        });
+        run();
+        assertEquals(2, embeddingStore.segmentsOf("a").size(), "both v2, which landed late, and v3");
+
+        list("v3");
+        run();
+
+        assertTrue(embeddingStore.segmentsOf("a").isEmpty());
+        assertTrue(tombstoned("a"));
+    }
+
+    @Test
     @DisplayName("replacing a document late does not take the chunks of the run that took over")
     void aDelayedReplacementSparesTheSuccessorsDocument() {
         list("v1", "a");
@@ -452,6 +475,29 @@ class IngestionWorkTableTest {
 
         assertTrue(embedded.isEmpty());
         assertEquals(List.of(OwedRemoval.document("a")), stateStore.owedRemovals(sourceKey()));
+    }
+
+    @Test
+    @DisplayName("an owed deletion is not settled by withdrawing the older work while the deletion itself cannot be queued")
+    void aWithdrawalAloneDoesNotSettleADeletion() {
+        list("v1", "a");
+        run();
+        list("v1");
+        drive.coverage = Coverage.PARTIAL;
+        recordContinuations();
+        String run = stateStore.startRun(sourceKey()).orElseThrow();
+        assertTrue(stateStore.oweRemovals(sourceKey(), run, List.of(OwedRemoval.document("a"))));
+        reap();
+        stateStore.queueingDeletionsFails = true;
+
+        run();
+
+        assertEquals(List.of(OwedRemoval.document("a")), stateStore.owedRemovals(sourceKey()));
+        stateStore.queueingDeletionsFails = false;
+        clock = clock.plus(Duration.ofHours(1));
+        run(IngestionRun.Trigger.CONTINUATION);
+        assertTrue(embeddingStore.segmentsOf("a").isEmpty());
+        assertEquals(List.of(), stateStore.owedRemovals(sourceKey()));
     }
 
     @Test

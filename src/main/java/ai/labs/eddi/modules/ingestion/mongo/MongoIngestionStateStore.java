@@ -193,7 +193,7 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
     private static final String FIELD_MEDIA_CAPTIONS_PENDING = "mediaCaptionsPending";
     private static final String FIELD_MEDIA_NATIVE_EMBEDS = "mediaNativeEmbeds";
     private static final String FIELD_MEDIA_CAPTION_CALLS = "mediaCaptionCalls";
-    /** On the source row: the change-feed cursor. */
+    /** On a document row: the runs that may have written its chunks. */
     private static final String FIELD_CHUNK_RUNS = "chunkRuns";
     /**
      * The {@code lastIngestedAt} the list of runs was recorded with: a node of an
@@ -206,6 +206,7 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
     private static final String FIELD_KIND = "kind";
     private static final String FIELD_ID = "id";
 
+    /** On the source row: the change-feed cursor. */
     private static final String FIELD_CHANGE_CURSOR = "changeCursor";
     /** On a document row: the folder chain it was last listed under. */
     private static final String FIELD_FOLDER_CHAIN = "folderChain";
@@ -371,7 +372,7 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
                 Updates.set(FIELD_MISSED_RUNS, 0),
                 Updates.set(FIELD_TOMBSTONED, false),
                 Updates.set(FIELD_CITATION_HASH, citationHash),
-                appendChunkRun(runId),
+                appendChunkRun(runId, KEPT_CHUNK_RUNS),
                 Updates.set(FIELD_CHUNK_RUNS_AT, Date.from(now)),
                 // setOnInsert, so re-ingesting a changed page keeps the date it first
                 // entered the knowledge base rather than resetting its history.
@@ -480,8 +481,8 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
     }
 
     /** One more run in {@code chunkRuns}, cut to the newest. */
-    private static Bson appendChunkRun(String runId) {
-        return Updates.pushEach(FIELD_CHUNK_RUNS, List.of(runId), new PushOptions().slice(-MAX_CHUNK_RUNS));
+    private static Bson appendChunkRun(String runId, int kept) {
+        return Updates.pushEach(FIELD_CHUNK_RUNS, List.of(runId), new PushOptions().slice(-kept));
     }
 
     @Override
@@ -489,25 +490,23 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
         return translating("read the runs that wrote a document", () -> {
             // The primary: a secondary behind it would leave out the run that wrote last.
             Document row = documents.withReadPreference(ReadPreference.primary()).find(byDocument(sourceId, documentId)).first();
-            List<String> runIds = row == null || !Objects.equals(row.get(FIELD_CHUNK_RUNS_AT), row.get(FIELD_LAST_INGESTED_AT))
-                    ? null
-                    : row.getList(FIELD_CHUNK_RUNS, String.class);
+            List<String> runIds = row == null || row.get(FIELD_CHUNK_RUNS_AT) == null
+                    || !row.get(FIELD_CHUNK_RUNS_AT).equals(row.get(FIELD_LAST_INGESTED_AT))
+                            ? null
+                            : row.getList(FIELD_CHUNK_RUNS, String.class);
             return Optional.ofNullable(runIds).map(Set::copyOf);
         });
     }
 
     @Override
     public void startPublishing(String sourceId, String documentId, String runId) {
-        Bson forgotten = Updates.combine(Updates.set(FIELD_CONTENT_HASH, null), Updates.set(FIELD_ETAG, null),
-                Updates.set(FIELD_LAST_MODIFIED, null));
         translating("record that a document is being published", () -> {
-            // Only a list that exists is added to: a new one would claim to be complete.
-            long listed = documents.updateOne(
-                    Filters.and(ownedDocument(sourceId, documentId, runId), Filters.exists(FIELD_CHUNK_RUNS)),
-                    Updates.combine(forgotten, appendChunkRun(runId))).getMatchedCount();
-            if (listed == 0) {
-                documents.updateOne(ownedDocument(sourceId, documentId, runId), forgotten);
-            }
+            // Full, so the next entry pushes one out: the list stops counting first.
+            documents.updateOne(Filters.and(ownedDocument(sourceId, documentId, runId),
+                    Filters.exists(FIELD_CHUNK_RUNS + "." + (MAX_CHUNK_RUNS - 1))), Updates.unset(FIELD_CHUNK_RUNS_AT));
+            return documents.updateOne(ownedDocument(sourceId, documentId, runId), Updates.combine(
+                    Updates.set(FIELD_CONTENT_HASH, null), Updates.set(FIELD_ETAG, null), Updates.set(FIELD_LAST_MODIFIED, null),
+                    appendChunkRun(runId, MAX_CHUNK_RUNS)));
         });
     }
 
@@ -583,7 +582,7 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
                         Updates.set(FIELD_CONTENT_HASH, null),
                         Updates.set(FIELD_ETAG, null),
                         Updates.set(FIELD_LAST_MODIFIED, null),
-                        Updates.unset(FIELD_CHUNK_RUNS))));
+                        Updates.unset(FIELD_CHUNK_RUNS_AT))));
     }
 
     @Override

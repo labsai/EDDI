@@ -1214,6 +1214,23 @@ class IngestionPipelineCursorTest {
     }
 
     @Test
+    @DisplayName("a deletion whose withdrawal and removal both fail is queued, though the withdrawal works later in the run")
+    void failedWithdrawalAndRemovalAreQueued() {
+        stateStore.failOwe = true;
+        var feed = new Feed().page("default", Entry.upsert("x"));
+        run(feed);
+        feed.page("default", Entry.delete("x"));
+        stateStore.cancelWorkFailures = 1;
+        embeddingStore.withFailingRemoval();
+        queueWork = false;
+
+        run(feed);
+
+        assertFalse(embeddingStore.segmentsOf("x").isEmpty());
+        assertTrue(stateStore.lookup(key(), "x").orElseThrow().deletionPending());
+    }
+
+    @Test
     @DisplayName("a document restored unchanged after a deletion whose withdrawal failed is embedded again")
     void restoredAfterAFailedWithdrawalIsEmbeddedAgain() {
         var feed = new Feed().page("default", Entry.upsert("x"));

@@ -25,6 +25,8 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Instant;
 import java.util.List;
+import java.util.Optional;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -161,7 +163,12 @@ class PostgresIngestionStateStoreTest extends PostgresTestBase
                     "the existing row is untouched");
             assertEquals(WorkCounts.NONE, migrated.workCounts("legacy", Instant.now()),
                     "and has no work: nothing pending, nothing poisoned");
+            assertEquals(Optional.empty(), migrated.chunkRuns("legacy", "doc"), "nothing vouches for who wrote it");
             String run = migrated.startRun("legacy").orElseThrow();
+            migrated.startPublishing("legacy", "doc", run);
+            assertEquals(Optional.empty(), migrated.chunkRuns("legacy", "doc"));
+            migrated.recordIngested("legacy", "doc", "hash-2", null, null, run);
+            assertEquals(Optional.of(Set.of(run)), migrated.chunkRuns("legacy", "doc"));
             assertEquals(EnqueueOutcome.QUEUED, migrated.enqueueWork("legacy", run,
                     new WorkRequest("doc", "v2", "{}"), Instant.now()), "an old row takes work");
             assertEquals(1, migrated.claimWork("legacy", run, 10, Instant.now(),

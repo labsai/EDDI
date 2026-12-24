@@ -279,8 +279,18 @@ public class RestRagStore implements IRestRagStore {
         sourceIngestionService.requireRemovalAuthorized(previous, ragConfiguration);
         // On record before the write, so that no run of a source that takes a removed
         // one's place can write what the removal is about to take.
-        List<PendingCleanup> announced = sourceIngestionService.announceRemovals(id, previous, ragConfiguration);
-        Response response = restVersionInfo.update(id, version, ragConfiguration);
+        List<PendingCleanup> announced = sourceIngestionService.announceRemovals(id, version, previous, ragConfiguration);
+        Response response;
+        try {
+            response = restVersionInfo.update(id, version, ragConfiguration);
+        } catch (Exception e) {
+            // Only when the store refused the update. After any other failure it may have
+            // been stored all the same; a retry then decides by the version it finds.
+            if (e instanceof IResourceStore.ResourceModifiedException || e instanceof IResourceStore.ResourceNotFoundException) {
+                sourceIngestionService.withdrawAnnounced(announced);
+            }
+            throw e;
+        }
         releaseSupersededInMemoryStore(id, previous, ragConfiguration);
         forgetIngestionStateOnMove(id, previous, ragConfiguration);
         // Before the schedules, and only once the write succeeded: a source that is

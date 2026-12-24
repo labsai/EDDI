@@ -874,11 +874,13 @@ class MultimodalIngestionPipelineTest {
         String sourceKey = useUpload();
         fileStore.store(sourceKey, "bike.png", "image/png", ImageSegmenterTest.image(16, 16, "png"));
         run();
+        String document = embeddingStore.segments().getFirst().metadata().getString(IngestionPipeline.METADATA_DOCUMENT_ID);
         embeddingStore.withFailingRemoval();
         source.settings().setMedia(null);
         run();
         assertEquals(2, embeddingStore.segments().size(), "the delete failed");
         assertEquals(1, stateStore.workCounts(sourceKey, Instant.parse("2099-01-01T00:00:00Z")).outstanding());
+        assertTrue(stateStore.lookup(sourceKey, document).orElseThrow().deletionPending(), "a deletion, not the file's own work");
 
         embeddingStore.withWorkingRemoval();
         pipeline.clock = () -> Instant.now().plus(Duration.ofHours(2));

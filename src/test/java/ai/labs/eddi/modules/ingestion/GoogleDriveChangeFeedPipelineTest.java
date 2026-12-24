@@ -7,6 +7,7 @@ package ai.labs.eddi.modules.ingestion;
 import ai.labs.eddi.configs.rag.model.IngestionSource;
 import ai.labs.eddi.configs.rag.model.IngestionSource.DriveFolder;
 import ai.labs.eddi.configs.rag.model.IngestionSource.GoogleDriveSource;
+import ai.labs.eddi.configs.rag.model.KnowledgeBaseSizing;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.connections.ResolvedCredential;
 import ai.labs.eddi.modules.ingestion.IIngestionStateStore.IngestionRun;
@@ -373,6 +374,35 @@ class GoogleDriveChangeFeedPipelineTest {
         assertEquals(2, second.documentsTombstoned(), String.valueOf(second));
         assertFalse(live("s1") || live("l1"));
         assertTrue(live("s2"));
+    }
+
+    @Test
+    @DisplayName("a source refused for its size still finds the deletions behind a change it may not take in")
+    void aRefusedSizeReadsTheWholeFeed() {
+        backfill();
+        String before = cursor().orElseThrow();
+        drive.changePageSize = 1;
+        drive.edit("l1", "Payment is due within thirty days.").delete("s1");
+        // A second source too large for the in-memory store refuses the whole knowledge
+        // base.
+        var large = new IngestionSource();
+        large.setId("large");
+        large.setName("large");
+        large.setWeb(new IngestionSource.WebSource());
+        large.getWeb().setStartUrl("https://example.com/");
+        large.getWeb().setMaxPages(KnowledgeBaseSizing.LARGE_SOURCE_DOCUMENTS + 1);
+        RagConfiguration refused = knowledgeBase();
+        refused.setSources(List.of(large));
+
+        IngestionReport report = pipeline.run(KB_RESOURCE_ID, refused, source, Mode.INGEST);
+
+        assertEquals(IngestionReport.Outcome.FAILED, report.outcome());
+        assertFalse(live("s1"), "its deletion is on the second page");
+        assertEquals(before, cursor().orElseThrow(), "the edit is still to be read by a run that may embed");
+
+        run();
+
+        assertTrue(embeddingStore.segmentsOf("l1").get(0).text().contains("thirty"));
     }
 
     @Test

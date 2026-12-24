@@ -256,7 +256,9 @@ public class Microsoft365FilesSourceConnector implements SourceConnector {
             String delta = page.path("@odata.deltaLink").asText(null);
             if (next != null && !next.isBlank()) {
                 context.checkpoint(cursorOf(next));
-                if (toRead >= config.maxFilesOrDefault() && !resyncOfIngested) {
+                // A run that takes in nothing downloads nothing either, and stopping here would
+                // read the same pages in every run.
+                if (toRead >= config.maxFilesOrDefault() && !resyncOfIngested && !context.readsPastUnstoredCursor()) {
                     // At a page boundary only. Stopping mid-page replays that page next run,
                     // and a page whose files all count again (no usable version, unreadable
                     // formats downloaded every time) would stop at the same place for ever.

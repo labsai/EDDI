@@ -1680,6 +1680,55 @@ public interface IngestionStateStoreContract {
         assertEquals(Optional.empty(), store().chunkRuns(SOURCE, DOC), "one run is not the whole list");
     }
 
+    @Test
+    @DisplayName("a run that starts to publish without a list that counts is in the list a later run vouches for")
+    default void aLateWriterIsInTheSuccessorsList() {
+        String recorded = openRun(SOURCE);
+        store().recordIngested(SOURCE, DOC, "hash-1", null, null, recorded);
+        closeRun(recorded, SOURCE, IngestionRun.Status.COMPLETED);
+        String late = openRun(SOURCE);
+        store().invalidateContent(SOURCE);
+        store().startPublishing(SOURCE, DOC, late);
+        assertEquals(Optional.empty(), store().chunkRuns(SOURCE, DOC));
+        closeRun(late, SOURCE, IngestionRun.Status.CANCELLED);
+
+        String second = openRun(SOURCE);
+        store().startPublishing(SOURCE, DOC, second);
+        store().recordIngested(SOURCE, DOC, "hash-2", null, null, second);
+
+        assertEquals(Optional.of(Set.of(recorded, late, second)), store().chunkRuns(SOURCE, DOC));
+    }
+
+    @Test
+    @DisplayName("a document that is queued and was never ingested has no list that counts")
+    default void aDocumentNeverIngestedHasNoList() {
+        String run = openRun(SOURCE);
+        assertEquals(IngestionWorkQueue.EnqueueOutcome.QUEUED,
+                store().enqueueWork(SOURCE, run, new IngestionWorkQueue.WorkRequest(DOC, "v1", "{}"), Instant.now()));
+
+        store().startPublishing(SOURCE, DOC, run);
+
+        assertEquals(Optional.empty(), store().chunkRuns(SOURCE, DOC));
+    }
+
+    @Test
+    @DisplayName("a list that would lose an entry stops counting until the document has been recorded again")
+    default void aFullListStopsCounting() {
+        String run = openRun(SOURCE);
+        store().recordIngested(SOURCE, DOC, "hash-1", null, null, run);
+        for (int i = 1; i < IIngestionStateStore.MAX_CHUNK_RUNS; i++) {
+            store().startPublishing(SOURCE, DOC, run);
+        }
+        assertEquals(Optional.of(Set.of(run)), store().chunkRuns(SOURCE, DOC));
+
+        store().startPublishing(SOURCE, DOC, run);
+        assertEquals(Optional.empty(), store().chunkRuns(SOURCE, DOC));
+
+        store().recordIngested(SOURCE, DOC, "hash-2", null, null, run);
+        store().startPublishing(SOURCE, DOC, run);
+        assertEquals(Optional.of(Set.of(run)), store().chunkRuns(SOURCE, DOC), "with room again");
+    }
+
     /**
      * Re-ingests a document as a node that does not keep {@code chunkRuns} would.
      */

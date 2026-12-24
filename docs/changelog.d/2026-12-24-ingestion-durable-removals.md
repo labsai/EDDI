@@ -15,12 +15,14 @@
 - **A deletion that could not be queued is recorded with the source (#1573).** Later runs apply it before
   they process older queued work, so deleted content is not indexed again.
 - **Removing or changing the type of a source (#1573).** The removal is recorded before the update is stored. A run of
-  the replacing source waits for it, and it is decided under the source's claim. What a run left behind
+  the replacing source waits for it, and it is decided under the source's claim. An update that is refused,
+  or that never reaches the database, deletes nothing. What a run left behind
   for a source that changed under it is now recorded and retried when the delete fails.
 - **Google Drive downloads leave units for listings (#1764).** With `maxQuotaUnitsPerDay` set, downloads
   stop short of the ceiling by the estimate for one listing, at most a quarter of it.
 - **A source refused for its size still removes (#1764).** Its run lists the source, removes what is gone,
-  embeds and queues nothing, and ends `FAILED` with the same message as before.
+  embeds and queues nothing, and ends `FAILED` with the same message as before. Google Drive's change feed and
+  a SharePoint library are read to their end in such a run, without moving the cursor.
 
 ### Storage
 
@@ -36,6 +38,9 @@ as before until their document is embedded again.
   live on, up to 1,000 per source.
 - A delete at the vector store cannot be fenced on a claim, so it is fenced by naming the run ids it may
   match. All five external stores and the in-memory one support that filter.
+- The removal an update announces is a record under a key of its own that names the version it replaces.
+  It is confirmed only while that version is still the newest, so it is always older than the version that
+  drops the source, and a retry deletes only when that version really dropped it.
 - The list of runs is stamped with the time of the ingest it belongs to, so a node of an earlier
   release that writes the document during a rolling upgrade voids it instead of leaving it incomplete.
 

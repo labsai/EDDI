@@ -4,6 +4,9 @@
  */
 package ai.labs.eddi.modules.ingestion;
 
+import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
+import ai.labs.eddi.configs.rag.rest.RestRagStore;
+import ai.labs.eddi.configs.schema.IJsonSchemaCreator;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
 import ai.labs.eddi.datastore.serialization.JsonSerialization;
 import ai.labs.eddi.datastore.serialization.PersistenceMapperProducer;
@@ -12,6 +15,7 @@ import ai.labs.eddi.configs.rag.model.IngestionSource;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
+import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.modules.ingestion.IIngestionStateStore.IngestionRun;
 import ai.labs.eddi.modules.ingestion.IIngestionStateStore.OwedRemoval;
 import ai.labs.eddi.modules.ingestion.IIngestionStateStore.PendingCleanup;
@@ -49,6 +53,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -65,6 +70,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
@@ -125,8 +131,14 @@ class RagSourceTypeChangeCleanupTest {
         ragStore = mock(IRagStore.class);
         service = new RagSourceIngestionService(pipeline, stateStore, mock(IScheduleStore.class), ragStore,
                 new InMemoryIngestedFileStore(), JSON);
-        when(ragStore.getCurrentResourceId(KB_ID)).thenReturn(resourceId(2));
-        when(ragStore.read(KB_ID, 2)).thenReturn(knowledgeBase(newTypeSource()));
+        stored(2, knowledgeBase(newTypeSource()));
+    }
+
+    /** Makes {@code version} the current version of the knowledge base. */
+    private void stored(int version, RagConfiguration knowledgeBase) throws Exception {
+        when(ragStore.getCurrentResourceId(KB_ID)).thenReturn(resourceId(version));
+        when(ragStore.getNewestVersionIncludingDeleted(KB_ID)).thenReturn(version);
+        when(ragStore.read(KB_ID, version)).thenReturn(knowledgeBase);
     }
 
     /** The new type's connector: one document per run, named by the test. */
@@ -514,13 +526,43 @@ class RagSourceTypeChangeCleanupTest {
         return empty;
     }
 
+    /** The update of version 1 to {@code updated}, up to its removals. */
+    private List<PendingCleanup> announcedAndStored(RagConfiguration updated) throws Exception {
+        stored(1, knowledgeBase(oldTypeSource()));
+        List<PendingCleanup> announced = service.announceRemovals(KB_ID, 1, knowledgeBase(oldTypeSource()), updated);
+        assertEquals(1, announced.size());
+        stored(2, updated);
+        return announced;
+    }
+
+    /** What every update, run and startup does with the removals on record. */
+    private void retry() {
+        service.discardRemovedSources(KB_ID, emptyKnowledgeBase(), emptyKnowledgeBase(), List.of());
+    }
+
+    /** As if everything on record was recorded an hour ago. */
+    private void anHourLater() {
+        for (PendingCleanup owed : stateStore.pendingCleanups(KB_ID)) {
+            var aged = new PendingCleanup(owed.cleanupKey(), owed.ragConfigId(), owed.knowledgeBase(), owed.source(),
+                    owed.recordedAt().minus(Duration.ofHours(1)), owed.destination(), 0, null, owed.vectorsRemoved(),
+                    owed.recordId(), owed.stateGeneration());
+            stateStore.recordPendingCleanup(aged);
+            for (int i = 0; i < owed.attempts(); i++) {
+                stateStore.notePendingCleanupAttempt(aged, Instant.now());
+            }
+        }
+    }
+
+    private List<String> recordIds() {
+        return stateStore.pendingCleanups(KB_ID).stream().map(PendingCleanup::recordId).toList();
+    }
+
     @Test
     @DisplayName("between the update and the removal, no run of the source that took the place can write")
-    void theReplacementWaitsForTheRemoval() {
+    void theReplacementWaitsForTheRemoval() throws Exception {
         String oldRun = stateStore.startRun(key()).orElseThrow();
         chunkWrittenBy(oldRun, "https://example.com/before");
-        List<PendingCleanup> announced = service.announceRemovals(KB_ID, knowledgeBase(oldTypeSource()), knowledgeBase(newTypeSource()));
-        assertEquals(1, announced.size());
+        List<PendingCleanup> announced = announcedAndStored(knowledgeBase(newTypeSource()));
 
         assertThrows(SourceCleanupPendingException.class, () -> service.requireNoConflictAt(KB_ID, newTypeSource(),
                 announced.getFirst().destination()));
@@ -535,8 +577,8 @@ class RagSourceTypeChangeCleanupTest {
     @Test
     @DisplayName("a source added back before its removal got to run keeps what it has written since")
     void aSourceAddedBackKeepsItsContent() throws Exception {
-        List<PendingCleanup> announced = service.announceRemovals(KB_ID, knowledgeBase(oldTypeSource()), emptyKnowledgeBase());
-        when(ragStore.read(KB_ID, 2)).thenReturn(knowledgeBase(oldTypeSource()));
+        List<PendingCleanup> announced = announcedAndStored(emptyKnowledgeBase());
+        stored(3, knowledgeBase(oldTypeSource()));
         String newRun = stateStore.startRun(key()).orElseThrow();
         chunkWrittenBy(newRun, "https://example.com/new");
 
@@ -547,26 +589,156 @@ class RagSourceTypeChangeCleanupTest {
     }
 
     @Test
-    @DisplayName("a retry that comes before the update is stored leaves the announcement alone")
-    void anAnnouncementOutlivesAnEarlyRetry() throws Exception {
-        List<PendingCleanup> announced = service.announceRemovals(KB_ID, knowledgeBase(oldTypeSource()), emptyKnowledgeBase());
-        when(ragStore.read(KB_ID, 2)).thenReturn(knowledgeBase(oldTypeSource()));
-        service.discardRemovedSources(KB_ID, knowledgeBase(oldTypeSource()), knowledgeBase(oldTypeSource()), List.of());
-        assertEquals(announced, stateStore.pendingCleanups(KB_ID));
+    @DisplayName("an update that is never stored deletes nothing, however often its announcement is retried")
+    void anUpdateThatWasNeverStoredDeletesNothing() throws Exception {
+        chunkWrittenBy("run-1", "https://example.com/live");
+        stored(1, knowledgeBase(oldTypeSource()));
+        List<PendingCleanup> announced = service.announceRemovals(KB_ID, 1, knowledgeBase(oldTypeSource()), emptyKnowledgeBase());
+        // The server stops here.
+        anHourLater();
+        retry();
+        assertEquals(announced.stream().map(PendingCleanup::recordId).toList(), recordIds(), "the update may still be on its way");
 
+        // Another update is stored instead, which moves the knowledge base but keeps
+        // the source.
+        stored(2, knowledgeBase(oldTypeSource()));
+        retry();
+
+        assertEquals(List.of(), recordIds());
+        assertEquals(1, chunks.segmentsOf("https://example.com/live").size());
+    }
+
+    @Test
+    @DisplayName("an announcement that came too late, after another update had replaced the source, deletes nothing")
+    void aLateAnnouncementDeletesNothing() throws Exception {
+        stored(1, knowledgeBase(oldTypeSource()));
+        List<PendingCleanup> announced = service.announceRemovals(KB_ID, 1, knowledgeBase(oldTypeSource()), emptyKnowledgeBase());
+        // As it is on record before it is confirmed.
+        stateStore.recordPendingCleanup(announced.getFirst());
+        stored(2, knowledgeBase(newTypeSource()));
+        chunkWrittenBy("upload-run", "file-1");
+        anHourLater();
+
+        retry();
+
+        assertEquals(List.of(), recordIds());
+        assertEquals(1, chunks.segmentsOf("file-1").size());
+        assertEquals(List.of(), service.announceRemovals(KB_ID, 1, knowledgeBase(oldTypeSource()), emptyKnowledgeBase()),
+                "nothing is announced for a version that is no longer the newest");
+        assertEquals(List.of(), recordIds());
+    }
+
+    @Test
+    @DisplayName("an announcement whose version is replaced before it is confirmed is taken back")
+    void anAnnouncementOvertakenByAnotherUpdateIsTakenBack() throws Exception {
+        stored(1, knowledgeBase(oldTypeSource()));
+        when(ragStore.getNewestVersionIncludingDeleted(KB_ID)).thenReturn(1, 2);
+
+        assertEquals(List.of(), service.announceRemovals(KB_ID, 1, knowledgeBase(oldTypeSource()), emptyKnowledgeBase()));
+
+        assertEquals(List.of(), recordIds());
+    }
+
+    @Test
+    @DisplayName("a server that stops right after the update leaves a removal that a later retry makes")
+    void aStoredUpdateIsStillCleanedUpAfterACrash() throws Exception {
         chunkWrittenBy("run-1", "https://example.com/before");
-        when(ragStore.read(KB_ID, 2)).thenReturn(emptyKnowledgeBase());
-        service.discardRemovedSources(KB_ID, knowledgeBase(oldTypeSource()), emptyKnowledgeBase(), announced);
+        announcedAndStored(emptyKnowledgeBase());
+        retry();
+        assertEquals(1, recordIds().size(), "left to the server that stored the update for a moment");
+
+        anHourLater();
+        retry();
 
         assertTrue(chunks.segmentsOf("https://example.com/before").isEmpty());
+        assertEquals(List.of(), recordIds());
+    }
+
+    @Test
+    @DisplayName("of two updates of one version, the refused one takes back its own announcement only")
+    void overlappingUpdates() throws Exception {
+        chunkWrittenBy("run-1", "https://example.com/before");
+        stored(1, knowledgeBase(oldTypeSource()));
+        var refused = service.announceRemovals(KB_ID, 1, knowledgeBase(oldTypeSource()), emptyKnowledgeBase());
+        var winning = service.announceRemovals(KB_ID, 1, knowledgeBase(oldTypeSource()), knowledgeBase(newTypeSource()));
+        stored(2, knowledgeBase(newTypeSource()));
+
+        service.withdrawAnnounced(refused);
+
+        assertEquals(winning.stream().map(PendingCleanup::recordId).toList(), recordIds());
+        assertThrows(SourceCleanupPendingException.class,
+                () -> service.requireNoConflictAt(KB_ID, newTypeSource(), winning.getFirst().destination()));
+        service.discardRemovedSources(KB_ID, knowledgeBase(oldTypeSource()), knowledgeBase(newTypeSource()), winning);
+        assertTrue(chunks.segmentsOf("https://example.com/before").isEmpty());
+        assertEquals(List.of(), recordIds());
+    }
+
+    private RestRagStore rest() {
+        return new RestRagStore(ragStore, mock(IDocumentDescriptorStore.class), mock(IJsonSchemaCreator.class),
+                mock(ResourceAccessGuard.class), service, mock(EmbeddingStoreFactory.class));
+    }
+
+    @Test
+    @DisplayName("a refused update of an old version leaves no record against the source that is live now")
+    void aRefusedStaleUpdateLeavesNothing() throws Exception {
+        stored(1, knowledgeBase(oldTypeSource()));
+        stored(2, knowledgeBase(newTypeSource()));
+        chunkWrittenBy("upload-run", "file-1");
+        when(ragStore.update(eq(KB_ID), eq(1), any())).thenThrow(new IResourceStore.ResourceModifiedException("stale"));
+
+        assertThrows(IResourceStore.ResourceModifiedException.class, () -> rest().updateRag(KB_ID, 1, emptyKnowledgeBase()));
+
+        assertEquals(List.of(), recordIds());
+        anHourLater();
+        retry();
+        assertEquals(1, chunks.segmentsOf("file-1").size());
+    }
+
+    @Test
+    @DisplayName("a refused update leaves the removal already owed for the source as it was")
+    void aRefusedUpdateKeepsWhatWasOwedBefore() throws Exception {
+        List<PendingCleanup> announced = announcedAndStored(emptyKnowledgeBase());
+        PendingCleanup template = announced.getFirst();
+        service.withdrawAnnounced(announced);
+        // An earlier upload of the same id owes its files only.
+        var filesOnly = new PendingCleanup(key() + "@" + template.destination(), KB_ID, template.knowledgeBase(),
+                JSON.serialize(RagSourceIngestionService.sourceIdentity(newTypeSource())), Instant.now(), template.destination(), 3,
+                Instant.now(), true, "earlier", null);
+        stateStore.recordPendingCleanup(filesOnly);
+        stored(3, knowledgeBase(oldTypeSource()));
+        when(ragStore.update(eq(KB_ID), eq(3), any())).thenThrow(new IResourceStore.ResourceModifiedException("overtaken"));
+
+        assertThrows(IResourceStore.ResourceModifiedException.class, () -> rest().updateRag(KB_ID, 3, emptyKnowledgeBase()));
+
+        assertEquals(List.of(filesOnly), stateStore.pendingCleanups(KB_ID));
+    }
+
+    @Test
+    @DisplayName("a removal recorded for the source while the announced one is settled stays owed, and is made")
+    void aRemovalRecordedMeanwhileIsNotLost() throws Exception {
+        chunkWrittenBy("run-1", "https://example.com/before");
+        List<PendingCleanup> announced = announcedAndStored(emptyKnowledgeBase());
+        PendingCleanup template = announced.getFirst();
+        var other = new PendingCleanup(key() + "@" + template.destination(), KB_ID, template.knowledgeBase(), template.source(),
+                Instant.now(), template.destination(), 0, null, false, "other", null);
+        embeddingStore.beforeRemove = () -> stateStore.recordPendingCleanup(other);
+
+        service.discardRemovedSources(KB_ID, knowledgeBase(oldTypeSource()), emptyKnowledgeBase(), announced);
+
+        assertEquals(List.of("other"), recordIds());
+        embeddingStore.beforeRemove = () -> {
+        };
+        chunkWrittenBy("run-1", "https://example.com/late");
+        retry();
+        assertTrue(chunks.segmentsOf("https://example.com/late").isEmpty());
+        assertEquals(List.of(), recordIds());
     }
 
     @Test
     @DisplayName("an announced removal at a store that cannot delete is not owed for ever")
     void anAnnouncedRemovalAtAStoreThatCannotDeleteIsFinal() throws Exception {
-        when(ragStore.read(KB_ID, 2)).thenReturn(emptyKnowledgeBase());
         chunks.withoutRemovalSupport();
-        List<PendingCleanup> announced = service.announceRemovals(KB_ID, knowledgeBase(oldTypeSource()), emptyKnowledgeBase());
+        List<PendingCleanup> announced = announcedAndStored(emptyKnowledgeBase());
 
         service.discardRemovedSources(KB_ID, knowledgeBase(oldTypeSource()), emptyKnowledgeBase(), announced);
 
@@ -574,15 +746,58 @@ class RagSourceTypeChangeCleanupTest {
     }
 
     @Test
-    @DisplayName("an announced removal that fails stays owed")
+    @DisplayName("an announced removal that fails stays owed, also when nothing more can be recorded")
     void anAnnouncedRemovalThatFailsStaysOwed() throws Exception {
-        when(ragStore.read(KB_ID, 2)).thenReturn(emptyKnowledgeBase());
         chunks.withFailingRemoval();
-        List<PendingCleanup> announced = service.announceRemovals(KB_ID, knowledgeBase(oldTypeSource()), emptyKnowledgeBase());
+        List<PendingCleanup> announced = announcedAndStored(emptyKnowledgeBase());
+        doThrow(new IllegalStateException("state store is unwell")).when(stateStore).recordPendingCleanup(any());
 
         service.discardRemovedSources(KB_ID, knowledgeBase(oldTypeSource()), emptyKnowledgeBase(), announced);
 
-        assertEquals(1, stateStore.pendingCleanups(KB_ID).size());
+        assertEquals(List.of(announced.getFirst().recordId()), recordIds());
+    }
+
+    // === removals of single documents ===
+
+    private static SourceDocument textFile(String id, String text) {
+        return new SourceDocument(id, new Content.FileBytes(text.getBytes(StandardCharsets.UTF_8), "text/plain"), null, null, false,
+                Map.of(SourceMetadataKeys.TITLE, id, SourceMetadataKeys.CITATION_URL, "doc:" + id));
+    }
+
+    @Test
+    @DisplayName("the old chunks of a file replaced by an unreadable one are owed a removal when the store fails")
+    void aFailedRemovalOfAnUnreadableFileIsQueued() {
+        runNewType(context -> context.accept(WorkItem.prefetched(textFile("file-1", "Readable."), context.partition())));
+        assertEquals(1, chunks.segmentsOf("file-1").size());
+        embeddingStore.beforeRemove = () -> {
+            throw new IllegalStateException("vector store is unwell");
+        };
+
+        runNewType(context -> context.accept(WorkItem.prefetched(textFile("file-1", " "), context.partition())));
+
+        assertEquals(1, chunks.segmentsOf("file-1").size(), "the delete failed");
+        assertTrue(stateStore.lookup(key(), "file-1").orElseThrow().deletionPending());
+
+        embeddingStore.beforeRemove = () -> {
+        };
+        pipeline.clock = () -> Instant.now().plus(Duration.ofHours(2));
+        pipeline.run(KB_ID, knowledgeBase(newTypeSource()), newTypeSource(), Mode.INGEST, null, IngestionRun.Trigger.CONTINUATION);
+        assertTrue(chunks.segmentsOf("file-1").isEmpty());
+    }
+
+    @Test
+    @DisplayName("a run that stalls while it stores a new document and lands after its successor takes its chunks back")
+    void aLateFirstPublishOfANewDocumentIsTakenBack() {
+        chunks.beforeNextAdd(() -> {
+            String stale = stateStore.activeRun(key()).orElseThrow().runId();
+            stateStore.finishRun(new IngestionRun(stale, key(), IngestionRun.Status.CANCELLED, null, Instant.now(),
+                    0, 0, 0, 0, 0, 0, 0.0, "reaped"));
+            runNewType(context -> context.accept(WorkItem.prefetched(document("file-1"), context.partition())));
+        });
+
+        runNewType(context -> context.accept(WorkItem.prefetched(document("file-1"), context.partition())));
+
+        assertEquals(1, chunks.segmentsOf("file-1").size(), "the successor's");
     }
 
     private static IResourceStore.IResourceId resourceId(int version) {

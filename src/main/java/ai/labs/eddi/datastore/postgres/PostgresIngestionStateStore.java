@@ -262,9 +262,9 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
             "ALTER TABLE rag_ingestion_documents ADD COLUMN IF NOT EXISTS chunk_runs TEXT[]",
             "ALTER TABLE rag_ingestion_documents ADD COLUMN IF NOT EXISTS chunk_runs_at TIMESTAMP"};
 
-    /** {@code chunk_runs} with one more run, cut to the newest. */
+    /** {@code chunk_runs} with one more run, cut to the newest {@code %d}. */
     private static final String APPEND_CHUNK_RUN = "(array_append(rag_ingestion_documents.chunk_runs, ?::text))"
-            + "[GREATEST(1, COALESCE(cardinality(rag_ingestion_documents.chunk_runs), 0) + 2 - " + MAX_CHUNK_RUNS + "):]";
+            + "[GREATEST(1, COALESCE(cardinality(rag_ingestion_documents.chunk_runs), 0) + 2 - %d):]";
 
     /**
      * The claim's index: only rows with work to claim, by due time. Partial, so the
@@ -400,7 +400,7 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
                     chunk_runs = %s,
                     chunk_runs_at = EXCLUDED.chunk_runs_at
                 WHERE rag_ingestion_documents.fencing_run_id = EXCLUDED.fencing_run_id
-                """.formatted(APPEND_CHUNK_RUN);
+                """.formatted(APPEND_CHUNK_RUN.formatted(KEPT_CHUNK_RUNS));
         Timestamp now = Timestamp.from(Instant.now());
         try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setString(1, sourceId);
@@ -611,7 +611,8 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
     @Override
     public void startPublishing(String sourceId, String documentId, String runId) {
         String sql = "UPDATE rag_ingestion_documents SET content_hash = NULL, etag = NULL, last_modified = NULL, "
-                + "chunk_runs = CASE WHEN chunk_runs IS NULL THEN NULL ELSE " + APPEND_CHUNK_RUN + " END "
+                + "chunk_runs_at = CASE WHEN cardinality(chunk_runs) >= " + MAX_CHUNK_RUNS + " THEN NULL ELSE chunk_runs_at END, "
+                + "chunk_runs = " + APPEND_CHUNK_RUN.formatted(MAX_CHUNK_RUNS) + " "
                 + "WHERE source_id = ? AND document_id = ? AND fencing_run_id = ?";
         try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setString(1, runId);
@@ -731,7 +732,7 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
         clearCursors(sourceId);
         String sql = """
                 UPDATE rag_ingestion_documents
-                   SET content_hash = NULL, etag = NULL, last_modified = NULL, chunk_runs = NULL
+                   SET content_hash = NULL, etag = NULL, last_modified = NULL, chunk_runs_at = NULL
                  WHERE source_id = ?
                 """;
         try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
