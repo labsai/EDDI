@@ -235,7 +235,8 @@ class EmailApprovalGatePersistenceTest extends MongoTestBase {
         var step = memory.getCurrentStep();
         step.storeData(new Data<>("context:" + TurnOrigin.CONTEXT_KEY, new Context(Context.ContextType.string, TurnOrigin.EMAIL)));
         step.storeData(
-                new Data<>("context:" + SendOutGrant.CONTEXT_KEY, SendOutGrant.contextValue("int1", "staff@company.com", "row-1", "agent-clerk")));
+                new Data<>("context:" + SendOutGrant.CONTEXT_KEY,
+                        SendOutGrant.contextValue("int1", "staff@company.com", "row-1", "agent-clerk", "run-1")));
         var call = new PendingToolCallBatch.PendingToolCall();
         call.setCallId("c1");
         call.setToolName("sendMail");
@@ -255,6 +256,7 @@ class EmailApprovalGatePersistenceTest extends MongoTestBase {
         assertNotNull(grant, backend + ": the resumed turn still holds sendMail");
         assertEquals("staff@company.com", grant.requester(), backend);
         assertEquals("int1", grant.integrationId(), backend);
+        assertEquals("run-1", grant.run(), backend + ": the resumed turn is still the same run of its mail");
         var loadedCall = loaded.getHitlPendingToolCalls().getCalls().get(0);
         assertEquals(SendOutGrant.GATE_REASON, loadedCall.getGateReason(), backend + ": the expiry still rejects it");
         assertEquals("ab".repeat(32), loadedCall.getRequestFingerprint(), backend + ": the approval stays bound to the mail");

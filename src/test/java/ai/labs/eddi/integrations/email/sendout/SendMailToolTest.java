@@ -199,7 +199,8 @@ class SendMailToolTest {
             assertEquals(State.SENT, row.state());
             assertEquals(REQUESTER, row.requester());
             assertNull(row.conversationId(), "never the requester's conversation: an answer cannot correlate into it");
-            assertEquals("sendout:" + SendOutTestSupport.AGENT, row.sourceRef(), "the agent, never the conversation");
+            assertEquals("sendout:" + SendOutTestSupport.AGENT + ":row-1:run-1", row.sourceRef(),
+                    "the agent and the run of the inbound mail, never the conversation");
         }
 
         @Test
@@ -417,7 +418,7 @@ class SendMailToolTest {
                     "no longer a send-out target");
 
             support.configuration.getTargets().getFirst().setSendOutTarget(true);
-            var outsider = new SendOutGrant.Grant(INTEGRATION, "guest@elsewhere.example", "row-1", SendOutTestSupport.AGENT);
+            var outsider = new SendOutGrant.Grant(INTEGRATION, "guest@elsewhere.example", "row-1", SendOutTestSupport.AGENT, "run-1");
             assertEquals(Need.REFUSED, support.service.check(outsider, SendOutTestSupport.AGENT, args(JANE, "Offer", "Body")).need(),
                     "the default role never sends out");
         }

@@ -5,6 +5,7 @@
 package ai.labs.eddi.integrations.email.ledger;
 
 import ai.labs.eddi.integrations.email.sendout.EmailSendOutErasureContract;
+import ai.labs.eddi.integrations.email.sendout.EmailSendOutRerunContract;
 import ai.labs.eddi.datastore.postgres.PostgresTestBase;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
@@ -28,6 +29,7 @@ class PostgresEmailMessageLedgerIT extends PostgresTestBase
         implements
             EmailMessageLedgerContract,
             EmailSendOutErasureContract,
+            EmailSendOutRerunContract,
             EmailLedgerLogContract {
 
     private static PostgresEmailMessageLedger store;

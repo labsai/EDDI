@@ -68,7 +68,7 @@ class SendOutOverGraphTest {
     private String send() {
         return service.send(SendOutTestSupport.grant(), SendOutTestSupport.AGENT, SendOutTestSupport.CONVERSATION, "call-1",
                 new EmailSendOutService.Decision(EmailSendOutService.Need.APPROVAL, null, SendOutTestSupport.JANE, "Offer", "Hello Jane", "hash",
-                        false, true));
+                        false, true, false));
     }
 
     @Test

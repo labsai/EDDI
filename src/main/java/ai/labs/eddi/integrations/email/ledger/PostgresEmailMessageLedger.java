@@ -927,6 +927,25 @@ public class PostgresEmailMessageLedger implements IEmailMessageLedger {
     }
 
     @Override
+    public boolean hasSendOutOfOtherRun(String integrationId, String mailRowId, String run, String recipient) {
+        String mail = IEmailMessageLedger.sendOutMail(mailRowId);
+        String sql = "SELECT 1 FROM " + TABLE + " WHERE integration_id = ? AND thread_key = 'sendout' AND kind = 'SENDOUT' "
+                + "AND position(? in source_ref) > 0 AND position(? in source_ref) = 0 AND state <> 'SUPPRESSED' "
+                + "AND (recipient = ? OR recipient IS NULL) LIMIT 1";
+        try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, integrationId);
+            statement.setString(2, mail);
+            statement.setString(3, mail + run);
+            statement.setString(4, recipient);
+            try (ResultSet rows = statement.executeQuery()) {
+                return rows.next();
+            }
+        } catch (SQLException e) {
+            throw new IllegalStateException("Failed to read email ledger rows", e);
+        }
+    }
+
+    @Override
     public long deleteByRecipient(String recipient) {
         String named = "(recipient = ? OR requester = ?)";
         // Send-out rows are stripped, never removed: see the interface.

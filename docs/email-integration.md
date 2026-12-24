@@ -1395,10 +1395,11 @@ approver may edit subject and body, **never the recipient**: an amended call run
 and every check runs again. An unanswered send expires as a rejection after `eddi.email.approval-gate.expiry`,
 whatever the agent's timeout policy. Each call sends at most once.
 
-**Limit: a crash can send an unapproved mail twice.** If the node dies after an internal send that needed no approval
-was submitted, but before the turn was stored, the inbound mail is [submitted again](#how-a-mail-is-processed) and the model runs
-again. A provider that issues a new tool-call id then produces a send the ledger does not recognise, within the daily
-cap. Sends that need approval are not affected. Tracked in [#1758](https://github.com/labsai/EDDI/issues/1758).
+**A repeated run asks first.** If the node dies after a send but before the turn was stored, the inbound mail is
+[submitted again](#how-a-mail-is-processed) and the model runs again, possibly with new tool-call ids and other
+wording. A send of that second run to a recipient the first run already mailed (or tried to mail) therefore needs a
+person's approval, also for an internal recipient whose sends normally go out directly; the approval says "Possible
+repeat". Other recipients, and several mails to one recipient within one run, are not affected.
 
 **What leaves.** One mail from the integration's address, to the recipient, the requester in `Cc` — the same message
 submitted to both. Over SMTP the copy is a submission of its own, and its failure does not undo the send; over Graph

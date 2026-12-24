@@ -838,6 +838,33 @@ public interface IEmailMessageLedger {
     boolean hasErasedSendOut(String integrationId, String callDigest);
 
     /**
+     * The {@code sourceRef} of a send-out row: the agent and, when known, the
+     * inbound mail's row and the run of that mail that sent. Ids only, so an
+     * erasure keeps it. The agent stays first: readers of older rows stop at the
+     * colon after it.
+     */
+    static String sendOutSource(String agentId, String mailRowId, String run) {
+        return "sendout:" + agentId + (mailRowId == null || run == null ? "" : sendOutMail(mailRowId) + run);
+    }
+
+    /** The part of {@link #sendOutSource} that names the inbound mail. */
+    static String sendOutMail(String mailRowId) {
+        return ":" + mailRowId + ":";
+    }
+
+    /**
+     * Whether another run of the inbound mail {@code mailRowId} than {@code run}
+     * already attempted a send-out to {@code recipient} (normalised). A mail is run
+     * again when its node died before the turn was stored; the second run has new
+     * tool-call ids, so {@link #sendOutKey} does not recognise what the first one
+     * sent. A row whose recipient was erased counts for every recipient, and a
+     * failed one counts too, because a connection can break after the server took
+     * the mail. Only {@link State#SUPPRESSED} rows, which were never submitted, do
+     * not.
+     */
+    boolean hasSendOutOfOtherRun(String integrationId, String mailRowId, String run, String recipient);
+
+    /**
      * Removes rows addressed to {@code recipient} (normalised), with their reply
      * recipients, and every reply recipient entry of that address on other rows —
      * and rows naming it as the requester of a send-out — for GDPR erasure.

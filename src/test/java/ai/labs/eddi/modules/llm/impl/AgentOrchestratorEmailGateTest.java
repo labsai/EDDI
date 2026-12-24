@@ -342,7 +342,7 @@ class AgentOrchestratorEmailGateTest {
         when(currentStep.getData("context:" + EmailApprovalGate.CONTEXT_KEY)).thenReturn(gate);
         IData<Object> grant = new Data<>("context:" + SendOutGrant.CONTEXT_KEY,
                 SendOutGrant.contextValue(SendOutTestSupport.INTEGRATION, SendOutTestSupport.REQUESTER, "row-1",
-                        SendOutTestSupport.AGENT));
+                        SendOutTestSupport.AGENT, "run-1"));
         when(currentStep.getData("context:" + SendOutGrant.CONTEXT_KEY)).thenReturn(grant);
         return support;
     }

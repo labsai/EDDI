@@ -96,6 +96,10 @@ public final class SendMailTool implements ApprovalBoundToolExecutor {
             }
             headers.put("Subject", decision.subject());
             headers.put("Recipient is", decision.internal() ? "internal" : "external");
+            if (decision.repeated()) {
+                headers.put("Possible repeat", "this request was interrupted and runs again; its first run already attempted a mail to this "
+                        + "address");
+            }
             // The body as the approver reads it: bidirectional overrides written out.
             // The fingerprint covers the body as it is sent.
             return new ResolvedRequest("SENDMAIL", "mailto:" + decision.recipient(), Map.of(), headers,

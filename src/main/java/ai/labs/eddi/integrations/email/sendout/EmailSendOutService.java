@@ -83,6 +83,11 @@ public class EmailSendOutService {
     /** The ledger note of a send refused because the day's cap was reached. */
     static final String DAILY_CAP = "sendout:daily_cap";
 
+    /**
+     * The {@code lastError} of a send dropped because another run of its mail sent.
+     */
+    static final String OTHER_RUN = "sendout:other_run";
+
     /** Bidirectional format characters: shown escaped, never sent, in a subject. */
     private static final Pattern BIDI = Pattern.compile("[\\u202A-\\u202E\\u2066-\\u2069\\u200E\\u200F]");
 
@@ -106,12 +111,16 @@ public class EmailSendOutService {
      *            why it is refused (naming the rule, never a value), or null
      * @param hash
      *            SHA-256 over (recipient, subject, body) — what an approval binds
+     * @param repeated
+     *            an earlier run of the same inbound mail already attempted a mail
+     *            to this recipient: a person decides, whatever
+     *            {@code approveInternal} says
      */
     public record Decision(Need need, String refusal, String recipient, String subject, String body, String hash, boolean internal,
-            boolean copyRequester) {
+            boolean copyRequester, boolean repeated) {
 
         static Decision refused(String why) {
-            return new Decision(Need.REFUSED, why, null, null, null, null, false, false);
+            return new Decision(Need.REFUSED, why, null, null, null, null, false, false, false);
         }
     }
 
@@ -191,6 +200,7 @@ public class EmailSendOutService {
             return Decision.refused("The recipient is not on this integration's list of outbound recipients; nothing was sent and "
                     + "nobody was asked. Only an administrator can add an address to that list.");
         }
+        boolean repeated;
         try {
             if (suppressions.isSuppressed(grant.integrationId(), request.recipient())) {
                 return Decision.refused("The recipient is on this integration's suppression list (an earlier mail bounced); nothing was "
@@ -201,19 +211,30 @@ public class EmailSendOutService {
                 return Decision.refused("This integration's send-out limit for today (" + settings.maxPerDay() + ") is reached; nothing "
                         + "was sent.");
             }
+            repeated = sentByOtherRun(grant, request.recipient());
         } catch (RuntimeException e) {
             return Decision.refused("The send-out limits could not be checked; nothing was sent. Try again later.");
         }
         boolean internal = EmailSendOut.isInternal(settings.internalDomains(), request.recipient());
         Need need = Need.APPROVAL;
-        if (internal) {
+        if (internal && !repeated) {
             if (EmailSendOut.APPROVE_NEVER.equals(settings.approveInternal())) {
                 need = Need.DIRECT;
             } else if (EmailSendOut.APPROVE_NEW.equals(settings.approveInternal())) {
                 need = knownRecipient(grant.integrationId(), request.recipient()) ? Need.DIRECT : Need.APPROVAL;
             }
         }
-        return new Decision(need, null, request.recipient(), request.subject(), request.body(), hash(request), internal, settings.copyRequester());
+        return new Decision(need, null, request.recipient(), request.subject(), request.body(), hash(request), internal, settings.copyRequester(),
+                repeated);
+    }
+
+    /**
+     * Whether the inbound mail ran before (its node died before the turn was
+     * stored) and that run already attempted a mail to {@code recipient}.
+     */
+    private boolean sentByOtherRun(SendOutGrant.Grant grant, String recipient) {
+        return grant.mailRowId() != null && grant.run() != null
+                && ledger.hasSendOutOfOtherRun(grant.integrationId(), grant.mailRowId(), grant.run(), recipient);
     }
 
     private boolean knownRecipient(String integrationId, String recipient) {
@@ -293,7 +314,8 @@ public class EmailSendOutService {
             return result("REFUSED", "The mail could not be built: " + e.getMessage());
         }
         LedgerEntry row = new LedgerEntry(UUID.randomUUID().toString(), grant.integrationId(), Kind.SENDOUT, Direction.OUT, mail.messageId(), null,
-                "sendout:" + agentId, key, decision.recipient(), State.PENDING, 1, now.plus(Duration.ofMinutes(5)),
+                IEmailMessageLedger.sendOutSource(agentId, grant.mailRowId(), grant.run()), key, decision.recipient(), State.PENDING, 1,
+                now.plus(Duration.ofMinutes(5)),
                 UUID.randomUUID().toString(), null, null, now, now, now.plus(retention), THREAD_KEY).withRequester(grant.requester());
         if (!ledger.insertIfAbsent(row)) {
             return result("NOT_SENT", "This mail is already being sent.");
@@ -304,6 +326,12 @@ public class EmailSendOutService {
         if (ledger.countByThreadSince(grant.integrationId(), THREAD_KEY, Kind.SENDOUT, startOfUtcDay(now)) > sendOut.maxPerDay()) {
             complete(grant.integrationId(), row, State.SUPPRESSED, null, DAILY_CAP);
             return result("REFUSED", "This integration's send-out limit for today (" + sendOut.maxPerDay() + ") is reached; nothing was sent.");
+        }
+        // Asked again now that this run's row is visible: two runs of one mail that
+        // both passed the check do not both send without a person.
+        if (decision.need() == Need.DIRECT && sentByOtherRun(grant, decision.recipient())) {
+            complete(grant.integrationId(), row, State.SUPPRESSED, null, OTHER_RUN);
+            return result("NOT_SENT", "Another run of this request already attempted a mail to this recipient; it is not sent again.");
         }
         // Graph delivers to every address the headers name, in one submission: the
         // requester's Cc goes out with it, and a second one would deliver both again.

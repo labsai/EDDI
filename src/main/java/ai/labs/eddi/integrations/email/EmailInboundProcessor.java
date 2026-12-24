@@ -982,7 +982,8 @@ public class EmailInboundProcessor {
             // sender whose role allows it, send-out enabled, an authenticated sender —
             // and never a send-out recipient's answer.
             if (grantsSendOut(ctx, target, role, authenticated, answer, existingConversation == null ? null : owner)) {
-                context.put(SendOutGrant.CONTEXT_KEY, SendOutGrant.contextValue(id, sender, row.id(), target.getTargetId()));
+                context.put(SendOutGrant.CONTEXT_KEY, SendOutGrant.contextValue(id, sender, row.id(), target.getTargetId(),
+                        UUID.randomUUID().toString()));
             }
             input = renderInput(settings.inputTemplate(), mailData(parsed, attachmentData, true, addressed));
             InputData inputData = new InputData(input, context);
@@ -1308,7 +1309,8 @@ public class EmailInboundProcessor {
 
     /**
      * The agent a {@code SENDOUT} row was sent by: its source is
-     * {@code sendout:<agentId>} (no conversation id: the row names none).
+     * {@code sendout:<agentId>[:<mail row>:<run>]} (no conversation id: the row
+     * names none).
      */
     static String sendOutAgentOf(LedgerEntry root) {
         String source = root.sourceRef();

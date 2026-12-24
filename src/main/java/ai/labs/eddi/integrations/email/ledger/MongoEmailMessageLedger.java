@@ -631,6 +631,15 @@ public class MongoEmailMessageLedger implements IEmailMessageLedger {
     }
 
     @Override
+    public boolean hasSendOutOfOtherRun(String integrationId, String mailRowId, String run, String recipient) {
+        String mail = Pattern.quote(IEmailMessageLedger.sendOutMail(mailRowId));
+        return rows.find(Filters.and(Filters.eq(F_INTEGRATION, integrationId), Filters.eq(F_THREAD, "sendout"),
+                Filters.eq(F_KIND, Kind.SENDOUT.name()), Filters.regex(F_SOURCE, mail),
+                Filters.not(Filters.regex(F_SOURCE, mail + Pattern.quote(run) + "$")), Filters.ne(F_STATE, State.SUPPRESSED.name()),
+                Filters.or(Filters.eq(F_RECIPIENT, recipient), Filters.eq(F_RECIPIENT, null)))).first() != null;
+    }
+
+    @Override
     public long deleteByRecipient(String recipient) {
         Bson named = Filters.or(Filters.eq(F_RECIPIENT, recipient), Filters.eq(F_REQUESTER, recipient));
         Bson sendOut = Filters.eq(F_KIND, Kind.SENDOUT.name());

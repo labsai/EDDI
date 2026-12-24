@@ -377,6 +377,15 @@ public class InMemoryEmailMessageLedger implements IEmailMessageLedger {
     }
 
     @Override
+    public synchronized boolean hasSendOutOfOtherRun(String integrationId, String mailRowId, String run, String recipient) {
+        String mail = IEmailMessageLedger.sendOutMail(mailRowId);
+        return rows.values().stream()
+                .anyMatch(r -> integrationId.equals(r.integrationId()) && r.kind() == Kind.SENDOUT && r.sourceRef() != null
+                        && r.sourceRef().contains(mail) && !r.sourceRef().endsWith(mail + run) && r.state() != State.SUPPRESSED
+                        && (r.recipient() == null || r.recipient().equals(recipient)));
+    }
+
+    @Override
     public synchronized long deleteByRecipient(String recipient) {
         List<LedgerEntry> sendOuts = rows.values().stream()
                 .filter(r -> (recipient.equals(r.recipient()) || recipient.equals(r.requester())) && r.kind() == Kind.SENDOUT).toList();
