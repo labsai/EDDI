@@ -2599,11 +2599,12 @@ public class IngestionPipeline {
      * source with a folder scope keeps no cursor.
      *
      * <p>
-     * A run that was taken over deletes and resets nothing: it asks again once it
-     * holds the store, which can wait on a grant, and once more before the state is
-     * reset. Neither check fences the delete itself, so a takeover between the
-     * check and the store call can still remove what the successor wrote; its next
-     * run embeds that again.
+     * A run that was taken over deletes nothing: it asks again directly before the
+     * delete, which can follow a wait for the store. Nothing fences the delete
+     * itself, so a takeover between that question and the store call can still
+     * remove what the successor wrote; every document's content is then forgotten,
+     * and a later run embeds it again. A document the successor records after that
+     * forgetting, from before the delete, stays missing until it changes.
      */
     private void startOverForAnotherAccount(IngestionSource source, String sourceKey, List<Partition> partitions, Mode mode,
                                             Collector collector) {
@@ -2626,20 +2627,23 @@ public class IngestionPipeline {
                 LogSanitizer.sanitize(source.getName()));
         try {
             EmbeddingStore<TextSegment> store = collector.store();
+            // What the previous account queued is not to be read with the new one.
+            stateStore.cancelUnlistedWork(sourceKey, collector.runId);
+            // Directly before the delete, which nothing fences.
             if (!collector.stillOwnsRun(true)) {
                 throw new IllegalStateException("Another run took over this source");
             }
-            // What the previous account queued is not to be read with the new one.
-            stateStore.cancelUnlistedWork(sourceKey, collector.runId);
             store.removeAll(metadataKey(METADATA_SOURCE_KEY).isEqualTo(sourceKey));
         } catch (UnsupportedFeatureException e) {
             throw new OperatorFailureException("Another account was linked, and this vector store cannot delete what the previous one "
                     + "left. Remove this source and add it to a new knowledge base", e);
         }
+        // Whoever holds the source now, those chunks are gone: a row that still calls
+        // its document unchanged would keep it out of the store for good.
+        stateStore.invalidateContent(sourceKey);
         if (!collector.stillOwnsRun(true)) {
             throw new IllegalStateException("Another run took over this source");
         }
-        stateStore.invalidateContent(sourceKey);
         stateStore.cursors(sourceKey).forEach(cursor -> stateStore.clearCursorOwnedBy(sourceKey, cursor.partitionId(), collector.runId));
         collector.cursorReset(CURSOR_RESET_PARTITION_REMOVED);
         stateStore.recordStoreFingerprint(accountKey(sourceKey), linked);

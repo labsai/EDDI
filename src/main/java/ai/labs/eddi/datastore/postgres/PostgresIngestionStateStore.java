@@ -2042,14 +2042,17 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
                 UPDATE rag_ingestion_documents
                    SET work_state = NULL, work_payload = NULL, not_before = NULL, attempts = 0, last_error = NULL,
                        claimed_by = NULL, claim_until = NULL
-                 WHERE source_id = ? AND fencing_run_id = ? AND work_state IN ('PENDING', 'POISON')
+                 WHERE source_id = ? AND fencing_run_id = ?
+                   AND (work_state IN ('PENDING', 'POISON')
+                        OR (work_state = 'CLAIMED' AND claimed_by IS DISTINCT FROM ?))
                    AND last_run_id IS DISTINCT FROM ? AND work_token IS DISTINCT FROM ?
                 """;
         try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setString(1, sourceId);
             statement.setString(2, runId);
             statement.setString(3, runId);
-            statement.setString(4, DELETE_TOKEN);
+            statement.setString(4, runId);
+            statement.setString(5, DELETE_TOKEN);
             return statement.executeUpdate();
         } catch (SQLException e) {
             throw new IngestionStateStoreException("Failed to withdraw the work of unlisted documents", e);

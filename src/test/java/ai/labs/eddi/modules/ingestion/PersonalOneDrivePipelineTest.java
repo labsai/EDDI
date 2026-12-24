@@ -264,6 +264,50 @@ class PersonalOneDrivePipelineTest {
     }
 
     @Test
+    @DisplayName("linking another account withdraws what a closed run still held claimed for the old one")
+    void relinkingWithdrawsHeldClaims() {
+        run(Mode.INGEST);
+        String sourceKey = IngestionPipeline.stateKey(KB, mine.getSources().getFirst());
+        String runId = stateStore.startRun(sourceKey).orElseThrow();
+        stateStore.enqueueWork(sourceKey, runId, new IngestionWorkQueue.WorkRequest("alice-drive-queued", "v", "{}"), Instant.now());
+        stateStore.finishRun(new IngestionRun(runId, sourceKey, IngestionRun.Status.COMPLETED,
+                Instant.now(), Instant.now(), 0, 0, 0, 0, 0, 0, 0.0, null, 0, null, IngestionRun.Trigger.MANUAL, 0, null));
+        // Claimed by a run that is closed and released nothing, as a reaped one.
+        assertEquals(1, stateStore.claimWork(sourceKey, runId, 10, Instant.now(), Instant.now().plusSeconds(1800)).size());
+        drive = "work-drive";
+        var queuedAtRemoval = new ArrayList<Long>();
+        vectors.beforeRemoval = () -> queuedAtRemoval.add(stateStore.workCounts(sourceKey, Instant.now()).outstanding());
+
+        IngestionReport report = run(Mode.INGEST);
+
+        assertEquals(0L, queuedAtRemoval.getFirst(), "withdrawn before the new account reads anything");
+        assertEquals(IngestionReport.Outcome.COMPLETED, report.outcome(), report.message());
+        assertEquals(0, report.documentsFailed(), report.message());
+        assertEquals(0, stateStore.workCounts(sourceKey, Instant.now()).outstanding());
+    }
+
+    @Test
+    @DisplayName("a takeover while the old account's chunks are removed still leaves no document called unchanged")
+    void takeoverDuringRemoval() {
+        run(Mode.INGEST);
+        String sourceKey = IngestionPipeline.stateKey(KB, mine.getSources().getFirst());
+        assertNotNull(stateStore.lookup(sourceKey, "alice-drive-doc").orElseThrow().contentHash());
+        drive = "work-drive";
+        vectors.beforeRemoval = () -> {
+            vectors.beforeRemoval = null;
+            String stale = stateStore.activeRun(sourceKey).orElseThrow().runId();
+            stateStore.finishRun(new IngestionRun(stale, sourceKey, IngestionRun.Status.CANCELLED,
+                    Instant.now(), Instant.now(), 0, 0, 0, 0, 0, 0, 0.0, null, 0, null, IngestionRun.Trigger.MANUAL, 0, null));
+            stateStore.startRun(sourceKey).orElseThrow();
+        };
+
+        run(Mode.INGEST);
+
+        assertTrue(stateStore.lookup(sourceKey, "alice-drive-doc").orElseThrow().contentHash() == null,
+                "its chunks are gone, so the next run must embed it again");
+    }
+
+    @Test
     @DisplayName("a refusal names the delegated permission, not Sites.Selected")
     void refusalNamesTheDelegatedPermission() {
         refusal = new GraphException(GraphException.Kind.FORBIDDEN, 403, "accessDenied", null, "denied", null);
