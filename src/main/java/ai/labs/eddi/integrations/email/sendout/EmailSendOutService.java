@@ -110,7 +110,9 @@ public class EmailSendOutService {
      * @param refusal
      *            why it is refused (naming the rule, never a value), or null
      * @param hash
-     *            SHA-256 over (recipient, subject, body) — what an approval binds
+     *            SHA-256 over (recipient, subject, body)
+     * @param copyRequester
+     *            the requester gets a copy (never when they are the recipient)
      * @param repeated
      *            an earlier run of the same inbound mail already attempted a mail
      *            to this recipient: a person decides, whatever
@@ -121,6 +123,15 @@ public class EmailSendOutService {
 
         static Decision refused(String why) {
             return new Decision(Need.REFUSED, why, null, null, null, null, false, false, false);
+        }
+
+        /** What an approval of this mail is pinned to. */
+        String fingerprint() {
+            return EmailSendOutService.fingerprint(hash, copyRequester);
+        }
+
+        Decision withoutCopy() {
+            return new Decision(need, refusal, recipient, subject, body, hash, internal, false, repeated);
         }
     }
 
@@ -224,7 +235,8 @@ public class EmailSendOutService {
                 need = knownRecipient(grant.integrationId(), request.recipient()) ? Need.DIRECT : Need.APPROVAL;
             }
         }
-        return new Decision(need, null, request.recipient(), request.subject(), request.body(), hash(request), internal, settings.copyRequester(),
+        return new Decision(need, null, request.recipient(), request.subject(), request.body(), hash(request), internal,
+                settings.copyRequester() && !grant.requester().equals(request.recipient()),
                 repeated);
     }
 
@@ -304,7 +316,7 @@ public class EmailSendOutService {
         }
         Instant now = clock.instant();
         String messageId = MessageIds.generate(IEmailSuppressionStore.domainOf(settings.address()));
-        String copy = sendOut.copyRequester() && !grant.requester().equals(decision.recipient()) ? grant.requester() : null;
+        String copy = decision.copyRequester() ? grant.requester() : null;
         PlainTextMailRenderer.RenderedMail mail;
         try {
             mail = PlainTextMailRenderer.render(new OutboundMail(new MailAddress(settings.address(), settings.fromName()),
@@ -488,6 +500,23 @@ public class EmailSendOutService {
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException("SHA-256 is not available", e);
         }
+    }
+
+    /**
+     * The approval's pin: the mail ({@code hash}) and whether the requester gets a
+     * copy.
+     */
+    static String fingerprint(String hash, boolean copy) {
+        return digest(hash + "\ncopy=" + copy);
+    }
+
+    /**
+     * Whether {@code pinned} is the pin of the mail {@code hash}. A call that
+     * paused before the copy was part of the pin holds the bare hash.
+     */
+    static boolean isPinOf(String pinned, String hash) {
+        return pinned != null && hash != null
+                && (pinned.equals(fingerprint(hash, true)) || pinned.equals(fingerprint(hash, false)) || pinned.equals(hash));
     }
 
     static String digest(String value) {

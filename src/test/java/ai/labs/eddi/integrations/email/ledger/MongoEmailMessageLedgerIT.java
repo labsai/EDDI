@@ -113,4 +113,10 @@ class MongoEmailMessageLedgerIT extends MongoTestBase
         }
         return names;
     }
+
+    @Override
+    public void storeKind(String id, String kind) {
+        getDatabase().getCollection(MongoEmailMessageLedger.COLLECTION).updateOne(new Document(MongoEmailMessageLedger.F_ID, id),
+                new Document("$set", new Document(MongoEmailMessageLedger.F_KIND, kind)));
+    }
 }

@@ -286,7 +286,7 @@ conversation integration, which always keeps a thread in one conversation.
 | `inputTemplate` | see below | The turn's input, a Qute template over `mail` (at most 4000 characters) |
 | `maxTurnsPerSenderPerDay` | `50` | Turns one sender address may start per UTC day; over it, the sender's further mail waits for the next day. `0` = no limit |
 | `dailyCostBudgetUsd` | *(none)* | The integration's spend per UTC day (priced LLM and tool cost of its turns, on top of the tenant's `maxMonthlyCostUsd`). When reached, polling pauses until the next UTC day |
-| `ownerNotifyAddresses` | *(empty)* | Up to 5 addresses told once a day when the integration stops on a limit ([Budgets](#budgets-and-quotas)) or a mail was lost to a crash |
+| `ownerNotifyAddresses` | *(empty)* | Up to 5 addresses told once a day when the integration stops on a limit ([Budgets](#budgets-and-quotas)) a mail was lost to a crash, or a send-out has no recorded outcome |
 | `ownerDigest` | `off` | `daily`: the `ownerNotifyAddresses` also get one mail per UTC day with the previous day's mail counts by outcome ([Troubleshooting](#troubleshooting-why-didnt-eddi-act-on-a-mail)) |
 | `actWhen` | `always` | `always`: every mail that passes the guards runs a turn. `addressed`: only a mail that [addresses EDDI](#addressing-eddi) does; anything else is refused `not_addressed`. It depends on your senders' providers signing `To` (rule 3 there), so nothing preselects it: the Manager starts a new integration at `always` too, and saving `addressed` answers with the warning `email.addressed-needs-signed-to` |
 | `aliases` | *(empty)* | Up to 20 more addresses that deliver to this mailbox, comma-separated. They count as the integration's own: mail **from** them is refused like mail from `address`, mail **to** them [addresses EDDI](#addressing-eddi), a target's `addresses` may name them, and a reply never goes to one (or to a plus-address of one) even when `honorReplyTo` points there. Each address belongs to one integration. Only aliases that forward mail unchanged work, and distribution lists that add no list headers (an Exchange distribution group, for example). A mailing list such as Google Groups or Mailman adds `List-Id`, `List-Unsubscribe` or `Precedence: list`, and that mail is refused as a loop (`loop:*`) before addressing is looked at |
@@ -1386,8 +1386,9 @@ is refused before an approval is asked for, with a reason for the model that nam
 **The approval binds the mail.** A send that needs approval pauses like any [tool approval](hitl.md), on its own:
 neither the agent's `exempt`, nor `task-approvals.mode=replace`, nor a missing `toolApprovals` block, nor a target
 gate of `none` lets it through. The approver sees the recipient, the requester's copy, the subject and the body, and
-the pause pins a SHA-256 over recipient, subject and body. `copyRequester` is **not** pinned: it is read when the mail
-leaves, so a change after the preview adds or drops a copy the approver did not see. For a send that needs approval,
+the pause pins a SHA-256 over recipient, subject and body, and whether the requester gets a copy. The copy leaves only
+when the preview showed it and `copyRequester` is still on, so a change while the approval waits can drop the copy but
+never add one. (A call that paused before this was pinned follows the setting at the time it is sent.) For a send that needs approval,
 the tool itself refuses unless it runs as that approved call and what it would send hashes as approved — so a path
 that never paused cannot send it either. (An internal send that needs no approval under `approveInternal` runs
 directly.) The
@@ -1413,7 +1414,9 @@ context and `sendMail`. A mail is an answer only when its `In-Reply-To` (or, fai
 row's recipient, and it arrives within `replyWindow`. That replaces the allowlist check, and the agent's target
 [`allowedSenders`](#per-target-senders) do not apply either; loop, blocklist, authentication and replay checks still
 run. An answer that arrives before the send is recorded as sent waits (`sendout_pending`) while the send's
-five-minute lease runs. Anyone else carrying the Message-ID — the requester answering all
+five-minute lease runs. If the outcome was never recorded (the node died in between), the row stays `PENDING` with the
+note `outcome_unknown`, `ownerNotifyAddresses` get a notice (at most one a day), and nothing is sent again; an authenticated answer of the recipient
+then shows that the mail arrived, so EDDI records it as `SENT` and handles the answer as one. Anyone else carrying the Message-ID — the requester answering all
 included — is an ordinary mail. The answer:
 
 - runs as `email-sendout:<integrationId>:<sha256(Message-ID of the sent mail)>` — a reserved identity with **no
@@ -1542,7 +1545,7 @@ roles.
   exists, so a retried erasure finds it again. Export lists the address's own mails of it, nothing anyone else wrote.
 - **Reply window and retention.** A recipient's answer qualifies only while the `SENDOUT` row exists: set `replyWindow`
   no longer than `eddi.email.ledger-retention` (default 30 days), or an answer after the row is cleaned up is an
-  ordinary mail again.
+  ordinary mail again. Saving a longer window works, with the warning `email.reply-window-exceeds-retention`.
 - **No raw mail is stored.** The rendered input enters conversation memory like any user input; attachments are
   stored only with `attachments: store`, under the attachment store's retention.
 - The ledger row of a mail holds its Message-ID, the sender's address, its state and conversation — no body or
@@ -1744,7 +1747,9 @@ Or build the indexes ahead of the upgrade with the statements above, which leave
 once that check passes.
 
 **Rolling back after a send-out.** A release without send-out cannot read a ledger row of kind `SENDOUT`, so enable
-send-out only once every node is upgraded. After a rollback, and until those rows leave by
+send-out only once every node is upgraded. (From this release on, a kind a release does not know is read as `UNKNOWN`:
+it is listed and exported, and never sent, retried or matched to an answer. Releases before it fail as described
+here.) After a rollback, and until those rows leave by
 `eddi.email.ledger-retention`, the old release fails wherever it reads one: a mail-log page that contains it (filter
 the log by another `kind` to page past them), a Message-ID lookup of a send-out, the processing of an inbound mail that
 looks up a send-out it references, and GDPR export and erasure for an address a send-out went to. To clear this at once, remove the rows:

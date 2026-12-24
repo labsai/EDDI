@@ -104,6 +104,29 @@ class EmailInboundSweeperTest {
         verify(ownerNotifier, times(3)).notifyOnce(eq("int-1"), any(), any(), eq(EmailOwnerNotifier.Reason.LOST), any());
     }
 
+    private void sendOut(String id, State state, Instant nextAttempt) {
+        ledger.put(new LedgerEntry(id, "int-1", Kind.SENDOUT, Direction.OUT, "<" + id + "@x.com>", null, "sendout:agent", "sendout:" + id + ":m",
+                "jane@customer.com", state, 1, nextAttempt, "claim-" + id, null, null, now, now, now.plus(Duration.ofDays(30)), "sendout"));
+    }
+
+    @Test
+    @DisplayName("a send-out PENDING past its lease is reported to the owners once, never marked SENT; a slow worker can still record it")
+    void surfacesUnconfirmedSendOuts() {
+        sendOut("lost", State.PENDING, now.minusSeconds(1));
+        sendOut("running", State.PENDING, now.plusSeconds(60));
+        sendOut("sent", State.SENT, null);
+
+        assertEquals(1, sweeper.surfaceUnconfirmedSendOuts(now));
+        assertEquals(0, sweeper.surfaceUnconfirmedSendOuts(now.plusSeconds(30)), "once per row");
+
+        var row = ledger.findById("lost").orElseThrow();
+        assertEquals(State.PENDING, row.state());
+        assertEquals(EmailInboundSweeper.OUTCOME_UNKNOWN, row.lastError());
+        verify(ownerNotifier, times(1)).notifyOnce(eq("int-1"), any(), any(), eq(EmailOwnerNotifier.Reason.SENDOUT_UNCONFIRMED), any());
+        assertTrue(ledger.complete("lost", "claim-lost", State.SENT, "250 OK", null, now));
+        assertEquals(null, ledger.findById("lost").orElseThrow().lastError());
+    }
+
     @Test
     @DisplayName("a stale claim (nothing done outside EDDI) is given back to RECEIVED for the next poll; a live one is left alone")
     void requeuesStaleClaims() {

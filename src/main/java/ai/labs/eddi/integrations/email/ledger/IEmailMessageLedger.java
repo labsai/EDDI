@@ -180,7 +180,23 @@ public interface IEmailMessageLedger {
          * A mail a send-out agent sent to a third party (email plan v3 §10), with the
          * requester who asked for it; its own approval, never a reply.
          */
-        SENDOUT
+        SENDOUT,
+        /**
+         * Read only: a kind this version does not know, written by a newer one. No
+         * worker picks such a row up and nothing is decided from it. It is never
+         * written.
+         */
+        UNKNOWN;
+
+        /** The stored kind {@code name}, {@link #UNKNOWN} when there is none. */
+        static Kind of(String name) {
+            for (Kind kind : values()) {
+                if (kind.name().equals(name)) {
+                    return kind;
+                }
+            }
+            return UNKNOWN;
+        }
     }
 
     /** Where a message is in its life. */
@@ -337,6 +353,14 @@ public interface IEmailMessageLedger {
             this(id, integrationId, kind, direction, messageId, conversationId, sourceRef, idempotencyKey, recipient, state, attempts, nextAttemptAt,
                     claimToken, providerId, lastError, createdAt, updatedAt, expiresAt, threadKey, approvalState, contentHash, signed, authVerdict,
                     review, heldAt, (String) null);
+        }
+
+        /** The kind to store; refuses {@link Kind#UNKNOWN}. */
+        String storedKind() {
+            if (kind == Kind.UNKNOWN) {
+                throw new IllegalArgumentException("A row of an unknown kind is never written");
+            }
+            return kind.name();
         }
 
         /** This row with {@code requester} ({@link Kind#SENDOUT}). */

@@ -34,4 +34,9 @@ class InMemoryEmailMessageLedgerContractTest implements EmailMessageLedgerContra
     public Set<String> storedFieldNames() {
         return ALLOWED_FIELDS;
     }
+
+    @Override
+    public void storeKind(String id, String kind) {
+        ledger.storeKind(id, kind);
+    }
 }

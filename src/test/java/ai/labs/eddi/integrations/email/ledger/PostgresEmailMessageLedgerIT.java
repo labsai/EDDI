@@ -13,6 +13,7 @@ import org.junit.jupiter.api.Test;
 
 import javax.sql.DataSource;
 import java.sql.Connection;
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.Statement;
 import java.util.HashSet;
@@ -98,5 +99,16 @@ class PostgresEmailMessageLedgerIT extends PostgresTestBase
             }
         }
         return names;
+    }
+
+    @Override
+    public void storeKind(String id, String kind) throws Exception {
+        try (Connection connection = dataSource.getConnection();
+                PreparedStatement update = connection
+                        .prepareStatement("UPDATE " + PostgresEmailMessageLedger.TABLE + " SET kind = ? WHERE id = ?")) {
+            update.setString(1, kind);
+            update.setString(2, id);
+            assertEquals(1, update.executeUpdate());
+        }
     }
 }

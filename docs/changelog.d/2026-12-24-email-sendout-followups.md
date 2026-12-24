@@ -13,3 +13,16 @@ send to a recipient that another run of the same mail already mailed needs appro
 and the preview says "Possible repeat". The check is repeated after the row is reserved, so two runs at the same time
 cannot both send directly. It is not keyed on the text, because a second run may word the mail differently. Several
 mails to one recipient within one run stay possible.
+
+### Send-out details (#1742)
+
+- **The requester's copy is part of the approval.** `copyRequester` was read when the mail left, so switching it on
+  while an approval waited sent a copy the approver had not seen. The approval now pins it. Calls that paused before
+  the upgrade still run.
+- **A send-out whose outcome was never recorded** stayed `PENDING` without notice, and the recipient's answer was
+  treated as a stranger's mail. The owners now get a notice (at most one a day), and the recipient's authenticated answer records the row as
+  `SENT`. Without that answer the row is never marked `SENT`, and it is never sent again.
+- **A `replyWindow` longer than `eddi.email.ledger-retention`** saves with the warning
+  `email.reply-window-exceeds-retention`.
+- **A ledger row of a kind this release does not know** is read as `UNKNOWN` instead of failing the page, lookup or
+  export that contains it. This helps future rollbacks; releases before this one still fail on `SENDOUT` rows.

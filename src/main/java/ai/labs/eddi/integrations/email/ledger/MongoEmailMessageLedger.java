@@ -732,7 +732,7 @@ public class MongoEmailMessageLedger implements IEmailMessageLedger {
     }
 
     static Document toDocument(LedgerEntry entry) {
-        return new Document(F_ID, entry.id()).append(F_INTEGRATION, entry.integrationId()).append(F_KIND, entry.kind().name())
+        return new Document(F_ID, entry.id()).append(F_INTEGRATION, entry.integrationId()).append(F_KIND, entry.storedKind())
                 .append(F_DIRECTION, entry.direction().name()).append(F_MESSAGE_ID, entry.messageId()).append(F_CONVERSATION, entry.conversationId())
                 .append(F_SOURCE, entry.sourceRef()).append(F_IDEMPOTENCY, entry.idempotencyKey()).append(F_RECIPIENT, entry.recipient())
                 .append(F_STATE, entry.state().name()).append(F_ATTEMPTS, entry.attempts()).append(F_NEXT, date(entry.nextAttemptAt()))
@@ -748,7 +748,7 @@ public class MongoEmailMessageLedger implements IEmailMessageLedger {
 
     static LedgerEntry toEntry(Document document) {
         Integer attempts = document.getInteger(F_ATTEMPTS);
-        return new LedgerEntry(document.getString(F_ID), document.getString(F_INTEGRATION), Kind.valueOf(document.getString(F_KIND)),
+        return new LedgerEntry(document.getString(F_ID), document.getString(F_INTEGRATION), Kind.of(document.getString(F_KIND)),
                 Direction.valueOf(document.getString(F_DIRECTION)), document.getString(F_MESSAGE_ID), document.getString(F_CONVERSATION),
                 document.getString(F_SOURCE), document.getString(F_IDEMPOTENCY), document.getString(F_RECIPIENT),
                 State.valueOf(document.getString(F_STATE)), attempts == null ? 0 : attempts, instant(document.getDate(F_NEXT)),

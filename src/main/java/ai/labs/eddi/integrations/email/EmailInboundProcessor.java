@@ -454,13 +454,18 @@ public class EmailInboundProcessor {
         }
         // The relay can deliver, and the recipient answer, before the send-out row
         // says SENT. Judged as an ordinary mail now, that answer would be refused for
-        // good, so it waits while the row's send lease runs. A row still PENDING after
-        // that was never confirmed as sent and admits nobody.
+        // good, so it waits while the row's send lease runs. After the lease the answer
+        // itself is the evidence that was missing: only the delivered mail carries the
+        // Message-ID its authenticated recipient names.
         if (answer != null && answer.root().state() == State.PENDING) {
             if (answer.root().nextAttemptAt() != null && answer.root().nextAttemptAt().isAfter(now)) {
                 return defer(ctx, row, now.plus(RETRY_SHORT), "sendout_pending", EmailMetrics.DEFERRED, now);
             }
-            answer = null;
+            try {
+                answer = confirmSendOut(answer.root(), now) ? answer : null;
+            } catch (RuntimeException e) {
+                return defer(ctx, row, now.plus(RETRY_SHORT), "store_unavailable", EmailMetrics.DEFERRED, now);
+            }
         }
         // 6b. The reviewable checks (v3 plan §7): the allowlist and the authentication
         // requirement, both evaluated. The mail is held for a reviewer when every
@@ -1305,6 +1310,22 @@ public class EmailInboundProcessor {
         target.setType(ChannelTarget.TargetType.AGENT);
         target.setTargetId(agentId);
         return new SendOutAnswer(root, target);
+    }
+
+    /**
+     * Records {@code root}, a send-out whose outcome was never written, as
+     * {@code SENT}: its recipient answered it.
+     *
+     * @return whether the row says {@code SENT} now; false when the send's own
+     *         worker recorded another outcome, or an erasure stripped the row
+     */
+    private boolean confirmSendOut(LedgerEntry root, Instant now) {
+        if (ledger.complete(root.id(), root.claimToken(), State.SENT, null, null, now)) {
+            LOGGER.infof("Email integration %s: send-out %s had no recorded outcome; its recipient's answer shows it was sent",
+                    sanitize(root.integrationId()), root.id());
+            return true;
+        }
+        return ledger.findById(root.id()).filter(r -> r.state() == State.SENT && root.recipient().equals(r.recipient())).isPresent();
     }
 
     /**

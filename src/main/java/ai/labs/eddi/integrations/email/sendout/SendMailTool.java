@@ -29,12 +29,13 @@ import java.util.Objects;
  * <b>The approval binds the request.</b> A send that needs approval runs only
  * as the approved call itself ({@link ApprovedCallScope#approvedCall}), with a
  * fingerprint pinned when the call paused — SHA-256 over the resolved
- * recipient, subject and body — and only when what is about to be sent hashes
- * the same. An approver may edit subject and body, never the recipient: an
- * amended call runs only when its recipient is the approved one, and every
- * check runs again on what is sent. The pause is the first layer; this is the
- * boundary, so a path that never paused (a gate switched off, a
- * {@code readOnlyTools} of {@code *}) still cannot send.
+ * recipient, subject, body and the requester's copy — and only when what is
+ * about to be sent hashes the same. A copy the approver was not shown is not
+ * sent, and neither is one switched off since. An approver may edit subject and
+ * body, never the recipient: an amended call runs only when its recipient is
+ * the approved one, and every check runs again on what is sent. The pause is
+ * the first layer; this is the boundary, so a path that never paused (a gate
+ * switched off, a {@code readOnlyTools} of {@code *}) still cannot send.
  */
 public final class SendMailTool implements ApprovalBoundToolExecutor {
 
@@ -91,7 +92,7 @@ public final class SendMailTool implements ApprovalBoundToolExecutor {
             }
             Map<String, String> headers = new LinkedHashMap<>();
             headers.put("To", decision.recipient());
-            if (grant != null && decision.copyRequester() && !grant.requester().equals(decision.recipient())) {
+            if (grant != null && decision.copyRequester()) {
                 headers.put("Cc (the requester)", grant.requester());
             }
             headers.put("Subject", decision.subject());
@@ -103,7 +104,7 @@ public final class SendMailTool implements ApprovalBoundToolExecutor {
             // The body as the approver reads it: bidirectional overrides written out.
             // The fingerprint covers the body as it is sent.
             return new ResolvedRequest("SENDMAIL", "mailto:" + decision.recipient(), Map.of(), headers,
-                    EmailSendOutService.escapeForApprover(decision.body()), decision.hash());
+                    EmailSendOutService.escapeForApprover(decision.body()), decision.fingerprint());
         };
     }
 
@@ -116,39 +117,53 @@ public final class SendMailTool implements ApprovalBoundToolExecutor {
         }
         // An approver's amendment never changes the recipient, whatever the need: a
         // send that would need no approval of its own is held to it too.
-        ApprovedCallScope.ApprovedCall amendment = ApprovedCallScope.approvedCall(memory.getConversationId());
-        if (amendment != null && amendment.amended() && EmailSendOut.TOOL_NAME.equals(amendment.toolName())
-                && Objects.equals(amendment.callId(), request.id())) {
-            String approvedRecipient = service.recipientOf(amendment.approvedArguments());
+        ApprovedCallScope.ApprovedCall approved = approvedCall(request);
+        if (approved != null && approved.amended()) {
+            String approvedRecipient = service.recipientOf(approved.approvedArguments());
             if (approvedRecipient == null || !approvedRecipient.equals(decision.recipient())) {
                 return service.result("NOT_APPROVED", "The recipient of an approved mail cannot be changed; it was not sent.");
             }
         }
         if (decision.need() == Need.APPROVAL) {
-            String refusal = approvalRefusal(request, decision);
+            String refusal = approvalRefusal(approved, decision);
             if (refusal != null) {
                 return service.result("NOT_APPROVED", refusal);
+            }
+        }
+        if (approved != null) {
+            // The copy was off when the approver saw the mail: switched on since, it is
+            // not added.
+            String approvedHash = service.hashOf(approved.approvedArguments());
+            if (approvedHash != null && EmailSendOutService.fingerprint(approvedHash, false).equals(approved.requestFingerprint())) {
+                decision = decision.withoutCopy();
             }
         }
         return service.send(grant, memory.getAgentId(), memory.getConversationId(), request.id(), decision);
     }
 
-    /**
-     * Why this call may not send as approved, or null when it runs as the approved
-     * call and sends what was approved.
-     */
-    String approvalRefusal(ToolExecutionRequest request, Decision decision) {
+    /** The approved call {@code request} runs as, or null when it runs as none. */
+    private ApprovedCallScope.ApprovedCall approvedCall(ToolExecutionRequest request) {
         ApprovedCallScope.ApprovedCall approved = ApprovedCallScope.approvedCall(memory.getConversationId());
-        if (approved == null || !EmailSendOut.TOOL_NAME.equals(approved.toolName()) || !Objects.equals(approved.callId(), request.id())) {
+        return approved != null && EmailSendOut.TOOL_NAME.equals(approved.toolName()) && Objects.equals(approved.callId(), request.id())
+                ? approved
+                : null;
+    }
+
+    /**
+     * Why this call may not send as {@code approved}, or null when it sends what
+     * was approved.
+     */
+    private String approvalRefusal(ApprovedCallScope.ApprovedCall approved, Decision decision) {
+        if (approved == null) {
             return "This mail needs a person's approval before it is sent; it was not sent.";
         }
-        String pinned = approved.requestFingerprint();
-        if (pinned == null || !pinned.equals(service.hashOf(approved.approvedArguments()))) {
+        String approvedHash = service.hashOf(approved.approvedArguments());
+        if (!EmailSendOutService.isPinOf(approved.requestFingerprint(), approvedHash)) {
             return "The approval is not bound to this mail; it was not sent.";
         }
         if (!approved.amended()) {
             // Unamended: exactly the approved recipient, subject and body.
-            return pinned.equals(decision.hash()) ? null : "The mail changed after it was approved; it was not sent.";
+            return approvedHash.equals(decision.hash()) ? null : "The mail changed after it was approved; it was not sent.";
         }
         // Amended by the approver: subject and body may change, the recipient never.
         String approvedRecipient = service.recipientOf(approved.approvedArguments());

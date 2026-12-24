@@ -284,7 +284,7 @@ public class PostgresEmailMessageLedger implements IEmailMessageLedger {
             int i = 1;
             statement.setString(i++, entry.id());
             statement.setString(i++, entry.integrationId());
-            statement.setString(i++, entry.kind().name());
+            statement.setString(i++, entry.storedKind());
             statement.setString(i++, entry.direction().name());
             statement.setString(i++, entry.messageId());
             statement.setString(i++, entry.conversationId());
@@ -1078,7 +1078,7 @@ public class PostgresEmailMessageLedger implements IEmailMessageLedger {
     }
 
     private static LedgerEntry toEntry(ResultSet rows) throws SQLException {
-        return new LedgerEntry(rows.getString("id"), rows.getString("integration_id"), Kind.valueOf(rows.getString("kind")),
+        return new LedgerEntry(rows.getString("id"), rows.getString("integration_id"), Kind.of(rows.getString("kind")),
                 Direction.valueOf(rows.getString("direction")), rows.getString("message_id"), rows.getString("conversation_id"),
                 rows.getString("source_ref"), rows.getString("idempotency_key"), rows.getString("recipient"), State.valueOf(rows.getString("state")),
                 rows.getInt("attempts"), instant(rows.getTimestamp("next_attempt_at")), rows.getString("claim_token"), rows.getString("provider_id"),

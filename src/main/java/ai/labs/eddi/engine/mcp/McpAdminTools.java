@@ -1661,6 +1661,8 @@ public class McpAdminTools {
                         + "a mail turn refuses them unless readOnlyTools names them";
                 case "email.read-only-everything" -> trimmed + ": a readOnlyTools pattern of a target with an approvalPolicy matches every "
                         + "tool (such as *), so no tool call of a mail turn waits for approval; name the read-only tools instead";
+                case "email.reply-window-exceeds-retention" -> trimmed + ": sendOut.replyWindow is longer than the deployment keeps ledger "
+                        + "rows (eddi.email.ledger-retention), so a later answer is treated as an ordinary mail";
                 default -> trimmed;
             });
         }

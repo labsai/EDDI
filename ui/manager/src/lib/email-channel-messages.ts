@@ -335,6 +335,11 @@ export function channelWarningMessage(code: string, t: TFunction): string {
         "emailChannel.warning.readOnlyEverything",
         "Saved, but a Read-only tools pattern of a target with an approval policy matches every tool (such as *): no tool call of a mail turn waits for the email gate's approval. The agent's own tool approvals still apply. Name the read-only tools instead.",
       );
+    case "email.reply-window-exceeds-retention":
+      return t(
+        "emailChannel.warning.replyWindowExceedsRetention",
+        "Saved, but answers are accepted for longer than EDDI keeps the record of a sent mail. An answer that arrives after the record is deleted is treated as an ordinary mail. Shorten the reply window, or raise eddi.email.ledger-retention.",
+      );
     case "email.mailbox-not-linked":
       return t(
         "emailChannel.warning.mailboxNotLinked",

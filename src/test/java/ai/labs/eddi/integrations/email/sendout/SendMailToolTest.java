@@ -227,6 +227,63 @@ class SendMailToolTest {
             neverSent();
         }
 
+        private void copyRequester(boolean on) {
+            support.sendOut(new EmailControl.SendOut(true, List.of("*@customer.com"), null, null, null, on, null, null), List.of("company.com"));
+        }
+
+        private void copies(int expected) throws Exception {
+            verify(support.transport, times(1)).send(eq(INTEGRATION), any(), any(), eq(JANE));
+            verify(support.transport, times(expected)).send(eq(INTEGRATION), any(), any(), eq(REQUESTER));
+        }
+
+        @Test
+        @DisplayName("copyRequester switched on after the preview: the mail goes out without the copy the approver was not shown")
+        void copySwitchedOnAfterThePreview() throws Exception {
+            copyRequester(false);
+            var request = call("c1", args(JANE, "Offer", "Here it is."));
+            String pin = fingerprintOf(request);
+            copyRequester(true);
+
+            assertTrue(asApproved(request, pin, false, request).contains("\"SENT\""));
+
+            copies(0);
+        }
+
+        @Test
+        @DisplayName("the same when the approver edited the body")
+        void copySwitchedOnAfterThePreviewAmended() throws Exception {
+            copyRequester(false);
+            var request = call("c1", args(JANE, "Offer", "Here it is."));
+            String pin = fingerprintOf(request);
+            copyRequester(true);
+
+            assertTrue(asApproved(request, pin, true, call("c1", args(JANE, "Offer", "Edited."))).contains("\"SENT\""));
+
+            copies(0);
+        }
+
+        @Test
+        @DisplayName("copyRequester switched off after the preview: the mail goes out without the copy")
+        void copySwitchedOffAfterThePreview() throws Exception {
+            var request = call("c1", args(JANE, "Offer", "Here it is."));
+            String pin = fingerprintOf(request);
+            copyRequester(false);
+
+            assertTrue(asApproved(request, pin, false, request).contains("\"SENT\""));
+
+            copies(0);
+        }
+
+        @Test
+        @DisplayName("a call that paused before the copy was pinned still sends, with the copy as configured now")
+        void pinFromBeforeTheCopy() throws Exception {
+            var request = call("c1", args(JANE, "Offer", "Here it is."));
+
+            assertTrue(asApproved(request, support.service.hashOf(request.arguments()), false, request).contains("\"SENT\""));
+
+            copies(1);
+        }
+
         @Test
         @DisplayName("an approver may edit subject and body, never the recipient")
         void amendments() throws Exception {
