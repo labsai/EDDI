@@ -435,7 +435,7 @@ public class InMemoryAttachmentStore implements IAttachmentStore {
     public synchronized List<LibraryEntry> pageOfLibrary(String ownerKey, String afterStorageRefOrNull, int limit) {
         return library.values().stream().filter(e -> e.ownerKey().equals(ownerKey))
                 .filter(e -> afterStorageRefOrNull == null || e.storageRef().compareTo(afterStorageRefOrNull) > 0)
-                .sorted(Comparator.comparing(LibraryEntry::storageRef)).limit(limit).toList();
+                .sorted(Comparator.comparing(LibraryEntry::storageRef)).limit(LibraryStoreSupport.pageLimit(limit)).toList();
     }
 
     @Override

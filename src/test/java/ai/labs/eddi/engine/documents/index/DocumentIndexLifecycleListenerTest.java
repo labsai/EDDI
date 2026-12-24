@@ -225,6 +225,21 @@ class DocumentIndexLifecycleListenerTest {
         }
 
         @Test
+        @DisplayName("an index busy with one root is still tried for the next: the lease is the document's, not the index's")
+        void busyRootDoesNotHoldUpTheOthers() {
+            RagConfiguration a = config();
+            when(directory.cached()).thenReturn(List.of(new Index(INDEX_A, a)));
+            when(ingestion.deleteByDocumentId(INDEX_A, a, ROOT)).thenReturn(DeleteOutcome.BUSY);
+            when(ingestion.deleteByDocumentId(INDEX_A, a, OTHER_ROOT)).thenReturn(DeleteOutcome.DELETED);
+
+            var pass = listener.deletedRootCleanup();
+            assertFalse(pass.test(ROOT));
+            assertTrue(pass.test(OTHER_ROOT));
+            verify(jobs).deleteReadableByRoot(OTHER_ROOT);
+            verify(jobs, never()).deleteReadableByRoot(ROOT);
+        }
+
+        @Test
         @DisplayName("nor is a failed listing of the indexes")
         void failedListingIsNotRepeatedWithinAPass() {
             when(directory.cached()).thenThrow(new IllegalStateException("down"));

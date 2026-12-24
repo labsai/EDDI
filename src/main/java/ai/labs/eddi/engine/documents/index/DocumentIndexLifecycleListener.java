@@ -150,8 +150,9 @@ public class DocumentIndexLifecycleListener {
      * read, and answers whether all of it is gone; when not, the job records stay,
      * for a later pass. Each root is tried once, and what failed for one root — an
      * index, the listing of the indexes, the job store — is not tried again for the
-     * next ones, so a lasting failure costs a pass one wait and one log line. Never
-     * throws.
+     * next ones, so a lasting failure costs a pass one wait and one log line. An
+     * index that is only busy with one root is tried for the next: the lease is the
+     * document's. Never throws.
      */
     public Predicate<String> deletedRootCleanup() {
         Failures failed = new Failures();
@@ -343,9 +344,8 @@ public class DocumentIndexLifecycleListener {
             if (done.contains(index.id())) {
                 continue;
             }
-            if (failed.indexes.contains(index.id()) || delete(index, rootRef) == DeleteOutcome.BUSY) {
+            if (failed.indexes.contains(index.id()) || delete(index, rootRef, failed) == DeleteOutcome.BUSY) {
                 complete = false;
-                failed.indexes.add(index.id());
             } else {
                 done.add(index.id());
             }
@@ -353,7 +353,7 @@ public class DocumentIndexLifecycleListener {
         return complete;
     }
 
-    private DeleteOutcome delete(Index index, String rootRef) {
+    private DeleteOutcome delete(Index index, String rootRef, Failures failed) {
         try {
             DeleteOutcome outcome = ingestion.deleteByDocumentId(index.id(), index.config(), rootRef);
             if (outcome == DeleteOutcome.UNSUPPORTED) {
@@ -361,6 +361,7 @@ public class DocumentIndexLifecycleListener {
             }
             return outcome;
         } catch (RuntimeException e) {
+            failed.indexes.add(index.id());
             LOGGER.warnf("Could not delete the chunks of root %s from document index %s: %s", sanitize(rootRef), sanitize(index.id()),
                     sanitize(e.getMessage()));
             return DeleteOutcome.BUSY;

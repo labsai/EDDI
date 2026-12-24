@@ -53,7 +53,8 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * once every index confirmed that, its job records
  * ({@link DocumentIndexLifecycleListener#deletedRootCleanup}). Until then the
  * job is cancelled and its record stays, so that the next pass over it tries
- * again. An index that failed is not tried for the pass's other roots.</li>
+ * again. An index that failed is not tried for the pass's other roots; one that
+ * is only busy with this root is.</li>
  * <li>A job under another owner than its root's: the root's index chunks are
  * removed and, only once every index confirmed that, the root is asked to be
  * indexed for its owner and the job is moved, unless its owner changed since it

@@ -27,7 +27,7 @@ record that a cleanup was owed, and the document's chunks stayed in the index. N
 once and their records deleted only when every index confirmed the delete, for a deletion as it happens and
 for the sweep, which tries again on a later pass until then. An index whose vector store cannot delete by
 metadata counts as confirmed, so its chunks stay although the records go; a warning names it. Within one pass
-an index that failed is not tried again, the other repairs go first, and one warning and the new gauge
+an index that failed is not tried again (one only busy with another document is), the other repairs go first, and one warning and the new gauge
 `eddi_document_jobs_cleanup_owed` count the deleted documents still owed a cleanup.
 
 **The sweep no longer costs a removed document's card its mail taint** (#1739). It deletes the card of a
