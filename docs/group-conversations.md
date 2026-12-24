@@ -739,7 +739,8 @@ group switches change that, both off by default:
   waiting for a decision, return to `PENDING`, untouched and without retry
   feedback. A reject at a `PHASE` pause keeps today's rule — that person declined
   the phase's whole output — and so does a discussion that was deleted, which has
-  no task list to keep anything from. A discussion that fails to read for any
+  no task list to keep anything from. A stopped discussion that
+  [lost its email approval gate](email-integration.md) keeps nothing. A discussion that fails to read for any
   other reason is not treated as deleted: its run keeps its claim and its tasks
   stay `IN_PROGRESS` while each fire retries the read; past the claim TTL it is
   also cancelled, and it is written back once it reads as ended. Deleting such a

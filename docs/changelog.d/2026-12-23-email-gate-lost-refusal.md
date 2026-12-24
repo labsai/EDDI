@@ -17,6 +17,8 @@ discussion without a gate and ran its members' calls without any approval.
   would be refused on every retry, so it cancels the paused discussion instead, counted in
   `eddi_hitl_timeout_undecidable_total` (`email_gate_lost`); a timeout that names no pause only logs and counts
   (`unbound_email_gate_lost`).
+- **A stopped run that lost its gate keeps no finished task.** A timeout that was set to reject now cancels such a
+  discussion, and a cancel would have let `stoppedRunKeepsFinishedTasks` keep the work that a rejected phase returns.
 - **A stored `none` never replaces a gate the fire already has (`EmailApprovalGate.withGateOf`)** when a schedule fire
   takes over the row it claimed.
 - Docs: `docs/email-integration.md`, `docs/hitl.md`, `docs/metrics.md`, `docs/mcp-server.md`. The first now says which

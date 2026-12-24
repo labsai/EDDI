@@ -966,9 +966,14 @@ public class TeamCadenceService {
      * CANCELLED state it ends in — and a rejection at a TASK pause, which is a
      * decision about the undecided tasks only (an AUTO_REJECT timeout, or a
      * person's phase-level "reject" while tasks waited). A rejection at a PHASE
-     * pause is not: the person declined the phase's whole output.
+     * pause is not: the person declined the phase's whole output. Nor is a stop of
+     * a discussion that lost its email approval gate: nothing of it is kept, and
+     * its timeout cancels even where it was set to reject.
      */
     static boolean keepsFinishedTasks(GroupConversation gc) {
+        if (gc.hasLostEmailGate()) {
+            return false;
+        }
         return switch (endedAs(gc)) {
             case FAILED, CANCELLED -> true;
             case REJECTED -> gc.getHitlPauseType() == HitlPauseType.TASK;
