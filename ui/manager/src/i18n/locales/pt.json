@@ -3180,7 +3180,7 @@
       "stopPageLimit": "Parou no limite de páginas — nada foi tratado como excluído",
       "stopFetchLimit": "Parou no limite de downloads — nada foi tratado como excluído",
       "stopByteLimit": "Parou no limite de tamanho — nada foi tratado como excluído",
-      "stopTimeLimit": "Parou no orçamento de tempo. Os documentos na fila continuam automaticamente; o que ainda não foi listado aguarda a próxima execução",
+      "stopTimeLimit": "Parou no orçamento de tempo. Os documentos na fila devem continuar sozinhos; execute a fonte novamente para o restante",
       "stopCancelled": "Parou antes — cancelada, substituída ou atingiu o orçamento de fragmentos",
       "throttled": "Aguardando (limite de taxa)",
       "waitingBudget": "Aguardando (orçamento)",

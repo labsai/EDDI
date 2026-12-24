@@ -252,14 +252,14 @@ describe("RAG ingestion — while and after a run", () => {
     await openFirstSource(user);
 
     const paused = await screen.findByTestId("ingestion-source-0-run-run-t");
-    expect(paused.querySelector(".lucide-circle-pause")).toBeInTheDocument();
+    expect(within(paused).getByTestId("run-status-paused")).toBeInTheDocument();
     const failed = screen.getByTestId("ingestion-source-0-run-run-f");
-    expect(failed.querySelector(".lucide-circle-pause")).not.toBeInTheDocument();
-    expect(failed.querySelector(".lucide-circle-alert")).toBeInTheDocument();
+    expect(within(failed).queryByTestId("run-status-paused")).not.toBeInTheDocument();
+    expect(within(failed).getByTestId("run-status-incomplete")).toBeInTheDocument();
 
     await user.click(screen.getByTestId("ingestion-source-0-run-run-t-toggle"));
     expect(screen.getByTestId("ingestion-source-0-run-run-t-stop-reason")).toHaveTextContent(
-      "Queued documents continue automatically",
+      "Queued documents should continue by themselves",
     );
   });
 
