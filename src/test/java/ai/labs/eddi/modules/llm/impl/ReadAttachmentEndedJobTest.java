@@ -38,7 +38,9 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -89,7 +91,9 @@ class ReadAttachmentEndedJobTest {
     @Test
     @DisplayName("without document tools the fixed note stays: no job would let the agent read the file")
     void withoutDocumentTools() {
-        assertEquals(read(CONV, null, false), read(CONV, processing(job(State.FAILED)), false));
+        DocumentProcessing processing = spy(processing(job(State.FAILED)));
+        assertEquals(read(CONV, null, false), read(CONV, processing, false));
+        verify(processing, never()).ended(any());
     }
 
     @Test

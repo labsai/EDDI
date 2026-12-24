@@ -62,6 +62,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doCallRealMethod;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -241,6 +242,26 @@ class UnreadableFileToolsTest {
             assertEquals(BOOK, LibrarySaveTool.lookup(null, "1", listing.apply(Set.of()), "Not saved").root().rootRef());
             assertEquals(BOOK, LibrarySaveTool.lookup(null, "book.pdf", listing.apply(Set.of()), "Not saved").root().rootRef());
             assertFalse(tool.readAttachment("book.pdf", 1).contains(AWAY));
+
+            doCallRealMethod().when(store).rootOf(any(), any());
+            assertEquals(part, listing.apply(Set.of()).numbered().get(2).displayName(), "the outage moved no number");
+        }
+
+        @Test
+        @DisplayName("a conversation first listed while the store is away: what is listed later gets the next numbers")
+        void firstListedInAnOutage() throws Exception {
+            pageCount(12);
+            plain().readDocumentUnit("book.pdf", "p1-2");
+            memory.getCurrentStep().storeData(new Data<>(MemoryKeys.ATTACHMENTS_NUMBERING.key(), List.of())); // never listed
+            doThrow(new IAttachmentStore.AttachmentStoreException("Failed", new SQLException("db"))).when(store).rootOf(any(), any());
+            var away = AttachmentListings.current(memory, store, Set.of());
+            assertTrue(away.incomplete());
+            assertEquals(Set.of(1), away.numbered().keySet());
+
+            doCallRealMethod().when(store).rootOf(any(), any());
+            var back = AttachmentListings.current(memory, store, Set.of());
+            assertEquals(away.numbered().get(1), back.numbered().get(1));
+            assertTrue(back.numbered().get(2).derived());
         }
 
         @Test
