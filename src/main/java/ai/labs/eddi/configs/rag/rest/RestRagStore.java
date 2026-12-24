@@ -23,10 +23,10 @@ import ai.labs.eddi.configs.schema.IJsonSchemaCreator;
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
 import ai.labs.eddi.configs.workflows.IWorkflowStore;
 import ai.labs.eddi.datastore.IResourceStore.IResourceId;
-import ai.labs.eddi.modules.ingestion.IIngestionStateStore.PendingCleanup;
 import ai.labs.eddi.modules.ingestion.IngestionBudgets;
 import ai.labs.eddi.modules.ingestion.RagIngestionSchedules;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService;
+import ai.labs.eddi.modules.ingestion.RagSourceIngestionService.Announced;
 import ai.labs.eddi.modules.ingestion.SourceConnectionAccess;
 import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.documents.index.DocumentIndexEligibility;
@@ -279,7 +279,7 @@ public class RestRagStore implements IRestRagStore {
         sourceIngestionService.requireRemovalAuthorized(previous, ragConfiguration);
         // On record before the write, so that no run of a source that takes a removed
         // one's place can write what the removal is about to take.
-        List<PendingCleanup> announced = sourceIngestionService.announceRemovals(id, version, previous, ragConfiguration);
+        List<Announced> announced = sourceIngestionService.announceRemovals(id, version, previous, ragConfiguration);
         Response response;
         try {
             response = restVersionInfo.update(id, version, ragConfiguration);
@@ -465,7 +465,7 @@ public class RestRagStore implements IRestRagStore {
      * has to be visible — what is left behind is content the operator believes is
      * gone.
      */
-    private void discardRemovedSources(String id, RagConfiguration previous, RagConfiguration updated, List<PendingCleanup> announced) {
+    private void discardRemovedSources(String id, RagConfiguration previous, RagConfiguration updated, List<Announced> announced) {
         try {
             sourceIngestionService.discardRemovedSources(id, previous, updated, announced);
         } catch (RuntimeException e) {

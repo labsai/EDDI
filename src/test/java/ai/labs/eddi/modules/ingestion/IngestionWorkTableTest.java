@@ -256,8 +256,8 @@ class IngestionWorkTableTest {
     }
 
     @Test
-    @DisplayName("what a stalled run stores after its successor goes with the document's later deletion")
-    void aLatePublishIsRemovedWithTheDocument() {
+    @DisplayName("what a stalled run stores of a known document after its successor is taken back at once")
+    void aLatePublishIsTakenBack() {
         list("v1", "a");
         run();
         // As ingested by a release that kept no list of runs.
@@ -269,7 +269,9 @@ class IngestionWorkTableTest {
             run();
         });
         run();
-        assertEquals(2, embeddingStore.segmentsOf("a").size(), "both v2, which landed late, and v3");
+        assertEquals(1, embeddingStore.segmentsOf("a").size());
+        assertTrue(embeddingStore.segmentsOf("a").getFirst().text().contains("v3"));
+        assertFalse(tombstoned("a"));
 
         list("v3");
         run();
@@ -498,6 +500,21 @@ class IngestionWorkTableTest {
         run(IngestionRun.Trigger.CONTINUATION);
         assertTrue(embeddingStore.segmentsOf("a").isEmpty());
         assertEquals(List.of(), stateStore.owedRemovals(sourceKey()));
+    }
+
+    @Test
+    @DisplayName("an owed deletion the work table did not take stays owed")
+    void aFencedDeletionStaysOwed() {
+        aQueuedChangeThenADeletion();
+        stateStore.queueingDeletionsFails = true;
+        run();
+        stateStore.queueingDeletionsFails = false;
+        stateStore.deletionsAreFenced = true;
+        clock = clock.plus(Duration.ofHours(1));
+
+        run();
+
+        assertEquals(List.of(OwedRemoval.document("a")), stateStore.owedRemovals(sourceKey()));
     }
 
     @Test
@@ -929,6 +946,8 @@ class IngestionWorkTableTest {
         boolean cancelFails;
         /** So does queueing a page that holds a deletion. */
         boolean queueingDeletionsFails;
+        /** A queued deletion is reported as fenced. */
+        boolean deletionsAreFenced;
 
         @Override
         public synchronized boolean cancelWork(String sourceId, String documentId, String runId) {
@@ -945,7 +964,12 @@ class IngestionWorkTableTest {
                     && requests.stream().anyMatch(request -> IngestionWorkQueue.DELETE_TOKEN.equals(request.versionToken()))) {
                 throw new IllegalStateException("state store is unwell");
             }
-            return super.enqueueWork(sourceId, runId, requests, notBefore);
+            List<EnqueueOutcome> outcomes = super.enqueueWork(sourceId, runId, requests, notBefore);
+            return !deletionsAreFenced
+                    ? outcomes
+                    : requests.stream().map(request -> IngestionWorkQueue.DELETE_TOKEN.equals(request.versionToken())
+                            ? EnqueueOutcome.FENCED
+                            : EnqueueOutcome.QUEUED).toList();
         }
 
         /** The release does not land, as when the database is briefly unreachable. */

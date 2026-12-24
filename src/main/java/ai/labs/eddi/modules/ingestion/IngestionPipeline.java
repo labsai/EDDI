@@ -1911,15 +1911,20 @@ public class IngestionPipeline {
      * variables — which a repointed {@code ${vars:...}} would send to another
      * store, deleting there and acknowledging a removal still owed here.
      *
-     * @return whether the chunks are gone — false when the store cannot delete by
-     *         metadata or failed
+     * @return whether the chunks are gone — false when the store failed
+     * @throws UnsupportedFeatureException
+     *             when the store cannot delete by metadata
      * @throws SecretResolver.SecretNotGrantedException
      *             when the vault grant withholds the store's key from
      *             knowledge-base work
      */
     public boolean removeSourceVectors(String ragConfigId, RagConfiguration knowledgeBase, PinnedDestination pinned,
                                        IngestionSource source) {
-        return removeVectors(ragConfigId, knowledgeBase, source, pinned.binding()) == VectorRemoval.REMOVED;
+        VectorRemoval removal = removeVectors(ragConfigId, knowledgeBase, source, pinned.binding());
+        if (removal == VectorRemoval.UNSUPPORTED) {
+            throw new UnsupportedFeatureException("The vector store cannot delete by metadata");
+        }
+        return removal == VectorRemoval.REMOVED;
     }
 
     private enum VectorRemoval {
@@ -4835,14 +4840,17 @@ public class IngestionPipeline {
             pendingWork.clear();
             bufferedDeletes.clear();
             try {
-                for (EnqueueOutcome outcome : stateStore.enqueueWork(sourceKey, runId, page, clock.get())) {
-                    if (outcome != EnqueueOutcome.FENCED) {
+                List<EnqueueOutcome> outcomes = stateStore.enqueueWork(sourceKey, runId, page, clock.get());
+                List<String> accepted = new ArrayList<>();
+                for (int i = 0; i < page.size(); i++) {
+                    if (outcomes.get(i) != EnqueueOutcome.FENCED) {
                         queued++;
+                        accepted.add(page.get(i).documentId());
                     } else {
                         fencedWork = true;
                     }
                 }
-                settleOwed(page.stream().map(WorkRequest::documentId).toList());
+                settleOwed(accepted);
             } catch (RuntimeException e) {
                 // The page is not one transaction: rows already re-armed stay due. Wake the
                 // drain before failing the run, or a source without a cron leaves them
@@ -6550,18 +6558,18 @@ public class IngestionPipeline {
                     // And again before the delete: a large addAll takes time too.
                     embeddingStore = store();
                     if (!removeSupersededChunks(embeddingStore, documentId)) {
-                        if (superseded && !known) {
-                            // The document had no row that could name this run as a writer, so
-                            // no later removal would find these chunks.
-                            embeddingStore.removeAll(metadataKey(METADATA_DOCUMENT_ID).isEqualTo(documentId)
-                                    .and(metadataKey(METADATA_SOURCE_KEY).isEqualTo(sourceKey))
-                                    .and(metadataKey(METADATA_RUN_ID).isEqualTo(runId)));
-                        }
                         ownershipUnverified(documentId, known);
                         // The new chunks are in and the superseded ones are not removed:
                         // the caller must not record the new hash, or the next unchanged
                         // run would skip the replacement and leave both versions retrievable.
                         replacementIncomplete = true;
+                        if (superseded) {
+                            // The run that took over has the document, or removed it: these chunks
+                            // would answer next to its own, and nothing may name them later.
+                            embeddingStore.removeAll(metadataKey(METADATA_DOCUMENT_ID).isEqualTo(documentId)
+                                    .and(metadataKey(METADATA_SOURCE_KEY).isEqualTo(sourceKey))
+                                    .and(metadataKey(METADATA_RUN_ID).isEqualTo(runId)));
+                        }
                         return textSegments.size();
                     }
                 } catch (UnsupportedFeatureException e) {

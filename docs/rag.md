@@ -1154,8 +1154,10 @@ run, so its chunks stayed retrievable with nothing left to list or delete them. 
 record before the update is stored, so a server that stops in between does not lose it, and a source
 that takes the removed one's place cannot run until it is done. The record alone deletes nothing: a later
 retry first checks that the version after the one the update replaced no longer has the source, and drops
-the record if the update was refused or never stored. A retry leaves the record alone for its first minute. A run still working for the removed
-source is stopped. An update whose
+the record if the update was refused or never stored. A retry leaves the record alone for its first
+minute. A run that was already working for the removed source is stopped. One that started just as the
+update was stored is not, and neither is a purge, a re-embed or another removal that holds the source:
+the removal then waits for a retry, as it does when the vector store fails. An update whose
 removal the vault grant on the store's credential would refuse is refused itself (`403`). If the grant
 is narrowed between that check and the cleanup, the update is saved, the source's chunks (and an
 upload source's files) stay, and the removal is recorded: it is retried on the knowledge base's next
@@ -2279,8 +2281,8 @@ the vector store first, and it is marked gone after that.
   takes a server that hangs past its claim in such a delete. Purge the source's state and run it to
   recover.
 - **A source without a `cron`** gets a continuation for queued and recorded deletions. A removal owed for a
-  source that was removed or changed type is retried on the knowledge base's next update or run, and at
-  startup. When no deletion can be queued or recorded at all, nothing wakes the source: it waits for
+  source that was removed or changed type is retried on the knowledge base's next update or run, at
+  startup, and by the recurring sweep (every 15 minutes by default). When no deletion can be queued or recorded at all, nothing wakes the source: it waits for
   **Run now**.
 - **A server that dies while it stores a new page or uploaded file** can leave some of its chunks behind. The next run
   that embeds the document removes them. If the document disappears from the source before that, they stay
@@ -2288,6 +2290,14 @@ the vector store first, and it is marked gone after that.
 - **After restoring the database from a backup older than the vector store**, purge the state of every
   source and run it. The restored rows do not know the chunks written since, so a later deletion would
   not remove them.
+- **During a rolling upgrade**, nodes of an earlier release do not know the list of runs or the recorded
+  removals. One that dies after storing a document's new chunks and before recording it can leave chunks
+  the list does not name; they stay until the document is embedded again under a list that no longer
+  counts, or until the source is purged and its next complete runs have swept them. Such a node also
+  starts a source that replaced a removed one without waiting for the removal, which can then take what
+  that run wrote; purge the source's state and run it to get it back. Upgrade every node before removing
+  sources or changing their type.
+- **After a rollback**, the deletions recorded with a source wait until the new version runs again.
 - **A store that cannot delete by metadata** keeps the chunks. The run reports it
   (`replaceUnsupported`) and nothing is retried.
 
@@ -3257,7 +3267,10 @@ rule or arriving in an import archive, which is not refused because it cannot be
 A refused run still lists its source and removes what is gone from it, so a deleted or unshared document
 does not stay retrievable until the store is changed. It sends nothing to a provider, queues no new or
 changed document (they are counted as waiting), arms no continuation for them, and ends `FAILED` with
-the cause. A store that cannot delete by metadata keeps the chunks, as in any run.
+the cause. A store that cannot delete by metadata keeps the chunks, as in any run. Such a run moves no
+change cursor, so each one reads the feed from the same place. When the feed is longer than the time
+budget or the day's Drive units allow, every run stops at about the same point, and deletions further on
+are found only once the size problem is fixed.
 
 Only sizes that are known are judged: an explicit `dimensions` (or `outputDimensionality` for Gemini),
 Gemini's default, the documented native size of a common model — `text-embedding-3-small` and
