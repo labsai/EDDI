@@ -357,4 +357,9 @@ final class FakeAttachmentStore implements IAttachmentStore {
     public InputStream openLibraryRange(String ownerKey, String storageRef, long offset, long length) {
         throw new UnsupportedOperationException("not used by the inbound A2A tests");
     }
+
+    @Override
+    public Optional<LibraryEntry> teamDocument(String storageRef) {
+        throw new UnsupportedOperationException();
+    }
 }

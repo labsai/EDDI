@@ -86,6 +86,8 @@ class TeamContributionsGdprParticipantTest {
             }
             return documents.removeIf(d -> d.ownerKey().equals(i.getArgument(0)) && d.storageRef().equals(i.getArgument(1)));
         });
+        when(store.teamDocument(anyString()))
+                .thenAnswer(i -> documents.stream().filter(d -> d.storageRef().equals(i.getArgument(0))).findFirst());
         var teams = new TeamLibrarySettingsService(() -> register, () -> false, TeamLibraryLimits::defaults);
         cleanup = new TeamDocumentCleanup(() -> store, () -> jobs, () -> guard);
         participant = new TeamContributionsGdprParticipant(() -> store, teams, audit, id -> "gdpr-erased:k1:" + Integer.toHexString(id.hashCode()),
@@ -248,5 +250,53 @@ class TeamContributionsGdprParticipantTest {
         store = null;
         assertEquals(0, participant.erase(USER));
         assertTrue(participant.reviewItems(USER).isEmpty());
+    }
+
+    @Test
+    @DisplayName("delete: the guard's maintenance removes nothing of a document that is still there, and keeps owing")
+    void maintenanceBeforeTheDelete() {
+        decision = Optional.of(ContributorErasure.DELETE);
+        document("handbook", ENG, USER, false);
+        undeletable.add("ref-handbook");
+        assertThrows(IllegalStateException.class, () -> participant.erase(USER));
+        long owed = guard.pendingRemovalBacklog();
+
+        guard.retryPending(TeamDocumentCleanup.NAME, null, null);
+
+        verify(jobs, never()).cancelByRoot(anyString());
+        verify(jobs, never()).deleteByRoot(anyString());
+        assertEquals(owed, guard.pendingRemovalBacklog(), "neither the jobs nor the bytes are cleared");
+
+        undeletable.clear();
+        assertEquals(1, participant.erase(USER));
+        verify(jobs).deleteByRoot("ref-handbook");
+        assertEquals(0, guard.pendingRemovalBacklog());
+    }
+
+    @Test
+    @DisplayName("delete: a document the person no longer is the contributor of owes nothing more")
+    void noLongerTheirs() {
+        decision = Optional.of(ContributorErasure.DELETE);
+        document("handbook", ENG, USER, false);
+        undeletable.add("ref-handbook");
+        assertThrows(IllegalStateException.class, () -> participant.erase(USER));
+        documents.replaceAll(d -> by(d, OTHER));
+
+        guard.retryPending(TeamDocumentCleanup.NAME, null, null);
+
+        assertEquals(0, guard.pendingRemovalBacklog());
+        verify(jobs, never()).deleteByRoot(anyString());
+    }
+
+    @Test
+    @DisplayName("undecided: documents an earlier keep erasure pseudonymized are still the person's")
+    void undecidedAfterKeep() {
+        decision = Optional.of(ContributorErasure.KEEP);
+        document("handbook", ENG, USER, false);
+        participant.erase(USER);
+        decision = Optional.empty();
+
+        var e = assertThrows(IllegalStateException.class, () -> participant.erase(USER));
+        assertTrue(e.getMessage().contains("eddi.documents.team-library.on-contributor-erasure"), e.getMessage());
     }
 }

@@ -3025,6 +3025,9 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
                     if (root == null) {
                         continue;
                     }
+                    // As a move does before its write: a lapsed lease lets one move this
+                    // document while it is deleted here.
+                    requireHolding(held);
                     String ref = canonicalRef(root);
                     // The views first, the root last: a view that fails to delete leaves the
                     // root, which this sweep and the reaper still find, instead of views
@@ -3178,13 +3181,18 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
             }
         }
         List<ObjectId> heldIds = held.stream().filter(ObjectId::isValid).map(ObjectId::new).toList();
-        Bson teamRoots = Filters.and(TEAM_OWNED, ROOTS_ONLY,
-                Filters.nin("metadata." + META_OWNER_KEY, keptOwnerKeys == null ? List.of() : keptOwnerKeys),
+        Bson notKept = Filters.nin("metadata." + META_OWNER_KEY, keptOwnerKeys == null ? List.of() : keptOwnerKeys);
+        Bson teamRoots = Filters.and(TEAM_OWNED, ROOTS_ONLY, notKept,
                 Filters.or(Filters.eq("metadata." + META_GRANTS, conversationId), Filters.in("metadata." + META_STORAGE_REF, held),
                         Filters.in("_id", heldIds)));
         long withdrawn = 0;
         for (GridFSFile root : primaryReadBucket.find(teamRoots)) {
-            filesCollection.updateOne(Filters.eq("_id", root.getObjectId()), Updates.pull("metadata." + META_GRANTS, conversationId));
+            // With the owner condition: moved to a kept team since it was listed, it
+            // keeps its grant.
+            if (filesCollection.updateOne(Filters.and(Filters.eq("_id", root.getObjectId()), notKept),
+                    Updates.pull("metadata." + META_GRANTS, conversationId)).getMatchedCount() == 0) {
+                continue;
+            }
             removeGrant(canonicalRef(root), conversationId);
             withdrawn++;
         }
@@ -3198,9 +3206,14 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
         }
         long withdrawn = 0;
         for (GridFSFile root : primaryReadBucket.find(Filters.and(libraryRoots(ownerKey), TEAM_OWNED))) {
+            // Moved to another team since it was listed: that team's grants now.
+            if (primaryReadBucket.find(Filters.and(Filters.eq("_id", root.getObjectId()), libraryRoots(ownerKey))).first() == null) {
+                continue;
+            }
             // An empty array, as a file is born with.
             long legacy = filesCollection
-                    .updateOne(Filters.and(Filters.eq("_id", root.getObjectId()), Filters.exists("metadata." + META_GRANTS + ".0")),
+                    .updateOne(Filters.and(Filters.eq("_id", root.getObjectId()), libraryRoots(ownerKey),
+                            Filters.exists("metadata." + META_GRANTS + ".0")),
                             Updates.set("metadata." + META_GRANTS, List.of()))
                     .getModifiedCount();
             long rows = grantsCollection.deleteMany(Filters.eq(GRANT_STORAGE_REF, canonicalRef(root))).getDeletedCount();
@@ -3597,5 +3610,13 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
         String ref = canonicalRef(root);
         return requester != null && ref != null && grantsCollection.countDocuments(
                 Filters.and(Filters.eq(GRANT_STORAGE_REF, ref), Filters.eq(GRANT_CONVERSATION_ID, requester))) > 0;
+    }
+
+    @Override
+    public Optional<LibraryEntry> teamDocument(String storageRef) {
+        if (storageRef == null) {
+            return Optional.empty();
+        }
+        return entries(Filters.and(TEAM_OWNED, ROOTS_ONLY, refFilter(storageRef)), Sorts.ascending("_id"), 0, 1).stream().findFirst();
     }
 }

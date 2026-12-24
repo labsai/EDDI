@@ -540,4 +540,9 @@ public class InMemoryAttachmentStore implements IAttachmentStore {
         int count = (int) Math.min(length, content.length - from);
         return new ByteArrayInputStream(content, from, count);
     }
+
+    @Override
+    public Optional<LibraryEntry> teamDocument(String storageRef) {
+        throw new UnsupportedOperationException();
+    }
 }

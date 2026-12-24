@@ -2969,21 +2969,19 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
         if (conversationId == null) {
             return 0;
         }
-        // One statement, both shapes; the UPDATE locks the roots, as a grant does.
         // What the conversation holds first, each branch through its own index; an OR
         // over the array and the subquery would scan every attachment.
-        return revoke("""
-                WITH roots AS (
-                    UPDATE attachments SET grants = array_remove(grants, ?)
-                    WHERE storage_ref IN (
-                            SELECT storage_ref FROM attachments WHERE grants @> ARRAY[?]::text[]
-                            UNION
-                            SELECT storage_ref FROM attachment_grants WHERE conversation_id = ?)
-                      AND owner_scope = 'TEAM' AND root_ref IS NULL AND NOT (owner_key = ANY(?))
-                    RETURNING storage_ref),
-                gone AS (DELETE FROM attachment_grants WHERE conversation_id = ? AND storage_ref IN (SELECT storage_ref FROM roots))
-                SELECT count(*) FROM roots""", conversationId, conversationId, conversationId,
-                keptOwnerKeys == null ? List.<String>of() : keptOwnerKeys, conversationId);
+        return withdraw("""
+                WHERE storage_ref IN (
+                        SELECT storage_ref FROM attachments WHERE grants @> ARRAY[?]::text[]
+                        UNION
+                        SELECT storage_ref FROM attachment_grants WHERE conversation_id = ?)
+                  AND owner_scope = 'TEAM' AND root_ref IS NULL AND NOT (owner_key = ANY(?))""",
+                List.of(conversationId, conversationId, keptOwnerKeys == null ? List.<String>of() : keptOwnerKeys), (conn, refs) -> {
+                    update(conn, "UPDATE attachments SET grants = array_remove(grants, ?) WHERE storage_ref = ANY(?)", conversationId, refs);
+                    update(conn, "DELETE FROM attachment_grants WHERE conversation_id = ? AND storage_ref = ANY(?)", conversationId, refs);
+                    return (long) refs.size();
+                });
     }
 
     @Override
@@ -2991,34 +2989,59 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
         if (ownerKey == null) {
             return 0;
         }
-        return revoke("""
-                WITH roots AS (
-                    UPDATE attachments SET grants = '{}'
-                    WHERE owner_scope = 'TEAM' AND root_ref IS NULL AND owner_key = ?
-                      AND (cardinality(grants) > 0 OR storage_ref IN (SELECT storage_ref FROM attachment_grants))
-                    RETURNING storage_ref),
-                gone AS (DELETE FROM attachment_grants WHERE storage_ref IN (SELECT storage_ref FROM roots))
-                SELECT count(*) FROM roots""", ownerKey);
+        return withdraw("WHERE owner_scope = 'TEAM' AND root_ref IS NULL AND owner_key = ?", List.of(ownerKey), (conn, refs) -> {
+            Set<String> withdrawn = new HashSet<>(update(conn,
+                    "UPDATE attachments SET grants = '{}' WHERE storage_ref = ANY(?) AND cardinality(grants) > 0 RETURNING storage_ref", refs));
+            withdrawn.addAll(update(conn, "DELETE FROM attachment_grants WHERE storage_ref = ANY(?) RETURNING storage_ref", refs));
+            return (long) withdrawn.size();
+        });
     }
 
     /**
-     * Runs a grant withdrawal that answers with the number of documents affected.
+     * Withdraws grants on team documents in one transaction: locks the roots
+     * {@code where} selects, as a grant does, and only then writes. Each later
+     * statement takes a snapshot of its own, so it sees a grant row committed while
+     * the lock was waited for.
      */
-    private long revoke(String sql, Object... params) {
+    private long withdraw(String where, List<?> params, BiWork work) {
         ensureSchema();
-        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+        try (Connection conn = dataSourceInstance.get().getConnection()) {
+            return inTransaction(conn, () -> {
+                List<String> refs = update(conn, "SELECT storage_ref FROM attachments " + where + " ORDER BY storage_ref FOR UPDATE",
+                        params.toArray());
+                return refs.isEmpty() ? 0L : work.apply(conn, refs);
+            });
+        } catch (SQLException | AttachmentStoreException e) {
+            throw new RuntimeException("Failed to withdraw grants on team documents", e);
+        }
+    }
+
+    private interface BiWork {
+        long apply(Connection conn, List<String> refs) throws SQLException;
+    }
+
+    /**
+     * Runs one statement and returns the first column of what it returns, if
+     * anything. A collection is bound as a text array.
+     */
+    private static List<String> update(Connection conn, String sql, Object... params) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
             for (int i = 0; i < params.length; i++) {
-                if (params[i] instanceof Collection<?> keys) {
-                    ps.setArray(i + 1, conn.createArrayOf("text", keys.toArray()));
+                if (params[i] instanceof Collection<?> values) {
+                    ps.setArray(i + 1, conn.createArrayOf("text", values.toArray()));
                 } else {
                     ps.setString(i + 1, (String) params[i]);
                 }
             }
-            try (ResultSet rs = ps.executeQuery()) {
-                return rs.next() ? rs.getLong(1) : 0;
+            List<String> returned = new ArrayList<>();
+            if (ps.execute()) {
+                try (ResultSet rs = ps.getResultSet()) {
+                    while (rs.next()) {
+                        returned.add(rs.getString(1));
+                    }
+                }
             }
-        } catch (SQLException e) {
-            throw new RuntimeException("Failed to withdraw grants on team documents", e);
+            return returned;
         }
     }
 
@@ -3355,5 +3378,13 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
             }
         }
         return false;
+    }
+
+    @Override
+    public Optional<LibraryEntry> teamDocument(String storageRef) {
+        if (storageRef == null) {
+            return Optional.empty();
+        }
+        return entriesWhere(" AND owner_scope = 'TEAM' AND storage_ref = ?", "storage_ref", 1, 0, storageRef).stream().findFirst();
     }
 }

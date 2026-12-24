@@ -120,7 +120,8 @@ public class TeamContributionsGdprParticipant implements IGdprParticipant {
         // decision.
         attachments.pseudonymizeTeamReferences(userId, pseudonym, false);
         Optional<ContributorErasure> decided = decision.get();
-        if (decided.isEmpty() && attachments.teamDocumentsContributedBy(userId, 0, 1).isEmpty()) {
+        if (decided.isEmpty() && attachments.teamDocumentsContributedBy(userId, 0, 1).isEmpty()
+                && attachments.teamDocumentsContributedBy(pseudonym, 0, 1).isEmpty()) {
             return 0;
         }
         return switch (decided.orElseThrow(() -> new IllegalStateException(("The person added documents to a team's library, and %s does not "
@@ -164,9 +165,8 @@ public class TeamContributionsGdprParticipant implements IGdprParticipant {
                 for (LibraryEntry entry : page) {
                     try {
                         cleanup.owe(userId, entry);
-                        boolean gone = attachments.deleteLibraryDocument(entry.ownerKey(), entry.storageRef());
-                        cleanup.owe(userId, entry);
-                        if (gone) {
+                        if (attachments.deleteLibraryDocument(entry.ownerKey(), entry.storageRef())) {
+                            cleanup.deleted(userId, entry);
                             deleted++;
                             audit.deleted(names.spaceIdOrNull(entry.ownerKey()), entry.storageRef(), DeletionReason.CONTRIBUTOR_ERASED);
                         } else {

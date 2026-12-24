@@ -599,7 +599,8 @@ was added for, and as the uploader recorded on the file and its views. These are
 - **Partial failure.** Under `delete`, a document that cannot be deleted, whose bytes still wait in a blob
   backend, or whose jobs cannot be removed makes `teamDocumentsDeleted` a failed step; the others are deleted all the
   same. Retry the erasure. Bytes and jobs still owed are recorded as pending removals, so every retry keeps failing
-  (`teamDocumentsDeleted`, `asyncWritePending`) until they are gone; EDDI also retries them by itself every five
+  (`teamDocumentsDeleted`, `asyncWritePending`) until they are gone; nothing is removed while the document itself
+  is still there. EDDI also retries them by itself every five
   minutes.
 - **Background jobs** the person started or requested on a team's document are cancelled and deleted
   (`documentJobs`); under `delete`, so are other members' jobs on the deleted document.

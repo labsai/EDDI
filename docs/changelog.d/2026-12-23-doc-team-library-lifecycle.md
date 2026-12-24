@@ -40,6 +40,14 @@ assert it (`LibraryStoreContract`).
 - The Manager says when kept documents still need review, also when every counter is zero.
 - PostgreSQL withdraws a leaver's grants through the indexes instead of scanning the attachments.
 
+- A revision after a rejected answer (`REVISE`) checks the team grants first; when that fails, the rejection applies
+  as it is. A turn whose token was withheld still withdraws a leaver's grants.
+- A pending removal of an erasure removes and clears nothing while the document is still there.
+- Without a decision for `on-contributor-erasure`, documents an earlier `keep` erasure pseudonymized also fail the step.
+- An orphaned team's documents show no `expiresAt`. The Manager counts `additionalDeleted` as something found.
+- A purge that lost its lock's lease deletes nothing; a withdrawal leaves a document that moved meanwhile alone
+  (MongoDB), and also removes a grant row committed while it waited (PostgreSQL).
+
 **Not in this change:** erasure of the workspace handoff records (WP-7.4), and what the Platform Operator says about
 team libraries (WP-5b.5).
 

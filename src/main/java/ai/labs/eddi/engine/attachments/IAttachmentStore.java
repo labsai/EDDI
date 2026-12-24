@@ -755,6 +755,12 @@ public interface IAttachmentStore {
     Optional<LibraryEntry> getLibraryEntry(String ownerKey, String storageRef);
 
     /**
+     * The team library document {@code storageRef}, whichever team holds it now,
+     * soft-removed or not. Not authorized: for the system's own bookkeeping only.
+     */
+    Optional<LibraryEntry> teamDocument(String storageRef);
+
+    /**
      * Records that a library document was opened: its retention counts from now.
      * Anything that is not a library document is ignored.
      */

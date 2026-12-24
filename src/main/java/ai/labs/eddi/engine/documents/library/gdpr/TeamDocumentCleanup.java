@@ -15,6 +15,7 @@ import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 
 import java.time.Duration;
+import java.util.Optional;
 import java.util.function.Supplier;
 
 /**
@@ -23,7 +24,8 @@ import java.util.function.Supplier;
  * Neither can be found again from the contributor once the record is deleted,
  * so each is recorded as a pending removal of the {@link ErasureGuard} before
  * the delete. The guard retries it, and fails every erasure of that person
- * until it is done.
+ * until it is done. While the document is still there, nothing is removed and
+ * nothing is cleared, unless the person is no longer its contributor.
  *
  * @since 6.8.0
  */
@@ -34,6 +36,8 @@ public class TeamDocumentCleanup implements AsyncErasureWriter {
 
     private static final String BYTES = "bytes";
     private static final String JOBS = "jobs";
+    /** The bytes again, recorded once the delete has returned. */
+    private static final String SWEPT = "swept";
     private static final int SWEEP = 100;
 
     private final Supplier<IAttachmentStore> store;
@@ -52,17 +56,31 @@ public class TeamDocumentCleanup implements AsyncErasureWriter {
         this.guard = guard;
     }
 
-    /**
-     * Records what deleting {@code entry} will owe. Before the delete, and again
-     * after it: the guard's own maintenance may have found nothing to do in
-     * between.
-     */
+    /** Records what deleting {@code entry} will owe. Before the delete. */
     void owe(String userId, LibraryEntry entry) {
+        record(userId, entry, BYTES);
+        record(userId, entry, JOBS);
+    }
+
+    /**
+     * The delete returned. The bytes are recorded once more, under a key of their
+     * own: a check of the first record that ran while the delete was under way may
+     * clear that one only now, without having seen what the delete left behind.
+     */
+    void deleted(String userId, LibraryEntry entry) {
+        record(userId, entry, SWEPT);
+    }
+
+    private void record(String userId, LibraryEntry entry, String kind) {
         ErasureGuard erasure = guard.get();
-        // Per person, so that two erasures in one library each keep their own record.
-        String person = erasure.userKey(KvKeys.sha256(userId)).substring(0, 32);
-        erasure.recordPendingRemoval(NAME, BYTES + "|" + person + "|" + entry.ownerKey(), userId);
-        erasure.recordPendingRemoval(NAME, JOBS + "|" + person + "|" + entry.storageRef(), userId);
+        erasure.recordPendingRemoval(NAME, String.join("|", kind, person(erasure, userId), entry.ownerKey(), entry.storageRef()), userId);
+    }
+
+    /**
+     * Per person, so that two erasures of one document each keep their own record.
+     */
+    private static String person(ErasureGuard erasure, String userId) {
+        return erasure.userKey(KvKeys.sha256(userId)).substring(0, 32);
     }
 
     /**
@@ -94,12 +112,20 @@ public class TeamDocumentCleanup implements AsyncErasureWriter {
 
     @Override
     public void removeRow(String rowId) {
-        String[] parts = rowId.split("\\|", 3);
-        if (parts.length != 3) {
+        String[] parts = rowId.split("\\|", 4);
+        if (parts.length != 4) {
             throw new IllegalStateException("Unknown pending removal of a team document");
         }
-        if (BYTES.equals(parts[0])) {
-            IAttachmentStore attachments = require(store.get());
+        IAttachmentStore attachments = require(store.get());
+        Optional<LibraryEntry> document = attachments.teamDocument(parts[3]);
+        if (document.isPresent()) {
+            String contributor = document.get().contributedBy();
+            if (contributor != null && parts[1].equals(person(guard.get(), contributor))) {
+                throw new IllegalStateException("A team document of the person is not deleted yet");
+            }
+            return;
+        }
+        if (!JOBS.equals(parts[0])) {
             attachments.sweepTombstones(SWEEP);
             long pending = attachments.pendingTombstones(parts[2]);
             if (pending > 0) {
@@ -107,8 +133,8 @@ public class TeamDocumentCleanup implements AsyncErasureWriter {
             }
         } else {
             IDocumentJobStore documentJobs = require(jobs.get());
-            documentJobs.cancelByRoot(parts[2]);
-            documentJobs.deleteByRoot(parts[2]);
+            documentJobs.cancelByRoot(parts[3]);
+            documentJobs.deleteByRoot(parts[3]);
         }
     }
 
