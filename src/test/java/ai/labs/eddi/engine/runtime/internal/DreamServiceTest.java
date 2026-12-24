@@ -40,6 +40,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 
+import java.io.IOException;
 import java.net.UnknownHostException;
 import java.net.SocketTimeoutException;
 import java.net.ConnectException;
@@ -1149,6 +1150,8 @@ class DreamServiceTest {
         assertTrue(DreamService.isTransientLlmFailure(new RuntimeException("Overloaded")));
         assertTrue(DreamService.isTransientLlmFailure(
                 new RuntimeException("llm call failed", new SocketTimeoutException("read timed out"))));
+        assertTrue(DreamService.isTransientLlmFailure(
+                new RuntimeException("llm call failed", new IOException("HTTP/1.1 header parser received no bytes"))));
 
         assertFalse(DreamService.isTransientLlmFailure(new RuntimeException("401 Unauthorized")));
         assertFalse(DreamService.isTransientLlmFailure(new RuntimeException("model 'nope' does not exist")));

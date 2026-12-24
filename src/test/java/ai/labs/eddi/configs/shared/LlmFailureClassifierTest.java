@@ -34,6 +34,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
+import java.nio.channels.ClosedChannelException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.concurrent.TimeoutException;
@@ -284,7 +285,9 @@ class LlmFailureClassifierTest {
     @ParameterizedTest
     @ValueSource(strings = {"HTTP/1.1 header parser received no bytes", "EOF reached while reading",
             "fixed content-length: 512, bytes received: 40", "chunked transfer encoding, state: READING_LENGTH",
-            "/10.0.0.5:52114: GOAWAY received", "Broken pipe", "An existing connection was forcibly closed by the remote host"})
+            "http1_0 content, bytes received: 40", "Connection closed", "Idle connection closed by HTTP/2 peer",
+            "request not processed by peer", "Received RST_STREAM: Internal error", "Broken pipe",
+            "An existing connection was forcibly closed by the remote host"})
     @DisplayName("a connection closed before the response was complete is retried, as langchain4j hands it over")
     void droppedConnection(String message) {
         RuntimeException mapped = ExceptionMapper.DEFAULT.mapException(new RuntimeException(new IOException(message)));
@@ -298,6 +301,15 @@ class LlmFailureClassifierTest {
     void droppedConnectionOnlyFromAnIoException() {
         assertEquals(FailureClass.UNKNOWN, LlmFailureClassifier.classify(new IllegalStateException("EOF reached while reading")).cls());
         assertEquals(FailureClass.UNKNOWN, LlmFailureClassifier.classify(new IOException("No space left on device")).cls());
+        // a stream reset that blames the request is not worth sending again
+        assertEquals(FailureClass.UNKNOWN,
+                LlmFailureClassifier.classify(new IOException("Received RST_STREAM: Protocol error")).cls());
+    }
+
+    @Test
+    @DisplayName("a closed channel, which carries no message, is a dropped connection")
+    void closedChannel() {
+        assertEquals(FailureClass.TRANSIENT, LlmFailureClassifier.classify(new RuntimeException(new ClosedChannelException())).cls());
     }
 
     @Test

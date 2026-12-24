@@ -9,6 +9,7 @@ import com.github.benmanes.caffeine.cache.Caffeine;
 import com.github.benmanes.caffeine.cache.RemovalCause;
 import io.agroal.api.AgroalDataSource;
 import io.agroal.api.configuration.AgroalConnectionPoolConfiguration.ConnectionValidator;
+import io.agroal.api.configuration.AgroalConnectionPoolConfiguration.ExceptionSorter;
 import io.agroal.api.configuration.supplier.AgroalDataSourceConfigurationSupplier;
 import io.agroal.api.exceptionsorter.PostgreSQLExceptionSorter;
 import io.agroal.api.security.NamePrincipal;
@@ -84,9 +85,13 @@ final class PgVectorConnectionPools {
 
     /**
      * How long the check of a borrowed connection waits for the server. A server
-     * that vanished without closing its connections does not answer at all.
+     * that vanished without closing its connections does not answer at all, and a
+     * borrower may then check every idle connection of the pool in turn, so this
+     * times {@code maxSize} (10 by default) adds to {@link #ACQUISITION_TIMEOUT}.
      */
-    static final int VALIDATION_TIMEOUT_SECONDS = 5;
+    static final int VALIDATION_TIMEOUT_SECONDS = 2;
+
+    private static final ExceptionSorter CONNECTION_FAILURES = new PostgreSQLExceptionSorter();
 
     /** What a pool is opened with. The password is never logged. */
     record Login(String host, int port, String database, String user, String password, int maxSize) {
@@ -327,7 +332,7 @@ final class PgVectorConnectionPools {
                         .connectionValidator(ConnectionValidator.defaultValidatorWithTimeout(VALIDATION_TIMEOUT_SECONDS))
                         .validateOnBorrow(true)
                         // One that dies while it is borrowed is discarded, not returned
-                        .exceptionSorter(new PostgreSQLExceptionSorter())
+                        .exceptionSorter(PgVectorConnectionPools::endsConnection)
                         .connectionFactoryConfiguration(factory -> factory
                                 .connectionProviderClass(Driver.class)
                                 .jdbcUrl(jdbcUrl(login.host(), login.port(), login.database()))
@@ -340,6 +345,15 @@ final class PgVectorConnectionPools {
         } catch (SQLException e) {
             throw new IllegalStateException("Could not create the pgvector connection pool: " + e.getMessage(), e);
         }
+    }
+
+    /**
+     * Whether a connection is unusable after this error: a connection failure, or a
+     * {@code 57P0x} state, with which the server ends the session (a shutdown, a
+     * crash, a dropped database, an idle-session timeout).
+     */
+    static boolean endsConnection(SQLException e) {
+        return CONNECTION_FAILURES.isFatal(e) || e.getSQLState() != null && e.getSQLState().startsWith("57P0");
     }
 
     private static void closeQuietly(AgroalDataSource pool) {

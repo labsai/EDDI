@@ -14,16 +14,19 @@ import org.testcontainers.utility.DockerImageName;
 
 import java.sql.Connection;
 import java.sql.DriverManager;
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 
 import javax.sql.DataSource;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * A real pool against a real server that drops its connections, as a restart or
@@ -59,13 +62,20 @@ class PgVectorConnectionRecoveryIT {
         }
     }
 
-    private static int terminatePooled() throws SQLException {
+    /**
+     * Ends these backends and waits until they are gone: without the wait a check
+     * could still succeed on a connection that dies right after it.
+     */
+    private static void terminate(List<Integer> pids) throws SQLException {
         try (Connection admin = DriverManager.getConnection(PG.getJdbcUrl(), PG.getUsername(), PG.getPassword());
-                Statement s = admin.createStatement();
-                ResultSet rs = s.executeQuery(
-                        "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE application_name = 'EDDI pgvector'")) {
-            rs.next();
-            return rs.getInt(1);
+                PreparedStatement s = admin.prepareStatement("SELECT pg_terminate_backend(?, 10000)")) {
+            for (int pid : pids) {
+                s.setInt(1, pid);
+                try (ResultSet rs = s.executeQuery()) {
+                    rs.next();
+                    assertTrue(rs.getBoolean(1), "backend " + pid + " must be gone for this test to mean anything");
+                }
+            }
         }
     }
 
@@ -74,15 +84,17 @@ class PgVectorConnectionRecoveryIT {
     void idleConnectionsAreReplaced() throws Exception {
         DataSource pool = pool();
         List<Connection> borrowed = new ArrayList<>();
+        List<Integer> pids = new ArrayList<>();
         for (int i = 0; i < POOL_SIZE; i++) {
             Connection connection = pool.getConnection();
-            backendPid(connection);
+            pids.add(backendPid(connection));
             borrowed.add(connection);
         }
         for (Connection connection : borrowed) {
             connection.close();
         }
-        assertEquals(POOL_SIZE, terminatePooled(), "every pooled connection must be dead for this test to mean anything");
+        assertEquals(POOL_SIZE, Set.copyOf(pids).size());
+        terminate(pids);
 
         for (int i = 0; i < 2 * POOL_SIZE; i++) {
             try (Connection connection = pool.getConnection()) {
@@ -96,8 +108,7 @@ class PgVectorConnectionRecoveryIT {
     void borrowedConnectionFailsOnce() throws Exception {
         DataSource pool = pool();
         try (Connection connection = pool.getConnection()) {
-            backendPid(connection);
-            assertEquals(1, terminatePooled());
+            terminate(List.of(backendPid(connection)));
             assertThrows(SQLException.class, () -> backendPid(connection));
         }
 

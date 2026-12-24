@@ -22,6 +22,7 @@ import java.net.ConnectException;
 import java.net.SocketTimeoutException;
 import java.net.UnknownHostException;
 import java.net.http.HttpTimeoutException;
+import java.nio.channels.ClosedChannelException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -88,16 +89,18 @@ public final class LlmFailureClassifier {
             Pattern.CASE_INSENSITIVE);
 
     /**
-     * How the JDK's HTTP client and the socket layer word a connection the other
-     * side closed before the whole response had arrived — a keep-alive connection
-     * that expired as it was reused, a restarted proxy. There is no exception type
-     * for it, only an {@link IOException}, so it is matched on one and nowhere
-     * else.
+     * How the JDK's HTTP client (1.1 and 2) and the socket layer word a connection
+     * the other side closed before the whole response had arrived — a keep-alive
+     * connection that expired as it was reused, a restarted proxy. There is no
+     * exception type for it, only an {@link IOException}, so it is matched on one
+     * and nowhere else. An HTTP/2 stream reset counts only with a reason that says
+     * nothing against the request itself.
      */
     private static final Pattern CONNECTION_DROPPED = Pattern.compile(
-            "header parser received no bytes|EOF reached while reading|fixed content-length: \\d+, bytes received"
-                    + "|chunked transfer encoding, state|GOAWAY received|broken pipe|connection reset"
-                    + "|connection was forcibly closed|connection was aborted",
+            "header parser received no bytes|EOF reached while reading|content(?:-length: \\d+)?, bytes received"
+                    + "|chunked transfer encoding, state|^connection closed|idle connection closed by HTTP/2 peer"
+                    + "|request not processed by peer|RST_STREAM: (?:internal error|stream not processed|stream cancelled|processing capacity exceeded)"
+                    + "|broken pipe|connection reset|connection was forcibly closed|connection was aborted",
             Pattern.CASE_INSENSITIVE);
 
     /** "Please retry in 13.04s." (Gemini), "Please try again in 20ms." (OpenAI). */
@@ -163,8 +166,7 @@ public final class LlmFailureClassifier {
             if (current instanceof ConnectException || current instanceof UnknownHostException) {
                 return new LlmFailure(FailureClass.TRANSIENT, null, "connection failure (" + current.getClass().getSimpleName() + ")");
             }
-            if (current instanceof IOException && current.getMessage() != null
-                    && CONNECTION_DROPPED.matcher(current.getMessage()).find()) {
+            if (isDroppedConnection(current)) {
                 return new LlmFailure(FailureClass.TRANSIENT, null, "connection closed before the response was complete");
             }
         }
@@ -187,6 +189,16 @@ public final class LlmFailureClassifier {
         }
 
         return new LlmFailure(FailureClass.UNKNOWN, null, "unrecognised failure (" + failure.getClass().getSimpleName() + ")");
+    }
+
+    /**
+     * Whether {@code exception} itself — its causes are not looked at — says that
+     * the other side closed the connection before the response was complete.
+     */
+    public static boolean isDroppedConnection(Throwable exception) {
+        return exception instanceof ClosedChannelException
+                || exception instanceof IOException && exception.getMessage() != null
+                        && CONNECTION_DROPPED.matcher(exception.getMessage()).find();
     }
 
     /**

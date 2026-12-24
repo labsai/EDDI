@@ -42,6 +42,19 @@ import static org.mockito.Mockito.when;
  */
 class PgVectorConnectionPoolsTest {
 
+    @Test
+    @DisplayName("an error that ends the session makes the connection unusable; any other one does not")
+    void endsConnection() {
+        for (String state : List.of("08006", "08003", "57P01", "57P02", "57P05")) {
+            assertTrue(PgVectorConnectionPools.endsConnection(new SQLException("x", state)), state);
+        }
+        // a statement timeout, a missing table, and an error without a state
+        for (String state : List.of("57014", "42P01")) {
+            assertFalse(PgVectorConnectionPools.endsConnection(new SQLException("x", state)), state);
+        }
+        assertFalse(PgVectorConnectionPools.endsConnection(new SQLException("x")));
+    }
+
     /**
      * A fake pool: refuses to lend once closed, and reports a settable borrow
      * count.
