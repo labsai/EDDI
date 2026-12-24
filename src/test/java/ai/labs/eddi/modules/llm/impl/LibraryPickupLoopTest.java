@@ -914,6 +914,7 @@ class LibraryPickupLoopTest {
                 }
             }).run();
             assertTrue(failures.isEmpty(), failures.toString());
+            assertEquals(List.of(GroupConversationState.COMPLETED), ended.stream().map(GroupConversation::getState).toList());
             assertEquals(1, turns.size());
             assertTrue(model.results.get(1).toLowerCase().contains("page 1"), model.results.get(1));
         }
