@@ -1112,6 +1112,10 @@ public class Conversation implements IConversation {
                 currentStep.removeData(type);
                 currentStep.resetConversationOutput(type);
             });
+            if (taskTypeResultsToBeRemoved.contains(MemoryKeys.OUTPUT_PREFIX)) {
+                // Positions in the list just dropped.
+                currentStep.removeConversationOutput(MemoryKeys.HITL_NARRATION_OUTPUT_KEY);
+            }
         }
     }
 
