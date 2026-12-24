@@ -2287,6 +2287,12 @@ the vector store first, and it is marked gone after that.
 - **A server that dies while it stores a new page or uploaded file** can leave some of its chunks behind. The next run
   that embeds the document removes them. If the document disappears from the source before that, they stay
   retrievable until the source is purged and its next complete runs have swept them.
+  The same holds when a run that lost its source stores a new document late and the vector store refuses to take
+  its chunks back.
+- **Changing a source's type together with how its pgvector table is written** (`docs` to `public.docs`, or another
+  login for a table named without a schema) leaves both the removal and the new source waiting: EDDI cannot tell
+  whether it is the same table. Restore the old spelling or login, or name a different table; to avoid it, save the
+  two changes one after the other.
 - **After restoring the database from a backup older than the vector store**, purge the state of every
   source and run it. The restored rows do not know the chunks written since, so a later deletion would
   not remove them.

@@ -765,6 +765,19 @@ class RagSourceTypeChangeCleanupTest {
     }
 
     @Test
+    @DisplayName("a removal stays on record when the run holding the source cannot be read")
+    void anUnreadableHolderKeepsTheAnnouncement() throws Exception {
+        stored(1, knowledgeBase(oldTypeSource()));
+        doThrow(new IllegalStateException("state store is unwell")).when(stateStore).activeRun(key());
+
+        var announced = service.announceRemovals(KB_ID, 1, knowledgeBase(oldTypeSource()), knowledgeBase(newTypeSource()));
+
+        assertEquals(1, announced.size());
+        assertEquals(null, announced.getFirst().activeRunId());
+        assertEquals(1, recordIds().size());
+    }
+
+    @Test
     @DisplayName("a server that stops right after the update leaves a removal that a later retry makes")
     void aStoredUpdateIsStillCleanedUpAfterACrash() throws Exception {
         chunkWrittenBy("run-1", "https://example.com/before");

@@ -1826,8 +1826,7 @@ public class RagSourceIngestionService {
                 recorded = announcement(ragConfigId, version, previous, source);
                 stateStore.recordPendingCleanup(recorded);
                 // Before the version is confirmed: a run seen here is older than the update.
-                String activeRunId = stateStore.activeRun(IngestionPipeline.stateKey(ragConfigId, source))
-                        .map(IngestionRun::runId).orElse(null);
+                String activeRunId = holderOf(ragConfigId, source);
                 if (isNewest(ragConfigId, version) && stateStore.notePendingCleanupAttempt(recorded, Instant.now())) {
                     announced.add(new Announced(recorded, activeRunId));
                     continue;
@@ -1841,6 +1840,21 @@ public class RagSourceIngestionService {
             }
         }
         return announced;
+    }
+
+    /**
+     * The run, or other claim, that holds the source; {@code null} for none, and
+     * when it cannot be read: the removal then stops nothing and waits for whatever
+     * holds the source.
+     */
+    private String holderOf(String ragConfigId, IngestionSource source) {
+        try {
+            return stateStore.activeRun(IngestionPipeline.stateKey(ragConfigId, source)).map(IngestionRun::runId).orElse(null);
+        } catch (RuntimeException e) {
+            LOGGER.warnf(e, "Could not read which run holds source %s of knowledge base %s; its removal waits for that run",
+                    LogSanitizer.sanitize(source.getName()), LogSanitizer.sanitize(ragConfigId));
+            return null;
+        }
     }
 
     /**
