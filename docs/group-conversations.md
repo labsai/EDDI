@@ -1212,9 +1212,9 @@ verdict is never a pass.
 
 **An unparseable verdict** (the verifier answered, but the reply holds no one JSON array of verdict objects to read)
 auto-verifies every task of that pass by default, as before. The verdict is the one balanced JSON array in the reply
-that parses and holds an object naming a `subject`, so prose around it — including bracketed asides such as `Checked
-[details]: [...]` and unrelated arrays such as a list of sources — does not make it unparseable. Lists that only
-refer to tasks do not compete with a list that carries `passed` (see below). Without such a list, a second array
+that parses and holds an object naming a `subject`, so prose around it — including bracketed asides such as
+`Checked [details]: [...]` and unrelated arrays such as a list of sources — does not make it unparseable. Lists that
+only refer to tasks do not compete with a list that carries `passed` (see below). Without such a list, a second array
 naming a `subject` does: the engine cannot tell which of the two the verifier meant, so the reply is unparseable and
 the policy below applies. Two or more lists that each carry a `passed` on a task are unreadable under `FAIL` only;
 under `PASS` their rejections and unrejected passes are applied, and unnamed tasks stay `COMPLETED`. An unparseable
