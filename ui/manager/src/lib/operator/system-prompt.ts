@@ -776,14 +776,14 @@ const BODY_DOCUMENTS = `PDF documents (an LLM task's \`documents\` block):
   format). \`images.maxPerUnit\`, \`maxEdgePx\`, \`minEdgePx\` tune it;
   \`images.pageRender\` / \`tables.image\` render pages or tables as images: none
   without vision or fonts.
-- A large PDF (with \`structure\` on over \`large.thresholdPages\`, 80, or
-  \`thresholdBytes\`, 10 MB; else over 20 MB) goes to the model as a card and is
-  read in the background once a document tool needs it, or at once with
-  \`large.processOnUpload\`. The conversation's Attachments section shows the
-  state, your tools do not.
+- With \`structure\` on, a PDF over \`large.thresholdPages\` (80) or
+  \`thresholdBytes\` (10 MB) goes to the model as a card and is read in the
+  background once a document tool needs it, or at once with
+  \`large.processOnUpload\`; with it off, one over 20 MB is never
+  read. The conversation's Attachments section shows the state, your tools do not.
 - \`large.summary.llm\` (an LLM configuration) adds summarizeDocument. "Not
-  started": estimate above \`large.summary.maxCostPerDocument\` ($5; an unpriced
-  model counts as $0), or 3 runs that day.
+  started" gives its reason, e.g. estimate above
+  \`large.summary.maxCostPerDocument\` ($5; an unpriced model counts as $0).
 - PDF uploads over 20 MB need \`eddi.attachments.large.max-size-bytes\`
   (ATTACHMENT_TOO_LARGE: above the limit; URL_UPLOAD_DISABLED: unset) and
   \`quarkus.http.limits.max-body-size\` (else a bare 413); Helm

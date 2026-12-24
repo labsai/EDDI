@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeAll, afterEach } from "vitest";
-import { screen, waitFor } from "@testing-library/react";
+import { act, screen, waitFor } from "@testing-library/react";
+import { focusManager, onlineManager } from "@tanstack/react-query";
 import { http, HttpResponse } from "msw";
 import { server } from "@eddi/app-kit/test/mocks/server";
 import { renderWithProviders, userEvent } from "@eddi/app-kit/test/test-utils";
@@ -58,6 +59,7 @@ function structures(...answers: Record<string, unknown>[]) {
 
 describe("AttachmentsSection — reading state of a large document", () => {
   afterEach(() => {
+    focusManager.setFocused(undefined);
     vi.useRealTimers();
   });
 
@@ -99,6 +101,14 @@ describe("AttachmentsSection — reading state of a large document", () => {
     renderWithProviders(<AttachmentsSection conversationId="conv-1" />);
     await waitFor(() => expect(asked).toHaveLength(1));
     await vi.advanceTimersByTimeAsync(60_000);
+    // Coming back to the tab, or back online, is no reason to ask about every PDF again.
+    act(() => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+      onlineManager.setOnline(false);
+      onlineManager.setOnline(true);
+    });
+    await vi.advanceTimersByTimeAsync(5_000);
     expect(screen.getByTestId("attachment-row")).toBeInTheDocument();
     expect(screen.queryByTestId("document-reading")).not.toBeInTheDocument();
     expect(asked).toHaveLength(1);

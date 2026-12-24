@@ -230,16 +230,21 @@ the root credential. Hex, so it needs no URI encoding.
   A size in bytes as plain digits, or nothing when it is unset or 0. Call it with
   (dict "name" <value path> "value" <value>). A number from a values file is a
   float64, which would print as 5.36870912e+08; and a string that is no whole
-  number ("512M") must fail here, because int64 turns it into 0, which means off.
+  number ("512M") must fail here, because int64 turns it into 0, which means off. It
+  does the same to a leading zero and to a number too large for it, and cuts a
+  fraction off, so those fail too.
 */}}
 {{- define "eddi.wholeBytes" -}}
 {{- $v := .value -}}
 {{- if kindIs "string" $v -}}
-{{- if not (regexMatch "^[0-9]*$" $v) }}{{ fail (printf "%s must be a whole number of bytes (for example 536870912), not %q." .name $v) }}{{ end -}}
+{{- if not (regexMatch "^(0|[1-9][0-9]*)?$" $v) }}{{ fail (printf "%s must be a whole number of bytes (for example 536870912), not %q." .name $v) }}{{ end -}}
 {{- else if not (or (kindIs "invalid" $v) (kindIs "float64" $v) (kindIs "int64" $v) (kindIs "int" $v)) -}}
 {{- fail (printf "%s must be a whole number of bytes (for example 536870912), not %v." .name $v) }}
 {{- end -}}
 {{- $bytes := int64 ($v | default 0) -}}
+{{- if or (and (kindIs "string" $v) $v (ne $v (toString $bytes))) (and (kindIs "float64" $v) (ne $v (float64 $bytes))) -}}
+{{- fail (printf "%s must be a whole number of bytes (for example 536870912), not %v." .name $v) }}
+{{- end -}}
 {{- if lt $bytes 0 }}{{ fail (printf "%s must not be negative." .name) }}{{ end -}}
 {{- if gt $bytes 0 }}{{ $bytes }}{{ end -}}
 {{- end }}

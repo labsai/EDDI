@@ -1462,7 +1462,8 @@ describe("PDF documents", () => {
   it("explains large PDFs, their summaries and refused uploads in both scopes, and claims no tool for the reading state", () => {
     for (const scope of ["read_only", "read_write"] as const) {
       const flat = defaultOperatorPromptBody(scope).replace(/\s+/g, " ");
-      expect(flat, scope).toContain("over `large.thresholdPages`, 80, or `thresholdBytes`, 10 MB");
+      expect(flat, scope).toContain("With `structure` on, a PDF over `large.thresholdPages` (80) or `thresholdBytes` (10 MB)");
+      expect(flat, scope).toContain("with it off, one over 20 MB is never read");
       expect(flat, scope).toContain("The conversation's Attachments section shows the state, your tools do not");
       expect(flat, scope).toContain("an unpriced model counts as $0");
       expect(flat, scope).toContain("need `eddi.attachments.large.max-size-bytes`");

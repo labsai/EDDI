@@ -54,17 +54,25 @@ function SummaryModelSelect({ documents, set, readOnly, errorFor, fieldError }: 
   const [search, setSearch] = useState("");
   const filter = useDebounce(search, 300);
   const { data, isError } = useResourceDescriptors("llm", PAGE, 0, filter);
+  // The unfiltered list (the same request while there is no filter) says whether
+  // the filter field is needed, so the field does not vanish while it is cleared.
+  const { data: firstPage } = useResourceDescriptors("llm", PAGE);
+  const [picked, setPicked] = useState<{ configId: string; name: string }>();
   const path = "large.summary.llm";
   const stored = documentsValue(documents, path);
   const value = typeof stored === "string" ? stored : "";
 
-  const choices = (data ?? []).map((d) => {
-    const configId = parseResourceUri(d.resource).id;
-    return { configId, reference: buildLlmReference(configId), name: d.name || configId };
-  });
+  const toChoices = (rows: typeof data) =>
+    (rows ?? []).map((d) => {
+      const configId = parseResourceUri(d.resource).id;
+      return { configId, reference: buildLlmReference(configId), name: d.name || configId };
+    });
+  const choices = toChoices(data);
+  const unfiltered = toChoices(firstPage);
   const storedLabel = () => {
     const { id: configId, version } = parseLlmReference(value);
-    const name = choices.find((c) => c.configId === configId)?.name;
+    // A filter may hide the stored configuration; it keeps its name.
+    const name = [...choices, ...unfiltered, ...(picked ? [picked] : [])].find((c) => c.configId === configId)?.name;
     if (!name) return value;
     return version === null
       ? name
@@ -80,7 +88,10 @@ function SummaryModelSelect({ documents, set, readOnly, errorFor, fieldError }: 
         <select
           id={id}
           value={value}
-          onChange={(e) => set(path, e.target.value || undefined)}
+          onChange={(e) => {
+            setPicked(choices.find((c) => c.reference === e.target.value));
+            set(path, e.target.value || undefined);
+          }}
           disabled={readOnly}
           aria-invalid={errorFor(path) ? true : undefined}
           className={controlCls}
@@ -94,7 +105,7 @@ function SummaryModelSelect({ documents, set, readOnly, errorFor, fieldError }: 
           ))}
           {value !== "" && !choices.some((c) => c.reference === value) && <option value={value}>{storedLabel()}</option>}
         </select>
-        {!readOnly && (search !== "" || choices.length >= PAGE) && (
+        {!readOnly && (search !== "" || unfiltered.length >= PAGE) && (
           <input
             type="search"
             value={search}

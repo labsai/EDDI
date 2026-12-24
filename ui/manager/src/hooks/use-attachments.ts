@@ -50,6 +50,9 @@ export function useDocumentReading(conversationId: string, storageRef: string) {
     queryFn: () => getDocumentStatus(conversationId, storageRef),
     staleTime: 0,
     retry: false,
+    // One request per PDF: a document still being read is followed by its note.
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
   });
 }
 

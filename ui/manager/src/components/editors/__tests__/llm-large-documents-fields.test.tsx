@@ -199,6 +199,37 @@ describe("LlmLargeDocumentsFields — the summary model", () => {
     expect(screen.getByTestId("documents-summary-llm-filter")).toBeInTheDocument();
   });
 
+  it("keeps the filter field and the stored name while a filter hides the configuration", async () => {
+    const many = Array.from({ length: 100 }, (_, i) => ({ id: `65f0aa11bb22cc33dd44${String(i).padStart(4, "0")}`, name: `LLM ${i}` }));
+    server.use(
+      http.get("*/llmstore/llms/descriptors", ({ request }) => {
+        const rows = new URL(request.url).searchParams.get("filter") ? [{ id: ID_A, name: "Cheap summarizer" }] : many;
+        return HttpResponse.json(
+          rows.map((r) => ({ resource: `${uri(r.id)}?version=3`, name: r.name, description: "", createdOn: 1, lastModifiedOn: 2 })),
+        );
+      }),
+    );
+    const user = userEvent.setup();
+    renderWithProviders(<Harness documents={{ large: { summary: { llm: uri(many[7]!.id) } } }} />);
+    const filter = await screen.findByTestId("documents-summary-llm-filter");
+    const select = screen.getByTestId("documents-summary-llm");
+    await user.type(filter, "cheap");
+    expect(await screen.findByRole("option", { name: "Cheap summarizer" })).toBeInTheDocument();
+    expect(select).toHaveDisplayValue("LLM 7");
+
+    // Cleared: the list is still the filtered one for a moment, and the field keeps the focus.
+    await user.clear(filter);
+    expect(screen.getByTestId("documents-summary-llm-filter")).toBe(filter);
+    expect(filter).toHaveFocus();
+
+    // A configuration picked through the filter keeps its name once the list no longer holds it.
+    await user.type(filter, "cheap");
+    await user.selectOptions(select, await screen.findByRole("option", { name: "Cheap summarizer" }));
+    await user.clear(filter);
+    expect(await screen.findByRole("option", { name: "LLM 99" })).toBeInTheDocument();
+    expect(select).toHaveDisplayValue("Cheap summarizer");
+  });
+
   it("keeps a stored reference when the store cannot be listed, and says so", async () => {
     server.use(http.get("*/llmstore/llms/descriptors", () => HttpResponse.json({}, { status: 500 })));
     renderWithProviders(<Harness documents={{ large: { summary: { llm: uri(ID_A) } } }} />);
