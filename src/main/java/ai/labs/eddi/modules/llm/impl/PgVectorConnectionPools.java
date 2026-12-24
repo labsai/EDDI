@@ -8,7 +8,9 @@ import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import com.github.benmanes.caffeine.cache.RemovalCause;
 import io.agroal.api.AgroalDataSource;
+import io.agroal.api.configuration.AgroalConnectionPoolConfiguration.ConnectionValidator;
 import io.agroal.api.configuration.supplier.AgroalDataSourceConfigurationSupplier;
+import io.agroal.api.exceptionsorter.PostgreSQLExceptionSorter;
 import io.agroal.api.security.NamePrincipal;
 import io.agroal.api.security.SimplePassword;
 import org.jboss.logging.Logger;
@@ -72,6 +74,14 @@ final class PgVectorConnectionPools {
 
     /** How long a caller waits for a free connection, or for a new one to open. */
     static final Duration ACQUISITION_TIMEOUT = Duration.ofSeconds(30);
+
+    /**
+     * How long a borrow waits for a pooled connection to prove it is alive. Agroal
+     * checks idle connections one after another, outside
+     * {@link #ACQUISITION_TIMEOUT}: against a server that drops packets instead of
+     * refusing them, a borrow can wait this long for each one.
+     */
+    static final int VALIDATION_TIMEOUT_SECONDS = 2;
 
     /** What a pool is opened with. The password is never logged. */
     record Login(String host, int port, String database, String user, String password, int maxSize) {
@@ -309,6 +319,14 @@ final class PgVectorConnectionPools {
                         .acquisitionTimeout(ACQUISITION_TIMEOUT)
                         .reapTimeout(REAP_TIMEOUT)
                         .maxLifetime(MAX_LIFETIME)
+                        // Without these, a connection the server closed — a restart, a failover — went
+                        // back into the pool after every failure and was handed out again, so a
+                        // knowledge base in use stayed broken long after the server was back. The
+                        // check is one round trip on a borrow that is about to run a query; the sorter
+                        // drops one whose failure says the connection is gone (SQLState 08).
+                        .validateOnBorrow(true)
+                        .connectionValidator(ConnectionValidator.defaultValidatorWithTimeout(VALIDATION_TIMEOUT_SECONDS))
+                        .exceptionSorter(new PostgreSQLExceptionSorter())
                         .connectionFactoryConfiguration(factory -> factory
                                 .connectionProviderClass(Driver.class)
                                 .jdbcUrl(jdbcUrl(login.host(), login.port(), login.database()))

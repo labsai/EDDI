@@ -352,9 +352,10 @@ public interface IngestionWorkQueue {
     /**
      * Withdraws the pending and poisoned work of every document this run's complete
      * listing did not see: they are not in the source, or not in its scope, any
-     * more. Call it only for a listing that covered the whole source — a partial
-     * one saw an arbitrary subset. Queued deletions ({@link #DELETE_TOKEN}) are
-     * kept. Fenced on {@code runId}.
+     * more. A claim a closed run still holds is withdrawn too, as in
+     * {@link #cancelWork}. Call it only for a listing that covered the whole source
+     * — a partial one saw an arbitrary subset. Queued deletions
+     * ({@link #DELETE_TOKEN}) are kept. Fenced on {@code runId}.
      *
      * @return how many rows lost their work
      */

@@ -1238,7 +1238,9 @@
     "switchToLatest": "Switch to latest",
     "mcpServerUrlHint": "The MCP server's address, starting with http:// or https://. An MCP configuration cannot be created without it.",
     "oldVersionReadOnly": "An older version cannot be changed: switch to the latest to edit.",
-    "newerVersionWhileEditing": "A newer version was saved meanwhile, so these edits cannot be saved over it: discard them to switch to the latest."
+    "newerVersionWhileEditing": "A newer version was saved meanwhile, so these edits cannot be saved over it: discard them to switch to the latest.",
+    "ragOwnerOnly": "Only I can get answers from it",
+    "ragOwnerOnlyHint": "Needed to read your own OneDrive. This cannot be changed later."
   },
   "changeHistory": {
     "title": "Change history",
@@ -3067,7 +3069,8 @@
         "more": "Show more folders",
         "expand": "Show the subfolders of {{folder}}",
         "included": "Read",
-        "isExcluded": "Left out"
+        "isExcluded": "Left out",
+        "pathHint": "A path is read from the root, one folder name per level. A left-out folder's whole subtree is skipped, even inside a folder to read."
       },
       "driveFormats": "Formats",
       "driveFormatsHint": "Comma separated. Empty reads all of: {{formats}}",
@@ -3154,7 +3157,10 @@
       "resetCursorDone": "The next run lists the library again. A file deleted meanwhile is removed only once a run has listed the whole library in one go and the file has been missing for the configured number of runs.",
       "resetCursorTitle": "List the whole library on the next run?",
       "resetCursorDescription": "Runs normally read only what changed. Use this when the change feed may have missed something: the next run reads every file again and re-embeds only what changed. A deleted file is removed only once a run has listed the whole library in one go (a run stopped by its file limit has not) and the file has been missing for the configured number of runs.",
-      "resetCursorConfirm": "Reset"
+      "resetCursorConfirm": "Reset",
+      "ownDrive": "My OneDrive",
+      "ownDriveHint": "Read your own OneDrive instead of a SharePoint library",
+      "ownDriveConnectionHint": "A per-user connection with Files.Read that you have linked your account to"
     },
     "media": {
       "title": "Media",
@@ -3380,7 +3386,8 @@
     "reembedProvider": "the embedding provider",
     "reembedModel": "the embedding model",
     "reembedDimension": "the vector dimension",
-    "reembedChunking": "the chunk settings"
+    "reembedChunking": "the chunk settings",
+    "ownerOnly": "Personal: only its owner gets answers from it, and never in a group conversation."
   },
   "onboarding": {
     "welcome": {

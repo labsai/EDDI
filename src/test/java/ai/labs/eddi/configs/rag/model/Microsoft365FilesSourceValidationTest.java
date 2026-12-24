@@ -4,11 +4,13 @@
  */
 package ai.labs.eddi.configs.rag.model;
 
+import ai.labs.eddi.configs.rag.model.IngestionSource.DriveFolder;
 import ai.labs.eddi.configs.rag.model.IngestionSource.Microsoft365FilesSource;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.util.List;
 import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -139,5 +141,46 @@ class Microsoft365FilesSourceValidationTest {
         assertEquals("Policies", block.driveNameOrDefault());
         block.setDriveName("  ");
         assertEquals("Documents", block.driveNameOrDefault());
+    }
+
+    @Test
+    void foldersByPathOrIdAreValid() {
+        assertDoesNotThrow(() -> source(block -> {
+            block.setFolders(List.of(DriveFolder.ofPath("/Policies/Équipe RH (Paris) & Co/"), DriveFolder.ofId("01ABC!x")));
+            block.setExcludeFolders(List.of(DriveFolder.ofPath("Policies/Drafts")));
+            block.setIncludeSubfolders(false);
+        }).validate());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"Policies/../Finance", "..", "./x", "Policies:/children", "a?b", "a*b", "a\\b", "a//b"})
+    void aFolderPathThatCouldEscapeItsPlaceIsRefused(String path) {
+        assertTrue(refusal(block -> block.setFolders(List.of(DriveFolder.ofPath(path)))).contains("folders.path"));
+        assertTrue(refusal(block -> block.setExcludeFolders(List.of(DriveFolder.ofPath(path)))).contains("excludeFolders.path"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"x/../y", "x?y", "..", "x y"})
+    void aFolderIdThatIsNotAnIdIsRefused(String id) {
+        assertTrue(refusal(block -> block.setFolders(List.of(DriveFolder.ofId(id)))).contains("folders.id"));
+    }
+
+    @Test
+    void startFromLatestHasNoMeaningWithAFolderScope() {
+        assertTrue(refusal(block -> {
+            block.setStartFromLatest(true);
+            block.setFolders(List.of(DriveFolder.ofPath("Policies")));
+        }).contains("startFromLatest"));
+    }
+
+    @Test
+    void theFolderScopeIsPartOfWhatASourceReads() {
+        var whole = source(block -> {
+        });
+        var scoped = source(block -> block.setFolders(List.of(DriveFolder.ofPath("Policies/HR"))));
+        assertFalse(whole.sameScopeAs(scoped));
+        assertTrue(scoped.sameScopeAs(source(block -> block.setFolders(List.of(DriveFolder.ofPath("/policies / hr"))))));
+        assertFalse(whole.sameScopeAs(source(block -> block.setExcludeFolders(List.of(DriveFolder.ofPath("HR"))))));
+        assertFalse(whole.sameScopeAs(source(block -> block.setIncludeSubfolders(false))));
     }
 }

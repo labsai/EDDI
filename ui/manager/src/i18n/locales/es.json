@@ -1208,7 +1208,9 @@
     "switchToLatest": "Cambiar a la más reciente",
     "mcpServerUrlHint": "La dirección del servidor MCP, que empieza por http:// o https://. Sin ella no se puede crear una configuración MCP.",
     "oldVersionReadOnly": "Una versión anterior no se puede cambiar: cambie a la más reciente para editar.",
-    "newerVersionWhileEditing": "Mientras tanto se guardó una versión más reciente, así que estos cambios no se pueden guardar sobre ella: descártelos para cambiar a la más reciente."
+    "newerVersionWhileEditing": "Mientras tanto se guardó una versión más reciente, así que estos cambios no se pueden guardar sobre ella: descártelos para cambiar a la más reciente.",
+    "ragOwnerOnly": "Solo yo puedo obtener respuestas de ella",
+    "ragOwnerOnlyHint": "Necesario para leer tu propio OneDrive. No se puede cambiar después."
   },
   "changeHistory": {
     "title": "Historial de cambios",
@@ -3012,7 +3014,8 @@
         "more": "Mostrar más carpetas",
         "expand": "Mostrar las subcarpetas de {{folder}}",
         "included": "Se lee",
-        "isExcluded": "Omitida"
+        "isExcluded": "Omitida",
+        "pathHint": "La ruta se lee desde la raíz, un nombre de carpeta por nivel. Se omite todo el contenido de una carpeta excluida, incluso dentro de una carpeta que se lee."
       },
       "driveFormats": "Formatos",
       "driveFormatsHint": "Separados por comas. Vacío lee todos: {{formats}}",
@@ -3099,7 +3102,10 @@
       "resetCursorDone": "La próxima ejecución vuelve a listar la biblioteca. Un archivo eliminado entretanto solo se quita cuando una ejecución ha listado toda la biblioteca de una vez y el archivo ha faltado durante el número de ejecuciones configurado.",
       "resetCursorTitle": "¿Listar toda la biblioteca en la próxima ejecución?",
       "resetCursorDescription": "Las ejecuciones normalmente solo leen lo que cambió. Úselo si el flujo de cambios pudo omitir algo: la próxima ejecución vuelve a leer cada archivo y solo vuelve a incrustar lo que cambió. Un archivo eliminado solo se quita cuando una ejecución ha listado toda la biblioteca de una vez (una ejecución detenida por su límite de archivos no lo ha hecho) y el archivo ha faltado durante el número de ejecuciones configurado.",
-      "resetCursorConfirm": "Restablecer"
+      "resetCursorConfirm": "Restablecer",
+      "ownDrive": "Mi OneDrive",
+      "ownDriveHint": "Leer tu propio OneDrive en lugar de una biblioteca de SharePoint",
+      "ownDriveConnectionHint": "Una conexión por usuario con Files.Read a la que has vinculado tu cuenta"
     },
     "media": {
       "title": "Medios",
@@ -3325,7 +3331,8 @@
     "reembedProvider": "el proveedor de embeddings",
     "reembedModel": "el modelo de embeddings",
     "reembedDimension": "la dimensión del vector",
-    "reembedChunking": "la configuración de fragmentos"
+    "reembedChunking": "la configuración de fragmentos",
+    "ownerOnly": "Personal: solo su propietario obtiene respuestas de ella, y nunca en una conversación de grupo."
   },
   "onboarding": {
     "welcome": {

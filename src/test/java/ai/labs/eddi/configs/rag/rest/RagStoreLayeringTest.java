@@ -29,6 +29,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.same;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -110,6 +111,7 @@ class RagStoreLayeringTest {
         var stored = mock(IResourceStorage.IResource.class);
         when(stored.getData()).thenReturn(config);
         when(resourceStorage.read(RAG_ID, 1)).thenReturn(stored);
+        when(resourceStorage.storeHistoryAndUpdateIfUnchanged(any(), same(stored))).thenReturn(true);
     }
 
     @Test
