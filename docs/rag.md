@@ -2144,8 +2144,7 @@ reports no folder paths, and does not return the files below a folder that was r
   source is answered until a run has resolved the library's root and folders. `folders` given by `id`
   apply at once. A source without a folder scope is not affected. Excluding the library's
   root by its id hides everything at once. Chunks ingested while the library was read whole carry no
-  folder, so after a first narrowing by **id** they stay retrievable until that run completes. To hide
-  them immediately, purge the source.
+  folder, so after a first narrowing by **id** they stay retrievable until that run completes.
 - **A file moved out of the scope** is removed after `tombstoneAfterMissedRuns` complete runs, like a
   deleted one: a listing has no deletion records.
 - **`maxFiles`** counts files to download. A scope with more new files than that is read over several
@@ -2201,10 +2200,12 @@ files in somebody else's drive are not read.
 - **It cannot be a document index**, and cannot use the `name` store layout or an explicit table or collection.
   Its embedding, store and caption-model (`multimodal.companionText`) parameters cannot use `${vars:…}`: any
   editor can change a variable, and with it the server the owner's documents go to. `${vault:…}` is fine.
-- **It cannot be moved to another vector store.** A save that changes where its vectors live (store type or the
-  server, table or collection parameters) is refused with `400`: a deletion or an erasure looks only where the
+- **Its persistent vector store cannot be changed.** A new knowledge base starts on the in-memory store and can be
+  switched to a persistent one. After that, a save that changes where its vectors live (store type, or the server,
+  table or collection parameters) is refused with `400`: a deletion or an erasure looks only where the
   configuration says. Create a new knowledge base for the other store, and delete this one. Credentials can
-  still be rotated.
+  still be rotated. Check the store parameters before the first save: while the store cannot be reached, the
+  knowledge base can be deleted but not permanently deleted.
 - **Every run uses the owner's own grant**, never a service one, and is written to the audit ledger. After the
   owner unlinks the account, the next run fails with `NOT_CONNECTED`; what was ingested stays until the source or
   the knowledge base is deleted.

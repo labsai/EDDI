@@ -44,8 +44,6 @@ somebody else leaves the sources out. What was not changed is listed under known
   placeholder for its id itself.
 - An export could redact a source's name (`HR-Policies-2023-Q4`), by which an import recognises it, and a crawler's user agent.
 - Copying somebody's personal knowledge base could name their source and connection in the refusal.
-- A knowledge base with nothing stored yet could not leave an unreachable store for 30 seconds, and a node that had
-  not seen another node's first write skipped the removal. The record is read fresh.
 - A failed read of the configuration during a delete fails the delete again, instead of skipping the clean-up.
 - The check of a pooled pgvector connection waits 2 seconds instead of 5.
 
@@ -80,7 +78,8 @@ review below).
 
 **Second review** (CodeRabbit). Fixed, each with a test:
 
-- **A personal knowledge base can no longer change its vector store**; the save is refused (400). This removes the
+- **A personal knowledge base can no longer change a persistent vector store**; the save is refused (400). The
+  in-memory store it starts with can still be left. This removes the
   move, its owed clean-up and its retry, which four findings were about. Allowing it only while empty
   would need a new protocol against a run that starts after the check, and there is no way to empty one in place
   (direct ingestion has no per-document delete). The `${vars:…}` route was already refused.
@@ -91,8 +90,8 @@ review below).
 - Linking another account left claims a closed run still held. A complete listing withdraws those too now.
 - A run taken over while it removed the old account's chunks left their documents counted as unchanged, so they
   were never embedded again. Every content hash is forgotten after the removal, whoever owns the source. What
-  remains: the successor records a document before that and its chunks are removed; it stays missing until it
-  changes.
+  remains: a document the successor records after the hashes are forgotten, whose chunks were written before the
+  removal, stays missing until it changes.
 - Purging a scoped SharePoint source dropped the recorded folder ids, which opened a path exclusion again. A source
   whose scope names a path or excludes anything now answers nothing until its root and folders are recorded; folders
   to read by id apply at once. So does a new `excludeFolders` path until the
