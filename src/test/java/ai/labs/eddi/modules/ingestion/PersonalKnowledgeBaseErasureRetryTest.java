@@ -100,6 +100,15 @@ class PersonalKnowledgeBaseErasureRetryTest {
                         current = stored.getData();
                     }
                     return null;
+                case "replaceIfUnchanged" :
+                    var replacement = (IResourceStorage.IResource<RagConfiguration>) args[0];
+                    currentVersion = replacement.getVersion();
+                    current = replacement.getData();
+                    return true;
+                case "replaceHistory" :
+                    var rewritten = (IResourceStorage.IHistoryResource<RagConfiguration>) args[0];
+                    history.put(rewritten.getVersion(), rewritten.getData());
+                    return null;
                 case "createNew" :
                     var created = (IResourceStorage.IResource<RagConfiguration>) args[0];
                     currentVersion = created.getVersion();
@@ -174,8 +183,11 @@ class PersonalKnowledgeBaseErasureRetryTest {
         assertEquals(2, currentVersion);
         assertNull(current.getOwner());
         assertEquals(KnowledgeBaseAudience.OWNER, current.getAudience());
-        assertEquals(1, history.size());
-        assertNull(history.get(1).getOwner());
-        assertTrue(history.get(1).getSources().isEmpty());
+        // The newest version is archived blank too (RagStore.blankForErasure).
+        assertEquals(2, history.size());
+        history.values().forEach(version -> {
+            assertNull(version.getOwner());
+            assertTrue(version.getSources().isEmpty());
+        });
     }
 }

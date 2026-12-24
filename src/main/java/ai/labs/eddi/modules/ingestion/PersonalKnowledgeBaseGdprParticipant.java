@@ -63,11 +63,14 @@ public class PersonalKnowledgeBaseGdprParticipant implements IGdprParticipant {
         for (Map.Entry<String, RagConfiguration> owned : ownedBy(userId).entrySet()) {
             try {
                 sources.eraseContent(owned.getKey(), owned.getValue());
-                blankDescriptor(owned.getKey());
-                // Nobody's from here on, so a run in flight keeps nothing more.
+                // Nobody's from here on, so a run in flight keeps nothing more and no
+                // save adds a source or renames it.
                 ragStore.holdForErasure(owned.getKey(), userId);
-                // Again: a run could still write between the first sweep and that.
-                sources.eraseContent(owned.getKey(), owned.getValue());
+                blankDescriptor(owned.getKey());
+                // Again, and of what is stored now: a run could still write, and a save
+                // add a source, between the first sweep and the hold.
+                RagConfiguration held = ragStore.readNewestIncludingDeleted(owned.getKey());
+                sources.eraseContent(owned.getKey(), held != null ? held : owned.getValue());
                 // Last, once everything is gone: afterwards nothing names the person.
                 ragStore.blankForErasure(owned.getKey());
                 erased++;
@@ -81,16 +84,30 @@ public class PersonalKnowledgeBaseGdprParticipant implements IGdprParticipant {
         return erased;
     }
 
-    /** The name in the listing was the person's own words too. */
+    /**
+     * The name in the listing was the person's own words too, and every earlier
+     * version of the descriptor still holds them.
+     */
     private void blankDescriptor(String id) throws Exception {
+        int newest;
         try {
-            int version = descriptorStore.getCurrentResourceId(id).getVersion();
-            DocumentDescriptor descriptor = descriptorStore.readDescriptor(id, version);
+            newest = descriptorStore.getCurrentResourceId(id).getVersion();
+        } catch (IResourceStore.ResourceNotFoundException e) {
+            return; // Nothing listed, nothing to rename.
+        }
+        for (int version = 1; version <= newest; version++) {
+            DocumentDescriptor descriptor;
+            try {
+                descriptor = descriptorStore.readDescriptor(id, version);
+            } catch (IResourceStore.ResourceNotFoundException e) {
+                continue;
+            }
+            if (descriptor == null) {
+                continue;
+            }
             descriptor.setName("Erased personal knowledge base");
             descriptor.setDescription("");
             descriptorStore.setDescriptor(id, version, descriptor, ChangeKind.NONE);
-        } catch (IResourceStore.ResourceNotFoundException e) {
-            // Nothing listed, nothing to rename.
         }
     }
 

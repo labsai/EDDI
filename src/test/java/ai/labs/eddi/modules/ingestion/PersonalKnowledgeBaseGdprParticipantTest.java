@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.ingestion;
 
+import ai.labs.eddi.configs.changes.ChangeKind;
 import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.configs.rag.IRagStore;
@@ -28,6 +29,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.ArgumentMatchers.same;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -41,10 +43,10 @@ class PersonalKnowledgeBaseGdprParticipantTest {
     private final RagConfiguration alices = PersonalKnowledgeBases.ownedBy("alice");
     private final DocumentDescriptor listed = new DocumentDescriptor();
     private PersonalKnowledgeBaseGdprParticipant participant;
+    private final IDocumentDescriptorStore descriptors = mock(IDocumentDescriptorStore.class);
 
     @BeforeEach
     void setUp() throws Exception {
-        IDocumentDescriptorStore descriptors = mock(IDocumentDescriptorStore.class);
         when(descriptors.readDescriptors(eq("ai.labs.rag"), any(), eq(0), anyInt(), eq(true)))
                 .thenReturn(List.of(descriptor(ALICES), descriptor(BOBS)));
         when(store.readNewestIncludingDeleted(ALICES)).thenReturn(alices);
@@ -83,6 +85,51 @@ class PersonalKnowledgeBaseGdprParticipantTest {
         doThrow(new IllegalStateException("store down")).when(sources).eraseContent(anyString(), any());
         assertThrows(IllegalStateException.class, () -> participant.erase("alice"));
         verify(store, never()).blankForErasure(anyString());
+    }
+
+    @Test
+    @DisplayName("earlier descriptor versions lose the name and description too; a missing version is skipped")
+    void blanksEveryDescriptorVersion() throws Exception {
+        var first = new DocumentDescriptor();
+        first.setName("Alice's notes");
+        first.setDescription("about Alice");
+        var third = new DocumentDescriptor();
+        third.setName("Alice's notes, renamed");
+        when(descriptors.readDescriptor(ALICES, 1)).thenReturn(first);
+        when(descriptors.readDescriptor(ALICES, 2)).thenThrow(new IResourceStore.ResourceNotFoundException("gap"));
+        when(descriptors.readDescriptor(ALICES, 3)).thenReturn(third);
+
+        assertEquals(1, participant.erase("alice"));
+
+        for (DocumentDescriptor blanked : List.of(first, third, listed)) {
+            assertEquals("Erased personal knowledge base", blanked.getName());
+            assertEquals("", blanked.getDescription());
+        }
+        verify(descriptors).setDescriptor(ALICES, 1, first, ChangeKind.NONE);
+    }
+
+    @Test
+    @DisplayName("an earlier descriptor version that cannot be rewritten leaves the erasure incomplete")
+    void descriptorFailureIsIncomplete() throws Exception {
+        var first = new DocumentDescriptor();
+        when(descriptors.readDescriptor(ALICES, 1)).thenReturn(first);
+        doThrow(new IResourceStore.ResourceStoreException("down")).when(descriptors).setDescriptor(ALICES, 1, first, ChangeKind.NONE);
+
+        assertThrows(IllegalStateException.class, () -> participant.erase("alice"));
+        verify(store, never()).blankForErasure(anyString());
+    }
+
+    @Test
+    @DisplayName("the second removal sweeps what is stored once nobody owns it, not what was stored before")
+    void sweepsWhatIsStoredAfterTheHold() throws Exception {
+        RagConfiguration later = PersonalKnowledgeBases.ownedBy("alice");
+        when(store.readNewestIncludingDeleted(ALICES)).thenReturn(alices, later);
+
+        participant.erase("alice");
+
+        var order = inOrder(store, sources);
+        order.verify(store).holdForErasure(ALICES, "alice");
+        order.verify(sources).eraseContent(eq(ALICES), same(later));
     }
 
     @Test
