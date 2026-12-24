@@ -1240,6 +1240,48 @@
     "oldVersionReadOnly": "An older version cannot be changed: switch to the latest to edit.",
     "newerVersionWhileEditing": "A newer version was saved meanwhile, so these edits cannot be saved over it: discard them to switch to the latest."
   },
+  "changeHistory": {
+    "title": "Change history",
+    "subtitle": "Who changed this, when and why",
+    "forbidden": "You do not have access to the change history.",
+    "unavailable": "This {{productName}} server does not offer a change history.",
+    "loadError": "The change history could not be loaded.",
+    "empty": "No changes recorded. {{productName}} records changes since server version 6.8; versions written before that have no entry.",
+    "redacted": "Reasons and details are shown to people who can edit this.",
+    "showOlder": "Show older changes",
+    "startsLate": "Versions before v{{version}} have no entry: they were written before {{productName}} recorded changes.",
+    "openVersion": "Open version {{version}}",
+    "shown": "Shown now",
+    "noReason": "No reason given",
+    "client": "Made with: {{client}}",
+    "restoredFrom": "Restores v{{version}}",
+    "compatible": "Marked compatible with existing conversations",
+    "actor": {
+      "system": "{{productName}} itself",
+      "anonymous": "Anonymous (sign-in was off)",
+      "unknown": "Unknown person"
+    },
+    "kind": {
+      "CREATE": "Created",
+      "UPDATE": "Changed",
+      "DELETE": "Deleted",
+      "DELETE_PERMANENT": "Permanently deleted",
+      "RENAME": "Renamed",
+      "SHARING": "Sharing changed",
+      "IMPORT": "Imported",
+      "SYNC": "Synced",
+      "ROLLBACK": "Undone"
+    },
+    "origin": {
+      "API": "API",
+      "MCP": "MCP tool",
+      "CASCADE": "Agent cascade",
+      "IMPORT": "Import",
+      "SYNC": "Sync",
+      "AGENT": "Agent",
+      "SYSTEM": "System"
+    }
+  },
   "editor": {
     "compare": "Compare",
     "compareVersions": "Compare Versions",
@@ -2564,6 +2606,23 @@
     "keyExists": "A variable named \"{{key}}\" already exists. Edit it from the list instead."
   },
   "audit": {
+    "checkpoints": {
+      "title": "Signed checkpoints",
+      "on": "On",
+      "off": "Off",
+      "loadError": "The checkpoint status could not be loaded.",
+      "offHint": "No new checkpoints are written. With them, anyone holding the public key can check that the ledger entries a checkpoint covers were not removed or replaced. This does not prove what an entry says, and deleting the newest checkpoints is only noticed if you keep a copy of them outside this deployment. An operator switches them on with {{property}}.",
+      "latest": "Newest checkpoint: #{{number}}, {{time}}. Entries covered: {{entries}}.",
+      "none": "No checkpoint has been written yet.",
+      "interval": "Interval: {{interval}}. A checkpoint is written when there are new entries.",
+      "notPublished": "Not published: the checkpoints exist only in this deployment's database, so deleting the newest ones would go unnoticed.",
+      "sinkProblem": "Publishing failed on {{time}}: {{problem}}",
+      "sinkNothing": "Nothing delivered yet",
+      "sinkBehind": "Delivered up to #{{number}}; the newest is #{{newest}}",
+      "sinkOk": "Working. #{{number}} delivered {{time}}",
+      "sinkLog": "Log",
+      "sinkWebhook": "Webhook"
+    },
     "title": "Audit Trail",
     "description": "Browse the immutable audit ledger for compliance and debugging.",
     "byConversation": "By Conversation",

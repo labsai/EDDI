@@ -11,6 +11,8 @@ import { VersionPicker, type VersionInfo } from "./version-picker";
 import { Save, Undo2, FileCode, FormInput, AlertCircle, GitCompareArrows, Rocket } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { afterCommit, commitFocusedField } from "@/lib/commit-focused-field";
+import type { ChangeNoteState } from "@eddi/app-kit/lib/change-note-state";
+import { ChangeNoteField } from "@eddi/app-kit/components/shared/change-note-field";
 
 export interface ConfigEditorLayoutProps {
   /** Resource display name (e.g. "Behavior Rules") */
@@ -83,6 +85,12 @@ export interface ConfigEditorLayoutProps {
    * form refuses could be saved from the JSON tab.
    */
   validateDocument?: DocumentValidator;
+  /**
+   * The reason for this change, asked for beside Save while there are edits. The
+   * host sends it with the save (`changeNote.change()`); the layout refuses Save
+   * when the deployment requires one and it is missing.
+   */
+  changeNote?: ChangeNoteState;
 }
 
 /** The working copy the layout reports through `onDraftChange`. */
@@ -123,6 +131,7 @@ export function ConfigEditorLayout({
   onCompare,
   onDraftChange,
   validateDocument,
+  changeNote,
 }: ConfigEditorLayoutProps) {
   const { t } = useTranslation();
   const hasFormEditor = !!(renderFormEditor || children);
@@ -236,7 +245,8 @@ export function ConfigEditorLayout({
   const handleDiscard = useCallback(() => {
     setEditedData(data);
     setShowDiscardConfirm(false);
-  }, [data]);
+    changeNote?.clear();
+  }, [data, changeNote]);
 
   /**
    * Parse before saving. An invalid document used to make Save a silent no-op —
@@ -265,16 +275,18 @@ export function ConfigEditorLayout({
   const handleSave = useCallback(() => {
     if (blockingReason) return;
     if (!validJsonOrExplain()) return;
+    if (changeNote && !changeNote.check()) return;
     savedPayloadRef.current = editedData;
     onSave(editedData);
-  }, [editedData, onSave, validJsonOrExplain, blockingReason]);
+  }, [editedData, onSave, validJsonOrExplain, blockingReason, changeNote]);
 
   const handleSaveAndDeploy = useCallback(() => {
     if (!onSaveAndDeploy || blockingReason) return;
     if (!validJsonOrExplain()) return;
+    if (changeNote && !changeNote.check()) return;
     savedPayloadRef.current = editedData;
     onSaveAndDeploy(editedData);
-  }, [editedData, onSaveAndDeploy, validJsonOrExplain, blockingReason]);
+  }, [editedData, onSaveAndDeploy, validJsonOrExplain, blockingReason, changeNote]);
 
   const handleJsonChange = useCallback((val: string) => {
     setEditedData(val);
@@ -430,6 +442,8 @@ export function ConfigEditorLayout({
           )}
         </div>
       </div>
+
+      {changeNote && isDirty && !readOnly && <ChangeNoteField note={changeNote} disabled={busy} className="max-w-2xl" />}
 
       {saveWarnings && saveWarnings.length > 0 && dismissedWarnings !== saveWarnings && !isDirty && (
         <div

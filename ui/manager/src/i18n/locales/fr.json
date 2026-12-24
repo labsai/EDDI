@@ -1210,6 +1210,48 @@
     "oldVersionReadOnly": "Une version plus ancienne ne peut pas être modifiée : passez à la plus récente pour modifier.",
     "newerVersionWhileEditing": "Une version plus récente a été enregistrée entre-temps, ces modifications ne peuvent donc pas être enregistrées par-dessus : abandonnez-les pour passer à la plus récente."
   },
+  "changeHistory": {
+    "title": "Historique des modifications",
+    "subtitle": "Qui a modifié cet élément, quand et pourquoi",
+    "forbidden": "Vous n'avez pas accès à l'historique des modifications.",
+    "unavailable": "Ce serveur {{productName}} ne propose pas d'historique des modifications.",
+    "loadError": "L'historique des modifications n'a pas pu être chargé.",
+    "empty": "Aucune modification enregistrée. {{productName}} enregistre les modifications depuis la version 6.8 du serveur ; les versions écrites auparavant n'ont pas d'entrée.",
+    "redacted": "Les raisons et les détails sont visibles par les personnes autorisées à modifier cet élément.",
+    "showOlder": "Afficher les modifications plus anciennes",
+    "startsLate": "Les versions antérieures à v{{version}} n'ont pas d'entrée : elles ont été écrites avant que {{productName}} n'enregistre les modifications.",
+    "openVersion": "Ouvrir la version {{version}}",
+    "shown": "Affichée actuellement",
+    "noReason": "Aucune raison indiquée",
+    "client": "Effectué avec : {{client}}",
+    "restoredFrom": "Restaure v{{version}}",
+    "compatible": "Marquée comme compatible avec les conversations existantes",
+    "actor": {
+      "system": "{{productName}} lui-même",
+      "anonymous": "Anonyme (connexion désactivée)",
+      "unknown": "Personne inconnue"
+    },
+    "kind": {
+      "CREATE": "Créé",
+      "UPDATE": "Modifié",
+      "DELETE": "Supprimé",
+      "DELETE_PERMANENT": "Supprimé définitivement",
+      "RENAME": "Renommé",
+      "SHARING": "Partage modifié",
+      "IMPORT": "Importé",
+      "SYNC": "Synchronisé",
+      "ROLLBACK": "Annulé"
+    },
+    "origin": {
+      "API": "API",
+      "MCP": "Outil MCP",
+      "CASCADE": "Cascade de l'agent",
+      "IMPORT": "Importation",
+      "SYNC": "Synchronisation",
+      "AGENT": "Agent",
+      "SYSTEM": "Système"
+    }
+  },
   "editor": {
     "compare": "Comparer",
     "compareVersions": "Comparer les versions",
@@ -2509,6 +2551,23 @@
     "grantHostsConflictReload": "Recommencer à partir des hôtes actuels"
   },
   "audit": {
+    "checkpoints": {
+      "title": "Points de contrôle signés",
+      "on": "Activé",
+      "off": "Désactivé",
+      "loadError": "L'état des points de contrôle n'a pas pu être chargé.",
+      "offHint": "Aucun nouveau point de contrôle n'est écrit. Grâce à eux, toute personne détenant la clé publique peut vérifier que les entrées du registre couvertes par un point de contrôle n'ont été ni supprimées ni remplacées. Cela ne prouve pas le contenu d'une entrée, et la suppression des points de contrôle les plus récents n'est détectée que si vous en conservez une copie en dehors de ce déploiement. Un opérateur les active avec {{property}}.",
+      "latest": "Dernier point de contrôle : #{{number}}, {{time}}. Entrées couvertes : {{entries}}.",
+      "none": "Aucun point de contrôle n'a encore été écrit.",
+      "interval": "Intervalle : {{interval}}. Un point de contrôle est écrit lorsqu'il y a de nouvelles entrées.",
+      "notPublished": "Non publiés : les points de contrôle n'existent que dans la base de données de ce déploiement, la suppression des plus récents passerait donc inaperçue.",
+      "sinkProblem": "Échec de la publication le {{time}} : {{problem}}",
+      "sinkNothing": "Rien n'a encore été transmis",
+      "sinkBehind": "Transmis jusqu'au #{{number}} ; le plus récent est le #{{newest}}",
+      "sinkOk": "Fonctionne. #{{number}} transmis le {{time}}",
+      "sinkLog": "Journal",
+      "sinkWebhook": "Webhook"
+    },
     "title": "Journal d’audit",
     "description": "Parcourir le registre d'audit immuable pour la conformité et le débogage.",
     "byConversation": "Par conversation",

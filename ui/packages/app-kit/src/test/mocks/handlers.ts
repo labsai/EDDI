@@ -799,6 +799,32 @@ function verdictConversation() {
  * A deployment that records ownership but does not enforce it — the backend's
  * own default, and therefore this suite's.
  */
+const CONFIG_CHANGES = [
+  {
+    resourceVersion: 2,
+    kind: "UPDATE",
+    at: "2026-12-20T09:15:00.123Z",
+    origin: "API",
+    actorLabel: "Alice Example",
+    note: "Lower temperature for the support bot",
+    client: "manager",
+    changesetId: "0f8e6c1e-2b8d-4d5e-9a57-3c1f4b0a9e21",
+    basedOnVersion: 1,
+    redacted: false,
+  },
+  {
+    resourceVersion: 1,
+    kind: "CREATE",
+    at: "2026-12-19T08:00:00.000Z",
+    origin: "IMPORT",
+    actorLabel: "anonymous",
+    syntheticActor: "anonymous",
+    via: "zip import",
+    changesetId: "7c0c2d3a-8f1b-4c55-b1de-2f60a1f3c9d4",
+    redacted: false,
+  },
+];
+
 const WORKSPACES_DISABLED = {
   enabled: false,
   // `principal` and `defaultSpace` are deliberately ABSENT rather than null.
@@ -807,6 +833,8 @@ const WORKSPACES_DISABLED = {
   // nulls would let a `=== null` check pass here and fail in production.
   spaces: [] as { id: string; kind: string; label: string }[],
   seesEverything: true,
+  // `eddi.config-changes.note.*` at its defaults.
+  changeNotes: { mode: "optional", maxLength: 280 },
 };
 
 /** Where an E2E spec plants the workspace context it wants. */
@@ -1148,6 +1176,12 @@ export const handlers = [
   // reads a seed from localStorage, which a spec plants with
   // `page.addInitScript` before the app boots. Confined to the mock layer on
   // purpose — the application code has no idea this exists.
+  // `ConfigChangeView`, NON_NULL: an absent field is left out of the row. As an
+  // editor who is not an administrator reads it.
+  http.get("*/:store/:plural/:id/changes", ({ request }) =>
+    HttpResponse.json(new URL(request.url).searchParams.get("index") === "0" ? CONFIG_CHANGES : []),
+  ),
+
   http.get("*/workspaces", () => HttpResponse.json(readWorkspaceSeed() ?? WORKSPACES_DISABLED)),
 
   // The sharing family, keyed by resource id. Answers for an unshared,
@@ -5038,6 +5072,21 @@ export const auditHandlers = [
 
   // Administrative actions (EDDI 6.6+) — before `/:conversationId`, which would
   // otherwise match the literal segment. `actor` is the server's only filter.
+  // `IRestAuditCheckpoints.StatusView` as a deployment with the default settings
+  // answers it: switched off, nothing stored, both sinks off. NON_NULL, so
+  // `latest` is absent.
+  http.get("*/auditstore/checkpoints/status", () =>
+    HttpResponse.json({
+      enabled: false,
+      intervalSeconds: 3600,
+      checkpoints: 0,
+      keys: [],
+      publications: [
+        { sink: "log", enabled: false },
+        { sink: "webhook", enabled: false },
+      ],
+    }),
+  ),
   http.get("*/auditstore/admin-actions", ({ request }) => {
     const url = new URL(request.url);
     const actor = url.searchParams.get("actor");

@@ -1210,6 +1210,48 @@
     "oldVersionReadOnly": "Uma versão anterior não pode ser alterada: mude para a mais recente para editar.",
     "newerVersionWhileEditing": "Entretanto foi guardada uma versão mais recente, por isso estas alterações não podem ser guardadas por cima dela: descarte-as para mudar para a mais recente."
   },
+  "changeHistory": {
+    "title": "Histórico de alterações",
+    "subtitle": "Quem alterou isto, quando e porquê",
+    "forbidden": "Você não tem acesso ao histórico de alterações.",
+    "unavailable": "Este servidor {{productName}} não oferece um histórico de alterações.",
+    "loadError": "Não foi possível carregar o histórico de alterações.",
+    "empty": "Nenhuma alteração registrada. O {{productName}} registra alterações desde a versão 6.8 do servidor; versões gravadas antes disso não têm entrada.",
+    "redacted": "Os motivos e detalhes são mostrados a quem pode editar este item.",
+    "showOlder": "Mostrar alterações mais antigas",
+    "startsLate": "As versões anteriores à v{{version}} não têm entrada: foram gravadas antes de o {{productName}} registrar alterações.",
+    "openVersion": "Abrir a versão {{version}}",
+    "shown": "Exibida agora",
+    "noReason": "Nenhum motivo informado",
+    "client": "Feito com: {{client}}",
+    "restoredFrom": "Restaura a v{{version}}",
+    "compatible": "Marcada como compatível com as conversas existentes",
+    "actor": {
+      "system": "O próprio {{productName}}",
+      "anonymous": "Anônimo (o login estava desativado)",
+      "unknown": "Pessoa desconhecida"
+    },
+    "kind": {
+      "CREATE": "Criado",
+      "UPDATE": "Alterado",
+      "DELETE": "Excluído",
+      "DELETE_PERMANENT": "Excluído permanentemente",
+      "RENAME": "Renomeado",
+      "SHARING": "Compartilhamento alterado",
+      "IMPORT": "Importado",
+      "SYNC": "Sincronizado",
+      "ROLLBACK": "Desfeito"
+    },
+    "origin": {
+      "API": "API",
+      "MCP": "Ferramenta MCP",
+      "CASCADE": "Cascata do agente",
+      "IMPORT": "Importação",
+      "SYNC": "Sincronização",
+      "AGENT": "Agente",
+      "SYSTEM": "Sistema"
+    }
+  },
   "editor": {
     "compare": "Comparar",
     "compareVersions": "Comparar versões",
@@ -2509,6 +2551,23 @@
     "grantHostsConflictReload": "Recomeçar a partir dos anfitriões atuais"
   },
   "audit": {
+    "checkpoints": {
+      "title": "Pontos de verificação assinados",
+      "on": "Ativado",
+      "off": "Desativado",
+      "loadError": "Não foi possível carregar o status dos pontos de verificação.",
+      "offHint": "Nenhum novo ponto de verificação é gravado. Com eles, qualquer pessoa com a chave pública pode verificar que as entradas do registro cobertas por um ponto de verificação não foram removidas nem substituídas. Isso não comprova o que uma entrada diz, e a exclusão dos pontos de verificação mais recentes só é percebida se você guardar uma cópia deles fora desta implantação. Um operador os ativa com {{property}}.",
+      "latest": "Ponto de verificação mais recente: #{{number}}, {{time}}. Entradas cobertas: {{entries}}.",
+      "none": "Nenhum ponto de verificação foi gravado ainda.",
+      "interval": "Intervalo: {{interval}}. Um ponto de verificação é gravado quando há novas entradas.",
+      "notPublished": "Não publicados: os pontos de verificação existem apenas no banco de dados desta implantação, portanto a exclusão dos mais recentes passaria despercebida.",
+      "sinkProblem": "A publicação falhou em {{time}}: {{problem}}",
+      "sinkNothing": "Nada entregue ainda",
+      "sinkBehind": "Entregue até o #{{number}}; o mais recente é o #{{newest}}",
+      "sinkOk": "Funcionando. #{{number}} entregue em {{time}}",
+      "sinkLog": "Log",
+      "sinkWebhook": "Webhook"
+    },
     "title": "Registo de auditoria",
     "description": "Explore o registro de auditoria imutável para conformidade e depuração.",
     "byConversation": "Por conversa",

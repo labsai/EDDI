@@ -44,6 +44,10 @@ import java.util.List;
  *            whether this caller's reach is unlimited (an administrator, or
  *            enforcement disabled). A client can use this to explain why a
  *            listing shows other people's resources.
+ * @param changeNotes
+ *            whether a configuration change must carry a reason. Not about
+ *            workspaces, but every client that saves configuration already asks
+ *            this endpoint first.
  *
  * @author ginccc
  */
@@ -51,7 +55,20 @@ public record WorkspaceInfo(boolean enabled,
         String principal,
         String defaultSpace,
         List<SpaceInfo> spaces,
-        boolean seesEverything) {
+        boolean seesEverything,
+        ChangeNotes changeNotes) {
+
+    /**
+     * The deployment's rules for the {@code X-EDDI-Change-Note} header.
+     *
+     * @param mode
+     *            {@code off} (notes are dropped), {@code optional} or
+     *            {@code required} (a configuration write without one answers 400)
+     * @param maxLength
+     *            the longest note accepted, in characters (code points)
+     */
+    public record ChangeNotes(String mode, int maxLength) {
+    }
 
     public WorkspaceInfo {
         spaces = spaces == null ? List.of() : List.copyOf(spaces);
