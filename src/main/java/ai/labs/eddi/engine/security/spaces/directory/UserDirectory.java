@@ -454,8 +454,30 @@ public class UserDirectory {
      */
     public Map<String, DirectoryUser> lookup(Collection<String> principals) {
         Map<String, DirectoryUser> result = new HashMap<>();
+        try {
+            load(principals, result);
+        } catch (RuntimeException e) {
+            // Labels are cosmetic; a directory outage must not fail a listing.
+            LOGGER.debugf(e, "Could not look up directory labels");
+        }
+        return result;
+    }
+
+    /**
+     * As {@link #lookup(Collection)}, for a caller that decides access by the
+     * answer: a directory that cannot be read throws, instead of looking like
+     * principals it does not know.
+     */
+    public Map<String, DirectoryUser> lookupOrThrow(Collection<String> principals) {
+        Map<String, DirectoryUser> result = new HashMap<>();
+        load(principals, result);
+        return result;
+    }
+
+    /** Adds the entries found to {@code result}, the cached ones first. */
+    private void load(Collection<String> principals, Map<String, DirectoryUser> result) {
         if (!isActive() || principals == null || principals.isEmpty()) {
-            return result;
+            return;
         }
         Set<String> missing = new LinkedHashSet<>();
         for (String principal : principals) {
@@ -470,21 +492,15 @@ public class UserDirectory {
             }
         }
         if (!missing.isEmpty()) {
-            try {
-                Map<String, DirectoryUser> loaded = store.findAll(missing);
-                for (String principal : missing) {
-                    DirectoryUser user = loaded.get(principal);
-                    labels.put(principal, Optional.ofNullable(user));
-                    if (user != null) {
-                        result.put(principal, user);
-                    }
+            Map<String, DirectoryUser> loaded = store.findAll(missing);
+            for (String principal : missing) {
+                DirectoryUser user = loaded.get(principal);
+                labels.put(principal, Optional.ofNullable(user));
+                if (user != null) {
+                    result.put(principal, user);
                 }
-            } catch (RuntimeException e) {
-                // Labels are cosmetic; a directory outage must not fail a listing.
-                LOGGER.debugf(e, "Could not look up directory labels");
             }
         }
-        return result;
     }
 
     /**

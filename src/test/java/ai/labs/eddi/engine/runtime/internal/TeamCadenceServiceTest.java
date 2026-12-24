@@ -174,6 +174,8 @@ class TeamCadenceServiceTest {
         assertEquals("team:engineering", librarySpaceFor(new TeamCadenceService.Creator(null, true)));
         assertNull(librarySpaceFor(new TeamCadenceService.Creator(List.of("team:sales"), false)), "in another team");
         assertNull(librarySpaceFor(new TeamCadenceService.Creator(null, false)), "no record of their teams");
+        assertNull(librarySpaceFor(TeamCadenceService.Creator.unconfirmed(false)), "teams nobody can confirm");
+        assertEquals("team:engineering", librarySpaceFor(TeamCadenceService.Creator.unconfirmed(true)), "an administrator needs no team");
         assertNull(librarySpaceFor(null), "nobody");
     }
 

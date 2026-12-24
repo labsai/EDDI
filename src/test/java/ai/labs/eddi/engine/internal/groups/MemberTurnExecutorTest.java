@@ -1641,9 +1641,12 @@ class MemberTurnExecutorTest {
                 new GroupSigningGuard(null, null, "default"), new GroupContextBuilder(null), Mockito.mock(GroupConversationService.class),
                 new SimpleMeterRegistry().counter("test.member.pause.skipped"), 180, 2);
         var gc = newGc();
+        gc.setRequiresGroupLease(true);
 
         assertNull(executor.rejectFollowUpToolPause(member(), gc, "conv-1", 1, phase(PhaseType.OPINION)));
 
+        assertFalse(IConversationService.isCadenceTurn(handler[0]),
+                "somebody's follow-up to a finished cadence run is their turn, although the discussion keeps the run's marks");
         assertEquals(0.25, gc.getMemberCosts().get(member().agentId()), 1e-9);
     }
 }

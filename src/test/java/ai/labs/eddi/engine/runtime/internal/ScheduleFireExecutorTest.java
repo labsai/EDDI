@@ -2913,7 +2913,7 @@ class ScheduleFireExecutorTest {
         schedule.setCreatorAdmin(true);
         var directory = mock(UserDirectory.class);
         when(directory.isActive()).thenReturn(true);
-        when(directory.lookup(List.of("alice"))).thenReturn(Map.of("alice", new DirectoryUser("alice", "sub", "alice", null, false, "Alice",
+        when(directory.lookupOrThrow(List.of("alice"))).thenReturn(Map.of("alice", new DirectoryUser("alice", "sub", "alice", null, false, "Alice",
                 List.of("team:sales", "team:later"), Instant.now(), Instant.now())));
         setField(executor, "userDirectory", directory);
         when(teamCadenceService.processScheduledFire(any(), any(), any()))
@@ -2923,6 +2923,30 @@ class ScheduleFireExecutorTest {
 
         verify(teamCadenceService).processScheduledFire(schedule.getId(), schedule.getMetadata(),
                 new TeamCadenceService.Creator(List.of("team:sales"), true));
+    }
+
+    /**
+     * The creator can read what the run opens, so an unreadable directory must not
+     * bring back a team they may have left since.
+     */
+    @Test
+    @Timeout(10)
+    void fire_teamCadenceSchedule_unreadableDirectory_confirmsNoTeams() throws Exception {
+        var schedule = makeTeamCadenceSchedule("sched-cadence-outage");
+        schedule.setCreatedBy("alice");
+        schedule.setCreatedAt(Instant.now().minusSeconds(3600));
+        schedule.setCreatorTeams(List.of("team:engineering"));
+        var directory = mock(UserDirectory.class);
+        when(directory.isActive()).thenReturn(true);
+        when(directory.lookupOrThrow(any())).thenThrow(new IllegalStateException("db down"));
+        setField(executor, "userDirectory", directory);
+        when(teamCadenceService.processScheduledFire(any(), any(), any()))
+                .thenReturn(new TeamCadenceService.CadenceResult("group-1", "cadence-1", "gc-1", 3, null, null));
+
+        ScheduleFireLog result = executor.fire(schedule, "instance-1", 1);
+
+        assertEquals(FireStatus.COMPLETED.name(), result.status(), "the run itself goes on");
+        verify(teamCadenceService).processScheduledFire(schedule.getId(), schedule.getMetadata(), TeamCadenceService.Creator.unconfirmed(false));
     }
 
     @Test

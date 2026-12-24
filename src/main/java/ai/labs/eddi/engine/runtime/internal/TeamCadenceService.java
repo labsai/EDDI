@@ -238,8 +238,20 @@ public class TeamCadenceService {
      *            their team subjects; {@code null} when the schedule recorded none
      * @param admin
      *            whether they created it as an administrator
+     * @param teamsUnconfirmed
+     *            whether the user directory could not be read, so that nobody can
+     *            say which of the recorded teams they are still in; {@code teams}
+     *            is {@code null} then
      */
-    public record Creator(List<String> teams, boolean admin) {
+    public record Creator(List<String> teams, boolean admin, boolean teamsUnconfirmed) {
+
+        public Creator(List<String> teams, boolean admin) {
+            this(teams, admin, false);
+        }
+
+        static Creator unconfirmed(boolean admin) {
+            return new Creator(null, admin, true);
+        }
     }
 
     /**
@@ -443,10 +455,16 @@ public class TeamCadenceService {
             gc.setCadenceLibrarySpace(team.spaceId());
             return;
         }
+        String reason;
+        if (creator != null && creator.teamsUnconfirmed()) {
+            reason = "the user directory could not be read, so its creator's teams are not confirmed (the next run asks again)";
+        } else if (creator == null || creator.teams() == null) {
+            reason = "its schedule has no record of its creator's teams (delete the cadence and create it again)";
+        } else {
+            reason = "its creator is not known to be in that team";
+        }
         LOGGER.infof("Cadence %s of group %s runs without the document library of the group's team: %s", LogSanitizer.sanitize(cadenceId),
-                LogSanitizer.sanitize(groupId), creator == null || creator.teams() == null
-                        ? "its schedule has no record of its creator's teams (delete the cadence and create it again)"
-                        : "its creator is not known to be in that team");
+                LogSanitizer.sanitize(groupId), reason);
     }
 
     /**

@@ -519,6 +519,18 @@ class UserDirectoryTest {
 
             verify(store, times(2)).findAll(any());
         }
+
+        @Test
+        @DisplayName("an outage hides labels, but a caller that decides access sees it, and it is not cached as 'unknown'")
+        void anOutageIsNoAnswer() {
+            when(store.findAll(any())).thenThrow(new IllegalStateException("db down"))
+                    .thenThrow(new IllegalStateException("db down"))
+                    .thenReturn(Map.of("bob", user("bob", "bob", null, false, "Bob Builder")));
+
+            assertTrue(directory.lookup(List.of("bob")).isEmpty());
+            assertThrows(IllegalStateException.class, () -> directory.lookupOrThrow(List.of("bob")));
+            assertEquals("Bob Builder", directory.lookupOrThrow(List.of("bob")).get("bob").label());
+        }
     }
 
     /**
