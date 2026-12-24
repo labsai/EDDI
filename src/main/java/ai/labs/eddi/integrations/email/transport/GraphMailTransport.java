@@ -489,7 +489,7 @@ public class GraphMailTransport implements MailTransport {
                 Set<String> done = new LinkedHashSet<>(position.settled());
                 GraphCursor after = position.counting(body.path("value").size()).at(following, Set.of());
                 if (nextLink == null) {
-                    after = after.atEnd();
+                    after = after.atEnd(asOf);
                     if (after.dueForRenewal(asOf)) {
                         after = renewed(after, asOf);
                     }
@@ -531,7 +531,7 @@ public class GraphMailTransport implements MailTransport {
          * back as the ledger remembers.
          */
         private GraphCursor renewed(GraphCursor chain, Instant asOf) {
-            if (chain.listed() < GraphCursor.CHAIN_CAP) {
+            if (!chain.cutShort()) {
                 Duration overlap = known().compareTo(RENEWAL_OVERLAP) < 0 ? known() : RENEWAL_OVERLAP;
                 return chain.renewed(Math.max(chain.floor(), asOf.minus(overlap).getEpochSecond()), asOf);
             }
@@ -543,7 +543,9 @@ public class GraphMailTransport implements MailTransport {
 
         /** How long the ledger surely still knows a processed message. */
         private Duration known() {
-            Duration known = ledgerRetention.minusDays(1);
+            // Zero or negative means the default, as for the ledger itself.
+            Duration retention = ledgerRetention == null || !ledgerRetention.isPositive() ? Duration.ofDays(30) : ledgerRetention;
+            Duration known = retention.minusDays(1);
             return known.compareTo(Duration.ofHours(1)) < 0 ? Duration.ofHours(1) : known;
         }
 

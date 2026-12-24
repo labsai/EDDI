@@ -241,8 +241,10 @@ class GraphMailTransportTest {
         @Test
         void mailThatCannotBeMovedDoesNotRenewTheChainAgainAndAgain() throws Exception {
             // Every new chain lists it again, so its length alone says nothing.
-            GraphCursor first = caughtUp(renewedAt(NOW.minus(1, ChronoUnit.HOURS), 3000, -1), Map.of());
+            // However long listing it took: the time counts from the end of it.
+            GraphCursor first = caughtUp(renewedAt(NOW.minus(3, ChronoUnit.DAYS), 3000, -1), Map.of());
             assertEquals(3002, first.listed());
+            assertEquals(NOW.getEpochSecond(), first.renewedAt());
             assertEquals(3002, first.caughtUp());
             assertEquals(3999, caughtUp(renewedAt(NOW.minus(1, ChronoUnit.HOURS), 3997, 3002), Map.of()).listed());
             assertEquals(0, caughtUp(renewedAt(NOW.minus(1, ChronoUnit.DAYS), 3000, 3000), Map.of()).listed());
@@ -258,13 +260,34 @@ class GraphMailTransportTest {
 
         @Test
         void aChainCutShortIsListedAgainAfterAnHour() throws Exception {
-            assertEquals(0, caughtUp(renewedAt(NOW.minus(1, ChronoUnit.HOURS), GraphCursor.CHAIN_CAP, -1), Map.of()).listed());
-            assertEquals(5002, caughtUp(renewedAt(NOW.minus(5, ChronoUnit.MINUTES), GraphCursor.CHAIN_CAP, -1), Map.of()).listed());
+            transport.ledgerRetention = Duration.ofDays(3650);
+            int cap = GraphCursor.CHAIN_CAP;
+            GraphCursor again = caughtUp(renewedAt(NOW.minus(1, ChronoUnit.HOURS), cap, cap), Map.of());
+            assertEquals(0, again.listed());
+            assertEquals(chain(0).floor(), again.floor(), "the same start, for what was left out");
+            assertEquals(5002, caughtUp(renewedAt(NOW.minus(5, ChronoUnit.MINUTES), cap, cap), Map.of()).listed());
+            assertEquals(5002, caughtUp(renewedAt(NOW.minus(3, ChronoUnit.HOURS), cap, -1), Map.of()).listed(),
+                    "listing it took hours: not again at once");
+        }
+
+        @Test
+        void aChainThatGrewToTheCapAfterItCaughtUpDoesNotStartOver() throws Exception {
+            transport.ledgerRetention = Duration.ofDays(3650);
+            GraphCursor next = caughtUp(renewedAt(NOW.minus(1, ChronoUnit.HOURS), GraphCursor.CHAIN_CAP, 3900), Map.of());
+            assertEquals(0, next.listed());
+            assertEquals(NOW.minus(GraphMailTransport.RENEWAL_OVERLAP).getEpochSecond(), next.floor());
+        }
+
+        @Test
+        void aRetentionOfZeroMeansTheDefault() throws Exception {
+            transport.ledgerRetention = Duration.ZERO;
+            assertEquals(NOW.minus(GraphMailTransport.RENEWAL_OVERLAP).getEpochSecond(),
+                    caughtUp(chain(GraphCursor.RENEW_AFTER), Map.of()).floor());
         }
 
         private GraphCursor renewedAt(Instant when, int listed, int caughtUp) {
             GraphCursor chain = chain(0).renewed(chain(0).floor(), when).at(BASE + "/delta?$deltatoken=d1", Set.of());
-            return caughtUp < 0 ? chain.counting(listed) : chain.counting(caughtUp).atEnd().counting(listed - caughtUp);
+            return caughtUp < 0 ? chain.counting(listed) : chain.counting(caughtUp).atEnd(when).counting(listed - caughtUp);
         }
 
         @Test

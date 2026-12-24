@@ -668,7 +668,7 @@ public class EmailChannelSupport {
         if (control == null || control.getReview() == null || control.getReview().getExpiry() == null) {
             return;
         }
-        Duration max = ledgerRetention == null ? Duration.ofDays(29) : ledgerRetention.minusDays(1);
+        Duration max = ledgerRetention == null || !ledgerRetention.isPositive() ? Duration.ofDays(29) : ledgerRetention.minusDays(1);
         if (EmailChannelSettings.from(configuration).reviewExpiry().compareTo(max) > 0) {
             errors.add("emailControl.review.expiry must be at most the ledger retention (eddi.email.ledger-retention) minus one day: "
                     + max + ".");

@@ -42,8 +42,10 @@ import java.util.Set;
  * caps a filtered delta at 5,000 messages, so a chain is replaced well before
  * that ({@link #renewed}). A cursor written before this part existed counts as
  * {@link #RENEW_AFTER}, because nobody counted.</li>
- * <li>{@code renewedAt} is when this chain replaced another (epoch seconds; 0:
- * it did not).</li>
+ * <li>{@code renewedAt}, for a chain that replaced another, is when it caught
+ * up, and until then when it started (epoch seconds; 0: it replaced none).
+ * Listing a long backlog again can take hours, and those do not count as its
+ * age.</li>
  * <li>{@code caughtUp} is {@code listed} when this chain first reached the end,
  * -1 before. A new chain lists again what could not be moved; only entries
  * after that count as new mail ({@link #dueForRenewal}).</li>
@@ -81,9 +83,16 @@ record GraphCursor(String mailbox, String folderId, long floor, Set<String> sett
         return new GraphCursor(mailbox, folderId, floor, settled, link, listed + entries, renewedAt, caughtUp);
     }
 
-    /** This cursor at the end of its chain. */
-    GraphCursor atEnd() {
-        return caughtUp >= 0 ? this : new GraphCursor(mailbox, folderId, floor, settled, link, listed, renewedAt, listed);
+    /** This cursor at the end of its chain, reached {@code now}. */
+    GraphCursor atEnd(Instant now) {
+        return caughtUp >= 0
+                ? this
+                : new GraphCursor(mailbox, folderId, floor, settled, link, listed, renewedAt == 0 ? 0 : now.getEpochSecond(), listed);
+    }
+
+    /** Whether this chain reached the cap before it caught up. */
+    boolean cutShort() {
+        return caughtUp >= CHAIN_CAP;
     }
 
     /**
@@ -168,7 +177,7 @@ record GraphCursor(String mailbox, String folderId, long floor, Set<String> sett
             String link = dec(parts[5]);
             int listed = parts.length >= 7 ? Integer.parseInt(parts[6]) : link == null ? 0 : RENEW_AFTER;
             return Optional.of(new GraphCursor(mailbox, folderId, Long.parseLong(parts[3]), keys, link, listed,
-                    parts.length >= 8 ? Long.parseLong(parts[7]) : 0, parts.length == 9 ? Integer.parseInt(parts[8]) : 0));
+                    parts.length >= 8 ? Long.parseLong(parts[7]) : 0, parts.length == 9 ? Integer.parseInt(parts[8]) : -1));
         } catch (IllegalArgumentException e) {
             return Optional.empty();
         }
