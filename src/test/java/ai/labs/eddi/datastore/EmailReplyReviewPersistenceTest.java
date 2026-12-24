@@ -16,6 +16,7 @@ import ai.labs.eddi.engine.memory.ConversationMemoryUtilities;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.IConversationMemoryStore;
 import ai.labs.eddi.engine.memory.model.ConversationState;
+import ai.labs.eddi.engine.memory.MemoryKeys;
 import ai.labs.eddi.engine.memory.model.Data;
 import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.engine.security.EmailReplyReview;
@@ -129,6 +130,24 @@ class EmailReplyReviewPersistenceTest extends MongoTestBase {
         var outputs = simple.getConversationOutputs();
         assertEquals(EmailReplyReview.State.PENDING, EmailReplyReview.stateOf(outputs.get(EmailReplyThread.mailStep(outputs, "<m1@example.com>"))),
                 backend + ": the channel sends nothing while it waits");
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("conversationStores")
+    @DisplayName("which output is a gated call's narration survives the store: the reply leaves it out, the record keeps it")
+    void narrationPositionLoadsBack(String backend, Supplier<IConversationMemoryStore> factory) throws Exception {
+        var store = factory.get();
+        var memory = new ConversationMemory("agent-mail", 1, "email:int1:alice@example.com");
+        var step = memory.getCurrentStep();
+        step.addConversationOutputMap("context", Map.of("mail", Map.of("messageId", "<m1@example.com>")));
+        step.addConversationOutputList("output", List.of("I'll call refund_order for 4711.", DRAFT));
+        step.addConversationOutputList(MemoryKeys.HITL_NARRATION_OUTPUT_KEY, List.of(0));
+        String conversationId = store.storeConversationMemorySnapshot(ConversationMemoryUtilities.convertConversationMemory(memory));
+
+        var simple = ConversationMemoryUtilities.convertSimpleConversationMemory(store.loadConversationMemorySnapshot(conversationId), true, false);
+
+        assertEquals(DRAFT, EmailReplyThread.replyText(simple.getConversationOutputs(), 0), backend);
+        assertEquals(2, ((List<?>) simple.getConversationOutputs().get(0).get("output")).size(), backend);
     }
 
     @ParameterizedTest(name = "{0}")

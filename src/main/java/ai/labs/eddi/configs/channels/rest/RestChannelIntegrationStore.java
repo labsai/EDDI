@@ -1041,7 +1041,7 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
                                           String limit, String after) {
         requireEmailIntegrationForEdit(id);
         var query = new IEmailMessageLedger.LedgerQuery(enumParam("direction", direction, IEmailMessageLedger.Direction.class),
-                enumParam("kind", kind, IEmailMessageLedger.Kind.class), enumParam("state", state, IEmailMessageLedger.State.class),
+                kindParam(kind), enumParam("state", state, IEmailMessageLedger.State.class),
                 reasonParam(reason), instantParam("since", since), instantParam("until", until), limitParam(limit),
                 cursorParam(after), false);
         var page = emailSupport().mailLog(id, query);
@@ -1097,6 +1097,15 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
     }
 
     private static final Pattern REASON_CATEGORY = Pattern.compile("[A-Za-z0-9_]{1,64}");
+
+    /** UNKNOWN stands for kinds this version cannot name, so no row matches it. */
+    private static IEmailMessageLedger.Kind kindParam(String value) {
+        IEmailMessageLedger.Kind kind = enumParam("kind", value, IEmailMessageLedger.Kind.class);
+        if (kind == IEmailMessageLedger.Kind.UNKNOWN) {
+            throw new BadRequestException("Unknown kind '" + sanitize(value) + "'.");
+        }
+        return kind;
+    }
 
     /** Blank and absent are the same (Quarkus hands {@code ?x=} over as null). */
     private static <E extends Enum<E>> E enumParam(String name, String value, Class<E> type) {

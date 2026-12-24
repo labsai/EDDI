@@ -93,7 +93,7 @@ public class SendOutTestSupport {
         service = new EmailSendOutService(directory, store == null ? ledger : store, suppressions, transport, Duration.ofDays(30), clock);
     }
 
-    void sendOut(EmailControl.SendOut sendOut, List<String> internalDomains) {
+    public void sendOut(EmailControl.SendOut sendOut, List<String> internalDomains) {
         // staff (company.com) may send out; everyone else is the default role, which
         // never may.
         configuration.setEmailControl(new EmailControl(List.of(new EmailControl.SenderRole("staff", List.of("*@company.com"))),
@@ -101,7 +101,12 @@ public class SendOutTestSupport {
     }
 
     static SendOutGrant.Grant grant() {
-        return new SendOutGrant.Grant(INTEGRATION, REQUESTER, "row-1", AGENT);
+        return grant("run-1");
+    }
+
+    /** The grant of run {@code run} of the same inbound mail. */
+    static SendOutGrant.Grant grant(String run) {
+        return new SendOutGrant.Grant(INTEGRATION, REQUESTER, "row-1", AGENT, run);
     }
 
     public static String args(String recipient, String subject, String body) {
@@ -117,8 +122,13 @@ public class SendOutTestSupport {
     }
 
     /** A mail turn of {@code userId} whose step carries the grant (or not). */
-    @SuppressWarnings({"unchecked", "rawtypes"})
     static IConversationMemory mailTurn(String userId, boolean withGrant) {
+        return mailTurn(userId, withGrant ? "run-1" : null);
+    }
+
+    /** The same, with the grant of run {@code run}; none when null. */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    static IConversationMemory mailTurn(String userId, String run) {
         IConversationMemory memory = mock(IConversationMemory.class);
         IConversationMemory.IWritableConversationStep step = mock(IConversationMemory.IWritableConversationStep.class);
         when(memory.getUserId()).thenReturn(userId);
@@ -126,8 +136,8 @@ public class SendOutTestSupport {
         when(memory.getConversationId()).thenReturn(CONVERSATION);
         when(memory.getOrigin()).thenReturn(TurnOrigin.EMAIL);
         when(memory.getCurrentStep()).thenReturn(step);
-        if (withGrant) {
-            Context grant = SendOutGrant.contextValue(INTEGRATION, REQUESTER, "row-1", AGENT);
+        if (run != null) {
+            Context grant = SendOutGrant.contextValue(INTEGRATION, REQUESTER, "row-1", AGENT, run);
             when(step.getData("context:" + SendOutGrant.CONTEXT_KEY)).thenReturn((Data) new Data<>("context:" + SendOutGrant.CONTEXT_KEY, grant));
         }
         return memory;

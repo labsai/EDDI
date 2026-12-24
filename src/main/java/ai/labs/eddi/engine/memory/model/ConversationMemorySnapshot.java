@@ -31,6 +31,13 @@ public class ConversationMemorySnapshot {
      * migration in {@code ConversationSchemaMigrations}. Mirrors {@code
      * GroupConversation#CURRENT_SCHEMA_VERSION} for the single-conversation HITL
      * resume path.
+     * <p>
+     * Not bumped for {@code origin}, {@code emailApprovalGate}, {@code toolCeiling}
+     * and {@code a2aPeer}: absent means unset, an older email conversation is
+     * recognised by its user id and each mail turn states the taint again, so there
+     * is nothing to migrate. A bump could not mark them any more either, because
+     * releases that write them stamp {@code 1}; it would only make nodes of those
+     * releases refuse to resume during a rolling upgrade.
      */
     public static final int CURRENT_SCHEMA_VERSION = 1;
     /**

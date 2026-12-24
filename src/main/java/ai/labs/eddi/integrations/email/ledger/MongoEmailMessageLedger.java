@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.integrations.email.ledger;
 
+import com.mongodb.client.model.Projections;
+import java.util.HashSet;
 import com.mongodb.MongoBulkWriteException;
 import com.mongodb.MongoWriteException;
 import com.mongodb.client.MongoCollection;
@@ -631,6 +633,28 @@ public class MongoEmailMessageLedger implements IEmailMessageLedger {
     }
 
     @Override
+    public Set<String> sendOutRunsOtherThan(String integrationId, String mailRowId, String run, String recipient) {
+        String mail = Pattern.quote(IEmailMessageLedger.sendOutMail(mailRowId));
+        Set<String> runs = new HashSet<>();
+        for (Document row : rows.find(Filters.and(Filters.eq(F_INTEGRATION, integrationId), Filters.eq(F_THREAD, "sendout"),
+                Filters.eq(F_KIND, Kind.SENDOUT.name()), Filters.regex(F_SOURCE, mail),
+                Filters.not(Filters.regex(F_SOURCE, mail + Pattern.quote(run) + "$")), Filters.ne(F_STATE, State.SUPPRESSED.name()),
+                Filters.or(Filters.eq(F_RECIPIENT, recipient), Filters.eq(F_RECIPIENT, null)))).projection(Projections.include(F_SOURCE))) {
+            runs.add(IEmailMessageLedger.sendOutRunOf(row.getString(F_SOURCE)));
+        }
+        return runs;
+    }
+
+    @Override
+    public boolean noteSendOutUnconfirmed(String id, String note, Instant now) {
+        return rows.updateOne(
+                Filters.and(Filters.eq(F_ID, id), Filters.eq(F_KIND, Kind.SENDOUT.name()), Filters.eq(F_STATE, State.PENDING.name()),
+                        Filters.ne(F_NEXT, null)),
+                Updates.combine(Updates.set(F_NEXT, null), Updates.set(F_ERROR, note), Updates.set(F_UPDATED, Date.from(now))))
+                .getModifiedCount() == 1;
+    }
+
+    @Override
     public long deleteByRecipient(String recipient) {
         Bson named = Filters.or(Filters.eq(F_RECIPIENT, recipient), Filters.eq(F_REQUESTER, recipient));
         Bson sendOut = Filters.eq(F_KIND, Kind.SENDOUT.name());
@@ -723,7 +747,7 @@ public class MongoEmailMessageLedger implements IEmailMessageLedger {
     }
 
     static Document toDocument(LedgerEntry entry) {
-        return new Document(F_ID, entry.id()).append(F_INTEGRATION, entry.integrationId()).append(F_KIND, entry.kind().name())
+        return new Document(F_ID, entry.id()).append(F_INTEGRATION, entry.integrationId()).append(F_KIND, entry.storedKind())
                 .append(F_DIRECTION, entry.direction().name()).append(F_MESSAGE_ID, entry.messageId()).append(F_CONVERSATION, entry.conversationId())
                 .append(F_SOURCE, entry.sourceRef()).append(F_IDEMPOTENCY, entry.idempotencyKey()).append(F_RECIPIENT, entry.recipient())
                 .append(F_STATE, entry.state().name()).append(F_ATTEMPTS, entry.attempts()).append(F_NEXT, date(entry.nextAttemptAt()))
@@ -739,7 +763,7 @@ public class MongoEmailMessageLedger implements IEmailMessageLedger {
 
     static LedgerEntry toEntry(Document document) {
         Integer attempts = document.getInteger(F_ATTEMPTS);
-        return new LedgerEntry(document.getString(F_ID), document.getString(F_INTEGRATION), Kind.valueOf(document.getString(F_KIND)),
+        return new LedgerEntry(document.getString(F_ID), document.getString(F_INTEGRATION), Kind.of(document.getString(F_KIND)),
                 Direction.valueOf(document.getString(F_DIRECTION)), document.getString(F_MESSAGE_ID), document.getString(F_CONVERSATION),
                 document.getString(F_SOURCE), document.getString(F_IDEMPOTENCY), document.getString(F_RECIPIENT),
                 State.valueOf(document.getString(F_STATE)), attempts == null ? 0 : attempts, instant(document.getDate(F_NEXT)),
