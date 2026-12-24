@@ -2554,6 +2554,8 @@ public class ConversationService implements IConversationService, UserErasurePar
                 memory.setOrigin(turnOrigin);
                 memory.setToolCeiling(turnCeiling);
                 memory.setA2aPeer(turnFromA2aPeer);
+                // Always assigned: only a turn the group engine started carries it.
+                memory.setDiscussionTurnOf(listener.discussionTurnOf());
                 adoptResolvedAgentVersion(memory, agent);
                 applyTurnDeadline(memory, agent, inputData, Clock.systemUTC(), arrivalEpochMs);
                 // A streamed turn reports its progress through the sink on memory, which
@@ -2570,8 +2572,6 @@ public class ConversationService implements IConversationService, UserErasurePar
                 // Always assigned: a memory reused across turns must not keep the
                 // previous turn's observer.
                 memory.setToolCallObserver(listener.toolCallObserver());
-                // Likewise: only the turn the group engine started carries it.
-                memory.setDiscussionTurnOf(listener.discussionTurnOf());
 
                 // Set the audit collector on memory (if auditing is enabled)
                 if (auditLedgerService.isEnabled()) {
