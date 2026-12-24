@@ -38,7 +38,7 @@ public final class ToolCallGuardrailConfigValidator {
 
     static final String DISCLOSURE_TYPE = "disclosure";
 
-    private static final Set<String> ACTIONS = Set.of("block", "redact", "reprompt", "warn");
+    private static final Set<String> ACTIONS = Set.of("block", "redact", "reprompt", "require_approval", "warn");
 
     private ToolCallGuardrailConfigValidator() {
     }
@@ -78,7 +78,7 @@ public final class ToolCallGuardrailConfigValidator {
 
         String action = entry.getAction() == null ? "block" : entry.getAction().trim().toLowerCase(Locale.ROOT);
         if (!ACTIONS.contains(action)) {
-            throw new IllegalArgumentException(path + ".action must be one of block, redact, reprompt, warn");
+            throw new IllegalArgumentException(path + ".action must be one of block, redact, reprompt, require_approval, warn");
         }
         if (DISCLOSURE_TYPE.equals(type.trim()) && !"redact".equals(action)) {
             throw new IllegalArgumentException(path + ": the disclosure guardrail rewrites text; use action 'redact'");

@@ -4,9 +4,11 @@
  */
 package ai.labs.eddi.modules.llm.impl;
 
+import ai.labs.eddi.configs.hitl.model.ToolApprovalsConfig;
 import ai.labs.eddi.engine.hitl.tools.ToolApprovalRequiredException;
 import ai.labs.eddi.engine.memory.model.PendingToolCallBatch;
 import ai.labs.eddi.engine.tenancy.model.QuotaCheckResult;
+import ai.labs.eddi.modules.llm.model.ToolCallGuardrailConfig;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.langchain4j.agent.tool.ToolExecutionRequest;
@@ -323,5 +325,125 @@ class ToolLoopRunnerToolCallGuardrailTest {
                 .map(m -> ((ToolExecutionResultMessage) m).id()).toList();
         assertEquals(2, ids.size());
         assertTrue(ids.containsAll(List.of("c1", "c2")), ids.toString());
+    }
+
+    @Nested
+    @DisplayName("require_approval")
+    class RequireApproval {
+
+        private ToolApprovalsConfig gateExempting(String exempt) {
+            var cfg = new ToolApprovalsConfig();
+            cfg.setRequireApproval(List.of("mcp:*"));
+            cfg.setExempt(exempt == null ? null : List.of(exempt));
+            return cfg;
+        }
+
+        private PendingToolCallBatch.PendingToolCall paused(ToolExecutionRequest call, ToolCallGuardrailConfig entry, ToolApprovalsConfig gate) {
+            var chatModel = model(toolBatch(call));
+            assertThrows(ToolApprovalRequiredException.class, () -> f.run(chatModel, task(entry), gate));
+            ArgumentCaptor<PendingToolCallBatch> batch = ArgumentCaptor.forClass(PendingToolCallBatch.class);
+            verify(f.memory).setHitlPendingToolCalls(batch.capture());
+            verify(f.calculatorTool, never()).calculate(anyString());
+            return batch.getValue().getCalls().get(0);
+        }
+
+        @Test
+        @DisplayName("a finding pauses a call the patterns exempt, and the approver is told why without the matched text")
+        void findingBeatsExempt() {
+            var pending = paused(calc("c1", "9000 acme"), entry("regex-filter", "require_approval", "patterns", "acme"),
+                    gateExempting("calculate"));
+
+            assertEquals("tool-call-guardrail", pending.getMandatoryReasonCode());
+            assertEquals("ANY_PERMITTED_APPROVER", pending.getMandatoryApprover());
+            assertTrue(pending.getMandatorySummary().contains("/expression"), pending.getMandatorySummary());
+            assertFalse(pending.getMandatorySummary().contains("acme"), pending.getMandatorySummary());
+            assertEquals(1.0, f.counted("live", "approval_required"));
+        }
+
+        @Test
+        @DisplayName("the author's blockMessage is what the approver reads")
+        void blockMessageIsTheSummary() {
+            var entry = entry("regex-filter", "require_approval", "patterns", "acme");
+            entry.setBlockMessage("Names a customer.");
+
+            assertEquals("Names a customer.", paused(calc("c1", "acme"), entry, gateExempting(null)).getMandatorySummary());
+        }
+
+        @Test
+        @DisplayName("a call without an id still pauses: it gets one first")
+        void missingIdStillPauses() {
+            var noId = ToolExecutionRequest.builder().name("calculate").arguments("{\"expression\":\"acme\"}").build();
+
+            var pending = paused(noId, entry("regex-filter", "require_approval", "patterns", "acme"), gateExempting(null));
+
+            assertEquals("tool-call-guardrail", pending.getMandatoryReasonCode());
+        }
+
+        @Test
+        @DisplayName("a check that cannot decide asks the human")
+        void undecidedPauses() {
+            when(f.tenantQuotaService.checkCostBudget(any(), anyDouble())).thenReturn(QuotaCheckResult.denied("budget"));
+
+            assertTrue(paused(calc("c1", "6*7"), entry("fake-judge", "require_approval"), gateExempting(null)).getMandatorySummary()
+                    .contains("could not check"));
+        }
+
+        @Test
+        @DisplayName("a clean call runs without anyone being asked")
+        void cleanCallRuns() throws Exception {
+            var chatModel = model(toolBatch(calc("c1", "6*7")), text("42"));
+
+            f.run(chatModel, task(entry("regex-filter", "require_approval", "patterns", "acme")), gateExempting(null));
+
+            verify(f.calculatorTool).calculate("6*7");
+        }
+
+        @Test
+        @DisplayName("an agent without an approval gate has nobody to ask: the call is refused, never run")
+        void withoutGateRefused() throws Exception {
+            var chatModel = model(toolBatch(calc("c1", "acme")), text("I could not."));
+
+            f.run(chatModel, task(entry("regex-filter", "require_approval", "patterns", "acme")), null);
+
+            verify(f.calculatorTool, never()).calculate(anyString());
+            verify(f.memory, never()).setHitlPendingToolCalls(any());
+            assertTrue(toolResultsSeen(chatModel).get(0).contains("NOT_EXECUTED"));
+        }
+
+        @Test
+        @DisplayName("without a gate a call that carries no id is refused too: it gets an id even though no pattern gate is active")
+        void withoutGateAndIdRefused() throws Exception {
+            var noId = ToolExecutionRequest.builder().name("calculate").arguments("{\"expression\":\"acme\"}").build();
+            var chatModel = model(toolBatch(noId), text("I could not."));
+
+            f.run(chatModel, task(entry("regex-filter", "require_approval", "patterns", "acme")), null);
+
+            verify(f.calculatorTool, never()).calculate(anyString());
+            assertTrue(toolResultsSeen(chatModel).get(0).contains("NOT_EXECUTED"));
+        }
+
+        @Test
+        @DisplayName("a later block entry still refuses the call")
+        void blockWins() throws Exception {
+            var chatModel = model(toolBatch(calc("c1", "acme secret")), text("ok"));
+
+            f.run(chatModel, task(entry("regex-filter", "require_approval", "patterns", "acme"),
+                    entry("regex-filter", "block", "patterns", "secret")), gateExempting(null));
+
+            verify(f.calculatorTool, never()).calculate(anyString());
+            verify(f.memory, never()).setHitlPendingToolCalls(any());
+        }
+
+        @Test
+        @DisplayName("only the flagged call of a batch pauses")
+        void onlyTheFlaggedCall() {
+            var chatModel = model(toolBatch(calc("c1", "6*7"), calc("c2", "acme")));
+
+            assertThrows(ToolApprovalRequiredException.class,
+                    () -> f.run(chatModel, task(entry("regex-filter", "require_approval", "patterns", "acme")), gateExempting(null)));
+
+            verify(f.calculatorTool).calculate("6*7");
+            verify(f.calculatorTool, never()).calculate("acme");
+        }
     }
 }

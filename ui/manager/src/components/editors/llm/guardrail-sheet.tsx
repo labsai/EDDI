@@ -229,6 +229,12 @@ export function GuardrailSheet({ phase, value, onChange, onClose, readOnly, extr
               "llmEditor.grActionRepromptOutputDesc",
               "The same model is asked again, up to Max retries; then the answer is blocked.",
             );
+      // Not offered here; a hand-written entry behaves as block.
+      case "require_approval":
+        return t(
+          "toolCallGuardrails.actionRequireApprovalTextDesc",
+          "Only a tool call can wait for approval: on a message or an answer this behaves as block.",
+        );
       case "warn":
         return t(
           "llmEditor.grActionWarnDesc",
@@ -450,7 +456,12 @@ export function GuardrailSheet({ phase, value, onChange, onClose, readOnly, extr
             label={t("llmEditor.grBlockMessage", "Block message")}
             htmlFor={id("block")}
             hint={
-              toolCall
+              toolCall && action === "require_approval"
+                ? t(
+                    "toolCallGuardrails.approvalMessageHint",
+                    "What the approver reads as the reason. Used exactly as written; empty: a sentence naming the guardrail and the field.",
+                  )
+                : toolCall
                 ? t(
                     "toolCallGuardrails.blockMessageHint",
                     "What the model is told when this guardrail refuses a call. Used exactly as written; never run through the template engine.",
@@ -468,7 +479,9 @@ export function GuardrailSheet({ phase, value, onChange, onClose, readOnly, extr
               onChange={(e) => onChange(withText(value, "blockMessage", e.target.value))}
               readOnly={readOnly}
               placeholder={
-                toolCall
+                toolCall && action === "require_approval"
+                  ? undefined
+                  : toolCall
                   ? t(
                       "toolCallGuardrails.blockMessageDefault",
                       "This tool call was refused by guardrail '{{type}}'. Do not repeat it unchanged.",
@@ -681,12 +694,20 @@ export function GuardrailSheet({ phase, value, onChange, onClose, readOnly, extr
               data-testid="guardrail-fail-mode"
             >
               <option value="">
-                {t("llmEditor.grFailDefault", "Default (closed for block and reprompt, open for redact and warn)")}
+                {t("llmEditor.grFailDefault", "Default (open for redact and warn, closed for the other actions)")}
               </option>
               <option value="closed">{t("llmEditor.grFailClosed", "Closed")}</option>
               <option value="open">{t("llmEditor.grFailOpen", "Open")}</option>
             </select>
-            {params.failMode === "open" && action !== "warn" && action !== "redact" && (
+            {params.failMode === "open" && action === "require_approval" && toolCall && (
+              <Warning testId="guardrail-fail-open-approval-warning">
+                {t(
+                  "toolCallGuardrails.failOpenApprovalWarning",
+                  "If the check fails, the call runs without anyone being asked.",
+                )}
+              </Warning>
+            )}
+            {params.failMode === "open" && action !== "warn" && action !== "redact" && !(action === "require_approval" && toolCall) && (
               <Warning testId="guardrail-fail-open-warning">
                 {t(
                   "llmEditor.grFailOpenWarning",
@@ -720,6 +741,11 @@ function toolCallActionDesc(a: Exclude<GuardrailActionName, "warn">, t: TFunctio
       return t(
         "toolCallGuardrails.actionRepromptDesc",
         "The call does not run; the model is told what to correct, up to Max retries per turn. Then the call is blocked.",
+      );
+    case "require_approval":
+      return t(
+        "toolCallGuardrails.actionRequireApprovalDesc",
+        "The call waits for a human, even if tool approvals exempt it. The agent or this task needs tool approvals with at least one pattern under Require approval; otherwise the call is refused.",
       );
   }
 }

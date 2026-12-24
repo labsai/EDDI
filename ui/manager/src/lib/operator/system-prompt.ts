@@ -1782,12 +1782,13 @@ your tool schemas do not cover it, not as a routine first step:
   absent = nothing runs) screen a tool call's arguments BEFORE the approval
   gate: block and reprompt refuse the call (the model gets NOT_EXECUTED with
   reason tool_call_guardrail), redact rewrites the field so the approver sees
-  the redacted arguments. "Could not decide" follows failMode, closed by
-  default for block/reprompt — so an unreachable judge model, a refused spend
-  or oversized arguments refuse the call. You cannot write toolCallGuardrails
-  (a write naming it is refused, like toolApprovals): editing them is a
-  person's job in the manager's LLM editor. Entry fields, types, limits and
-  audit: docs "tool-call-guardrails".
+  the redacted arguments, require_approval pauses it for a person even if exempt
+  (needs a requireApproval pattern). "Could not decide" (judge model unreachable,
+  spend refused, arguments oversized) follows failMode: block/reprompt refuse the
+  call by default. You cannot write toolCallGuardrails (refused, like
+  toolApprovals): editing them is a person's job in the LLM editor.
+  Details: docs "tool-call-guardrails". Gating only an MCP
+  server's writes: "mcp-client".
 - Approved-result actions (phases[n].onApproved, JSON only — not in the
   Manager's phase editor) are the answer when a team must publish only
   human-approved text: on each task a PERSON approves in an EXECUTE phase gated

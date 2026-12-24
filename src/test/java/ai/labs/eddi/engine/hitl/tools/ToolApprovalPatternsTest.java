@@ -170,4 +170,15 @@ class ToolApprovalPatternsTest {
         String name = "a".repeat(5_000);
         assertTimeoutPreemptively(Duration.ofSeconds(2), () -> assertFalse(ToolApprovalPatterns.matches(glob, name)));
     }
+
+    @Test
+    void validate_mcpReadOnlyIsTheOnlyMcpQualifier() {
+        assertTrue(ToolApprovalPatterns.validate("mcp.readonly:*").isEmpty());
+        assertTrue(ToolApprovalPatterns.validate("mcp.readonly:list_*").isEmpty());
+        assertTrue(ToolApprovalPatterns.validate("mcp.post:*").isPresent());
+        assertTrue(ToolApprovalPatterns.validate("mcp.readOnly:*").isPresent());
+        assertTrue(ToolApprovalPatterns.validate("http.readonly:*").isPresent());
+        // It names tools, never an endpoint path.
+        assertTrue(ToolApprovalPatterns.validate("mcp.readonly:/issues").isPresent());
+    }
 }

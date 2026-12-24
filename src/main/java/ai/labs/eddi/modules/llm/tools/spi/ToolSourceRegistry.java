@@ -63,7 +63,8 @@ public final class ToolSourceRegistry {
      *            dispatch name → provenance tag, per-tool where the provider
      *            supplied one and {@code provider.source()} otherwise
      * @param toolEndpoints
-     *            dispatch name → {@code "post:/path"}, http source only
+     *            dispatch name → {@code "post:/path"} (http) or
+     *            {@code "readonly:<name>"} (mcp, trusted servers only)
      * @param toolCanonicalNames
      *            dispatch name → configuration slug. Absent, not defaulted, for
      *            sources that supply none: {@code ToolNameResolver.canonical}

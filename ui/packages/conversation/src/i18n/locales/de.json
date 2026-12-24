@@ -150,6 +150,7 @@
   "conversation.guardrail.actionBlock": "blockiert",
   "conversation.guardrail.actionRedact": "geschwärzt",
   "conversation.guardrail.actionReprompt": "Modell erneut angefragt",
+  "conversation.guardrail.actionRequireApproval": "zur Freigabe vorgelegt",
   "conversation.guardrail.actionWarn": "markiert",
   "conversation.stop.finished": "Das Anhalten kam zu spät: Die Antwort war auf dem Server schon fertig und gilt. Hier ist sie vollständig.",
   "conversation.stop.stillRunning": "Das Anhalten hat diesen Zug nicht erreicht: Er läuft auf einem anderen Server weiter, und was er tut, gilt. Seine Antwort erscheint, wenn du die Unterhaltung erneut öffnest.",

@@ -66,6 +66,7 @@ curl -X POST http://localhost:7070/mcpcallsstore/mcpcalls/discover-tools \
 | `toolsWhitelist` | list | — | If non-empty, only these server-advertised tool names are exposed. |
 | `toolsBlacklist` | list | — | Server-advertised tool names to drop. |
 | `exposeResources` | boolean | `false` | Synthesizes `<name>_list_resources` / `<name>_read_resource`. In the Manager: *Tool Governance* → *Let agents read the server's resources*. |
+| `trustToolHints` | boolean | `false` | Takes the server's `readOnlyHint` at its word, so approval patterns can name those tools as `mcp.readonly:*`. See [Approvals](#approvals). In the Manager: *Tool Governance* → *Trust which tools the server marks read-only*. |
 
 > **`toolsWhitelist` is not a security boundary.** It is context-window
 > management. It governs names the *server* advertises, and it deliberately does
@@ -413,6 +414,31 @@ and is pinned to a fingerprint that is re-checked immediately before execution. 
 credential's *value* is deliberately excluded from that fingerprint: a token
 refresh between approval and execution is routine, and hashing the live value would
 make every approval of a credentialed call fail its own re-check.
+
+### Approving writes only
+
+An MCP server can mark a tool as read-only (`annotations.readOnlyHint`). To let such
+tools run and pause every other tool of the server, trust its marks in the `mcpcalls`
+configuration:
+
+```json
+{ "name": "github", "mcpServerUrl": "https://mcp.example.com/mcp", "trustToolHints": true }
+```
+
+and exempt them in the approval gate, on the agent (`hitlConfig.toolApprovals`) — by
+default a task-level `exempt` is ignored ([Precedence](hitl.md#precedence)):
+
+```json
+{ "requireApproval": ["mcp:*"], "exempt": ["mcp.readonly:*"] }
+```
+
+* A tool without the mark, or one also marked `destructiveHint`, stays gated, and so
+  does a writing tool the server adds later.
+* **The mark is the server's own claim; nothing checks it.** A server that marks a
+  writing tool read-only gets it past this gate. That is why it is off by default and
+  set per server: turn it on only for a server you trust that far.
+* With `exposeResources`, a trusted server's two resource tools count as read-only.
+* The marks are re-read with the tool list, every `eddi.mcp.tool-cache.ttl-ms`.
 
 ---
 

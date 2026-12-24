@@ -383,7 +383,7 @@ const EMPTY_CONFIGS: Record<string, object> = {
   // PropertySetterConfiguration
   propertysetter: { setOnActions: [] },
   // McpCallsConfiguration
-  mcpcalls: { transport: "http", timeoutMs: 30000, exposeResources: false, mcpCalls: [] },
+  mcpcalls: { transport: "http", timeoutMs: 30000, exposeResources: false, trustToolHints: false, mcpCalls: [] },
   // RagConfiguration
   rag: {
     embeddingProvider: "openai",

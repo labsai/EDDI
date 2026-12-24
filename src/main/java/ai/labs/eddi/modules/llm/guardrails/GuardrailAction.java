@@ -20,11 +20,14 @@ import java.util.Locale;
  * <li>{@code REPROMPT} — output only: the same model is asked again with a
  * corrective message, at most {@code maxRetries} times, then the answer is
  * blocked. On the input side it behaves as {@code BLOCK};</li>
- * <li>{@code WARN} — recorded (audit, metric, SSE) and nothing else.</li>
+ * <li>{@code WARN} — recorded (audit, metric, SSE) and nothing else;</li>
+ * <li>{@code REQUIRE_APPROVAL} — tool-call arguments only
+ * ({@link #parseToolCall}): the call pauses for a human whatever the agent's
+ * approval patterns say.</li>
  * </ul>
  */
 public enum GuardrailAction {
-    BLOCK, REDACT, REPROMPT, WARN;
+    BLOCK, REDACT, REPROMPT, WARN, REQUIRE_APPROVAL;
 
     private static final Logger LOGGER = Logger.getLogger(GuardrailAction.class);
     private static final int MAX_LOGGED_CHARS = 40;
@@ -33,8 +36,21 @@ public enum GuardrailAction {
      * Case-insensitive parse; {@code BLOCK} for null or blank, and {@code BLOCK}
      * with a WARN for an unknown value — an unknown action must fail safe, neither
      * open nor by throwing from configuration.
+     * <p>
+     * For the input, output and other text phases: {@code require_approval} is
+     * unknown there, since there is no call to pause.
      */
     public static GuardrailAction parse(String value) {
+        GuardrailAction action = parseToolCall(value);
+        if (action == REQUIRE_APPROVAL) {
+            LOGGER.warn("Guardrail action 'require_approval' only applies to toolCallGuardrails — treating it as 'block'");
+            return BLOCK;
+        }
+        return action;
+    }
+
+    /** As {@link #parse}, for {@code toolCallGuardrails}. */
+    public static GuardrailAction parseToolCall(String value) {
         if (value == null || value.isBlank()) {
             return BLOCK;
         }

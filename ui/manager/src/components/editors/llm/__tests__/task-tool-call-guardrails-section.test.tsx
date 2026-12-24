@@ -5,6 +5,7 @@ import { renderWithProviders } from "@eddi/app-kit/test/test-utils";
 import type { ReactElement } from "react";
 import { TaskToolCallGuardrailsSection } from "../task-tool-call-guardrails-section";
 import { pointerProblem, textToFields, toolPatternProblem } from "../tool-call-guardrails";
+import { actionsForPhase, outputGuardrailsBuffer } from "../guardrails";
 import type { LlmTask } from "@eddi/app-kit/components/editors/llm/types";
 
 function Harness({
@@ -106,6 +107,19 @@ describe("TaskToolCallGuardrailsSection", () => {
     expect(screen.queryByTestId("guardrail-on-exhausted")).toBeNull();
   });
 
+  it("offers require approval, says what it needs, and warns when a failed check would ask nobody", () => {
+    const spy = vi.fn();
+    show(<Harness initial={{ ...base, toolCallGuardrails: [{ type: "expression", tools: ["mcp:pay"] }] }} onChangeSpy={spy} />);
+    fireEvent.click(screen.getByTestId("tool-call-guardrail-edit-0"));
+    fireEvent.change(screen.getByTestId("guardrail-action"), { target: { value: "require_approval" } });
+    expect(last(spy).toolCallGuardrails).toEqual([{ type: "expression", tools: ["mcp:pay"], action: "require_approval" }]);
+    expect(screen.getByText(/waits for a human, even if tool approvals exempt it/)).toBeInTheDocument();
+    expect(screen.queryByTestId("guardrail-fail-open-approval-warning")).toBeNull();
+    fireEvent.change(screen.getByTestId("guardrail-fail-mode"), { target: { value: "open" } });
+    expect(screen.getByTestId("guardrail-fail-open-approval-warning")).toBeInTheDocument();
+    expect(screen.queryByTestId("guardrail-fail-open-warning")).toBeNull();
+  });
+
   it("starts a disclosure entry on redact and edits its label", () => {
     const spy = vi.fn();
     show(<Harness initial={base} onChangeSpy={spy} />);
@@ -150,6 +164,13 @@ describe("TaskToolCallGuardrailsSection", () => {
 });
 
 describe("tool-call guardrail helpers", () => {
+  it("offers require approval for tool calls only; elsewhere the engine blocks, so the answer is buffered", () => {
+    expect(actionsForPhase("tool_call")).toContain("require_approval");
+    expect(actionsForPhase("input")).not.toContain("require_approval");
+    expect(actionsForPhase("output")).not.toContain("require_approval");
+    expect(outputGuardrailsBuffer([{ type: "regex-filter", action: "require_approval" }])).toBe(true);
+  });
+
   it("validates pointers like the server", () => {
     expect(pointerProblem("")).toBe(false);
     expect(pointerProblem("/body")).toBe(false);
@@ -167,6 +188,7 @@ describe("tool-call guardrail helpers", () => {
     expect(toolPatternProblem("mcp:add_issue_comment")).toBe(false);
     expect(toolPatternProblem("builtin:*")).toBe(false);
     expect(toolPatternProblem("mcp.post:/x")).toBe(true);
+    expect(toolPatternProblem("mcp.readonly:*")).toBe(false);
     expect(toolPatternProblem("a".repeat(256))).toBe(false);
     expect(toolPatternProblem("a".repeat(257))).toBe(true);
   });
