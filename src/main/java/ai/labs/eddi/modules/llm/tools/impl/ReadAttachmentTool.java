@@ -25,6 +25,7 @@ import java.util.Set;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 
 /**
  * Built-in LLM tool for reading the current conversation's uploaded attachments
@@ -70,6 +71,12 @@ public class ReadAttachmentTool {
     /** Whether the agent has the document tools, which the card then names. */
     private boolean documentTools;
     private BooleanSupplier filesCanBeHandedOn = () -> false;
+    /**
+     * The entries whose numbers this tool last gave the model; {@code null} before
+     * the first. A number is resolved against these, because a part recorded or a
+     * file granted since then shifts the numbers of a new listing.
+     */
+    private volatile List<ConversationListing.Entry> shown;
 
     public ReadAttachmentTool(IAttachmentStore attachmentStore, AttachmentTextExtractor textExtractor,
             String conversationId) {
@@ -145,6 +152,7 @@ public class ReadAttachmentTool {
             return WITHHELD_UNKNOWN;
         }
         List<ConversationListing.Entry> entries = listing.apply(withheld.refs()).entries();
+        shown = entries;
         if (entries.isEmpty()) {
             return "No attachments are available in this conversation.";
         }
@@ -269,8 +277,10 @@ public class ReadAttachmentTool {
 
     /**
      * An exact storage reference, then a file name as the listing shows it (exact,
-     * then ignoring case), then the listing number. A name several files share is
-     * refused with their numbers, never answered with the first of them.
+     * then ignoring case), then the number in the listing the model was shown. A
+     * name several files share is refused with their numbers, never answered with
+     * the first of them; a number whose file is gone is refused, never answered
+     * with the file that has the number now.
      */
     private Lookup resolve(String nameOrRef, Set<String> withheldRefs) {
         if (nameOrRef == null || nameOrRef.isBlank()) {
@@ -297,7 +307,8 @@ public class ReadAttachmentTool {
         }
         // The number listAttachments shows; a recorded part's number reads its file.
         if (wanted.length() <= 9 && wanted.chars().allMatch(Character::isDigit)) {
-            List<ConversationListing.Entry> entries = listing.apply(withheldRefs).entries();
+            List<ConversationListing.Entry> listed = shown;
+            List<ConversationListing.Entry> entries = listed != null ? listed : listing.apply(withheldRefs).entries();
             int n = Integer.parseInt(wanted);
             if (n >= 1 && n <= entries.size()) {
                 String root = entries.get(n - 1).rootRef();
@@ -306,6 +317,7 @@ public class ReadAttachmentTool {
                         return new Lookup(a, null);
                     }
                 }
+                return new Lookup(null, "Number " + n + " of the list is no longer available. Call listAttachments again and use its numbers.");
             }
         }
         return new Lookup(null, null);
@@ -313,12 +325,18 @@ public class ReadAttachmentTool {
 
     /**
      * The refusal for a name several files share. A number that is itself a file
-     * name is not offered: the name would win over it.
+     * name is not offered: the name would win over it. The numbers are those of the
+     * listing already shown when it has all of the files, so that both answers
+     * agree.
      */
     private String ambiguity(String wanted, List<Attachment> named, Set<String> withheldRefs) {
-        ConversationListing listed = listing.apply(withheldRefs);
-        List<ConversationListing.Entry> entries = listed.entries();
-        List<String> displayNames = listed.displayNames();
+        List<ConversationListing.Entry> entries = shown;
+        if (entries == null || !entries.stream().map(ConversationListing.Entry::rootRef).collect(Collectors.toSet())
+                .containsAll(named.stream().map(Attachment::storageRef).toList())) {
+            entries = listing.apply(withheldRefs).entries();
+            shown = entries;
+        }
+        List<String> displayNames = entries.stream().map(ConversationListing.Entry::displayName).toList();
         List<String> candidates = new ArrayList<>();
         for (int i = 0; i < entries.size(); i++) {
             ConversationListing.Entry entry = entries.get(i);

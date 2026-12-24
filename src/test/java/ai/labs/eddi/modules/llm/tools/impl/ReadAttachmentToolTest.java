@@ -86,6 +86,51 @@ class ReadAttachmentToolTest {
     }
 
     @Test
+    void aNumberMeansTheFileItStoodForInTheListingShown_whateverWasAddedSince() throws Exception {
+        Attachment notes = att("r1", "notes.txt", "text/plain", 12);
+        when(store.listAccessible(CONV)).thenReturn(List.of(notes));
+        when(store.load("r1", CONV)).thenReturn("the notes".getBytes(StandardCharsets.UTF_8));
+        when(store.load("r2", CONV)).thenReturn("the agenda".getBytes(StandardCharsets.UTF_8));
+        assertTrue(tool.listAttachments().contains("1. notes.txt"));
+
+        // Sorts before the listed file, so a new listing would give it number 1.
+        when(store.listAccessible(CONV)).thenReturn(List.of(notes, att("r2", "agenda.txt", "text/plain", 10)));
+
+        assertTrue(tool.readAttachment("1", 0).contains("the notes"));
+        assertTrue(tool.listAttachments().contains("1. agenda.txt"));
+        assertTrue(tool.readAttachment("1", 0).contains("the agenda"));
+    }
+
+    @Test
+    void aNumberWhoseFileIsGone_isRefused_notAnsweredWithTheNextFile() throws Exception {
+        Attachment notes = att("r1", "notes.txt", "text/plain", 12);
+        when(store.listAccessible(CONV)).thenReturn(List.of(att("r2", "agenda.txt", "text/plain", 10), notes));
+        when(store.load("r1", CONV)).thenReturn("the notes".getBytes(StandardCharsets.UTF_8));
+        tool.listAttachments();
+
+        when(store.listAccessible(CONV)).thenReturn(List.of(notes));
+
+        String refused = tool.readAttachment("1", 0);
+        assertTrue(refused.contains("Number 1 of the list is no longer available"), refused);
+        assertTrue(tool.readAttachment("2", 0).contains("the notes"));
+    }
+
+    @Test
+    void anAmbiguousName_isRefusedWithTheNumbersAlreadyShown() throws Exception {
+        Attachment first = att("r1", "notes.txt", "text/plain", 5);
+        Attachment second = att("r2", "notes.txt", "text/plain", 12);
+        when(store.listAccessible(CONV)).thenReturn(List.of(first, second));
+        when(store.load("r1", CONV)).thenReturn("first".getBytes(StandardCharsets.UTF_8));
+        tool.listAttachments();
+        when(store.listAccessible(CONV)).thenReturn(List.of(att("r3", "agenda.txt", "text/plain", 9), first, second));
+
+        String refused = tool.readAttachment("notes.txt", 0);
+
+        assertTrue(refused.contains("1: text/plain, 5 bytes"), refused);
+        assertTrue(tool.readAttachment("1", 0).contains("first"));
+    }
+
+    @Test
     void aFileNameIsMatchedAsTheListingShowsIt_withoutSurroundingWhiteSpace() throws Exception {
         when(store.listAccessible(CONV)).thenReturn(List.of(att("r1", "notes.txt ", "text/plain", 12)));
         when(store.load("r1", CONV)).thenReturn("the notes".getBytes(StandardCharsets.UTF_8));
