@@ -37,6 +37,19 @@
     "signedIn": "Signed in",
     "initFailedBodyWorkforce": "Workforce could not complete sign-in. The login service may be unreachable or your session may have been rejected."
   },
+  "changeNote": {
+    "labelOptional": "Reason for this change (optional)",
+    "labelRequired": "Reason for this change (required)",
+    "placeholder": "For example: lower the temperature for the support bot",
+    "hint": "Kept in the change history with your name. Do not enter passwords or keys.",
+    "missing": "Say why you are making this change before saving.",
+    "tooLong": "The reason can be at most {{max}} characters long.",
+    "cancelled": "This change was not made: this deployment asks for a reason with every change.",
+    "promptTitle": "Why are you making this change?",
+    "promptText": "This deployment records a reason with every configuration change.",
+    "promptConfirm": "Continue",
+    "refusedCredential": "That reason looks like it contains a password or key. Describe the change without it."
+  },
   "nav": {
     "modeManager": "Manager",
     "modeWorkforce": "Workforce",
@@ -564,6 +577,53 @@
     "rerunOnlyLast": "Only the last turn can be rerun."
   },
   "groups": {
+    "hitlCadence": {
+      "title": "Standing team: scheduled runs",
+      "hint": "Only for a team that works through a backlog on a schedule.",
+      "paused": "Paused runs that may wait while new ones start",
+      "pausedHelp": "0 (default): a run waiting for a person holds up every later run of this team. With a higher number the waiting run is set aside and the next run takes the remaining tasks. Every run set aside can still continue and cost money.",
+      "pausedRange": "A whole number from 0 to {{max}}.",
+      "keep": "A stopped run keeps the tasks it finished",
+      "keepHelp": "Off (default): when a run is cancelled, times out or fails, all its tasks go back to the backlog. On: tasks that passed verification stay done and only the rest go back. Tasks a person approved stay done too if “Approval counts as done for the backlog” is on. If a person rejects a whole phase, everything goes back either way.",
+      "sumPaused": "Paused runs set aside",
+      "sumKeep": "Stopped run keeps finished tasks",
+      "yes": "Yes"
+    },
+    "negotiationConfig": {
+      "title": "Custom negotiation limits",
+      "custom": "In a negotiation every concession is written to a ledger that later turns read. These limits bound how much is written and read; the oldest entries are kept, and what no longer fits is counted.",
+      "defaults": "The ledger always has limits. Without your own they are {{perMove}} concessions per turn, {{ledger}} in total, and the newest {{rendered}} shown to each turn.",
+      "perMove": "Concessions one turn may record",
+      "ledger": "Concessions kept in total",
+      "rendered": "Newest concessions each turn reads",
+      "def": "(default {{n}}, at most {{max}})",
+      "atLeast": "At least 1, or leave it empty for the default.",
+      "atMost": "At most {{max}}.",
+      "summary": "Negotiation limits",
+      "summaryValue": "{{perMove}}/turn, {{ledger}} in total, {{rendered}} read per turn"
+    },
+    "groupTargets": {
+      "incomplete": "Not every team is listed. Type the id of a team that is missing.",
+      "choose": "Choose a team…",
+      "team": "Team",
+      "title": "Start another team's discussion",
+      "hint": "Members may pass a question to one of these teams. That team discusses it on its own budget and sends its answer back.",
+      "needs": "Each member agent also needs built-in tools switched on, with delegate_to_group among them, and the person in the conversation must be allowed to use the other team.",
+      "off": "Has no effect yet: switch on Dynamic Agents and Allow Delegation first, under “Edit name, members and settings”.",
+      "none": "No team listed, so members cannot start another team's discussion.",
+      "label": "Teams members may start",
+      "add": "Add a team…",
+      "noMore": "No other team to add",
+      "remove": "Remove {{name}}",
+      "unknown": "Not among the teams you can see",
+      "self": "This is the team itself: members cannot start it from inside its own discussion.",
+      "loading": "Loading teams…",
+      "error": "The list of teams could not be loaded.",
+      "forbidden": "You are not allowed to list teams, so none can be added here.",
+      "limit": "At most {{max}} teams.",
+      "wait": "Members wait up to {{wait}} seconds for the other team, but their own turn ends after {{turn}} seconds. Set the delegation timeout below the turn timeout, or the answer comes too late.",
+      "summary": "May start teams"
+    },
     "attachmentConfig": {
       "title": "Members may share files",
       "hint": "Offers members the shareWithGroup tool, which hands a file of their own conversation to the discussion. Each member agent must also allow handing files to delegates in its Documents section. A file is refused while the group has a HUMAN member who is not its owner.",
@@ -572,6 +632,8 @@
       "summary": "max {{n}} files/discussion"
     },
     "documentSplit": {
+      "retry": "Retry a failed chapter on another member",
+      "retryHint": "On by default: a chapter that fails is tried once more by the next member. Off: it goes straight to the failure rule above.",
       "title": "Split a document across the team",
       "hint": "Files one task per chapter of the PDF the discussion is started with, in document order, with no planning turn. Runs at the PLAN or EXECUTE phase, with exactly one stored PDF attached.",
       "instruction": "Instruction per chapter",
@@ -1216,6 +1278,7 @@
     "message": "Your team setup, including any prompts and API keys you entered, has not been created yet and will be lost."
   },
   "grantRequired": {
+    "loadFailed": "The vault key question could not be loaded, so the deployment was cancelled. Reload the page and try again.",
     "title": "This agent is not granted its vault keys",
     "titleRefused": "Deployment refused: vault key not granted",
     "copied": "Request copied — send it to an administrator",

@@ -39,6 +39,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.same;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
@@ -62,13 +63,14 @@ class RagSourceScopeChangeCleanupTest {
     private RecordingEmbeddingStore chunks;
     private IRagStore ragStore;
     private RagSourceIngestionService service;
+    private EmbeddingStoreFactory storeFactory;
 
     @BeforeEach
     void setUp() throws Exception {
         // A spy, so a test can make forgetting the content fail.
         stateStore = spy(new InMemoryIngestionStateStore());
         chunks = new RecordingEmbeddingStore();
-        var storeFactory = mock(EmbeddingStoreFactory.class);
+        storeFactory = mock(EmbeddingStoreFactory.class);
         when(storeFactory.getOrCreate(anyString(), any(RagConfiguration.class), any())).thenReturn(chunks);
         when(storeFactory.getOrCreateForIngestion(anyString(), any(RagConfiguration.class), any())).thenReturn(chunks);
         var connector = mock(SourceConnector.class);

@@ -1208,7 +1208,51 @@
     "switchToLatest": "Cambiar a la más reciente",
     "mcpServerUrlHint": "La dirección del servidor MCP, que empieza por http:// o https://. Sin ella no se puede crear una configuración MCP.",
     "oldVersionReadOnly": "Una versión anterior no se puede cambiar: cambie a la más reciente para editar.",
-    "newerVersionWhileEditing": "Mientras tanto se guardó una versión más reciente, así que estos cambios no se pueden guardar sobre ella: descártelos para cambiar a la más reciente."
+    "newerVersionWhileEditing": "Mientras tanto se guardó una versión más reciente, así que estos cambios no se pueden guardar sobre ella: descártelos para cambiar a la más reciente.",
+    "ragOwnerOnly": "Solo yo puedo obtener respuestas de ella",
+    "ragOwnerOnlyHint": "Necesario para leer tu propio OneDrive. No se puede cambiar después."
+  },
+  "changeHistory": {
+    "title": "Historial de cambios",
+    "subtitle": "Quién cambió esto, cuándo y por qué",
+    "forbidden": "No tiene acceso al historial de cambios.",
+    "unavailable": "Este servidor {{productName}} no ofrece un historial de cambios.",
+    "loadError": "No se pudo cargar el historial de cambios.",
+    "empty": "No hay cambios registrados. {{productName}} registra los cambios desde la versión 6.8 del servidor; las versiones escritas antes no tienen entrada.",
+    "redacted": "Los motivos y los detalles se muestran a quienes pueden editar este elemento.",
+    "showOlder": "Mostrar cambios anteriores",
+    "startsLate": "Las versiones anteriores a v{{version}} no tienen entrada: se escribieron antes de que {{productName}} registrara los cambios.",
+    "openVersion": "Abrir la versión {{version}}",
+    "shown": "Se muestra ahora",
+    "noReason": "Sin motivo indicado",
+    "client": "Hecho con: {{client}}",
+    "restoredFrom": "Restaura v{{version}}",
+    "compatible": "Marcada como compatible con las conversaciones existentes",
+    "actor": {
+      "system": "El propio {{productName}}",
+      "anonymous": "Anónimo (el inicio de sesión estaba desactivado)",
+      "unknown": "Persona desconocida"
+    },
+    "kind": {
+      "CREATE": "Creado",
+      "UPDATE": "Modificado",
+      "DELETE": "Eliminado",
+      "DELETE_PERMANENT": "Eliminado definitivamente",
+      "RENAME": "Renombrado",
+      "SHARING": "Uso compartido modificado",
+      "IMPORT": "Importado",
+      "SYNC": "Sincronizado",
+      "ROLLBACK": "Deshecho"
+    },
+    "origin": {
+      "API": "API",
+      "MCP": "Herramienta MCP",
+      "CASCADE": "Cascada del agente",
+      "IMPORT": "Importación",
+      "SYNC": "Sincronización",
+      "AGENT": "Agente",
+      "SYSTEM": "Sistema"
+    }
   },
   "editor": {
     "compare": "Comparar",
@@ -2509,6 +2553,23 @@
     "grantHostsConflictReload": "Empezar de nuevo desde los hosts actuales"
   },
   "audit": {
+    "checkpoints": {
+      "title": "Puntos de control firmados",
+      "on": "Activado",
+      "off": "Desactivado",
+      "loadError": "No se pudo cargar el estado de los puntos de control.",
+      "offHint": "No se escriben nuevos puntos de control. Con ellos, cualquiera que tenga la clave pública puede comprobar que las entradas del registro cubiertas por un punto de control no se han eliminado ni sustituido. Esto no demuestra lo que dice una entrada, y la eliminación de los puntos de control más recientes solo se detecta si guarda una copia de ellos fuera de esta instalación. Un operador los activa con {{property}}.",
+      "latest": "Último punto de control: #{{number}}, {{time}}. Entradas cubiertas: {{entries}}.",
+      "none": "Todavía no se ha escrito ningún punto de control.",
+      "interval": "Intervalo: {{interval}}. Se escribe un punto de control cuando hay entradas nuevas.",
+      "notPublished": "No publicados: los puntos de control solo existen en la base de datos de este despliegue, por lo que eliminar los más recientes pasaría desapercibido.",
+      "sinkProblem": "La publicación falló el {{time}}: {{problem}}",
+      "sinkNothing": "Todavía no se ha entregado nada",
+      "sinkBehind": "Entregado hasta el #{{number}}; el más reciente es el #{{newest}}",
+      "sinkOk": "Funciona. #{{number}} entregado el {{time}}",
+      "sinkLog": "Registro",
+      "sinkWebhook": "Webhook"
+    },
     "title": "Registro de auditoría",
     "description": "Explore el registro de auditoría inmutable para cumplimiento y depuración.",
     "byConversation": "Por conversación",
@@ -2951,7 +3012,8 @@
         "more": "Mostrar más carpetas",
         "expand": "Mostrar las subcarpetas de {{folder}}",
         "included": "Se lee",
-        "isExcluded": "Omitida"
+        "isExcluded": "Omitida",
+        "pathHint": "La ruta se lee desde la raíz, un nombre de carpeta por nivel. Se omite todo el contenido de una carpeta excluida, incluso dentro de una carpeta que se lee."
       },
       "driveFormats": "Formatos",
       "driveFormatsHint": "Separados por comas. Vacío lee todos: {{formats}}",
@@ -3038,7 +3100,10 @@
       "resetCursorDone": "La próxima ejecución vuelve a listar la biblioteca. Un archivo eliminado entretanto solo se quita cuando una ejecución ha listado toda la biblioteca de una vez y el archivo ha faltado durante el número de ejecuciones configurado.",
       "resetCursorTitle": "¿Listar toda la biblioteca en la próxima ejecución?",
       "resetCursorDescription": "Las ejecuciones normalmente solo leen lo que cambió. Úselo si el flujo de cambios pudo omitir algo: la próxima ejecución vuelve a leer cada archivo y solo vuelve a incrustar lo que cambió. Un archivo eliminado solo se quita cuando una ejecución ha listado toda la biblioteca de una vez (una ejecución detenida por su límite de archivos no lo ha hecho) y el archivo ha faltado durante el número de ejecuciones configurado.",
-      "resetCursorConfirm": "Restablecer"
+      "resetCursorConfirm": "Restablecer",
+      "ownDrive": "Mi OneDrive",
+      "ownDriveHint": "Leer tu propio OneDrive en lugar de una biblioteca de SharePoint",
+      "ownDriveConnectionHint": "Una conexión por usuario con Files.Read a la que has vinculado tu cuenta"
     },
     "media": {
       "title": "Medios",
@@ -3264,7 +3329,8 @@
     "reembedProvider": "el proveedor de embeddings",
     "reembedModel": "el modelo de embeddings",
     "reembedDimension": "la dimensión del vector",
-    "reembedChunking": "la configuración de fragmentos"
+    "reembedChunking": "la configuración de fragmentos",
+    "ownerOnly": "Personal: solo su propietario obtiene respuestas de ella, y nunca en una conversación de grupo."
   },
   "onboarding": {
     "welcome": {
@@ -5263,6 +5329,13 @@
     }
   },
   "groupWorkspace": {
+    "parkedRuns": {
+      "title": "Ejecuciones apartadas, a la espera de una persona",
+      "hint": "Mientras tanto empiezan otras ejecuciones. Cada una de estas conserva sus tareas hasta que alguien decida.",
+      "since": "desde {{date}}",
+      "tasks": "Tareas: {{names}}",
+      "open": "Abrir el debate"
+    },
     "addCadence": "Añadir cadencia",
     "addTask": "Añadir tarea",
     "backToGroup": "Volver al grupo",

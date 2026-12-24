@@ -191,6 +191,13 @@ class ReservedPrincipalsTest {
             Map.entry("recovered:", "inbound ledger note of the stranded-turn sweep"),
             Map.entry("delete:", "per-request de-duplication key of a resource delete (ConfigChangeRecorder), never a principal"),
             Map.entry("p:", "in-memory route step into a named property (ArtifactSchemaComplexity's recursion check)"),
+            Map.entry("m365-scope:",
+                    "hash of the folders a Microsoft 365 source reads (Microsoft365FolderScope.signature), a change marker, never a principal"),
+            Map.entry("exclude-id:", "hash input naming an excluded folder by id (Microsoft365FolderScope), never a principal"),
+            Map.entry("id:", "comparison key of a source's folder given by id (IngestionSource), never a principal"),
+            Map.entry("path:", "comparison key of a source's folder given by path (IngestionSource), never a principal"),
+            Map.entry("account:",
+                    "ingestion state-store key of the account a source reads as (IngestionPipeline), names a source, never a principal"),
             Map.entry("drive-scope:", "hash of what a Google Drive source reads (DriveScope.signature), a change marker, never a principal"));
 
     @Test

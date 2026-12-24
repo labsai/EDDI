@@ -21,6 +21,7 @@ import ai.labs.eddi.engine.memory.descriptor.IConversationDescriptorStore;
 import ai.labs.eddi.engine.memory.descriptor.model.ConversationDescriptor;
 import ai.labs.eddi.engine.org.OrgBound;
 import ai.labs.eddi.engine.security.ConversationAccessGuard;
+import ai.labs.eddi.engine.security.RequestBodyLimitGuard;
 import ai.labs.eddi.modules.llm.impl.DocumentUploadPolicy;
 import ai.labs.eddi.modules.llm.tools.impl.AttachmentTextExtractor;
 import ai.labs.eddi.modules.llm.tools.impl.AttachmentTextExtractor.AttachmentExtractionException;
@@ -150,6 +151,18 @@ public class RestAttachmentUpload {
     @Inject
     ErasureGuard erasureGuard;
 
+    /**
+     * What the HTTP layer lets through, for {@link #getAttachmentLimits};
+     * {@code null} (direct construction): the configured limits are reported as
+     * they are.
+     */
+    @Inject
+    RequestBodyLimitGuard bodyLimitGuard;
+
+    /** {@code eddi.attachments.max-per-turn}; not positive: no cap. */
+    @ConfigProperty(name = "eddi.attachments.max-per-turn", defaultValue = "5")
+    int maxPerTurn = 5;
+
     @Inject
     public RestAttachmentUpload(IAttachmentStore attachmentStore,
             ConversationAccessGuard conversationAccessGuard,
@@ -216,6 +229,56 @@ public class RestAttachmentUpload {
                     sanitize(conversationId), e.getMessage());
             throw new ForbiddenException("Access denied: unable to verify conversation");
         }
+    }
+
+    /**
+     * What a client may attach on this server, for a file picker to check before it
+     * sends anything. Sizes are those an upload can really have: capped by the HTTP
+     * layer's body limit when that is lower than the configured one.
+     *
+     * @param maxSizeBytes
+     *            the largest ordinary file
+     * @param maxPerTurn
+     *            how many files one message forwards; {@code 0}: no cap
+     * @param largeMaxSizeBytes
+     *            the largest file of a {@code largeMimeTypes} type; {@code 0} when
+     *            large uploads are off or the HTTP layer cannot carry one
+     * @param largeMimeTypes
+     *            the types a large or fetched file may have; empty when large
+     *            uploads are off
+     * @param urlUploads
+     *            whether {@code POST .../attachments/from-url} is available
+     * @param maxJsonBodyBytes
+     *            the largest request body an endpoint that takes files inline,
+     *            base64-encoded in JSON, accepts (a group discussion's start);
+     *            {@code 0} when unknown
+     */
+    public record AttachmentLimits(long maxSizeBytes, int maxPerTurn, long largeMaxSizeBytes, List<String> largeMimeTypes,
+            boolean urlUploads, long maxJsonBodyBytes) {
+    }
+
+    @GET
+    @Path("/attachment-limits")
+    @Produces(MediaType.APPLICATION_JSON)
+    @Operation(
+               operationId = "getAttachmentLimits",
+               summary = "What may be attached to a conversation",
+               description = "The upload limits of this server, the same for every conversation: the largest ordinary file, the "
+                       + "files one message forwards (0: no cap), the largest file and the types of a large upload (0 and none when "
+                       + "large uploads are off), whether a document can be attached by URL and the largest request body an endpoint "
+                       + "taking files inline accepts. Quotas are not included.")
+    @APIResponse(responseCode = "200", description = "The limits.")
+    public AttachmentLimits getAttachmentLimits() {
+        long ordinary = reachable(maxUploadBytes, false);
+        boolean largeOn = largeUploadsOn();
+        long large = largeOn ? reachable(largeUploads.maxSizeBytes(), true) : 0;
+        return new AttachmentLimits(ordinary, Math.max(0, maxPerTurn), large > ordinary ? large : 0,
+                largeOn ? largeUploads.mimeTypes() : List.of(), largeOn && urlFetcher != null,
+                bodyLimitGuard == null ? 0 : bodyLimitGuard.effectiveLimit());
+    }
+
+    private long reachable(long configuredBytes, boolean large) {
+        return bodyLimitGuard == null ? Math.max(0, configuredBytes) : bodyLimitGuard.reachableUploadBytes(configuredBytes, large);
     }
 
     @POST

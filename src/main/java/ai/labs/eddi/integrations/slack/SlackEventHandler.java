@@ -1816,6 +1816,11 @@ public class SlackEventHandler {
             if (listener.isExpandedMode()) {
                 registerAgentThreadMappings(listener, resolved, channelId);
             }
+        } catch (IGroupConversationService.GroupEmailGateLostException e) {
+            // For good, unlike the refusals below: "reply again" would never help.
+            LOGGER.warnf("Group discussion %s in channel %s refused: it lost its email approval gate", sanitize(groupConversationId),
+                    sanitize(channelId));
+            postMessage(channelId, threadTs, "⚠️ " + IGroupConversationService.GroupEmailGateLostException.MESSAGE, botToken);
         } catch (IGroupConversationService.GroupDiscussionException e) {
             LOGGER.infof("Group discussion %s in channel %s cannot be continued now: %s", sanitize(groupConversationId),
                     sanitize(channelId), sanitize(e.getMessage()));

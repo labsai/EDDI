@@ -983,14 +983,29 @@ everything the one before it does.
   it fails); rule-driven calls are refused as anywhere else. A cadence added by mail
   therefore runs as a discussion without tools. To let it work with tools, delete it and have a person add it again. An
   action a phase runs on a result a person approved (`onApproved`) still runs.
+  **Cadences and discussions from before this rule have no gate.** The upgrade does not add one: a cadence a mail added
+  on an older version keeps running with tools and without approval, and so does a follow-up to, or a continuation of, a
+  discussion it started. Version 6.7.1 and earlier do not record that a mail was involved, so EDDI cannot find them for you.
+  After the upgrade, go through the cadences of every team that mail can reach. Delete each one that a mail added, or
+  whose author you cannot establish, and have a person add it again if it is still wanted. Close the discussions those
+  cadences started; cancel a paused one first.
   **While servers are updated one by one,** a server from before this rule still fires such a cadence without the gate:
   the stored gate is unknown to it. Switch cadences added by mail off until every server runs the new version, and before
-  going back to an older one. An older server also refuses to resume, continue or follow up a discussion the new version
-  has saved, gated or not, because it would drop what it does not know. Nothing is lost: a server on the new version
-  still serves it, so finish the upgrade, or keep one new server for those discussions.
-  **Cost of a follow-up that runs out of time:** the group waits a few seconds for the rejected call's turn to end. What
-  that turn spends after the wait is in the member conversation, but not in the discussion's cost or the team budget; the
-  server logs that the turn did not finish in time.
+  going back to an older one. A server on 6.3.0 or later refuses to resume a paused discussion that carries the gate: finish
+  it on an updated server. Releases 6.3.0 to 6.7.1 also refuse to resume one without the gate that this version saved. **Do not continue such a discussion or follow up with a member on version 6.7.1 or
+  earlier, or on a build of `main` from before the version check (#1704):** those do not check, run the members without
+  the gate and store the discussion without it. A server with this rule recognises a discussion that 6.3.0 or later
+  stored that way and refuses it for good: approving, rejecting, answering a human turn, continuing and following up all fail and say why.
+  Its transcript stays readable. Cancel it if it is still paused, and start a new discussion. A pause with a timeout is cancelled when the
+  timeout fires, whatever its policy; one whose timeout an older server armed without naming the pause waits for the
+  timeout to be armed again. **Never go back to 6.2 or earlier while such discussions exist:** those versions also resume
+  them ungated and drop the version, so a later upgrade cannot recognise them. Delete them first. **If you ran a build of
+  `main` from between #1773 and the version that refuses these discussions:** it stored every discussion alike, gated or
+  not. One that lost its gate after that cannot be recognised and goes on without it, unless an updated server had
+  resumed, continued or followed it up while it still had the gate.
+  **Cost of a follow-up that runs out of time:** the group waits a few seconds for the rejected call's turn to end. If
+  it has not ended by then, nothing that turn spent reaches the discussion's stored cost or the team budget, only the
+  member conversation; the server logs that the turn did not finish in time.
 
 ### Waiting before the agent runs
 
@@ -1681,7 +1696,8 @@ the ledger is used, whether or not send-out is enabled: `idx_email_ledger_thread
 requester). One that an earlier version already built is left as it is. The build itself does not block mail
 processing on a large ledger, and nodes of this version issue no other DDL while it runs (they create only what is
 missing). Until an index exists, the query it serves scans. A failed build is retried after 30 seconds, 2 minutes and
-10 minutes, then logged as a WARN and tried again on the next restart; an index an interrupted build left invalid is
+10 minutes, then logged as a WARN and retried after 30 minutes and ever more slowly, at least every 6 hours, until it
+succeeds or the node stops; an index an interrupted build left invalid is
 dropped and rebuilt. To build them ahead of an upgrade instead, first add the columns they need, while no index build is
 running (each statement takes a brief table lock, even for a column that exists):
 

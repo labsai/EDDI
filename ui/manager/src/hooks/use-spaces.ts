@@ -6,6 +6,7 @@ import {
   getWorkspaceInfo,
   principalOf,
   WORKSPACES_UNAVAILABLE,
+  type ChangeNoteRules,
   type SpaceInfo,
   type WorkspaceInfo,
 } from "@/lib/api/workspaces";
@@ -199,6 +200,8 @@ export interface UseSpacesResult {
    * does — you create in the folder you are looking at.
    */
   createSpace: SpaceInfo | null;
+  /** The deployment's rules for change reasons; undefined while unknown. */
+  changeNotes: ChangeNoteRules | undefined;
 }
 
 /**
@@ -310,5 +313,6 @@ export function useSpaces(): UseSpacesResult {
     ownership: narrowingApplies ? storedOwnership : "",
     setOwnership,
     createSpace,
+    changeNotes: info.changeNotes,
   };
 }

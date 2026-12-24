@@ -5,6 +5,12 @@ import { renderWithProviders } from "@eddi/app-kit/test/test-utils";
 import { HandoffConfigSection } from "@eddi/app-kit/components/groups/handoff-config-section";
 import { handoffProblems, type GroupHandoffConfig } from "@eddi/app-kit/lib/api/team-handoffs";
 
+// The team list is refused here, so a target is typed by id; choosing one by
+// name is covered in group-target-picker.test.tsx.
+vi.mock("@eddi/app-kit/hooks/use-group-options", () => ({
+  useGroupOptions: () => ({ data: undefined, isLoading: false, isError: true, error: null, refetch: vi.fn() }),
+}));
+
 /** Controlled harness: the section is a pure view of `value`. */
 function Harness({ initial, spy }: { initial: GroupHandoffConfig | null; spy: (next: GroupHandoffConfig | null) => void }) {
   const [value, setValue] = useState<GroupHandoffConfig | null>(initial);

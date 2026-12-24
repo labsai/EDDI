@@ -1,6 +1,7 @@
 import { api } from "../api-client";
 import type { AgentDescriptor } from "./agents";
 import { getDescriptorVersions } from "./descriptors";
+import { changeHeaders, type ChangeInfo } from "./change-note";
 import { seg } from "./path-segment";
 
 export { type AgentDescriptor as WorkflowDescriptor };
@@ -54,11 +55,13 @@ export function getWorkflowCurrentVersion(id: string): Promise<number> {
 export function updateWorkflow(
   id: string,
   version: number,
-  config: WorkflowConfiguration
+  config: WorkflowConfiguration,
+  change?: ChangeInfo
 ): Promise<{ location: string }> {
   return api.put(
     `/workflowstore/workflows/${seg(id)}?version=${version}`,
-    config
+    config,
+    changeHeaders(change)
   );
 }
 

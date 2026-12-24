@@ -201,6 +201,24 @@ class DatastoreParityTest extends MongoTestBase {
         assertEquals(List.of(newer, older, missing), page.stream().map(IResourceStore.IResourceId::getId).toList(), backend);
     }
 
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("resourceStorages")
+    @DisplayName("history removal of a resource that stays: the current version is not touched")
+    void historyIsRemovedOnItsOwn(String backend, Supplier<IResourceStorage<Map<String, Object>>> factory) throws Exception {
+        var storage = factory.get();
+        var store = new HistorizedResourceStore<>(storage);
+        String id = store.create(new HashMap<>(Map.of("name", "first"))).getId();
+        store.update(id, 1, new HashMap<>(Map.of("name", "second")));
+
+        storage.removeHistory(id);
+
+        assertNull(storage.readHistoryLatest(id), backend);
+        assertEquals(2, storage.getCurrentVersion(id), backend);
+        for (String unknown : FOREIGN_OR_MALFORMED_IDS) {
+            storage.removeHistory(unknown);
+        }
+    }
+
     private static String store(IResourceStorage<Map<String, Object>> storage, Map<String, Object> content) throws Exception {
         var resource = storage.newResource(new HashMap<>(content));
         storage.store(resource);

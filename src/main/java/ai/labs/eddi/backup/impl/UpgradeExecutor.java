@@ -52,6 +52,8 @@ import ai.labs.eddi.configs.rag.IRagStore;
 import ai.labs.eddi.configs.rag.IRestRagStore;
 import ai.labs.eddi.configs.rag.model.KnowledgeBaseStorage;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
+import ai.labs.eddi.configs.rag.rest.RestRagStore;
+import ai.labs.eddi.configs.rag.rest.KnowledgeBaseOwnerGuard;
 import ai.labs.eddi.configs.rag.rest.KnowledgeBaseStorageGuard;
 import ai.labs.eddi.configs.rules.ExistingRuleSetWrite;
 import ai.labs.eddi.configs.rules.IRuleSetStore;
@@ -180,6 +182,17 @@ public class UpgradeExecutor {
      * the container, where it is skipped.
      */
     private SourceConnectionAccess sourceConnectionAccess;
+
+    /**
+     * Gives a created knowledge base with audience {@code OWNER} to the caller.
+     * Without the container it has no owner, so nobody can read it.
+     */
+    private KnowledgeBaseOwnerGuard ownerGuard = new KnowledgeBaseOwnerGuard();
+
+    @Inject
+    void useOwnerGuard(KnowledgeBaseOwnerGuard guard) {
+        this.ownerGuard = guard;
+    }
 
     @Inject
     void useSourceConnectionAccess(SourceConnectionAccess access) {
@@ -1378,9 +1391,11 @@ public class UpgradeExecutor {
                 // could keep the legacy "name" layout and name another knowledge base's
                 // collection, whose search then runs without an isolation filter.
                 applyStorageRulesToNewRag(rag);
+                ownerGuard.adopt(rag);
                 // The ceiling the import and the update path apply: stored unchanged, a
                 // source from before it would keep a value its next save refuses.
                 RestImportService.clampImportedPageCaps(rag);
+                RestRagStore.replaceUnusableSourceIds(rag);
                 if (sourceConnectionAccess != null) {
                     // A source naming a connection the caller may not use would copy that
                     // account's files on its schedule. Recorded as this resource failing,
@@ -1507,7 +1522,15 @@ public class UpgradeExecutor {
                     IRagStore.class,
                     // Clamped first, as the import's merge does: an archive from before
                     // the maxBytesPerPage ceiling would otherwise fail the REST validation.
-                    (id, version, config) -> RestImportService.updateRagClamped(getStore(IRestRagStore.class), id, version, config),
+                    // Whose the target is does not come from the source instance.
+                    (id, version, config) -> {
+                        config.setOwner(null);
+                        IRestRagStore ragStore = getStore(IRestRagStore.class);
+                        if (ragStore instanceof RestRagStore local) {
+                            local.keepPersonalSettings(id, version, config);
+                        }
+                        return RestImportService.updateRagClamped(ragStore, id, version, config);
+                    },
                     IRestRagStore.resourceURI,
                     IRestRagStore.versionQueryParam);
             // Loud, not silent: a type registered in WorkflowExtensions but missing
@@ -1783,6 +1806,7 @@ public class UpgradeExecutor {
                 ref.repointTo(created);
             }
             WorkflowReferenceAccess.requireAccessToReferences(resourceAccessGuard, preview, repointed);
+            ownerGuard.requireMayBind(preview, repointed);
             // Every extension's authoring policies too, before the first is created: a
             // refusal of the third (a restricted LLM config, say) once the first two were
             // written left those two behind, unreferenced, on every retry. The checks
