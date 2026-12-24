@@ -514,6 +514,16 @@ export interface GroupHitlConfig {
    * not count. Absent = false.
    */
   approvalCompletesBacklogTask?: boolean;
+  /**
+   * Standing teams: how many paused cadence runs may be set aside while new ones
+   * start (0 to 10). Absent = 0: a paused run holds the whole team.
+   */
+  maxPausedCadenceRuns?: number | null;
+  /**
+   * Standing teams: a run that ends without completing keeps the tasks it had
+   * finished. Absent = false: all of them return to the backlog.
+   */
+  stoppedRunKeepsFinishedTasks?: boolean;
   /** What the approver sees next to the decision; `group.*` is available. At most 8 blocks. */
   approvalContext?: ApprovalContextBlock[] | null;
   /** `notify.slack` only — the backend refuses `notify.email` for groups (6.8+). */

@@ -227,6 +227,7 @@ describe("DiscussionTranscript", () => {
       humanInputRequest: null,
       retroRecorded: [],
       artifactUpdates: [],
+      teamHandoffs: [],
       memberCosts: new Map(),
       stances: new Map(),
       memberToolCalls: new Map(),
@@ -278,6 +279,7 @@ describe("DiscussionTranscript", () => {
       humanInputRequest: null,
       retroRecorded: [],
       artifactUpdates: [],
+      teamHandoffs: [],
       memberCosts: new Map(),
       stances: new Map(),
       memberToolCalls: new Map(),
@@ -413,6 +415,7 @@ describe("DiscussionTranscript — the group approval card", () => {
       memberToolCalls: new Map(),
       retroRecorded: [],
       artifactUpdates: [],
+      teamHandoffs: [],
     } as unknown as GroupStreamState;
     renderWithProviders(
       <DiscussionTranscript conversation={null} streamState={streamOnly} discussionStyle="ROUND_TABLE" onApprove={vi.fn()} />,
@@ -493,6 +496,7 @@ describe("DiscussionTranscript — the card survives the stream taking over", ()
       memberToolCalls: new Map(),
       retroRecorded: [],
       artifactUpdates: [],
+      teamHandoffs: [],
     }) as unknown as GroupStreamState;
 
   it("keeps the per-task toggles when the resumed stream fails", () => {

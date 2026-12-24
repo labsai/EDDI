@@ -25,6 +25,9 @@ import { useDeleteGroup, useDeleteGroupWithMembers, useUpdateGroup } from "../..
 import { offerEndMemberConversations } from "../../hooks/use-end-member-conversations";
 import { CatalogListingToggle } from "../shared/catalog-listing-toggle";
 import { GroupAdvancedEditor } from "./group-advanced-editor";
+import { useGroupOptions } from "../../hooks/use-group-options";
+import { effectiveNegotiationLimit } from "../../lib/group-negotiation";
+import { cadenceRunSettings, hasCadenceRunSettings } from "../../lib/group-cadence-runs";
 import { DOCUMENT_SPLIT_DEFAULTS, MEMBER_SHARING_DEFAULT_MAX } from "../../lib/group-document-split";
 import { GroupHitlEditor } from "./group-hitl-editor";
 import { GroupPhaseEditor } from "./group-phase-editor";
@@ -119,6 +122,7 @@ export function GroupConfigPanel({
   const hasAdvanced =
     !!config.humanMemberConfig ||
     !!config.retroConfig ||
+    !!config.negotiationConfig ||
     !!config.outcomeConfig ||
     !!config.lessonConfig ||
     !!config.contextWindow?.enabled ||
@@ -158,7 +162,11 @@ export function GroupConfigPanel({
 
   const hitl = config.hitlConfig;
   const approvalPhaseNames = (config.phases ?? []).filter((p) => p.requiresApproval).map((p) => p.name);
-  const hasHitl = !!hitl || approvalPhaseNames.length > 0;
+  const cadenceRuns = cadenceRunSettings(hitl);
+  const hasCadenceRuns = hasCadenceRunSettings(cadenceRuns);
+  // A block that only carries the scheduled-run settings gates nothing: no approval rows for it.
+  const hasApproval = approvalPhaseNames.length > 0 || (!!hitl && !hasCadenceRuns);
+  const hasHitl = hasApproval || hasCadenceRuns;
   const moderatorlessPhases = useMemo(() => moderatorlessPhaseNames(config), [config]);
   const verdictPhases = useMemo(() => debateVerdictSynthesisPhaseNames(config), [config]);
   const roleGaps = useMemo(() => uncoveredRolePhases(config), [config]);
@@ -557,7 +565,7 @@ export function GroupConfigPanel({
                   value={approvalPhaseNames.join(", ")}
                 />
               )}
-              {hitl?.timeoutPolicy && (
+              {hasApproval && hitl?.timeoutPolicy && (
                 <InfoRow
                   label={t("hitl.timeoutPolicy", "Timeout")}
                   value={
@@ -566,16 +574,30 @@ export function GroupConfigPanel({
                   }
                 />
               )}
-              {hitl?.granularity && (
+              {hasApproval && hitl?.granularity && (
                 <InfoRow
                   label={t("hitl.granularity", "Granularity")}
                   value={granularityLabel(t, hitl.granularity)}
                 />
               )}
-              {hitl?.granularity === "TASK" && hitl?.onTaskRejection && (
+              {hasApproval && hitl?.granularity === "TASK" && hitl?.onTaskRejection && (
                 <InfoRow
                   label={t("groups.hitlOnTaskRejection", "On rejection")}
                   value={rejectionPolicyLabel(t, hitl.onTaskRejection)}
+                />
+              )}
+              {(cadenceRuns.maxPausedCadenceRuns ?? 0) > 0 && (
+                <InfoRow
+                  testId="group-summary-paused-runs"
+                  label={t("groups.hitlCadence.sumPaused", "Paused runs set aside")}
+                  value={String(cadenceRuns.maxPausedCadenceRuns)}
+                />
+              )}
+              {cadenceRuns.stoppedRunKeepsFinishedTasks && (
+                <InfoRow
+                  testId="group-summary-keep-finished"
+                  label={t("groups.hitlCadence.sumKeep", "Stopped run keeps finished tasks")}
+                  value={t("groups.hitlCadence.yes", "Yes")}
                 />
               )}
             </div>
@@ -665,6 +687,9 @@ export function GroupConfigPanel({
                     label={t("groups.delegationTargets", "Allow-list")}
                     value={config.dynamicAgents.allowedDelegationTargets!.join(", ")}
                   />
+                )}
+                {(config.dynamicAgents.allowedGroupTargets?.length ?? 0) > 0 && (
+                  <GroupTargetsRow ids={config.dynamicAgents.allowedGroupTargets!} />
                 )}
               </>
             )}
@@ -769,6 +794,17 @@ export function GroupConfigPanel({
                 value={t("groups.retroConfigValue", "{{perRun}}/run, {{stored}} stored max", {
                   perRun: config.retroConfig.maxLessonsPerRun,
                   stored: config.retroConfig.maxStoredLessons,
+                })}
+              />
+            )}
+            {config.negotiationConfig && (
+              <InfoRow
+                testId="group-summary-negotiation"
+                label={t("groups.negotiationConfig.summary", "Negotiation limits")}
+                value={t("groups.negotiationConfig.summaryValue", "{{perMove}}/turn, {{ledger}} in total, {{rendered}} read per turn", {
+                  perMove: effectiveNegotiationLimit(config.negotiationConfig, "maxConcessionsPerMove"),
+                  ledger: effectiveNegotiationLimit(config.negotiationConfig, "maxLedgerConcessions"),
+                  rendered: effectiveNegotiationLimit(config.negotiationConfig, "maxRenderedConcessions"),
                 })}
               />
             )}
@@ -945,11 +981,24 @@ export function GroupConfigPanel({
   );
 }
 
+/** The teams members may start, by name; an id nobody can resolve stays an id. */
+function GroupTargetsRow({ ids }: { ids: string[] }) {
+  const { t } = useTranslation();
+  const { data } = useGroupOptions();
+  return (
+    <InfoRow
+      testId="group-summary-group-targets"
+      label={t("groups.groupTargets.summary", "May start teams")}
+      value={ids.map((id) => data?.teams.find((g) => g.id === id)?.name ?? id).join(", ")}
+    />
+  );
+}
+
 function InfoRow({ label, value, testId }: { label: string; value: string; testId?: string }) {
   return (
-    <div className="flex items-center justify-between text-xs" data-testid={testId}>
-      <span className="text-muted-foreground">{label}</span>
-      <span className="font-medium text-foreground">{value}</span>
+    <div className="flex items-start justify-between gap-2 text-xs" data-testid={testId}>
+      <span className="max-w-[60%] shrink-0 text-muted-foreground">{label}</span>
+      <span className="min-w-0 break-words text-end font-medium text-foreground">{value}</span>
     </div>
   );
 }

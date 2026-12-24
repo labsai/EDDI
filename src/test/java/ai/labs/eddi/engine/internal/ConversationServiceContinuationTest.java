@@ -20,9 +20,14 @@ import ai.labs.eddi.engine.lifecycle.IConversation;
 import ai.labs.eddi.engine.lifecycle.IConversation.IConversationOutputRenderer;
 import ai.labs.eddi.engine.memory.ConversationMemory;
 import ai.labs.eddi.engine.memory.IConversationMemory;
+import ai.labs.eddi.engine.api.IConversationService;
+import ai.labs.eddi.engine.lifecycle.model.ControlSignal;
 import ai.labs.eddi.engine.memory.IConversationMemoryStore;
+import ai.labs.eddi.engine.memory.IConversationMemoryStore.StateAndRevision;
 import ai.labs.eddi.engine.memory.MemoryKeys;
 import ai.labs.eddi.engine.memory.descriptor.IConversationDescriptorStore;
+import ai.labs.eddi.engine.memory.model.ContinuationArm;
+import ai.labs.eddi.engine.memory.model.ContinuationWithdrawal;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot.ConversationStepSnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot.ResultSnapshot;
@@ -213,6 +218,46 @@ class ConversationServiceContinuationTest {
         }
 
         @Test
+        @DisplayName("a turn queued while an earlier one was cancelled decides after that cancel: its continuation is stored and armed")
+        void queuedBehindACancel() throws Exception {
+            when(scheduleStore.createScheduleIfAbsent(any())).thenReturn(true);
+            say(new InputData("start another job", new HashMap<>()));
+            // The cancel moves no revision, so the turn is not reloaded.
+            var withdrawal = new ContinuationWithdrawal(7, 7, List.of());
+            doReturn(new StateAndRevision(ConversationState.READY, 1L, null, withdrawal)).when(conversationMemoryStore)
+                    .getStateAndRevision(CONVERSATION_ID);
+            runQueuedTurns(1);
+
+            verify(conversationMemoryStore, times(1)).loadConversationMemorySnapshot(CONVERSATION_ID);
+            ConversationMemorySnapshot committed = persistedSnapshot();
+            assertEquals(7L, committed.getPendingContinuation().getEpoch());
+            assertFalse(withdrawal.covers(committed.getPendingContinuation()));
+            assertEquals(7L, armedSchedule().getMetadata().get(ConversationContinuations.METADATA_EPOCH_KEY), "and the fire will not refuse it");
+        }
+
+        @Test
+        @DisplayName("a cancel landing while the turn runs still outdates its decision")
+        void cancelWhileTheTurnRuns() throws Exception {
+            doReturn(new StateAndRevision(ConversationState.READY, 1L, null, new ContinuationWithdrawal(7, 7, List.of())))
+                    .when(conversationMemoryStore).getStateAndRevision(CONVERSATION_ID);
+            say(new InputData("start another job", new HashMap<>()));
+            var landed = new ContinuationWithdrawal(8, 8, List.of());
+            doAnswer(inv -> {
+                doReturn(new StateAndRevision(ConversationState.READY, 1L, null, landed)).when(conversationMemoryStore)
+                        .getStateAndRevision(CONVERSATION_ID);
+                IConversationMemory memory = builtOver.getLast();
+                ((ConversationMemory) memory).startNextStep();
+                memory.getCurrentStep().storeData(new Data<>(MemoryKeys.ACTIONS.key(), new ArrayList<>(actions)));
+                memory.setConversationState(ConversationState.READY);
+                renderers.getLast().renderOutput(memory);
+                return null;
+            }).when(conversation).say(anyString(), any());
+            runQueuedTurns(1);
+
+            assertTrue(landed.covers(persistedSnapshot().getPendingContinuation()));
+        }
+
+        @Test
         @DisplayName("the turn holds its continuation commit lock while its decision is written, and not while it arms")
         void commitLockHeldThroughTheWrite() throws Exception {
             // What a cancel waits on before it withdraws: held through the write that
@@ -391,6 +436,52 @@ class ConversationServiceContinuationTest {
         }
 
         @Test
+        @DisplayName("withdrawn while it was queued — on another node, which moves no revision — it does not run and stores nothing")
+        void withdrawnWhileQueued() throws Exception {
+            var input = continuationInput(1);
+            input.setContinuationArm(new ContinuationArm(5L, "schedule-1", "decision-1"));
+            say(input);
+            doReturn(new ContinuationWithdrawal(6, 1, List.of())).when(conversationMemoryStore).readContinuationWithdrawal(CONVERSATION_ID);
+            runQueuedTurns(1);
+
+            verify(conversation, never()).say(anyString(), any());
+            verify(conversationMemoryStore, never()).storeConversationMemorySnapshot(any());
+        }
+
+        @Test
+        @DisplayName("the withdrawal is asked for only once the turn is registered, where a cancel looks again")
+        void askedOnceRegistered() throws Exception {
+            var input = continuationInput(1);
+            input.setContinuationArm(new ContinuationArm(5L, "schedule-1", "decision-1"));
+            say(input);
+            var cancelled = new AtomicReference<IConversationService.CancelOutcome>();
+            doAnswer(inv -> {
+                // The cancel reaches the conversation in the very moment of the check.
+                if (cancelled.get() == null) {
+                    cancelled.set(conversationService.cancelConversation(CONVERSATION_ID, ControlSignal.CANCEL_GRACEFUL, "owner"));
+                }
+                return null;
+            }).when(conversationMemoryStore).readContinuationWithdrawal(CONVERSATION_ID);
+            runQueuedTurns(1);
+
+            assertEquals(IConversationService.CancelOutcome.CANCELLED, cancelled.get(), "the cancel finds the turn");
+            assertTrue(builtOver.getLast().isCancelled());
+        }
+
+        @Test
+        @DisplayName("a withdrawal of an earlier decision does not stop it")
+        void earlierWithdrawalDoesNotStopIt() throws Exception {
+            var input = continuationInput(1);
+            input.setContinuationArm(new ContinuationArm(6L, "schedule-1", "decision-1"));
+            doReturn(new ContinuationWithdrawal(6, 1, List.of("decision-0"))).when(conversationMemoryStore)
+                    .readContinuationWithdrawal(CONVERSATION_ID);
+            say(input);
+            runQueuedTurns(1);
+
+            verify(conversation).say(anyString(), any());
+        }
+
+        @Test
         @DisplayName("a failed continuation turn is not marked: its retry runs it again")
         void failedNotMarked() throws Exception {
             outcomeState = ConversationState.ERROR;
@@ -422,12 +513,12 @@ class ConversationServiceContinuationTest {
                     conversationService.conversationContinuations);
             var metadata = ConversationContinuations.metadata(CONVERSATION_ID, 1, 3);
 
-            assertEquals(FireStatus.COMPLETED.name(), handler.fire(metadata, USER_ID, "go on", Duration.ofSeconds(5)).status());
+            assertEquals(FireStatus.COMPLETED.name(), handler.fire(metadata, "schedule-1", USER_ID, "go on", Duration.ofSeconds(5)).status());
             // What the store now holds is what the first turn committed.
             doReturn(persistedSnapshot()).when(conversationMemoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
             // A fresh node: nothing in memory to remember the first fire by.
             conversationService.turnIdempotency = new TurnIdempotencyService(600, 30, new SimpleMeterRegistry(), now::get);
-            assertEquals(FireStatus.COMPLETED.name(), handler.fire(metadata, USER_ID, "go on", Duration.ofSeconds(5)).status());
+            assertEquals(FireStatus.COMPLETED.name(), handler.fire(metadata, "schedule-1", USER_ID, "go on", Duration.ofSeconds(5)).status());
 
             verify(conversation, times(1)).say(anyString(), any());
         }

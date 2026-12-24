@@ -306,7 +306,8 @@ SHA-256 of the body. A receiving node:
 - refuses a nonce it has already seen within that window, so a captured message cannot be
   replayed. Each nonce is remembered exactly until its message expires and never forgotten
   earlier; a node that already remembers `eddi.cluster.signing.max-remembered-nonces`
-  (500,000) unexpired nonces refuses further messages (`reason="nonce_capacity"`) rather
+  unexpired nonces (500,000 for an event retention of up to an hour, in proportion for a longer
+  one up to 2,000,000, unless you set it) refuses further messages (`reason="nonce_capacity"`) rather
   than evict one whose message could still be replayed. Events may fill only nine tenths
   of that capacity: an event's nonce is kept for the whole event retention, an RPC's for
   its 60-second window, so the last tenth is kept for RPCs and a busy event stream cannot
@@ -314,7 +315,10 @@ SHA-256 of the body. A receiving node:
   reason was genuine, so the node also runs a full cache resync, as it does for a gap in the
   event stream, instead of keeping whatever the event would have invalidated; at most one
   such resync runs per 30 seconds, plus one at the end of that interval for the refusals
-  inside it, so a replayed copy of a refused event cannot flush the caches over and over. Freshness and nonce expiry are
+  inside it, so a replayed copy of a refused event cannot flush the caches over and over. What a
+  resync cannot repair, because it is not in a cache — the mark that keeps an erased user out of
+  this node's queued audit entries — is taken from the refused event itself; marking a user twice
+  changes nothing. Freshness and nonce expiry are
   judged on a clock that never goes back (the latest wall-clock reading the node has seen),
   so a correction of the node's clock cannot make an expired message fresh again after its
   nonce was forgotten. The cost: a node whose clock ran ahead and is then set back by more
@@ -595,7 +599,9 @@ hand. None of them is part of the normal build or a required check.
   late audit entries when they are queued and again when they are written. A
   node that does not answer `gdpr-stop` in time (it is named in the log) is
   covered only once the `gdpr.user-erased` event reaches it, so an entry it
-  writes between the scrub and that event keeps the raw id.
+  writes between the scrub and that event keeps the raw id. A node whose nonce
+  replay cache is full can receive that event more than once; the one-hour window
+  runs from its first delivery there, and a repeat does not extend it.
 - A turn whose write the fence refuses has usually already answered its
   caller: the reply is rendered inside the pipeline, before the write. The
   conversation history does not contain that turn and it is dead-lettered —

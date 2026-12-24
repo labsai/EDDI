@@ -1216,6 +1216,7 @@ export function GroupDetailPage() {
                   conversation={panelConversation}
                   retroRecorded={isStreamActive ? streamState.retroRecorded : undefined}
                   artifactUpdates={isStreamActive ? streamState.artifactUpdates : undefined}
+                  teamHandoffs={isStreamActive ? streamState.teamHandoffs : undefined}
                 />
               </>
             }

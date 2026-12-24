@@ -577,6 +577,53 @@
     "rerunOnlyLast": "Solo se puede volver a ejecutar el último turno."
   },
   "groups": {
+    "hitlCadence": {
+      "title": "Equipo permanente: ejecuciones programadas",
+      "hint": "Solo para un equipo que trabaja un backlog según un calendario.",
+      "paused": "Ejecuciones en pausa que pueden esperar mientras empiezan otras",
+      "pausedHelp": "0 (predeterminado): una ejecución que espera a una persona retiene todas las siguientes de este equipo. Con un número mayor, la ejecución en espera se aparta y la siguiente toma las tareas restantes. Cada ejecución apartada puede continuar y generar costes.",
+      "pausedRange": "Un número entero de 0 a {{max}}.",
+      "keep": "Una ejecución detenida conserva las tareas que terminó",
+      "keepHelp": "Desactivado (predeterminado): si una ejecución se cancela, agota su tiempo o falla, todas sus tareas vuelven al backlog. Activado: las tareas verificadas quedan hechas y solo vuelve el resto. Las tareas aprobadas por una persona también quedan hechas si «La aprobación cuenta como hecha en el backlog» está activado. Si una persona rechaza una fase completa, todo vuelve en ambos casos.",
+      "sumPaused": "Ejecuciones en pausa apartadas",
+      "sumKeep": "La ejecución detenida conserva las tareas terminadas",
+      "yes": "Sí"
+    },
+    "negotiationConfig": {
+      "title": "Límites de negociación propios",
+      "custom": "En una negociación, cada concesión se anota en un registro que leen los turnos posteriores. Estos límites fijan cuánto se escribe y se lee; se conservan las entradas más antiguas y lo que ya no cabe se cuenta.",
+      "defaults": "El registro siempre tiene límites. Sin límites propios son {{perMove}} concesiones por turno, {{ledger}} en total y las {{rendered}} más recientes mostradas en cada turno.",
+      "perMove": "Concesiones que puede anotar un turno",
+      "ledger": "Concesiones conservadas en total",
+      "rendered": "Concesiones recientes que lee cada turno",
+      "def": "(predeterminado {{n}}, máximo {{max}})",
+      "atLeast": "Al menos 1, o déjelo vacío para usar el valor predeterminado.",
+      "atMost": "Como máximo {{max}}.",
+      "summary": "Límites de negociación",
+      "summaryValue": "{{perMove}}/turno, {{ledger}} en total, {{rendered}} leídas por turno"
+    },
+    "groupTargets": {
+      "incomplete": "No aparecen todos los equipos. Escriba el id de un equipo que falte.",
+      "choose": "Elija un equipo…",
+      "team": "Equipo",
+      "title": "Iniciar el debate de otro equipo",
+      "hint": "Los miembros pueden pasar una pregunta a uno de estos equipos. Ese equipo la debate con su propio presupuesto y devuelve su respuesta.",
+      "needs": "Además, cada agente miembro necesita tener activadas las herramientas integradas, entre ellas delegate_to_group, y la persona de la conversación debe poder usar el otro equipo.",
+      "off": "Aún no tiene efecto: active primero los agentes dinámicos y la delegación en «Editar nombre, miembros y ajustes».",
+      "none": "No hay ningún equipo indicado, así que los miembros no pueden iniciar el debate de otro equipo.",
+      "label": "Equipos que los miembros pueden iniciar",
+      "add": "Añadir un equipo…",
+      "noMore": "No hay más equipos que añadir",
+      "remove": "Quitar {{name}}",
+      "unknown": "No está entre los equipos que usted puede ver",
+      "self": "Es el propio equipo: sus miembros no pueden iniciarlo desde su propio debate.",
+      "loading": "Cargando equipos…",
+      "error": "No se pudo cargar la lista de equipos.",
+      "forbidden": "No tiene permiso para ver la lista de equipos, así que no se puede añadir ninguno aquí.",
+      "limit": "Como máximo {{max}} equipos.",
+      "wait": "Los miembros esperan al otro equipo hasta {{wait}} segundos, pero su propio turno termina a los {{turn}} segundos. Ponga el tiempo de espera de delegación por debajo del tiempo del turno; si no, la respuesta llega tarde.",
+      "summary": "Puede iniciar equipos"
+    },
     "attachmentConfig": {
       "title": "Los miembros pueden compartir archivos",
       "hint": "Ofrece a los miembros la herramienta shareWithGroup, que entrega un archivo de su propia conversación a la discusión. Cada agente miembro debe además permitir pasar archivos a delegados en su sección Documentos. Un archivo se rechaza mientras el grupo tenga un miembro HUMAN que no sea su propietario.",
@@ -585,6 +632,8 @@
       "summary": "máx. {{n}} archivos/discusión"
     },
     "documentSplit": {
+      "retry": "Reintentar un capítulo fallido con otro miembro",
+      "retryHint": "Activado de forma predeterminada: el siguiente miembro intenta una vez más el capítulo fallido. Desactivado: se aplica directamente la regla de fallo anterior.",
       "title": "Repartir un documento en el equipo",
       "hint": "Crea una tarea por capítulo del PDF con el que se inicia la discusión, en el orden del documento, sin turno de planificación. Se ejecuta en la fase PLAN o EXECUTE, con exactamente un PDF almacenado adjunto.",
       "instruction": "Instrucción por capítulo",

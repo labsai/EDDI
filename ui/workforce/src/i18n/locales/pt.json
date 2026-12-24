@@ -97,11 +97,9 @@
       "artifactsHint": "Os membros da equipe os escrevem com suas ferramentas. Você pode ler cada versão que o servidor ainda mantém."
     },
     "thread": {
-      "fileTooLarge": "O arquivo deve ter menos de 20MB",
       "fileTypeNotAllowed": "Este tipo de arquivo não é suportado",
       "attachmentLimit": "Máximo de {{max}} anexos por mensagem",
       "notForwarded": "Arquivo armazenado mas grande demais para o modelo",
-      "uploadFailed": "Falha no upload: {{error}}",
       "noResponse": "Sem resposta",
       "attachFile": "Anexar arquivo",
       "emptySubtitle": "Envie uma mensagem para começar a conversar com {{name}}.",
@@ -110,7 +108,6 @@
       "fromSession": "Da sessão {{boardName}}",
       "placeholder": "Digite uma mensagem…",
       "questionLabel": "Pergunta",
-      "removeAttachment": "Remover anexo",
       "responseLabel": "Resposta",
       "send": "Enviar",
       "sendError": "Desculpe, ocorreu um erro. Tente novamente.",

@@ -5277,6 +5277,13 @@
     }
   },
   "groupWorkspace": {
+    "parkedRuns": {
+      "title": "被搁置、等待人工处理的运行",
+      "hint": "在此期间会启动新的运行。这些运行会保留各自的任务，直到有人做出决定。",
+      "since": "自 {{date}} 起",
+      "tasks": "任务：{{names}}",
+      "open": "打开讨论"
+    },
     "addCadence": "添加节奏",
     "addTask": "添加任务",
     "backToGroup": "返回群组",

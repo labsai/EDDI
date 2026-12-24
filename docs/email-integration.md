@@ -1681,7 +1681,8 @@ the ledger is used, whether or not send-out is enabled: `idx_email_ledger_thread
 requester). One that an earlier version already built is left as it is. The build itself does not block mail
 processing on a large ledger, and nodes of this version issue no other DDL while it runs (they create only what is
 missing). Until an index exists, the query it serves scans. A failed build is retried after 30 seconds, 2 minutes and
-10 minutes, then logged as a WARN and tried again on the next restart; an index an interrupted build left invalid is
+10 minutes, then logged as a WARN and retried after 30 minutes and ever more slowly, at least every 6 hours, until it
+succeeds or the node stops; an index an interrupted build left invalid is
 dropped and rebuilt. To build them ahead of an upgrade instead, first add the columns they need, while no index build is
 running (each statement takes a brief table lock, even for a column that exists):
 

@@ -5277,6 +5277,13 @@
     }
   },
   "groupWorkspace": {
+    "parkedRuns": {
+      "title": "Zur Seite gelegte Läufe, die auf eine Person warten",
+      "hint": "Neue Läufe starten in der Zwischenzeit. Jeder dieser Läufe behält seine Aufgaben, bis jemand entscheidet.",
+      "since": "seit {{date}}",
+      "tasks": "Aufgaben: {{names}}",
+      "open": "Diskussion öffnen"
+    },
     "addCadence": "Rhythmus hinzufügen",
     "addTask": "Aufgabe hinzufügen",
     "backToGroup": "Zurück zur Gruppe",

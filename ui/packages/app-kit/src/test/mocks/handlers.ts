@@ -5957,6 +5957,17 @@ export const backupSyncHandlers = [
     );
   }),
 
+  // RestAttachmentUpload.AttachmentLimits, as a deployment with large uploads off answers.
+  http.get("*/conversations/attachment-limits", () => {
+    return HttpResponse.json({
+      maxSizeBytes: 20 * 1024 * 1024,
+      maxPerTurn: 5,
+      largeMaxSizeBytes: 0,
+      largeMimeTypes: [],
+      urlUploads: false,
+    });
+  }),
+
   http.get("*/conversations/:conversationId/attachments", ({ params }) => {
     return HttpResponse.json(
       [

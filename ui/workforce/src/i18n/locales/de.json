@@ -97,11 +97,9 @@
       "artifactsHint": "Die Mitglieder des Teams schreiben sie mit ihren Werkzeugen. Du kannst jede Version lesen, die der Server noch aufbewahrt."
     },
     "thread": {
-      "fileTooLarge": "Datei muss kleiner als 20MB sein",
       "fileTypeNotAllowed": "Dieser Dateityp wird nicht unterstützt",
       "attachmentLimit": "Maximal {{max}} Anhänge pro Nachricht",
       "notForwarded": "Datei gespeichert, aber zu groß für das Modell",
-      "uploadFailed": "Upload fehlgeschlagen: {{error}}",
       "noResponse": "Keine Antwort",
       "attachFile": "Datei anhängen",
       "emptySubtitle": "Senden Sie eine Nachricht, um mit {{name}} zu chatten.",
@@ -110,7 +108,6 @@
       "fromSession": "Aus der Sitzung {{boardName}}",
       "placeholder": "Nachricht eingeben …",
       "questionLabel": "Frage",
-      "removeAttachment": "Anhang entfernen",
       "responseLabel": "Antwort",
       "send": "Senden",
       "sendError": "Entschuldigung, es ist ein Fehler aufgetreten. Bitte versuchen Sie es erneut.",

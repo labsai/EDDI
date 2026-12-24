@@ -5322,6 +5322,13 @@
     }
   },
   "groupWorkspace": {
+    "parkedRuns": {
+      "title": "Ejecuciones apartadas, a la espera de una persona",
+      "hint": "Mientras tanto empiezan otras ejecuciones. Cada una de estas conserva sus tareas hasta que alguien decida.",
+      "since": "desde {{date}}",
+      "tasks": "Tareas: {{names}}",
+      "open": "Abrir el debate"
+    },
     "addCadence": "Añadir cadencia",
     "addTask": "Añadir tarea",
     "backToGroup": "Volver al grupo",
