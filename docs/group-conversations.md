@@ -1231,7 +1231,10 @@ task, lists that only refer to tasks (by id, or repeating their labels) are igno
 `passed` is read as the verdict only when no other list decides. Should its `subject`
 be the label of a different task, the entry contradicts itself: a pass then approves none of the tasks it points at, and
 a `"passed": false` fails all of them. When several entries name one task and at least one does so by id, a rejection
-wins over a pass, in whatever order they stand. A custom VERIFY
+wins over a pass, in whatever order they stand. A reply with two or more lists that each carry a `passed` on a task is
+not read as one verdict: under `PASS` every `"passed": false` in any of them is applied, a pass is applied only where
+none of them rejects the task, and tasks none of them names stay `COMPLETED`; under `FAIL` the reply counts as
+unreadable and every task fails. A custom VERIFY
 `inputTemplate` can show it as `{task.id}` (inside `{#for task in completedTasks}`). An entry without an id, or with
 one that names no task under review, is matched by its `subject`, so custom prompts and models that return only the
 label keep working.

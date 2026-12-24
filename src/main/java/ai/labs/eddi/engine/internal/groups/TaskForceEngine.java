@@ -2007,6 +2007,14 @@ public class TaskForceEngine {
             // which sent the whole phase down the fail-open auto-verify path.
             var verdictArray = verdictArray(content, completedTasks);
             List<?> items = verdictArray != null ? verdictArray.value() : null;
+            // Several verdicts in one reply: none is chosen, but a rejection in any of
+            // them must not be lost to the PASS auto-verify fallback. Under FAIL the
+            // reply stays unreadable, which fails every task.
+            boolean rivals = false;
+            if (items == null && !missingPassedFails) {
+                items = rivalVerdictEntries(content, completedTasks);
+                rivals = true;
+            }
             if (items == null || items.isEmpty()) {
                 return false;
             }
@@ -2034,7 +2042,7 @@ public class TaskForceEngine {
                     }
                     continue;
                 }
-                if (overruled(verdict, verdicts)) {
+                if (overruled(verdict, verdicts, rivals)) {
                     continue;
                 }
                 // Live status, not the snapshot's: `completedTasks` was
@@ -2083,6 +2091,26 @@ public class TaskForceEngine {
             return decided; // null when two arrays decide: neither is picked
         }
         return EmbeddedJson.soleArrayMatch(content, json -> readVerdictList(json, TaskForceEngine::namesSubject));
+    }
+
+    /**
+     * The entries of every array that decides on a task, for a reply in which
+     * {@link #verdictArray} chose none. When the search could not reach the end of
+     * the reply, only the rejections: what was not read could reject a task that
+     * was passed.
+     */
+    private List<?> rivalVerdictEntries(String content, List<TaskItem> tasks) {
+        var arrays = EmbeddedJson.<List<?>>allArrays(content, json -> readVerdictList(json, item -> decidesOnTask(item, tasks)));
+        List<Object> entries = new ArrayList<>();
+        arrays.values().forEach(entries::addAll);
+        if (!arrays.complete()) {
+            entries.removeIf(item -> !(item instanceof Map<?, ?> map && map.containsKey("passed") && !saysPassed(map.get("passed"))));
+        }
+        return entries;
+    }
+
+    private static boolean saysPassed(Object passed) {
+        return Boolean.TRUE.equals(passed) || "true".equalsIgnoreCase(String.valueOf(passed));
     }
 
     /**
@@ -2242,8 +2270,7 @@ public class TaskForceEngine {
             String subject = stringOrNull(map.get("subject"));
             boolean passed = !missingPassedFails; // absent: passed unless onUnparseableVerdict=FAIL
             if (map.containsKey("passed")) {
-                Object passedVal = map.get("passed");
-                passed = Boolean.TRUE.equals(passedVal) || "true".equalsIgnoreCase(String.valueOf(passedVal));
+                passed = saysPassed(map.get("passed"));
             }
             TaskItem named = taskById(tasks, map.get("id"));
             List<TaskItem> shown = subject != null ? tasksShownAs(tasks, subject) : List.of();
@@ -2267,15 +2294,17 @@ public class TaskForceEngine {
 
     /**
      * Whether a pass must not be applied because another entry rejects the same
-     * task. Only when one of the entries on that task carries its id: among entries
-     * with labels alone the first one counts, as it did before ids existed.
+     * task. Within one array only when one of the entries on that task carries its
+     * id: among entries with labels alone the first one counts, as it did before
+     * ids existed. Entries of rival arrays ({@code rivals}) have no such order, so
+     * any rejection counts.
      */
-    private static boolean overruled(Verdict pass, List<Verdict> verdicts) {
+    private static boolean overruled(Verdict pass, List<Verdict> verdicts, boolean rivals) {
         if (!pass.passed() || pass.target() == null) {
             return false;
         }
         List<Verdict> same = verdicts.stream().filter(other -> other.affected().contains(pass.target())).toList();
-        return same.stream().anyMatch(other -> other.named() != null) && same.stream().anyMatch(other -> !other.passed());
+        return (rivals || same.stream().anyMatch(other -> other.named() != null)) && same.stream().anyMatch(other -> !other.passed());
     }
 
     /**
@@ -2324,7 +2353,7 @@ public class TaskForceEngine {
         if (pass.affected().size() > 1) {
             return pass.affected().size() + " tasks are shown with this label, so this pass approved none of them";
         }
-        return overruled(pass, verdicts) ? "another entry of this verdict rejects this task" : null;
+        return overruled(pass, verdicts, false) ? "another entry of this verdict rejects this task" : null;
     }
 
     /**

@@ -55,7 +55,10 @@ label name different tasks approves neither, and fails both when it rejects; whe
 of them does so by id, a rejection wins in either order. An entry without a known
 id is matched by its label exactly as before, fail-closed for a shared one. Custom prompts keep working unchanged and
 may use `{task.id}`. An array that only refers to tasks, by id or by echoing their labels, no longer
-competes with the array that carries `passed`: the reply stays readable and a rejection is applied. See [Group conversations](../group-conversations.md).
+competes with the array that carries `passed`: the reply stays readable and a rejection is applied. When several arrays
+carry `passed`, none is chosen; under `PASS` their rejections are applied, and a pass only where no array rejects the
+task (only the rejections when the reply is too long to search to its end), instead of verifying everything. `FAIL` is
+unchanged. See [Group conversations](../group-conversations.md).
 
 ## fix(cluster): a full nonce cache no longer loses an erasure mark (2026-12-23)
 
