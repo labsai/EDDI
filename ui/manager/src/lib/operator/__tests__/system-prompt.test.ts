@@ -1447,9 +1447,9 @@ describe("PDF documents", () => {
     const flat = defaultOperatorPromptBody("read_only").replace(/\s+/g, " ");
     expect(flat).toContain("`AUTO_EXPAND` adds");
     expect(flat).toContain("`unitForm`: `AUTO`");
-    expect(flat).toContain("`BLOCKS` (always text and figures in reading order");
-    expect(flat).toContain("`images.mode: EMBEDDED` (absent = no images unless the deployment sets `eddi.documents.defaults.images.mode`; there is no OFF)");
-    expect(flat).toContain("with `structure` ON_DEMAND or AUTO_EXPAND, adds the extractDocumentImages tool");
+    expect(flat).toContain("`BLOCKS` (always text and figures in reading order, on every provider)");
+    expect(flat).toContain("`images.mode: EMBEDDED` (absent = no images unless the deployment default sets it; there is no OFF)");
+    expect(flat).toContain("with `structure` on, adds extractDocumentImages");
     expect(flat).toContain("becomes a bracketed placeholder with its page and caption");
     expect(flat).toContain("NOT visible to the model in that turn (the tool loop is text only)");
     // Page rendering ships: the operator names the keys and when nothing is rendered.
@@ -1457,6 +1457,21 @@ describe("PDF documents", () => {
     expect(flat).toContain("none without vision or fonts");
     // Keys that ship now are no longer named as unavailable.
     expect(flat).not.toMatch(/not ship yet \([^)]*AUTO_EXPAND/);
+  });
+
+  it("explains large PDFs, their summaries and refused uploads in both scopes, and claims no tool for the reading state", () => {
+    for (const scope of ["read_only", "read_write"] as const) {
+      const flat = defaultOperatorPromptBody(scope).replace(/\s+/g, " ");
+      expect(flat, scope).toContain("With `structure` on, a PDF over `large.thresholdPages` (80) or `thresholdBytes` (10 MB)");
+      expect(flat, scope).toContain("with it off, one over 20 MB is never read");
+      expect(flat, scope).toContain("The conversation's Attachments section shows the state, your tools do not");
+      expect(flat, scope).toContain("an unpriced model counts as $0");
+      expect(flat, scope).toContain("need `eddi.attachments.large.max-size-bytes`");
+      expect(flat, scope).toContain("`quarkus.http.limits.max-body-size` (else a bare 413)");
+      // Each refusal with its cause in RestAttachmentUpload.
+      expect(flat, scope).toContain("(ATTACHMENT_TOO_LARGE: above the limit; URL_UPLOAD_DISABLED: unset)");
+      expect(flat, scope).toContain("ATTACHMENT_REJECTED: quota or check");
+    }
   });
 
   it("explains a group's documentSplit, its refusals and shareWithGroup with its HUMAN rule in both scopes", () => {

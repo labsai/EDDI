@@ -55,6 +55,22 @@ export const DOCUMENTS_LIVE_KEYS: ReadonlySet<string> = new Set([
   "library.maxCardsRecalled",
   "library.retentionDays",
   // --- end WP-5a.6 ---
+  // --- WP-4.6: large documents ---
+  "large.thresholdPages",
+  "large.thresholdBytes",
+  "large.processOnUpload",
+  "large.onReady=NONE",
+  "large.onReady=NOTE",
+  // --- end WP-4.6 (large documents) ---
+  // --- WP-4.6: the background summary (live since WP-4b.2; KEY and ALL are not) ---
+  "large.summary.llm",
+  "large.summary.leafOutputTokens",
+  "large.summary.reduceFanIn",
+  "large.summary.maxLevels",
+  "large.summary.maxParallelUnits",
+  "large.summary.maxCostPerDocument",
+  "large.summary.images=CAPTIONS",
+  // --- end WP-4.6 (summary) ---
 ]);
 
 /**

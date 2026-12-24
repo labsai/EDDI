@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { DOCUMENTS_LIVE_KEYS, isLiveDocumentsKey } from "../live-keys";
-import { DOCUMENTS_BUILT_IN_DEFAULTS, DOCUMENTS_PENDING_DEFAULTS } from "../documents-config";
+import { DOCUMENTS_BUILT_IN_DEFAULTS, DOCUMENTS_DECIMAL_PATHS, DOCUMENTS_PENDING_DEFAULTS } from "../documents-config";
 
 // Resolved from this file (`import.meta.url` is an http:// URL under vitest).
 const VALIDATOR_JAVA = resolve(
@@ -61,6 +61,17 @@ describe("documents live keys", () => {
     }
     for (const scope of ["self", "global", "team"]) expect(isLiveDocumentsKey("library.scopes", scope), scope).toBe(true);
     expect(isLiveDocumentsKey("library.scopes", "everyone")).toBe(false);
+  });
+
+  it("renders every large-document and summary key the backend accepts, and no value it refuses", () => {
+    const large = (keys: Iterable<string>) => [...keys].filter((k) => k.startsWith("large.")).sort();
+    expect(large(DOCUMENTS_LIVE_KEYS)).toEqual(large(backendLiveKeys()));
+    expect(isLiveDocumentsKey("large.onReady", "CONTINUE")).toBe(false);
+    expect(isLiveDocumentsKey("large.summary.images", "KEY")).toBe(false);
+  });
+
+  it("takes a fraction only for a number the renderer has", () => {
+    for (const path of DOCUMENTS_DECIMAL_PATHS) expect(path in DOCUMENTS_BUILT_IN_DEFAULTS, path).toBe(true);
   });
 
   it("reads path=VALUE entries as value restrictions", () => {

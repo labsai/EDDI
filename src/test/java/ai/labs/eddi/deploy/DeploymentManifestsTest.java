@@ -3604,10 +3604,99 @@ class DeploymentManifestsTest {
         }
 
         /**
+         * Large uploads ({@code eddi.attachments.large.*}) are opt-in: an existing
+         * release must render as before, so every value is empty and each line it can
+         * add sits behind its own condition. An ephemeral-storage limit is the sharpest
+         * case, because Kubernetes evicts a running pod that passes one it never had.
+         */
+        @Test
+        @DisplayName("large uploads change nothing until eddi.attachments.large is set")
+        void largeUploadsAreOptIn() throws IOException {
+            JsonNode eddi = YAML.readTree(HELM.resolve("values.yaml").toFile()).path("eddi");
+            JsonNode large = eddi.path("attachments").path("large");
+            assertEquals("", large.path("maxSizeBytes").asText("missing"), "large uploads must stay off by default");
+            assertEquals("", large.path("maxTotalBytesPerUser").asText("missing"));
+            assertEquals("", large.path("workDir").path("maxBytes").asText("missing"));
+            JsonNode volume = large.path("workDir").path("volume");
+            assertTrue(volume.isObject() && volume.isEmpty(), "no work-directory volume by default: " + volume);
+            for (String kind : List.of("requests", "limits")) {
+                assertTrue(eddi.path("resources").path(kind).path("ephemeral-storage").isMissingNode(),
+                        "eddi.resources." + kind + " must not set ephemeral-storage by default: a new limit evicts running pods");
+            }
+
+            // Resources pass through whole, so an operator's ephemeral-storage reaches the
+            // pod.
+            String deployment = stripGoComments(read(HELM_TEMPLATES.resolve("deployment.yaml")));
+            assertTrue(deployment.contains("{{- toYaml .Values.eddi.resources | nindent 12 }}"));
+
+            assertTrue(deployment.contains("{{- $documentsVolume := dig \"attachments\" \"large\" \"workDir\" \"volume\" dict .Values.eddi }}"),
+                    "read with dig: the values stored by an older chart have no such block (helm upgrade --reuse-values)");
+            assertGuarded(deployment, "{{- with $documentsVolume }}", "- name: documents\\s+\\{\\{- toYaml \\. \\| nindent 10 }}");
+            assertGuarded(deployment, "{{- if $documentsVolume }}", "- name: documents\\s+mountPath: /opt/eddi/documents");
+
+            String configMap = stripGoComments(read(HELM_TEMPLATES.resolve("configmap.yaml")));
+            assertTrue(Pattern.compile("EDDI_UPDATE_CHECK_ENABLED: [^\\n]*\\s+\\{\\{- end }}").matcher(configMap).find(),
+                    "the updateCheck condition must close before the large-upload settings: values without updateCheck would drop them");
+            assertGuarded(configMap, "{{- with include \"eddi.largeUploadBytes\" . }}",
+                    "EDDI_ATTACHMENTS_LARGE_MAX_SIZE_BYTES: \\{\\{ \\. \\| quote }}");
+            assertGuarded(configMap, "{{- with include \"eddi.largeUploadBodyBytes\" . }}",
+                    "QUARKUS_HTTP_LIMITS_MAX_BODY_SIZE: \\{\\{ \\. \\| quote }}");
+            assertGuarded(configMap, "{{- if dig \"attachments\" \"large\" \"workDir\" \"volume\" dict .Values.eddi }}",
+                    "EDDI_ATTACHMENTS_LARGE_WORK_DIR: \"/opt/eddi/documents\"");
+            for (String setting : List.of("EDDI_ATTACHMENTS_MAX_TOTAL_BYTES_PER_USER", "EDDI_ATTACHMENTS_LARGE_WORK_DIR_MAX_BYTES")) {
+                assertTrue(Pattern.compile("\\{\\{- with include \"eddi\\.wholeBytes\" [^\\n]*}}\\s+" + setting + ": \\{\\{ \\. \\| quote }}")
+                        .matcher(configMap).find(), setting + " must render only when its value is set");
+            }
+            String helpers = read(HELM_TEMPLATES.resolve("_helpers.tpl"));
+            assertTrue(helpers.contains("regexMatch \"^(0|[1-9][0-9]*)?$\" $v"), "a leading zero must fail: int64 reads it as 0, which means off");
+            assertTrue(
+                    Pattern.compile("kindIs \"string\" \\$v -}}\\s+\\{\\{- \\$v = \\$v \\| toString -}}\\s+\\{\\{- if not \\(regexMatch")
+                            .matcher(helpers).find(),
+                    "a json.Number is of kind string, and regexMatch fails on it");
+            assertTrue(helpers.contains("9223372036853727231 }}{{ fail "), "a size the 1 MiB of framing would overflow must fail");
+            assertTrue(helpers.contains("(ne $v (printf \"%d\" $bytes))") && helpers.contains("(ne $v (float64 $bytes))"),
+                    "a number int64 cannot hold, or a fraction, must fail instead of rendering another size");
+            assertGuarded(stripGoComments(read(HELM_TEMPLATES.resolve("ingress.yaml"))), "{{- if include \"eddi.largeUploadBytes\" . }}",
+                    "\\{\\{- \\$_ := set \\$annotations \"nginx\\.ingress\\.kubernetes\\.io/proxy-body-size\" "
+                            + "\\(include \"eddi\\.largeUploadBodyBytes\" \\. \\| default \"" + 60L * 1024 * 1024 + "\"\\) }}");
+        }
+
+        /** {@code body} (a regex) must follow {@code guard} directly. */
+        private void assertGuarded(String template, String guard, String body) {
+            assertTrue(Pattern.compile(Pattern.quote(guard) + "\\s+(#[^\\n]*\\s+)*" + body).matcher(template).find(),
+                    "expected '" + body + "' directly behind " + guard);
+        }
+
+        /**
+         * The chart's body limit replaces EDDI's own (the 60M default), so it must
+         * never be the lower of the two; and the environment variables must name
+         * properties EDDI reads, since a misspelt one is ignored without an error.
+         */
+        @Test
+        @DisplayName("the large-upload settings match EDDI's own properties and body limit")
+        void largeUploadSettingsMatchEddi() throws IOException {
+            String properties = read(Path.of("src", "main", "resources", "application.properties"));
+            assertTrue(Pattern.compile("(?m)^quarkus\\.http\\.limits\\.max-body-size=60M\\r?$").matcher(properties).find(),
+                    "application.properties changed the default body limit: change eddi.largeUploadBodyBytes in _helpers.tpl with it");
+            String helpers = stripGoComments(read(HELM_TEMPLATES.resolve("_helpers.tpl")));
+            assertTrue(helpers.contains("{{- if gt (add $large 1048576) " + 60L * 1024 * 1024 + " }}{{ add $large 1048576 }}"),
+                    "the chart raises the body limit to the large limit plus 1 MiB, and only above EDDI's 60M");
+
+            String configMap = read(HELM_TEMPLATES.resolve("configmap.yaml"));
+            for (String property : List.of("eddi.attachments.large.max-size-bytes", "eddi.attachments.max-total-bytes-per-user",
+                    "eddi.attachments.large.work-dir-max-bytes", "eddi.attachments.large.work-dir")) {
+                assertTrue(Pattern.compile("(?m)^#?" + Pattern.quote(property) + "=").matcher(properties).find(),
+                        property + " is not a property of EDDI");
+                String variable = property.toUpperCase(Locale.ROOT).replaceAll("[^A-Z0-9]", "_");
+                assertTrue(configMap.contains("  " + variable + ": "), "configmap.yaml must set " + variable);
+            }
+        }
+
+        /**
          * The chart version this test is written against. Bump it in the same commit as
          * helm/eddi/Chart.yaml — see chartVersionRecordsTheBreakingChange.
          */
-        private static final String EXPECTED_CHART_VERSION = "3.2.0";
+        private static final String EXPECTED_CHART_VERSION = "3.3.0";
 
         /**
          * This release removes {@code manager.*}, {@code monitoring.*} and

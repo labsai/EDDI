@@ -22,6 +22,7 @@
 {{- fail (printf "eddi.terminationGracePeriodSeconds (%d) must exceed the preStop sleep (%d s) plus EDDI's default drain (20 s), readiness grace (3 s) and wait for open responses (1 s)." $grace $preStop) }}
 {{- end }}
 {{- $natsCa := include "eddi.natsCaSecret" . }}
+{{- $documentsVolume := dig "attachments" "large" "workDir" "volume" dict .Values.eddi }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -159,6 +160,12 @@ spec:
           emptyDir: {}
         - name: eddi-data
           emptyDir: {}
+        {{- with $documentsVolume }}
+        # Where large documents are copied while they are read
+        # (EDDI_ATTACHMENTS_LARGE_WORK_DIR). Uploads are spooled in /tmp all the same.
+        - name: documents
+          {{- toYaml . | nindent 10 }}
+        {{- end }}
         {{- if and $clustered $natsCa }}
         # The CA of the NATS server certificate — only ca.crt, never the server's
         # key — read by EDDI as its NATS trust store (EDDI_NATS_TLS_TRUSTSTORE_PATH).
@@ -314,6 +321,10 @@ spec:
               mountPath: /deployments/tmp
             - name: eddi-data
               mountPath: /opt/eddi/data
+            {{- if $documentsVolume }}
+            - name: documents
+              mountPath: /opt/eddi/documents
+            {{- end }}
             {{- if and $clustered $natsCa }}
             - name: nats-ca
               mountPath: /etc/eddi/nats-ca

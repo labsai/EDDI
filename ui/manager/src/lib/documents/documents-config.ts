@@ -19,7 +19,17 @@ export const DOCUMENTS_BUILT_IN_DEFAULTS = {
   "images.minEdgePx": 48,
   "library.maxCardsRecalled": 5,
   "library.retentionDays": 365,
+  "large.thresholdPages": 80,
+  "large.thresholdBytes": 10485760,
+  "large.summary.leafOutputTokens": 300,
+  "large.summary.reduceFanIn": 12,
+  "large.summary.maxLevels": 4,
+  "large.summary.maxParallelUnits": 4,
+  "large.summary.maxCostPerDocument": 5,
 } as const;
+
+/** The number keys that take a fraction; every other one is a whole number. */
+export const DOCUMENTS_DECIMAL_PATHS: ReadonlySet<string> = new Set(["large.summary.maxCostPerDocument"]);
 
 /**
  * Built-in defaults of number keys whose control was built before the key was

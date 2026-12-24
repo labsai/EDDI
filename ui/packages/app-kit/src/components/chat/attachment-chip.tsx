@@ -6,7 +6,7 @@
 import { lazy, Suspense } from "react";
 import { useTranslation } from "react-i18next";
 import { AlertTriangle, FileText, Loader2, Paperclip, RotateCcw, X } from "lucide-react";
-import { readingDocument, type ReadingDocument } from "@eddi/core";
+import { readingDocument, type DocumentStatus, type ReadingDocument } from "@eddi/core";
 import { ManagerConversationText, useConversationTranslate } from "@eddi/conversation/i18next";
 import { formatBytes, getDocumentStatus, isImageMime } from "../../lib/api/attachments";
 import { attachmentName, type PendingAttachment } from "../../hooks/use-attachment-staging";
@@ -44,11 +44,14 @@ export function FileDropOverlay() {
 export function AttachmentReadingNote({
   document,
   sent,
+  current,
   className,
 }: {
   document: ReadingDocument;
   /** The file was sent with a message (see `DocumentReadingNote`). */
   sent?: boolean;
+  /** What the server answered just now (see `DocumentReadingNote`). */
+  current?: DocumentStatus;
   className?: string;
 }) {
   return (
@@ -57,6 +60,7 @@ export function AttachmentReadingNote({
         <DocumentReadingNote
           document={document}
           sent={sent}
+          current={current}
           read={getDocumentStatus}
           className={cn("[&>svg]:inline-block", className)}
           spinClassName="animate-spin"

@@ -13,6 +13,9 @@
 {{- $annotations := dict }}
 {{- if $nginx }}
 {{- $annotations = dict "nginx.ingress.kubernetes.io/proxy-buffering" "off" "nginx.ingress.kubernetes.io/proxy-read-timeout" $timeout "nginx.ingress.kubernetes.io/proxy-send-timeout" $timeout }}
+{{- if include "eddi.largeUploadBytes" . }}
+{{- $_ := set $annotations "nginx.ingress.kubernetes.io/proxy-body-size" (include "eddi.largeUploadBodyBytes" . | default "62914560") }}
+{{- end }}
 {{- end }}
 {{- $annotations = merge (deepCopy (.Values.ingress.annotations | default dict)) $annotations }}
 apiVersion: networking.k8s.io/v1

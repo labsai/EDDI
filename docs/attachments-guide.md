@@ -210,6 +210,8 @@ Off by default. With `eddi.attachments.large.max-size-bytes` above `eddi.attachm
 - While a large PDF is read in the background, its chip says so with the pages read, asking `…/structure` every 3 to 15 seconds. It does not ask in a hidden tab, and stops when the reading ends or makes no progress for about 30 minutes. "Not read yet" means nothing has asked for the document so far, for instance because the agent has no document tools.
 - A group discussion takes files up to `maxSizeBytes` only: it receives them inline, not as an upload. All of them together must also fit `maxJsonBodyBytes` once base64-encoded, less 1 MiB for the rest of the request; under the defaults that is 20 MiB.
 
+**On the Manager's conversation page**, the Attachments section shows the same state for each PDF that is or was read in the background: waiting, being read with the pages so far, ready, read with gaps, failed or stopped. It asks once per PDF when the page opens and goes on only while one is being read. A PDF nobody asked to read shows no state.
+
 **Raise these together** when you switch large uploads on, or uploads die before EDDI can say why:
 
 | Setting | To at least | Why |
@@ -217,8 +219,8 @@ Off by default. With `eddi.attachments.large.max-size-bytes` above `eddi.attachm
 | `eddi.attachments.large.max-size-bytes` | The largest file you accept, above `eddi.attachments.max-size-bytes` | The switch |
 | `quarkus.http.limits.max-body-size` (60M) | The large limit plus 1 MB | The HTTP layer refuses a larger body with a bare `413` first; a WARN at startup names both settings when it is too small. `RequestBodyLimitGuard` raises the attachment route's own limit to the large limit plus 1 MB of multipart framing, for `POST` on that route only |
 | `eddi.attachments.max-total-bytes-per-user` (1 GiB) | A few large files | Large files count here |
-| `eddi.attachments.large.work-dir-max-bytes` (4 GiB) and the disk behind `eddi.attachments.large.work-dir` | Several large files, never less than one | Downloads by URL and processing copy files here; a WARN at startup says so when it is below the large limit |
-| The disk behind `quarkus.http.body.uploads-directory` | The large limit × concurrent uploads | The HTTP layer spools every multipart body there **before** EDDI sees it — and before the conversation's owner is checked — outside the work directory's budget. In Kubernetes, size the pod's ephemeral storage for it |
+| `eddi.attachments.large.work-dir-max-bytes` (4 GiB) and the disk behind `eddi.attachments.large.work-dir` | Several large files, never less than one plus 64 MiB | Downloads by URL and processing copy files here, and reading a PDF takes 64 MiB besides the copy; a WARN at startup says so when it holds less |
+| The disk behind `quarkus.http.body.uploads-directory` | The large limit × concurrent uploads | The HTTP layer spools every multipart body there **before** EDDI sees it — and before the conversation's owner is checked — outside the work directory's budget. In Kubernetes, size the pod's ephemeral storage for it ([Helm values](kubernetes.md#large-uploads-helm)) |
 
 ```properties
 eddi.attachments.large.max-size-bytes=536870912
