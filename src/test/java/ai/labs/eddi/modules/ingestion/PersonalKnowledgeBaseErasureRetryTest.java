@@ -50,6 +50,8 @@ class PersonalKnowledgeBaseErasureRetryTest {
     private Integer currentVersion;
     private RagConfiguration current;
     private boolean historyWritesFail;
+    private Runnable afterRemoveHistory = () -> {
+    };
 
     private RagStore store;
     private final RagSourceIngestionService sources = mock(RagSourceIngestionService.class);
@@ -131,6 +133,7 @@ class PersonalKnowledgeBaseErasureRetryTest {
                     return null;
                 case "removeHistory" :
                     history.clear();
+                    afterRemoveHistory.run();
                     return null;
                 default :
                     return null;
@@ -189,5 +192,15 @@ class PersonalKnowledgeBaseErasureRetryTest {
             assertNull(version.getOwner());
             assertTrue(version.getSources().isEmpty());
         });
+    }
+
+    @Test
+    @DisplayName("a history row a stale save archives while the history is rewritten does not keep the owner")
+    void staleArchiveOfAnOlderVersionIsOverwritten() throws Exception {
+        afterRemoveHistory = () -> history.put(1, PersonalKnowledgeBases.ownedBy("alice"));
+
+        store.blankForErasure(KB);
+
+        history.values().forEach(version -> assertNull(version.getOwner()));
     }
 }

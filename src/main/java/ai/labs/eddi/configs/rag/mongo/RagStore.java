@@ -147,15 +147,14 @@ public class RagStore extends AbstractResourceStore<RagConfiguration> implements
         RagConfiguration blank = blank();
         resourceStorage.removeHistory(id);
         try {
-            for (int version = 1; version < newest; version++) {
-                resourceStorage.store(resourceStorage.newHistoryResourceFor(resourceStorage.newResource(id, version, blank), false));
+            // The newest version too: an update that read before the hold can still
+            // archive what it read (MongoDB archives before it decides), and must find
+            // a blank row there, or have its own overwritten.
+            for (int version = 1; version <= newest; version++) {
+                var archive = resourceStorage.newHistoryResourceFor(resourceStorage.newResource(id, version, blank), false);
+                resourceStorage.store(archive);
+                resourceStorage.replaceHistory(archive);
             }
-            // The newest version is archived blank too: an update that read before the
-            // hold can still archive what it read (MongoDB archives before it decides),
-            // and must find this row there, or have it overwritten.
-            var archive = resourceStorage.newHistoryResourceFor(resourceStorage.newResource(id, newest, blank), false);
-            resourceStorage.store(archive);
-            resourceStorage.replaceHistory(archive);
             // Last, and over the current record: until here it still names its owner,
             // so an erasure that failed part way finds it again.
             resourceStorage.store(resourceStorage.newResource(id, newest, blank));
