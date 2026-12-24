@@ -5,6 +5,8 @@
 package ai.labs.eddi.engine.internal.groups;
 
 import ai.labs.eddi.configs.groups.model.GroupConversation;
+import ai.labs.eddi.engine.security.EmailApprovalGate;
+import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.engine.api.IGroupConversationService.GroupDiscussionException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
@@ -56,6 +58,32 @@ class GroupConversationSchemaMigrationsTest {
         var result = GroupConversationSchemaMigrations.prepareForResume(legacy);
 
         assertEquals(GroupConversation.CURRENT_SCHEMA_VERSION, result.getSchemaVersion());
+    }
+
+    private GroupConversation mailDiscussion(int schemaVersion, boolean ofACadence) {
+        var gc = gc(schemaVersion);
+        gc.setOrigin(TurnOrigin.EMAIL);
+        gc.setRequiresGroupLease(ofACadence);
+        return gc;
+    }
+
+    /** Stored before discussions carried a gate: it would run on ungated. */
+    @Test
+    void mailCadenceDiscussionWithoutAGate_failsClosed() throws Exception {
+        assertEquals(EmailApprovalGate.failClosedCarried(),
+                GroupConversationSchemaMigrations.prepareForResume(mailDiscussion(7, true)).getEmailApprovalGate());
+        assertEquals(EmailApprovalGate.failClosedCarried(),
+                GroupConversationSchemaMigrations.prepareForResume(mailDiscussion(10, true)).getEmailApprovalGate(), "10 is older than the gate");
+    }
+
+    @Test
+    void discussionsThatHaveNoGateOnPurpose_getNone() throws Exception {
+        assertNull(GroupConversationSchemaMigrations.prepareForResume(mailDiscussion(7, false)).getEmailApprovalGate(),
+                "a GROUP target or a delegation has no gate by design");
+        assertNull(GroupConversationSchemaMigrations.prepareForResume(mailDiscussion(11, true)).getEmailApprovalGate());
+        var byAPerson = gc(7);
+        byAPerson.setRequiresGroupLease(true);
+        assertNull(GroupConversationSchemaMigrations.prepareForResume(byAPerson).getEmailApprovalGate());
     }
 
     @Test

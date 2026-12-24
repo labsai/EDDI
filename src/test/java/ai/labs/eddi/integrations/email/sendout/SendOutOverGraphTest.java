@@ -13,6 +13,9 @@ import ai.labs.eddi.integrations.email.transport.MailTransports;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.io.IOException;
+import java.net.ConnectException;
+import java.net.http.HttpTimeoutException;
 import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
@@ -101,6 +104,35 @@ class SendOutOverGraphTest {
         assertTrue(result.contains("FAILED"), result);
         assertFalse(result.contains("got a copy"), result);
         verify(graph, never()).send(anyString(), any(), any(), anyString());
+    }
+
+    @Test
+    void aBrokenConnectionLeavesTheOutcomeUnknown() throws Exception {
+        overGraph();
+        when(graph.send(anyString(), any(), any(), anyList()))
+                .thenThrow(new MailSendException(MailSendException.Category.CONNECT, false, "timed out", new HttpTimeoutException("timed out")));
+        String result = send();
+        assertTrue(result.contains("UNKNOWN") && result.contains("may have been sent"), result);
+        String again = send();
+        assertTrue(again.contains("UNKNOWN") && again.contains("not sent again"), again);
+        verify(graph, times(1)).send(anyString(), any(), any(), anyList());
+    }
+
+    @Test
+    void aConnectionThatWasNeverMadeSentNothing() throws Exception {
+        overGraph();
+        when(graph.send(anyString(), any(), any(), anyList()))
+                .thenThrow(new MailSendException(MailSendException.Category.CONNECT, false, "refused",
+                        new IOException(new ConnectException("refused"))));
+        assertTrue(send().contains("it was not sent"));
+    }
+
+    @Test
+    void aThrottledMailWasNotSent() throws Exception {
+        overGraph();
+        when(graph.send(anyString(), any(), any(), anyList()))
+                .thenThrow(new MailSendException(MailSendException.Category.OTHER, false, "throttled", null).withRetryAfter(Duration.ofSeconds(90)));
+        assertTrue(send().contains("it was not sent"));
     }
 
     @Test

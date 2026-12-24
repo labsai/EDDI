@@ -1002,6 +1002,28 @@ describe("ChannelDetailPage — email integration", () => {
     await waitFor(() => expect(puts).toEqual([{ version: "1", type: "email" }, { version: "2", type: "webhook" }]));
   });
 
+  it("does not hold back a change of the channel type for sender edits in the tab it hides", async () => {
+    const types: string[] = [];
+    installHandlers(
+      http.get("*/channelstore/channels/:id", () => HttpResponse.json(emailChannel)),
+      http.put("*/channelstore/channels/:id", async ({ request }) => {
+        types.push(((await request.json()) as { channelType: string }).channelType);
+        return HttpResponse.json({ location: "/channelstore/channels/mail1?version=2" }, { status: 200 });
+      }),
+    );
+    withOwnDescriptor();
+    renderChannelDetail("mail1", 1, true);
+    const user = userEvent.setup();
+    await user.click(await screen.findByTestId("channel-tab-mail-control"));
+    await user.type(await screen.findByTestId("email-senders-allow-input"), "alice@partner.com{Enter}");
+    await user.click(screen.getByTestId("channel-tab-settings"));
+    await user.click(screen.getByTestId("save-channel-btn"));
+    expect(types).toEqual([]);
+    await user.selectOptions(screen.getByTestId("channel-type-select"), "webhook");
+    await user.click(screen.getByTestId("save-channel-btn"));
+    await waitFor(() => expect(types).toEqual(["webhook"]));
+  });
+
   it("shows a revoked sender as gone on the target card, so editing the list does not bring it back", async () => {
     const withSenders = (allowedSenders: string[]) => ({
       ...emailChannel,

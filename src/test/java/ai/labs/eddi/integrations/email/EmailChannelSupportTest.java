@@ -470,6 +470,30 @@ class EmailChannelSupportTest {
         }
 
         @Test
+        @DisplayName("another folder, another processed action and a changed send-out need USE; switching send-out off does not")
+        void newUsesOfTheMailboxNeedUse() throws Exception {
+            denyEveryConnection();
+            var stored = conversation();
+            var one = withSendOut("*@partner.com");
+            for (var changed : List.of(withPlatformConfig(conversation(), "folder", "HR/Confidential"),
+                    withPlatformConfig(conversation(), "processedAction", "move:Elsewhere"), one)) {
+                var error = assertThrows(BadRequestException.class, () -> support.validateAgainstDeployment(changed, "int-1", stored));
+                assertTrue(error.getMessage().contains("platformConfig.connection: no usable connection 'mailbox'"), error.getMessage());
+            }
+            assertThrows(BadRequestException.class, () -> support.validateAgainstDeployment(withSendOut("*@elsewhere.com"), "int-1", one));
+            assertDoesNotThrow(() -> support.validateAgainstDeployment(withSendOut("*@partner.com"), "int-1", one));
+            assertDoesNotThrow(() -> support.validateAgainstDeployment(stored, "int-1", one));
+        }
+
+        private ChannelIntegrationConfiguration withSendOut(String recipients) {
+            var config = conversation();
+            var control = config.getEmailControl() == null ? new EmailControl() : config.getEmailControl();
+            control.setSendOut(new EmailControl.SendOut(true, List.of(recipients), null, null, null, null, null, null));
+            config.setEmailControl(control);
+            return config;
+        }
+
+        @Test
         @DisplayName("when the USE check is unavailable, a changed connection is refused and a kept one is not")
         @SuppressWarnings("unchecked")
         void useCheckUnavailable() {

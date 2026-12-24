@@ -233,10 +233,12 @@ poll schedule `email-poll:<integrationId>`; deleting the integration removes it.
 
 An update checks USE access on the mail `connection` again when it names another `connection`, another `address` (an
 OAuth login opens the mailbox `address` names, and replies are sent as it), or another IMAP or SMTP host or port (adding
-or removing `smtpHost` included), or when it switches from `trigger` to `conversation` mode. This holds for every auth
+or removing `smtpHost` included), another `folder` or `processedAction`, when it switches from `trigger` to
+`conversation` mode, or when it switches send-out on or changes it while it is on. This holds for every auth
 type, `BASIC` included. With `transport: graph` there are no hosts to compare: another `mailbox`, a new or another
 `canaryMailbox`, or a switch of the `transport` is checked instead. The [S/MIME signing](#smime-signing) connection is checked again when the update names another
-one, switches signing on, changes `address` or the SMTP relay, or switches to `conversation` mode. Editing the sender
+one, switches signing on, changes `address` or the SMTP relay, switches to `conversation` mode, or switches send-out
+on or changes it. Editing the sender
 lists, the roles or the targets needs no USE on either.
 
 The **first poll** sets the cursor to the end of the folder: mail already in the mailbox when the integration is
@@ -981,7 +983,14 @@ everything the one before it does.
   **In a group this means refused, not paused:** no person decides a member's tool call, so the group rejects it at once
   and the member answers without the tool (one that asks for another gated tool instead is skipped, and a follow-up to
   it fails); rule-driven calls are refused as anywhere else. A cadence added by mail
-  therefore runs as a discussion without tools. To let it work with tools, delete it and have a person add it again. An
+  therefore runs as a discussion without tools. To let it work with tools, delete it and have a person add it again. A
+  cadence a mail added before cadences carried a gate is gated the same way from its next run, and so is a discussion
+  such a cadence started, when it is resumed, continued or followed up. The same applies to a person's cadence once a
+  mail-tainted request has fired, retried or enabled it: the stored schedule does not tell the two apart. The server
+  logs a warning at each such run, and a person can delete the cadence and add it again. The one exception is a discussion a build
+  between the two (only ever built from `main`, never released) already saved again: it cannot be recognised, so close it.
+  A check-back booked by such a build without a gate cannot be told from one that has none on purpose; delete and
+  re-create it if in doubt. An
   action a phase runs on a result a person approved (`onApproved`) still runs.
   **While servers are updated one by one,** a server from before this rule still fires such a cadence without the gate:
   the stored gate is unknown to it. Switch cadences added by mail off until every server runs the new version, and before
@@ -1030,7 +1039,8 @@ still waiting for its approver is looked at again every `eddi.email.inbound.stra
 
 **First contact** means: no earlier mail from that address to this integration whose turn ran to an answer in a
 conversation of this target's agent. Mail that was rejected, skipped, failed, is still waiting or (in conversation mode)
-got no reply does not count. An
+got no reply does not count. A mail that arrives while the sender's approved first mail is still being answered waits
+for that answer, for up to 15 minutes, instead of asking the approver again. An
 unauthenticated sender is always a first contact — its `From` proves nothing. The check reads the message ledger, so a
 sender counts as new again once their rows expire (`eddi.email.ledger-retention`, default 30 days).
 
@@ -1611,7 +1621,7 @@ is shown with credentials and connection-string passwords redacted):
 
   Filters: `direction` (`IN`, `OUT`), `kind` (`TRIGGER` = an inbound mail in either mode, `REPLY`, `NOTIFY`,
   `NOTICE`, `SELF_TEST` = a [self-test](#sending-health-self-test) mail), `state`, `reason` (a whole reason category such as `blocked` or `loop`, a row's `reasonCategory`:
-  `loop:own_address` or any other text is a 400, because the rows show a reason redacted and a filter over the
+  a [send-out](#send-out-to-third-parties) whose outcome is not known has `OUTCOME_UNKNOWN`; `loop:own_address` or any other text is a 400, because the rows show a reason redacted and a filter over the
   stored text would tell, one guessed character at a time, what the redaction hides), and `since`/`until` (ISO-8601
   instants; `until` is exclusive). `limit` defaults to 50 and is clamped to 1–200. An unknown or malformed value, or a
   malformed cursor, is a 400. A cursor is a position (time and row id), not a credential: the listing stays limited to
@@ -1761,7 +1771,7 @@ a recipient's export or erasure before rolling back, or after upgrading again.
 | `eddi.email.inbound.stranded-after` | `30m` | When a submitted turn counts as stranded |
 | `eddi.email.inbound.sweep-interval` | `5m` | How often the inbound sweep runs |
 | `eddi.email.reply.sweep-interval` | `30s` | Conversation mode: how often due replies are retried |
-| `eddi.email.outbound.max-attempts`, `eddi.email.outbound.retry-backoff` | `6`, `1m` | Attempts per reply, and the first retry delay (doubling, at most an hour) |
+| `eddi.email.outbound.max-attempts`, `eddi.email.outbound.retry-backoff` | `6`, `1m` | Attempts per reply, and the first retry delay (doubling, at most an hour). When Microsoft Graph asks for a longer wait (`Retry-After`), that is used, up to an hour |
 | `eddi.email.allowed-hosts` | *(any public host)* | Mail servers authors may name |
 | `eddi.email.ledger-retention` | `30d` | How long a message-ledger row is kept |
 | `eddi.email.dns.servers` | *(the system's resolvers)* | DNS servers for the DKIM and DMARC lookups (`host`, `host:port` or `[v6]:port`, comma-separated) — an air-gapped deployment names its own |
@@ -1837,7 +1847,7 @@ client encrypts.
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `emailControl.smime.sign` | `true` | `true`: sign when a signing connection is named; without one the mail goes out unsigned and the save warns `email.smime-no-certificate`, so upgrades and quick setups keep working. `"required"`: **never send unsigned** — a missing, expired, mismatched or unreadable certificate holds the outgoing mail (the ledger row waits with reason `smime_unavailable`, is tried again hourly without using up its attempts, and the owners are told once a day), and saving with an unusable certificate is refused. A reply still held `eddi.email.smime.max-hold` (default `72h`) after it was written is given up: `FAILED` with reason `smime_unavailable:expired`, an audit entry, and a final owner notice `smime_hold_expired` — it is never deleted silently by the ledger retention. `false`: never sign. Any other value is refused on a REST or MCP write; in a stored document (written by hand or a later version) it reads as `"required"`, with a WARN: the integration still loads but fails closed. With a signing connection named, mail that cannot be signed is held as above; with none, the configuration does not validate and the mailbox is not polled (an ERROR in the log) until the integration is saved again with `true`, `false` or `"required"` |
+| `emailControl.smime.sign` | `true` | `true`: sign when a signing connection is named; without one the mail goes out unsigned, and the save warns `email.smime-no-certificate` when `sign` is set to `true` in the configuration (not when it is left out), so upgrades and quick setups keep working. `"required"`: **never send unsigned** — a missing, expired, mismatched or unreadable certificate holds the outgoing mail (the ledger row waits with reason `smime_unavailable`, is tried again hourly without using up its attempts, and the owners are told once a day), and saving with an unusable certificate is refused. A reply still held `eddi.email.smime.max-hold` (default `72h`) after it was written is given up: `FAILED` with reason `smime_unavailable:expired`, an audit entry, and a final owner notice `smime_hold_expired` — it is never deleted silently by the ledger retention. `false`: never sign. Any other value is refused on a REST or MCP write; in a stored document (written by hand or a later version) it reads as `"required"`, with a WARN: the integration still loads but fails closed. With a signing connection named, mail that cannot be signed is held as above; with none, the configuration does not validate and the mailbox is not polled (an ERROR in the log) until the integration is saved again with `true`, `false` or `"required"` |
 | `emailControl.smime.connection` | *(none)* | Name of a connection of auth type [`SMIME_SIGNING`](connections.md#an-smime-signing-certificate) holding the certificate and key |
 | `emailControl.smime.minimumKey` | `"any"` | The weakest key the certificate may have. `"any"` accepts every RSA or EC key, as before this setting existed. `"strong"` requires RSA of at least 3072 bits or an elliptic curve of at least 384 bits (P-384, P-521): a weaker certificate is unusable (problem `key-strength`), so under `true` mail goes out unsigned and under `"required"` it is held and the save is refused. Any other value is refused on a REST or MCP write; in a stored document it reads as `"strong"`, with a WARN, so a floor that cannot be read is kept rather than dropped |
 

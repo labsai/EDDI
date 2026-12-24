@@ -1514,7 +1514,7 @@ public class EmailReplySender {
                 return;
             }
             String error = e.getCategory() + ": " + truncate(e.getMessage());
-            retry.deferOrFail(row, error, e.isPermanent(), now, () -> fail(row, prepared.settings(), error, now), () -> {
+            retry.deferOrFail(row, error, e.isPermanent(), e.getRetryAfter(), now, () -> fail(row, prepared.settings(), error, now), () -> {
                 metrics.reply("retry");
                 LOGGER.infof("Email integration %s: reply %s deferred after attempt %d: %s", sanitize(row.integrationId()), row.id(),
                         row.attempts(), e.getCategory());

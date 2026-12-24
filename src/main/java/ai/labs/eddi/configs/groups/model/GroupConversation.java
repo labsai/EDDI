@@ -130,7 +130,9 @@ public class GroupConversation {
     // gated discussion without its gate, and the member turns after the resume run
     // their calls ungated. Not folded into v10, although no release has v10 either:
     // v10 builds without the field are deployed from main, and only a higher
-    // version makes them refuse. Identity hop: a v10 document has no gate.
+    // version makes them refuse. Not an identity hop: a v10 document has no gate,
+    // and
+    // the discussion of a team cadence a mail started gets the fail-closed one.
     public static final int CURRENT_SCHEMA_VERSION = 11;
     /**
      * The version a stored document claims when its JSON carries no

@@ -26,6 +26,7 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.time.temporal.ChronoUnit;
@@ -85,6 +86,11 @@ public class GraphMailTransport implements MailTransport {
     static final int PAGE_SIZE = 50;
     /** Delta pages one listing follows at most. */
     static final int MAX_PAGES_PER_LISTING = 5;
+    /**
+     * How far a new delta chain reaches back. Below the ledger's retention, or a
+     * message that could not be moved would run again.
+     */
+    static final Duration RENEWAL_OVERLAP = Duration.ofDays(7);
     /** {@code sendMail} takes a request of at most 4 MB. */
     static final int MAX_SEND_BASE64_BYTES = 4 * 1024 * 1024;
     /** The ledger's sourceRef column holds this many characters. */
@@ -350,6 +356,8 @@ public class GraphMailTransport implements MailTransport {
             case BAD_REQUEST, NOT_FOUND, TOO_LARGE -> new MailSendException(MailSendException.Category.REJECTED, true,
                     "Graph rejected the reply: " + e.getMessage(), e);
             case TRANSPORT -> new MailSendException(MailSendException.Category.CONNECT, false, e.getMessage(), e);
+            case THROTTLED -> new MailSendException(MailSendException.Category.OTHER, false, e.getMessage(), e)
+                    .withRetryAfter(e.retryAfter() == null ? Duration.ZERO : e.retryAfter());
             default -> new MailSendException(MailSendException.Category.OTHER, false, e.getMessage(), e);
         };
     }
@@ -417,7 +425,7 @@ public class GraphMailTransport implements MailTransport {
                 long floor = parsed.filter(p -> p.mailbox().equals(settings.graphMailbox()))
                         .map(GraphCursor::floor)
                         .orElse(clock.get().minus(1, ChronoUnit.DAYS).getEpochSecond());
-                current = new GraphCursor(settings.graphMailbox(), folderId, floor, Set.of(), null);
+                current = new GraphCursor(settings.graphMailbox(), folderId, floor, Set.of(), null, 0);
                 reset = true;
             }
             try {
@@ -435,7 +443,7 @@ public class GraphMailTransport implements MailTransport {
                 }
                 LOGGER.infof("Email integration %s: Graph no longer accepts the delta token (%s); restarting from the cursor's floor",
                         sanitize(integrationId), sanitize(e.graphCode() == null ? Integer.toString(e.status()) : e.graphCode()));
-                GraphCursor restart = new GraphCursor(current.mailbox(), current.folderId(), current.floor(), Set.of(), null);
+                GraphCursor restart = current.renewed(current.floor());
                 try {
                     return list(restart, restart.toMailboxCursor(), Math.max(1, max), true);
                 } catch (GraphException again) {
@@ -451,6 +459,7 @@ public class GraphMailTransport implements MailTransport {
             MailboxCursor end = start;
             for (int page = 0; page < MAX_PAGES_PER_LISTING && entries.size() < max; page++) {
                 String request = position.link() != null ? position.link() : initialRequest(position);
+                Instant asOf = clock.get();
                 JsonNode body;
                 try {
                     body = graph.getJson(
@@ -473,6 +482,10 @@ public class GraphMailTransport implements MailTransport {
                 // What an earlier poll settled of this very page is skipped, by key: the page
                 // may come back in another order, or with other messages, and none is lost.
                 Set<String> done = new LinkedHashSet<>(position.settled());
+                GraphCursor after = position.counting(body.path("value").size()).at(following, Set.of());
+                if (nextLink == null && after.listed() >= GraphCursor.RENEW_AFTER) {
+                    after = renewed(after, asOf);
+                }
                 List<Listed> listed = listed(body).stream().filter(l -> !done.contains(GraphCursor.key(l.id()))).toList();
                 // This page's own link: what a stop inside the page keeps.
                 String pageLink = position.link();
@@ -480,13 +493,13 @@ public class GraphMailTransport implements MailTransport {
                     Listed message = listed.get(i);
                     boolean lastOfPage = i == listed.size() - 1;
                     done.add(GraphCursor.key(message.id()));
-                    GraphCursor settles = lastOfPage ? position.at(following, Set.of()) : position.at(pageLink, done);
+                    GraphCursor settles = lastOfPage ? after : position.at(pageLink, done);
                     entries.add(new Entry(new GraphMessage(settings, message), settles.toMailboxCursor()));
                     if (entries.size() >= max && !lastOfPage) {
                         return new Batch(entries, start, settles.toMailboxCursor(), reset);
                     }
                 }
-                position = position.at(following, Set.of());
+                position = after;
                 end = position.toMailboxCursor();
                 if (nextLink == null) {
                     // A delta link: this round is done until new mail arrives.
@@ -494,6 +507,27 @@ public class GraphMailTransport implements MailTransport {
                 }
             }
             return new Batch(entries, start, end, reset);
+        }
+
+        /**
+         * The chain that follows one which has caught up after many messages. Microsoft
+         * caps a filtered delta at 5,000 messages without saying whether per round or
+         * per chain; under the second reading an old chain would go silent for good.
+         * The new chain reaches {@link #RENEWAL_OVERLAP} back, not just to
+         * {@code asOf}: a message released from quarantine or moved into the folder
+         * keeps its old received time. What was processed has been moved away, and the
+         * ledger deduplicates the rest.
+         * <p>
+         * A chain that reached the cap before it caught up (a long outage) may have
+         * been cut short. The same floor then lists what has not been moved yet.
+         */
+        private GraphCursor renewed(GraphCursor chain, Instant asOf) {
+            if (chain.listed() < GraphCursor.CHAIN_CAP) {
+                return chain.renewed(Math.max(chain.floor(), asOf.minus(RENEWAL_OVERLAP).getEpochSecond()));
+            }
+            LOGGER.warnf("Email integration %s: one Graph delta returned %d messages, the most Microsoft documents; listing again from %s for "
+                    + "any it left out", sanitize(integrationId), chain.listed(), Instant.ofEpochSecond(chain.floor()));
+            return chain.renewed(chain.floor());
         }
 
         private String initialRequest(GraphCursor position) {

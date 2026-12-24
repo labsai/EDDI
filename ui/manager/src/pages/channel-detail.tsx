@@ -614,7 +614,7 @@ export function ChannelDetailPage() {
 
   const handleSave = async (confirmOpen = false) => {
     if (!draft || !id || pendingSenderVersion !== null) return;
-    if (mailControlBlocksSave) {
+    if (mailControlBlocksSave && isEmail) {
       toast.error(
         t(
           "mailControl.unappliedBlocksSave",

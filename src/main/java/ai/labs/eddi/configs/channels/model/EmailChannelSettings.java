@@ -513,6 +513,15 @@ public record EmailChannelSettings(
     }
 
     /**
+     * Whether the configuration names {@code emailControl.smime.sign} itself,
+     * rather than leaving it to the default.
+     */
+    boolean smimeSignSet() {
+        EmailControl.Smime smime = emailControl == null ? null : emailControl.getSmime();
+        return smime != null && smime.getSign() != null;
+    }
+
+    /**
      * The bare name of the {@code SMIME_SIGNING} connection, or null when none is
      * named (or the name is not usable — {@link #validate} reports it).
      */
@@ -1387,7 +1396,8 @@ public record EmailChannelSettings(
         if (settings.usesGraph() && settings.canaryMailbox() == null) {
             warnings.add(WARNING_GRAPH_NO_CANARY);
         }
-        if (settings.hasSmtp() && settings.smimeSign() == EmailControl.SignMode.TRUE && settings.smimeConnection() == null) {
+        if (settings.hasSmtp() && settings.smimeSignSet() && settings.smimeSign() == EmailControl.SignMode.TRUE
+                && settings.smimeConnection() == null) {
             warnings.add(WARNING_SMIME_NO_CERTIFICATE);
         }
         if (settings.actWhen() == ActWhen.ADDRESSED) {

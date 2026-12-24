@@ -20,7 +20,7 @@ import java.util.Set;
 
 /**
  * The position of a Graph mail poll, as {@link MailboxCursor#position()}:
- * {@code g1|<mailbox>|<folderId>|<floor>|<settled>|<link>}, each part
+ * {@code g1|<mailbox>|<folderId>|<floor>|<settled>|<link>|<listed>}, each part
  * percent-encoded.
  * <ul>
  * <li>{@code mailbox} and {@code folderId} bind the cursor to what it was
@@ -37,22 +37,40 @@ import java.util.Set;
  * and skips exactly those. Not a position in the page: a page Graph lists again
  * in another order or with other messages loses nothing. Empty when nothing of
  * the page is settled.</li>
+ * <li>{@code listed} is how many entries this chain has returned: Microsoft
+ * caps a filtered delta at 5,000 messages, so a chain is replaced well before
+ * that ({@link #renewed}). A cursor written before this part existed counts as
+ * {@link #RENEW_AFTER}, because nobody counted.</li>
  * </ul>
  */
-record GraphCursor(String mailbox, String folderId, long floor, Set<String> settled, String link) {
+record GraphCursor(String mailbox, String folderId, long floor, Set<String> settled, String link, int listed) {
 
     static final String VERSION = "g1";
+    /** Microsoft: a delta with a filter "returns only up to 5,000 messages". */
+    static final int CHAIN_CAP = 5_000;
+    /** Entries after which a chain that has caught up is replaced by a new one. */
+    static final int RENEW_AFTER = 2_500;
 
     GraphCursor {
         settled = settled == null ? Set.of() : Set.copyOf(settled);
     }
 
     static GraphCursor start(String mailbox, String folderId, Instant floor) {
-        return new GraphCursor(mailbox, folderId, floor.getEpochSecond(), Set.of(), null);
+        return new GraphCursor(mailbox, folderId, floor.getEpochSecond(), Set.of(), null, 0);
     }
 
     GraphCursor at(String nextLink, Set<String> nextSettled) {
-        return new GraphCursor(mailbox, folderId, floor, nextSettled, nextLink);
+        return new GraphCursor(mailbox, folderId, floor, nextSettled, nextLink, listed);
+    }
+
+    /** This cursor after a page with that many entries. */
+    GraphCursor counting(int entries) {
+        return new GraphCursor(mailbox, folderId, floor, settled, link, listed + entries);
+    }
+
+    /** A new chain of the same folder, from {@code newFloor} on. */
+    GraphCursor renewed(long newFloor) {
+        return new GraphCursor(mailbox, folderId, newFloor, Set.of(), null, 0);
     }
 
     /**
@@ -90,7 +108,8 @@ record GraphCursor(String mailbox, String folderId, long floor, Set<String> sett
     }
 
     private String position(Set<String> keys) {
-        return String.join("|", VERSION, enc(mailbox), enc(folderId), Long.toString(floor), String.join(",", keys), enc(link));
+        return String.join("|", VERSION, enc(mailbox), enc(folderId), Long.toString(floor), String.join(",", keys), enc(link),
+                Integer.toString(listed));
     }
 
     /** Reads a cursor this transport wrote; empty for anything else. */
@@ -99,7 +118,7 @@ record GraphCursor(String mailbox, String folderId, long floor, Set<String> sett
             return Optional.empty();
         }
         String[] parts = cursor.position().split("\\|", -1);
-        if (parts.length != 6 || !VERSION.equals(parts[0])) {
+        if (parts.length < 6 || parts.length > 7 || !VERSION.equals(parts[0])) {
             return Optional.empty();
         }
         try {
@@ -112,7 +131,9 @@ record GraphCursor(String mailbox, String folderId, long floor, Set<String> sett
             if (!parts[4].isEmpty()) {
                 keys.addAll(Arrays.asList(parts[4].split(",")));
             }
-            return Optional.of(new GraphCursor(mailbox, folderId, Long.parseLong(parts[3]), keys, dec(parts[5])));
+            String link = dec(parts[5]);
+            int listed = parts.length == 7 ? Integer.parseInt(parts[6]) : link == null ? 0 : RENEW_AFTER;
+            return Optional.of(new GraphCursor(mailbox, folderId, Long.parseLong(parts[3]), keys, link, listed));
         } catch (IllegalArgumentException e) {
             return Optional.empty();
         }

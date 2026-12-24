@@ -1799,11 +1799,10 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
         }
         if (channelCredentials != null) {
             List<String> connectionErrors = channelCredentials.validateForSave(descriptor, config.getPlatformConfig());
-            if (connectionErrors.isEmpty() && isEmail(config)) {
-                // Email is not connection-backed, but its mailbox login is the named
-                // connection's: naming one is using it.
-                connectionErrors = channelCredentials.requireUsableConnection(config.getPlatformConfig());
-            }
+            // Email is not connection-backed, but its mailbox login is the named
+            // connection's: naming one is using it. That USE check needs the stored
+            // version (an edit that keeps the login needs no USE on it), so it is
+            // EmailChannelSupport.validateAgainstDeployment's, which every email save runs.
             if (!connectionErrors.isEmpty()) {
                 throw new BadRequestException(String.join(" ", connectionErrors));
             }

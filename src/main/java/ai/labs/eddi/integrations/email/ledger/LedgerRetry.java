@@ -55,6 +55,14 @@ public final class LedgerRetry {
         return delay.compareTo(MAX_BACKOFF) > 0 ? MAX_BACKOFF : delay;
     }
 
+    private Duration delay(int attempts, Duration retryAfter) {
+        Duration backoff = backoff(attempts);
+        if (retryAfter == null || retryAfter.compareTo(backoff) <= 0) {
+            return backoff;
+        }
+        return retryAfter.compareTo(MAX_BACKOFF) > 0 ? MAX_BACKOFF : retryAfter;
+    }
+
     /** This policy's backoff after {@code attempts} attempts. */
     public Duration backoff(int attempts) {
         return backoff(base, attempts);
@@ -72,9 +80,20 @@ public final class LedgerRetry {
      * when this claim still held it.
      */
     public void deferOrFail(LedgerEntry row, String error, boolean permanent, Instant now, Runnable onFail, Runnable onRetry) {
+        deferOrFail(row, error, permanent, null, now, onFail, onRetry);
+    }
+
+    /**
+     * As
+     * {@link #deferOrFail(LedgerEntry, String, boolean, Instant, Runnable, Runnable)},
+     * waiting at least {@code retryAfter} — what the provider asked for, or null —
+     * and never longer than {@link #MAX_BACKOFF}.
+     */
+    public void deferOrFail(LedgerEntry row, String error, boolean permanent, Duration retryAfter, Instant now, Runnable onFail,
+                            Runnable onRetry) {
         if (permanent || row.attempts() >= maxAttempts) {
             onFail.run();
-        } else if (ledger.reschedule(row.id(), row.claimToken(), now.plus(backoff(row.attempts())), error, now)) {
+        } else if (ledger.reschedule(row.id(), row.claimToken(), now.plus(delay(row.attempts(), retryAfter)), error, now)) {
             onRetry.run();
         }
     }

@@ -8,6 +8,7 @@ import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
 import ai.labs.eddi.configs.channels.model.ChannelTarget;
 import ai.labs.eddi.configs.channels.model.EmailChannelSettings;
 import ai.labs.eddi.configs.channels.model.EmailControl;
+import ai.labs.eddi.configs.channels.model.EmailSendOut;
 import ai.labs.eddi.configs.channels.model.EmailSelfTestResult;
 import ai.labs.eddi.configs.connections.model.AuthType;
 import ai.labs.eddi.connections.ConnectionException;
@@ -174,10 +175,11 @@ public class EmailChannelSupport {
      * The same holds for the connections: one the stored version already used the
      * same way (the mailbox login for the same address to the same origins, the
      * signing connection for the same address with signing on and through the same
-     * relay, and replies not newly switched on) is not checked for USE again, so an
-     * editor without USE on it can still change the sender lists or the sender
-     * roles, or allow a held mail's sender. A connection the save names anew, or
-     * puts to a new use, is checked.
+     * relay, the same folder, and neither replies nor send-out newly switched on or
+     * send-out changed) is not checked for USE again, so an editor without USE on
+     * it can still change the sender lists or the sender roles, or allow a held
+     * mail's sender. A connection the save names anew, or puts to a new use, is
+     * checked.
      *
      * @param previous
      *            the stored version this save replaces; null on create or when it
@@ -371,11 +373,15 @@ public class EmailChannelSupport {
      * then starts sending what the agent writes. A Graph integration has no such
      * origins: there the connection's app reads whatever mailbox the settings name,
      * so the mailbox must be the same as well, and a canary mailbox (which the save
-     * reads with the connection) must not be new.
+     * reads with the connection) must not be new. Another folder, or another way to
+     * mark processed mail, reads or changes other parts of the mailbox, and a
+     * send-out setting decides whom the mailbox writes to: each is a new use.
      */
     static boolean mailLoginKept(EmailChannelSettings settings, EmailChannelSettings before) {
         if (before == null || settings.connection() == null || !settings.connection().equals(before.connection())
-                || settings.usesGraph() != before.usesGraph() || !sendingKept(settings, before)) {
+                || settings.usesGraph() != before.usesGraph() || !sendingKept(settings, before)
+                || !Objects.equals(settings.folder(), before.folder())
+                || !Objects.equals(settings.processedAction(), before.processedAction())) {
             return false;
         }
         if (settings.usesGraph()) {
@@ -404,9 +410,13 @@ public class EmailChannelSupport {
     /**
      * Whether {@code settings} sends as the same mailbox address (both are
      * normalised, so another spelling is the same one) through the same relay, with
-     * replies not newly switched on.
+     * replies not newly switched on and send-out off or unchanged.
      */
     private static boolean sendingKept(EmailChannelSettings settings, EmailChannelSettings before) {
+        EmailSendOut.Effective sendOut = EmailSendOut.of(settings.emailControl());
+        if (sendOut.enabled() && !sendOut.equals(EmailSendOut.of(before.emailControl()))) {
+            return false;
+        }
         return settings.address() != null && settings.address().equals(before.address()) && (before.replies() || !settings.replies())
                 && Objects.equals(settings.smtpOrigin(), before.smtpOrigin());
     }

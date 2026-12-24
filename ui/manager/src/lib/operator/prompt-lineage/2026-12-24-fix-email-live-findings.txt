@@ -1,0 +1,3 @@
+# Lines of the default operator instructions that revision note 2026-12-24-fix-email-live-findings added. Generated; see history.txt.
+682bfa40
+d0a74795

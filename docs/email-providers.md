@@ -162,13 +162,23 @@ cannot.
   reset as `410 Gone`, and an expired token as "a 40X-series error" with a code such as `syncStateNotFound`
   [[M18]](#sources); EDDI treats `410`, those codes and any `400` on a stored link as a reset; the message ledger keeps any mail from running twice
   (`eddi_email_poll_cursor_resets_total`).
+- Microsoft caps a filtered message delta at 5,000 messages [[M12]](#sources) and does not say whether that is per
+  request round or for the life of the delta token. EDDI therefore starts a new delta once 2,500 messages were
+  listed and it has caught up, reaching back seven days; the ledger drops the repeats. Mail received more than seven
+  days ago and moved into the folder after that is not picked up. If 5,000 come back before it has caught up, for
+  example after a long outage, it logs a warning and lists again from the same start, which returns the mail not yet
+  moved.
 - `429`/`503` are retried after `Retry-After` within `eddi.microsoft.graph.max-retries` /
   `eddi.microsoft.graph.max-retry-wait`; past that the poll fails and backs off. At most
   `eddi.microsoft.graph.max-concurrent-per-key` (3) requests per mailbox run at once on a node — Graph allows 4 per app
   per mailbox [[M10]](#sources); replies sent from another node add to that, and Graph's own `429` is the backstop.
 - [Send-out](email-integration.md#send-out-to-third-parties) works over Graph as well: the mail and the requester's
-  `Cc` copy are one `sendMail` call. A send-out call that times out is reported as failed although Graph may have
-  accepted it, so a second request can deliver the mail twice.
+  `Cc` copy are one `sendMail` call. When the connection breaks or times out, Graph may have accepted the mail: the
+  agent is told `UNKNOWN` (it may have been sent, and is not sent again), and a second request can deliver it twice.
+  SMTP send-out answers the same way.
+- Two integrations are refused for one mailbox only when both name it the same way. Name a mailbox by its address in
+  every integration, never by its object id in one of them: each would process every mail.
+- If a server stops in the middle of a poll, another one continues after the poll's 10-minute lease.
 - Changing `mailbox` or `address`, naming a new `canaryMailbox` or switching from trigger to conversation
   mode is a new use of the connection: whoever
   saves it needs use access to the connection, even when its name stays the same.

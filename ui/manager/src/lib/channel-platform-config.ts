@@ -214,16 +214,6 @@ function mergeCard(card: ChannelTarget, seeded: ChannelTarget | undefined, baseT
   return (sameAgent ? mergeApproval(...rows) : mergeAllowedSenders(...rows)) as unknown as ChannelTarget;
 }
 
-/**
- * Whether the stored row `now` may be another target than the seeded one: that one is still stored
- * under its old name, or another seeded target with the same agent or name is gone and could be it.
- */
-function mayBeAnother<R extends { name?: unknown; type?: unknown; targetId?: unknown }>(seeded: R, now: R, baseTargets: readonly R[], storedTargets: readonly R[]): boolean {
-  const isStored = (row: R) => storedTargets.some((other) => other.name === row.name && other.type === row.type && other.targetId === row.targetId);
-  return isStored(seeded)
-    || baseTargets.some((row) => row !== seeded && row.type === now.type && (row.targetId === now.targetId || row.name === now.name) && !isStored(row));
-}
-
 /** Which draft card is which seeded target: the page's per-card keys, then and now. */
 export interface TargetIdentity {
   draftKeys: readonly string[];

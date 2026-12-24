@@ -61,6 +61,7 @@ import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.State;
 import ai.labs.eddi.integrations.email.transport.MailTransport.MailboxMessage;
 import ai.labs.eddi.integrations.email.reply.EmailReplyAudience;
 import ai.labs.eddi.integrations.email.reply.EmailReplySender;
+import ai.labs.eddi.integrations.email.sendout.EmailSendOutService;
 import ai.labs.eddi.integrations.email.transport.MailboxException;
 import ai.labs.eddi.engine.lifecycle.GroupConversationEventSink;
 import ai.labs.eddi.modules.templating.ITemplatingEngine;
@@ -203,6 +204,12 @@ public class EmailInboundProcessor {
     static final String REASON_MULTIPART_PREAMBLE = "unauthenticated:multipart_preamble";
 
     static final Duration RETRY_SHORT = Duration.ofMinutes(5);
+    /**
+     * How soon a mail waiting for its sender's approved first mail is looked at.
+     */
+    static final Duration RETRY_APPROVED_CONTACT = Duration.ofSeconds(30);
+    /** How long after its arrival a mail waits for that at most. */
+    static final Duration MAX_APPROVED_CONTACT_WAIT = Duration.ofMinutes(15);
     static final Duration RETRY_BUDGET = Duration.ofMinutes(15);
 
     private final IEmailMessageLedger ledger;
@@ -876,6 +883,14 @@ public class EmailInboundProcessor {
         boolean preRun = !approvedMail && (approvalPolicy == ChannelTarget.ApprovalPolicy.EVERY_TURN
                 || approvalPolicy == ChannelTarget.ApprovalPolicy.FIRST_CONTACT
                         && (gateTarget == null || isFirstContact(id, sender, authenticated, gateTarget, row)));
+        // The approved first mail of this sender is about to run or running: once it
+        // is answered this one is no first contact, so it waits for that instead of
+        // asking the approver again. For a short while only, then it is held.
+        if (preRun && approvalPolicy == ChannelTarget.ApprovalPolicy.FIRST_CONTACT && gateTarget != null && authenticated
+                && row.createdAt() != null && now.isBefore(row.createdAt().plus(MAX_APPROVED_CONTACT_WAIT))
+                && approvedContactRunning(id, sender, gateTarget, row)) {
+            return defer(ctx, row, now.plus(RETRY_APPROVED_CONTACT), "first_contact_running", EmailMetrics.DEFERRED, now);
+        }
         ChannelTarget gateSource = gateTarget != null ? gateTarget : target;
         // A released mail without an aligned pass may use only readOnlyTools, whatever
         // the target's approvalPolicy says (v3 plan §7.3): the gate is armed even for
@@ -1284,7 +1299,10 @@ public class EmailInboundProcessor {
                 break;
             }
         }
-        if (root == null || root.state() != State.SENT && root.state() != State.PENDING || !sender.equals(root.recipient())
+        // An uncertain send counts: the answer shows that it arrived.
+        boolean mayHaveArrived = root != null && (root.state() == State.SENT || root.state() == State.PENDING
+                || EmailSendOutService.outcomeUnknown(root));
+        if (!mayHaveArrived || !sender.equals(root.recipient())
                 || root.createdAt().plus(sendOut.replyWindow()).isBefore(now)) {
             return null;
         }
@@ -1481,6 +1499,32 @@ public class EmailInboundProcessor {
             }
         }
         return true;
+    }
+
+    /**
+     * Whether a mail of {@code sender} that an approver let through for
+     * {@code target}'s agent has not run to its end yet. The sender is
+     * authenticated. One that cannot be checked does not count.
+     */
+    private boolean approvedContactRunning(String integrationId, String sender, ChannelTarget target, LedgerEntry current) {
+        try {
+            for (LedgerEntry earlier : ledger.findByRecipient(sender)) {
+                if (!integrationId.equals(earlier.integrationId()) || earlier.kind() != Kind.TRIGGER || earlier.direction() != Direction.IN
+                        || earlier.id().equals(current.id()) || earlier.conversationId() == null
+                        || !EmailApprovalNotes.START_APPROVED.equals(earlier.approvalState())
+                                && !EmailApprovalNotes.START_REOPENING.equals(earlier.approvalState())
+                        || earlier.state() != State.RECEIVED && earlier.state() != State.CLAIMED && earlier.state() != State.TURN_SUBMITTED) {
+                    continue;
+                }
+                var snapshot = conversationService.readConversation(earlier.conversationId(), false, true, List.of());
+                if (snapshot != null && target.getTargetId().equals(snapshot.getAgentId())) {
+                    return true;
+                }
+            }
+        } catch (Exception e) {
+            LOGGER.debugf("Email integration %s: approved mails of the sender could not be checked: %s", sanitize(integrationId), e.getMessage());
+        }
+        return false;
     }
 
     /**

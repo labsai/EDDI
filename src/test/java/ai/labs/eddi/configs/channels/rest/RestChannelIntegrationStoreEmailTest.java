@@ -107,8 +107,9 @@ class RestChannelIntegrationStoreEmailTest {
 
     /**
      * o30-1: an email integration logs in to its mailbox with the named connection,
-     * so a save naming a connection the caller may not use is refused like one for
-     * a connection-backed type.
+     * so a save naming a connection the caller may not use is refused. The
+     * deployment check decides it, against the stored version; the store must not
+     * decide it without one, or no edit is possible without USE.
      */
     @Test
     @DisplayName("email naming a connection the caller may not use: 400, nothing stored")
@@ -116,7 +117,8 @@ class RestChannelIntegrationStoreEmailTest {
     void emailConnectionNeedsUse() throws Exception {
         var credentials = mock(ChannelConnectionCredentials.class);
         when(credentials.validateForSave(any(), any())).thenReturn(List.of());
-        when(credentials.requireUsableConnection(any())).thenReturn(List.of("platformConfig.connection: no usable connection 'exo'"));
+        doThrow(new BadRequestException("platformConfig.connection: no usable connection 'exo'")).when(support)
+                .validateAgainstDeployment(any(), isNull());
         Instance<EmailChannelSupport> instance = mock(Instance.class);
         when(instance.isResolvable()).thenReturn(true);
         when(instance.get()).thenReturn(support);

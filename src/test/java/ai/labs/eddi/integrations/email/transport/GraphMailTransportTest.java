@@ -207,6 +207,58 @@ class GraphMailTransportTest {
             assertEquals(List.of("graph:early", "graph:c"), batch.entries().stream().map(e -> e.message().sourceRef()).toList());
         }
 
+        private GraphCursor caughtUp(GraphCursor before, Map<String, String> extra) throws Exception {
+            when(graph.getJson(any(), eq(BASE + "/delta?$deltatoken=d1"))).thenReturn(page(null, BASE + "/delta?$deltatoken=d2",
+                    item("a", "2026-12-03T09:59:00Z"), item("b", "2026-12-03T10:00:00Z")));
+            Batch batch = transport.open("int-1", settings(extra)).messagesAfter(before.toMailboxCursor(), 100);
+            assertEquals(2, batch.entries().size());
+            assertFalse(batch.cursorReset());
+            assertEquals(batch.end(), batch.entries().getLast().settles());
+            return GraphCursor.parse(batch.end()).orElseThrow();
+        }
+
+        private GraphCursor chain(int listed) {
+            return GraphCursor.start("support@example.com", FOLDER, Instant.parse("2026-10-01T00:00:00Z"))
+                    .at(BASE + "/delta?$deltatoken=d1", Set.of())
+                    .counting(listed);
+        }
+
+        @Test
+        void aChainCountsWhatItListedAndGoesOnBelowTheLimit() throws Exception {
+            GraphCursor end = caughtUp(chain(GraphCursor.RENEW_AFTER - 3), Map.of());
+            assertEquals(GraphCursor.RENEW_AFTER - 1, end.listed());
+            assertEquals(BASE + "/delta?$deltatoken=d2", end.link());
+        }
+
+        @Test
+        void aLongChainThatCaughtUpIsReplacedFromAWeekBefore() throws Exception {
+            GraphCursor end = caughtUp(chain(GraphCursor.RENEW_AFTER - 2), Map.of());
+            assertEquals(GraphCursor.start("support@example.com", FOLDER, NOW.minus(GraphMailTransport.RENEWAL_OVERLAP)), end);
+        }
+
+        @Test
+        void aLongChainIsNotReplacedWhileMorePagesFollow() throws Exception {
+            when(graph.getJson(any(), eq(BASE + "/delta?$deltatoken=d1")))
+                    .thenReturn(page(BASE + "/delta?$skiptoken=p2", null, item("a", "2026-12-03T09:59:00Z")));
+            Batch batch = open().messagesAfter(chain(GraphCursor.CHAIN_CAP).toMailboxCursor(), 1);
+            assertEquals(BASE + "/delta?$skiptoken=p2", GraphCursor.parse(batch.end()).orElseThrow().link());
+        }
+
+        @Test
+        void aChainAtMicrosoftsCapIsListedAgainFromItsFloor() throws Exception {
+            GraphCursor before = chain(GraphCursor.CHAIN_CAP - 2);
+            assertEquals(before.renewed(before.floor()), caughtUp(before, Map.of()));
+        }
+
+        @Test
+        void aCursorWithoutACountIsReplacedOnceItCaughtUp() throws Exception {
+            String position = chain(7).toMailboxCursor().position();
+            MailboxCursor old = new MailboxCursor(EmailChannelSettings.TRANSPORT_GRAPH, position.substring(0, position.lastIndexOf('|')));
+            GraphCursor parsed = GraphCursor.parse(old).orElseThrow();
+            assertEquals(GraphCursor.RENEW_AFTER, parsed.listed());
+            assertEquals(NOW.minus(GraphMailTransport.RENEWAL_OVERLAP).getEpochSecond(), caughtUp(parsed, Map.of()).floor());
+        }
+
         @Test
         void aCursorRoundTripsItsSettledKeys() throws Exception {
             GraphCursor cursor = GraphCursor.start("support@example.com", FOLDER, NOW).at(BASE + "/delta?$skiptoken=x|y",
