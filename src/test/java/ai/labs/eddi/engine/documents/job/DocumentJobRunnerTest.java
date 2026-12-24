@@ -139,6 +139,7 @@ class DocumentJobRunnerTest {
     void setUp() throws Exception {
         clock = new MutableClock(NOW);
         jobs = new InMemoryDocumentJobStore();
+        jobs.written = clock::instant;
         attachments = new InMemoryAttachmentStore().put(ROOT, "big.pdf", "application/pdf", PDF, CONVERSATION);
         store = spy(attachments);
         extractor = spy(new PdfStructureExtractor());
@@ -313,6 +314,7 @@ class DocumentJobRunnerTest {
             }
         };
         jobs = dying;
+        jobs.written = clock::instant;
         Instance<IAttachmentStore> instance = mockInstance();
         service = new DocumentJobService(jobs, instance, mock(GdprComplianceService.class), () -> limits, metrics, null, clock);
         runner = newRunner(2);
@@ -957,6 +959,7 @@ class DocumentJobRunnerTest {
         limits = new DocumentJobLimits(2, 1, 2, 3, 50, maxAttempts, Duration.ofMinutes(5));
         var unwritable = new Unwritable();
         jobs = unwritable;
+        jobs.written = clock::instant;
         service = new DocumentJobService(jobs, mockInstance(), mock(GdprComplianceService.class), () -> limits, metrics, null, clock);
         runner = newRunner(2);
         List<Runnable> owed = new ArrayList<>();

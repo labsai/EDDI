@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.rag;
 
+import co.elastic.clients.transport.TransportException;
 import com.fasterxml.jackson.core.JsonParseException;
 import com.mongodb.MongoConnectionPoolClearedException;
 import com.mongodb.MongoNodeIsRecoveringException;
@@ -12,6 +13,7 @@ import com.mongodb.MongoServerUnavailableException;
 import com.mongodb.ServerAddress;
 import com.mongodb.connection.ClusterId;
 import com.mongodb.connection.ServerId;
+import dev.langchain4j.exception.HttpException;
 import org.bson.BsonDocument;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -33,6 +35,8 @@ import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 @DisplayName("ConnectionFailure")
 class ConnectionFailureTest {
@@ -78,6 +82,27 @@ class ConnectionFailureTest {
     @MethodSource("answered")
     @DisplayName("an answer the caller does not like is not one, also when its type extends IOException")
     void isNotOne(Exception failure) {
+        assertFalse(ConnectionFailure.isOne(failure));
+        assertFalse(ConnectionFailure.isOne(new IllegalStateException(failure)));
+    }
+
+    static Stream<Exception> answeredWithAStatus() {
+        String body = "status line [HTTP/1.1 401 Unauthorized]\nupstream said: connection reset by proxy";
+        var low = mock(org.elasticsearch.client.ResponseException.class);
+        when(low.getMessage()).thenReturn(body);
+        var rest5 = mock(co.elastic.clients.transport.rest5_client.low_level.ResponseException.class);
+        when(rest5.getMessage()).thenReturn(body);
+        var transport = mock(TransportException.class);
+        when(transport.getMessage()).thenReturn("status: 401, connection reset");
+        // new IOException(cause) takes over the cause's text
+        return Stream.of(low, rest5, transport, new IOException(low), new IOException(rest5),
+                new IOException(new HttpException(401, "{\"error\":\"connection reset by proxy\"}")));
+    }
+
+    @ParameterizedTest
+    @MethodSource("answeredWithAStatus")
+    @DisplayName("an answer with an HTTP status is never a dropped connection, whatever its body says")
+    void aStatusIsNotADroppedConnection(Exception failure) {
         assertFalse(ConnectionFailure.isOne(failure));
         assertFalse(ConnectionFailure.isOne(new IllegalStateException(failure)));
     }

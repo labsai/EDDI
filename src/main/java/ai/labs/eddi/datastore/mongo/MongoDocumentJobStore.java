@@ -34,6 +34,7 @@ import org.jboss.logging.Logger;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Date;
 import java.util.HashSet;
@@ -224,7 +225,7 @@ public class MongoDocumentJobStore implements IDocumentJobStore {
     }
 
     @Override
-    public Optional<DocumentJob> reopen(String jobId, ActingAs actingAs, String requestedBy, Instant now) {
+    public Optional<DocumentJob> reopen(String jobId, ActingAs actingAs, String requestedBy, Instant now, Integer expectedReopens) {
         ActingAs acting = actingAs == null ? ActingAs.NOBODY : actingAs;
         Bson update = Updates.combine(Updates.set(F_STATE, State.QUEUED.name()), Updates.set(F_ATTEMPTS, 0), Updates.set(F_CLAIMED_BY, null),
                 Updates.set(F_HEARTBEAT, null), Updates.set(F_REASON, null), Updates.set(F_USER, acting.userId()),
@@ -232,7 +233,12 @@ public class MongoDocumentJobStore implements IDocumentJobStore {
                 // Progress starts over; what was spent stays spent.
                 Updates.set(F_WINDOWS_DONE, 0), Updates.set(F_FAILED_WINDOWS, List.of()), Updates.set(F_PAGES_DONE, 0),
                 Updates.set(F_PAGES_TOTAL, null), Updates.set(F_UPDATED, date(now)), Updates.inc(F_REOPENS, 1));
-        return findAndUpdate(and(eq(F_ID, jobId), in(F_STATE, REOPENABLE)), update);
+        Bson ended = and(eq(F_ID, jobId), in(F_STATE, REOPENABLE));
+        if (expectedReopens != null) {
+            // A job written before the count existed has none, which reads as 0.
+            ended = and(ended, in(F_REOPENS, expectedReopens == 0 ? Arrays.asList(0, null) : List.of(expectedReopens)));
+        }
+        return findAndUpdate(ended, update);
     }
 
     @Override

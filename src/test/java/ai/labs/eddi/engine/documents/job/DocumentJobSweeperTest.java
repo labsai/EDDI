@@ -33,7 +33,10 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -144,6 +147,45 @@ class DocumentJobSweeperTest {
             assertTrue(++steps < 1_000, "it never comes to rest");
         }
         return steps;
+    }
+
+    @Test
+    @DisplayName("two starts at the same moment do not both take a user's only place")
+    void overlappingStartsKeepTheUsersLimit() throws Exception {
+        var counting = new CountDownLatch(2);
+        store = new InMemoryDocumentJobStore() {
+            @Override
+            public long countForUser(String userId, State state) {
+                long counted = super.countForUser(userId, state);
+                if (state == State.RUNNING) {
+                    // Holds no lock of the store: the other start can count meanwhile.
+                    counting.countDown();
+                    try {
+                        counting.await(1, TimeUnit.SECONDS);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+                return counted;
+            }
+        };
+        @SuppressWarnings("unchecked")
+        Instance<IAttachmentStore> instance = mock(Instance.class);
+        when(instance.get()).thenReturn(attachments);
+        service = new DocumentJobService(store, instance, gdpr, () -> limits, null, null, clock);
+        List<Runnable> waiting = Collections.synchronizedList(new ArrayList<>());
+        var runner = new DocumentJobRunner(service, store, () -> attachments, null, DocumentJobRunLimits::defaults, () -> 5,
+                () -> Duration.ofSeconds(5), () -> 1_000_000L, null, waiting::add, 2, clock);
+        sweeper = new DocumentJobSweeper(store, service, () -> limits, null, () -> ME, () -> stages, runner, clock);
+        DocumentJob one = queue("conv-1", "u1");
+        DocumentJob other = queue("conv-2", "u1");
+
+        Thread first = Thread.ofVirtual().start(() -> sweeper.nudge(one.id()));
+        Thread second = Thread.ofVirtual().start(() -> sweeper.nudge(other.id()));
+        first.join(Duration.ofSeconds(20));
+        second.join(Duration.ofSeconds(20));
+
+        assertEquals(1, store.count(State.RUNNING));
     }
 
     @Test

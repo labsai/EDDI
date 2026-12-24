@@ -24,6 +24,7 @@ import ai.labs.eddi.engine.pricing.SpendOwner;
 import ai.labs.eddi.engine.pricing.SystemSpendMeter;
 import ai.labs.eddi.modules.llm.pricing.MeteredTokenUsage;
 import ai.labs.eddi.modules.llm.pricing.ModelPriceResolver;
+import ai.labs.eddi.modules.rag.ConnectionFailure;
 import ai.labs.eddi.modules.rag.PreparedSegment;
 import ai.labs.eddi.modules.rag.RagIngestionService.LeaseLostException;
 import ai.labs.eddi.modules.rag.RagIngestionService;
@@ -243,7 +244,12 @@ public class IndexStage implements DocumentJobStage {
         try {
             config = ragLookup.apply(index);
         } catch (RuntimeException e) {
-            throw unreachable("its document index could not be read");
+            String what = "its document index could not be read";
+            if (ConnectionFailure.isOne(e)) {
+                throw unreachable(what);
+            }
+            // Not the index's outage: an attempt, and its other jobs are not held back.
+            throw new Postponed(what, true, what, Outage.NONE);
         }
         if (config == null) {
             throw new Refused("Its document index (RAG configuration " + index.id() + ") does not exist.");

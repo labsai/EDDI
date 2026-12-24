@@ -177,6 +177,23 @@ class DocumentIndexingTest {
     }
 
     @Test
+    @DisplayName("a search asks again only for the end it judged, and reports the index unavailable when that end is gone")
+    void lostRaceIsNotPending() {
+        DocumentJob judged = indexJob(OWNER_CONV, OWNER_CONV, DocumentJob.State.FAILED);
+        when(jobs.statusOfRootWithout(eq(ROOT), any())).thenReturn(List.of(judged));
+        when(jobs.mayRunAgain(judged)).thenReturn(true);
+        when(jobs.request(any())).thenReturn(
+                new DocumentJobService.RequestResult(indexJob(OWNER_CONV, OWNER_CONV, DocumentJob.State.FAILED), null, null));
+
+        Availability availability = indexing.request(ROOT, CONV, "user-1", INDEX);
+
+        ArgumentCaptor<DocumentJobService.Request> request = ArgumentCaptor.forClass(DocumentJobService.Request.class);
+        verify(jobs).request(request.capture());
+        assertEquals(judged, request.getValue().judged());
+        assertEquals(State.UNAVAILABLE, availability.state());
+    }
+
+    @Test
     @DisplayName("a library owner is never requested: a job cannot read it in this version")
     void libraryOwnerIsNotRequested() {
         assertNull(indexing.requestFor(OwnerScope.USER, "tenant-x", ROOT, INDEX, ActingAs.NOBODY, null));

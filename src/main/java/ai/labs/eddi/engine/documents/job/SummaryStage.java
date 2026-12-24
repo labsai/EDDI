@@ -239,8 +239,9 @@ public class SummaryStage implements DocumentJobStage {
                 try {
                     context.checkTime();
                 } catch (Refused late) {
-                    stop = "it ran out of time (eddi.documents.processing.max-job-minutes)";
-                    break levels;
+                    // Its own reason, which says whether a later run continues.
+                    summaries.partial();
+                    throw late;
                 }
                 // Held against the tenant's hard ceiling until the batch is charged.
                 TenantCostHolds holds = new TenantCostHolds();
@@ -290,9 +291,9 @@ public class SummaryStage implements DocumentJobStage {
                     double batchSpent = 0.0;
                     await(context, progress, calls.values());
                     // Every call that was made is paid for, also when the run may no longer
-                    // publish; then without the user, who may just have been erased. When
-                    // that could not be checked, and the job is not known to be gone, the user
-                    // pays: a daily ceiling must not miss what was spent during an outage.
+                    // publish; then without the user, who may just have been erased. A run
+                    // stopped because a check could not be made charges the user only when
+                    // the claim can be read now and is still held.
                     boolean publish = context.mayPublish();
                     SpendOwner payer = publish || context.unchecked()
                             ? owner
@@ -350,6 +351,7 @@ public class SummaryStage implements DocumentJobStage {
                             continue;
                         }
                         results.put(node.id(), made.getValue());
+                        context.windowStored(); // a later run continues after it
                         done++;
                     }
                     if (mayPass != null) {

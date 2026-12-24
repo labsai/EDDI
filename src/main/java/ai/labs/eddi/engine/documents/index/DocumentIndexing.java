@@ -182,12 +182,16 @@ public class DocumentIndexing {
             return now;
         }
         DocumentJobService.RequestResult result = requestFor(OwnerScope.CONVERSATION, now.ownerKey(), rootRef, index,
-                new ActingAs(userId, List.of(), null), userId);
+                new ActingAs(userId, List.of(), null), userId, again ? now.job() : null);
         if (result == null || !result.accepted()) {
             return new Availability(State.UNAVAILABLE, index, null, now.ownerKey(), null,
                     result != null && result.message() != null
                             ? "its semantic index was not started: " + result.message()
                             : "its semantic index was not started");
+        }
+        if (result.job().state().terminal()) {
+            // The end judged is gone: another request's run has ended since.
+            return availability(rootRef, conversationId, index);
         }
         return new Availability(State.PENDING, index, null, now.ownerKey(), result.job(),
                 pendingSentence(jobs.get(), result.job()));
@@ -199,12 +203,17 @@ public class DocumentIndexing {
      */
     public DocumentJobService.RequestResult requestFor(OwnerScope scope, String ownerKey, String rootRef, Reference index, ActingAs actingAs,
                                                        String requestedBy) {
+        return requestFor(scope, ownerKey, rootRef, index, actingAs, requestedBy, null);
+    }
+
+    private DocumentJobService.RequestResult requestFor(OwnerScope scope, String ownerKey, String rootRef, Reference index, ActingAs actingAs,
+                                                        String requestedBy, DocumentJob judged) {
         DocumentJobService service = jobs.get();
         if (service == null || ownerKey == null || (scope != null && scope != OwnerScope.CONVERSATION)) {
             return null;
         }
         return service.request(new DocumentJobService.Request(scope == null ? OwnerScope.CONVERSATION : scope, ownerKey, rootRef,
-                DocumentIndexJobs.STAGES, DocumentIndexJobs.configHash(structureHash.get(), index, ownerKey), actingAs, requestedBy));
+                DocumentIndexJobs.STAGES, DocumentIndexJobs.configHash(structureHash.get(), index, ownerKey), actingAs, requestedBy, judged));
     }
 
     private Availability ready(Reference index, String ownerKey, DocumentJob job) {

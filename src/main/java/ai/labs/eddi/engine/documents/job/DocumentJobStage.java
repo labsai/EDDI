@@ -78,9 +78,9 @@ public interface DocumentJobStage {
 
         /**
          * Whether the run was told to stop only because a check could not be made, and
-         * may still hold its claim. The claim is read once more to answer: false when
-         * the job is gone, as after an erasure of its user, or no longer this run's;
-         * true when it is still held, or that cannot be read either.
+         * still holds its claim. The claim is read once more to answer: false when the
+         * job is gone, as after an erasure of its user, or no longer this run's, or
+         * cannot be read either.
          */
         default boolean unchecked() {
             return false;

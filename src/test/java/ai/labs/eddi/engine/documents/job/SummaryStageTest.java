@@ -480,7 +480,7 @@ class SummaryStageTest {
     }
 
     @Test
-    @DisplayName("a call is paid without the user when the job is gone by then, and by the user when even that cannot be read")
+    @DisplayName("a call is paid without the user when the job is gone by then, and also when even that cannot be read")
     void whoPaysAfterABrokenCheck() throws Exception {
         breakDuringACall(Optional::empty);
         assertPayer(null);
@@ -488,7 +488,20 @@ class SummaryStageTest {
         breakDuringACall(() -> {
             throw new DocumentJobStoreException("Failed to read", new SQLException("refused", "08001"));
         });
-        assertPayer(USER);
+        assertPayer(null);
+    }
+
+    @Test
+    @DisplayName("a summary that runs out of time after storing a part ends with the reason that lets it be continued")
+    void timeLimitAfterAStoredPart() throws Exception {
+        flatDocument(3);
+        FakeContext context = new FakeContext(job(request(5.0, null, List.of())), store);
+        context.checks = 1;
+
+        var late = assertThrows(DocumentJobStage.Refused.class, () -> stage().run(context));
+
+        assertTrue(storedSummaries() > 0);
+        assertEquals(DocumentJob.timeReason(1, true, Stage.SUMMARY), late.getMessage());
     }
 
     private void assertPayer(String user) throws Exception {
@@ -774,8 +787,20 @@ class SummaryStageTest {
             return 50;
         }
 
+        /** How many more times {@link #checkTime} passes. */
+        private int checks = Integer.MAX_VALUE;
+        private boolean stored;
+
         @Override
         public void checkTime() {
+            if (checks-- <= 0) {
+                throw new Refused(DocumentJob.timeReason(1, stored, Stage.SUMMARY));
+            }
+        }
+
+        @Override
+        public void windowStored() {
+            stored = true;
         }
 
         @Override

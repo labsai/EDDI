@@ -340,6 +340,21 @@ class IndexStageTest {
     }
 
     @Test
+    @DisplayName("an index configuration that cannot be read is an outage of the index only when the connection failed")
+    void unreadableConfiguration() {
+        for (var cause : List.of(new SQLException("Connection refused", "08001"), new SQLException("permission denied", "42501"))) {
+            var broken = new IndexStage(reference -> {
+                throw new IllegalStateException("Could not read RAG configuration", cause);
+            }, ingestion, () -> spendGate);
+
+            var postponed = assertThrows(Postponed.class, () -> broken.run(new FakeContext(job(CONV), store, Integer.MAX_VALUE)));
+
+            assertTrue(postponed.countsAsAttempt());
+            assertEquals("08001".equals(cause.getSQLState()) ? Outage.DOCUMENT_INDEX : Outage.NONE, postponed.outage(), cause.getMessage());
+        }
+    }
+
+    @Test
     @DisplayName("an embedding provider that cannot be reached sends the job back too; one that refuses the key does not")
     void unreachableProvider() {
         modelFailure = new IllegalStateException(new ConnectException("Connection refused: embed.internal"));

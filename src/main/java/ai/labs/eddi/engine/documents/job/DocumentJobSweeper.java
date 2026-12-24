@@ -232,8 +232,15 @@ public class DocumentJobSweeper {
         }
 
         runner.forgetHeldBack();
-        Pass pass = new Pass(current, now, instanceId.get(), handlers());
-        considerQueue(pass, job -> true);
+        Pass pass;
+        // As startWaiting: the limits are counted and claimed one look at a time.
+        roomLock.lock();
+        try {
+            pass = new Pass(current, now, instanceId.get(), handlers());
+            considerQueue(pass, job -> true);
+        } finally {
+            roomLock.unlock();
+        }
         store.prunePageCounts(pass.today.minusDays(PAGE_COUNT_RETENTION_DAYS));
         if (metrics != null) {
             metrics.observed(store.count(State.QUEUED), store.count(State.RUNNING));
@@ -422,12 +429,17 @@ public class DocumentJobSweeper {
             if (job.isEmpty() || job.get().state() != State.QUEUED) {
                 return false;
             }
-            Pass pass = new Pass(limits.get(), clock.instant(), instanceId.get(), handlers());
-            if (pass.free <= 0 || pass.handlers.isEmpty() || !isDue(job.get(), pass.now)) {
-                return false;
+            roomLock.lock();
+            try {
+                Pass pass = new Pass(limits.get(), clock.instant(), instanceId.get(), handlers());
+                if (pass.free <= 0 || pass.handlers.isEmpty() || !isDue(job.get(), pass.now)) {
+                    return false;
+                }
+                consider(job.get(), pass);
+                return pass.claimed > 0;
+            } finally {
+                roomLock.unlock();
             }
-            consider(job.get(), pass);
-            return pass.claimed > 0;
         } catch (RuntimeException e) {
             LOGGER.debugf("Document job %s was not started at once; the next sweep starts it: %s", sanitize(jobId), sanitize(e.getMessage()));
             return false;

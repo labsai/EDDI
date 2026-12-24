@@ -548,6 +548,20 @@ public interface DocumentJobStoreContract {
     }
 
     @Test
+    @DisplayName("a re-open bound to an end leaves a job alone that was run again since and ended once more")
+    default void reopenOfAnOlderEnd() {
+        DocumentJob job = created(fresh("conv-"), fresh("root-"), "u1");
+        store().cancel(job.id(), "no");
+        assertTrue(store().reopen(job.id(), ActingAs.NOBODY, "u1", Instant.now(), 1).isEmpty(), "not run again yet");
+        assertEquals(1, store().reopen(job.id(), ActingAs.NOBODY, "u1", Instant.now(), 0).orElseThrow().reopens());
+        store().cancel(job.id(), "no");
+
+        assertTrue(store().reopen(job.id(), ActingAs.NOBODY, "u2", Instant.now(), 0).isEmpty(), "the end judged is gone");
+        assertEquals(State.CANCELLED, store().read(job.id()).orElseThrow().state());
+        assertEquals(2, store().reopen(job.id(), ActingAs.NOBODY, "u2", Instant.now(), 1).orElseThrow().reopens());
+    }
+
+    @Test
     @DisplayName("a failed or cancelled job can be re-opened with a fresh snapshot; an active one cannot")
     default void reopen() {
         DocumentJob job = created(fresh("conv-"), fresh("root-"), "u1");

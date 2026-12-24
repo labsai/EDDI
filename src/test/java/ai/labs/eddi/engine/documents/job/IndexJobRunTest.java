@@ -96,6 +96,7 @@ class IndexJobRunTest {
     void setUp() {
         clock = new MutableClock(Instant.parse("2026-12-20T10:00:00Z"));
         jobs = new InMemoryDocumentJobStore();
+        jobs.written = clock::instant;
         store = spy(new InMemoryAttachmentStore().put(ROOT, "manual.pdf", "application/pdf", PdfFixtures.outlined(3, 4), CONVERSATION));
         Instance<IAttachmentStore> instance = mock(Instance.class);
         when(instance.get()).thenReturn(store);

@@ -118,8 +118,45 @@ class DocumentJobServiceTest {
     void mayRunAgain(State state, String reason, Duration ago, boolean expected) {
         DocumentJob job = service.request(request(ROOT, USER)).job();
         var ended = new DocumentJob(job.id(), job.ownerScope(), job.ownerKey(), job.rootRef(), job.stages(), job.configHash(), state,
-                job.actingAs(), job.requestedBy(), null, NOW.minus(ago), 3, 3, job.progress(), reason, NOW, NOW);
+                job.actingAs(), job.requestedBy(), null, NOW.minus(ago), 3, 3, job.progress(), reason, NOW, NOW.minus(ago));
         assertEquals(expected, service.mayRunAgain(ended));
+    }
+
+    @Test
+    @DisplayName("the cool-down runs from the later of the last heartbeat and the write of the end, which an outage can delay")
+    void coolDownFromTheLaterTime() {
+        DocumentJob job = service.request(request(ROOT, USER)).job();
+        String outage = DocumentJob.outageReason(3, "the document store could not be reached");
+        var writtenLate = new DocumentJob(job.id(), job.ownerScope(), job.ownerKey(), job.rootRef(), job.stages(), job.configHash(), State.FAILED,
+                job.actingAs(), job.requestedBy(), null, NOW.minus(Duration.ofMinutes(40)), 3, 3, job.progress(), outage, NOW,
+                NOW.minus(Duration.ofMinutes(1)));
+        assertFalse(service.mayRunAgain(writtenLate));
+        var longAgo = new DocumentJob(job.id(), job.ownerScope(), job.ownerKey(), job.rootRef(), job.stages(), job.configHash(), State.FAILED,
+                job.actingAs(), job.requestedBy(), null, NOW.minus(Duration.ofMinutes(1)), 3, 3, job.progress(), outage, NOW,
+                NOW.minus(Duration.ofMinutes(40)));
+        assertFalse(service.mayRunAgain(longAgo), "a later heartbeat counts too");
+    }
+
+    @Test
+    @DisplayName("a tool's request puts back only the end it judged, not one the job met after it was run again")
+    void asksOnlyForTheEndItJudged() {
+        DocumentJob job = service.request(request(ROOT, USER)).job();
+        DocumentJob claimed = store.claim(job.id(), "node-a", NOW).orElseThrow();
+        store.finish(job.id(), "node-a", claimed.claims(), State.FAILED, Progress.NONE,
+                DocumentJob.outageReason(3, "the document store could not be reached"));
+        DocumentJob judged = store.read(job.id()).orElseThrow();
+        // Another request runs it again, and that run ends for good.
+        service.request(request(ROOT, USER));
+        claimed = store.claim(job.id(), "node-a", NOW).orElseThrow();
+        store.finish(job.id(), "node-a", claimed.claims(), State.FAILED, Progress.NONE, "The index stage failed.");
+
+        Request plain = request(ROOT, USER);
+        var result = service.request(new Request(plain.ownerScope(), plain.ownerKey(), plain.rootRef(), plain.stages(), plain.configHash(),
+                plain.actingAs(), plain.requestedBy(), judged));
+
+        assertEquals(State.FAILED, result.job().state());
+        assertEquals(State.FAILED, store.read(job.id()).orElseThrow().state());
+        assertEquals(State.QUEUED, service.request(plain).job().state(), "an explicit request still runs it");
     }
 
     static Stream<Arguments> coolDowns() {
@@ -138,13 +175,14 @@ class DocumentJobServiceTest {
     void coolDownGrows(String reason, int reopens, long minutes, String words) {
         DocumentJob job = service.request(request(ROOT, USER)).job();
         var ended = new DocumentJob(job.id(), job.ownerScope(), job.ownerKey(), job.rootRef(), job.stages(), job.configHash(), State.FAILED,
-                job.actingAs(), job.requestedBy(), null, NOW.minus(Duration.ofMinutes(minutes)), 3, 900, reopens, job.progress(), reason, NOW, NOW);
+                job.actingAs(), job.requestedBy(), null, NOW.minus(Duration.ofMinutes(minutes)), 3, 900, reopens, job.progress(), reason, NOW,
+                NOW.minus(Duration.ofMinutes(minutes)));
         assertEquals(Duration.ofMinutes(minutes), DocumentJobService.coolDown(ended));
         assertTrue(service.mayRunAgain(ended));
         assertTrue(DocumentJobService.whenRunAgain(ended).contains(" " + words + " or more"), DocumentJobService.whenRunAgain(ended));
         var sooner = new DocumentJob(job.id(), job.ownerScope(), job.ownerKey(), job.rootRef(), job.stages(), job.configHash(), State.FAILED,
                 job.actingAs(), job.requestedBy(), null, NOW.minus(Duration.ofMinutes(minutes)).plusSeconds(1), 3, 900, reopens, job.progress(),
-                reason, NOW, NOW);
+                reason, NOW, NOW.minus(Duration.ofMinutes(minutes)).plusSeconds(1));
         assertFalse(service.mayRunAgain(sooner));
     }
 

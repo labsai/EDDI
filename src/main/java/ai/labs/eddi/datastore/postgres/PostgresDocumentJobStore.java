@@ -245,13 +245,13 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
     }
 
     @Override
-    public Optional<DocumentJob> reopen(String jobId, ActingAs actingAs, String requestedBy, Instant now) {
+    public Optional<DocumentJob> reopen(String jobId, ActingAs actingAs, String requestedBy, Instant now, Integer expectedReopens) {
         ActingAs acting = actingAs == null ? ActingAs.NOBODY : actingAs;
         ensureSchema();
         String sql = "UPDATE document_jobs SET state = 'QUEUED', attempts = 0, claimed_by = NULL, heartbeat_at = NULL, reason = NULL, "
                 + "acting_user_id = ?, acting_teams = ?, acting_tenant_id = ?, requested_by = ?, windows_done = 0, failed_windows = '{}', "
                 + "pages_done = 0, pages_total = NULL, reopens = reopens + 1, updated_at = ? WHERE id = ? AND state IN ('FAILED', 'CANCELLED') "
-                + "RETURNING " + COLUMNS;
+                + (expectedReopens == null ? "" : "AND reopens = ? ") + "RETURNING " + COLUMNS;
         try (Connection connection = dataSourceInstance.get().getConnection(); PreparedStatement ps = connection.prepareStatement(sql)) {
             ps.setString(1, acting.userId());
             ps.setArray(2, connection.createArrayOf("text", acting.teams().toArray(new String[0])));
@@ -259,6 +259,9 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
             ps.setString(4, requestedBy);
             ps.setObject(5, timestamp(now));
             ps.setString(6, jobId);
+            if (expectedReopens != null) {
+                ps.setInt(7, expectedReopens);
+            }
             return single(ps);
         } catch (SQLException e) {
             throw new DocumentJobStoreException("Could not re-queue a document job", e);

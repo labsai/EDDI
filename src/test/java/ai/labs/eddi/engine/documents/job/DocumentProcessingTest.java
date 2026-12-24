@@ -97,7 +97,9 @@ class DocumentProcessingTest {
         assertEquals(Phase.FAILED, processing.status(ROOT).phase(), "looking asks for nothing");
         verify(jobs, never()).request(any());
         assertEquals(Phase.QUEUED, processing.request(ROOT, CONV, "user-1").phase());
-        verify(jobs).request(any());
+        ArgumentCaptor<DocumentJobService.Request> request = ArgumentCaptor.forClass(DocumentJobService.Request.class);
+        verify(jobs).request(request.capture());
+        assertEquals(failed, request.getValue().judged(), "bound to the end it judged");
     }
 
     @Test
@@ -219,6 +221,31 @@ class DocumentProcessingTest {
             all.add(reading);
         }
         when(jobs.statusOfRootWithout(ROOT, Set.of(Stage.SUMMARY))).thenReturn(all);
+    }
+
+    @Test
+    @DisplayName("an index job at work answers before a reading job that ended, and none is asked for beside it")
+    void activeIndexBeforeAFailedReading() {
+        DocumentJob failed = reading(State.FAILED, 20);
+        jobs(failed, indexing(State.RUNNING, 60));
+        when(jobs.mayRunAgain(failed)).thenReturn(true);
+
+        Status status = processing.request(ROOT, CONV, "user-1");
+
+        assertEquals(Phase.RUNNING, status.phase());
+        assertEquals(60, status.pagesDone());
+        verify(jobs, never()).request(any());
+    }
+
+    @Test
+    @DisplayName("an ended index job that read further does not hide one at work")
+    void endedIndexDoesNotHideAnActiveOne() {
+        jobs(null, indexing(State.FAILED, 100), indexing(State.RUNNING, 10));
+
+        Status status = processing.request(ROOT, CONV, "user-1");
+
+        assertEquals(Phase.RUNNING, status.phase());
+        verify(jobs, never()).request(any());
     }
 
     @Test

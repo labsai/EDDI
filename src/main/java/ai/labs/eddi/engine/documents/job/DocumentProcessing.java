@@ -199,9 +199,14 @@ public class DocumentProcessing {
         }
         try {
             Optional<Status> existing = known(service, rootRef);
-            if (existing.isPresent() && !(existing.get().phase().terminal() && !existing.get().phase().readable()
-                    && job(service, rootRef).filter(service::mayRunAgain).isPresent())) {
-                return existing.get();
+            DocumentJob judged = null;
+            if (existing.isPresent()) {
+                if (existing.get().phase().terminal() && !existing.get().phase().readable()) {
+                    judged = job(service, rootRef).filter(service::mayRunAgain).orElse(null);
+                }
+                if (judged == null) {
+                    return existing.get();
+                }
             }
             OwnerRef owner = attachments.ownerOf(rootRef, conversationId);
             if (owner == null || owner.ownerKey() == null) {
@@ -211,7 +216,7 @@ public class DocumentProcessing {
                 return Status.of(Phase.UNAVAILABLE, "background processing of a library document is not available in this version.");
             }
             var result = service.request(new DocumentJobService.Request(owner.scope(), owner.ownerKey(), rootRef, STAGES, configHash(),
-                    new ActingAs(userId, List.of(), null), userId));
+                    new ActingAs(userId, List.of(), null), userId, judged));
             if (!result.accepted()) {
                 return Status.of(Phase.UNAVAILABLE, result.message() != null ? result.message() : "processing could not be started.");
             }
@@ -280,11 +285,15 @@ public class DocumentProcessing {
         if (reading.isEmpty()) {
             return indexing.filter(job -> !job.state().terminal()).map(job -> statusOf(job, job.progress(), service));
         }
-        if (reading.get().state().terminal() || indexing.isEmpty()) {
+        boolean readingEnded = reading.get().state().terminal();
+        if (indexing.isEmpty() || readingEnded && indexing.get().state().terminal()) {
             return reading.map(job -> statusOf(job, job.progress(), service));
         }
-        // Both read the same windows: the document stands where the further one is.
-        DocumentJob active = reading.get().state() == State.QUEUED && indexing.get().state() == State.RUNNING ? indexing.get() : reading.get();
+        // Both read the same windows: the document stands where the further one is,
+        // and an index job at work answers for a reading job that ended.
+        DocumentJob active = readingEnded || reading.get().state() == State.QUEUED && indexing.get().state() == State.RUNNING
+                ? indexing.get()
+                : reading.get();
         DocumentJob further = indexing.get().progress().pagesDone() > reading.get().progress().pagesDone() ? indexing.get() : reading.get();
         return Optional.of(statusOf(active, further.progress(), service));
     }
@@ -294,8 +303,9 @@ public class DocumentProcessing {
     }
 
     /**
-     * The root's index job that has read most, of those that cut the document into
-     * the windows a reading job would.
+     * Of the root's index jobs that cut the document into the windows a reading job
+     * would: one that read every page, else one at work, else the one that read
+     * most.
      */
     private Optional<DocumentJob> indexing(DocumentJobService service, String rootRef) {
         if (rootRef == null || rootRef.isBlank()) {
@@ -304,8 +314,9 @@ public class DocumentProcessing {
         String windows = configHash();
         return service.statusOfRootWithout(rootRef, Set.of(Stage.SUMMARY)).stream()
                 .filter(job -> DocumentIndexJobs.isIndexJob(job) && DocumentIndexJobs.readsWindowsOf(job.configHash(), windows))
-                .max(Comparator.comparingInt((DocumentJob job) -> job.progress().pagesDone())
-                        .thenComparing(job -> !job.state().terminal()));
+                .max(Comparator.comparing((DocumentJob job) -> readEveryPage(job.progress()))
+                        .thenComparing(job -> !job.state().terminal())
+                        .thenComparingInt(job -> job.progress().pagesDone()));
     }
 
     /**

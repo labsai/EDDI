@@ -19,10 +19,20 @@ Live tests on MongoDB and PostgreSQL ran the document tools, the team libraries 
 - **Refused credentials are named.** After a 401 from the embedding provider the tool said only "The index stage failed."
 - **A delayed job says so, and why** (an outage, a spend ceiling, a full work directory, an interrupted attempt), without a host or an error, instead of "its semantic index is being built". The log no longer says that a job waits in the queue when it has just failed.
 - **A drained or stopping node gives its index jobs back instead of failing them for good.** It could not take the cluster lease on the document's chunks, and the job ended `FAILED` with nothing to run it again. Now the job keeps its attempts and waits for another node, and the drained node claims no index job. Every node looks at the queue once a minute by itself, so another one finds the job also when the drained one holds every sweep; the claim and the limits decide as before. Without NATS it waits as in any other outage. A lease held elsewhere for too long, or lost during a write, uses up one attempt.
-- **What a summary spent during a store outage is no longer forgotten.** When the check broke during a model call, the cost was missing from the job, from `maxCostPerDocument` and from the user's daily ceiling. Before the user is charged after such a check, the job is read once more: when it is gone, as after an erasure, no spend is recorded for that user. A summary part the store could not take now postpones the job on both databases; PostgreSQL blamed the model.
+- **What a summary spent during a store outage is no longer forgotten.** When the check broke during a model call, the cost was missing from the job, from `maxCostPerDocument` and from the user's daily ceiling. Before the user is charged after such a check, the job is read once more: only a claim that can be read and is still held charges the user; otherwise, as after an erasure, the spend counts for the tenant and not for the user. A summary part the store could not take now postpones the job on both databases; PostgreSQL blamed the model.
 - **MongoDB and PostgreSQL agree on an outage in the index stage**, also when the driver has just given the server up. A postponement that could not be written in time takes back the end the staleness rule wrote, as a finished state already did.
 - **A job whose time ends while it indexes says so**, not that it read only a part of the document. A range read of a large stored file reports missing bytes instead of ending early.
 - `docs/metrics.md` lists the `index` stage.
+
+### After review
+
+- **A tool's automatic request runs only the end it judged** (`reopens`, compared and set in both stores), so a request that lost a race does not run a job again that has ended for another reason since. An explicit summary request still runs any ended summary job.
+- **The wait after an outage starts at the later of the last heartbeat and the write of the end**; an end written after an outage no longer waits less.
+- **Starts on one node take turns** (sweep and nudge too), so they no longer exceed the per-user or per-team limit together. Across nodes a brief excess stays possible and is documented.
+- **An index job at work is reported before a reading job that ended**, and an ended index job that read further no longer hides it.
+- **An answer with an HTTP status is never a dropped connection**, whatever its body says.
+- **A RAG configuration that cannot be read holds back the index's other jobs only when the connection failed.**
+- **A summary that runs out of time after storing a part keeps the reason that says it continues.**
 
 ### Design decisions
 

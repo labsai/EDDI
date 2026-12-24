@@ -871,7 +871,9 @@ Each fire, on whichever node holds the schedule's claim:
    (2), or while its user's jobs have read `.max-pages-per-user-per-day` (20,000) pages today; then its status says that it continues after midnight UTC. A job
    whose document was deleted, or whose user's processing is restricted (GDPR Art. 18), is
    cancelled instead. A node that is shutting down claims none, and a drained one no index job; another
-   node finds it with its own look at the queue (below).
+   node finds it with its own look at the queue (below). One node counts and claims one look at a time,
+   but two nodes that look at the same moment do not see each other's claims until they are made: the
+   per-user and per-team limits can then be exceeded briefly, until the extra jobs end.
 3. **Hands over** each claimed job to the runner: one virtual thread per job, under this node's own
    `.max-concurrent` permits — separate from the ones RAG crawls run under — taken before the claim.
    A job just requested is also offered to the requesting node's runner at once, through the same

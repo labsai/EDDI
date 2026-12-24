@@ -129,9 +129,18 @@ public class DocumentJobService {
      *            the owner snapshot the job acts as
      * @param requestedBy
      *            the user asking, if any
+     * @param judged
+     *            for a tool that asks again on its own: the ended job it found
+     *            {@link #mayRunAgain}, and then only that end is put back in the
+     *            queue; null for a request that runs any ended job again
      */
     public record Request(OwnerScope ownerScope, String ownerKey, String rootRef, Collection<Stage> stages, String configHash,
-            ActingAs actingAs, String requestedBy) {
+            ActingAs actingAs, String requestedBy, DocumentJob judged) {
+
+        public Request(OwnerScope ownerScope, String ownerKey, String rootRef, Collection<Stage> stages, String configHash, ActingAs actingAs,
+                String requestedBy) {
+            this(ownerScope, ownerKey, rootRef, stages, configHash, actingAs, requestedBy, null);
+        }
     }
 
     /**
@@ -254,7 +263,7 @@ public class DocumentJobService {
                 return refuse(Refusal.UNAVAILABLE, "Document processing was not started: the processing restriction could not be checked.");
             }
             Optional<DocumentJob> existing = store.findByKey(request.ownerKey(), request.rootRef(), request.stages(), request.configHash());
-            if (existing.isPresent() && !reopenable(existing.get())) {
+            if (existing.isPresent() && !(reopenable(existing.get()) && wasJudged(request.judged(), existing.get()))) {
                 return new RequestResult(existing.get(), null, null);
             }
             Allowance root = rootAllowance(request.ownerScope(), request.ownerKey(), request.rootRef()).allowance();
@@ -269,7 +278,8 @@ public class DocumentJobService {
                 return full;
             }
             if (existing.isPresent()) {
-                Optional<DocumentJob> reopened = store.reopen(existing.get().id(), actingAs, request.requestedBy(), clock.instant());
+                Optional<DocumentJob> reopened = store.reopen(existing.get().id(), actingAs, request.requestedBy(), clock.instant(),
+                        request.judged() == null ? null : request.judged().reopens());
                 // Lost a race with another request that re-opened it first: that one is the
                 // job.
                 return nudged(new RequestResult(reopened.or(() -> store.read(existing.get().id())).orElse(existing.get()), null, null));
@@ -311,7 +321,12 @@ public class DocumentJobService {
         if (!passes(job)) {
             return false;
         }
-        Instant last = job.heartbeatAt() != null ? job.heartbeatAt() : job.updatedAt();
+        // The later one: an end can be written long after the run's last heartbeat,
+        // when the job store was away with everything else.
+        Instant last = job.updatedAt();
+        if (job.heartbeatAt() != null && (last == null || job.heartbeatAt().isAfter(last))) {
+            last = job.heartbeatAt();
+        }
         return last == null || !clock.instant().isBefore(last.plus(coolDown(job)));
     }
 
@@ -350,6 +365,11 @@ public class DocumentJobService {
                 ? "a day"
                 : wait.toHours() > 1 ? wait.toHours() + " hours" : wait.toHours() == 1 ? "an hour" : wait.toMinutes() + " minutes";
         return " A request made " + time + " or more after the last attempt tries again.";
+    }
+
+    /** Whether the ended job is at the end a tool judged, or no tool judged one. */
+    private static boolean wasJudged(DocumentJob judged, DocumentJob job) {
+        return judged == null || judged.id().equals(job.id()) && judged.reopens() == job.reopens();
     }
 
     private static boolean reopenable(DocumentJob job) {

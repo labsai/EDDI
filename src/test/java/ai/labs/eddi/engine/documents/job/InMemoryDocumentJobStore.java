@@ -30,6 +30,7 @@ import java.util.Optional;
 import java.util.TreeMap;
 import java.util.UUID;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 
 import static org.mockito.Mockito.mock;
 import java.util.function.UnaryOperator;
@@ -43,15 +44,20 @@ import java.util.function.UnaryOperator;
 public class InMemoryDocumentJobStore implements IDocumentJobStore {
 
     private final Map<String, DocumentJob> jobs = new LinkedHashMap<>();
+    /**
+     * What a write stamps as the job's update time; a test with its own clock sets
+     * it.
+     */
+    Supplier<Instant> written = Instant::now;
     /** Daily page counts by user, then day. */
     private final Map<String, Map<LocalDate, Long>> pages = new LinkedHashMap<>();
 
-    private static DocumentJob with(DocumentJob j, State state, String claimedBy, Instant heartbeatAt, int attempts, Progress progress,
-                                    String reason, ActingAs actingAs, String requestedBy) {
+    private DocumentJob with(DocumentJob j, State state, String claimedBy, Instant heartbeatAt, int attempts, Progress progress,
+                             String reason, ActingAs actingAs, String requestedBy) {
         return new DocumentJob(j.id(), j.ownerScope(), j.ownerKey(), j.rootRef(), j.stages(), j.configHash(), state, actingAs, requestedBy,
                 claimedBy, heartbeatAt, attempts, state == State.RUNNING && j.state() == State.QUEUED ? j.claims() + 1 : j.claims(), j.reopens(),
                 progress,
-                reason, j.createdAt(), Instant.now());
+                reason, j.createdAt(), written.get());
     }
 
     @Override
@@ -78,9 +84,11 @@ public class InMemoryDocumentJobStore implements IDocumentJobStore {
     }
 
     @Override
-    public synchronized Optional<DocumentJob> reopen(String jobId, ActingAs actingAs, String requestedBy, Instant now) {
+    public synchronized Optional<DocumentJob> reopen(String jobId, ActingAs actingAs, String requestedBy, Instant now,
+                                                     Integer expectedReopens) {
         DocumentJob j = jobs.get(jobId);
-        if (j == null || (j.state() != State.FAILED && j.state() != State.CANCELLED)) {
+        if (j == null || (j.state() != State.FAILED && j.state() != State.CANCELLED)
+                || expectedReopens != null && j.reopens() != expectedReopens) {
             return Optional.empty();
         }
         DocumentJob reopened = with(j, State.QUEUED, null, null, 0, new Progress(0, List.of(), 0, null, j.progress().costUsd()), null,
@@ -151,7 +159,7 @@ public class InMemoryDocumentJobStore implements IDocumentJobStore {
         return j.state() == State.QUEUED || j.state() == State.RUNNING;
     }
 
-    private static DocumentJob cancelled(DocumentJob j, String reason) {
+    private DocumentJob cancelled(DocumentJob j, String reason) {
         return with(j, State.CANCELLED, j.claimedBy(), j.heartbeatAt(), j.attempts(), j.progress(), reason, j.actingAs(), j.requestedBy());
     }
 
@@ -312,7 +320,7 @@ public class InMemoryDocumentJobStore implements IDocumentJobStore {
         }
         DocumentJob rekeyed = new DocumentJob(j.id(), newScope, newOwnerKey, j.rootRef(), j.stages(), j.configHash(), j.state(), j.actingAs(),
                 j.requestedBy(), j.claimedBy(), j.heartbeatAt(), j.attempts(), j.claims(), j.reopens(), j.progress(), j.reason(), j.createdAt(),
-                Instant.now());
+                written.get());
         if (jobs.values().stream().anyMatch(other -> !other.id().equals(j.id()) && other.sameKeyAs(rekeyed))) {
             jobs.remove(j.id());
             return false;

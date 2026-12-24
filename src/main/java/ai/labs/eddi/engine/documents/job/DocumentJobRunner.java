@@ -572,8 +572,7 @@ public class DocumentJobRunner {
             if (unchecked == null) {
                 return false;
             }
-            Check again = service.claim(job, instanceId);
-            return again.yes() || again.failure() != null;
+            return service.claim(job, instanceId).yes();
         }
 
         @Override

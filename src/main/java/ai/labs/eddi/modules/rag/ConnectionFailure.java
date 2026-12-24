@@ -46,6 +46,15 @@ public final class ConnectionFailure {
             "org.apache.http.ConnectionClosedException", "org.apache.hc.core5.http.NoHttpResponseException",
             "org.apache.hc.core5.http.ConnectionClosedException", "org.apache.hc.core5.http.ConnectionRequestTimeoutException");
 
+    /**
+     * Exceptions of an answer that came with an HTTP status. Their text, and that
+     * of whatever wraps them, can quote the answer's body, which says nothing about
+     * the connection. By name, as {@link #BY_NAME}.
+     */
+    private static final Set<String> WITH_HTTP_STATUS = Set.of("org.elasticsearch.client.ResponseException",
+            "co.elastic.clients.transport.rest5_client.low_level.ResponseException", "co.elastic.clients.transport.TransportException",
+            "dev.langchain4j.exception.HttpException");
+
     private static final String GRPC_STATUS = "io.grpc.StatusRuntimeException";
 
     /**
@@ -78,9 +87,10 @@ public final class ConnectionFailure {
         if (ConnectionWaitTimeouts.isConnectionWaitTimeout(failure)) {
             return true;
         }
+        boolean byText = !hasHttpStatus(failure);
         Throwable current = failure;
         for (int depth = 0; current != null && depth < MAX_CAUSE_DEPTH; depth++, current = current.getCause()) {
-            if (network(current) || (endOfInput && current instanceof EOFException) || database(current)
+            if (network(current, byText) || (endOfInput && current instanceof EOFException) || database(current)
                     || BY_NAME.contains(current.getClass().getName())) {
                 return true;
             }
@@ -91,11 +101,21 @@ public final class ConnectionFailure {
         return false;
     }
 
+    private static boolean hasHttpStatus(Throwable failure) {
+        Throwable current = failure;
+        for (int depth = 0; current != null && depth < MAX_CAUSE_DEPTH; depth++, current = current.getCause()) {
+            if (WITH_HTTP_STATUS.contains(current.getClass().getName())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** {@link SocketException} covers a refused connection and a missing route. */
-    private static boolean network(Throwable e) {
+    private static boolean network(Throwable e, boolean byText) {
         return e instanceof SocketException || e instanceof UnknownHostException || e instanceof SocketTimeoutException
                 || e instanceof HttpTimeoutException || e instanceof UnresolvedAddressException || e instanceof ClosedChannelException
-                || (e instanceof IOException && e.getMessage() != null && DROPPED.matcher(e.getMessage()).find());
+                || (byText && e instanceof IOException && e.getMessage() != null && DROPPED.matcher(e.getMessage()).find());
     }
 
     private static boolean database(Throwable e) {
