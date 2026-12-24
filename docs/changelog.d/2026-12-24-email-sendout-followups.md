@@ -22,7 +22,8 @@ mails to one recipient within one run stay possible.
 - **No copy the approver was not shown.** `copyRequester` was read when the mail left, so switching it on while an
   approval waited sent a copy the approver had not seen. The copy now also needs the line in the preview stored with the
   paused call. The approval's pin is unchanged (recipient, subject, body), so switching the setting never refuses the
-  mail, and calls paused before the upgrade, or resumed after a rollback, still run.
+  mail, and calls paused before the upgrade, or resumed after a rollback, still run. While old and new nodes run side by side, an old node
+  that handles the approval still goes by the setting at that moment.
 - **A send-out whose outcome was never recorded** stayed `PENDING` without notice, and the recipient's answer was
   treated as a stranger's mail. The owners now get a notice (at most one a day, one node reports each row), and the recipient's authenticated answer records the row as
   `SENT`. Without that answer the row is never marked `SENT`, and it is never sent again.
