@@ -18,7 +18,6 @@ admin-only secret store. The store answered 403 and the dropdown disappeared wit
 - `email-self-test.test.tsx` failed now and then on a busy machine: it moved the clock before the panel had started its poll timer. The
   four tests that move the clock now wait for that timer.
 - The permission map has a new `secrets.list` capability, pinned to the endpoint's roles.
-
 - The listing is answered with `Cache-Control: private, no-store`. A refused refresh (403) drops the names the picker had; after
   any other failed refresh it keeps them. A failed listing is also reported beside a field that already holds a reference.
 

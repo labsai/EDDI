@@ -185,7 +185,7 @@ describe("SecretKeyPicker — for an editor", () => {
   it("does not call a key missing when locked keys were left out of the list", async () => {
     server.use(listing([], true));
     renderPicker({ value: "${vault:somewhere}" });
-    await screen.findByText("somewhere");
+    await screen.findByTestId("secret-key-picker-clear");
     await new Promise((r) => setTimeout(r, 100));
     expect(screen.queryByTestId("secret-key-picker-key-missing")).not.toBeInTheDocument();
   });
