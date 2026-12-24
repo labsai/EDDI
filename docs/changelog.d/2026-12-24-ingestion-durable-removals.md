@@ -49,7 +49,7 @@
 - A removal owed for what a run wrote is recorded on MongoDB also when the source has no state row left
   (a purge or a rename while the run was in flight), as PostgreSQL already did.
 - A run or monthly cost ceiling no longer takes the wake-up of a removal the source still owes. A stop at
-  the segment budget still arms nothing.
+  the segment budget with documents still queued arms nothing.
 - A queued deletion that a node of an earlier release gave up on is re-armed by the source's next run on an
   upgraded node (`rearmFailedDeletions`).
 - `docs/rag.md`: which failures remove a document, and what stays searchable on a store that cannot delete
