@@ -4,8 +4,6 @@
  */
 package ai.labs.eddi.modules.ingestion;
 
-import java.util.Map;
-import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.configs.rag.IRagStore;
 import ai.labs.eddi.configs.rag.PersonalKnowledgeBases;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
@@ -26,12 +24,7 @@ import org.junit.jupiter.api.Test;
 import java.util.List;
 
 import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.reset;
-import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
-import static org.mockito.ArgumentMatchers.argThat;
-import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -61,44 +54,5 @@ class PersonalErasureFilesTest {
         RagConfiguration knowledgeBase = PersonalKnowledgeBases.withImages(PersonalKnowledgeBases.ownedBy("alice"));
 
         assertThrows(IllegalStateException.class, () -> service.eraseContent(KB, knowledgeBase));
-    }
-
-    @Test
-    @DisplayName("what a move left behind keeps the erasure incomplete until it is removed")
-    void owedRemovalAtTheOldPlace() throws Exception {
-        var stores = mock(EmbeddingStoreFactory.class);
-        var stateStore = new InMemoryIngestionStateStore();
-        var ragStore = mock(IRagStore.class);
-        var pipeline = new IngestionPipeline(SourceConnectors.of(), new HtmlToMarkdownConverter(), stateStore,
-                new DocumentExtractors(List.of(new PlainTextExtractor())), mock(EmbeddingModelFactory.class), stores,
-                new SimpleMeterRegistry());
-        var service = new RagSourceIngestionService(pipeline, stateStore, mock(IScheduleStore.class), ragStore,
-                mock(IIngestedFileStore.class), JSON);
-
-        RagConfiguration previous = in("db-a");
-        RagConfiguration current = in("db-b");
-        IResourceStore.IResourceId currentId = mock(IResourceStore.IResourceId.class);
-        when(currentId.getVersion()).thenReturn(2);
-        when(ragStore.getCurrentResourceId(KB)).thenReturn(currentId);
-        when(ragStore.read(KB, 2)).thenReturn(current);
-        doThrow(new IllegalStateException("down")).when(stores)
-                .removeKnowledgeBaseVectors(eq(KB), argThat(config -> "db-a".equals(config.getStoreParameters().get("host"))));
-        service.oweKnowledgeBaseRemoval(KB, previous);
-
-        assertThrows(IllegalStateException.class, () -> service.eraseContent(KB, current));
-        assertEquals(1, stateStore.pendingCleanups(KB).size());
-
-        reset(stores);
-        service.eraseContent(KB, current);
-        assertTrue(stateStore.pendingCleanups(KB).isEmpty());
-        verify(stores).removeKnowledgeBaseVectors(eq(KB), argThat(config -> "db-a".equals(config.getStoreParameters().get("host"))));
-    }
-
-    private static RagConfiguration in(String host) {
-        RagConfiguration config = PersonalKnowledgeBases.ownedBy("alice");
-        config.setSources(List.of());
-        config.setStoreType("pgvector");
-        config.setStoreParameters(Map.of("host", host));
-        return config;
     }
 }

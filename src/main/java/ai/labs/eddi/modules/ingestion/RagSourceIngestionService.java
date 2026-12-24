@@ -7,7 +7,6 @@ package ai.labs.eddi.modules.ingestion;
 import ai.labs.eddi.configs.rag.IRagStore;
 import ai.labs.eddi.configs.rag.model.EmbeddingParameters;
 import ai.labs.eddi.configs.rag.model.IngestionSource;
-import ai.labs.eddi.configs.rag.model.KnowledgeBaseAudience;
 import ai.labs.eddi.configs.rag.model.KnowledgeBaseStorage;
 import ai.labs.eddi.configs.rag.model.MediaModality;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
@@ -400,19 +399,7 @@ public class RagSourceIngestionService {
         // the state (RestRagStore): a name-layout knowledge base switched to
         // storeNamespace "id" keeps its name and still moved.
         if (!Objects.equals(KnowledgeBaseStorage.locationKey(ragConfigId, ranWith), KnowledgeBaseStorage.locationKey(ragConfigId, current))) {
-            try {
-                settleAfterMove(ragConfigId, source);
-            } finally {
-                // One person's documents must not stay in a store nothing points to. The
-                // save removed them, but not what this run was writing at that moment. An
-                // in-memory store went with the save.
-                if (KnowledgeBaseAudience.isOwnerOnly(ranWith) && !"in-memory".equals(ranWith.getStoreType())
-                        && !pipeline.forgetRun(ragConfigId, ranWith, source, runId)) {
-                    LOGGER.errorf("Personal knowledge base %s moved while run %s was writing, and what it wrote could NOT be removed from "
-                            + "the previous vector store. No later deletion or erasure looks there: remove the chunks with that run id by hand",
-                            LogSanitizer.sanitize(ragConfigId), LogSanitizer.sanitize(runId));
-                }
-            }
+            settleAfterMove(ragConfigId, source);
             return;
         }
         // Same type, same place: the scope is what can still have changed.
@@ -949,22 +936,6 @@ public class RagSourceIngestionService {
      */
     public void forgetStateAfterRename(String ragConfigId, IngestionSource source) {
         stateStore.purgeSource(IngestionPipeline.stateKey(ragConfigId, source));
-    }
-
-    /**
-     * Forgets what every document of a knowledge base's sources was embedded as, so
-     * their next runs embed all of them again.
-     */
-    public void forgetContent(String ragConfigId, RagConfiguration knowledgeBase) {
-        if (knowledgeBase.getSources() == null) {
-            return;
-        }
-        for (IngestionSource source : knowledgeBase.getSources()) {
-            if (source == null) {
-                continue;
-            }
-            stateStore.invalidateContent(IngestionPipeline.stateKey(ragConfigId, source));
-        }
     }
 
     /**
@@ -1932,74 +1903,6 @@ public class RagSourceIngestionService {
     }
 
     /**
-     * The kind of a record that owes everything at a knowledge base's old location.
-     */
-    private static final String KNOWLEDGE_BASE_REMOVAL = "knowledge-base";
-
-    /**
-     * Records that everything {@code previous} addresses is to be removed, before a
-     * move to another vector store is saved: from the save on, nothing else knows
-     * where that was. Retried like any owed removal, and only acted on while the
-     * knowledge base is somewhere else.
-     *
-     * @return the record, or null for a store that needs none (in-memory)
-     * @throws IllegalStateException
-     *             when it could not be recorded, so that the move is not saved
-     */
-    public PendingCleanup oweKnowledgeBaseRemoval(String ragConfigId, RagConfiguration previous) {
-        if (previous.getStoreType() == null || "in-memory".equals(previous.getStoreType())) {
-            return null;
-        }
-        var marker = new IngestionSource();
-        marker.setId(KNOWLEDGE_BASE_REMOVAL);
-        marker.setName(KNOWLEDGE_BASE_REMOVAL);
-        marker.setType(KNOWLEDGE_BASE_REMOVAL);
-        try {
-            String destination = pipeline.destinationOf(ragConfigId, previous);
-            // Not a source's key: no source of the knowledge base is ever taken for it.
-            String key = ragConfigId + "::left@" + (destination != null ? destination : KnowledgeBaseStorage.locationKey(ragConfigId, previous));
-            var owed = new PendingCleanup(key, ragConfigId,
-                    jsonSerialization.serialize(deletionTarget(previous)), jsonSerialization.serialize(sourceIdentity(marker)),
-                    Instant.now(), destination, 0, null, false, UUID.randomUUID().toString(), null);
-            stateStore.recordPendingCleanup(owed);
-            return owed;
-        } catch (IOException e) {
-            throw new IllegalStateException("Could not record what knowledge base " + ragConfigId + " leaves behind", e);
-        }
-    }
-
-    /** Drops a record of {@link #oweKnowledgeBaseRemoval} that is owed no more. */
-    public void dropOwedRemoval(PendingCleanup owed) {
-        if (owed != null) {
-            clearPendingCleanup(owed);
-        }
-    }
-
-    private void retryKnowledgeBaseRemoval(PendingCleanup recorded, RagConfiguration target) {
-        String ragConfigId = recorded.ragConfigId();
-        try {
-            Optional<RagConfiguration> current = currentKnowledgeBase(ragConfigId);
-            // Moved back, or not moved yet: what is there is the knowledge base's own.
-            if (current.isEmpty() || !Objects.equals(KnowledgeBaseStorage.locationKey(ragConfigId, current.get()),
-                    KnowledgeBaseStorage.locationKey(ragConfigId, target))) {
-                if (recorded.destination() != null && IngestionPipeline.compareDestinations(recorded.destination(),
-                        pipeline.destinationOf(ragConfigId, target)) != IngestionPipeline.DestinationMatch.SAME) {
-                    LOGGER.errorf("The owed removal at the old location of knowledge base %s is held: its store parameters now "
-                            + "resolve to another destination", LogSanitizer.sanitize(ragConfigId));
-                    noteAttempt(recorded);
-                    return;
-                }
-                pipeline.removeAllVectors(ragConfigId, target);
-            }
-            clearPendingCleanup(recorded);
-        } catch (RuntimeException e) {
-            LOGGER.warnf("The documents knowledge base %s left in its old vector store are still owed a removal: %s",
-                    LogSanitizer.sanitize(ragConfigId), e.getClass().getSimpleName());
-            noteAttempt(recorded);
-        }
-    }
-
-    /**
      * Records a removal that could not be completed, so that it is retried — see
      * {@link #retryPendingCleanup}.
      *
@@ -2250,10 +2153,6 @@ public class RagSourceIngestionService {
             LOGGER.errorf("The owed cleanup %s of knowledge base %s is incomplete; it stays owed",
                     LogSanitizer.sanitize(recorded.cleanupKey()), LogSanitizer.sanitize(ragConfigId));
             noteAttempt(recorded);
-            return;
-        }
-        if (KNOWLEDGE_BASE_REMOVAL.equals(source.getType())) {
-            retryKnowledgeBaseRemoval(recorded, target);
             return;
         }
         if (recorded.vectorsRemoved()) {

@@ -28,6 +28,8 @@ import jakarta.ws.rs.ForbiddenException;
 import jakarta.ws.rs.ServiceUnavailableException;
 import ai.labs.eddi.configs.workflows.model.WorkflowConfiguration;
 import ai.labs.eddi.configs.workflows.rest.RestWorkflowStore;
+import ai.labs.eddi.configs.rest.ResourceInUseGuard;
+import jakarta.ws.rs.WebApplicationException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -50,14 +52,17 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -234,17 +239,47 @@ class KnowledgeBaseOwnerGuardTest {
     }
 
     @Test
-    @DisplayName("moving to another vector store saves first, then removes the documents from the old one")
-    void moveLeavesNothingBehind() throws Exception {
-        when(ragStore.read(KB, 1)).thenAnswer(invocation -> storedIn("in-memory"));
-        doThrow(new IllegalStateException("down")).when(stores).removeKnowledgeBaseVectors(any(), any());
-        // The move is saved; what the old store still holds stays owed.
-        rest.updateRag(KB, 1, storedIn("pgvector"));
+    @DisplayName("another vector store is refused, and nothing is written or removed")
+    void moveIsRefused() throws Exception {
+        for (String from : new String[]{"qdrant", "in-memory"}) {
+            when(ragStore.read(KB, 1)).thenAnswer(invocation -> storedIn(from));
+            var refused = assertThrows(BadRequestException.class, () -> rest.updateRag(KB, 1, storedIn("pgvector")), from);
+            assertTrue(refused.getMessage().contains("Create a new knowledge base"), refused.getMessage());
+        }
+        when(ragStore.read(KB, 1)).thenAnswer(invocation -> storedIn("pgvector"));
+        RagConfiguration otherServer = storedIn("pgvector");
+        otherServer.setStoreParameters(Map.of("host", "elsewhere"));
+        assertThrows(BadRequestException.class, () -> rest.updateRag(KB, 1, otherServer));
 
-        InOrder order = inOrder(ragStore, stores);
-        order.verify(ragStore).update(anyString(), anyInt(), any());
-        order.verify(stores).removeKnowledgeBaseVectors(any(), any());
-        verify(sources, never()).dropOwedRemoval(any());
+        verify(ragStore, never()).update(anyString(), anyInt(), any());
+        verify(stores, never()).removeKnowledgeBaseVectors(any(), any());
+    }
+
+    @Test
+    @DisplayName("a parameter that does not say where the vectors are is saved, as is a spelled-out default")
+    void sameLocationIsSaved() throws Exception {
+        when(ragStore.read(KB, 1)).thenAnswer(invocation -> storedIn("pgvector"));
+        RagConfiguration same = storedIn("pgvector");
+        same.setStoreParameters(Map.of("host", "localhost", "password", "${vault:rotated}"));
+        rest.updateRag(KB, 1, same);
+        verify(ragStore).update(KB, 1, same);
+    }
+
+    @Test
+    @DisplayName("an ordinary knowledge base still moves")
+    void ordinaryOneMoves() throws Exception {
+        RagConfiguration stored = storedIn("qdrant");
+        stored.setAudience(null);
+        stored.setOwner(null);
+        stored.setSources(null);
+        when(ragStore.read(KB, 1)).thenReturn(stored);
+        RagConfiguration moved = storedIn("pgvector");
+        moved.setAudience(null);
+        moved.setOwner(null);
+        moved.setSources(null);
+        rest.updateRag(KB, 1, moved);
+        verify(ragStore).update(KB, 1, moved);
+        verify(stores, never()).removeKnowledgeBaseVectors(any(), any());
     }
 
     @Test
@@ -272,35 +307,7 @@ class KnowledgeBaseOwnerGuardTest {
         when(ragStore.read(KB, 1)).thenAnswer(invocation -> storedIn("qdrant"));
         assertThrows(BadRequestException.class, () -> RestRagStore.updateOlderConfig(rest, KB, 1, storedIn("pgvector")));
         verify(stores, never()).removeKnowledgeBaseVectors(any(), any());
-        verify(sources, never()).forgetContent(any(), any());
         verify(ragStore, never()).update(anyString(), anyInt(), any());
-    }
-
-    @Test
-    @DisplayName("a move forgets what was embedded, saves, stops a running source and only then removes")
-    void moveOrder() throws Exception {
-        when(ragStore.read(KB, 1)).thenAnswer(invocation -> storedIn("qdrant"));
-        rest.updateRag(KB, 1, storedIn("pgvector"));
-        InOrder order = inOrder(sources, stores, ragStore);
-        order.verify(sources).forgetContent(any(), any());
-        order.verify(ragStore).update(anyString(), anyInt(), any());
-        order.verify(sources).forgetStateAfterRename(any(), any());
-        order.verify(stores).removeKnowledgeBaseVectors(any(), any());
-        order.verify(sources).forgetContent(any(), any());
-        verify(stores, times(1)).removeKnowledgeBaseVectors(any(), any());
-        InOrder owed = inOrder(sources, ragStore);
-        owed.verify(sources).oweKnowledgeBaseRemoval(any(), any());
-        owed.verify(ragStore).update(anyString(), anyInt(), any());
-    }
-
-    @Test
-    @DisplayName("a move whose save fails removes nothing")
-    void failedSaveRemovesNothing() throws Exception {
-        when(ragStore.read(KB, 1)).thenAnswer(invocation -> storedIn("qdrant"));
-        when(ragStore.update(anyString(), anyInt(), any())).thenThrow(new IResourceStore.ResourceModifiedException("changed"));
-        assertThrows(Exception.class, () -> rest.updateRag(KB, 1, storedIn("pgvector")));
-        verify(stores, never()).removeKnowledgeBaseVectors(any(), any());
-        verify(sources).dropOwedRemoval(any());
     }
 
     @Test
@@ -435,7 +442,7 @@ class KnowledgeBaseOwnerGuardTest {
         assertEquals("alice", created.getOwner());
 
         when(ragStore.read(KB, 1)).thenReturn(created);
-        RagConfiguration edited = storedIn("pgvector");
+        RagConfiguration edited = storedIn(created.getStoreType());
         edited.setSources(null);
         rest.updateRag(KB, 1, edited);
         verify(ragStore).update(KB, 1, edited);
@@ -530,6 +537,29 @@ class KnowledgeBaseOwnerGuardTest {
         doNothing().when(sources).eraseContent(any(), any());
         rest.deleteRag(KB, 1, true, true);
         verify(ragStore).deleteAllPermanently(KB);
+    }
+
+    @Test
+    @DisplayName("a permanent delete of one that is in use, at any version, removes nothing")
+    void permanentDeleteInUseRemovesNothing() throws Exception {
+        IResourceStore.IResourceId live = mock(IResourceStore.IResourceId.class);
+        when(live.getId()).thenReturn(KB);
+        when(live.getVersion()).thenReturn(1);
+        when(ragStore.getCurrentResourceId(KB)).thenReturn(live);
+        when(ragStore.readNewestIncludingDeleted(KB)).thenReturn(PersonalKnowledgeBases.ownedBy("alice"));
+        try (var inUse = mockStatic(ResourceInUseGuard.class, CALLS_REAL_METHODS)) {
+            // Only the permanent delete sees the workflow that names an older version.
+            inUse.when(() -> ResourceInUseGuard.requireUnusedOrForced(any(), any(), any(), anyBoolean(), anyBoolean()))
+                    .thenAnswer(invocation -> {
+                        if (invocation.getArgument(3, Boolean.class) && !invocation.getArgument(4, Boolean.class)) {
+                            throw new WebApplicationException(409);
+                        }
+                        return null;
+                    });
+            assertThrows(WebApplicationException.class, () -> rest.deleteRag(KB, 1, true, false));
+        }
+        verify(sources, never()).eraseContent(any(), any());
+        verify(ragStore, never()).delete(anyString(), anyInt());
     }
 
     @Test

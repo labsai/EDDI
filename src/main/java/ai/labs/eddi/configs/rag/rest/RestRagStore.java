@@ -31,7 +31,6 @@ import ai.labs.eddi.modules.ingestion.SourceConnectionAccess;
 import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.documents.index.DocumentIndexEligibility;
 import ai.labs.eddi.modules.llm.impl.EmbeddingStoreFactory;
-import ai.labs.eddi.modules.rag.RagIngestionService;
 import ai.labs.eddi.modules.rag.VectorSpaceGuard;
 import ai.labs.eddi.utils.RestUtilities;
 import ai.labs.eddi.utils.LogSanitizer;
@@ -205,11 +204,10 @@ public class RestRagStore implements IRestRagStore {
      * personal knowledge base, before the update is written.
      * <p>
      * Where its vectors are stored: a fact about this deployment, like
-     * {@code storeNamespace}, and moving on an archive's word would remove the
-     * documents from the present store, some of which exist nowhere else. And its
-     * sources, when the archive has none: an export made by somebody else leaves
-     * them out and does not say so, and read as "all sources removed" the update
-     * deleted everything they had ingested.
+     * {@code storeNamespace}, which an archive from elsewhere does not know. And
+     * its sources, when the archive has none: an export made by somebody else
+     * leaves them out and does not say so, and read as "all sources removed" the
+     * update deleted everything they had ingested.
      * <p>
      * For the incoming document only, not for the undo of a failed import, which
      * has to put back what was stored. And only for the owner: anybody else's
@@ -340,6 +338,7 @@ public class RestRagStore implements IRestRagStore {
         requireMayAuthorProvider(ragConfiguration, previous);
         ownerGuard.prepareUpdate(previous, ragConfiguration, interactive);
         storageGuard.prepareUpdate(id, previous, ragConfiguration);
+        requireSameLocation(id, previous, ragConfiguration);
         // A source that arrives without the id it is stored under - the documented
         // body carries none, an archive carries another instance's - is still that
         // source. Read as a new one, the stored one counts as removed, and the
@@ -372,28 +371,12 @@ public class RestRagStore implements IRestRagStore {
         // Before the write: a removal whose cleanup the vault grant would refuse is
         // refused here (403), rather than saved with its content left retrievable.
         sourceIngestionService.requireRemovalAuthorized(previous, ragConfiguration);
-        boolean leavesPersonalContent = !isHistoricalVersion(id, version) && leavesPersonalContent(id, previous, ragConfiguration);
-        if (leavesPersonalContent && !interactive) {
-            // A safety net: keepPersonalSettings keeps the store of an import. Moving on an
-            // archive's word would remove documents that may exist nowhere else.
-            throw new BadRequestException("This personal knowledge base stores its documents in another vector store than the imported "
-                    + "configuration names. An import does not move it: change the store in the knowledge base itself.");
-        }
-        Response response = leavesPersonalContent
-                ? saveMove(id, version, previous, ragConfiguration)
-                : restVersionInfo.update(id, version, ragConfiguration);
+        Response response = restVersionInfo.update(id, version, ragConfiguration);
         releaseSupersededInMemoryStore(id, previous, ragConfiguration);
         // Before the removal below: it takes a running source run's claim, so the run
         // writes nothing more, and takes back what it still wrote once it has stopped
         // (RagSourceIngestionService.cleanUpAfterRun).
         forgetIngestionStateOnMove(id, previous, ragConfiguration);
-        if (leavesPersonalContent) {
-            removeFromOldPlace(id, previous);
-            // The new location can be the old one under another spelling (a host name for
-            // its address), and a run started since the save lost its chunks to the
-            // removal.
-            forgetContentQuietly(id, ragConfiguration);
-        }
         // Before the schedules, and only once the write succeeded: a source that is
         // gone from the document must not leave its documents answering questions.
         discardRemovedSources(id, previous, ragConfiguration);
@@ -402,68 +385,18 @@ public class RestRagStore implements IRestRagStore {
     }
 
     /**
-     * Whether an update moves one person's knowledge base away from a vector store
-     * that may hold their documents. An ordinary knowledge base leaves its chunks
-     * behind ({@link #forgetIngestionStateOnMove}); here a later deletion or an
-     * erasure must find everything, and it only knows the new location. Nothing was
-     * ever written where no embedding model is recorded, so a store that was
-     * configured wrongly can still be corrected.
+     * One person's knowledge base keeps its vector store: a deletion or an erasure
+     * must find every document, and looks only where the configuration says. A move
+     * would need the old place emptied and remembered across failures and runs in
+     * flight, so it is refused; the owner creates another knowledge base instead.
+     * Every version of one therefore names the same place.
      */
-    private boolean leavesPersonalContent(String id, RagConfiguration previous, RagConfiguration updated) {
-        if (!KnowledgeBaseAudience.isOwnerOnly(previous)
-                || Objects.equals(KnowledgeBaseStorage.locationKey(id, previous), KnowledgeBaseStorage.locationKey(id, updated))) {
-            return false;
-        }
-        return vectorSpaceGuard == null || !VectorSpaceGuard.applies(id, previous) || vectorSpaceGuard.holdsRecord(id, previous);
-    }
-
-    /**
-     * Saves an update that moves one person's knowledge base to another vector
-     * store. Nothing is removed before the save: a save that fails must lose
-     * nothing. What is at the old place is recorded as owed first, since only the
-     * configuration the save replaces says where it is. What the sources' documents
-     * were embedded as is forgotten, so that the next runs fill the new store.
-     */
-    private Response saveMove(String id, Integer version, RagConfiguration previous, RagConfiguration updated) {
-        // A removal the grant would refuse is refused here (403), with nothing changed.
-        embeddingStoreFactory.requireGranted(previous, RagIngestionService.KNOWLEDGE_BASE_INGESTION);
-        sourceIngestionService.forgetContent(id, previous);
-        var owed = sourceIngestionService.oweKnowledgeBaseRemoval(id, previous);
-        boolean saved = false;
-        try {
-            Response response = restVersionInfo.update(id, version, updated);
-            saved = true;
-            return response;
-        } finally {
-            if (!saved) {
-                sourceIngestionService.dropOwedRemoval(owed);
-            }
-        }
-    }
-
-    /**
-     * Removes what the old place holds once a move is saved. A failure does not
-     * undo the move: the removal stays owed and is retried.
-     */
-    private void removeFromOldPlace(String id, RagConfiguration previous) {
-        try {
-            // Recorded again: a retry between the first record and the save would have
-            // found the knowledge base still there and dropped it.
-            var owed = sourceIngestionService.oweKnowledgeBaseRemoval(id, previous);
-            embeddingStoreFactory.removeKnowledgeBaseVectors(id, previous);
-            sourceIngestionService.dropOwedRemoval(owed);
-        } catch (RuntimeException e) {
-            LOGGER.errorf("Could not remove what personal knowledge base %s holds in the vector store it left; the removal stays owed: %s",
-                    LogSanitizer.sanitize(id), e.getClass().getSimpleName());
-        }
-    }
-
-    private void forgetContentQuietly(String id, RagConfiguration knowledgeBase) {
-        try {
-            sourceIngestionService.forgetContent(id, knowledgeBase);
-        } catch (RuntimeException e) {
-            LOGGER.errorf("What the sources of personal knowledge base %s ingested could not be forgotten after its move; purge them if "
-                    + "documents are missing: %s", LogSanitizer.sanitize(id), e.getClass().getSimpleName());
+    private static void requireSameLocation(String id, RagConfiguration previous, RagConfiguration updated) {
+        if (KnowledgeBaseAudience.isOwnerOnly(previous)
+                && !Objects.equals(KnowledgeBaseStorage.locationKey(id, previous), KnowledgeBaseStorage.locationKey(id, updated))) {
+            throw new BadRequestException("The vector store of a personal knowledge base cannot be changed: deleting or erasing it "
+                    + "must find every document, and only this store is looked in. Create a new knowledge base for the other store "
+                    + "and delete this one.");
         }
     }
 
@@ -599,10 +532,10 @@ public class RestRagStore implements IRestRagStore {
      * per-id layout does not move it, and keeps its state.
      *
      * <p>
-     * An ordinary knowledge base's chunks are left in the old location (one
-     * person's are removed, see {@link #leavesPersonalContent}): they are no longer
-     * reachable through this configuration, and deleting data on a save is worse
-     * than leaving it. Drop the old table or collection if it is not wanted.
+     * The chunks in the old location are left there: they are no longer reachable
+     * through this configuration, and deleting data on a save is worse than leaving
+     * it. Drop the old table or collection if it is not wanted. One person's
+     * knowledge base never moves, see {@link #requireSameLocation}.
      */
     private void forgetIngestionStateOnMove(String id, RagConfiguration previous, RagConfiguration updated) {
         if (previous == null || updated == null) {
@@ -618,8 +551,8 @@ public class RestRagStore implements IRestRagStore {
         }
         LOGGER.warnf("Knowledge base %s now stores its vectors somewhere else (it was renamed in the 6.5.0 name layout, "
                 + "switched layout, or its store changed), so ingestion state is being cleared and the next run of each "
-                + "source will re-ingest into the new location. Chunks in the old location are %s.",
-                LogSanitizer.sanitize(id), KnowledgeBaseAudience.isOwnerOnly(previous) ? "removed" : "left untouched");
+                + "source will re-ingest into the new location. Chunks in the old location are left untouched.",
+                LogSanitizer.sanitize(id));
         for (var source : updated.getSources()) {
             try {
                 // Not the run-claimed purge: a rename cannot wait for a run to end,
@@ -1148,6 +1081,11 @@ public class RestRagStore implements IRestRagStore {
         }
         if (!KnowledgeBaseAudience.isOwnerOnly(newest)) {
             return;
+        }
+        if (!force) {
+            // Before anything goes: the permanent delete below refuses one that any
+            // version of is in use, and its documents must still be there then.
+            restVersionInfo.requireUnusedByAnyVersion(id, version);
         }
         if (hasCurrentVersion(id)) {
             restVersionInfo.delete(id, version, false, force);
