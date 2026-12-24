@@ -1590,6 +1590,23 @@ export const LLM_PARAMETER_CATALOG_DATA: RawParameterCatalog = {
           "source": "https://docs.mistral.ai/api/endpoint/chat"
         },
         {
+          "key": "reasoningEffort",
+          "type": "enum",
+          "group": "reasoning",
+          "label": "Reasoning effort",
+          "description": "How much the model thinks before answering; which values work depends on the model.",
+          "enum": [
+            "none",
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "source": "https://docs.mistral.ai/capabilities/reasoning"
+        },
+        {
           "key": "returnThinking",
           "type": "boolean",
           "group": "reasoning",
@@ -1611,6 +1628,14 @@ export const LLM_PARAMETER_CATALOG_DATA: RawParameterCatalog = {
           "group": "advanced",
           "label": "Custom HTTP headers",
           "description": "Extra HTTP headers sent with every request, as a JSON object of header name to value.",
+          "source": "https://docs.mistral.ai/api/endpoint/chat"
+        },
+        {
+          "key": "customParameters",
+          "type": "json",
+          "group": "advanced",
+          "label": "Custom body fields",
+          "description": "Extra top-level request body fields, as a JSON object, for settings without a field of their own such as service_tier, top_k, min_tokens and prompt_mode.",
           "source": "https://docs.mistral.ai/api/endpoint/chat"
         }
       ]

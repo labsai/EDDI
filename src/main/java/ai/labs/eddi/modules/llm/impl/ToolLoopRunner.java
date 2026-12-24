@@ -87,6 +87,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.DoubleSupplier;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 import static ai.labs.eddi.utils.RuntimeUtilities.isNullOrEmpty;
@@ -634,7 +636,8 @@ class ToolLoopRunner {
                         // them (none, blank or repeated), and both record per id.
                         ToolApprovalGateSupport.normalizeToolCallIds(chatResponse.aiMessage(), effectiveToolApprovals,
                                 emailGate != null || !setup.mandatoryApprovalRules().isEmpty()
-                                        || ApprovalBoundToolExecutor.anyIn(toolExecutors)),
+                                        || ApprovalBoundToolExecutor.anyIn(toolExecutors)
+                                        || toolCallGuardrails != null && ToolCallGuardrails.mayRequireApproval(task)),
                         answerToolName);
                 AiMessage aiMessage = answerCall.remaining();
                 if (answerCall.replyCalls() > 1) {
@@ -687,6 +690,7 @@ class ToolLoopRunner {
                             ? null
                             : toolCallGuardrails.screenBatch(task, memory, aiMessage, admitted, toolSources, setup.toolEndpoints(), currentMessages,
                                     trace, argumentModelChecks, sideCallSpend(memory, conversationId, enableCostTracking, runSpend));
+                    List<MandatoryApprovalRule> guardrailApprovals = argumentScreen == null ? List.of() : argumentScreen.approvalRules();
                     if (argumentScreen != null) {
                         aiMessage = argumentScreen.message();
                         admitted = argumentScreen.admitted();
@@ -713,7 +717,8 @@ class ToolLoopRunner {
                                             // through and readOnlyTools does not name to the gated
                                             // side — whatever the agent's or task's exempt say.
                                             : ApprovalBoundToolExecutor.overlay(EmailApprovalGate.overlay(emailGate,
-                                                    classifyAdmitted(admitted, toolSources, setup, effectiveToolApprovals, clearedCalls),
+                                                    classifyAdmitted(admitted, toolSources, setup, effectiveToolApprovals, clearedCalls,
+                                                            guardrailApprovals),
                                                     toolSources, setup.toolEndpoints(), admitted), toolExecutors),
                                     task, memory, toolCanonicalNames, currentMessages, aiMessage, trace, exchangeRecorder),
                             setup.toolRequestResolvers(), currentMessages, aiMessage, trace, exchangeRecorder);
@@ -844,8 +849,17 @@ class ToolLoopRunner {
                                 // transcript); the resumed loop offers the reply tool again.
                                 AnswerTool.count(AnswerTool.OUTCOME_DISCARDED);
                             }
+                            if (argumentScreen != null) {
+                                toolCallGuardrails.announceApprovals(task, memory, argumentScreen,
+                                        gateResult.gated().stream().map(ToolExecutionRequest::id).collect(Collectors.toSet()));
+                            }
                             throw pause;
                         }
+                    }
+
+                    // No pause: a call a guardrail wanted a human for was refused.
+                    if (argumentScreen != null) {
+                        toolCallGuardrails.announceApprovals(task, memory, argumentScreen, Set.of());
                     }
 
                     // Execute the allowed calls (was: aiMessage.toolExecutionRequests()).
@@ -1311,14 +1325,18 @@ class ToolLoopRunner {
     }
 
     /**
-     * Classifies the admitted calls. A turn whose tool sources attached no
-     * mandatory-approval rule takes the pattern-only overload, which is what the
+     * Classifies the admitted calls, with the mandatory-approval rules of the
+     * turn's tool sources and those of its {@code require_approval} guardrails. A
+     * turn with neither takes the pattern-only overload, which is what the
      * rule-aware one does for an empty rule list anyway.
      */
     private ToolApprovalGate.GateResult classifyAdmitted(List<ToolExecutionRequest> admitted, Map<String, String> toolSources,
                                                          AgentOrchestrator.ToolSetup setup, ToolApprovalsConfig effectiveToolApprovals,
-                                                         ClearedToolCalls clearedCalls) {
+                                                         ClearedToolCalls clearedCalls, List<MandatoryApprovalRule> guardrailApprovals) {
         List<MandatoryApprovalRule> rules = setup.mandatoryApprovalRules();
+        if (!guardrailApprovals.isEmpty()) {
+            rules = Stream.concat(rules.stream(), guardrailApprovals.stream()).toList();
+        }
         return rules.isEmpty()
                 ? toolApprovalGate.classify(admitted, toolSources, setup.toolEndpoints(), effectiveToolApprovals, clearedCalls)
                 : toolApprovalGate.classify(admitted, toolSources, setup.toolEndpoints(), effectiveToolApprovals, clearedCalls, rules);

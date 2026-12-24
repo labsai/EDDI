@@ -1074,6 +1074,7 @@ External MCP servers are configured as **`mcpcalls` workflow extensions** — a 
 | `toolsBlacklist` | string[]   | No       | —         | Tool names to exclude. Applied *after* the whitelist                                                                     |
 | `mcpCalls`       | object[]   | No       | —         | Deterministic, action-triggered tool bindings (see *Pipeline mode* below). Omit for agent-mode-only servers               |
 | `exposeResources` | boolean   | No       | `false`   | Opt-in bridge for the server's MCP **resources**: synthesizes `<name>_list_resources` and `<name>_read_resource` tools so the agent can list and read them (text capped at 64K chars, binary described, not returned). Independent of the whitelist/blacklist, which govern server-advertised names |
+| `trustToolHints` | boolean    | No       | `false`   | Lets approval patterns address the tools this server marks read-only as `mcp.readonly:*`. The mark is the server's own claim — see [MCP client → Approving writes only](mcp-client.md#approving-writes-only) |
 
 #### How `create_api_agent` builds a write tool's body
 

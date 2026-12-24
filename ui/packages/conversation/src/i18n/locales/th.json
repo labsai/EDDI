@@ -150,6 +150,7 @@
   "conversation.guardrail.actionBlock": "ถูกบล็อก",
   "conversation.guardrail.actionRedact": "ถูกปกปิด",
   "conversation.guardrail.actionReprompt": "ถามโมเดลซ้ำ",
+  "conversation.guardrail.actionRequireApproval": "ส่งขออนุมัติ",
   "conversation.guardrail.actionWarn": "ถูกเตือน",
   "conversation.stop.finished": "หยุดช้าเกินไป: คำตอบเสร็จสมบูรณ์บนเซิร์ฟเวอร์แล้วและมีผล นี่คือคำตอบฉบับเต็ม",
   "conversation.stop.stillRunning": "การหยุดไปไม่ถึงรอบนี้: รอบนี้ยังทำงานอยู่บนเซิร์ฟเวอร์อื่น และสิ่งที่ทำยังมีผล คำตอบจะปรากฏเมื่อคุณเปิดการสนทนาอีกครั้ง",

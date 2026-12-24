@@ -106,6 +106,8 @@ export interface McpCallsConfig {
   toolsBlacklist?: string[];
   /** Give the agent two extra tools that list and read the server's MCP resources. Absent or false: none. */
   exposeResources?: boolean;
+  /** Take the server's read-only marks at their word, so approvals can name them as `mcp.readonly:*`. Absent or false: ignored. */
+  trustToolHints?: boolean;
   mcpCalls?: McpCall[];
 }
 
@@ -1211,11 +1213,13 @@ export function McpCallsEditor({
       {/* Tool Governance */}
       <McpSection
         label={t("mcpcallsEditor.toolGovernance", "Tool Governance")}
+        toggleTestId="mcp-governance-toggle"
         icon={ShieldCheck}
         defaultOpen={
           (data.toolsWhitelist?.length ?? 0) > 0 ||
           (data.toolsBlacklist?.length ?? 0) > 0 ||
-          data.exposeResources === true
+          data.exposeResources === true ||
+          data.trustToolHints === true
         }
         forceOpen={hasDiscovered}
       >
@@ -1308,6 +1312,27 @@ export function McpCallsEditor({
               {t(
                 "mcpcallsEditor.exposeResourcesHint",
                 "Adds two tools that list and read the documents the server publishes. Off by default. The whitelist and blacklist do not apply to them.",
+              )}
+            </span>
+          </span>
+        </label>
+        <label className="flex items-start gap-2 text-xs">
+          <input
+            type="checkbox"
+            checked={data.trustToolHints === true}
+            onChange={(e) => update({ trustToolHints: e.target.checked })}
+            disabled={readOnly}
+            className="mt-0.5 h-4 w-4 shrink-0 rounded border-input accent-primary"
+            data-testid="mcp-trust-tool-hints"
+          />
+          <span>
+            <span className="font-medium text-foreground/80">
+              {t("mcpcallsEditor.trustToolHints", "Trust which tools the server marks read-only")}
+            </span>
+            <span className="block text-[11px] text-muted-foreground">
+              {t(
+                "mcpcallsEditor.trustToolHintsHint",
+                "Lets tool approvals name those tools as mcp.readonly:*, for example to exempt them. The server decides what it marks, so turn this on only for a server you trust. Off by default.",
               )}
             </span>
           </span>

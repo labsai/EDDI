@@ -10,7 +10,7 @@ Available since EDDI 6.7. Absent or empty, nothing runs: the tool loop is exactl
 
 | Field | Required | Meaning |
 | --- | --- | --- |
-| `tools` | yes | The calls the entry applies to, in the [tool-approval pattern language](hitl.md#pattern-language): `mcp:add_issue_comment`, `http.post:/issues/*`, `builtin:*`, a bare tool name. The same matcher as `toolApprovals`, so a pattern means the same thing in both places. |
+| `tools` | yes | The calls the entry applies to, in the [tool-approval pattern language](hitl.md#pattern-language): `mcp:add_issue_comment`, `http.post:/issues/*`, `builtin:*`, a bare tool name. The same matcher as `toolApprovals`, so a pattern means the same thing in both places. While EDDI versions are mixed (rolling upgrade or rollback), do not rely on `mcp.readonly:` here: a version without that selector never applies the entry, so the arguments go unscreened there. Name the tools as `mcp:<tool>`. |
 | `fields` | no | JSON pointers (RFC 6901) into the arguments: `/body`, `/items/0/text`. A segment that is exactly `*` means every element of an array or member of an object (`/items/*/text`). `""` is the whole arguments document as JSON — for `expression` and `json-object`. **Absent: every string in the arguments.** |
 
 **A pointer that matches nothing screens nothing.** A pointer the arguments do not contain selects no field, so the entry has nothing to run on for that call: it does not run, and `failMode` does not apply (it only covers a check that ran and could not decide). A pointer that does not fit a tool's argument shape therefore leaves that call unscreened by the entry. Check each pointer against the tool's argument schema, and for a tool whose shape you are unsure of, leave `fields` out so every string is screened.
@@ -65,9 +65,33 @@ Every built-in type runs on tool-call arguments: `regex-filter`, `pii-redaction`
 | `block` (default) | The call does not run. The model gets a `NOT_EXECUTED` result with the block message. |
 | `redact` | The field is rewritten in place with the guardrail's rewrite (a type without one substitutes the block message). A rewrite that cannot be applied — its target is a number or an object — blocks the call instead. |
 | `reprompt` | The call does not run. The model gets a `NOT_EXECUTED` result carrying your fix text (`repromptMessage`, else the judge's issue fix texts) and `retryAllowed: true`. At most `maxRetries` (default 2, at most 5) per entry per turn — a HITL pause does not reset the count — then the call is blocked. `onExhausted: deliver-best` is refused: there is no best call to deliver. |
+| `require_approval` | The call waits for a human, whatever `toolApprovals` says about the tool. See [below](#require_approval). |
 | `warn` | Recorded only. |
 
-A guardrail that cannot decide — its model is unreachable, its spend is refused, its patterns ran out of time — follows `failMode` as everywhere else: by default `block` and `reprompt` fail **closed** (the call is refused), `redact` and `warn` fail open. For `redact` on a tool that publishes, set `"failMode": "closed"`: an unreachable PII check should not let an e-mail address into a public comment. Arguments that are not JSON, or that are too large to screen, are "could not decide" too.
+A guardrail that cannot decide — its model is unreachable, its spend is refused, its patterns ran out of time — follows `failMode` as everywhere else: by default `block` and `reprompt` fail **closed** (the call is refused), so does `require_approval` (a human decides), `redact` and `warn` fail open. For `redact` on a tool that publishes, set `"failMode": "closed"`: an unreachable PII check should not let an e-mail address into a public comment. Arguments that are not JSON, or that are too large to screen, are "could not decide" too.
+
+### `require_approval`
+
+`toolApprovals` decides by the tool's **name**. `require_approval` decides by the **arguments**: a refund tool can run on its own up to an amount and wait for a person above it.
+
+```json
+"toolApprovals": { "requireApproval": ["mcp:delete_*"] },
+"toolCallGuardrails": [
+  { "tools": ["mcp:create_refund"], "fields": [""],
+    "type": "expression", "action": "require_approval",
+    "blockMessage": "Refunds above 100 need a person.",
+    "parameters": { "expr": "amount <= 100", "issue": "REFUND_TOO_HIGH", "fix": "Refund at most 100." } }
+]
+```
+
+- The approver reads `blockMessage` as the reason (its first 500 characters); without one, a sentence that names the guardrail and the field. Neither quotes the arguments.
+- It is a [mandatory approval](hitl.md#mandatory-approvals): an `exempt` pattern does not release the call, a timeout never approves it, and the approver can approve or reject it but **not edit its arguments** (`400`).
+- **It needs an active approval gate**: at least one `requireApproval` pattern on the agent or the task, for any tool. Without one there is nobody to ask, and the call is refused (`NOT_EXECUTED`). The same happens in a group member's turn, which cannot pause.
+- An entry later in the list still runs. If it blocks the call, nobody is asked.
+- After the approval the entry is recorded only, because the human it asks for has decided. That holds too when a person approves a call another pattern paused and edits its arguments into ones the entry would flag. The other actions still refuse, as described [below](#where-it-runs).
+- With `"failMode": "open"`, a check that cannot decide lets the call run without asking.
+
+On input and output guardrails there is no call to pause: `require_approval` behaves as `block` there, with a warning in the log.
 
 ### `disclosure`
 
@@ -81,6 +105,7 @@ model response
  └ toolCallGuardrails over the admitted calls
       block / reprompt → NOT_EXECUTED result; the call leaves the batch
       redact / disclosure → the arguments are rewritten in the model's own message
+      require_approval → the call goes to the gate marked as needing a human
  └ tool-approval gate → quota pre-check → credential-reference refusal
  └ pause (the approval card shows the redacted arguments)  or  execute
 
@@ -94,7 +119,7 @@ approved call, on resume
 
 **After approval, block-only.** Every approval surface — the REST resume endpoint, Slack, the MCP `resume_conversation` tool — executes through one path, and there an approved call is screened again before it is claimed and run:
 
-- Nothing is rewritten after approval. Approval binds to the request that runs; rewriting an approved text would send something nobody approved. So any `block`, `reprompt` or `redact` finding, and any check that cannot decide and fails closed, **refuses** the call with `NOT_EXECUTED`; a `warn` is recorded.
+- Nothing is rewritten after approval. Approval binds to the request that runs; rewriting an approved text would send something nobody approved. So any `block`, `reprompt` or `redact` finding, and any check that cannot decide and fails closed, **refuses** the call with `NOT_EXECUTED`; a `warn` or `require_approval` finding is recorded.
 - A call the approver **edited** is new text and gets every entry. A call approved as it was already passed the live screen, so it is re-checked only with the cheap, deterministic types — a judge or classifier would add cost and could flip at random.
 - A `disclosure` entry on an edited call passes when the label was kept and refuses the call when the edit dropped it (reason `disclosure_added`, read "label missing").
 - The refusal comes before the journal claim, so it consumes nothing and the call can be approved again. A call the journal already ran (a replay) or lost mid-tool is never executed again, so it is not screened.
@@ -119,7 +144,7 @@ Only configuration and EDDI vocabulary: your block message or fix text, the issu
 
 ## Validation
 
-When the configuration is **saved** (HTTP 400): at most 32 entries; `type` present, at most 64 characters; `tools` non-empty, at most 32 valid patterns; at most 16 `fields`, each a valid pointer; `action` exactly one of `block`, `redact`, `reprompt`, `warn` (a typo in a hard block is an error, not a silent block); `disclosure` only with `redact`; `maxRetries` 0–5; `onExhausted` absent or `block`; `blockMessage` at most 1,000 characters.
+When the configuration is **saved** (HTTP 400): at most 32 entries; `type` present, at most 64 characters; `tools` non-empty, at most 32 valid patterns; at most 16 `fields`, each a valid pointer; `action` exactly one of `block`, `redact`, `reprompt`, `require_approval`, `warn` (a typo in a hard block is an error, not a silent block); `disclosure` only with `redact`; `maxRetries` 0–5; `onExhausted` absent or `block`; `blockMessage` at most 1,000 characters.
 
 When the agent is **deployed**: each entry's parameters are checked by its type, and an unknown type, or one that does not run on tool-call arguments, refuses the deploy. (Input and output guardrails refuse an unknown type the same way, at save and at deploy.)
 
@@ -130,11 +155,11 @@ An agent cannot remove its own guardrails: an approved call that writes an LLM c
 Every finding is recorded like any other guardrail outcome, with phase `tool_call`:
 
 - an audit record under `audit:guardrail:tool_call:<type>`, with `tool`, `field` and `stage` (`live` or `resume`) next to the usual `phase`, `type`, `action`, `reason`;
-- a `guardrail_triggered` event on the conversation's event stream;
+- a `guardrail_triggered` event on the conversation's event stream. For a `require_approval` finding it is sent once the gate has decided: `require_approval` when the call waits for a human, `block` when it is refused instead (a later entry blocks it, no active gate, a group member's turn, the pause limit);
 - `eddi_guardrail_triggered_total{phase="tool_call"}`;
 - a `tool_call_guardrail` step in the tool trace.
 
-Per screened call, `eddi_guardrail_toolcall_decisions_total{stage, outcome}` counts `allowed`, `rewritten`, `blocked`, `reprompted` and `undecided` — `stage="live"` counts every screened call before the approval gate, gated or not, and `stage="resume"` counts approved calls as they are re-screened, edited or not (an unchanged one with the deterministic types only). So `live/blocked` also includes calls that would never have needed approval, and `resume/blocked` can include an approved call whose arguments were not changed. The labels do not tell those cases apart. No tool tag: tool names are unbounded.
+Per screened call, `eddi_guardrail_toolcall_decisions_total{stage, outcome}` counts `allowed`, `rewritten`, `blocked`, `reprompted`, `approval_required` and `undecided` — `stage="live"` counts every screened call before the approval gate, gated or not, and `stage="resume"` counts approved calls as they are re-screened, edited or not (an unchanged one with the deterministic types only). So `live/blocked` also includes calls that would never have needed approval, and `resume/blocked` can include an approved call whose arguments were not changed. The labels do not tell those cases apart. No tool tag: tool names are unbounded.
 
 ## Tool results
 
@@ -142,4 +167,4 @@ Per screened call, `eddi_guardrail_toolcall_decisions_total{stage, outcome}` cou
 
 ## Compatibility
 
-An EDDI older than 6.7 ignores the field and runs the tools unscreened. Agent-level and group-level `toolCallGuardrails` (inherited by every task, merged strictly like `toolApprovals`) do not exist yet; the list is per task.
+An EDDI older than 6.7 ignores the field and runs the tools unscreened. One without the `require_approval` action refuses to save a configuration that uses it. Agent-level and group-level `toolCallGuardrails` (inherited by every task, merged strictly like `toolApprovals`) do not exist yet; the list is per task.

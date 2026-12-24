@@ -150,6 +150,7 @@
   "conversation.guardrail.actionBlock": "حظر",
   "conversation.guardrail.actionRedact": "نقّح",
   "conversation.guardrail.actionReprompt": "أعاد السؤال للنموذج",
+  "conversation.guardrail.actionRequireApproval": "أُرسل للموافقة",
   "conversation.guardrail.actionWarn": "حذّر",
   "conversation.stop.finished": "جاء الإيقاف متأخرًا: كان الرد قد اكتمل على الخادم وهو محسوب. إليك الرد كاملًا.",
   "conversation.stop.stillRunning": "لم يصل الإيقاف إلى هذه الجولة: ما زالت تعمل على خادم آخر، وما تفعله يبقى محسوبًا. سيظهر ردها عند إعادة فتح المحادثة.",

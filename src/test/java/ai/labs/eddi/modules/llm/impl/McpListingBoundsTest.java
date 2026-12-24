@@ -153,6 +153,20 @@ class McpListingBoundsTest {
     }
 
     @Test
+    @DisplayName("a rediscovery on a cached client asks the server again instead of getting the client's own copy")
+    void rediscoveryRefetchesTheList() {
+        finitePages = 1;
+
+        manager.fetchToolsFromServer(config());
+        assertEquals(1, listCalls.get());
+        var second = manager.fetchToolsFromServer(config());
+
+        assertEquals(2, listCalls.get(), "eddi.mcp.tool-cache.ttl-ms expired, so the server must be asked");
+        assertEquals(List.of("tool_2"), second.tools().keySet().stream().map(s -> s.name()).toList());
+        assertEquals(1, manager.getActiveConnectionCount(), "on the same connection");
+    }
+
+    @Test
     @DisplayName("the discover-tools probe lists the tools and leaves no client and no cached tool list behind")
     void probeLeavesNothingBehind() {
         finitePages = 2;

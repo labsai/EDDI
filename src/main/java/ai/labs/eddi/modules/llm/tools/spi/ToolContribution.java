@@ -29,9 +29,10 @@ import java.util.Map;
  *            |"a2a"|"dynamic"|"memory"|"recall"|...}), for gate-qualified
  *            {@code source:name} approval-pattern matching
  * @param toolEndpoints
- *            dispatch name → {@code "post:/path"} (http source only — feeds
- *            endpoint-qualified approval patterns); empty for every other
- *            source
+ *            dispatch name → {@code "post:/path"} (http), or
+ *            {@code "readonly:<name>"} for a tool a trusted MCP server marks
+ *            read-only — feeds the qualified approval patterns; empty for every
+ *            other source
  * @param toolRequestResolvers
  *            dispatch name → {@link ToolRequestResolver} (http, MCP and A2A
  *            sources — approval binds to the resolved request, not just the

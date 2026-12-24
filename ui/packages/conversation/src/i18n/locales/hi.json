@@ -150,6 +150,7 @@
   "conversation.guardrail.actionBlock": "ने ब्लॉक किया",
   "conversation.guardrail.actionRedact": "ने रिडैक्ट किया",
   "conversation.guardrail.actionReprompt": "ने मॉडल से दोबारा पूछा",
+  "conversation.guardrail.actionRequireApproval": "अनुमोदन के लिए भेजा गया",
   "conversation.guardrail.actionWarn": "ने चेतावनी दी",
   "conversation.stop.finished": "रोकना देर से हुआ: जवाब सर्वर पर पहले ही पूरा हो चुका था और मान्य है। यह रहा पूरा जवाब।",
   "conversation.stop.stillRunning": "रोकना इस बारी तक नहीं पहुँचा: यह अब भी किसी दूसरे सर्वर पर चल रही है और इसका किया हुआ मान्य है। बातचीत फिर से खोलने पर इसका जवाब दिखेगा।",
