@@ -138,6 +138,7 @@ public class ConversationMemory implements IConversationMemory {
     /** Transient — never serialized to MongoDB. Set per-turn for SSE streaming. */
     private transient ConversationEventSink eventSink;
     private transient Consumer<String> toolCallObserver;
+    private transient String discussionTurnOf;
 
     /**
      * Transient — never serialized. The running turn's deadline, set per turn.
@@ -710,6 +711,16 @@ public class ConversationMemory implements IConversationMemory {
     @Override
     public void setToolCallObserver(Consumer<String> toolCallObserver) {
         this.toolCallObserver = toolCallObserver;
+    }
+
+    @Override
+    public String getDiscussionTurnOf() {
+        return discussionTurnOf;
+    }
+
+    @Override
+    public void setDiscussionTurnOf(String groupConversationId) {
+        this.discussionTurnOf = groupConversationId;
     }
 
     @Override

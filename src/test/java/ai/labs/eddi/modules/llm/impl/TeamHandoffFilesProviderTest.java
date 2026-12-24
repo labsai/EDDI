@@ -137,8 +137,12 @@ class TeamHandoffFilesProviderTest {
         }
 
         @Override
-        protected boolean isCadenceRunOf(String groupConversationId, String memberConversationId) {
-            return group(groupConversationId).map(GroupFacts::cadenceRun).orElse(false);
+        protected Optional<GroupConversation> cadenceRunOf(String groupConversationId, String memberConversationId) {
+            return group(groupConversationId).filter(GroupFacts::cadenceRun).map(facts -> {
+                var run = new GroupConversation();
+                run.setCadenceLibrarySpace(facts.cadenceLibrarySpaceId());
+                return run;
+            });
         }
 
         @Override
@@ -711,6 +715,7 @@ class TeamHandoffFilesProviderTest {
             LlmConfiguration.Task reader = task(null, List.of(TEAM), List.of("self"));
             ConversationMemory runMemory = memory(CONV_2, "team-creator");
             runMemory.setResolutionProvenance(Provenance.SELF_ASSERTED); // as a schedule's run has it
+            runMemory.setDiscussionTurnOf("gc-run");
             ToolContribution contribution = new LibraryToolsProvider(store, library, DocumentSettings.none(), env)
                     .contribute(new ToolAssemblyContext(runMemory, reader, null, null, "team-creator", AGENT, "gc-run"));
             var request = ToolExecutionRequest.builder().id("o").name("openLibraryDocument").arguments("{\"name\":\"" + name + "\"}").build();
@@ -718,20 +723,26 @@ class TeamHandoffFilesProviderTest {
             return executor == null ? "No document: the run is offered no library" : executor.execute(request, null);
         }
 
+        /** A cadence run started by a member of the team. */
+        GroupFacts cadence(String groupSpace, List<String> humans, String creatorsTeam) {
+            return new GroupFacts("team-creator", groupSpace, humans, true, false, creatorsTeam);
+        }
+
         @Test
         @DisplayName("a standing team's cadence run filed in the space opens the handed-off document without anyone's token")
         void standingTeamFiledInSpaceReads() throws Exception {
             String name = addedName();
-            assertTrue(open(new GroupFacts("team-creator", TEAM, List.of(), true), name).startsWith("Opened " + name), name);
+            assertTrue(open(cadence(TEAM, List.of(), TEAM), name).startsWith("Opened " + name), name);
         }
 
         @Test
         @DisplayName("a run of a group filed elsewhere, a non-cadence run without a member starter, or an outside HUMAN: not admitted")
         void othersCannotRead() throws Exception {
             String name = addedName();
-            assertTrue(open(new GroupFacts("team-creator", "team:sales", List.of(), true), name).startsWith("No document"));
+            assertTrue(open(cadence("team:sales", List.of(), TEAM), name).startsWith("No document"));
+            assertTrue(open(cadence(TEAM, List.of(), null), name).startsWith("No document"), "its creator is in no such team");
             assertTrue(open(new GroupFacts("team-creator", TEAM, List.of(), false), name).startsWith("No document"));
-            assertTrue(open(new GroupFacts("team-creator", TEAM, List.of("carol"), true), name).startsWith("No document"));
+            assertTrue(open(cadence(TEAM, List.of("carol"), TEAM), name).startsWith("No document"));
         }
     }
 }

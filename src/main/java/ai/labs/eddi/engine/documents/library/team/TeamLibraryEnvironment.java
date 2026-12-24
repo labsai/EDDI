@@ -20,6 +20,7 @@ import ai.labs.eddi.engine.memory.IData;
 import ai.labs.eddi.engine.memory.model.Data;
 import ai.labs.eddi.engine.security.CallerIdentity;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
+import ai.labs.eddi.engine.security.spaces.Subjects;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
@@ -124,38 +125,55 @@ public class TeamLibraryEnvironment {
     }
 
     /**
-     * As {@link #group(String)}, for the member conversation that asks: whether the
-     * discussion is a cadence run comes from the running discussion alone
-     * ({@link #isCadenceRunOf}). The stored document does not say it: the mark is
-     * first written when the run pauses or ends, and it stays after the run.
+     * As {@link #group(String)}, for the member turn that asks: whether the
+     * discussion is a cadence run, and whose library that run may read, come from
+     * the running discussion alone ({@link #cadenceRunOf}). The stored document
+     * does not say it: the mark is first written when the run pauses or ends, and
+     * it stays after the run. The turn must also be one the group engine started
+     * ({@code IConversationMemory#getDiscussionTurnOf()}): a rerun, or a resume
+     * somebody asked for, is that person's turn, not the run's.
      */
-    public Optional<GroupFacts> group(String groupConversationId, String memberConversationId) {
+    public Optional<GroupFacts> group(String groupConversationId, IConversationMemory memory) {
+        Optional<GroupConversation> run = groupConversationId != null && groupConversationId.equals(memory.getDiscussionTurnOf())
+                ? cadenceRunOf(groupConversationId, memory.getConversationId())
+                : Optional.empty();
         return group(groupConversationId).map(facts -> new GroupFacts(facts.starterUserId(), facts.groupSpaceId(), facts.humanMemberIds(),
-                isCadenceRunOf(groupConversationId, memberConversationId), facts.rosterUnreadable()));
+                run.isPresent(), facts.rosterUnreadable(), run.map(GroupConversation::getCadenceLibrarySpace).orElse(null)));
     }
 
     /**
-     * Whether {@code memberConversationId} is taking its turn in a standing team's
-     * scheduled run. Such a run reads the team's library without anybody's token,
-     * so the fact comes only from what the engine itself keeps, never from the
-     * discussion id alone, which reaches a turn as a context value:
-     * <ul>
-     * <li>the discussion is <b>running</b> on this node, and the conversation is
-     * one the engine started for one of its members
-     * ({@link LiveDiscussionRegistry#getForMember});</li>
-     * <li>it was started by the team's cadence: {@code requiresGroupLease} is set
-     * only where a cadence starts its discussion, and no client can send it;</li>
-     * <li>it is still in its first round. A later round answers a question somebody
-     * asked of the finished discussion ({@code continueDiscussion}), which is that
-     * person's run, not the schedule's.</li>
-     * </ul>
+     * Whether {@code memberConversationId} is a member's conversation in a standing
+     * team's run that is going on now. Such a conversation has no library user,
+     * whoever its stored user is and however they were verified: it may only be
+     * offered what the run itself may read.
      */
-    protected boolean isCadenceRunOf(String groupConversationId, String memberConversationId) {
+    public boolean isCadenceMember(String groupConversationId, String memberConversationId) {
+        return cadenceRunOf(groupConversationId, memberConversationId).isPresent();
+    }
+
+    /**
+     * The team whose library a cadence of {@code groupId} would read: the one the
+     * group is filed in. Empty when team libraries are off or the group is filed in
+     * no team's space.
+     */
+    public Optional<TeamSpace> cadenceTeam(String groupId) {
+        return enabled() ? spaceOf(groupId).filter(space -> space.startsWith(Subjects.TEAM_PREFIX)).flatMap(TeamSpace::parse) : Optional.empty();
+    }
+
+    /**
+     * The standing team's scheduled run {@code memberConversationId} belongs to.
+     * Such a run reads the team's library without anybody's token, so the fact
+     * comes only from what the engine itself keeps, never from the discussion id
+     * alone, which reaches a turn as a context value: the discussion is
+     * <b>running</b> on this node, the conversation is one the engine started for
+     * one of its members ({@link LiveDiscussionRegistry#getForMember}), and it is a
+     * cadence's run ({@link LiveDiscussionRegistry#isCadenceRun}).
+     */
+    protected Optional<GroupConversation> cadenceRunOf(String groupConversationId, String memberConversationId) {
         if (liveDiscussions == null || !liveDiscussions.isResolvable()) {
-            return false;
+            return Optional.empty();
         }
-        return liveDiscussions.get().getForMember(groupConversationId, memberConversationId)
-                .filter(running -> running.isRequiresGroupLease() && running.getRound() == 1).isPresent();
+        return liveDiscussions.get().getForMember(groupConversationId, memberConversationId).filter(LiveDiscussionRegistry::isCadenceRun);
     }
 
     private record Roster(List<String> humans, boolean unreadable) {
@@ -163,10 +181,11 @@ public class TeamLibraryEnvironment {
 
     /**
      * Every HUMAN member of the discussion: those its group configuration declares
-     * (the principal ids in {@code agentId}), those recruited into it at runtime,
-     * and those recorded as having been asked for a turn. A configuration that
-     * cannot be read marks the roster unreadable: the discussion is then treated as
-     * having a member outside the team.
+     * (the principal ids in {@code agentId}), as it is stored now and as the
+     * running discussion was started with, those recruited into it at runtime, and
+     * those recorded as having been asked for a turn. A configuration that cannot
+     * be read marks the roster unreadable: the discussion is then treated as having
+     * a member outside the team.
      */
     private Roster roster(String groupConversationId, GroupConversation discussion) {
         Set<String> humans = new LinkedHashSet<>();
@@ -188,9 +207,15 @@ public class TeamLibraryEnvironment {
             unreadable = true;
         }
         addJoined(humans, discussion);
-        // The running discussion knows of a member who joined since it was stored.
+        // The running discussion knows of a member who joined since it was stored, and
+        // of one it was started with who was taken out of the configuration since.
         if (liveDiscussions != null && liveDiscussions.isResolvable()) {
-            liveDiscussions.get().get(groupConversationId).ifPresent(running -> addJoined(humans, running));
+            liveDiscussions.get().get(groupConversationId).ifPresent(running -> {
+                addJoined(humans, running);
+                if (running.getGoverningConfig() != null) {
+                    addHumans(humans, running.getGoverningConfig().getMembers());
+                }
+            });
         }
         return new Roster(new ArrayList<>(humans), unreadable);
     }

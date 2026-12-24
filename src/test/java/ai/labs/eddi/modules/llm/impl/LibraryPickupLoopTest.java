@@ -10,6 +10,7 @@ import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.configs.groups.IAgentGroupStore;
 import ai.labs.eddi.configs.groups.IGroupConversationStore;
+import ai.labs.eddi.configs.groups.IGroupWorkspaceStore;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.ContextScope;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.DiscussionPhase;
@@ -20,6 +21,8 @@ import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.PhaseType;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.TurnOrder;
 import ai.labs.eddi.configs.groups.model.GroupConversation;
 import ai.labs.eddi.configs.groups.model.GroupConversation.GroupConversationState;
+import ai.labs.eddi.configs.groups.model.GroupWorkspace;
+import ai.labs.eddi.configs.groups.model.SharedTaskList;
 import ai.labs.eddi.configs.hitl.model.ToolApprovalsConfig;
 import ai.labs.eddi.configs.properties.IUserMemoryStore;
 import ai.labs.eddi.configs.workflows.IWorkflowStore;
@@ -62,6 +65,7 @@ import ai.labs.eddi.engine.model.InputData;
 import ai.labs.eddi.engine.runtime.IAgent;
 import ai.labs.eddi.engine.runtime.IAgentFactory;
 import ai.labs.eddi.engine.runtime.client.configuration.IResourceClientLibrary;
+import ai.labs.eddi.engine.runtime.internal.TeamCadenceService;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.security.CallerIdentity;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
@@ -108,6 +112,7 @@ import org.mockito.ArgumentCaptor;
 import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Deque;
 import java.util.List;
@@ -121,6 +126,7 @@ import java.util.function.Supplier;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -149,6 +155,7 @@ import static org.mockito.Mockito.when;
 class LibraryPickupLoopTest {
 
     private static final String AGENT = "6560a1b2c3d4e5f6a7b8ca01";
+    private static final String SECOND_AGENT = "6560a1b2c3d4e5f6a7b8ca02";
     private static final String GROUP = "6560a1b2c3d4e5f6a7b8cb01";
     private static final String UPLOAD_CONV = "64b7f0c2a1d3e4f5a6b7c8d9";
     private static final String MEMBER_CONV = "64b7f0c2a1d3e4f5a6b7c8da";
@@ -186,6 +193,13 @@ class LibraryPickupLoopTest {
     private BiConsumer<ConversationMemory, String> memberTurn;
     private final List<Throwable> failures = new CopyOnWriteArrayList<>();
     private final List<Integer> turns = new CopyOnWriteArrayList<>();
+    /** Each member conversation with the provenance it was started with. */
+    private final Map<String, Provenance> started = new ConcurrentHashMap<>();
+    /** The turn the member's conversation has ended before, or 0 for none. */
+    private int endedAtTurn;
+    /** What each schedule fire finds out about the cadence's creator. */
+    private TeamCadenceService.Creator creator = new TeamCadenceService.Creator(List.of(TEAM), false);
+    private TeamCadenceService cadences;
 
     @SuppressWarnings("unchecked")
     private static <T> Instance<T> instance(T value) {
@@ -227,7 +241,9 @@ class LibraryPickupLoopTest {
         when(current.getId()).thenReturn(GROUP);
         when(current.getVersion()).thenReturn(1);
         when(groupStore.getCurrentResourceId(GROUP)).thenReturn(current);
-        when(groupStore.read(GROUP, 1)).thenAnswer(inv -> groupConfig);
+        // A copy, as from a store: the running discussion keeps the one it was started
+        // with.
+        when(groupStore.read(GROUP, 1)).thenAnswer(inv -> json.convertValue(groupConfig, AgentGroupConfiguration.class));
         discussions = mock(IGroupConversationStore.class);
         when(discussions.create(any())).thenAnswer(inv -> {
             GroupConversation gc = inv.getArgument(0);
@@ -251,13 +267,23 @@ class LibraryPickupLoopTest {
         doAnswer(inv -> store(inv.getArgument(0))).when(discussions).updateIfStateAndPause(any(), any(), any());
 
         var conversations = mock(IConversationService.class);
-        when(conversations.startConversation(any(), anyString(), anyString(), any()))
-                .thenReturn(new IConversationService.ConversationResult(MEMBER_CONV, null));
+        when(conversations.startConversation(any(), anyString(), anyString(), any())).thenAnswer(inv -> {
+            // As the conversation service: the provenance is decided once, at the start.
+            String id = started.isEmpty() ? MEMBER_CONV : MEMBER_CONV.substring(0, 22) + (10 + started.size());
+            started.put(id, provenanceOf(inv.getArgument(2)));
+            return new IConversationService.ConversationResult(id, null);
+        });
         doAnswer(inv -> {
+            if (endedAtTurn > 0 && turns.size() + 1 == endedAtTurn) {
+                endedAtTurn = 0;
+                throw new IConversationService.ConversationEndedException("ended");
+            }
             InputData input = inv.getArgument(6);
             GroupConversation running = stored(String.valueOf(input.getContext().get("groupConversationId").getValue()));
             try {
-                memberTurn.accept(turn(inv.getArgument(2), running.getUserId(), provenanceOf(running), input.getContext()), running.getId());
+                var memory = turn(inv.getArgument(2), running.getUserId(), started.get(inv.<String>getArgument(2)), input.getContext());
+                memory.setDiscussionTurnOf(IConversationService.discussionTurnOf(inv.getArgument(8)));
+                memberTurn.accept(memory, running.getId());
             } catch (Throwable t) {
                 failures.add(t);
             }
@@ -288,6 +314,22 @@ class LibraryPickupLoopTest {
         environment = new TeamLibraryEnvironment(instance(teamSettings), instance(descriptors), instance(discussions), instance(groupStore),
                 instance(identities));
         inject(environment, "liveDiscussions", instance(registry));
+        var workspaces = mock(IGroupWorkspaceStore.class);
+        when(workspaces.find(GROUP)).thenAnswer(inv -> {
+            var workspace = new GroupWorkspace();
+            workspace.setId("ws");
+            workspace.setGroupId(GROUP);
+            workspace.addCadence(new GroupWorkspace.Cadence("cadence", "schedule", null, 1, null, CREATOR));
+            workspace.getBacklog().addTask(new SharedTaskList.TaskItem("Do the backlog", "Read the handbook", 1));
+            return workspace;
+        });
+        when(workspaces.casRunningDiscussion(any())).thenReturn(true);
+        cadences = new TeamCadenceService(workspaces, discussions, groups, mock(ITemplatingEngine.class), new SimpleMeterRegistry(),
+                Duration.ofHours(24));
+        inject(cadences, "teamLibraryEnvironment", environment);
+        for (String counter : List.of("cadenceRunsStarted", "cadenceRunsSkipped")) {
+            inject(cadences, counter, new SimpleMeterRegistry().counter(counter));
+        }
     }
 
     private Void store(GroupConversation gc) throws Exception {
@@ -308,9 +350,9 @@ class LibraryPickupLoopTest {
     private TeamLibraryEnvironment environment;
 
     /** As the conversation service: verified only for the bound caller. */
-    private Provenance provenanceOf(GroupConversation running) {
+    private Provenance provenanceOf(String user) {
         CallerIdentity bound = identities.current();
-        return bound != null && running.getUserId().equals(bound.userId()) ? Provenance.VERIFIED : Provenance.SELF_ASSERTED;
+        return bound != null && user.equals(bound.userId()) ? Provenance.VERIFIED : Provenance.SELF_ASSERTED;
     }
 
     private static void inject(Object target, String field, Object value) throws ReflectiveOperationException {
@@ -424,12 +466,68 @@ class LibraryPickupLoopTest {
         }
     }
 
-    /** One fire of the team's cadence, from its start to the end of the run. */
+    /**
+     * One fire of the team's cadence, from its start to the end or pause of the
+     * run, as stored.
+     */
     private GroupConversation cadenceRun(BiConsumer<ConversationMemory, String> turn) throws Exception {
         memberTurn = turn;
-        var prepared = groups.prepareCadenceDiscussion(GROUP, "Do the backlog", CREATOR, List.of(), null, null);
-        prepared.launch();
-        return ended(prepared.conversation());
+        var fired = cadences.processScheduledFire("schedule", Map.of(TeamCadenceService.METADATA_TYPE_KEY,
+                TeamCadenceService.METADATA_TYPE_CADENCE, TeamCadenceService.METADATA_GROUP_ID_KEY, GROUP,
+                TeamCadenceService.METADATA_CADENCE_ID_KEY, "cadence"), creator);
+        assertNotNull(fired.discussionId(), fired.toString());
+        return stoppedRun(fired.discussionId());
+    }
+
+    private GroupConversation stoppedRun(String id) throws Exception {
+        long deadline = System.nanoTime() + 60_000_000_000L;
+        while (!Set.of(GroupConversationState.COMPLETED, GroupConversationState.AWAITING_APPROVAL, GroupConversationState.FAILED)
+                .contains(stored(id).getState()) || registry.get(id).isPresent()) {
+            assertTrue(System.nanoTime() < deadline, "the run did not stop: " + stored(id).getState() + failures);
+            Thread.sleep(10);
+        }
+        if (!failures.isEmpty()) {
+            throw new AssertionError(failures.get(0));
+        }
+        return stored(id);
+    }
+
+    /** Approves the run's phase as {@code approver}, and waits for the rest. */
+    private GroupConversation approvedRun(String id, CallerIdentity approver) throws Exception {
+        var decision = new HitlDecision();
+        decision.setVerdict(HitlDecision.HitlVerdict.APPROVED);
+        var request = new GroupApprovalRequest();
+        request.setDecision(decision);
+        identities.withIdentity(approver, () -> {
+            try {
+                groups.resumeDiscussion(id, request, null);
+            } catch (Exception e) {
+                failures.add(e);
+            }
+        }).run();
+        return stoppedRun(id);
+    }
+
+    /** Two phases with an approval between them, each with its own member. */
+    private void twoPhases() {
+        groupConfig.setMembers(List.of(new GroupMember(AGENT, "Worker", 1, "WORK"), new GroupMember(SECOND_AGENT, "Finisher", 2, "FINISH")));
+        groupConfig.setPhases(List.of(
+                new DiscussionPhase("Work", PhaseType.OPINION, "ROLE:WORK", TurnOrder.SEQUENTIAL, ContextScope.FULL, false, null, 1, true),
+                new DiscussionPhase("Finish", PhaseType.OPINION, "ROLE:FINISH", TurnOrder.SEQUENTIAL, ContextScope.FULL, false, null, 1, false)));
+    }
+
+    /**
+     * The library tools {@code memory} is offered are the run's two and no other.
+     */
+    private void assertRunToolsOnly(ConversationMemory memory) {
+        List<String> names = offered(memory, teamTask());
+        assertEquals(Set.of("listLibraryDocuments", "openLibraryDocument"),
+                Set.copyOf(names.stream().filter(LIBRARY_TOOLS::contains).toList()), names.toString());
+        var model = new ScriptedModel(call("listLibraryDocuments", "{}"), call("openLibraryDocument", "{\"name\":\"mine/salary\"}"));
+        run(model, teamTask(), memory);
+        assertTrue(model.results.get(0).contains("team:engineering/handbook"), model.results.get(0));
+        assertFalse(model.results.get(0).toLowerCase().contains("salary"), model.results.get(0));
+        assertTrue(model.results.get(1).contains("No document of that name"), model.results.get(1));
     }
 
     private GroupConversation ended(GroupConversation gc) throws Exception {
@@ -453,6 +551,8 @@ class LibraryPickupLoopTest {
     @Nested
     @DisplayName("a standing team's scheduled run")
     class CadenceRun {
+
+        private final CallerIdentity creatorSignedIn = new CallerIdentity("token", CREATOR, null, Map.of(), false, List.of(TEAM));
 
         @Test
         @DisplayName("lists, opens and reads the team's document on its only turn, with nobody's token")
@@ -568,6 +668,8 @@ class LibraryPickupLoopTest {
                 assertNoLibraryTool(offered(turn(MEMBER_CONV, CREATOR, Provenance.SELF_ASSERTED, Map.of()), teamTask()),
                         "a message sent straight into the member conversation");
                 var peer = turn(MEMBER_CONV, CREATOR, Provenance.SELF_ASSERTED, inDiscussion(id));
+                peer.setDiscussionTurnOf(id);
+                assertTrue(offered(peer, teamTask()).contains("openLibraryDocument"), "the control");
                 peer.setA2aPeer(true);
                 assertNoLibraryTool(offered(peer, teamTask()), "an A2A peer");
             });
@@ -582,7 +684,6 @@ class LibraryPickupLoopTest {
 
             memberTurn = (memory, id) -> assertNoLibraryTool(offered(memory, teamTask()), "a follow-up");
             groups.followUpWithMember(gc.getId(), AGENT, "What does the handbook say?");
-            ended(gc);
             assertEquals(2, turns.size());
 
             memberTurn = (memory, id) -> assertNoLibraryTool(offered(memory, teamTask()), "a continuation");
@@ -597,21 +698,125 @@ class LibraryPickupLoopTest {
                     new DiscussionPhase("Work", PhaseType.OPINION, "ALL", TurnOrder.SEQUENTIAL, ContextScope.FULL, false, null, 1, true),
                     new DiscussionPhase("Finish", PhaseType.OPINION, "ALL", TurnOrder.SEQUENTIAL, ContextScope.FULL, false, null, 1, false)));
             GroupConversation gc = cadenceRun((memory, id) -> assertTrue(offered(memory, teamTask()).contains("openLibraryDocument")));
-            assertEquals(GroupConversationState.AWAITING_APPROVAL, stored(gc.getId()).getState());
+            assertEquals(GroupConversationState.AWAITING_APPROVAL, gc.getState());
             assertEquals(1, turns.size());
 
-            var decision = new HitlDecision();
-            decision.setVerdict(HitlDecision.HitlVerdict.APPROVED);
-            var request = new GroupApprovalRequest();
-            request.setDecision(decision);
-            groups.resumeDiscussion(gc.getId(), request, null);
-            long deadline = System.nanoTime() + 60_000_000_000L;
-            while (stored(gc.getId()).getState() != GroupConversationState.COMPLETED) {
-                assertTrue(System.nanoTime() < deadline, "the resumed run did not end: " + stored(gc.getId()).getState() + failures);
-                Thread.sleep(10);
-            }
-            assertTrue(failures.isEmpty(), failures.toString());
+            assertEquals(GroupConversationState.COMPLETED, approvedRun(gc.getId(), null).getState());
             assertEquals(2, turns.size());
+        }
+
+        @Test
+        @DisplayName("reads nothing unless the cadence's creator is an administrator or known to be in the team")
+        void creatorNotInTheTeam() throws Exception {
+            var refused = new ArrayList<TeamCadenceService.Creator>();
+            refused.add(null);
+            refused.add(new TeamCadenceService.Creator(null, false));
+            refused.add(new TeamCadenceService.Creator(List.of(), false));
+            refused.add(new TeamCadenceService.Creator(List.of("team:sales", "team:engineering-old", "user:" + CREATOR), false));
+            for (TeamCadenceService.Creator outsider : refused) {
+                creator = outsider;
+                GroupConversation gc = cadenceRun((memory, id) -> assertNoLibraryTool(offered(memory, teamTask()), String.valueOf(outsider)));
+                assertNull(gc.getCadenceLibrarySpace());
+            }
+            for (TeamCadenceService.Creator insider : List.of(new TeamCadenceService.Creator(null, true),
+                    new TeamCadenceService.Creator(List.of("team:sales", "/engineering"), false))) {
+                creator = insider;
+                GroupConversation gc = cadenceRun((memory, id) -> assertTrue(offered(memory, teamTask()).contains("openLibraryDocument"),
+                        insider.toString()));
+                assertEquals(TEAM, gc.getCadenceLibrarySpace(), "the one team, never the creator's others");
+            }
+            assertEquals(6, turns.size());
+        }
+
+        @Test
+        @DisplayName("a group filed in another team while the run was paused does not open that team's library")
+        void filedElsewhereDuringThePause() throws Exception {
+            twoPhases();
+            GroupConversation gc = cadenceRun((memory, id) -> assertTrue(offered(memory, teamTask()).contains("openLibraryDocument")));
+            spaces.put(GROUP, "team:sales");
+            memberTurn = (memory, id) -> assertNoLibraryTool(offered(memory, task(List.of(TEAM, "team:sales"), "ON_DEMAND")), "filed in sales");
+            approvedRun(gc.getId(), null);
+            assertEquals(2, turns.size());
+        }
+
+        @Test
+        @DisplayName("after its creator approved a phase, a member who starts then still reads only the team's documents")
+        void memberStartedAfterTheCreatorsApproval() throws Exception {
+            twoPhases();
+            GroupConversation gc = cadenceRun((memory, id) -> assertRunToolsOnly(memory));
+            memberTurn = (memory, id) -> {
+                assertEquals(Provenance.VERIFIED, memory.getResolutionProvenance(), "started as the creator");
+                assertRunToolsOnly(memory);
+            };
+            approvedRun(gc.getId(), creatorSignedIn);
+            assertEquals(2, turns.size());
+            assertEquals(2, started.size());
+
+            // And nothing at all where the run is not admitted.
+            creator = null;
+            gc = cadenceRun((memory, id) -> assertNoLibraryTool(offered(memory, teamTask()), "not admitted"));
+            memberTurn = (memory, id) -> {
+                assertEquals(Provenance.VERIFIED, memory.getResolutionProvenance());
+                assertNoLibraryTool(offered(memory, teamTask()), "not admitted, after the approval");
+            };
+            approvedRun(gc.getId(), creatorSignedIn);
+            assertEquals(4, turns.size());
+        }
+
+        @Test
+        @DisplayName("nor does a conversation that replaces a member's ended one")
+        void replacedMemberConversation() throws Exception {
+            twoPhases();
+            groupConfig.setMembers(List.of(new GroupMember(AGENT, "Worker", 1, null)));
+            GroupConversation gc = cadenceRun((memory, id) -> assertRunToolsOnly(memory));
+            endedAtTurn = 2;
+            memberTurn = (memory, id) -> {
+                assertEquals(Provenance.VERIFIED, memory.getResolutionProvenance());
+                assertRunToolsOnly(memory);
+            };
+            approvedRun(gc.getId(), creatorSignedIn);
+            assertEquals(2, turns.size());
+            assertEquals(2, started.size(), "the ended conversation was replaced");
+        }
+
+        @Test
+        @DisplayName("nor does eddi.documents.library.allow-self-asserted open its creator's library")
+        void allowSelfAsserted() throws Exception {
+            System.setProperty(LibraryIdentity.ALLOW_SELF_ASSERTED, "true");
+            try {
+                orchestrator.documentSettings = new DocumentSettings();
+                assertTrue(offered(turn(OTHER_CONV, CREATOR, Provenance.SELF_ASSERTED, Map.of()), teamTask()).contains("saveToLibrary"),
+                        "the control: a self-asserted user's own conversation");
+                cadenceRun((memory, id) -> assertRunToolsOnly(memory));
+            } finally {
+                System.clearProperty(LibraryIdentity.ALLOW_SELF_ASSERTED);
+            }
+        }
+
+        @Test
+        @DisplayName("a turn somebody else starts in a member's conversation while the run goes on is not the run's")
+        void rerunDuringTheRun() throws Exception {
+            cadenceRun((memory, id) -> {
+                assertTrue(offered(memory, teamTask()).contains("openLibraryDocument"));
+                for (Provenance provenance : List.of(Provenance.SELF_ASSERTED, Provenance.VERIFIED)) {
+                    // A rerun keeps the step's context, the discussion's id included.
+                    var rerun = turn(memory.getConversationId(), CREATOR, provenance, inDiscussion(id));
+                    assertNoLibraryTool(offered(rerun, teamTask()), "a rerun, " + provenance);
+                    rerun.setDiscussionTurnOf("gc-other");
+                    assertNoLibraryTool(offered(rerun, teamTask()), "another discussion's turn, " + provenance);
+                }
+            });
+        }
+
+        @Test
+        @DisplayName("counts a HUMAN member it was started with, also when they were taken out of the group since")
+        void humanMemberOfTheRunningConfiguration() throws Exception {
+            cadenceRun((memory, id) -> {
+                var running = registry.get(id).orElseThrow().getGoverningConfig();
+                running.setMembers(List.of(new GroupMember(AGENT, "Worker", 1, null), new GroupMember("erin", "Erin", 2, null, MemberType.HUMAN)));
+                assertEquals(1, groupConfig.getMembers().size(), "the stored configuration has none");
+                assertNoLibraryTool(offered(memory, teamTask()), "erin reads along");
+            });
         }
     }
 

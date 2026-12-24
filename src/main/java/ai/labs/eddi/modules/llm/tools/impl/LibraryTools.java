@@ -310,7 +310,7 @@ public class LibraryTools {
     static String opened(String qualifiedName, String fileName, String description) {
         return "Opened " + qualifiedName + " in this conversation as the file '" + fileName + "'.\n" + TITLES_HEADER + "\n- " + description
                 + "\nIt is now a file of this conversation, like an uploaded one. Its text is not part of this result: read it now, on "
-                + "this turn, with readAttachment or, for a PDF, with the document tools you have.";
+                + "this turn, with the tools you have for reading files. If you have none, say that you could not read it.";
     }
 
     @Tool("Removes a document from the user's personal library. The document is hidden, not deleted: it can be restored until it "

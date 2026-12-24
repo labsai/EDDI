@@ -51,6 +51,8 @@ import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
 import ai.labs.eddi.engine.memory.model.Data;
 import ai.labs.eddi.engine.model.Context;
+import ai.labs.eddi.configs.groups.model.GroupConversation;
+import ai.labs.eddi.engine.internal.groups.LiveDiscussionRegistry;
 import ai.labs.eddi.modules.nlp.expressions.utilities.ExpressionLimits;
 import ai.labs.eddi.engine.model.Deployment.Environment;
 import ai.labs.eddi.engine.runtime.IAgent;
@@ -375,6 +377,23 @@ class ConversationServiceTest {
             conversationService.resolutionPrincipalContext = principals;
             conversationService.startConversation(ENV, AGENT_ID, USER_ID, null);
             assertTrue(handlers.getValue().isLibraryUser(), "a verified user");
+
+            // A member of a cadence run that starts after the cadence's creator approved a
+            // phase is started as them, and still recalls no card of theirs.
+            var registry = new LiveDiscussionRegistry();
+            conversationService.liveDiscussionRegistry = registry;
+            var running = new GroupConversation();
+            running.setId("gc-1");
+            registry.register(running);
+            Map<String, Context> member = Map.of("groupConversationId", new Context(Context.ContextType.string, "gc-1"));
+            conversationService.startConversation(ENV, AGENT_ID, USER_ID, member);
+            assertTrue(handlers.getValue().isLibraryUser(), "a member of a discussion a user started");
+            running.setRequiresGroupLease(true);
+            conversationService.startConversation(ENV, AGENT_ID, USER_ID, member);
+            assertFalse(handlers.getValue().isLibraryUser(), "a member of a cadence run");
+            running.setRound(2);
+            conversationService.startConversation(ENV, AGENT_ID, USER_ID, member);
+            assertTrue(handlers.getValue().isLibraryUser(), "a later round is the asking user's");
 
             conversationService.startConversation(ENV, AGENT_ID, USER_ID,
                     Map.of(A2AConversations.CONTEXT_PEER, new Context(Context.ContextType.string, "true")));

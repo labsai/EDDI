@@ -75,6 +75,7 @@ import ai.labs.eddi.configs.groups.model.GroupConversation;
 import ai.labs.eddi.engine.internal.groups.LiveDiscussionRegistry;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Date;
 import java.util.List;
@@ -440,6 +441,39 @@ class ConversationServiceResumeTest {
          * withholding here comes from the discussion not being established: an empty
          * roster must never be assumed for a discussion that is not at hand.
          */
+        @Test
+        @DisplayName("only the group engine's own decision continues the member's turn of a discussion")
+        void resumeCarriesTheDiscussionOnlyForTheGroupEngine() throws Exception {
+            doReturn(true).when(conversationMemoryStore).compareAndSetState(
+                    CONVERSATION_ID, ConversationState.AWAITING_HUMAN, ConversationState.IN_PROGRESS);
+            IConversationService.ConversationResponseHandler engine = new IConversationService.DiscussionTurnHandler("gc-1") {
+                @Override
+                public void onComplete(SimpleConversationMemorySnapshot snapshot) {
+                    // not looked at
+                }
+            };
+            var handlers = new ArrayList<IConversationService.ConversationResponseHandler>();
+            handlers.add(engine);
+            handlers.add(null);
+            handlers.add(snapshot -> {
+            });
+            var carried = new ArrayList<String>();
+            for (var handler : handlers) {
+                doReturn(createResumeSnapshot()).when(conversationMemoryStore).loadConversationMemorySnapshot(CONVERSATION_ID);
+                IAgent agent = mock(IAgent.class);
+                doReturn(agent).when(agentFactory).getAgent(ENV, AGENT_ID, AGENT_VERSION);
+                doAnswer(inv -> {
+                    carried.add(inv.<IConversationMemory>getArgument(0).getDiscussionTurnOf());
+                    return mock(IConversation.class);
+                }).when(agent).continueConversation(any(IConversationMemory.class), any(), any());
+                HitlDecision decision = new HitlDecision();
+                decision.setVerdict(HitlVerdict.REJECTED);
+                decision.setDecidedBy("somebody");
+                conversationService.resumeConversation(CONVERSATION_ID, decision, handler);
+            }
+            assertEquals(Arrays.asList("gc-1", null, null), carried);
+        }
+
         @Test
         @DisplayName("a member's resume is withheld unless its discussion, and so who joined it, can be established")
         void resumeOfGroupMember_withheldUnlessTheDiscussionIsEstablished() throws Exception {

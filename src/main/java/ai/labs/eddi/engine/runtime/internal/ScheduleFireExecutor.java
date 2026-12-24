@@ -1449,7 +1449,8 @@ public class ScheduleFireExecutor {
         boolean interrupted = false;
 
         try {
-            TeamCadenceService.CadenceResult result = teamCadenceService.processScheduledFire(schedule.getId(), schedule.getMetadata());
+            TeamCadenceService.CadenceResult result = teamCadenceService.processScheduledFire(schedule.getId(), schedule.getMetadata(),
+                    new TeamCadenceService.Creator(currentCreatorTeams(schedule), schedule.isCreatorAdmin()));
             conversationId = result.discussionId();
             if (result.isSuccess()) {
                 status = ScheduleConfiguration.FireStatus.COMPLETED.name();

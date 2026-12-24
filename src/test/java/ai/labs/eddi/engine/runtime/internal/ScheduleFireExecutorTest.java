@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.engine.runtime.internal;
 
+import ai.labs.eddi.engine.security.spaces.directory.UserDirectory;
+import ai.labs.eddi.engine.security.spaces.directory.DirectoryUser;
 import ai.labs.eddi.engine.agenttests.AgentTestConversations;
 import java.util.Set;
 import ai.labs.eddi.engine.security.TurnToolCeiling;
@@ -2567,7 +2569,7 @@ class ScheduleFireExecutorTest {
         assertEquals(FireStatus.FAILED.name(), result.status());
         assertTrue(result.errorMessage().contains("can no longer use group group-1"), result.errorMessage());
         verify(scheduleStore).setScheduleEnabled("sched-cadence-revoked", false, null, ScheduleConfiguration.DISABLED_ACCESS_REVOKED);
-        verify(teamCadenceService, never()).processScheduledFire(any(), any());
+        verify(teamCadenceService, never()).processScheduledFire(any(), any(), any());
     }
 
     @Test
@@ -2837,7 +2839,7 @@ class ScheduleFireExecutorTest {
         metadata.put(TurnOrigin.CONTEXT_KEY, TurnOrigin.EMAIL);
         schedule.setMetadata(metadata);
         var duringFire = new AtomicReference<String>("not fired");
-        when(teamCadenceService.processScheduledFire(any(), any())).thenAnswer(inv -> {
+        when(teamCadenceService.processScheduledFire(any(), any(), any())).thenAnswer(inv -> {
             duringFire.set(TurnOrigin.current());
             return new TeamCadenceService.CadenceResult("group-1", "cadence-1", "gc-1", 3, null, null);
         });
@@ -2885,23 +2887,49 @@ class ScheduleFireExecutorTest {
     @Timeout(10)
     void fire_teamCadenceSchedule_dispatchesToTheCadenceService() throws Exception {
         var schedule = makeTeamCadenceSchedule("sched-cadence-1");
-        when(teamCadenceService.processScheduledFire(any(), any()))
+        when(teamCadenceService.processScheduledFire(any(), any(), any()))
                 .thenReturn(new TeamCadenceService.CadenceResult("group-1", "cadence-1", "gc-1", 3, null, null));
 
         ScheduleFireLog result = executor.fire(schedule, "instance-1", 1);
 
         assertEquals(FireStatus.COMPLETED.name(), result.status());
         assertEquals("gc-1", result.conversationId(), "the fire log records WHICH discussion the cadence started");
-        verify(teamCadenceService).processScheduledFire(schedule.getId(), schedule.getMetadata());
+        verify(teamCadenceService).processScheduledFire(schedule.getId(), schedule.getMetadata(), new TeamCadenceService.Creator(null, false));
         // A cadence pull is orchestration, not a conversation turn.
         verifyNoInteractions(conversationService);
+    }
+
+    /**
+     * The creator's teams decide whether the run may read its team's document
+     * library, so each fire hands them over as they are known then.
+     */
+    @Test
+    @Timeout(10)
+    void fire_teamCadenceSchedule_handsOverTheCreatorAsKnownNow() throws Exception {
+        var schedule = makeTeamCadenceSchedule("sched-cadence-creator");
+        schedule.setCreatedBy("alice");
+        schedule.setCreatedAt(Instant.now().minusSeconds(3600));
+        schedule.setCreatorTeams(List.of("team:engineering", "team:sales"));
+        schedule.setCreatorAdmin(true);
+        var directory = mock(UserDirectory.class);
+        when(directory.isActive()).thenReturn(true);
+        when(directory.lookup(List.of("alice"))).thenReturn(Map.of("alice", new DirectoryUser("alice", "sub", "alice", null, false, "Alice",
+                List.of("team:sales", "team:later"), Instant.now(), Instant.now())));
+        setField(executor, "userDirectory", directory);
+        when(teamCadenceService.processScheduledFire(any(), any(), any()))
+                .thenReturn(new TeamCadenceService.CadenceResult("group-1", "cadence-1", "gc-1", 3, null, null));
+
+        executor.fire(schedule, "instance-1", 1);
+
+        verify(teamCadenceService).processScheduledFire(schedule.getId(), schedule.getMetadata(),
+                new TeamCadenceService.Creator(List.of("team:sales"), true));
     }
 
     @Test
     @Timeout(10)
     void fire_teamCadenceSchedule_skipIsCompleted_failureRetries() throws Exception {
         var skipped = makeTeamCadenceSchedule("sched-cadence-2");
-        when(teamCadenceService.processScheduledFire(any(), any()))
+        when(teamCadenceService.processScheduledFire(any(), any(), any()))
                 .thenReturn(new TeamCadenceService.CadenceResult("group-1", "cadence-1", null, 0,
                         "No executable backlog tasks", null));
         ScheduleFireLog skip = executor.fire(skipped, "instance-1", 1);
@@ -2910,7 +2938,7 @@ class ScheduleFireExecutorTest {
                 "the fire history says why the team did nothing, as it does for a skipped conversation fire");
 
         var failing = makeTeamCadenceSchedule("sched-cadence-3");
-        when(teamCadenceService.processScheduledFire(any(), any()))
+        when(teamCadenceService.processScheduledFire(any(), any(), any()))
                 .thenReturn(new TeamCadenceService.CadenceResult("group-1", "cadence-1", null, 0, null,
                         "No workspace exists for group group-1"));
         ScheduleFireLog failed = executor.fire(failing, "instance-1", 2);
@@ -2929,7 +2957,7 @@ class ScheduleFireExecutorTest {
     @Timeout(10)
     void fire_teamCadence_fireLogFailure_doesNotChangeTheOutcome() throws Exception {
         var schedule = makeTeamCadenceSchedule("sched-cadence-4");
-        when(teamCadenceService.processScheduledFire(any(), any()))
+        when(teamCadenceService.processScheduledFire(any(), any(), any()))
                 .thenReturn(new TeamCadenceService.CadenceResult("group-1", "cadence-1", "gc-9", 2, null, null));
         doThrow(new RuntimeException("db down")).when(scheduleStore).logFire(any());
 

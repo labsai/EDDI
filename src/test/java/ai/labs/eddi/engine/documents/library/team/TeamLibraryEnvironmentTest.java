@@ -15,6 +15,7 @@ import ai.labs.eddi.configs.groups.model.GroupConversation;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.documents.library.team.TeamLibraryTurn.GroupFacts;
 import ai.labs.eddi.engine.internal.groups.LiveDiscussionRegistry;
+import ai.labs.eddi.engine.memory.ConversationMemory;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
@@ -24,6 +25,7 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
@@ -79,11 +81,12 @@ class TeamLibraryEnvironmentTest {
     void aCadenceRun_isOnlyTheRunningDiscussionsOwnMembersInItsFirstRound() throws Exception {
         when(groups.read(GROUP, 1)).thenReturn(config(new GroupMember("agent-1", "Agent", 1, null, MemberType.AGENT)));
         discussion.setRequiresGroupLease(true);
-        assertFalse(env.group(GC, "conv-1").orElseThrow().cadenceRun(), "without the registry nobody vouches for it");
+        var memory = turn("conv-1", GC);
+        assertFalse(env.group(GC, memory).orElseThrow().cadenceRun(), "without the registry nobody vouches for it");
 
         var registry = new LiveDiscussionRegistry();
         env.liveDiscussions = instance(registry);
-        assertFalse(env.group(GC, "conv-1").orElseThrow().cadenceRun(), "not running");
+        assertFalse(env.group(GC, memory).orElseThrow().cadenceRun(), "not running");
 
         var running = new GroupConversation();
         running.setId(GC);
@@ -91,21 +94,69 @@ class TeamLibraryEnvironmentTest {
         running.setRequiresGroupLease(true);
         running.getMemberConversationIds().put("agent-1", "conv-1");
         registry.register(running);
-        assertTrue(env.group(GC, "conv-1").orElseThrow().cadenceRun());
+        assertTrue(env.group(GC, memory).orElseThrow().cadenceRun());
         discussion.setRequiresGroupLease(false);
-        assertTrue(env.group(GC, "conv-1").orElseThrow().cadenceRun(), "the mark is stored only when the run pauses or ends");
-        assertFalse(env.group(GC, "conv-2").orElseThrow().cadenceRun(), "not a member's conversation");
-        assertFalse(env.group(GC, null).orElseThrow().cadenceRun());
+        assertTrue(env.group(GC, memory).orElseThrow().cadenceRun(), "the mark is stored only when the run pauses or ends");
+        assertFalse(env.group(GC, turn("conv-2", GC)).orElseThrow().cadenceRun(), "not a member's conversation");
+        assertFalse(env.group(GC, turn(null, GC)).orElseThrow().cadenceRun());
+        assertFalse(env.group(GC, turn("conv-1", null)).orElseThrow().cadenceRun(), "a turn the engine did not start");
+        assertFalse(env.group(GC, turn("conv-1", "gc-other")).orElseThrow().cadenceRun(), "a turn of another discussion");
+        assertTrue(env.isCadenceMember(GC, "conv-1"), "whoever starts the turn, the conversation is the run's");
+        assertFalse(env.isCadenceMember(GC, "conv-2"));
+        assertFalse(env.isCadenceMember(null, "conv-1"));
 
-        assertEquals(List.of(), env.group(GC, "conv-1").orElseThrow().humanMemberIds());
+        assertNull(env.group(GC, memory).orElseThrow().cadenceLibrarySpaceId());
+        discussion.setCadenceLibrarySpace("team:sales");
+        running.setCadenceLibrarySpace("team:engineering");
+        assertEquals("team:engineering", env.group(GC, memory).orElseThrow().cadenceLibrarySpaceId(), "from the running discussion alone");
+        assertNull(env.group(GC).orElseThrow().cadenceLibrarySpaceId());
+
+        assertEquals(List.of(), env.group(GC, memory).orElseThrow().humanMemberIds());
         running.getDynamicMembers().add(new GroupMember("erin", "Erin", 2, null, MemberType.HUMAN));
-        assertEquals(List.of("erin"), env.group(GC, "conv-1").orElseThrow().humanMemberIds(), "joined since the discussion was stored");
+        assertEquals(List.of("erin"), env.group(GC, memory).orElseThrow().humanMemberIds(), "joined since the discussion was stored");
 
         running.setRound(2);
-        assertFalse(env.group(GC, "conv-1").orElseThrow().cadenceRun(), "somebody's question to the finished discussion");
+        assertFalse(env.group(GC, memory).orElseThrow().cadenceRun(), "somebody's question to the finished discussion");
+        assertFalse(env.isCadenceMember(GC, "conv-1"));
         running.setRound(1);
         running.setRequiresGroupLease(false);
-        assertFalse(env.group(GC, "conv-1").orElseThrow().cadenceRun(), "not started by a cadence");
+        assertFalse(env.group(GC, memory).orElseThrow().cadenceRun(), "not started by a cadence");
+    }
+
+    private static ConversationMemory turn(String conversationId, String discussionTurnOf) {
+        var memory = new ConversationMemory(conversationId, "agent-1", 1, "alice");
+        memory.setDiscussionTurnOf(discussionTurnOf);
+        return memory;
+    }
+
+    @Test
+    void aHumanMemberTheRunningDiscussionWasStartedWith_countsAfterLeavingTheStoredGroup() throws Exception {
+        when(groups.read(GROUP, 1)).thenReturn(config(new GroupMember("agent-1", "Agent", 1, null, MemberType.AGENT)));
+        var registry = new LiveDiscussionRegistry();
+        env.liveDiscussions = instance(registry);
+        var running = new GroupConversation();
+        running.setId(GC);
+        registry.register(running);
+        assertEquals(List.of(), env.group(GC).orElseThrow().humanMemberIds());
+        running.setGoverningConfig(config(new GroupMember("carol", "Carol", 2, null, MemberType.HUMAN)));
+        assertEquals(List.of("carol"), env.group(GC).orElseThrow().humanMemberIds(), "in any discussion, not only a cadence's");
+    }
+
+    @Test
+    void aCadencesTeam_isTheOneItsGroupIsFiledIn() throws Exception {
+        assertTrue(env.cadenceTeam(GROUP).isEmpty(), "team libraries are off");
+        var settings = mock(TeamLibrarySettingsService.class);
+        when(settings.enabled()).thenReturn(true);
+        env = new TeamLibraryEnvironment(instance(settings), instance(descriptors), instance(discussions), instance(groups),
+                instance((CallerIdentityContext) null));
+        assertEquals("team:engineering", env.cadenceTeam(GROUP).orElseThrow().spaceId());
+        assertTrue(env.cadenceTeam("elsewhere").isEmpty());
+        var personal = new DocumentDescriptor();
+        personal.setSpaceId("user:alice");
+        when(descriptors.readCurrentDescriptor(GROUP)).thenReturn(personal);
+        assertTrue(env.cadenceTeam(GROUP).isEmpty(), "a personal space");
+        personal.setSpaceId("engineering");
+        assertTrue(env.cadenceTeam(GROUP).isEmpty(), "a space of no kind is not read as a team's name");
     }
 
     @Test

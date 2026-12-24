@@ -145,11 +145,6 @@ class TeamLibraryToolsTest {
         }
 
         @Override
-        protected boolean isCadenceRunOf(String groupConversationId, String memberConversationId) {
-            return group(groupConversationId).map(GroupFacts::cadenceRun).orElse(false);
-        }
-
-        @Override
         public CallerIdentity identity() {
             return identity;
         }

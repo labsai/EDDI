@@ -4,6 +4,9 @@
  */
 package ai.labs.eddi.engine.runtime.internal;
 
+import java.util.Optional;
+import ai.labs.eddi.engine.documents.library.team.TeamSpace;
+import ai.labs.eddi.engine.documents.library.team.TeamLibraryEnvironment;
 import ai.labs.eddi.configs.groups.IGroupConversationStore;
 import ai.labs.eddi.configs.groups.IGroupWorkspaceStore;
 import ai.labs.eddi.configs.groups.model.AgentGroupConfiguration.TaskDefinition;
@@ -37,6 +40,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import static org.mockito.Mockito.doAnswer;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -141,6 +145,36 @@ class TeamCadenceServiceTest {
         assertFalse(result.isSuccess(), "a forged cadence schedule must fail, so it dead-letters where an operator sees it");
         assertTrue(result.error().contains("not the one registered"), result.error());
         verify(groupConversationService, never()).prepareCadenceDiscussion(any(), any(), any(), any(), any(), any());
+    }
+
+    /** The library space of a run fired for {@code creator}. */
+    private String librarySpaceFor(TeamCadenceService.Creator creator) throws Exception {
+        workspace(cadence(1, null), new TaskItem("Do it", "", 1));
+        var gc = startedGc();
+        var atLaunch = new ArrayList<String>();
+        doAnswer(inv -> atLaunch.add(gc.getCadenceLibrarySpace())).when(prepared).launch();
+        assertTrue(service.processScheduledFire("sched-1", metadata(), creator).isSuccess());
+        assertEquals(1, atLaunch.size(), "a run without a library still runs");
+        return atLaunch.get(0);
+    }
+
+    @Test
+    @DisplayName("a run may read its team's library only for a creator who is an administrator or in the team, set before it runs")
+    void fire_admitsTheRunToTheLibraryByItsCreator() throws Exception {
+        var insider = new TeamCadenceService.Creator(List.of("team:engineering"), false);
+        assertNull(librarySpaceFor(insider), "no team library environment");
+
+        var environment = mock(TeamLibraryEnvironment.class);
+        service.teamLibraryEnvironment = environment;
+        when(environment.cadenceTeam(GROUP_ID)).thenReturn(Optional.empty());
+        assertNull(librarySpaceFor(insider), "the group is filed in no team");
+
+        when(environment.cadenceTeam(GROUP_ID)).thenReturn(TeamSpace.parse("team:engineering"));
+        assertEquals("team:engineering", librarySpaceFor(insider));
+        assertEquals("team:engineering", librarySpaceFor(new TeamCadenceService.Creator(null, true)));
+        assertNull(librarySpaceFor(new TeamCadenceService.Creator(List.of("team:sales"), false)), "in another team");
+        assertNull(librarySpaceFor(new TeamCadenceService.Creator(null, false)), "no record of their teams");
+        assertNull(librarySpaceFor(null), "nobody");
     }
 
     /** The gate bound while the discussion of a fire with this metadata is made. */

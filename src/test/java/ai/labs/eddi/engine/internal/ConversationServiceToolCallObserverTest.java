@@ -129,6 +129,10 @@ class ConversationServiceToolCallObserverTest {
     }
 
     private IConversationMemory driveSay(ConversationResponseHandler handler) throws Exception {
+        return driveSay(handler, false);
+    }
+
+    private IConversationMemory driveSay(ConversationResponseHandler handler, boolean rerunOnly) throws Exception {
         IAgent agent = mock(IAgent.class);
         IConversation conversation = mock(IConversation.class);
         when(conversationMemoryStore.loadConversationMemorySnapshot(CONVERSATION_ID)).thenReturn(snapshot());
@@ -138,7 +142,7 @@ class ConversationServiceToolCallObserverTest {
         ArgumentCaptor<IConversationMemory> memoryCaptor = ArgumentCaptor.forClass(IConversationMemory.class);
         when(agent.continueConversation(memoryCaptor.capture(), any(), any())).thenReturn(conversation);
 
-        conversationService.say(ENV, AGENT_ID, CONVERSATION_ID, false, false, List.of(), new InputData("hello", Map.of()), false, handler);
+        conversationService.say(ENV, AGENT_ID, CONVERSATION_ID, false, false, List.of(), new InputData("hello", Map.of()), rerunOnly, handler);
 
         // The turn builder runs on the request thread inside say(), so the memory is
         // final here.
@@ -157,6 +161,39 @@ class ConversationServiceToolCallObserverTest {
         IConversationMemory memory = driveSay(handler);
 
         assertSame(observer, memory.getToolCallObserver());
+    }
+
+    /**
+     * A member's turn of the discussion {@code id}, as the group engine starts it.
+     */
+    private static ConversationResponseHandler memberTurnOf(String id) {
+        return new IConversationService.DiscussionTurnHandler(id) {
+            @Override
+            public void onComplete(SimpleConversationMemorySnapshot snapshot) {
+                // not looked at
+            }
+        };
+    }
+
+    @Test
+    @DisplayName("a member's turn carries its discussion, with a tool-call observer or without one")
+    void memberTurnCarriesItsDiscussion() throws Exception {
+        assertEquals("gc-1", driveSay(memberTurnOf("gc-1")).getDiscussionTurnOf());
+
+        Consumer<String> observer = name -> {
+        };
+        IConversationMemory observed = driveSay(IConversationService.observing(observer, memberTurnOf("gc-1")));
+        assertEquals("gc-1", observed.getDiscussionTurnOf());
+        assertSame(observer, observed.getToolCallObserver());
+    }
+
+    @Test
+    @DisplayName("a turn anybody else starts, a rerun included, carries none whatever its context says")
+    void otherTurnsCarryNoDiscussion() throws Exception {
+        assertNull(driveSay(mock(ConversationResponseHandler.class)).getDiscussionTurnOf());
+        assertNull(driveSay(mock(ConversationResponseHandler.class), true).getDiscussionTurnOf());
+        assertNull(driveSay(IConversationService.observing(name -> {
+        }, mock(ConversationResponseHandler.class))).getDiscussionTurnOf());
     }
 
     @Test

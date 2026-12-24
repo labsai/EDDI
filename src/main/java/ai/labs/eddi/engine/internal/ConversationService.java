@@ -973,6 +973,10 @@ public class ConversationService implements IConversationService, UserErasurePar
             // An A2A peer is no verified user for the document library: a conversation it
             // opens recalls no library card (and is marked below, so it never gets one).
             final boolean a2aPeer = A2AConversations.isPeerContext(context);
+            // Nor is a member of a cadence run, although it starts as its creator when
+            // they approved the phase before: the run reads its team's documents, nobody's
+            // own.
+            final boolean libraryUser = !a2aPeer && !startsForCadenceRun(context);
 
             IConversation conversation;
             // Bound around the call, not merely recorded after it: a behavior rule can
@@ -988,7 +992,7 @@ public class ConversationService implements IConversationService, UserErasurePar
             // (ApprovedCallScope#approvesHere).
             try (ApprovedCallScope.TurnBinding startTurnBinding = ApprovedCallScope.enterTurn(null)) {
                 conversation = latestAgent.startConversation(userId, context, createPropertiesHandler(userId,
-                        latestAgent.getUserMemoryConfig(), latestAgent.isMemoryToolsEnabled(), a2aPeer ? null : resolutionPrincipal.provenance()),
+                        latestAgent.getUserMemoryConfig(), latestAgent.isMemoryToolsEnabled(), libraryUser ? resolutionPrincipal.provenance() : null),
                         null);
             } finally {
                 // Restore rather than clear — this can be a sub-agent conversation
@@ -2074,6 +2078,11 @@ public class ConversationService implements IConversationService, UserErasurePar
                     }
 
                     @Override
+                    public String discussionTurnOf() {
+                        return IConversationService.discussionTurnOf(responseHandler);
+                    }
+
+                    @Override
                     public void callerGone(SimpleConversationMemorySnapshot snapshot) {
                         responseHandler.onCallerGone(snapshot);
                     }
@@ -2183,6 +2192,14 @@ public class ConversationService implements IConversationService, UserErasurePar
 
         /** Name-only tool-call observer for a plain turn; {@code null} for none. */
         default Consumer<String> toolCallObserver() {
+            return null;
+        }
+
+        /**
+         * The discussion this turn is taken for, by the group engine only; {@code null}
+         * for any other turn.
+         */
+        default String discussionTurnOf() {
             return null;
         }
 
@@ -2553,6 +2570,8 @@ public class ConversationService implements IConversationService, UserErasurePar
                 // Always assigned: a memory reused across turns must not keep the
                 // previous turn's observer.
                 memory.setToolCallObserver(listener.toolCallObserver());
+                // Likewise: only the turn the group engine started carries it.
+                memory.setDiscussionTurnOf(listener.discussionTurnOf());
 
                 // Set the audit collector on memory (if auditing is enabled)
                 if (auditLedgerService.isEnabled()) {
@@ -3942,6 +3961,12 @@ public class ConversationService implements IConversationService, UserErasurePar
                 ConversationService.this.countLongTermWrite(outcome);
             }
         };
+    }
+
+    /** Whether a standing team's scheduled run starts this conversation. */
+    private boolean startsForCadenceRun(Map<String, Context> context) {
+        LiveDiscussionRegistry registry = liveDiscussionRegistry;
+        return registry != null && registry.get(groupConversationIdOf(context)).filter(LiveDiscussionRegistry::isCadenceRun).isPresent();
     }
 
     /**

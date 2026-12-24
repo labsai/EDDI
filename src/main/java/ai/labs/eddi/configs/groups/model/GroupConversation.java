@@ -880,6 +880,24 @@ public class GroupConversation {
     private boolean requiresGroupLease;
 
     /**
+     * For a team cadence run: the team space ({@code team:<path>}) whose document
+     * library the run may read, or {@code null} for none. Engine state: set once by
+     * {@code TeamCadenceService} before the run starts, when the group is filed in
+     * that space and the cadence's creator is an administrator or in that team as
+     * far as the server knows then. The space and not a yes, so that a group filed
+     * elsewhere while the run is paused does not take the answer with it. It says
+     * nothing else about the creator's teams, since the discussion is returned to
+     * its owner by the API.
+     * <p>
+     * PERSISTED, like {@link #requiresGroupLease}: a run goes on after a phase was
+     * approved, from the stored document. No schema version of its own: a pod that
+     * drops the field makes the rest of the run go without team documents.
+     *
+     * @since 6.8.0
+     */
+    private String cadenceLibrarySpace;
+
+    /**
      * The state a {@link GroupConversationState#CLOSED CLOSED} discussion was in
      * when it was closed — one of the ended states close accepts — or {@code null}
      * for any other state and for a document closed before this was recorded.
@@ -2423,6 +2441,14 @@ public class GroupConversation {
 
     public void setRequiresGroupLease(boolean requiresGroupLease) {
         this.requiresGroupLease = requiresGroupLease;
+    }
+
+    public String getCadenceLibrarySpace() {
+        return cadenceLibrarySpace;
+    }
+
+    public void setCadenceLibrarySpace(String cadenceLibrarySpace) {
+        this.cadenceLibrarySpace = cadenceLibrarySpace;
     }
 
     public GroupConversationState getClosedFromState() {

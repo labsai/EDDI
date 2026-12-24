@@ -69,9 +69,10 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * self-asserted only with {@code eddi.documents.library.allow-self-asserted}) —
  * in any conversation, with or without files, because opening a saved document
  * is how a file gets into a new conversation. A self-asserted user gets no
- * library tool at all, with one exception: a member turn of a standing team's
- * scheduled run gets {@link TeamRunLibraryTools}, which only list and open the
- * documents of the teams that admit it. The gate reads configuration and memory
+ * library tool at all. A member turn of a standing team's scheduled run has no
+ * library user, whoever its conversation belongs to: it gets
+ * {@link TeamRunLibraryTools}, which only list and open the documents of the
+ * team that admits it, or nothing. The gate reads configuration and memory
  * only; assembling never reaches the attachment store.
  * <p>
  * A per-turn provider like {@link DocumentToolsProvider}: the tools are bound
@@ -95,10 +96,11 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * which only their own token shows. A turn that is not the user's own — resumed
  * after somebody else's approval or without a token, a schedule, a self
  * continuation — has no team library; the personal library is not affected. (A
- * standing team's cadence run is admitted by {@code TeamAdmission} without any
- * membership.) The membership of the user's own turn is also kept as a step
- * snapshot ({@link TeamLibraryTurn#KEY_MEMBERSHIP}), which only keeps the add
- * tool offered across the approval pause.
+ * standing team's cadence run is admitted by {@code TeamAdmission} without a
+ * token, by the teams known of the cadence's creator.) The membership of the
+ * user's own turn is also kept as a step snapshot
+ * ({@link TeamLibraryTurn#KEY_MEMBERSHIP}), which only keeps the add tool
+ * offered across the approval pause.
  * <p>
  * <b>The approval is bound to one file.</b> The call gets a
  * {@link ToolRequestResolver} whose fingerprint names the conversation, the
@@ -376,11 +378,17 @@ class LibraryToolsProvider implements ToolSourceProvider {
         if (!config.enabled()) {
             return;
         }
+        if (teamEnvironment != null && teamEnvironment.isCadenceMember(groupConversationId, memory.getConversationId())) {
+            // Asked before the user is: a standing team's scheduled run has no library
+            // user, although its conversations carry the id of the cadence's creator, and
+            // count as theirs, verified, when they approved the phase before. The run may
+            // read its team's documents and never anybody's own.
+            addTeamRunToolsIfAdmitted(tools, config, effectiveSettings, memory, groupConversationId);
+            return;
+        }
         Optional<LibraryUser> user = LibraryIdentity.verifiedUser(memory, effectiveSettings.libraryAllowSelfAsserted());
         if (user.isEmpty()) {
-            // I2: a self-asserted user id never reaches anyone's library. A standing
-            // team's scheduled run has no user at all, and may read its team's.
-            addTeamRunToolsIfAdmitted(tools, config, effectiveSettings, memory, groupConversationId);
+            // I2: a self-asserted user id never reaches anyone's library.
             return;
         }
         String agentId = memory.getAgentId();
@@ -436,11 +444,9 @@ class LibraryToolsProvider implements ToolSourceProvider {
     }
 
     /**
-     * The library of a member turn without a library user: only listing and
-     * opening, and only the teams the token-less rule admits, which takes a cadence
-     * run the engine itself vouches for
-     * ({@link TeamLibraryEnvironment#isCadenceRunOf}). An ordinary discussion, a
-     * 1:1 turn, a schedule's own conversation and an A2A peer's add nothing.
+     * The library of a member's turn in a cadence run: only listing and opening,
+     * and only the teams the token-less rule admits. A turn the run did not start
+     * itself (a rerun) and an A2A peer's add nothing.
      */
     private void addTeamRunToolsIfAdmitted(List<Object> tools, EffectiveDocumentsConfig.Library config, DocumentSettings effectiveSettings,
                                            IConversationMemory memory, String groupConversationId) {
@@ -478,7 +484,7 @@ class LibraryToolsProvider implements ToolSourceProvider {
             GroupFacts group = null;
             if (groupConversationId != null && !groupConversationId.isBlank()) {
                 // A discussion that cannot be read has a roster nobody can vouch for.
-                group = teamEnvironment.group(groupConversationId, memory.getConversationId()).orElse(GroupFacts.unreadable());
+                group = teamEnvironment.group(groupConversationId, memory).orElse(GroupFacts.unreadable());
             }
             return TeamLibraryTurn.of(new TeamLibraryTurn.Facts(true, teamScope, config.teams(), agentSpace, memory.getUserId(),
                     memory.getResolutionProvenance(), memberSpaceIds, group));

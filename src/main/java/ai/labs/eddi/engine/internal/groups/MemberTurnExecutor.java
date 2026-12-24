@@ -20,6 +20,7 @@ import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.security.CallerIdentityContext;
 import ai.labs.eddi.engine.api.IConversationService.ConversationAwaitingApprovalException;
 import ai.labs.eddi.engine.api.IConversationService.ConversationResponseHandler;
+import ai.labs.eddi.engine.api.IConversationService.DiscussionTurnHandler;
 import ai.labs.eddi.engine.api.IGroupConversationService.GroupDepthExceededException;
 import ai.labs.eddi.engine.api.IGroupConversationService.GroupDiscussionEventListener;
 import ai.labs.eddi.engine.api.IGroupConversationService.GroupDiscussionException;
@@ -615,7 +616,7 @@ public class MemberTurnExecutor {
                     // Outside the ledger's monitor by construction — see announceCost.
                     announceCost(gc, convKey, member.displayName(), listener);
                 };
-                ConversationResponseHandler memberHandler = new ConversationResponseHandler() {
+                ConversationResponseHandler memberHandler = new DiscussionTurnHandler(gc.getId()) {
                     @Override
                     public void onComplete(SimpleConversationMemorySnapshot snapshot) {
                         // The turn was processed (not merely queued, and not skipped): only
@@ -1087,7 +1088,7 @@ public class MemberTurnExecutor {
             // dynamic-agent tracking keys, so agents created during the resumed run
             // would never reach the group's cleanup registry.
             conversationService.resumeConversation(convId, decision,
-                    new ConversationResponseHandler() {
+                    new DiscussionTurnHandler(gc.getId()) {
                         @Override
                         public void onComplete(SimpleConversationMemorySnapshot snapshot) {
                             try {
