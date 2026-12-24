@@ -1229,6 +1229,7 @@
     "message": "Dein Team-Setup, einschließlich eingegebener Prompts und API-Schlüssel, wurde noch nicht erstellt und geht verloren."
   },
   "grantRequired": {
+    "loadFailed": "Die Frage zum Vault-Schlüssel konnte nicht geladen werden, daher wurde das Deployment abgebrochen. Laden Sie die Seite neu und versuchen Sie es erneut.",
     "title": "Diesem Agenten sind seine Vault-Schlüssel nicht freigegeben",
     "titleRefused": "Bereitstellung abgelehnt: Vault-Schlüssel nicht freigegeben",
     "copied": "Anfrage kopiert — senden Sie sie an einen Administrator",

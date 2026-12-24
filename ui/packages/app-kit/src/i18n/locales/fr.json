@@ -1237,6 +1237,7 @@
     "message": "La configuration de votre équipe, y compris les prompts et clés API saisis, n'a pas encore été créée et sera perdue."
   },
   "grantRequired": {
+    "loadFailed": "La question sur la clé du coffre n'a pas pu être chargée ; le déploiement a donc été annulé. Rechargez la page et réessayez.",
     "title": "Cet agent n'a pas accès à ses clés du coffre",
     "titleRefused": "Déploiement refusé : clé du coffre non autorisée",
     "copied": "Demande copiée — envoyez-la à un administrateur",

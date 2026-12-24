@@ -39,3 +39,4 @@ EDDI records every configuration change, but the rows could only be read in the 
 - The dialog keeps the deployment's length limit when a later refusal (a credential) names none.
 - The history no longer shows an email-shaped principal as the author's name below administrator.
 - The checkpoint card says a status it could not refresh is old, and its hint claims no more than [the audit ledger](../audit-ledger.md#checkpoints) does.
+- The vault-grant dialog is loaded at the first question, not with the app (6.7 KB off Workforce's first load); only a small host is. If it cannot be loaded, the deployment is cancelled with a message.

@@ -1229,6 +1229,7 @@
     "message": "Your team setup, including any prompts and API keys you entered, has not been created yet and will be lost."
   },
   "grantRequired": {
+    "loadFailed": "The vault key question could not be loaded, so the deployment was cancelled. Reload the page and try again.",
     "title": "This agent is not granted its vault keys",
     "titleRefused": "Deployment refused: vault key not granted",
     "copied": "Request copied — send it to an administrator",

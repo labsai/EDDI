@@ -1237,6 +1237,7 @@
     "message": "A configuração da sua equipe, incluindo os prompts e as chaves de API informados, ainda não foi criada e será perdida."
   },
   "grantRequired": {
+    "loadFailed": "Não foi possível carregar a pergunta sobre a chave do cofre, por isso a implantação foi cancelada. Recarregue a página e tente novamente.",
     "title": "Este agente não tem acesso às suas chaves do cofre",
     "titleRefused": "Implantação recusada: chave do cofre não autorizada",
     "copied": "Pedido copiado — envie-o a um administrador",

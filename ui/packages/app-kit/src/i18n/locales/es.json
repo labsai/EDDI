@@ -1237,6 +1237,7 @@
     "message": "La configuración de tu equipo, incluidos los prompts y las claves de API introducidos, aún no se ha creado y se perderá."
   },
   "grantRequired": {
+    "loadFailed": "No se pudo cargar la pregunta sobre la clave del almacén, por lo que se canceló el despliegue. Vuelva a cargar la página e inténtelo de nuevo.",
     "title": "Este agente no tiene acceso a sus claves del almacén",
     "titleRefused": "Despliegue rechazado: clave del almacén no autorizada",
     "copied": "Solicitud copiada: envíela a un administrador",
