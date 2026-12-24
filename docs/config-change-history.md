@@ -36,7 +36,7 @@ Every configuration store answers `GET /{store}/{collection}/{id}/changes`: that
 
 | Caller | Sees |
 | --- | --- |
-| View access | `kind`, `at`, `resourceVersion`, `origin` and `actorLabel` |
+| View access | `kind`, `at`, `resourceVersion`, `origin`, `actorLabel` and `syntheticActor` |
 | Edit access | also `note`, `client`, `via`, `changesetId`, `basedOnVersion`, `restoredFrom` and `compatible` |
 | `eddi-admin` | also `actor`, the raw principal |
 
