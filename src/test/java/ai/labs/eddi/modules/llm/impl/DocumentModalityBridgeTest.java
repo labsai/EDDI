@@ -458,6 +458,18 @@ class DocumentModalityBridgeTest {
     }
 
     @Test
+    @DisplayName("a call that brings no answer is charged at an estimate that counts a long configured prompt")
+    void unansweredLongPrompt() {
+        var bridge = held(new CountDownLatch(1));
+        bridge.callTimeout = Duration.ofMillis(200);
+        var figures = new Bridge(prompted("x".repeat(4_000), null), null, 0.25);
+        part(bridge, memory(OWNER_CONV, OWNER_USER), figures, true).describe(figure("i-1"), LOADER);
+        // (4,000 characters + the built-in request) / 4 tokens, in place of the 100
+        int promptTokens = (4_000 + DocumentModalityBridge.DESCRIBE_REQUEST.length()) / 4;
+        assertEquals((DocumentSettings.DEFAULT_ESTIMATE_TOKENS_PER_IMAGE + promptTokens + 300) / 1_000_000.0, spent(), 1e-12);
+    }
+
+    @Test
     @DisplayName("a file erased while the call runs: nothing is stored for it and no counter comes back under its user")
     void erasedMeanwhile() throws Exception {
         store.owner(ROOT, new OwnerRef(OwnerScope.CONVERSATION, OWNER_CONV, OWNER_USER));
@@ -1043,18 +1055,6 @@ class DocumentModalityBridgeTest {
                 .text());
         assertNotNull(part(bridge(gate), memory(OWNER_CONV, OWNER_USER), longPrompt, true).describe(figure("i-2"), LOADER).refusal());
         assertEquals(1, describeCalls.get());
-    }
-
-    @Test
-    @DisplayName("a call without an answer is charged at the estimate of its configured prompt")
-    void longPromptsAreCharged() {
-        failure.set(new IllegalStateException("broken answer"));
-        var model = prompted("x".repeat(4_000), "y".repeat(400));
-        part(bridge(gate), memory(OWNER_CONV, OWNER_USER), new Bridge(model, null, 0.25), true).describe(figure("i-1"), LOADER);
-
-        // (tokens per image + 4,400 characters / 4 in, 300 out) at $1/M each
-        double estimate = (DocumentSettings.DEFAULT_ESTIMATE_TOKENS_PER_IMAGE + 1_100 + 300) / 1_000_000.0;
-        assertEquals(estimate, spend.spent(SubjectKind.USER, OWNER_USER, TODAY), 1e-12);
     }
 
     private static Bridge.Model prompted(String instructions, String request) {

@@ -29,3 +29,8 @@ Live tests on MongoDB and PostgreSQL ran the document tools, the team libraries 
 - **Half of the turn, not a fixed reserve.** How long the main model takes is not known. A fixed reserve leaves nothing for the document work in a short turn and wastes a long one. The end of the turn is a transient value on the conversation memory, set by `ConversationStepRunner`; the turn's own handling is unchanged.
 - **A call that outlives its turn settles itself.** The turn only waits for its result, so its charge, the release of its hold and the stored text cannot depend on who is still there. Which calls run is known per node: a next turn on another node sends its own.
 - **The bridge keeps its rule that a call is only started when one as long as the longest of the turn still fits.** A slow first call can therefore end the descriptions early, but a call that is cut brings nothing to its turn.
+
+### After merging main
+
+- A bridge call that brings no answer is charged at the estimate that also counts configured image prompts, which arrived from main while the charge moved into the call itself.
+- `DocumentManifestNodesIT` names its two databases with `Named` instead of an unused test parameter.
