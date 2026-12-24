@@ -199,7 +199,9 @@ public class LibrarySaveTool {
                     }
                 }
                 return new Lookup(null, refusedPrefix + ": '" + LibraryTools.echo(file) + "' is ambiguous; " + exact.size()
-                        + " files have this name. Name one by its number (" + String.join(", ", numbers) + ").");
+                        + " files have this name" + (listing.incomplete()
+                                ? "; " + ConversationListing.NO_NUMBERS + "."
+                                : ". Name one by its number (" + String.join(", ", numbers) + ")."));
             }
             entry = !exact.isEmpty() ? Optional.of(exact.get(0)) : number(name, listing);
         }

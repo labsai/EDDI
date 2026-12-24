@@ -280,7 +280,11 @@ public class AttachmentShareService {
                         .collect(Collectors.joining("; "));
                 countRefusal(Refusal.AMBIGUOUS);
                 refused.add(new ShareResult.Refused(requested, "ambiguous: " + matches.size() + " files have this name"
-                        + (candidates.isEmpty() ? "; rename one of them to tell them apart" : "; name one by its number (" + candidates + ")")));
+                        + (list.incomplete()
+                                ? "; " + ConversationListing.NO_NUMBERS
+                                : candidates.isEmpty()
+                                        ? "; rename one of them to tell them apart"
+                                        : "; name one by its number (" + candidates + ")")));
                 continue;
             }
             // A number of an incomplete listing may be another file's.

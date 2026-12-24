@@ -138,6 +138,15 @@ class AttachmentShareServiceTest {
         }
 
         @Test
+        void ambiguousNameInAnIncompleteListing_offersNoNumbers() {
+            var chart = listing.entries().getFirst();
+            var twice = new ConversationListing(SOURCE, List.of(chart, new ConversationListing.Entry(chart.displayName(),
+                    AttachmentSelector.wholeFile(REF_TXT), "image/png", 1, false)), Set.of(), true);
+            assertEquals("ambiguous: 2 files have this name; they cannot be told apart by number at the moment; try again later",
+                    service.resolveNames(twice, List.of(chart.displayName())).refused().getFirst().reason());
+        }
+
+        @Test
         void exactNameWinsOverIndex() {
             var s = new InMemoryAttachmentStore().put(REF_PDF, "a.pdf", "application/pdf", 1, SOURCE).put(REF_PNG, "1",
                     "image/png", 1, SOURCE);

@@ -72,6 +72,9 @@ public record ConversationListing(String conversationId, List<Entry> entries, Se
     /** The display name of a file stored without a name. */
     public static final String UNNAMED = "(unnamed)";
 
+    /** What an ambiguous name gets instead of numbers while {@link #incomplete}. */
+    public static final String NO_NUMBERS = "they cannot be told apart by number at the moment; try again later";
+
     private static final ConversationListing EMPTY = new ConversationListing(null, List.of(), Set.of());
     private static final ConversationListing NOT_ANSWERED = new ConversationListing(null, List.of(), Set.of(), true);
 

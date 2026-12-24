@@ -24,10 +24,12 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
 import java.nio.charset.StandardCharsets;
+import java.sql.SQLException;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Supplier;
+import com.mongodb.MongoGridFSException;
 import com.mongodb.MongoTimeoutException;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
@@ -156,6 +158,42 @@ class EgressGateTest {
             gate = new EgressGate(spyStore, (TeamExternalShare) null, ledger, true);
             doThrow(new MongoTimeoutException("db:27017")).when(spyStore).listAccessible(any());
             assertEquals(EgressGate.Refusal.UNREACHABLE.text(), reasonOf(clearApproved(List.of("report.pdf"), OPEN)));
+        }
+
+        @Test
+        @DisplayName("a listed file the store does not check or hand out: an outage and lost bytes are named, a refusal is not")
+        void notHandedOut() throws Exception {
+            List<String> report = List.of("report.pdf");
+            var away = new IAttachmentStore.AttachmentStoreException("Failed", new SQLException("db"));
+            var denied = new IAttachmentStore.AttachmentAccessDeniedException("no");
+            for (Exception failure : List.of(away, denied)) {
+                String expected = (failure == away ? EgressGate.Refusal.UNREACHABLE : EgressGate.Refusal.NOT_FOUND).text();
+                IAttachmentStore metadata = spyGate();
+                doThrow(failure).when(metadata).getMetadata(any(), any());
+                assertEquals(expected, reasonOf(clearApproved(report, OPEN)));
+                IAttachmentStore root = spyGate();
+                doThrow(failure).when(root).rootOf(any(), any());
+                assertEquals(expected, reasonOf(clearApproved(report, OPEN)));
+                IAttachmentStore owner = spyGate();
+                doThrow(failure).when(owner).ownerOf(any(), any());
+                assertEquals(expected, reasonOf(clearApproved(report, OPEN)));
+                IAttachmentStore bytes = spyGate();
+                doThrow(failure).when(bytes).load(any(), any());
+                assertEquals(expected, reasonOf(clearApproved(report, OPEN)));
+            }
+        }
+
+        @Test
+        @DisplayName("lost bytes are not a store to try again later")
+        void lostBytes() throws Exception {
+            doThrow(new MongoGridFSException("chunk")).when(spyGate()).load(any(), any());
+            assertEquals(EgressGate.Refusal.DAMAGED.text(), reasonOf(clearApproved(List.of("report.pdf"), OPEN)));
+        }
+
+        private IAttachmentStore spyGate() {
+            IAttachmentStore spyStore = spy(store);
+            gate = new EgressGate(spyStore, (TeamExternalShare) null, ledger, true);
+            return spyStore;
         }
 
         @Test

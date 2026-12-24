@@ -256,8 +256,9 @@ public class DocumentTools {
             if (large != null) {
                 return large;
             }
-            // Background processing is not available for this file (a library PDF) and it
-            // fits the memory guard: describe it here, as before large documents existed.
+            // Background processing is not available for this file (a library PDF), or is
+            // done and what it stored cannot be used, and the file fits the memory guard:
+            // describe it here, as before large documents existed.
         }
         DocumentManifest manifest;
         try {
@@ -461,7 +462,10 @@ public class DocumentTools {
                     if ((tooLargeToLoad(root) || largeDocument(root)) && !structureStored(root)) {
                         // Units are known from the structure, which only the background job
                         // produces for a large document: never extract it in the turn.
-                        return unitsNotKnown(root, part.unit());
+                        String notKnown = unitsNotKnown(root, part.unit());
+                        if (notKnown != null) {
+                            return notKnown;
+                        }
                     }
                     // The only place a unit becomes pages.
                     pages = structure.resolve(root.rootRef(), conversationId, part.unit(), null, null, split, ReadTime.of(memory)).pages();
@@ -509,6 +513,8 @@ public class DocumentTools {
     /**
      * The answer to a search of a unit before the document's structure is there:
      * the job that brings it is asked for, as a search of the whole document does.
+     * {@code null} when that job is done and the file can be loaded: the structure
+     * is then read from the file.
      */
     private String unitsNotKnown(ConversationListing.Entry root, String unit) {
         String answer = "Could not search " + unit + " of '" + root.displayName() + "': the units of this document are not known yet.";
@@ -516,6 +522,9 @@ public class DocumentTools {
             Status status = statusOrNewRequest(root);
             if (status.phase() == DocumentProcessing.Phase.NOT_STARTED) {
                 status = processing.request(root.rootRef(), memory.getConversationId(), memory.getUserId());
+            }
+            if (status.phase().readable() && !tooLargeToLoad(root)) {
+                return null;
             }
             recordStatus(root, status);
             answer = structureProblem(root, status).map(problem -> "Could not search " + unit + " of '" + root.displayName()
@@ -1038,9 +1047,9 @@ public class DocumentTools {
     /**
      * {@code describeDocument} for a large document: its structure as a background
      * job stored it, with where the job stands; before that, the job is requested
-     * and the answer says so in one sentence. The file is never read in the turn.
-     * {@code null} when processing is not available for a file small enough to
-     * load: the caller describes it in the turn.
+     * and the answer says so in one sentence. {@code null} for a file small enough
+     * to load when processing is not available, or is done without a structure that
+     * can be used: the caller describes it in the turn.
      */
     private String describeLarge(ConversationListing.Entry root) {
         String conversationId = memory.getConversationId();
@@ -1061,7 +1070,7 @@ public class DocumentTools {
         }
         if (!tooLargeToLoad(root)) {
             Status status = processing.request(root.rootRef(), conversationId, memory.getUserId());
-            if (status.phase() == DocumentProcessing.Phase.UNAVAILABLE) {
+            if (status.phase() == DocumentProcessing.Phase.UNAVAILABLE || status.phase().readable()) {
                 return null;
             }
             recordStatus(root, status);
@@ -1280,7 +1289,9 @@ public class DocumentTools {
                     }
                 }
                 return new Lookup(null, null, "'" + echo(file) + "' is ambiguous: " + exact.size()
-                        + " files have this name; name one by its number (" + String.join(", ", numbers) + ") from listAttachments.");
+                        + " files have this name; " + (listing.incomplete()
+                                ? ConversationListing.NO_NUMBERS + "."
+                                : "name one by its number (" + String.join(", ", numbers) + ") from listAttachments."));
             }
             if (!exact.isEmpty()) {
                 entry = Optional.of(exact.get(0));

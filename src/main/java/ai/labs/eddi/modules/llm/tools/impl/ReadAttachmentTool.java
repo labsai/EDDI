@@ -23,6 +23,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
@@ -253,9 +254,15 @@ public class ReadAttachmentTool {
             LOGGER.debugf("readAttachment load failed for '%s': %s", LogSanitizer.sanitize(nameOrRef), LogSanitizer.sanitize(e.getMessage()));
             return "Could not read attachment '" + nameOrRef + "': " + e.getMessage();
         } catch (IAttachmentStore.AttachmentStoreException | RuntimeException e) {
-            LOGGER.debugf("readAttachment load failed for '%s': %s", LogSanitizer.sanitize(nameOrRef), LogSanitizer.sanitize(e.getMessage()));
+            Optional<StoredFileProblem> known = StoredFileProblem.of(e);
+            if (known.isEmpty() && e instanceof RuntimeException) {
+                LOGGER.warnf("readAttachment could not read a file in conversation '%s': %s", LogSanitizer.sanitize(conversationId),
+                        e.getClass().getSimpleName());
+            } else {
+                LOGGER.debugf("readAttachment load failed for '%s': %s", LogSanitizer.sanitize(nameOrRef), LogSanitizer.sanitize(e.getMessage()));
+            }
             return "Could not read attachment '" + nameOrRef + "': "
-                    + StoredFileProblem.of(e).map(problem -> StringUtilities.endSentence(problem.sentence()))
+                    + known.map(problem -> StringUtilities.endSentence(problem.sentence()))
                             .orElseGet(() -> e instanceof IAttachmentStore.AttachmentStoreException ? e.getMessage() : "it could not be read.");
         } catch (AttachmentExtractionException e) {
             LOGGER.debugf("readAttachment extraction failed for '%s': %s", LogSanitizer.sanitize(nameOrRef), LogSanitizer.sanitize(e.getMessage()));
@@ -345,6 +352,9 @@ public class ReadAttachmentTool {
      */
     private String ambiguity(String wanted, List<Attachment> named, Set<String> withheldRefs) {
         ConversationListing listed = listing.apply(withheldRefs);
+        if (listed.incomplete()) {
+            return "'" + wanted + "' is ambiguous: " + named.size() + " files have this name; " + ConversationListing.NO_NUMBERS + ".";
+        }
         List<ConversationListing.Entry> entries = listed.entries();
         List<String> displayNames = listed.displayNames();
         List<String> candidates = new ArrayList<>();

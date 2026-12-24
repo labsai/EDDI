@@ -45,9 +45,14 @@ import org.junit.jupiter.params.provider.MethodSource;
 
 import java.sql.SQLException;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.logging.Handler;
+import java.util.logging.Level;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -235,6 +240,27 @@ class UnreadableFileToolsTest {
         }
 
         @Test
+        @DisplayName("an ambiguous name is not sent to a number while numbers are refused")
+        void ambiguous() throws Exception {
+            pageCount(12);
+            plain().readDocumentUnit("book.pdf", "p1-2");
+            store.put("6560a1b2c3d4e5f6a7b8c9d9", "book.pdf", "application/pdf", PdfFixtures.outlined(2, 1), CONV);
+            Function<Set<String>, ConversationListing> listing = withheld -> ConversationListing.of(CONV, store, withheld,
+                    AttachmentContextExtractor.recordedDerived(memory));
+            var tool = new ReadAttachmentTool(store, new AttachmentTextExtractor(50_000), CONV, () -> new WithheldFiles(Set.of(), false), listing);
+            assertTrue(plain().describeDocument("book.pdf").contains("by its number (1, 2)"));
+            assertTrue(LibrarySaveTool.lookup(null, "book.pdf", listing.apply(Set.of()), "Not saved").refusal().contains("by its number (1, 2)"));
+
+            doThrow(new IAttachmentStore.AttachmentStoreException("Failed", new SQLException("db"))).when(store).rootOf(any(), any());
+
+            String end = " files have this name; they cannot be told apart by number at the moment; try again later.";
+            assertEquals("'book.pdf' is ambiguous: 2" + end, plain().describeDocument("book.pdf"));
+            assertEquals("Not saved: 'book.pdf' is ambiguous; 2" + end,
+                    LibrarySaveTool.lookup(null, "book.pdf", listing.apply(Set.of()), "Not saved").refusal());
+            assertEquals("'book.pdf' is ambiguous: 2" + end, tool.readAttachment("book.pdf", 0));
+        }
+
+        @Test
         @DisplayName("a name that is not there stays not found while the store answers")
         void answered() {
             String answer = plain().describeDocument("other.pdf");
@@ -266,10 +292,53 @@ class UnreadableFileToolsTest {
                 new ReadAttachmentTool(store, new AttachmentTextExtractor(50_000), CONV).readAttachment("book.pdf", 0));
     }
 
+    @Test
+    @DisplayName("readAttachment warns of a failure nobody foresaw, and only of that")
+    void unforeseenIsWarned() throws Exception {
+        List<LogRecord> warnings = new ArrayList<>();
+        Handler handler = new Handler() {
+            @Override
+            public void publish(LogRecord record) {
+                if (record.getLevel().intValue() >= Level.WARNING.intValue()) {
+                    warnings.add(record);
+                }
+            }
+
+            @Override
+            public void flush() {
+                // nothing is buffered
+            }
+
+            @Override
+            public void close() {
+                // nothing to release
+            }
+        };
+        Logger logger = Logger.getLogger(ReadAttachmentTool.class.getName());
+        Level previous = logger.getLevel();
+        logger.setLevel(Level.ALL);
+        logger.addHandler(handler);
+        try {
+            var tool = new ReadAttachmentTool(store, new AttachmentTextExtractor(50_000), CONV);
+            load(new MongoTimeoutException("db:27017"));
+            tool.readAttachment("book.pdf", 0);
+            load(new IAttachmentStore.AttachmentNotFoundException("not found"));
+            tool.readAttachment("book.pdf", 0);
+            assertEquals(0, warnings.size());
+            load(new IllegalStateException("secret-host"));
+            tool.readAttachment("book.pdf", 0);
+            assertEquals(1, warnings.size());
+        } finally {
+            logger.removeHandler(handler);
+            logger.setLevel(previous);
+        }
+    }
+
     /** What the store fails with for the stored part of the first window. */
     private void partFails(Derivation.Kind kind, Throwable failure) throws Exception {
         String ref = store.findDerived(BOOK, kind, DocumentParts.windowUnit(1, 4), CONV).orElseThrow().storageRef();
         doThrow(failure).when(store).load(eq(ref), any());
+        doThrow(failure).when(store).open(eq(ref), any());
     }
 
     @Nested
@@ -301,6 +370,43 @@ class UnreadableFileToolsTest {
             var tools = plain().withLargeDocuments(processing, new EffectiveDocumentsConfig.Large(1, 1, false, null, null), 50_000_000);
             String answer = tools.readDocumentUnit("book.pdf", "p1-2");
             assertTrue(answer.contains("<<<document text>>>") && !answer.contains("Stored text"), answer);
+        }
+
+        /** Large by its pages, but small enough to load. */
+        private DocumentTools loadableTools() {
+            return plain().withLargeDocuments(processing, new EffectiveDocumentsConfig.Large(1, 1, false, null, null), 50_000_000);
+        }
+
+        @Test
+        @DisplayName("a damaged structure of a file that can be loaded: describeDocument reads the file")
+        void loadableDescribed() throws Exception {
+            partFails(Derivation.Kind.MANIFEST_PART, new MongoGridFSException("chunk"));
+            String described = loadableTools().describeDocument("book.pdf");
+            assertTrue(described.contains("u1") && !described.contains("not known yet"), described);
+        }
+
+        @Test
+        @DisplayName("a damaged structure of a file that can be loaded: the unit of a search is read from the file")
+        void loadableUnitSearch() throws Exception {
+            partFails(Derivation.Kind.MANIFEST_PART, new MongoGridFSException("chunk"));
+            String found = loadableTools().searchDocument("book.pdf#u1", "stored", 3);
+            assertTrue(found.contains("Stored text"), found);
+        }
+
+        @Test
+        @DisplayName("a damaged structure is not looked for in the file while the job still runs")
+        void loadableRunning() {
+            stands(job(State.RUNNING, null));
+            assertTrue(loadableTools().describeDocument("book.pdf").contains("its structure is not known yet"));
+            assertTrue(loadableTools().searchDocument("book.pdf#u1", "stored", 3).contains("are not known yet"));
+        }
+
+        @Test
+        @DisplayName("a search names the pages whose stored text is lost, of a file that can be loaded too")
+        void loadableSearch() throws Exception {
+            partFails(Derivation.Kind.TEXT_PART, new MongoGridFSException("chunk"));
+            String found = loadableTools().searchDocument("book.pdf", "stored", 3);
+            assertTrue(found.contains("Not searched in full: pages 1–4"), found);
         }
 
         @Test
