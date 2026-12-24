@@ -755,6 +755,36 @@ class MultimodalIngestionPipelineTest {
         assertEquals(2, imageEntries().size());
     }
 
+    @ParameterizedTest(name = "lowered limit {0}")
+    @ValueSource(booleans = {false, true})
+    @DisplayName("an edited image whose removal fails in that drain is indexed once the setting is back")
+    void imageWhoseRemovalFailedInTheDrainIsIndexedLater(boolean loweredLimit) throws Exception {
+        source.getGoogleDrive().setChangeFeed(true);
+        run();
+        assertEquals(2, imageEntries().size());
+        drive.file("img1", "bike.png", "image/png", FOLDER, ImageSegmenterTest.image(40, 40, "png"));
+        model.mediaFailure = new ProviderThrottledException("gemini", Duration.ofMinutes(1), false, null, null);
+        run();
+        var media = source.settings().getMedia();
+        if (loweredLimit) {
+            media.setMaxMediaBytes(10L);
+        } else {
+            source.settings().setMedia(null);
+        }
+        embeddingStore.withFailingRemovals(1);
+        pipeline.clock = () -> Instant.now().plus(Duration.ofDays(1));
+        drainOnly();
+        pipeline.clock = () -> Instant.now().plus(Duration.ofDays(2));
+        drainOnly();
+        assertTrue(imageEntries().isEmpty(), "the queued removal went through");
+
+        media.setMaxMediaBytes(null);
+        source.settings().setMedia(media);
+        run();
+
+        assertEquals(2, imageEntries().size());
+    }
+
     @Test
     @DisplayName("with media off, a drained image is not read again by every later run")
     void forgottenImageIsNotFetchedForEver() {

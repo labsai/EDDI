@@ -2984,6 +2984,7 @@ public class IngestionPipeline {
             return;
         }
         collector.workOutcome = WorkOutcome.RELEASE;
+        collector.removalQueued = false;
         collector.queuedForMedia = WorkPayloads.hasComparedKey(claim.versionToken());
         collector.mediaSettingsChanged = collector.queuedForMedia
                 && !claim.versionToken().equals(collector.queueToken(item));
@@ -3956,6 +3957,8 @@ public class IngestionPipeline {
          * Whether the queued work being processed was queued as a media file to index.
          */
         private boolean queuedForMedia;
+        /** Whether a deletion was queued while processing the current claimed row. */
+        private boolean removalQueued;
         /**
          * Whether that work would be queued under another version now: a media setting
          * changed since.
@@ -5674,7 +5677,9 @@ public class IngestionPipeline {
          * be removed: the queued deletion takes its place, or it is tried again.
          */
         private WorkOutcome afterFailedRemoval(String documentId, MediaModality withheld, RuntimeException failure) {
-            return queueRemoval(documentId, withheld) ? WorkOutcome.RELEASE : WorkOutcome.retry(describe(failure));
+            boolean queued = queueRemoval(documentId, withheld);
+            removalQueued |= queued;
+            return queued ? WorkOutcome.RELEASE : WorkOutcome.retry(describe(failure));
         }
 
         /** {@link #removeDocumentChunks}, for this run. */
@@ -7318,8 +7323,15 @@ public class IngestionPipeline {
 
         /** See {@link #forgetMediaWork}; for a document of any kind. */
         private void forgetWork() {
-            if (draining && workOutcome == WorkOutcome.DONE_OUTCOME) {
+            if (!draining) {
+                return;
+            }
+            if (workOutcome == WorkOutcome.DONE_OUTCOME) {
                 workOutcome = oweListing() ? WorkOutcome.FORGET : WorkOutcome.RELEASE;
+            } else if (removalQueued) {
+                // The removal failed and a queued deletion took this work's place. The
+                // deletion brings nothing back once it succeeds, so the listing is owed now.
+                oweListing();
             }
         }
 

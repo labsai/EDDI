@@ -10,6 +10,8 @@
   `maxMediaBytes`, also when only the current version of the knowledge base has the lower one, and for a
   Google Drive file whose size the listing gave, drained under a lowered `googleDrive.maxFileBytes`
   (not a Google Docs, Sheets or Slides export: those have no listed size and are settled as done).
+  The listing is owed as well when removing the earlier vectors fails in that drain and the removal is
+  queued in the image's place.
 - **A drain stopped by the run's deadline says so.** With documents still queued, the run ends with
   `TIME_LIMIT` instead of `COMPLETED`. Coverage, and so removals, are unchanged; the Manager's text for it no
   longer says that nothing was treated as deleted, and it shows a pause instead of a green tick. The
