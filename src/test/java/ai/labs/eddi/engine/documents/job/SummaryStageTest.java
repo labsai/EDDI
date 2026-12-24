@@ -596,6 +596,26 @@ class SummaryStageTest {
     }
 
     @Test
+    @DisplayName("a part the store refuses ends the job, also when another part of the batch could be stored later")
+    void refusedAndPassingPartsInOneBatch() throws Exception {
+        var refusal = new AttachmentStoreException("The view is refused.");
+        var outage = new AttachmentStoreException("Failed to store", new SQLException("refused", "08001"));
+        for (List<AttachmentStoreException> order : List.of(List.of(refusal, outage), List.of(outage, refusal))) {
+            InMemoryAttachmentStore failing = spy(new InMemoryAttachmentStore().put(BOOK, "book.pdf", "application/pdf", 1, CONV));
+            store = failing;
+            flatDocument(3);
+            FakeContext context = new FakeContext(job(request(5.0, null, List.of())), failing);
+            doThrow(order.get(0)).doThrow(order.get(1)).doCallRealMethod().when(failing)
+                    .storeDerived(any(), eq("text/plain"), eq("summary.txt"), any(), any());
+
+            Refused thrown = assertThrows(Refused.class, () -> stage().run(context));
+
+            assertTrue(thrown.getMessage().contains("the store refused a part of it"), thrown.getMessage());
+            assertEquals(1, storedSummaries());
+        }
+    }
+
+    @Test
     @DisplayName("the claim is renewed while a slow model call runs")
     void heartbeatDuringASlowCall() throws Exception {
         manifest = new DocumentManifest(BOOK, "sha", 1, SplitStrategy.OUTLINE, List.of(new DocumentUnit("u1", "One", 1, null, 1, 1, 100, 0, 0, 0)),

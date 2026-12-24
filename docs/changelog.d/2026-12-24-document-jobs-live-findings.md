@@ -33,7 +33,7 @@ Live tests on MongoDB and PostgreSQL ran the document tools, the team libraries 
 - **An index job at work is reported before a reading job that ended**, and an ended index job that read further no longer hides it.
 - **An answer with an HTTP status is never a dropped connection**, whatever its body says.
 - **A RAG configuration that cannot be read holds back the index's other jobs only when the connection failed.**
-- **A summary that runs out of time after storing a part keeps the reason that says it continues.**
+- **A summary that runs out of time after storing a part keeps the reason that says it continues.** One with a part the store refuses ends and says so, also when another part could be stored later; another run would only pay for the refused part again.
 
 ### Design decisions
 

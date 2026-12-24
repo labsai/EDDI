@@ -333,6 +333,7 @@ public class SummaryStage implements DocumentJobStage {
                         return context.progress();
                     }
                     AttachmentStoreException mayPass = null;
+                    boolean refused = false;
                     for (Map.Entry<Node, String> made : texts.entrySet()) {
                         Node node = made.getKey();
                         if (!context.mayPublish()) {
@@ -346,7 +347,7 @@ public class SummaryStage implements DocumentJobStage {
                             if (StoreFailure.of(e, false).filter(StoreFailure::mayPass).isPresent()) {
                                 mayPass = e;
                             } else {
-                                failed = true;
+                                refused = true;
                             }
                             continue;
                         }
@@ -354,7 +355,10 @@ public class SummaryStage implements DocumentJobStage {
                         context.windowStored(); // a later run continues after it
                         done++;
                     }
-                    if (mayPass != null) {
+                    if (refused) {
+                        // Before what may pass: another run would pay for the refused part again.
+                        stop = "the store refused a part of it";
+                    } else if (mayPass != null) {
                         throw mayPass; // the store's trouble, not the model's: the job waits
                     }
                     if (failed && stop == null) {
