@@ -1059,7 +1059,8 @@ name other people; review them before handing the bundle over.
 >   2026-10-17 review), and `teamDocuments`, the documents the user added to a team's
 >   library, are listed for every user, whether or not there are any. So the export endpoint currently answers **207 on every
 >   request** and `complete` is always `false`. It becomes 200 only when this list
->   is empty and none of the points below applies.
+>   is empty and nothing below, nor a participant's own section, reports a failed
+>   or capped part.
 > - `conversationsTruncated` — the per-request conversation cap (1,000) bit,
 >   because each snapshot is a full document load assembled in memory on the
 >   request thread. `totalConversations` says how many the user actually has, and

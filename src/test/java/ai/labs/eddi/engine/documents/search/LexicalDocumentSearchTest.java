@@ -651,6 +651,7 @@ class LexicalDocumentSearchTest {
             String name = Character.toString(0x59D3) + ideograph;
 
             assertEquals(LexicalDocumentSearch.terms(name), LexicalDocumentSearch.terms(name + Character.toString(0xFE00)));
+            assertEquals(List.of(Character.toString(0x59D3) + Character.toString(0x8C48)), LexicalDocumentSearch.terms(name));
         }
 
         @Test

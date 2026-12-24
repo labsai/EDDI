@@ -186,13 +186,8 @@ public class SingleSecurityHeadersFilter {
             return true;
         }
         return limits.containsAll(allowed)
-                && limits.stream().noneMatch(SingleSecurityHeadersFilter::switchesOthersOff);
-    }
-
-    /** CSP reads these keywords in any case. */
-    private static boolean switchesOthersOff(String value) {
-        String keyword = value.toLowerCase(Locale.ROOT);
-        return keyword.startsWith("'nonce-") || keyword.startsWith("'sha") || keyword.equals("'strict-dynamic'");
+                && limits.stream().map(v -> v.toLowerCase(Locale.ROOT))
+                        .noneMatch(v -> v.startsWith("'nonce-") || v.startsWith("'sha") || v.equals("'strict-dynamic'"));
     }
 
     private static Set<String> values(String value) {

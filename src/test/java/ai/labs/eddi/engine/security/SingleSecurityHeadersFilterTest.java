@@ -74,9 +74,11 @@ class SingleSecurityHeadersFilterTest {
             }
         }
         assertNull(SingleSecurityHeadersFilter.singlePolicy(List.of("default-src 'none'; sandbox allow-scripts", "default-src 'self'; sandbox")));
-        for (String keyword : List.of("'nonce-abc'", "'NONCE-abc'", "'SHA256-abc'", "'Strict-Dynamic'")) {
-            assertNull(SingleSecurityHeadersFilter
-                    .singlePolicy(List.of("default-src 'none'; script-src 'unsafe-inline'", "script-src 'unsafe-inline' " + keyword)), keyword);
+        assertNull(SingleSecurityHeadersFilter
+                .singlePolicy(List.of("default-src 'none'; script-src 'unsafe-inline'", "script-src 'unsafe-inline' 'nonce-abc'")));
+        for (String keyword : List.of("'NONCE-abc'", "'SHA256-abc='", "'STRICT-DYNAMIC'")) {
+            assertNull(SingleSecurityHeadersFilter.singlePolicy(
+                    List.of("default-src 'none'; script-src 'unsafe-inline'", "script-src 'unsafe-inline' " + keyword)), keyword);
         }
         assertEquals("default-src 'none'; sandbox",
                 SingleSecurityHeadersFilter.singlePolicy(List.of("default-src 'none'; sandbox", "default-src 'self'; sandbox allow-scripts")));
