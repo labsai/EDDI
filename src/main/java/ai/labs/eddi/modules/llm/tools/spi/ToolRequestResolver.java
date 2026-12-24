@@ -37,4 +37,15 @@ public interface ToolRequestResolver {
      * — approved, and checked, on its arguments.
      */
     ResolvedRequest resolve(ToolExecutionRequest toolRequest) throws LifecycleException;
+
+    /**
+     * Why an approved call that no longer resolves to what was approved cannot run,
+     * when the source knows (its user has left the team, for example), or
+     * {@code null}. Asked only once the call has been refused, and it changes
+     * nothing about that: it is what the model and the log are told instead of "the
+     * request changed". It must hold no secret and quote no argument.
+     */
+    default String refusalReason(ToolExecutionRequest toolRequest) {
+        return null;
+    }
 }

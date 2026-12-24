@@ -389,7 +389,7 @@ class TeamHandoffAttachmentsTest {
         String many = approvedRun(tool, call("eng", "X", "[\"a\",\"b\",\"c\",\"d\",\"e\",\"f\"]"), byUser());
         assertEquals("At most 5 file(s) can go with one handoff. Nothing was handed off.", many);
         String unreadable = approvedRun(tool, call("eng", "Y", "\"handbook.pdf\""), byUser());
-        assertTrue(unreadable.startsWith("Nothing was handed off: 'attachments' must be a list of file names"), unreadable);
+        assertEquals("Nothing was handed off: 'attachments' must be a list of file names.", unreadable);
         assertEquals(0, workspace(TARGET).getBacklog().size());
         assertEquals(OwnerScope.CONVERSATION, ownerScope());
     }

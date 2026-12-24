@@ -630,6 +630,46 @@ class AgentOrchestratorResumeToolLoopTest {
     }
 
     @Test
+    @DisplayName("a refused call whose source knows why is told that reason, escaped — and is still neither executed nor claimed")
+    void pinnedCallIsToldTheKnownReason() throws Exception {
+        var task = twoToolTask();
+        var r1 = ToolExecutionRequest.builder().id("c1").name("calculate").arguments("{\"expression\":\"6*7\"}").build();
+        var gated = gatedCall("c1", "calculate", "{\"expression\":\"6*7\"}");
+        gated.setRequestFingerprint("fingerprint-recorded-at-gate-time");
+        var batch = batchWith(0, List.of(gated), List.of(r1));
+        ToolRequestResolver withdrawn = new ToolRequestResolver() {
+            @Override
+            public ResolvedRequest resolve(ToolExecutionRequest request) {
+                return null;
+            }
+
+            @Override
+            public String refusalReason(ToolExecutionRequest request) {
+                return "the user left the \"team\"";
+            }
+        };
+        var spied = spy(orchestrator);
+        doAnswer(invocation -> {
+            var real = (AgentOrchestrator.ToolSetup) invocation.callRealMethod();
+            return new AgentOrchestrator.ToolSetup(real.toolSpecs(), real.toolExecutors(), real.toolSources(),
+                    real.builtInSpecs(), real.toolCanonicalNames(), real.toolEndpoints(), Map.of("calculate", withdrawn));
+        }).when(spied).buildToolSetup(any(), any());
+        ChatModel chatModel = mock(ChatModel.class);
+        var captor = ArgumentCaptor.forClass(ChatRequest.class);
+        when(chatModel.chat(captor.capture())).thenReturn(text("I could not."));
+
+        var result = spied.resumeToolLoop(chatModel, task, memory, batch, approveAll(), true);
+
+        verify(calculatorTool, never()).calculate(anyString());
+        verify(journalStore, never()).tryClaim(anyString(), anyString(), anyString(), anyString(), anyString());
+        String refusal = captor.getValue().messages().stream().filter(m -> m instanceof ToolExecutionResultMessage)
+                .map(m -> ((ToolExecutionResultMessage) m).text()).filter(t -> t.contains("NOT_EXECUTED")).findFirst().orElseThrow();
+        assertEquals("the user left the \"team\"", new ObjectMapper().readTree(refusal).path("reason").asText());
+        assertTrue(result.trace().stream().anyMatch(entry -> "hitl_request_changed".equals(entry.get("type"))
+                && "the user left the \"team\"".equals(entry.get("detail"))), String.valueOf(result.trace()));
+    }
+
+    @Test
     @DisplayName("a pinned call whose request is UNCHANGED still executes — the guard is not a blanket refusal")
     void pinnedCallWithMatchingRequestStillExecutes() throws Exception {
         // The mirror direction. Without it, a guard that refused everything would

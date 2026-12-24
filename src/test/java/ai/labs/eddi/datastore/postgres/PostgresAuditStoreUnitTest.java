@@ -692,6 +692,22 @@ class PostgresAuditStoreUnitTest {
     }
 
     @Test
+    void getEntriesByTask_withActorAndDocument_filtersInTheStatement() throws Exception {
+        when(preparedStatement.executeQuery()).thenReturn(resultSet);
+        when(resultSet.next()).thenReturn(false);
+
+        store.getEntriesByTask("ai.labs.documents.library", "ann", "00ff", 5, 20);
+
+        ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
+        verify(connection, atLeastOnce()).prepareStatement(sql.capture());
+        assertTrue(sql.getAllValues().getLast().contains("WHERE task_id = ? AND user_id = ? AND data->'output'->>'documentId' = ? "
+                + "ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?"), sql.getAllValues().getLast());
+        verify(preparedStatement).setString(3, "00ff");
+        verify(preparedStatement).setInt(4, 20);
+        verify(preparedStatement).setInt(5, 5);
+    }
+
+    @Test
     void getEntriesByTask_withoutActor_filtersByTaskOnly() throws Exception {
         when(preparedStatement.executeQuery()).thenReturn(resultSet);
         when(resultSet.next()).thenReturn(false);

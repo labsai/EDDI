@@ -512,6 +512,12 @@ class TeamHandoffFilesProviderTest {
             return resumer.requestChangedSinceApproval(pending, null, provider().contribute(ctx(memory, task, null)).toolRequestResolvers());
         }
 
+        /** What a freshly assembled tool says about the refused call. */
+        String refusalReason(PendingToolCallBatch.PendingToolCall pending) {
+            return provider().contribute(ctx(memory, task, null)).toolRequestResolvers().get(TeamHandoffTool.TOOL_NAME)
+                    .refusalReason(ToolLoopResumer.rebuiltRequest(pending, pending.getArgumentsRaw()));
+        }
+
         /** The approved call executed by a freshly assembled tool. */
         String resume(PendingToolCallBatch.PendingToolCall pending, String amended, MandatoryApprovalAttribution by) {
             ToolContribution resumed = provider().contribute(ctx(memory, task, null));
@@ -603,11 +609,14 @@ class TeamHandoffFilesProviderTest {
             var pending = pause(call("eng", "[\"handbook.pdf\"]"));
             env.identity = identity("alice", "team:finance");
             assertNotNull(changed(pending));
+            assertTrue(refusalReason(pending).contains("not a verified member of team engineering"), refusalReason(pending));
             // Another target still takes files: the resolver is there and has nothing to
             // pin.
             env.identity = identity("alice", "team:sales");
             task = task(true, List.of(TEAM, "team:sales"), List.of("self", "team"));
             assertEquals("the request could no longer be resolved for comparison", changed(pending));
+            assertEquals("no file can go to that team now, so nothing was handed off: the user of this conversation is not a verified "
+                    + "member of team engineering.", refusalReason(pending));
             resume(pending, null, alice);
             assertEquals(OwnerScope.CONVERSATION, scopeOf(FILE));
         }

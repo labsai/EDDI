@@ -12,16 +12,23 @@ import ai.labs.eddi.engine.audit.model.AuditEntry;
 import ai.labs.eddi.engine.audit.model.AuditVerificationReport;
 import ai.labs.eddi.engine.audit.model.AuditVerificationReport.ChainStatus;
 import ai.labs.eddi.engine.audit.model.AuditVerificationReport.EntryProblem;
+import ai.labs.eddi.engine.documents.library.audit.DocumentLibraryAudit;
 import ai.labs.eddi.engine.org.OrgBound;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import jakarta.ws.rs.BadRequestException;
+import jakarta.ws.rs.core.MediaType;
+import jakarta.ws.rs.core.Response;
 
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 import org.jboss.logging.Logger;
 
 /**
@@ -61,6 +68,9 @@ public class RestAuditStore implements IRestAuditStore {
      */
     static final int DEFAULT_READ_LIMIT = 100;
 
+    /** A record's {@code documentId}: 16 bytes, hex. */
+    private static final Pattern DOCUMENT_ID = Pattern.compile("[0-9a-f]{32}");
+
     /** Hard ceiling on one page of audit entries, whatever the caller asks for. */
     static final int MAX_READ_LIMIT = 1_000;
 
@@ -91,8 +101,60 @@ public class RestAuditStore implements IRestAuditStore {
 
     @Override
     public List<AuditEntry> getAdminActions(String actor, int skip, int limit) {
-        String actorFilter = actor == null || actor.isBlank() ? null : actor.trim();
-        return auditStore.getEntriesByTask(AuditLedgerService.ADMIN_ACTION_TASK_ID, actorFilter, clampSkip(skip), clampReadLimit(limit));
+        return auditStore.getEntriesByTask(AuditLedgerService.ADMIN_ACTION_TASK_ID, trimToNull(actor), clampSkip(skip), clampReadLimit(limit));
+    }
+
+    @Override
+    public AuditVerificationReport verifyAdminActions(String actor, int skip, int limit) {
+        List<AuditEntry> entries = auditStore.getEntriesByTask(AuditLedgerService.ADMIN_ACTION_TASK_ID, trimToNull(actor), clampSkip(skip),
+                clampLimit(limit));
+        return verify("task", AuditLedgerService.ADMIN_ACTION_TASK_ID, entries, false, false);
+    }
+
+    @Override
+    public List<AuditEntry> getDocumentLibraryRecords(String actor, String document, String documentId, int skip, int limit) {
+        return auditStore.getEntriesByTask(DocumentLibraryAudit.TASK_ID, trimToNull(actor), documentFilter(document, documentId),
+                clampSkip(skip), clampReadLimit(limit));
+    }
+
+    @Override
+    public AuditVerificationReport verifyDocumentLibraryRecords(String actor, String document, String documentId, int skip, int limit) {
+        List<AuditEntry> entries = auditStore.getEntriesByTask(DocumentLibraryAudit.TASK_ID, trimToNull(actor),
+                documentFilter(document, documentId), clampSkip(skip), clampLimit(limit));
+        return verify("task", DocumentLibraryAudit.TASK_ID, entries, false, false);
+    }
+
+    /**
+     * The {@code documentId} to select by, or {@code null} for every document: from
+     * the storage reference (hashed here, as the record's writer does), or as
+     * given.
+     */
+    private static String documentFilter(String document, String documentId) {
+        String reference = trimToNull(document);
+        String given = trimToNull(documentId);
+        if (given != null) {
+            given = given.toLowerCase(Locale.ROOT);
+            if (!DOCUMENT_ID.matcher(given).matches()) {
+                throw badRequest("documentId must be the 32 hexadecimal digits a record carries; pass a storage reference as document");
+            }
+        }
+        if (reference == null) {
+            return given;
+        }
+        String computed = DocumentLibraryAudit.documentId(reference);
+        if (given != null && !given.equals(computed)) {
+            throw badRequest("document and documentId name two different documents; pass one of them");
+        }
+        return computed;
+    }
+
+    private static BadRequestException badRequest(String message) {
+        return new BadRequestException(message,
+                Response.status(Response.Status.BAD_REQUEST).type(MediaType.APPLICATION_JSON).entity(Map.of("error", message)).build());
+    }
+
+    private static String trimToNull(String value) {
+        return value == null || value.isBlank() ? null : value.trim();
     }
 
     @Override

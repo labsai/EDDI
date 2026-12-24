@@ -95,7 +95,8 @@ public interface IRestGdprAdmin {
                        + "managed conversation mappings, audit processing records, attachment "
                        + "metadata, the group discussions the user started and their shared artifacts. "
                        + "Schedules and HITL journal entries are NOT yet included, although the erasure "
-                       + "endpoint does delete them — see the interface javadoc. "
+                       + "endpoint does delete them — see the interface javadoc — nor are the documents the user "
+                       + "added to a team's library ('teamDocuments'). "
                        + "Responds 200 only when the bundle covers everything, and 207 Multi-Status "
                        + "otherwise: 'complete' says which, 'omittedCategories' names the categories "
                        + "this exporter does not reach, 'conversationsTruncated' with "
@@ -103,7 +104,7 @@ public interface IRestGdprAdmin {
                        + "'failedConversationIds' names conversations that could not be loaded at all "
                        + "and are therefore absent from the bundle; 'groupConversationsTruncated', "
                        + "'sharedArtifactsTruncated' and 'failedCategories' do the same for the group "
-                       + "sections. Because two categories are always omitted today, the answer is currently always 207 "
+                       + "sections. Because three categories are always omitted today, the answer is currently always 207 "
                        + "— the export must NOT be handed to the data subject as a complete Art. 15/20 "
                        + "bundle while 'complete' is false.")
     @APIResponse(responseCode = "200", description = "Complete export bundle — every category covered, nothing truncated",

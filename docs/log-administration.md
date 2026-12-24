@@ -250,6 +250,6 @@ So a log line whose text contains a newline shows a literal `\n` instead of wrap
 |-----|------|---------|
 | **Log Admin** (this page) | `/administration/logs` | System-wide application logs |
 | **[Conversation Log](conversations.md)** | `/agents/{conversationId}/log` | Per-conversation message history (user/assistant turns) |
-| **[Audit Ledger](audit-ledger.md)** | `/auditstore` | EU AI Act compliance audit trail |
+| **[Audit Ledger](audit-ledger.md)** | `/auditstore` | EU AI Act compliance audit trail, administrative actions and team library records |
 
 These three APIs serve distinct purposes and are not redundant.

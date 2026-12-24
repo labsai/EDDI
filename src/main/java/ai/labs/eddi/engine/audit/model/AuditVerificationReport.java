@@ -35,9 +35,10 @@ import java.util.List;
  * the swept range", not "nothing was ever removed".
  *
  * @param scope
- *            what was swept — {@code "conversation"} or {@code "agent"}
+ *            what was swept — {@code "conversation"}, {@code "agent"} or, for
+ *            records that belong to neither, {@code "task"}
  * @param scopeId
- *            the conversation or agent identifier that was swept
+ *            the conversation, agent or task identifier that was swept
  * @param signingEnabled
  *            whether this deployment has a signing key at all; when false,
  *            every entry reports

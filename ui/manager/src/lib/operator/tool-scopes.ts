@@ -383,6 +383,12 @@ export const READ_ENDPOINTS: readonly string[] = [
   // nothing the agent read above does not. "Who changed this agent's prompt?" is
   // the question an admin asks first after a misbehaving deploy.
   "GET /auditstore/admin-actions",
+  // `GET /auditstore/document-library` (who opened, added or searched what in a
+  // team's document library) is deliberately not granted: unlike the actions
+  // above it records what people READ, so an operator holding it could be asked to
+  // follow a colleague. An administrator reads it over REST. Neither are
+  // `verify/admin-actions` and `verify/document-library`; the checkpoint
+  // verification below covers those records too.
   // Audit checkpoints (EDDI 6.8.0+, backend `IRestAuditCheckpoints`): whether
   // they are switched on, the newest one, the public checkpoint keys, and the
   // verification report ("is the ledger still what was signed?"). Counts,

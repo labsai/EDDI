@@ -19,6 +19,7 @@ import ai.labs.eddi.engine.memory.AttachmentContextExtractor.WithheldFiles;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.modules.llm.tools.TurnCounter;
+import ai.labs.eddi.utils.UnicodeText;
 import dev.langchain4j.agent.tool.P;
 import dev.langchain4j.agent.tool.Tool;
 import jakarta.enterprise.inject.Vetoed;
@@ -187,7 +188,7 @@ public class LibrarySaveTool {
         if (!name.isEmpty()) {
             List<ConversationListing.Entry> exact = listing.entries().stream().filter(e -> e.displayName().equals(name)).toList();
             if (exact.isEmpty()) {
-                exact = listing.entries().stream().filter(e -> e.displayName().equalsIgnoreCase(name)).toList();
+                exact = listing.entries().stream().filter(e -> UnicodeText.equalsIgnoreCase(e.displayName(), name)).toList();
             }
             Optional<String> clash = listing.nameNumberClash(name,
                     exact.stream().map(ConversationListing.Entry::rootRef).collect(Collectors.toSet()));

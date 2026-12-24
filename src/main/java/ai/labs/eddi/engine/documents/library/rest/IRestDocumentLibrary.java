@@ -79,7 +79,7 @@ public interface IRestDocumentLibrary {
     @Operation(operationId = "listLibraryDocuments", summary = "List the caller's library documents",
                description = "The caller's personal library, most recently opened first. `query` matches part of a title, name or "
                        + "file name, ignoring case; `scope` is `self` or `global`. Removed (hidden) documents are listed only with "
-                       + "`includeRemoved=true`. `limit` is clamped to `eddi.rest.listing.max-limit`; a negative `offset` reads as 0.")
+                       + "`includeRemoved=true`. `limit` is clamped to `eddi.rest.listing.max-limit`, and 0 or a negative one reads as the default of 50; a negative `offset` reads as 0.")
     @APIResponse(responseCode = "200", description = "A page of documents.",
                  content = @Content(schema = @Schema(implementation = LibraryDocumentPage.class)))
     @APIResponse(responseCode = "400", description = "An unknown scope.")

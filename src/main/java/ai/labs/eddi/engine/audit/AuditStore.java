@@ -68,6 +68,7 @@ public class AuditStore implements IAuditStore {
     private static final String F_DURATION_MS = "durationMs";
     private static final String F_INPUT = "input";
     private static final String F_OUTPUT = "output";
+    private static final String F_OUTPUT_DOCUMENT_ID = F_OUTPUT + ".documentId";
     private static final String F_LLM_DETAIL = "llmDetail";
     private static final String F_TOOL_CALLS = "toolCalls";
     private static final String F_ACTIONS = "actions";
@@ -118,8 +119,10 @@ public class AuditStore implements IAuditStore {
         collection.createIndex(Indexes.compoundIndex(Indexes.ascending(F_CONVERSATION_ID), Indexes.descending(F_SEQUENCE)));
         // The administrative-action listing selects one taskId (ai.labs.admin) among
         // every pipeline task's entries; without this it walks the timestamp index
-        // across the whole ledger.
-        collection.createIndex(Indexes.compoundIndex(Indexes.ascending(F_TASK_ID), Indexes.descending(F_TIMESTAMP)));
+        // across the whole ledger. _id is the tie-breaker of that listing's sort. The
+        // (taskId, timestamp) index of earlier releases has another name, so this one
+        // is built next to it; the old one stays and may be dropped by hand.
+        collection.createIndex(Indexes.compoundIndex(Indexes.ascending(F_TASK_ID), Indexes.descending(F_TIMESTAMP), Indexes.descending(F_ID)));
     }
 
     /**
@@ -222,11 +225,21 @@ public class AuditStore implements IAuditStore {
 
     @Override
     public List<AuditEntry> getEntriesByTask(String taskId, String userId, int skip, int limit) {
+        return getEntriesByTask(taskId, userId, null, skip, limit);
+    }
+
+    @Override
+    public List<AuditEntry> getEntriesByTask(String taskId, String userId, String documentId, int skip, int limit) {
         Document filter = new Document(F_TASK_ID, taskId);
         if (userId != null) {
             filter.append(F_USER_ID, userId);
         }
-        return query(filter, skip, limit);
+        if (documentId != null) {
+            filter.append(F_OUTPUT_DOCUMENT_ID, documentId);
+        }
+        // Timestamps are floored to milliseconds: without the unique tie-breaker a page
+        // boundary among equal ones could show a record on neither page, or on both.
+        return query(filter, new Document(F_TIMESTAMP, -1).append(F_ID, -1), skip, limit);
     }
 
     @Override

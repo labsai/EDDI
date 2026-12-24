@@ -23,6 +23,7 @@ import ai.labs.eddi.engine.documents.library.team.TeamLibrarySettingsService;
 import ai.labs.eddi.engine.documents.library.team.TeamSpace;
 import ai.labs.eddi.engine.hitl.tools.MandatoryApprovalAttribution;
 import ai.labs.eddi.engine.security.TurnOrigin;
+import ai.labs.eddi.utils.UnicodeText;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -436,7 +437,7 @@ public class DocumentLibraryService {
      */
     public Listing list(Caller caller, String query, Scope scopeOrNull, int maxShown) throws LibraryRefusal {
         requireNoA2aPeer(caller.conversationId(), NO_LIBRARY_FOR_PEERS);
-        String q = query == null ? "" : query.strip().toLowerCase(Locale.ROOT);
+        String q = query == null ? "" : UnicodeText.folded(query.strip());
         Scan scan = scan(caller);
         List<LibraryEntry> shown = new ArrayList<>();
         int matched = 0;
@@ -485,8 +486,7 @@ public class DocumentLibraryService {
             }
             throw notFound();
         }
-        for (EntryMatch matcher : List.<EntryMatch>of(e -> e.slug().equalsIgnoreCase(text), e -> text.equalsIgnoreCase(e.title()),
-                e -> text.equalsIgnoreCase(e.filename()))) {
+        for (EntryMatch matcher : matchersFor(text)) {
             List<LibraryEntry> matches = visible.stream().filter(matcher::matches).toList();
             if (matches.size() == 1) {
                 return matches.get(0);
@@ -504,6 +504,17 @@ public class DocumentLibraryService {
     @FunctionalInterface
     private interface EntryMatch {
         boolean matches(LibraryEntry entry);
+    }
+
+    /**
+     * What an unqualified name can mean, the most exact reading first: titles that
+     * differ only in case, or in how an accent is written, stay apart for whoever
+     * types one of them as it is.
+     */
+    private static List<EntryMatch> matchersFor(String text) {
+        return List.of(e -> e.slug().equalsIgnoreCase(text),
+                e -> text.equals(e.title()), e -> text.equalsIgnoreCase(e.title()), e -> UnicodeText.equalsIgnoreCase(text, e.title()),
+                e -> text.equals(e.filename()), e -> text.equalsIgnoreCase(e.filename()), e -> UnicodeText.equalsIgnoreCase(text, e.filename()));
     }
 
     // ------------------------------------------------------------------ save
@@ -835,7 +846,7 @@ public class DocumentLibraryService {
     private Listing listTeam(String conversationId, TeamSpace team, String query, int maxShown) throws LibraryRefusal {
         requireNoA2aPeer(conversationId, NO_LIBRARY_FOR_PEERS);
         requireTeam(team);
-        String q = query == null ? "" : query.strip().toLowerCase(Locale.ROOT);
+        String q = query == null ? "" : UnicodeText.folded(query.strip());
         Scan scan = scan(team.ownerKey(), null, conversationId);
         List<LibraryEntry> shown = new ArrayList<>();
         int matched = 0;
@@ -886,8 +897,7 @@ public class DocumentLibraryService {
             String slug = parsed.get().slug();
             return visible.stream().filter(e -> e.slug().equals(slug)).findFirst().orElseThrow(this::teamNotFound);
         }
-        for (EntryMatch matcher : List.<EntryMatch>of(e -> e.slug().equalsIgnoreCase(text), e -> text.equalsIgnoreCase(e.title()),
-                e -> text.equalsIgnoreCase(e.filename()))) {
+        for (EntryMatch matcher : matchersFor(text)) {
             List<LibraryEntry> matches = visible.stream().filter(matcher::matches).toList();
             if (matches.size() == 1) {
                 return matches.get(0);
@@ -1070,8 +1080,8 @@ public class DocumentLibraryService {
         return new Scan(List.copyOf(unique.values()), true);
     }
 
-    private static boolean contains(String haystack, String lowerNeedle) {
-        return haystack != null && haystack.toLowerCase(Locale.ROOT).contains(lowerNeedle);
+    private static boolean contains(String haystack, String foldedNeedle) {
+        return haystack != null && UnicodeText.folded(haystack).contains(foldedNeedle);
     }
 
     /**

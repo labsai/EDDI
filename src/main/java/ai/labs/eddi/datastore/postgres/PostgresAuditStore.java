@@ -524,18 +524,25 @@ public class PostgresAuditStore implements IAuditStore {
 
     @Override
     public List<AuditEntry> getEntriesByTask(String taskId, String userId, int skip, int limit) {
+        return getEntriesByTask(taskId, userId, null, skip, limit);
+    }
+
+    @Override
+    public List<AuditEntry> getEntriesByTask(String taskId, String userId, String documentId, int skip, int limit) {
         ensureSchema();
-        if (userId == null) {
-            String sql = "SELECT " + SELECT_ALL + " FROM audit_ledger WHERE task_id = ? ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?";
-            return queryEntries(sql, taskId, limit, skip);
-        }
-        String sql = "SELECT " + SELECT_ALL
-                + " FROM audit_ledger WHERE task_id = ? AND user_id = ? ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?";
+        String sql = "SELECT " + SELECT_ALL + " FROM audit_ledger WHERE task_id = ?" + (userId == null ? "" : " AND user_id = ?")
+                + (documentId == null ? "" : " AND data->'output'->>'documentId' = ?") + " ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?";
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
-            ps.setString(1, taskId);
-            ps.setString(2, userId);
-            ps.setInt(3, limit);
-            ps.setInt(4, skip);
+            int i = 1;
+            ps.setString(i++, taskId);
+            if (userId != null) {
+                ps.setString(i++, userId);
+            }
+            if (documentId != null) {
+                ps.setString(i++, documentId);
+            }
+            ps.setInt(i++, limit);
+            ps.setInt(i, skip);
             return readEntries(ps);
         } catch (SQLException | IOException e) {
             throw new RuntimeException("Failed to query audit entries by task", e);

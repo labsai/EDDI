@@ -615,10 +615,12 @@ class ToolLoopResumer {
             // failed closed on every cross-user approval.
             String changed = CALLER_CONTEXT.callAsApprover(() -> requestChangedSinceApproval(c, amended, setup.toolRequestResolvers()));
             if (changed != null) {
-                auditRequestChanged(memory, c, changed);
-                currentMessages.add(ToolExecutionResultMessage.from(rebuiltRequest(c),
-                        "{\"status\":\"NOT_EXECUTED\",\"reason\":\"the request changed after it was approved\"}"));
-                trace.add(Map.of("type", "hitl_request_changed", "tool", c.getToolName(), "callId", c.getCallId(), "detail", changed));
+                String known = CALLER_CONTEXT.callAsApprover(() -> knownRefusalReason(c, setup.toolRequestResolvers()));
+                String detail = known != null ? known : changed;
+                auditRequestChanged(memory, c, detail);
+                currentMessages.add(ToolExecutionResultMessage.from(rebuiltRequest(c), toJson(Map.of("status", "NOT_EXECUTED", "reason",
+                        known != null ? known : "the request changed after it was approved"))));
+                trace.add(Map.of("type", "hitl_request_changed", "tool", c.getToolName(), "callId", c.getCallId(), "detail", detail));
                 emitToolResult(memory, task, toolCanonicalNames, c, ToolLoopRunner.TOOL_STATUS_NOT_EXECUTED);
                 continue;
             }
@@ -1109,6 +1111,24 @@ class ToolLoopResumer {
             LOGGER.warnf("Could not re-resolve the request for approved tool '%s' (%s); refusing to execute it.", sanitize(c.getToolName()),
                     e.getClass().getSimpleName());
             return "the request could not be re-resolved before execution";
+        }
+    }
+
+    /**
+     * Why a call {@link #requestChangedSinceApproval} refused cannot run, when its
+     * source knows; {@code null} otherwise. It explains the refusal and never lifts
+     * it.
+     */
+    private static String knownRefusalReason(PendingToolCallBatch.PendingToolCall c, Map<String, ToolRequestResolver> resolvers) {
+        var resolver = resolvers.get(c.getToolName());
+        if (resolver == null) {
+            return null;
+        }
+        try {
+            return resolver.refusalReason(rebuiltRequest(c));
+        } catch (RuntimeException e) {
+            LOGGER.debugf("No reason for the refusal of approved tool '%s': %s", sanitize(c.getToolName()), e.getClass().getSimpleName());
+            return null;
         }
     }
 

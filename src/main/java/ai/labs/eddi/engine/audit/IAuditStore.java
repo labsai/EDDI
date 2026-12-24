@@ -164,6 +164,24 @@ public interface IAuditStore {
         throw new UnsupportedOperationException(getClass().getSimpleName() + " cannot list entries by task");
     }
 
+    /**
+     * {@link #getEntriesByTask(String, String, int, int)}, narrowed to the entries
+     * whose {@code output.documentId} is {@code documentId}: the team-library
+     * records of one document. The store selects before it pages. The task index
+     * already narrows the read to that task's own entries, so there is no index of
+     * its own for the document.
+     *
+     * @param documentId
+     *            the document digest a record carries, or null for all
+     * @return list of audit entries, newest first
+     */
+    default List<AuditEntry> getEntriesByTask(String taskId, String userId, String documentId, int skip, int limit) {
+        if (documentId == null) {
+            return getEntriesByTask(taskId, userId, skip, limit);
+        }
+        throw new UnsupportedOperationException(getClass().getSimpleName() + " cannot list entries by document");
+    }
+
     // === GDPR ===
 
     /**
