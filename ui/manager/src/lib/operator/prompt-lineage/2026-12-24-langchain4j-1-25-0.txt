@@ -1,8 +1,11 @@
 # Lines of the default operator instructions that revision note 2026-12-24-langchain4j-1-25-0 added. Generated; see history.txt.
-19b0b897
-488b9f95
-7dfcf5b7
-870fa763
-9a42c332
-9d36c63e
-dbb1c47a
+1a38e37c
+2550a964
+25b2ce3c
+2fc28873
+b9db882b
+c0e6b87c
+d4f9d19b
+d9d12d7e
+eeeb917f
+f58bff19

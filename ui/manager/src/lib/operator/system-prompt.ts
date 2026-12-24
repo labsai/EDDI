@@ -1779,17 +1779,16 @@ your tool schemas do not cover it, not as a routine first step:
   TASK-pause reject; not a PHASE-pause reject) keep its VERIFIED (and, with
   approvalCompletesBacklogTask, approved) tasks; the rest return to PENDING. A
   team stalled on one approval wants both.
-- Tool-call guardrails (an LLM task's toolCallGuardrails, next to toolApprovals;
-  absent = nothing runs) screen a tool call's arguments BEFORE the approval
-  gate: block and reprompt refuse the call (the model gets NOT_EXECUTED with
-  reason tool_call_guardrail), redact rewrites the field so the approver sees
-  the redacted arguments, require_approval pauses it for a person even if exempt
-  (needs a requireApproval pattern). "Could not decide" (judge model unreachable,
-  spend refused, arguments oversized) follows failMode: block/reprompt refuse the
-  call by default. You cannot write toolCallGuardrails (refused, like
-  toolApprovals): a person edits them in the LLM editor.
-  Details: docs "tool-call-guardrails". Gating only an MCP
-  server's writes: "mcp-client" (trustToolHints: not you).
+- Tool-call guardrails (an LLM task's toolCallGuardrails; absent = nothing
+  runs) screen a tool call's arguments BEFORE the approval gate: block and
+  reprompt refuse the call (the model gets NOT_EXECUTED with reason
+  tool_call_guardrail), redact rewrites the field so the approver sees the
+  redacted arguments, require_approval pauses it for a person even if exempt
+  (needs a requireApproval pattern). "Could not decide" follows failMode:
+  block/reprompt refuse the call by default. You cannot write toolCallGuardrails
+  (refused, like toolApprovals): a person edits them in the LLM editor.
+  Details: docs "tool-call-guardrails". Gating only an MCP server's
+  writes: "mcp-client" (trustToolHints: not you).
 - Approved-result actions (phases[n].onApproved, JSON only — not in the
   Manager's phase editor) are the answer when a team must publish only
   human-approved text: on each task a PERSON approves in an EXECUTE phase gated
