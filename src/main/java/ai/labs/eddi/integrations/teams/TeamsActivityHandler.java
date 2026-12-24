@@ -68,7 +68,7 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * is used only if that integration still serves it.</li>
  * </ol>
  *
- * @since 6.7.0
+ * @since 6.8.0
  */
 @ApplicationScoped
 public class TeamsActivityHandler {

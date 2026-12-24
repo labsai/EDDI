@@ -1,11 +1,15 @@
 import { useTranslation } from "react-i18next";
+import { Users } from "lucide-react";
 import { cn } from "@eddi/ui";
 import { ArtifactsPanel } from "./artifacts-panel";
+import { MemberShareList } from "./member-share-list";
 import { NegotiationLedger } from "./negotiation-ledger";
+import { mergeHandoffs, TeamHandoffList } from "./team-handoff-list";
 import type {
   ArtifactUpdatedPayload,
   GroupConversation,
   RetroRecordedPayload,
+  TeamHandoffPayload,
 } from "@eddi/core/groups";
 
 interface DiscussionInsightsProps {
@@ -21,6 +25,8 @@ interface DiscussionInsightsProps {
   retroRecorded?: RetroRecordedPayload[];
   /** `artifact_updated` events seen on a live stream (I17). Live-only, metadata only. */
   artifactUpdates?: ArtifactUpdatedPayload[];
+  /** `team_handoff` events seen on a live stream; merged with the persisted `handoffState.filed`. */
+  teamHandoffs?: TeamHandoffPayload[];
   className?: string;
 }
 
@@ -43,6 +49,7 @@ export function DiscussionInsights({
   conversation,
   retroRecorded,
   artifactUpdates,
+  teamHandoffs,
   className,
 }: DiscussionInsightsProps) {
   const { t } = useTranslation();
@@ -52,6 +59,9 @@ export function DiscussionInsights({
   const summaryUpTo = conversation?.summaryUpToIndex ?? 0;
   const retros = retroRecorded ?? [];
   const updates = artifactUpdates ?? [];
+  const handoffs = mergeHandoffs(conversation?.handoffState?.filed ?? [], teamHandoffs ?? []);
+  const delegated = conversation?.delegated === true;
+  const hasShares = (conversation?.memberShares?.length ?? 0) > 0;
 
   const hasNegotiation =
     !!negotiation &&
@@ -62,6 +72,9 @@ export function DiscussionInsights({
     !hasNegotiation &&
     summaryUpTo <= 0 &&
     retros.length === 0 &&
+    handoffs.length === 0 &&
+    !delegated &&
+    !hasShares &&
     updates.length === 0
   ) {
     return null;
@@ -69,6 +82,21 @@ export function DiscussionInsights({
 
   return (
     <div className={cn("space-y-3", className)} data-testid="discussion-insights">
+      {/* Started by another team's member (delegate_to_group). The backend records
+          only that, not which team. */}
+      {delegated && (
+        <p
+          className="flex items-start gap-2 rounded-lg border border-border bg-secondary/20 p-2.5 text-xs text-muted-foreground"
+          data-testid="delegated-discussion"
+        >
+          <Users className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          {t("groups.delegatedNotice", "A member of another team started this discussion. Its answer goes back to that member.")}
+        </p>
+      )}
+
+      <TeamHandoffList handoffs={handoffs} />
+      {conversation && <MemberShareList conversation={conversation} />}
+
       {/* Shared artifacts (I17) — persisted, and only ever populated by the
           single-conversation GET, never the list/stream responses. */}
       {artifacts.length > 0 && <ArtifactsPanel artifacts={artifacts} />}

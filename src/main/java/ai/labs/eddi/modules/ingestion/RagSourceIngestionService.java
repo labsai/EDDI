@@ -1069,8 +1069,9 @@ public class RagSourceIngestionService {
      * unscheduled or gone. For a source that reads with a connection's account (a
      * Drive service account), that is unattended reading nobody can see in the
      * configuration. So the newest version gets a veto: it can stop the fire, never
-     * widen it, and an old schedule whose source is still enabled and scheduled
-     * runs as before.
+     * widen what it reads. An old schedule whose source is still enabled and
+     * scheduled, and reads media the same way, runs under the newest version's
+     * ceilings ({@link #adoptBudgetCeilings}).
      *
      * @return the reason to skip, or {@code null} to run. When the newest version
      *         cannot be read, only a schedule of the current version runs: an older
@@ -1174,7 +1175,8 @@ public class RagSourceIngestionService {
 
     /**
      * Makes a fire of a stale schedule spend under the newest version's ceilings.
-     * Skipping the fire instead would delay the deletions only its listing finds.
+     * Skipping the fire instead would delay the deletions only its listing finds;
+     * that is accepted only where running would do harm ({@link #stoppedSince}).
      * The prices are the higher of the two versions': the fire embeds with the
      * scheduled version's models, which the newest price may not be for, and a cost
      * must not be understated. A Drive source takes the lower file limit of the

@@ -277,7 +277,7 @@ Applies only if you run more than one node.
   refuses to start without a key. Without a key only a WARN is logged. During a rolling upgrade
   keep `required=false` until every node carries the key. With a key, a node never forgets a nonce
   before its message expires; one that already remembers `eddi.cluster.signing.max-remembered-nonces`
-  (500,000) refuses further signed messages instead (`reason="nonce_capacity"`).
+  (500,000 unless the event retention is longer than an hour) refuses further signed messages instead (`reason="nonce_capacity"`).
 - **Webhook de-duplication fails closed** (`503`) while NATS is unreachable, under
   `eddi.cluster.degraded.nonces=reject` (the default).
 - **Duplicate node ids are detected.** A twin stops announcing, and the new `cluster-node-identity`

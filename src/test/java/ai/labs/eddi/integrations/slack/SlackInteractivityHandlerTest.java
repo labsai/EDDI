@@ -390,6 +390,17 @@ class SlackInteractivityHandlerTest {
     }
 
     @Test
+    void groupLostEmailGate_cardSaysSo() throws Exception {
+        bindIntegration(integrationWith(INT_NAME, "U_APPROVER", "s"));
+        doThrow(new IGroupConversationService.GroupEmailGateLostException())
+                .when(groupConversationService).resumeDiscussion(eq("gc-7"), any(), isNull());
+
+        handler.handlePayload(approvePayload("U_APPROVER", value(SlackHitlSupport.GROUP_VALUE_PREFIX + "gc-7")));
+
+        verify(slackApi).updateMessage(anyString(), eq("C_APPROVAL"), anyString(), contains("lost its approval gate"), any());
+    }
+
+    @Test
     void groupPlanChanged_cardSaysSo() throws Exception {
         bindIntegration(integrationWith(INT_NAME, "U_APPROVER", "s"));
         doThrow(new IGroupConversationService.GroupPlanMismatchException("plan changed"))

@@ -21,6 +21,7 @@ import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import org.eclipse.microprofile.openapi.annotations.Operation;
 import org.eclipse.microprofile.openapi.annotations.parameters.Parameter;
+import org.eclipse.microprofile.openapi.annotations.responses.APIResponse;
 import org.eclipse.microprofile.openapi.annotations.tags.Tag;
 
 import java.util.List;
@@ -45,6 +46,7 @@ public interface IRestChannelIntegrationStore extends IRestVersionInfo {
     @Path("/descriptors")
     @Produces(MediaType.APPLICATION_JSON)
     @Operation(description = "Read list of channel integration descriptors.")
+    @APIResponse(responseCode = "200", description = "List of channel integration descriptors")
     List<DocumentDescriptor> readChannelDescriptors(
                                                     @QueryParam("filter")
                                                     @DefaultValue("") String filter,
@@ -57,6 +59,8 @@ public interface IRestChannelIntegrationStore extends IRestVersionInfo {
     @Path("/{id}")
     @Produces(MediaType.APPLICATION_JSON)
     @Operation(description = "Read channel integration configuration.")
+    @APIResponse(responseCode = "200", description = "Channel integration configuration retrieved")
+    @APIResponse(responseCode = "404", description = "Channel integration configuration not found")
     ChannelIntegrationConfiguration readChannel(
                                                 @PathParam("id") String id,
                                                 @Parameter(name = "version", required = true, example = "1")

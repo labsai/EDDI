@@ -97,11 +97,9 @@
       "artifactsHint": "チームのメンバーがツールで作成します。サーバーに残っているすべてのバージョンを読めます。"
     },
     "thread": {
-      "fileTooLarge": "ファイルは20MB以下にしてください",
       "fileTypeNotAllowed": "このファイルタイプはサポートされていません",
       "attachmentLimit": "メッセージあたり最大{{max}}件の添付",
       "notForwarded": "ファイルは保存されましたがモデルに送信するには大きすぎます",
-      "uploadFailed": "アップロード失敗：{{error}}",
       "noResponse": "応答なし",
       "attachFile": "ファイルを添付",
       "emptySubtitle": "メッセージを送信して {{name}} とのチャットを開始します。",
@@ -110,7 +108,6 @@
       "fromSession": "{{boardName}} セッションより",
       "placeholder": "メッセージを入力…",
       "questionLabel": "質問",
-      "removeAttachment": "添付を削除",
       "responseLabel": "回答",
       "send": "送信",
       "sendError": "申し訳ありません。エラーが発生しました。もう一度お試しください。",
