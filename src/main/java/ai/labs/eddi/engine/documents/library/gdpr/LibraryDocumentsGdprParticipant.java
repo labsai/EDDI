@@ -113,9 +113,9 @@ public class LibraryDocumentsGdprParticipant implements IGdprParticipant, UserEr
         }
         // One more than the cap, to know whether the cap cut anything off.
         List<LibraryEntry> held = new ArrayList<>();
-        // Advanced by what came back: the store may clamp a page below PAGE.
+        // The store may clamp a page below PAGE, so only an empty one is the end.
         while (held.size() <= MAX_EXPORTED_DOCUMENTS) {
-            List<LibraryEntry> page = store.listByOwner(ownerKey, null, true, held.size(), PAGE);
+            List<LibraryEntry> page = store.pageOfLibrary(ownerKey, held.isEmpty() ? null : held.getLast().storageRef(), PAGE);
             if (page.isEmpty()) {
                 break;
             }

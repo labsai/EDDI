@@ -28,6 +28,7 @@ import ai.labs.eddi.engine.documents.search.LexicalDocumentSearch;
 import ai.labs.eddi.engine.documents.search.SemanticDocumentSearch;
 import ai.labs.eddi.engine.documents.job.DocumentProcessing.Status;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
+import ai.labs.eddi.engine.memory.AttachmentListings;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor.WithheldFiles;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.IConversationMemory.IWritableConversationStep;
@@ -63,6 +64,7 @@ import java.util.function.BooleanSupplier;
 import java.util.function.IntFunction;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 /**
  * The document tools of one turn: {@code describeDocument} shows a PDF's
@@ -1129,11 +1131,13 @@ public class DocumentTools {
 
     /**
      * The PDF {@code file} names in the conversation's listing: an exact display
-     * name, then a unique case-insensitive one, then a 1-based listing number. A
-     * recorded part names its root. A part suffix ({@code report.pdf#u3}) is kept
-     * for {@code readDocumentUnit}. Anything else is "not found" — the same answer
-     * whether the file exists elsewhere or nowhere. While the store cannot say
-     * which files are withheld, every name is refused with a request to try again.
+     * name, then a unique case-insensitive one, then a number of the conversation's
+     * numbering ({@link AttachmentListings}); a text that names one file and
+     * numbers another picks neither. A recorded part names its root. A part suffix
+     * ({@code report.pdf#u3}) is kept for {@code readDocumentUnit}. Anything else
+     * is "not found" — the same answer whether the file exists elsewhere or
+     * nowhere. While the store cannot say which files are withheld, every name is
+     * refused with a request to try again.
      */
     Lookup lookup(String file) {
         WithheldFiles withheld = AttachmentContextExtractor.withheldFiles(memory, store);
@@ -1142,8 +1146,7 @@ public class DocumentTools {
             // it: none is read.
             return new Lookup(null, null, ReadAttachmentTool.WITHHELD_UNKNOWN);
         }
-        ConversationListing listing = ConversationListing.of(memory.getConversationId(), store, withheld.refs(),
-                AttachmentContextExtractor.recordedDerived(memory));
+        ConversationListing listing = AttachmentListings.current(memory, store, withheld.refs());
         List<String> names = listing.displayNames();
         SelectorText.Parsed parsed = SelectorText.parse(file, names);
         String name = parsed.name();
@@ -1153,20 +1156,27 @@ public class DocumentTools {
             if (exact.isEmpty()) {
                 exact = listing.entries().stream().filter(e -> e.displayName().equalsIgnoreCase(name)).toList();
             }
+            Optional<String> clash = listing.nameNumberClash(name,
+                    exact.stream().map(ConversationListing.Entry::rootRef).collect(Collectors.toSet()));
+            if (clash.isPresent()) {
+                return new Lookup(null, null, "No file was picked: " + clash.get());
+            }
             if (exact.stream().map(ConversationListing.Entry::rootRef).distinct().count() > 1) {
-                List<String> numbers = new ArrayList<>();
-                for (int i = 0; i < listing.entries().size(); i++) {
-                    if (exact.contains(listing.entries().get(i))) {
-                        numbers.add(String.valueOf(i + 1));
-                    }
-                }
-                return new Lookup(null, null, "'" + echo(file) + "' is ambiguous: " + exact.size()
-                        + " files have this name; name one by its number (" + String.join(", ", numbers) + ") from listAttachments.");
+                List<Integer> numbers = listing.numbersOf(exact);
+                return new Lookup(null, null, "'" + echo(file) + "' is ambiguous: " + exact.size() + " files have this name; "
+                        + (numbers.isEmpty()
+                                ? "call listAttachments and name one by its number."
+                                : "name one by its number (" + numbers.stream().map(String::valueOf).collect(Collectors.joining(", "))
+                                        + ") from listAttachments."));
             }
             if (!exact.isEmpty()) {
                 entry = Optional.of(exact.get(0));
             } else {
-                entry = number(name, listing);
+                ConversationListing.Numbered numbered = listing.byNumber(name).orElse(null);
+                if (numbered != null && numbered.entry() == null) {
+                    return new Lookup(null, null, "No file was picked: " + numbered.gone());
+                }
+                entry = Optional.ofNullable(numbered).map(ConversationListing.Numbered::entry);
             }
         }
         if (entry.isEmpty()) {
@@ -1198,14 +1208,6 @@ public class DocumentTools {
                     : s.pages() != null ? "p" + s.pages() : null;
         }
         return new Lookup(root, partText, null);
-    }
-
-    private static Optional<ConversationListing.Entry> number(String name, ConversationListing listing) {
-        if (name.length() > 9 || !name.chars().allMatch(Character::isDigit)) {
-            return Optional.empty();
-        }
-        int n = Integer.parseInt(name);
-        return n >= 1 && n <= listing.entries().size() ? Optional.of(listing.entries().get(n - 1)) : Optional.empty();
     }
 
     /**

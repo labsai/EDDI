@@ -14,6 +14,7 @@ import ai.labs.eddi.engine.documents.library.DocumentLibraryService.LibraryRefus
 import ai.labs.eddi.engine.documents.library.DocumentLibraryService.Reason;
 import ai.labs.eddi.engine.documents.library.DocumentLibraryService.Scope;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
+import ai.labs.eddi.engine.memory.AttachmentListings;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor.WithheldFiles;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.security.TurnOrigin;
@@ -22,7 +23,6 @@ import dev.langchain4j.agent.tool.P;
 import dev.langchain4j.agent.tool.Tool;
 import jakarta.enterprise.inject.Vetoed;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -142,8 +142,7 @@ public class LibrarySaveTool {
                     .getMessage();
         }
         Set<String> withheld = withheldFiles.refs();
-        ConversationListing listing = ConversationListing.of(memory.getConversationId(), store, withheld,
-                AttachmentContextExtractor.recordedDerived(memory));
+        ConversationListing listing = AttachmentListings.current(memory, store, withheld);
         Lookup lookup = lookup(library, file, listing, "Not saved");
         if (lookup.refusal() != null) {
             return lookup.refusal();
@@ -177,9 +176,10 @@ public class LibrarySaveTool {
 
     /**
      * The file {@code file} names in the listing: an exact display name, then a
-     * unique case-insensitive one, then a 1-based listing number. A part or a
-     * recorded view names its root file. Anything else is "not found" — the same
-     * answer whether the file exists elsewhere or nowhere.
+     * unique case-insensitive one, then a number of the listing's numbering (a text
+     * that names one file and numbers another picks neither). A part or a recorded
+     * view names its root file. Anything else is "not found" — the same answer
+     * whether the file exists elsewhere or nowhere.
      */
     public static Lookup lookup(DocumentLibraryService library, String file, ConversationListing listing, String refusedPrefix) {
         String name = SelectorText.parse(file, listing.displayNames()).name();
@@ -189,17 +189,31 @@ public class LibrarySaveTool {
             if (exact.isEmpty()) {
                 exact = listing.entries().stream().filter(e -> e.displayName().equalsIgnoreCase(name)).toList();
             }
-            if (exact.stream().map(ConversationListing.Entry::rootRef).distinct().count() > 1) {
-                List<String> numbers = new ArrayList<>();
-                for (int i = 0; i < listing.entries().size(); i++) {
-                    if (exact.contains(listing.entries().get(i))) {
-                        numbers.add(String.valueOf(i + 1));
-                    }
-                }
-                return new Lookup(null, refusedPrefix + ": '" + LibraryTools.echo(file) + "' is ambiguous; " + exact.size()
-                        + " files have this name. Name one by its number (" + String.join(", ", numbers) + ").");
+            Optional<String> clash = listing.nameNumberClash(name,
+                    exact.stream().map(ConversationListing.Entry::rootRef).collect(Collectors.toSet()));
+            if (clash.isPresent()) {
+                return new Lookup(null, refusedPrefix + ": " + clash.get());
             }
-            entry = !exact.isEmpty() ? Optional.of(exact.get(0)) : number(name, listing);
+            if (exact.stream().map(ConversationListing.Entry::rootRef).distinct().count() > 1) {
+                List<Integer> numbers = listing.numbersOf(exact);
+                return new Lookup(null, refusedPrefix + ": '" + LibraryTools.echo(file) + "' is ambiguous; " + exact.size()
+                        + " files have this name. "
+                        + (numbers.isEmpty()
+                                ? "Call listAttachments and name one by its number."
+                                : "Name one by its number (" + numbers.stream().map(String::valueOf).collect(Collectors.joining(", ")) + ")."));
+            }
+            if (!exact.isEmpty()) {
+                entry = Optional.of(exact.get(0));
+            } else {
+                ConversationListing.Numbered numbered = listing.byNumber(name).orElse(null);
+                if (numbered != null && numbered.entry() == null) {
+                    if (library != null) {
+                        library.countRefusal(Reason.NOT_FOUND);
+                    }
+                    return new Lookup(null, refusedPrefix + ": " + numbered.gone());
+                }
+                entry = Optional.ofNullable(numbered).map(ConversationListing.Numbered::entry);
+            }
         }
         Optional<ConversationListing.Entry> root = entry
                 .flatMap(found -> found.derived() ? listing.entryForRoot(found.rootRef()) : Optional.of(found));
@@ -211,13 +225,5 @@ public class LibrarySaveTool {
                     + "Call listAttachments to see what is available.");
         }
         return new Lookup(root.get(), null);
-    }
-
-    private static Optional<ConversationListing.Entry> number(String name, ConversationListing listing) {
-        if (name.length() > 9 || !name.chars().allMatch(Character::isDigit)) {
-            return Optional.empty();
-        }
-        int n = Integer.parseInt(name);
-        return n >= 1 && n <= listing.entries().size() ? Optional.of(listing.entries().get(n - 1)) : Optional.empty();
     }
 }

@@ -249,6 +249,24 @@ class RestConversationStoreTest {
         }
 
         @Test
+        @DisplayName("leaves the file numbering out, from the steps and the redo cache, for a caller with VIEW too")
+        void leavesFileNumberingOut() throws Exception {
+            var snapshot = snapshotWithCompiledPrompt();
+            snapshot.getRedoCache().push(snapshotWithCompiledPrompt().getConversationSteps().getFirst());
+            for (var step : List.of(snapshot.getConversationSteps().getFirst(), snapshot.getRedoCache().peek())) {
+                step.getWorkflows().getFirst().getLifecycleTasks().add(new ConversationMemorySnapshot.ResultSnapshot(
+                        "attachments:numbering", List.of("digest-1"), List.of(), new Date(), null, false));
+            }
+            when(conversationMemoryStore.loadConversationMemorySnapshot("conv-1")).thenReturn(snapshot);
+            when(resourceAccessGuard.hasAccess("agent-1", AccessLevel.VIEW)).thenReturn(true);
+
+            String raw = JsonMapperParityTest.restMapper().writeValueAsString(restConversationStore.readRawConversationLog("conv-1"));
+
+            assertFalse(raw.contains("attachments:numbering") || raw.contains("digest-1"), raw);
+            assertTrue(raw.contains("audit:compiled_prompt"), raw);
+        }
+
+        @Test
         @DisplayName("keeps the compiled system prompt for a caller with VIEW on the agent")
         void keepsCompiledPromptWithView() throws Exception {
             when(conversationMemoryStore.loadConversationMemorySnapshot("conv-1")).thenReturn(snapshotWithCompiledPrompt());
