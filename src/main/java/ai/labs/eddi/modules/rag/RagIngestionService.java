@@ -5,7 +5,10 @@
 package ai.labs.eddi.modules.rag;
 
 import ai.labs.eddi.configs.rag.model.KnowledgeBaseStorage;
+import ai.labs.eddi.configs.rag.IRagStore;
+import ai.labs.eddi.configs.rag.model.KnowledgeBaseAudience;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
+import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.configs.rag.model.VectorSpace;
 import ai.labs.eddi.engine.caching.ICache;
 import ai.labs.eddi.engine.caching.ICacheFactory;
@@ -42,6 +45,7 @@ import dev.langchain4j.store.embedding.filter.Filter;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
@@ -153,6 +157,10 @@ public class RagIngestionService {
      */
     @Inject
     VectorSpaceGuard vectorSpaceGuard;
+
+    /** Tells whether one person's knowledge base still exists after a write. */
+    @Inject
+    Instance<IRagStore> ragStore;
 
     /**
      * Redacts a failed ingestion for the server log; the status a caller reads is a
@@ -447,6 +455,33 @@ public class RagIngestionService {
             if (vectorSpaceGuard != null) {
                 verifyAfterWrite(store, segments);
             }
+            requireStillOwned(store, segments);
+        }
+
+        /**
+         * One person's knowledge base may have been deleted, erased or moved while the
+         * provider answered. Its vectors were removed then, and these came after: they
+         * are taken out again.
+         */
+        private void requireStillOwned(EmbeddingStore<TextSegment> store, List<TextSegment> segments) {
+            if (!KnowledgeBaseAudience.isOwnerOnly(ragConfig) || ragStore == null || !ragStore.isResolvable()) {
+                return;
+            }
+            try {
+                RagConfiguration now = ragStore.get().read(ragConfigId, ragStore.get().getCurrentResourceId(ragConfigId).getVersion());
+                if (Objects.equals(now.getOwner(), ragConfig.getOwner()) && Objects.equals(KnowledgeBaseStorage.locationKey(ragConfigId, now),
+                        KnowledgeBaseStorage.locationKey(ragConfigId, ragConfig))) {
+                    return;
+                }
+            } catch (IResourceStore.ResourceNotFoundException e) {
+                LOGGER.debugf("Knowledge base %s was deleted during an ingestion", sanitize(ragConfigId));
+            } catch (IResourceStore.ResourceStoreException e) {
+                LOGGER.warnf("Knowledge base %s could not be read after an ingestion; its chunks are removed again", sanitize(ragConfigId));
+            }
+            Metadata tags = segments.get(0).metadata();
+            store.removeAll(metadataKey(METADATA_KB_ID).isEqualTo(tags.getString(METADATA_KB_ID))
+                    .and(metadataKey(METADATA_INGESTION_ID).isEqualTo(tags.getString(METADATA_INGESTION_ID))));
+            throw new IllegalStateException("The knowledge base was deleted or moved while this document was being ingested");
         }
 
         /**

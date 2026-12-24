@@ -1196,7 +1196,9 @@
     "switchToLatest": "Zur neuesten wechseln",
     "mcpServerUrlHint": "Die Adresse des MCP-Servers, beginnend mit http:// oder https://. Ohne sie kann keine MCP-Konfiguration angelegt werden.",
     "oldVersionReadOnly": "Eine ältere Version kann nicht geändert werden: Wechseln Sie zur neuesten, um zu bearbeiten.",
-    "newerVersionWhileEditing": "Inzwischen wurde eine neuere Version gespeichert, daher können diese Änderungen nicht darüber gespeichert werden: Verwerfen Sie sie, um zur neuesten zu wechseln."
+    "newerVersionWhileEditing": "Inzwischen wurde eine neuere Version gespeichert, daher können diese Änderungen nicht darüber gespeichert werden: Verwerfen Sie sie, um zur neuesten zu wechseln.",
+    "ragOwnerOnly": "Nur ich bekomme Antworten daraus",
+    "ragOwnerOnlyHint": "Nötig, um das eigene OneDrive zu lesen. Das lässt sich später nicht ändern."
   },
   "changeHistory": {
     "title": "Änderungsverlauf",
@@ -2982,7 +2984,8 @@
         "more": "Weitere Ordner anzeigen",
         "expand": "Unterordner von {{folder}} anzeigen",
         "included": "Gelesen",
-        "isExcluded": "Ausgelassen"
+        "isExcluded": "Ausgelassen",
+        "pathHint": "Ein Pfad beginnt im Stammordner, mit einem Ordnernamen je Ebene. Bei einem ausgelassenen Ordner werden alle Unterordner übersprungen, auch innerhalb eines gelesenen Ordners."
       },
       "driveFormats": "Formate",
       "driveFormatsHint": "Durch Kommas getrennt. Leer liest alle: {{formats}}",
@@ -3069,7 +3072,10 @@
       "resetCursorDone": "Der nächste Lauf listet die Bibliothek erneut. Eine inzwischen gelöschte Datei wird erst entfernt, wenn ein Lauf die ganze Bibliothek in einem Durchgang gelistet hat und die Datei so viele Läufe gefehlt hat, wie eingestellt ist.",
       "resetCursorTitle": "Beim nächsten Lauf die ganze Bibliothek lesen?",
       "resetCursorDescription": "Läufe lesen normalerweise nur Änderungen. Nutzen Sie dies, wenn der Änderungsfeed etwas verpasst haben könnte: Der nächste Lauf liest jede Datei erneut und bettet nur Geändertes neu ein. Eine gelöschte Datei wird erst entfernt, wenn ein Lauf die ganze Bibliothek in einem Durchgang gelistet hat (ein am Dateilimit gestoppter Lauf hat das nicht) und die Datei so viele Läufe gefehlt hat, wie eingestellt ist.",
-      "resetCursorConfirm": "Zurücksetzen"
+      "resetCursorConfirm": "Zurücksetzen",
+      "ownDrive": "Mein OneDrive",
+      "ownDriveHint": "Das eigene OneDrive statt einer SharePoint-Bibliothek lesen",
+      "ownDriveConnectionHint": "Eine benutzerbezogene Verbindung mit Files.Read, mit der Sie Ihr Konto verknüpft haben"
     },
     "media": {
       "title": "Medien",
@@ -3295,7 +3301,8 @@
     "reembedProvider": "den Embedding-Anbieter",
     "reembedModel": "das Embedding-Modell",
     "reembedDimension": "die Vektordimension",
-    "reembedChunking": "die Chunk-Einstellungen"
+    "reembedChunking": "die Chunk-Einstellungen",
+    "ownerOnly": "Persönlich: Nur die besitzende Person bekommt Antworten daraus, und nie in einer Gruppenunterhaltung."
   },
   "onboarding": {
     "welcome": {

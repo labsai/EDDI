@@ -1578,7 +1578,7 @@ who can read the endpoint.
 
 | Metric | Tags | `outcome` values |
 | --- | --- | --- |
-| `eddi.connection.resolve.count` | `authType`, `binding`, `outcome` | `success`, plus the lower-cased refusal reason: `not_found`, `invalid_configuration`, `no_verified_principal`, `not_connected`, `no_caller_credential`, `grant_unusable`, `target_not_allowed`, `token_endpoint_unavailable`, `unsupported_placement` |
+| `eddi.connection.resolve.count` | `authType`, `binding`, `purpose` (`call`, or `ingestion` for a run reading its owner's account), `outcome` | `success`, plus the lower-cased refusal reason: `not_found`, `invalid_configuration`, `no_verified_principal`, `not_connected`, `no_caller_credential`, `grant_unusable`, `target_not_allowed`, `token_endpoint_unavailable`, `unsupported_placement` |
 | `eddi.connection.resolve.time` | `authType`, `binding` | — |
 | `eddi.connection.grant.missing.count` | `binding` | — (incremented alongside a `not_connected` resolve: the per-user "not connected yet" signal) |
 | `eddi.connection.oauth.authorize.count` | `outcome`, `authType` | `issued` |
@@ -1625,6 +1625,10 @@ Three of those are worth knowing by name:
   connection, any key the type does not declare is refused at save time, and
   the credential is resolved on every send against the real destination. The
   email channel already worked this way.
+* **Personal knowledge bases** — the one place a `PER_USER` grant is used without
+  the person present: a source that reads its owner's own OneDrive. See
+  [`rag.md`](rag.md#a-persons-own-onedrive-drive-me). Nothing from such a
+  knowledge base is retrieved in a group conversation.
 * **Group conversations and `PER_USER`** — whose token a group member should spend
   is an open question, and nothing in the group path answers it. A member
   conversation is opened under the group conversation's own `userId`, so it takes

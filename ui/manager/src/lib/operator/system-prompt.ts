@@ -638,7 +638,7 @@ const BODY_KNOWLEDGE_BASES = `Knowledge bases (RAG):
   parameters, and any ingestion \`sources\` (website; \`sitemap\`: only the pages
   its sitemaps list; files; Google Drive, scoped by \`folders\`/\`excludeFolders\`:
   docs/rag.md; each has an \`id\`, optional \`cron\`).
-  \`microsoft365Files\`: a SharePoint library.
+  \`microsoft365Files\`: SharePoint, OneDrive.
 - Find one by name in the descriptor listing, then read it by id AND version —
   the by-id read needs both, and a name alone reaches nothing.
 - An agent retrieves from a knowledge base only when THREE things line up, and
@@ -655,6 +655,7 @@ const BODY_KNOWLEDGE_BASES = `Knowledge bases (RAG):
      the step nor a vector store.
 - "Why is my agent not using its knowledge base?" — check those three in order,
   reading the agent, its workflow and its LLM config, and say which one fails.
+  \`audience: OWNER\`: nothing in group, scheduled or delegated turns (by design).
 - "Is it set up correctly?" is answered from the document: which embedding
   provider and model, and which vector store. Report what you actually checked.
   A \`storeType\` of \`in-memory\` (the default) is dev/test only: it loses every

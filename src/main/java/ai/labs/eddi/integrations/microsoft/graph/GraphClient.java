@@ -514,12 +514,17 @@ public class GraphClient {
 
     private static final SecretAccess PER_USER_SECRET_ACCESS = SecretAccess.withoutAgent("Microsoft Graph per-user call");
 
+    private static final SecretAccess INGESTION_SECRET_ACCESS = SecretAccess.withoutAgent("Microsoft Graph ingestion of a user's own files");
+
     private ResolvedCredential credential(GraphCall call, URI target) throws GraphException {
         if (connectionResolver == null || !connectionResolver.isResolvable()) {
             throw new GraphException(GraphException.Kind.CREDENTIAL, "Connections are not available in this deployment.", null);
         }
         try {
             ConnectionResolver resolver = connectionResolver.get();
+            if (call.source() != null) {
+                return resolver.resolveForIngestion(call.reference(), target, call.source(), INGESTION_SECRET_ACCESS);
+            }
             // No per-user caller exists yet, and none knows its agent: until one does, its
             // vault references resolve only where the grant is open to every agent.
             return call.perUser()

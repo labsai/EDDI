@@ -1196,7 +1196,9 @@
     "switchToLatest": "最新に切り替え",
     "mcpServerUrlHint": "MCP サーバーのアドレス（http:// または https:// で始まるもの）。これがないと MCP 設定を作成できません。",
     "oldVersionReadOnly": "古いバージョンは変更できません。編集するには最新バージョンに切り替えてください。",
-    "newerVersionWhileEditing": "その間に新しいバージョンが保存されたため、この編集を上書き保存することはできません。編集を破棄して最新版に切り替えてください。"
+    "newerVersionWhileEditing": "その間に新しいバージョンが保存されたため、この編集を上書き保存することはできません。編集を破棄して最新版に切り替えてください。",
+    "ragOwnerOnly": "自分だけが回答を得られる",
+    "ragOwnerOnlyHint": "自分の OneDrive を読み取るために必要です。後から変更できません。"
   },
   "changeHistory": {
     "title": "変更履歴",
@@ -2982,7 +2984,8 @@
         "more": "さらにフォルダを表示",
         "expand": "{{folder}} のサブフォルダを表示",
         "included": "読み取り対象",
-        "isExcluded": "除外"
+        "isExcluded": "除外",
+        "pathHint": "パスはルートから、階層ごとに 1 つのフォルダー名で指定します。除外したフォルダーは、読み取るフォルダーの中にあっても配下すべてがスキップされます。"
       },
       "driveFormats": "形式",
       "driveFormatsHint": "カンマ区切り。空の場合はすべて読み取ります: {{formats}}",
@@ -3069,7 +3072,10 @@
       "resetCursorDone": "次回の実行でライブラリを改めて一覧します。その間に削除されたファイルは、1 回の実行でライブラリ全体を一覧し終え、設定した回数の実行でそのファイルが見つからなかった場合にのみ削除されます。",
       "resetCursorTitle": "次回の実行でライブラリ全体を一覧しますか？",
       "resetCursorDescription": "通常の実行では変更分のみを読みます。変更フィードが何かを取りこぼした可能性があるときに使ってください。次回の実行で全ファイルを読み直し、変更分のみ再埋め込みします。削除されたファイルは、1 回の実行でライブラリ全体を一覧し終え（ファイル数の上限で止まった実行は該当しません）、設定した回数の実行で見つからなかった場合にのみ削除されます。",
-      "resetCursorConfirm": "リセット"
+      "resetCursorConfirm": "リセット",
+      "ownDrive": "自分の OneDrive",
+      "ownDriveHint": "SharePoint ライブラリの代わりに自分の OneDrive を読み取ります",
+      "ownDriveConnectionHint": "自分のアカウントを連携した、Files.Read 権限のあるユーザーごとの接続"
     },
     "media": {
       "title": "メディア",
@@ -3295,7 +3301,8 @@
     "reembedProvider": "埋め込みプロバイダー",
     "reembedModel": "埋め込みモデル",
     "reembedDimension": "ベクトルの次元数",
-    "reembedChunking": "チャンク設定"
+    "reembedChunking": "チャンク設定",
+    "ownerOnly": "個人用: 所有者だけが回答を得られ、グループ会話では使われません。"
   },
   "onboarding": {
     "welcome": {
