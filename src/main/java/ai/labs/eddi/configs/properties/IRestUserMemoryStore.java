@@ -40,6 +40,7 @@ public interface IRestUserMemoryStore {
     @Operation(summary = "Get visible memories for an agent", description = "Returns memories visible to a specific agent, "
             + "considering self/group/global visibility.")
     @APIResponse(responseCode = "200", description = "List of visible user memory entries")
+    @APIResponse(responseCode = "400", description = "Invalid limit parameter")
     List<UserMemoryEntry> getVisibleMemories(@PathParam("userId") String userId, @QueryParam("agentId") String agentId,
                                              @QueryParam("groupId") List<String> groupIds, @QueryParam("order")
                                              @DefaultValue("most_recent") String recallOrder,
@@ -79,7 +80,8 @@ public interface IRestUserMemoryStore {
     @DELETE
     @Path("/entry/{entryId}")
     @Operation(summary = "Delete a specific memory entry")
-    @APIResponse(responseCode = "200", description = "Memory entry deleted")
+    @APIResponse(responseCode = "204", description = "Memory entry deleted")
+    @APIResponse(responseCode = "400", description = "Reserved key cannot be deleted")
     @APIResponse(responseCode = "404", description = "Memory entry not found")
     Response deleteMemory(@PathParam("entryId") String entryId);
 
@@ -88,7 +90,7 @@ public interface IRestUserMemoryStore {
     @Operation(summary = "Delete all memories for a user", description = "Permanently removes the user's memory entries, except the "
             + "GDPR bookkeeping entries (keys starting with '_gdpr_', such as an Art. 18 processing restriction), which are kept. "
             + "This is memory housekeeping, not an Art. 17 erasure: use DELETE /admin/gdpr/{userId} for that.")
-    @APIResponse(responseCode = "200", description = "User memories deleted")
+    @APIResponse(responseCode = "204", description = "User memories deleted")
     Response deleteAllForUser(@PathParam("userId") String userId);
 
     @GET
