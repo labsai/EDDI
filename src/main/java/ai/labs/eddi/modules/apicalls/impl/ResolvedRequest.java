@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.modules.apicalls.impl;
 
+import com.fasterxml.jackson.annotation.JsonIgnoreType;
+
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -11,6 +13,7 @@ import java.util.List;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.regex.Pattern;
@@ -130,7 +133,7 @@ public record ResolvedRequest(
             var before = new TreeMap<>(sortedHeaders.headMap(USER_AGENT, false));
             var after = new TreeMap<>(sortedHeaders.tailMap(USER_AGENT, false));
             excluded = new DefaultUserAgent(defaultUserAgent, canonicalHead(method, uri, sortedQuery, before), canonicalTail(after, rawBody));
-            fingerprint = sha256(excluded.canonicalBefore() + excluded.canonicalAfter());
+            fingerprint = excluded.fingerprintWithout();
         } else if (fingerprintable) {
             fingerprint = sha256(canonicalHead(method, uri, sortedQuery, sortedHeaders) + canonicalTail(Map.of(), rawBody));
         }
@@ -178,12 +181,25 @@ public record ResolvedRequest(
      * <p>
      * Holds the request <b>as resolved</b>, credentials in the URI, query or body
      * included, because a fingerprint cannot be rebuilt from the redacted form.
-     * Hence {@link #toString()} prints none of it. Never store or display it.
+     * Callers get no way to read it: a class with private fields and no accessors
+     * rather than a record, {@link #toString()} prints only the User-Agent, and
+     * serializers skip it.
      */
-    public record DefaultUserAgent(String value, String canonicalBefore, String canonicalAfter) {
+    @JsonIgnoreType
+    public static final class DefaultUserAgent {
 
         /** What follows the product name: a version, and nothing else. */
         private static final Pattern VERSION = Pattern.compile("\\d[0-9A-Za-z.+_-]{0,63}");
+
+        private final String value;
+        private final String canonicalBefore;
+        private final String canonicalAfter;
+
+        private DefaultUserAgent(String value, String canonicalBefore, String canonicalAfter) {
+            this.value = value;
+            this.canonicalBefore = canonicalBefore;
+            this.canonicalAfter = canonicalAfter;
+        }
 
         /** Whether {@code other} is this default in any release. */
         boolean isSameProduct(String other) {
@@ -197,6 +213,25 @@ public record ResolvedRequest(
             var header = new StringBuilder();
             appendHeader(header, USER_AGENT, userAgent);
             return sha256(canonicalBefore + header + canonicalAfter);
+        }
+
+        /** The fingerprint of this request with its own User-Agent left out. */
+        private String fingerprintWithout() {
+            return sha256(canonicalBefore + canonicalAfter);
+        }
+
+        /**
+         * By User-Agent only: the rest of the request is in the enclosing record's
+         * fingerprint.
+         */
+        @Override
+        public boolean equals(Object other) {
+            return this == other || other instanceof DefaultUserAgent that && value.equals(that.value);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hashCode(value);
         }
 
         @Override
