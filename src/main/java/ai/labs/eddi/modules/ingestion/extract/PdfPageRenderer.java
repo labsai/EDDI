@@ -283,7 +283,7 @@ public final class PdfPageRenderer {
         Progress progress = new Progress(clock);
         var outcome = executor.<Result>run(
                 (abandoned, waited) -> renderHere(pdf, work, time.drawingAfter(waited), abandoned, bounds, imageLimits, progress),
-                waited -> time.drawingAfter(waited).plus(GRACE), time.maxWait());
+                waited -> time.timeoutAfter(waited, GRACE), time.maxWait());
         if (outcome instanceof RenderExecutor.TimedOut<Result>) {
             Result finished = progress.whenAbandoned(work);
             return finished != null ? new RenderExecutor.Done<>(finished) : outcome;

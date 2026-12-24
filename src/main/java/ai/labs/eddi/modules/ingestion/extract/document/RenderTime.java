@@ -5,6 +5,7 @@
 package ai.labs.eddi.modules.ingestion.extract.document;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Objects;
 
 /**
@@ -22,14 +23,47 @@ import java.util.Objects;
  *            ({@code eddi.documents.render.deadline-seconds})
  * @param total
  *            what the turn gives this read, or null when no turn waits for it
+ * @param until
+ *            when the turn wants the renderings done, or null. Reading the file
+ *            comes out of the same share, so {@link #startingAt} counts
+ *            {@code total} again when the rendering starts
  */
-public record RenderTime(Duration limit, Duration total) {
+public record RenderTime(Duration limit, Duration total, Instant until) {
 
     public RenderTime {
         Objects.requireNonNull(limit, "limit");
         if (total != null && total.isNegative()) {
             total = Duration.ZERO;
         }
+    }
+
+    public RenderTime(Duration limit, Duration total) {
+        this(limit, total, null);
+    }
+
+    /** This, for a rendering that starts at {@code now}. */
+    public RenderTime startingAt(Instant now) {
+        return until == null ? this : new RenderTime(limit, Duration.between(now, until), until);
+    }
+
+    /**
+     * When the executor gives up on a render that waited {@code waited}:
+     * {@code grace} after its drawing should have stopped by itself, and never past
+     * the total.
+     */
+    public Duration timeoutAfter(Duration waited, Duration grace) {
+        Duration stop = drawingAfter(waited).plus(grace);
+        if (total == null) {
+            return stop;
+        }
+        Duration left = total.minus(waited);
+        return shorter(stop, left.isNegative() ? Duration.ZERO : left);
+    }
+
+    /** Whether too little is left to be worth opening the file for. */
+    public boolean noTimeLeft() {
+        Duration atBest = drawingAfter(Duration.ZERO);
+        return shortened(atBest) && atBest.compareTo(MIN_DRAWING) < 0;
     }
 
     /** Longest wait for a render thread: four fifths of a total. */
@@ -59,6 +93,8 @@ public record RenderTime(Duration limit, Duration total) {
     public boolean nearlyWhole(Duration had) {
         return had.multipliedBy(10).compareTo(limit.multipliedBy(9)) >= 0;
     }
+
+    private static final Duration MIN_DRAWING = Duration.ofSeconds(1);
 
     private static Duration shorter(Duration a, Duration b) {
         return a.compareTo(b) <= 0 ? a : b;

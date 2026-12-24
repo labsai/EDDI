@@ -17,6 +17,7 @@ import ai.labs.eddi.engine.pricing.PriceCatalogSnapshot;
 import ai.labs.eddi.engine.pricing.ModelPriceCatalogs;
 import ai.labs.eddi.engine.attachments.Derivation;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.OwnerRef;
+import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.InMemoryAttachmentStore;
 import ai.labs.eddi.engine.attachments.OwnerScope;
 import ai.labs.eddi.engine.documents.DocumentSettings;
@@ -507,6 +508,92 @@ class DocumentModalityBridgeTest {
         assertEquals(userPays ? 0.0011 : 0.0, spent(), 1e-12);
         verify(gate).record(argThat(payer -> userPays == (payer.userId() != null)
                 && Objects.equals(payer.teamSpaceId(), scope == OwnerScope.TEAM ? key : null)), anyDouble());
+    }
+
+    @Test
+    @DisplayName("what the lookup before the wait took is not waited for again: a turn that is over by then is let go at once")
+    void waitIsWhatIsStillLeft() throws Exception {
+        store = spy(store);
+        var release = new CountDownLatch(1);
+        var bridge = held(release);
+        var lookups = new AtomicInteger();
+        doAnswer(call -> {
+            // The second lookup is the one between admitting the call and waiting for it.
+            if (lookups.incrementAndGet() == 2) {
+                passClock.addAndGet(Duration.ofSeconds(120).toNanos());
+            }
+            return call.callRealMethod();
+        }).when(store).findDerived(any(), any(), any(), any());
+        long started = System.nanoTime();
+        try {
+            assertNotNull(part(bridge, turnOf(30_000), FIGURES, true).describe(figure("i-1"), LOADER).refusal());
+            assertTrue(System.nanoTime() - started < TimeUnit.SECONDS.toNanos(10), "waited the time it had before the lookup");
+        } finally {
+            release.countDown();
+        }
+    }
+
+    @Test
+    @DisplayName("a store that cannot say who owns the file when the call is settled: team and tenant pay, no user is named")
+    void unconfirmedOwnerIsNotNamed() throws Exception {
+        store.owner(ROOT, new OwnerRef(OwnerScope.CONVERSATION, OWNER_CONV, OWNER_USER));
+        store = spy(store);
+        var release = new CountDownLatch(1);
+        var bridge = held(release);
+        part(bridge, turnOf(8_000), FIGURES, true).describe(figure("i-1"), LOADER);
+        doThrow(new IAttachmentStore.AttachmentStoreException("Failed to read attachment metadata")).when(store).ownerOf(ROOT, OWNER_CONV);
+        release.countDown();
+        eventually(() -> bridge.leftRunning() == 0, "never settled");
+
+        assertEquals(0.0, spent(), 1e-12);
+        verify(gate).record(argThat(payer -> payer.userId() == null), eq(0.0011));
+    }
+
+    @Test
+    @DisplayName("a store that no longer names the uploader when the call is settled, as after an erasure: no user is named")
+    void uploaderRemovedMeanwhile() throws Exception {
+        String key = "library:1";
+        store.promote(ROOT, OWNER_CONV, new OwnerRef(OwnerScope.TEAM, key, OWNER_USER), new LibraryMeta("Report", "report", null, null));
+        store = spy(store);
+        var release = new CountDownLatch(1);
+        var bridge = held(release);
+        part(bridge, turnOf(8_000), FIGURES, true).describe(figure("i-1"), LOADER);
+        doReturn(new OwnerRef(OwnerScope.TEAM, key, null)).when(store).ownerOf(ROOT, OWNER_CONV);
+        release.countDown();
+        eventually(() -> bridge.leftRunning() == 0, "never settled");
+
+        assertEquals(0.0, spent(), 1e-12);
+        verify(gate).record(argThat(payer -> payer.userId() == null && key.equals(payer.teamSpaceId())), eq(0.0011));
+    }
+
+    @Test
+    @DisplayName("an answer nobody waits for any more is not lost to one failed write: it is written again")
+    void storedAfterATransientFailure() throws Exception {
+        store = spy(store);
+        doThrow(new IAttachmentStore.AttachmentStoreException("Too many concurrent uploads for this source. Please retry."))
+                .doCallRealMethod().when(store).storeDerived(any(), any(), any(), any(), any());
+        var release = new CountDownLatch(1);
+        var bridge = held(release);
+        part(bridge, turnOf(8_000), FIGURES, true).describe(figure("i-1"), LOADER);
+        release.countDown();
+        eventually(() -> bridge.leftRunning() == 0, "never settled");
+
+        verify(store, times(2)).storeDerived(any(), any(), any(), any(), any());
+        assertEquals(1, store.derivedRefs(ROOT, Derivation.Kind.DESCRIPTION).size());
+    }
+
+    @Test
+    @DisplayName("a write the store refuses because the file is gone is not tried again")
+    void goneFileIsNotWrittenAgain() throws Exception {
+        store = spy(store);
+        doThrow(new AttachmentNotFoundException("Attachment not found")).when(store).storeDerived(any(), any(), any(), any(), any());
+        var release = new CountDownLatch(1);
+        var bridge = held(release);
+        part(bridge, turnOf(8_000), FIGURES, true).describe(figure("i-1"), LOADER);
+        release.countDown();
+        eventually(() -> bridge.leftRunning() == 0, "never settled");
+
+        verify(store, times(1)).storeDerived(any(), any(), any(), any(), any());
     }
 
     @Test

@@ -22,6 +22,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -135,7 +136,11 @@ class ConversationStepRunnerCallerGoneTest {
             ArgumentCaptor<Long> end = ArgumentCaptor.forClass(Long.class);
             verify(memory).setTurnAbandonedAtEpochMs(end.capture());
             long expected = before + Math.min(callerWaitsMs, 60_000);
-            assertTrue(end.getValue() >= expected && end.getValue() < expected + 10_000, end.getValue() - before + " ms");
+            if (callerWaitsMs < 60_000) {
+                assertEquals(expected, end.getValue().longValue(), "the caller's own end, not a time counted from now");
+            } else {
+                assertTrue(end.getValue() >= expected && end.getValue() < expected + 10_000, end.getValue() - before + " ms");
+            }
         }
     }
 

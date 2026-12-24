@@ -9,6 +9,7 @@ import ai.labs.eddi.configs.shared.TurnDeadline;
 import ai.labs.eddi.engine.attachments.Derivation;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentNotFoundException;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
+import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentBusyException;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentStoreException;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.OwnerRef;
 import ai.labs.eddi.engine.attachments.OwnerScope;
@@ -199,6 +200,8 @@ public class DocumentModalityBridge {
      * further one is cancelled with its turn's time.
      */
     static final int MAX_LEFT_RUNNING = 8;
+    private static final int STORE_ATTEMPTS = 3;
+    private static final long STORE_RETRY_MILLIS = 200;
 
     /**
      * The largest audio file sent for transcription (OpenAI's own upload limit).
@@ -597,29 +600,35 @@ public class DocumentModalityBridge {
         }
 
         /**
-         * The owner admitted, without its user when the file is gone or names that user
-         * no more: the user may have been erased while the call ran, and a charge must
-         * not bring back a daily counter under that id. The tenant pays either way. A
-         * document of a personal library is not gone because this conversation, or its
-         * grant, is.
+         * The owner admitted, without its user when the file is gone, names that user
+         * no more or cannot be asked: the user may have been erased while the call ran,
+         * and a charge must not bring back a daily counter under that id. The spend
+         * guard does not stop that: it judges a charge by when it is incurred, which is
+         * now, after the erasure. The tenant pays either way. A document of a personal
+         * library is not gone because this conversation, or its grant, is.
          */
         private SpendOwner payer() {
             try {
                 OwnerRef now = store.ownerOf(root, conversationId);
-                return now == null || now.scope() == OwnerScope.CONVERSATION || Objects.equals(now.ownerUserId(), owner.userId())
-                        ? owner
-                        : new SpendOwner(owner.ownerKey(), now.ownerUserId(), owner.teamSpaceId(), owner.tenantId());
+                if (now != null) {
+                    return now.scope() == OwnerScope.CONVERSATION || Objects.equals(now.ownerUserId(), owner.userId())
+                            ? owner
+                            : new SpendOwner(owner.ownerKey(), now.ownerUserId(), owner.teamSpaceId(), owner.tenantId());
+                }
             } catch (AttachmentNotFoundException e) {
-                return inItsLibrary() ? owner : new SpendOwner(null, null, owner.teamSpaceId(), owner.tenantId());
+                if (inItsLibrary()) {
+                    return owner;
+                }
             } catch (AttachmentStoreException | RuntimeException e) {
-                return owner; // not known to be gone
+                // Not known, and a counter must not come back.
             }
+            return new SpendOwner(null, null, owner.teamSpaceId(), owner.tenantId());
         }
 
         /**
          * Whether the file is still in the personal library of the owner admitted,
          * which an erasure of that user deletes. A team document says nothing: it stays
-         * after its contributor's erasure, and still names them.
+         * after its contributor's erasure.
          */
         private boolean inItsLibrary() {
             try {
@@ -863,7 +872,8 @@ public class DocumentModalityBridge {
                             Callable<String> transcription = transcriber.prepare(model, loaded.bytes(), mime, access);
                             return () -> new ModelAnswer(transcription.call(), null);
                         });
-                        Settled end = await(flight, callNanos, estimate);
+                        // What the lookup and the admission took is gone from the time to wait.
+                        Settled end = await(flight, Math.max(0, deadlineNanos - nanoTime.getAsLong()), estimate);
                         if (end == null) {
                             return cutByTurn(flight, estimate);
                         }
@@ -1185,15 +1195,44 @@ public class DocumentModalityBridge {
     }
 
     private void storeText(String root, String key, String text, int page, String conversationId) {
+        for (int attempt = 1;; attempt++) {
+            try {
+                byte[] payload = JSON.writeValueAsBytes(new StoredText(1, key, text));
+                store.storeDerived(payload, "application/json", "description-" + sha256(key).substring(0, 12) + ".json",
+                        Derivation.of(root, Derivation.Kind.DESCRIPTION, key).withPage(Math.max(1, page)), conversationId);
+                return;
+            } catch (AttachmentStoreException | RuntimeException | IOException e) {
+                // The answer is paid for, so a write that may work a moment later is tried
+                // again. A settling thread is a virtual one.
+                if (attempt < STORE_ATTEMPTS && mayPass(e) && pause()) {
+                    continue;
+                }
+                // Used this turn all the same; the next turn pays for it again
+                refused("BRIDGE_NOT_CACHED");
+                LOGGER.debugf("A document bridge text could not be stored for conversation='%s': %s",
+                        LogSanitizer.sanitize(conversationId), e.getClass().getSimpleName());
+                return;
+            }
+        }
+    }
+
+    /**
+     * Whether a failed write may work a moment later. The stores report a busy lock
+     * and a failed database call as the plain store exception; its subclasses say
+     * the file is gone, refused, damaged or full.
+     */
+    private static boolean mayPass(Exception e) {
+        return e.getClass() == AttachmentStoreException.class || e instanceof AttachmentBusyException || e instanceof RuntimeException;
+    }
+
+    /** @return false when interrupted */
+    private static boolean pause() {
         try {
-            byte[] payload = JSON.writeValueAsBytes(new StoredText(1, key, text));
-            store.storeDerived(payload, "application/json", "description-" + sha256(key).substring(0, 12) + ".json",
-                    Derivation.of(root, Derivation.Kind.DESCRIPTION, key).withPage(Math.max(1, page)), conversationId);
-        } catch (AttachmentStoreException | RuntimeException | IOException e) {
-            // Used this turn all the same; the next turn pays for it again
-            refused("BRIDGE_NOT_CACHED");
-            LOGGER.debugf("A document bridge text could not be stored for conversation='%s': %s", LogSanitizer.sanitize(conversationId),
-                    e.getClass().getSimpleName());
+            Thread.sleep(STORE_RETRY_MILLIS);
+            return true;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
         }
     }
 

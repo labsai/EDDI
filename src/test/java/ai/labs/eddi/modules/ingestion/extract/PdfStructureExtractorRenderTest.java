@@ -12,6 +12,7 @@ import ai.labs.eddi.modules.ingestion.extract.document.ExtractedImage;
 import ai.labs.eddi.modules.ingestion.extract.document.ImageBlock;
 import ai.labs.eddi.modules.ingestion.extract.document.ImageSink;
 import ai.labs.eddi.modules.ingestion.extract.document.NoteBlock;
+import ai.labs.eddi.modules.ingestion.extract.document.RenderTime;
 import ai.labs.eddi.modules.ingestion.extract.document.TextBlock;
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.cos.COSArray;
@@ -29,6 +30,7 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -53,6 +55,7 @@ class PdfStructureExtractorRenderTest {
         final List<ExtractedImage> accepted = new ArrayList<>();
         final Set<String> known;
         int timeouts;
+        int cuts;
 
         Sink(Set<String> known) {
             this.known = known;
@@ -71,6 +74,7 @@ class PdfStructureExtractorRenderTest {
 
         @Override
         public void renderCut(int page, Duration had, boolean alone, Duration given) {
+            cuts++;
             timeouts += alone ? 1 : 0;
         }
     }
@@ -78,6 +82,20 @@ class PdfStructureExtractorRenderTest {
     private static BlockOptions.Renders renders(BlockOptions.Pages pages, boolean tables, int maxRenders, Duration timeout, String unavailable,
                                                 ImageSink sink) {
         return new BlockOptions.Renders(pages, tables, 72, 1568, 40_000_000, maxRenders, timeout, unavailable, sink);
+    }
+
+    @Test
+    @DisplayName("reading used up the turn's share: nothing is rendered, and nothing is recorded against a page")
+    void turnOverByTheTimeRenderingStarts() {
+        var sink = new Sink(Set.of());
+        // Counted when the read was planned: the whole limit. The end has passed since.
+        var time = new RenderTime(Duration.ofSeconds(30), Duration.ofSeconds(30), Instant.now().minusSeconds(1));
+        var renders = new BlockOptions.Renders(BlockOptions.Pages.SCANNED, false, 72, 1568, 40_000_000, 30, time, null, null, sink);
+        var blocks = read(RenderFixtures.textThenScan(), 2, BlockOptions.of(null, renders));
+        assertTrue(sink.accepted.isEmpty(), "rendered past the turn's share");
+        assertEquals(0, sink.cuts);
+        assertEquals(1, placeholders(blocks).size(), blocks.toString());
+        assertTrue(placeholders(blocks).getFirst().contains(PdfStructureExtractor.RENDER_NO_TIME), placeholders(blocks).toString());
     }
 
     private List<Block> read(byte[] pdf, int pages, BlockOptions options) {

@@ -8,6 +8,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
+import java.time.Instant;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -71,6 +72,29 @@ class RenderTimeTest {
         assertTrue(time.nearlyWhole(s(27)));
         assertFalse(time.nearlyWhole(s(26.9)));
         assertFalse(time.nearlyWhole(s(5)));
+    }
+
+    @Test
+    @DisplayName("what reading took of the turn is gone when the rendering starts: the total is counted again from the end")
+    void countedWhenRenderingStarts() {
+        Instant now = Instant.parse("2026-12-24T10:00:00Z");
+        var time = new RenderTime(LIMIT, s(60), now.plus(s(60)));
+        assertEquals(s(40), time.startingAt(now.plus(s(20))).total());
+        assertEquals(LIMIT, time.startingAt(now.plus(s(20))).drawingAfter(Duration.ZERO), "the limit still caps one render");
+        assertEquals(s(5), time.startingAt(now.plus(s(55))).drawingAfter(Duration.ZERO));
+        assertEquals(Duration.ZERO, time.startingAt(now.plus(s(70))).total());
+        var outsideATurn = new RenderTime(LIMIT, null);
+        assertEquals(outsideATurn, outsideATurn.startingAt(now));
+    }
+
+    @Test
+    @DisplayName("the executor's grace never reaches past what the turn has left, and is whole where the limit binds")
+    void graceWithinTheTotal() {
+        Duration grace = s(2);
+        assertEquals(s(20), new RenderTime(LIMIT, s(25)).timeoutAfter(s(5), grace));
+        assertEquals(s(31), new RenderTime(LIMIT, s(31)).timeoutAfter(Duration.ZERO, grace));
+        assertEquals(s(32), new RenderTime(LIMIT, s(300)).timeoutAfter(s(5), grace));
+        assertEquals(s(32), new RenderTime(LIMIT, null).timeoutAfter(s(5), grace));
     }
 
     @Test
