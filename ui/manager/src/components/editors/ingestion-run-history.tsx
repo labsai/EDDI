@@ -329,14 +329,18 @@ function StatusIcon({ run }: { run: IngestionRun }) {
   if (run.status === "CANCELLED") {
     return <Ban className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />;
   }
-  if (run.status === "COMPLETED" && (run.stopReason === "THROTTLED" || run.stopReason === "BUDGET_EXHAUSTED")) {
-    // Paused by the provider or by the source's budget, not failed: the rest waits.
-    return <PauseCircle className="h-3.5 w-3.5 shrink-0 text-warn-600 dark:text-warn-400" />;
+  if (
+    run.status === "COMPLETED" &&
+    run.documentsFailed === 0 &&
+    (run.stopReason === "THROTTLED" || run.stopReason === "BUDGET_EXHAUSTED" || run.stopReason === "TIME_LIMIT")
+  ) {
+    // Paused by the provider, the source's budget or the time limit, not failed: the rest waits.
+    return <PauseCircle data-testid="run-status-paused" className="h-3.5 w-3.5 shrink-0 text-warn-600 dark:text-warn-400" />;
   }
   if (run.status === "COMPLETED") {
     // A completed run that lost documents is not the same green tick as a clean one.
     return run.documentsFailed > 0 ? (
-      <AlertCircle className="h-3.5 w-3.5 shrink-0 text-warn-600 dark:text-warn-400" />
+      <AlertCircle data-testid="run-status-incomplete" className="h-3.5 w-3.5 shrink-0 text-warn-600 dark:text-warn-400" />
     ) : (
       <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
     );
@@ -488,7 +492,7 @@ function stopReasonText(t: TFunction, reason: string, resumeAfter?: string | nul
     case "BYTE_LIMIT":
       return t("ragEditor.runs.stopByteLimit", "Stopped at the size limit — nothing was treated as deleted");
     case "TIME_LIMIT":
-      return t("ragEditor.runs.stopTimeLimit", "Stopped at its time budget — nothing was treated as deleted");
+      return t("ragEditor.runs.stopTimeLimit", "Stopped at its time budget. Queued documents should continue by themselves; run the source again for the rest");
     case "CANCELLED":
       return t(
         "ragEditor.runs.stopCancelled",

@@ -3246,7 +3246,7 @@
       "stopPageLimit": "Am Seitenlimit gestoppt – nichts wurde als gelöscht gewertet",
       "stopFetchLimit": "Am Abruflimit gestoppt – nichts wurde als gelöscht gewertet",
       "stopByteLimit": "Am Größenlimit gestoppt – nichts wurde als gelöscht gewertet",
-      "stopTimeLimit": "Am Zeitbudget gestoppt – nichts wurde als gelöscht gewertet",
+      "stopTimeLimit": "Am Zeitbudget gestoppt. Dokumente in der Warteschlange sollten von selbst weiterlaufen; für den Rest die Quelle erneut ausführen",
       "stopCancelled": "Vorzeitig gestoppt – abgebrochen, abgelöst oder Chunk-Budget erreicht",
       "throttled": "Wartend (Ratenlimit)",
       "waitingBudget": "Wartend (Budget)",
