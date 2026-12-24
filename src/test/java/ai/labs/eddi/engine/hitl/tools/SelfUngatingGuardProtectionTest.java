@@ -346,6 +346,19 @@ class SelfUngatingGuardProtectionTest {
         }
 
         @Test
+        @DisplayName("a URI that names two versions is unverifiable: the store may write another one than was looked up")
+        void twoVersionsAreUnverifiable() {
+            // Version 1 has no gate, version 3 has; the second is hidden in another
+            // parameter's encoded value.
+            Protection p = new Protection(AGENT, Set.of(WORKFLOW, LLM), false, null,
+                    (id, version) -> MAPPER.readTree(version == 1 ? "{\"tasks\":[{\"id\":\"t\"}]}" : storedWithGate));
+            String base = "https://eddi/llmstore/llms/" + UNRELATED;
+            for (String uri : new String[]{base + "?version=1&version=3", base + "?x=a%26version=1&version=3"}) {
+                assertEquals(SelfUngatingGuard.UNVERIFIABLE_REASON, SelfUngatingGuard.refusal("PUT", uri, "{\"tasks\":[]}", p), uri);
+            }
+        }
+
+        @Test
         @DisplayName("a stored document without a gate may be replaced; an unreadable one may not")
         void noGateOrUnreadable() {
             assertNull(SelfUngatingGuard.refusal("PUT", url, "{\"tasks\":[]}", withStoredLlm("{\"tasks\":[{\"id\":\"t\"}]}")));

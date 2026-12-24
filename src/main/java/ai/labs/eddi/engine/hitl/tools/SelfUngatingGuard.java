@@ -431,6 +431,10 @@ public final class SelfUngatingGuard {
             // unverifiable one.
             return UNVERIFIABLE_REASON;
         }
+        if (versionNumber != null && version.find()) {
+            // Two versions: the store may write another one than the one looked up.
+            return UNVERIFIABLE_REASON;
+        }
         List<String> gatePaths = new ArrayList<>();
         List<String> guardrailPaths = new ArrayList<>();
         try {
