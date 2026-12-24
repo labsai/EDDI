@@ -415,6 +415,14 @@ public final class MemoryKeys {
     public static final String OUTPUT_PREFIX = "output";
 
     /**
+     * Conversation-output key: the positions in the step's {@code output} list that
+     * hold what the model said ahead of a gated tool call. It can name the tool and
+     * its arguments, so a channel that writes to outsiders leaves it out
+     * ({@code EmailReplyThread#textOf}); chat clients show it.
+     */
+    public static final String HITL_NARRATION_OUTPUT_KEY = "hitl:narration";
+
+    /**
      * Quick replies prefix key. Used for dynamic keys like "quickReplies:action".
      */
     public static final String QUICK_REPLIES_PREFIX = "quickReplies";

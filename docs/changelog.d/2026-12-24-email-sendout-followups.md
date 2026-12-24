@@ -26,3 +26,11 @@ mails to one recipient within one run stay possible.
   `email.reply-window-exceeds-retention`.
 - **A ledger row of a kind this release does not know** is read as `UNKNOWN` instead of failing the page, lookup or
   export that contains it. This helps future rollbacks; releases before this one still fail on `SENDOUT` rows.
+
+### The mail after an approval no longer names the gated tool (#1754)
+
+The pause notice left out what the model said ahead of a gated call ("I'll call refund_order for order 4711"), but the
+mail after the approval contained it. The pause now records which outputs of the step are such narration
+(`hitl:narration` in the step's conversation output, a list of positions), and email replies leave them out. The text
+itself stays in the conversation, so the Manager and the chat show it as before. A conversation that paused before the
+upgrade has no such record, and its mail is as before.

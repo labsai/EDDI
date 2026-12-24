@@ -2170,7 +2170,8 @@ the gated message ("I'll call refund_order for order 4711"). If EDDI cannot tell
 it leaves out the paused step's output; earlier output of that turn can still be included. The resume notice of an approval whose continuation pauses again on another
 tool call is built the same way.
 When the pause is decided, the sender gets the
-continuation after an approval, or a plain notice after a rejection, a cancellation or a timeout; the approver is
+continuation after an approval (also without the model's text in the gated message; the Manager and the chat still show
+it), or a plain notice after a rejection, a cancellation or a timeout; the approver is
 never named. Both go through the ledger like any reply, so a second observer or a node failover writes no second row (a crash between the relay's acceptance and the row's completion can still deliver one twice, as for any reply). A
 pause in a new conversation's `CONVERSATION_START` turn, before the mail's own turn, sends no notice; the mail waits
 in the mailbox until the conversation continues. The exception is the email approval gate's own wait before the
