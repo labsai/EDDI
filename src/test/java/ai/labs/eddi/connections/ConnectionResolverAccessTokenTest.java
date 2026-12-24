@@ -29,12 +29,14 @@ import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -125,6 +127,27 @@ class ConnectionResolverAccessTokenTest {
 
             assertEquals("eyJ.service", resolver().resolveAccessToken("${connection:exo}", GRAPH, null, SecretAccess.outsideAgentGrants("test")));
             verify(accessTokenSupplier).accessToken(any(), eq(ConnectionResolver.SERVICE_PRINCIPAL));
+        }
+
+        @Test
+        @DisplayName("a refused token is dropped for a service account only, never for a user's or a mailbox's grant")
+        void refusedTokenIsDroppedForServiceAccountsOnly() {
+            var refused = new ResolvedCredential("Authorization", "Bearer eyJ.old");
+            var service = oauth(AuthType.OAUTH2_CLIENT_CREDENTIALS, Binding.SERVICE);
+            register(service);
+            doReturn(true).when(accessTokenSupplier).discardRejected(any(), anyString(), anyString());
+
+            assertTrue(resolver().discardRejectedServiceToken("${connection:exo}", refused));
+            verify(accessTokenSupplier).discardRejected(service, ConnectionResolver.SERVICE_PRINCIPAL, "eyJ.old");
+            assertFalse(resolver().discardRejectedServiceToken("${connection:exo}", new ResolvedCredential("X-Api-Key", "key")));
+
+            for (Binding binding : Binding.values()) {
+                register(oauth(AuthType.OAUTH2_AUTHORIZATION_CODE, binding));
+                assertFalse(resolver().discardRejectedServiceToken("${connection:exo}", refused), binding.name());
+            }
+            register(oauth(AuthType.OAUTH2_CLIENT_CREDENTIALS, Binding.PER_USER));
+            assertFalse(resolver().discardRejectedServiceToken("${connection:exo}", refused));
+            verify(accessTokenSupplier).discardRejected(any(), anyString(), anyString());
         }
 
         @Test

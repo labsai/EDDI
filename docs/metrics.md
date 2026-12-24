@@ -962,12 +962,13 @@ Background document jobs and their sweeper ([scheduling.md → Document job swee
 ```text
 eddi_document_jobs_queued                   # Jobs waiting, deployment-wide, as the last sweep on this node counted them (gauge; take the max across nodes)
 eddi_document_jobs_running                  # Jobs running, deployment-wide, as the last sweep on this node counted them (gauge)
+eddi_document_jobs_cleanup_owed             # Deleted or moved documents, among the jobs the last sweep on this node looked at, whose index chunks could not all be removed yet (gauge)
 eddi_document_job_requeued_total            # Running jobs put back in the queue because their heartbeat went stale (a node crashed or stalled)
 eddi_document_job_refused_total             # Job requests refused; tag: reason (queued_per_user, queued_deployment, processing_restricted, root_not_found, invalid, unavailable)
 eddi_document_job_duration_seconds          # How long one stage of one run of a job took, however it ended (timer); tag: stage (outline, structure, summary)
 ```
 
-A steady `eddi_document_job_requeued_total` rate means runners keep dying or stalling mid-window; jobs that run out of `eddi.documents.processing.max-attempts` end `FAILED`. No tag carries a file name, a reference or a user id.
+A steady `eddi_document_job_requeued_total` rate means runners keep dying or stalling mid-window; jobs that run out of `eddi.documents.processing.max-attempts` end `FAILED`. `eddi_document_jobs_cleanup_owed` staying above zero usually means a document index is unreachable or busy, which the log names; after many deletions it can also be a backlog that a sweep had no time to finish. No tag carries a file name, a reference or a user id.
 
 ```text
 eddi_document_search_total                  # searchDocument calls that searched a document; tag: mode (lexical, or semantic when a document index answered)
@@ -1209,8 +1210,8 @@ eddi_counterweight_activation_count_total   # Counterweight activations; tag: le
 eddi_counterweight_strict_downgraded_total  # strict downgraded because the model could not honour it
 eddi_identity_masking_applied_total         # Identity-masking passes applied
 eddi_guardrail_toolresult_count_total       # Tool results screened by the tool-result guardrail, whole and before truncation (a `summarize` summary is screened and counted again); tags: action, source (a null source reads as `unknown`)
-eddi_guardrail_triggered_total              # An LLM task's input/output/tool-call guardrail fired; tags: phase (input|output|tool_call), type, action (block|redact|reprompt|warn)
-eddi_guardrail_toolcall_decisions_total     # One tool call screened by toolCallGuardrails; tags: stage (live|resume), outcome (allowed|rewritten|blocked|reprompted|undecided)
+eddi_guardrail_triggered_total              # An LLM task's input/output/tool-call guardrail fired; tags: phase (input|output|tool_call), type, action (block|redact|reprompt|warn|require_approval)
+eddi_guardrail_toolcall_decisions_total     # One tool call screened by toolCallGuardrails; tags: stage (live|resume), outcome (allowed|rewritten|blocked|reprompted|undecided|approval_required)
 eddi_guardrail_classifier_duration_seconds  # Timer: one `classifier` guardrail evaluation (outcome=spend_refused makes no provider call); tags: provider (a registered provider type, or unknown|unsupported), outcome (safe|unsafe|unparseable|unavailable|timeout|spend_refused)
 eddi_guardrail_judge_duration_seconds       # Timer: one `judge` guardrail evaluation (outcome=spend_refused makes no provider call); tags: provider (a registered provider type, or unknown|unsupported), outcome (pass|fail|unparseable|unavailable|timeout|spend_refused)
 ```

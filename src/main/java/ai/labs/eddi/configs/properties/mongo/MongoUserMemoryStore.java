@@ -164,6 +164,10 @@ public class MongoUserMemoryStore implements IUserMemoryStore {
         memoriesCollection.createIndex(Indexes.compoundIndex(Indexes.ascending(FIELD_USER_ID), Indexes.ascending(FIELD_CATEGORY)),
                 new IndexOptions().name("idx_user_category").background(true));
 
+        // The document cards of all users in id order (pageOfDocumentCards)
+        memoriesCollection.createIndex(Indexes.ascending(FIELD_CATEGORY, FIELD_ID), new IndexOptions().name("idx_document_cards").background(true)
+                .partialFilterExpression(eq(FIELD_CATEGORY, UserMemoryWriteRules.DOCUMENT_CATEGORY)));
+
         // Ordering index for "most_accessed" recall — without it the top-k is an
         // in-memory sort over every entry of the user on every conversation init.
         memoriesCollection.createIndex(Indexes.compoundIndex(Indexes.ascending(FIELD_USER_ID), Indexes.descending(FIELD_ACCESS_COUNT)),
@@ -669,6 +673,17 @@ public class MongoUserMemoryStore implements IUserMemoryStore {
 
         List<UserMemoryEntry> entries = new ArrayList<>();
         for (Document doc : memoriesCollection.find(filter).sort(descending(FIELD_UPDATED_AT))) {
+            entries.add(documentToEntry(doc));
+        }
+        return entries;
+    }
+
+    @Override
+    public List<UserMemoryEntry> pageOfDocumentCards(String afterEntryIdOrNull, int limit) throws IResourceStore.ResourceStoreException {
+        Bson cards = eq(FIELD_CATEGORY, UserMemoryWriteRules.DOCUMENT_CATEGORY);
+        Bson filter = afterEntryIdOrNull == null ? cards : and(cards, gt(FIELD_ID, new ObjectId(afterEntryIdOrNull)));
+        List<UserMemoryEntry> entries = new ArrayList<>();
+        for (Document doc : memoriesCollection.find(filter).sort(Sorts.ascending(FIELD_ID)).limit(limit)) {
             entries.add(documentToEntry(doc));
         }
         return entries;

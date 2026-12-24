@@ -214,6 +214,13 @@ export interface PendingToolCallView {
   /** The requireApproval pattern that gated this call, e.g. "mcp:*". */
   gateReason?: string | null;
   /**
+   * Why a rule, not a pattern, demands this approval: text the server or the
+   * agent's author wrote, never the call's arguments. Present only on such a
+   * call, together with `mandatoryReasonCode`; its arguments cannot be amended.
+   */
+  mandatorySummary?: string | null;
+  mandatoryReasonCode?: string | null;
+  /**
    * True when `requestPreview` is backed by a fingerprint that will be
    * re-checked immediately before execution — false for every non-http tool
    * AND for an http call previewed only best-effort (one with pre-request

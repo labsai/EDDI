@@ -131,6 +131,8 @@ public class PostgresUserMemoryStore implements IUserMemoryStore {
                 ON usermemories (user_id, key, source_agent_id) WHERE visibility != 'global';
             CREATE INDEX IF NOT EXISTS idx_um_user_access_count
                 ON usermemories (user_id, access_count DESC);
+            CREATE INDEX IF NOT EXISTS idx_um_document_cards
+                ON usermemories (id) WHERE category = 'document';
             """;
 
     /**
@@ -886,6 +888,27 @@ public class PostgresUserMemoryStore implements IUserMemoryStore {
             return entries;
         } catch (SQLException e) {
             throw new IResourceStore.ResourceStoreException("Failed to get entries by category", e);
+        }
+    }
+
+    @Override
+    public List<UserMemoryEntry> pageOfDocumentCards(String afterEntryIdOrNull, int limit) throws IResourceStore.ResourceStoreException {
+        ensureSchema();
+        // The category as a literal, so that the partial index idx_um_document_cards
+        // serves the query.
+        String sql = "SELECT * FROM usermemories WHERE category = '" + UserMemoryWriteRules.DOCUMENT_CATEGORY + "' AND id > ? ORDER BY id LIMIT ?";
+        try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, afterEntryIdOrNull == null ? "" : afterEntryIdOrNull);
+            ps.setInt(2, limit);
+            List<UserMemoryEntry> entries = new ArrayList<>();
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    entries.add(resultSetToEntry(rs));
+                }
+            }
+            return entries;
+        } catch (SQLException e) {
+            throw new IResourceStore.ResourceStoreException("Failed to page through the document cards", e);
         }
     }
 

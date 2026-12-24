@@ -9,6 +9,7 @@ import ai.labs.eddi.configs.properties.UserMemoryWriteRules;
 import ai.labs.eddi.configs.properties.model.Property.Visibility;
 import ai.labs.eddi.configs.properties.model.UserMemoryEntry;
 import ai.labs.eddi.engine.attachments.AttachmentRootDeleted;
+import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.InMemoryAttachmentStore;
 import ai.labs.eddi.engine.attachments.LibraryEntry;
 import ai.labs.eddi.engine.attachments.OwnerScope;
@@ -33,6 +34,7 @@ import org.junit.jupiter.api.Test;
 
 import java.io.ByteArrayOutputStream;
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -43,7 +45,10 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -231,7 +236,28 @@ class DocumentCardWriterTest {
             assertEquals(List.of("mine/doc-2"),
                     DocumentCardWriter.recall(memory.store, "alice", AGENT, false, 5).stream().map(c -> c.get("name")).toList());
             assertEquals(List.of("mine/doc-2", "mine/doc-1"),
-                    DocumentCardWriter.recall(memory.store, "alice", AGENT, false, true, 5).stream().map(c -> c.get("name")).toList());
+                    DocumentCardWriter.recall(memory.store, libraryOf(doc(1, null)), "alice", AGENT, false, true, 5).stream()
+                            .map(c -> c.get("name")).toList());
+        }
+
+        @Test
+        @DisplayName("a mail-tainted card whose library cannot be read, or no longer has the document, is left out")
+        void taintedCardNeedsItsDocument() throws Exception {
+            writer.write("alice", doc(2, null));
+            writer.write("alice", doc(1, null), "email");
+            IAttachmentStore unreadable = mock(IAttachmentStore.class);
+            when(unreadable.pageOfLibrary(any(), any(), anyInt())).thenThrow(new IllegalStateException("down"));
+
+            for (IAttachmentStore library : Arrays.asList(null, unreadable, libraryOf(doc(2, null)))) {
+                assertEquals(List.of("mine/doc-2"), DocumentCardWriter.recall(memory.store, library, "alice", AGENT, false, true, 5).stream()
+                        .map(c -> c.get("name")).toList());
+            }
+        }
+
+        private IAttachmentStore libraryOf(LibraryEntry entry) {
+            IAttachmentStore library = mock(IAttachmentStore.class);
+            when(library.pageOfLibrary(eq(alice.ownerKey()), isNull(), anyInt())).thenReturn(List.of(entry));
+            return library;
         }
 
         @Test

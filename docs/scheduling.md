@@ -881,14 +881,41 @@ Each fire, on whichever node holds the schedule's claim:
    runner write), and first
    re-checks that the document exists and the user is not restricted; otherwise the job is cancelled
    and the runner stops.
+4. **Reconciles.** The next 100 job records and the next 25 document memory cards are compared with their
+   documents, and the walk starts over after the last (each node keeps its own position, in memory). A
+   job whose document is gone is cancelled, the document's chunks are deleted from every document index,
+   and only when every index confirmed that are its job records deleted: with an index busy or
+   unreachable the records stay, and the next pass over them tries again. An index whose vector store
+   cannot delete by metadata counts as confirmed: its chunks of the document stay, a warning names the
+   index, and the job records go, because no later pass could remove them either. An index that failed, or
+   a list of indexes that could not be read, is not tried again in the same pass; the other jobs of the
+   pass are repaired first, and one warning and the gauge `eddi_document_jobs_cleanup_owed` give the number
+   of deleted or moved documents still owed a cleanup. A job still under an earlier
+   owner is moved to the document's current one, once every index confirmed that the chunks written under the
+   earlier owner are gone; until then it stays, and the next pass over it tries again. A card whose document is no longer in the user's library
+   is deleted, and so is the card of a removed document that can still be restored, unless the card carries
+   the taint of a [mail-started conversation](email-integration.md#a-mail-cannot-change-its-own-rules):
+   the sweep leaves that one until the document is deleted, because nothing else records the taint, and it
+   is not recalled while the document is removed. (An agent's `removeFromLibrary` deletes the card itself,
+   tainted or not; the next open of the restored document writes a new one, which has only the taint of
+   that conversation.) The document is read from the primary, a failed read changes nothing, and a record that
+   changed since it was read is left alone. After 30 seconds no further job is started, and the next pass
+   goes on behind the last one handled. A failure here is logged and does not fail the pass.
+
+A job record with an owner scope or state this release does not know (written by a later one) is passed
+over by the whole sweep: it is not started, requeued or failed, step 4 does not delete it with the readable
+jobs of the same document, and the sweep goes on with the others. (Deleting the document itself, or erasing
+the user, deletes such a record too.) It still counts towards the limits below. One left running by a node that died therefore uses up its user's
+`.max-concurrent-per-user` (1), and that user's other jobs wait until the later release runs again or the
+job is cancelled or deleted.
 
 A request is idempotent on `(owner, document, stages, configuration hash)`: asking twice returns the
 same job, and a `FAILED` or `CANCELLED` one is queued again. Two users with the same file never share
 a job. A request is refused, with the limit named, beyond `.max-queued-per-user` (3) or `.max-queued`
 (50) waiting jobs; the document stays readable page by page. When a document moves to a library, its
-jobs move with it; when it is deleted, its jobs are deleted. That removal follows the deletion and is
-not durable: if the node stops in between, or the job store fails, the job record stays. The sweeper
-cancels a waiting one when it finds the document gone, and the user's erasure deletes it. A user's jobs are cancelled and deleted
+jobs move with it; when it is deleted, its jobs are cancelled at once and deleted as soon as its index chunks are gone. Both follow the change at once; when the node
+stops in between, the job store fails or two moves are announced out of order, step 4 puts the job
+records right on a later pass. A user's jobs are cancelled and deleted
 when the user is erased ([gdpr-compliance.md](gdpr-compliance.md)). Settings:
 [configuration-reference.md](configuration-reference.md#documents-background-jobs); meters:
 [metrics.md](metrics.md#document-job-metrics).
@@ -927,7 +954,7 @@ Each fire, on whichever node holds the schedule's claim, runs four independent s
 Each step handles at most 10 batches of 100 per pass. Every document is read again just before
 it is deleted, and one opened, restored or removed again since it was listed is left alone. A deletion
 takes the document's derived views, the grants on it and its bytes, and then removes its background jobs
-and memory card (not durably for the job records — see [Document job sweeper](#document-job-sweeper)). A deletion that fails is logged and retried at the next pass, and the pass goes on to
+and memory card (what a failure leaves behind, the [document job sweeper](#document-job-sweeper) removes). A deletion that fails is logged and retried at the next pass, and the pass goes on to
 the documents behind it; a step that fails does not stop the others. A pass with a failed deletion or
 step is logged as a `FAILED` fire, and the schedule is re-armed for its next hour: it is never
 dead-lettered. Deleted documents are counted as `eddi.document.library.reaped{reason=expired|removed}`.

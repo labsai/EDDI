@@ -84,8 +84,8 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * {@code retry}, {@code guardrail} or {@code fallback}; {@code taskId};
  * {@code chars}, how many UTF-16 code units to remove from the reply's
  * end)</li>
- * <li>{@code guardrail_triggered} — an input or output guardrail fired
- * ({@code type}, {@code phase}, {@code action}, {@code taskId})</li>
+ * <li>{@code guardrail_triggered} — an input, output or tool-call guardrail
+ * fired ({@code type}, {@code phase}, {@code action}, {@code taskId})</li>
  * <li>{@code tool_call} / {@code tool_result} — one tool call started /
  * finished: name, call id, status and duration, never arguments or raw results
  * ({@code tool_result} adds {@code ok} and a redacted, bounded {@code summary};

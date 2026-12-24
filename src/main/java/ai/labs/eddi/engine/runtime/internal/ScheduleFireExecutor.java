@@ -1311,8 +1311,9 @@ public class ScheduleFireExecutor {
             DocumentJobSweeper.Result result = documentJobSweeper.sweep();
             worthLogging = !result.isEmpty();
             if (worthLogging) {
-                LOGGER.debugf("[SCHEDULE] Document job sweep: failed=%d, requeued=%d, claimed=%d, finished=%d, cancelled=%d", result.failed(),
-                        result.requeued(), result.claimed(), result.finished(), result.cancelled());
+                LOGGER.debugf("[SCHEDULE] Document job sweep: failed=%d, requeued=%d, claimed=%d, finished=%d, cancelled=%d, reconciled=%d, owed=%d",
+                        result.failed(), result.requeued(), result.claimed(), result.finished(), result.cancelled(), result.reconciled(),
+                        result.owed());
             }
         } catch (Exception e) {
             status = ScheduleConfiguration.FireStatus.FAILED.name();

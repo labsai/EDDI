@@ -21,6 +21,7 @@ import ai.labs.eddi.engine.internal.groups.GroupAttachmentBinder;
 import ai.labs.eddi.engine.internal.groups.GroupHumanTasks;
 import ai.labs.eddi.engine.internal.groups.LiveDiscussionRegistry;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
+import ai.labs.eddi.engine.memory.AttachmentListings;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.IConversationMemory.IWritableConversationStep;
 import ai.labs.eddi.engine.memory.IData;
@@ -147,8 +148,7 @@ public class GroupShareTool {
             // it: nothing goes to the group.
             return WITHHELD_UNKNOWN;
         }
-        ConversationListing listing = ConversationListing.of(source, store, withheld.refs(),
-                AttachmentContextExtractor.recordedDerived(memory));
+        ConversationListing listing = AttachmentListings.current(memory, store, withheld.refs());
         Resolution resolution = service.resolveNames(listing, names);
         List<ShareResult.Refused> refused = new ArrayList<>(resolution.refused());
 

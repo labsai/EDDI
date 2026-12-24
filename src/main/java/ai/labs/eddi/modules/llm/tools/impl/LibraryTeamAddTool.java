@@ -17,6 +17,7 @@ import ai.labs.eddi.engine.documents.library.team.TeamSpace;
 import ai.labs.eddi.engine.hitl.tools.ApprovedCallScope;
 import ai.labs.eddi.engine.hitl.tools.MandatoryApprovalAttribution;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
+import ai.labs.eddi.engine.memory.AttachmentListings;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor.WithheldFiles;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.modules.llm.tools.TurnCounter;
@@ -148,8 +149,7 @@ public class LibraryTeamAddTool {
                     .getMessage();
         }
         Set<String> withheld = withheldFiles.refs();
-        ConversationListing listing = ConversationListing.of(memory.getConversationId(), store, withheld,
-                AttachmentContextExtractor.recordedDerived(memory));
+        ConversationListing listing = AttachmentListings.current(memory, store, withheld);
         LibrarySaveTool.Lookup lookup = LibrarySaveTool.lookup(library, file, listing, "Not added");
         if (lookup.refusal() != null) {
             return lookup.refusal();

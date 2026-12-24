@@ -21,7 +21,7 @@ import ai.labs.eddi.engine.documents.job.DocumentProcessing.Phase;
 import ai.labs.eddi.engine.documents.job.DocumentProcessing.Status;
 import ai.labs.eddi.engine.documents.job.DocumentProcessing;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor.WithheldFiles;
-import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
+import ai.labs.eddi.engine.memory.AttachmentListings;
 import ai.labs.eddi.engine.memory.ConversationMemory;
 import ai.labs.eddi.engine.memory.MemoryKeys;
 import ai.labs.eddi.engine.memory.model.Attachment;
@@ -214,13 +214,12 @@ class UnreadableFileToolsTest {
         }
 
         @Test
-        @DisplayName("a recorded part it cannot place: its name and every number wait, the file's own name works")
+        @DisplayName("a recorded part it cannot place: its name and its number wait, the file's own name and number work")
         void recordedPart() throws Exception {
             pageCount(12);
             plain().readDocumentUnit("book.pdf", "p1-2");
-            Function<Set<String>, ConversationListing> listing = withheld -> ConversationListing.of(CONV, store, withheld,
-                    AttachmentContextExtractor.recordedDerived(memory));
-            var tool = new ReadAttachmentTool(store, new AttachmentTextExtractor(50_000), CONV, () -> new WithheldFiles(Set.of(), false), listing);
+            Function<Set<String>, ConversationListing> listing = withheld -> AttachmentListings.current(memory, store, withheld);
+            var tool = new ReadAttachmentTool(store, new AttachmentTextExtractor(50_000), memory, () -> new WithheldFiles(Set.of(), false));
             assertFalse(tool.listAttachments().contains(AWAY));
             String part = listing.apply(Set.of()).entries().stream().filter(ConversationListing.Entry::derived).findFirst().orElseThrow()
                     .displayName();
@@ -232,32 +231,35 @@ class UnreadableFileToolsTest {
             assertTrue(listed.contains("1. book.pdf [") && listed.contains(AWAY), listed);
             assertEquals("Not saved: " + AWAY, LibrarySaveTool.lookup(null, part, listing.apply(Set.of()), "Not saved").refusal());
             assertEquals("Could not look up '" + part + "': " + AWAY, plain().searchDocument(part, "chapter", 3));
-            assertEquals("Could not look up '1': " + AWAY, plain().searchDocument("1", "chapter", 3));
-            assertEquals("Could not read attachment '1': " + AWAY, tool.readAttachment("1", 0));
-            assertEquals("Not saved: " + AWAY, LibrarySaveTool.lookup(null, "1", listing.apply(Set.of()), "Not saved").refusal());
+            for (String number : List.of("2", "3")) {
+                assertEquals("Could not look up '" + number + "': " + AWAY, plain().searchDocument(number, "chapter", 3));
+                assertEquals("Could not read attachment '" + number + "': " + AWAY, tool.readAttachment(number, 0));
+                assertEquals("Not saved: " + AWAY, LibrarySaveTool.lookup(null, number, listing.apply(Set.of()), "Not saved").refusal());
+            }
+            assertTrue(plain().searchDocument("1", "chapter", 3).contains("'book.pdf'"));
+            assertTrue(tool.readAttachment("1", 1).startsWith("Content of 'book.pdf'"));
+            assertEquals(BOOK, LibrarySaveTool.lookup(null, "1", listing.apply(Set.of()), "Not saved").root().rootRef());
             assertEquals(BOOK, LibrarySaveTool.lookup(null, "book.pdf", listing.apply(Set.of()), "Not saved").root().rootRef());
             assertFalse(tool.readAttachment("book.pdf", 1).contains(AWAY));
         }
 
         @Test
-        @DisplayName("an ambiguous name is not sent to a number while numbers are refused")
+        @DisplayName("an ambiguous name is sent to numbers that still pick the same files")
         void ambiguous() throws Exception {
             pageCount(12);
             plain().readDocumentUnit("book.pdf", "p1-2");
-            store.put("6560a1b2c3d4e5f6a7b8c9d9", "book.pdf", "application/pdf", PdfFixtures.outlined(2, 1), CONV);
-            Function<Set<String>, ConversationListing> listing = withheld -> ConversationListing.of(CONV, store, withheld,
-                    AttachmentContextExtractor.recordedDerived(memory));
-            var tool = new ReadAttachmentTool(store, new AttachmentTextExtractor(50_000), CONV, () -> new WithheldFiles(Set.of(), false), listing);
-            assertTrue(plain().describeDocument("book.pdf").contains("by its number (1, 2)"));
-            assertTrue(LibrarySaveTool.lookup(null, "book.pdf", listing.apply(Set.of()), "Not saved").refusal().contains("by its number (1, 2)"));
+            String other = "6560a1b2c3d4e5f6a7b8c9d9";
+            store.put(other, "book.pdf", "application/pdf", PdfFixtures.outlined(2, 1), CONV);
+            var tool = new ReadAttachmentTool(store, new AttachmentTextExtractor(50_000), memory, () -> new WithheldFiles(Set.of(), false));
+            tool.listAttachments();
 
             doThrow(new IAttachmentStore.AttachmentStoreException("Failed", new SQLException("db"))).when(store).rootOf(any(), any());
 
-            String end = " files have this name; they cannot be told apart by number at the moment; try again later.";
-            assertEquals("'book.pdf' is ambiguous: 2" + end, plain().describeDocument("book.pdf"));
-            assertEquals("Not saved: 'book.pdf' is ambiguous; 2" + end,
-                    LibrarySaveTool.lookup(null, "book.pdf", listing.apply(Set.of()), "Not saved").refusal());
-            assertEquals("'book.pdf' is ambiguous: 2" + end, tool.readAttachment("book.pdf", 0));
+            assertTrue(plain().describeDocument("book.pdf").contains("by its number (1, 2)"));
+            assertTrue(tool.readAttachment("book.pdf", 0).contains("(1: application/pdf"));
+            var listing = AttachmentListings.current(memory, store, Set.of());
+            assertTrue(LibrarySaveTool.lookup(null, "book.pdf", listing, "Not saved").refusal().contains("by its number (1, 2)"));
+            assertEquals(other, LibrarySaveTool.lookup(null, "2", listing, "Not saved").root().rootRef());
         }
 
         @Test

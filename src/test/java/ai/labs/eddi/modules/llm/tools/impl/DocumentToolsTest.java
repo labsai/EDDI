@@ -5,10 +5,13 @@
 package ai.labs.eddi.modules.llm.tools.impl;
 
 import ai.labs.eddi.engine.attachments.AttachmentSelector;
+import ai.labs.eddi.engine.attachments.AttachmentShareService;
 import ai.labs.eddi.engine.attachments.ConversationListing;
 import ai.labs.eddi.engine.attachments.Derivation;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.InMemoryAttachmentStore;
+import ai.labs.eddi.engine.attachments.SharePolicy;
+import ai.labs.eddi.engine.attachments.ShareResult;
 import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.documents.DocumentStructureService;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
@@ -22,6 +25,7 @@ import ai.labs.eddi.modules.ingestion.extract.PdfStructureExtractor;
 import ai.labs.eddi.modules.ingestion.extract.document.DocumentUnit;
 import ai.labs.eddi.modules.ingestion.extract.document.SplitConfig;
 import ai.labs.eddi.modules.ingestion.extract.document.SplitStrategy;
+import ai.labs.eddi.modules.llm.tools.AttachmentShareBinding;
 import ai.labs.eddi.modules.llm.tools.ToolCacheService;
 import ai.labs.eddi.modules.llm.tools.TurnCounter;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -30,6 +34,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -400,5 +405,119 @@ class DocumentToolsTest {
         assertNotNull(tools().describeDocument("book.pdf"));
         assertNull(memory.getCurrentStep().getData(DocumentTools.KEY_READS_PREFIX + "t"));
         assertTrue(recorded().isEmpty());
+    }
+
+    @Nested
+    @DisplayName("one numbering per conversation, for every tool")
+    class Numbers {
+
+        private static final String TARGET = "64b7f0c2a1d3e4f5a6b7c8dc";
+        private static final String PLAIN_2 = "6560a1b2c3d4e5f6a7b8c9d4";
+        private static final String LATE = "6560a1b2c3d4e5f6a7b8c9d5";
+
+        private ReadAttachmentTool read() {
+            return new ReadAttachmentTool(store, new AttachmentTextExtractor(50_000), memory,
+                    () -> AttachmentContextExtractor.withheldFiles(memory, store));
+        }
+
+        private ShareResult share(String name) {
+            var binding = new AttachmentShareBinding(memory, new AttachmentShareService(store, null, null), store,
+                    new SharePolicy(5, 10, 3, 0, Set.of(), TurnCounter.local()));
+            binding.recordStarted(TARGET);
+            return binding.shareTo(TARGET, "agent-b", List.of(name));
+        }
+
+        @Test
+        @DisplayName("a part recorded after listAttachments does not move a number to another file")
+        void recordedPart() {
+            String list = read().listAttachments();
+            assertTrue(list.contains("2. notes.txt") && list.contains("3. plain.pdf"), list);
+
+            tools().readDocumentUnit("book.pdf", "u3"); // sorts second in a new listing
+            assertEquals(1, recorded().size());
+
+            assertTrue(tools().describeDocument("3").startsWith("Structure of 'plain.pdf'"));
+            assertTrue(read().readAttachment("2", 0).startsWith("Content of 'notes.txt'"));
+            assertEquals(List.of("notes.txt"), share("2").shared().stream().map(ShareResult.Shared::fileName).toList());
+
+            String renewed = read().listAttachments();
+            assertTrue(renewed.contains("2. notes.txt") && renewed.contains("3. plain.pdf") && renewed.contains("\n4. book.pdf — u3"), renewed);
+        }
+
+        @Test
+        @DisplayName("on a later turn a number still means the same file, after a part was recorded and a file uploaded")
+        void laterTurn() {
+            read().listAttachments();
+            tools().readDocumentUnit("book.pdf", "u3"); // sorts second in a new listing
+            memory.startNextStep();
+            store.put(LATE, "agenda.txt", "text/plain", "the agenda".getBytes(StandardCharsets.UTF_8), CONV); // sorts first
+
+            assertTrue(tools().describeDocument("3").startsWith("Structure of 'plain.pdf'"));
+            assertTrue(read().readAttachment("2", 0).startsWith("Content of 'notes.txt'"));
+            assertEquals(List.of("notes.txt"), share("2").shared().stream().map(ShareResult.Shared::fileName).toList());
+            String list = read().listAttachments();
+            assertTrue(list.indexOf("\n1. book.pdf [") < list.indexOf("\n2. notes.txt") && list.indexOf("\n3. plain.pdf") < list.indexOf("\n4. "),
+                    list);
+            assertTrue(list.contains(". agenda.txt") && list.contains("\n5. "), list);
+        }
+
+        @Test
+        @DisplayName("a file uploaded under the name of a published number does not take that number over")
+        void nameThatIsAPublishedNumber() {
+            read().listAttachments();
+            memory.startNextStep();
+            store.put(LATE, "3", "text/plain", "another file".getBytes(StandardCharsets.UTF_8), CONV);
+
+            String described = tools().describeDocument("3"); // plain.pdf's number
+            assertTrue(described.contains("'plain.pdf'") && !described.startsWith("Structure of"), described);
+            assertTrue(share("3").shared().isEmpty(), "nothing is handed on under an unclear name");
+            assertTrue(tools().describeDocument("plain.pdf").startsWith("Structure of 'plain.pdf'"));
+        }
+
+        @Test
+        @DisplayName("without listAttachments, the first tool that takes a number sets the numbers")
+        void firstUse() {
+            assertTrue(tools().describeDocument("3").startsWith("Structure of 'plain.pdf'"));
+            tools().readDocumentUnit("book.pdf", "u3");
+
+            assertTrue(tools().describeDocument("3").startsWith("Structure of 'plain.pdf'"));
+            assertTrue(read().readAttachment("2", 0).startsWith("Content of 'notes.txt'"));
+        }
+
+        @Test
+        @DisplayName("two files of one name get the same numbers from every tool; a file added later gets the next one")
+        void ambiguousName() {
+            store.put(PLAIN_2, "plain.pdf", "application/pdf", PdfFixtures.plain(3), CONV);
+            read().listAttachments();
+            tools().readDocumentUnit("book.pdf", "u3");
+
+            String described = tools().describeDocument("plain.pdf");
+            assertTrue(described.contains("name one by its number (3, 4)"), described);
+            String refused = read().readAttachment("plain.pdf", 0);
+            assertTrue(refused.contains("3: application/pdf") && refused.contains("4: application/pdf"), refused);
+            String shared = share("plain.pdf").refused().getFirst().reason();
+            assertTrue(shared.contains("3: application/pdf") && shared.contains("4: application/pdf"), shared);
+
+            store.put(LATE, "plain.pdf", "application/pdf", PdfFixtures.plain(4), CONV);
+            for (String answer : List.of(tools().describeDocument("plain.pdf"), read().readAttachment("plain.pdf", 0),
+                    share("plain.pdf").refused().getFirst().reason())) {
+                // 5 is the part readDocumentUnit recorded.
+                assertTrue(answer.matches("(?s).*\\(3\\D.*\\b4\\D.*\\b6\\D.*"), answer);
+            }
+            assertTrue(read().readAttachment("2", 0).startsWith("Content of 'notes.txt'"), "the refusals changed no number");
+        }
+
+        @Test
+        @DisplayName("the number of a file withheld since it was listed is refused by every tool, and nothing is read")
+        void withheldSince() throws Exception {
+            read().listAttachments();
+            memory.getCurrentStep().storeData(new Data<>(MemoryKeys.LLM_INPUT_WITHHELD_PREFIX + "t", true)); // book.pdf came with this turn
+
+            for (String answer : List.of(tools().describeDocument("1"), read().readAttachment("1", 0), share("1").refused().getFirst().reason())) {
+                assertTrue(answer.contains("number 1 of the list is no longer available. Call listAttachments again"), answer);
+            }
+            verify(store, never()).load(eq(BOOK), any());
+            assertTrue(read().readAttachment("2", 0).startsWith("Content of 'notes.txt'"));
+        }
     }
 }

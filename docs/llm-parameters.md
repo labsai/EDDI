@@ -63,8 +63,8 @@ fields) and `customHeaders` on the providers that offer them.
 
 ## Limits worth knowing
 
-- **Mistral**: `reasoning_effort`, `service_tier`, `top_k`, `min_tokens` and `prompt_mode` have no
-  langchain4j setter, so they cannot be set from EDDI.
+- **Mistral**: `service_tier`, `top_k`, `min_tokens` and `prompt_mode` have no parameter of their own; send
+  them with `customParameters`, e.g. `{"service_tier": "auto", "top_k": 40}`.
 - **Ollama**: `think` is `true`/`false` only; level-based thinking (`low`/`medium`/`high`) is not modelled by langchain4j.
 - **Hugging Face**: `baseUrl` is the service root, without `models/`.
 - **Jlama**: the worker thread count is process-wide in the library and is not exposed.
@@ -472,6 +472,7 @@ Model-specific behaviour:
 
 | Parameter | Type | Values | Description |
 | --- | --- | --- | --- |
+| `reasoningEffort` | enum | `none` / `minimal` / `low` / `medium` / `high` / `xhigh` / `max` | How much the model thinks before answering; which values work depends on the model. |
 | `returnThinking` | boolean |  | Keep the model's reasoning text from the response instead of discarding it. |
 | `sendThinking` | boolean |  | Send earlier reasoning back to the model on the next request, which some providers require during tool use. |
 
@@ -494,6 +495,7 @@ Model-specific behaviour:
 | Parameter | Type | Values | Description |
 | --- | --- | --- | --- |
 | `customHeaders` | json |  | Extra HTTP headers sent with every request, as a JSON object of header name to value. |
+| `customParameters` | json |  | Extra top-level request body fields, as a JSON object, for settings without a field of their own such as service_tier, top_k, min_tokens and prompt_mode. |
 
 ## Ollama (`ollama`)
 

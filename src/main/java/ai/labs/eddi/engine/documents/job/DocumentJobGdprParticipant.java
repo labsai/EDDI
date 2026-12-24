@@ -30,7 +30,10 @@ import java.util.Map;
  * acts as or requested, and the user's daily page counts
  * ({@code eddi.documents.processing.max-pages-per-user-per-day}). Jobs on the
  * user's conversation files are mostly gone already: the cascade deletes the
- * files, and {@link DocumentJobLifecycleListener} removes their jobs.</li>
+ * files, and {@code DocumentIndexLifecycleListener} deletes their jobs once
+ * their index chunks are gone. A job left because an index was busy or
+ * unreachable goes here too, and that chunk delete is then only retried by the
+ * node that announced the deletion.</li>
  * <li>{@link #export} lists the user's jobs: state, stages, progress and
  * timestamps; no storage references or owner keys — and the user's daily page
  * counts.</li>

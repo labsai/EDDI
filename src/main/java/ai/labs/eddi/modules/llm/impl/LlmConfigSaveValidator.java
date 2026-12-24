@@ -53,6 +53,9 @@ import java.util.Set;
  * run: the task's own parameters when the task model can be built, and each
  * enabled cascade step's parameters merged as
  * {@code CascadingModelExecutor.mergeParams} merges them;</li>
+ * <li>a {@code documents.bridge.images.type} the engine has no builder for:
+ * every figure description fails ({@code DocumentModalityBridge.describeWith}).
+ * Not templated: that type is never expanded;</li>
  * <li>the deploy-time hard errors of {@link CascadeConfigValidator} and
  * {@link OpenAiCompatibleConfigValidator}, which refuse the deployment.</li>
  * </ul>
@@ -140,6 +143,7 @@ public final class LlmConfigSaveValidator {
                 checkParameters(path + ".parameters", task.getType(), task.getParameters(), null, null, dropRejected, problems);
             }
             checkCascade(path, task, taskModelRuns, dropRejected, problems);
+            checkImageBridge(path, task, problems);
         }
         try {
             CascadeConfigValidator.validate(config);
@@ -240,6 +244,19 @@ public final class LlmConfigSaveValidator {
         }
     }
 
+    /** A missing type is refused by {@code DocumentsConfigValidator}. */
+    private static void checkImageBridge(String path, LlmConfiguration.Task task, List<String> problems) {
+        var bridge = task.getDocuments() == null ? null : task.getDocuments().getBridge();
+        String type = bridge == null || bridge.getImages() == null ? null : bridge.getImages().getType();
+        if (type != null && !type.isBlank() && !isKnownProvider(type.strip())) {
+            problems.add(path + ".documents.bridge.images.type " + unknownProvider(type));
+        }
+    }
+
+    private static String unknownProvider(String type) {
+        return "'" + type + "' is not a known LLM provider (known: " + String.join(", ", knownProviders()) + ")";
+    }
+
     private static void checkProvider(String field, String type, List<String> problems) {
         if (type == null || type.isBlank()) {
             problems.add(field + " is required: name an LLM provider such as 'openai' or 'anthropic'");
@@ -248,7 +265,7 @@ public final class LlmConfigSaveValidator {
         if (isTemplated(type) || isKnownProvider(type)) {
             return;
         }
-        problems.add(field + " '" + type + "' is not a known LLM provider (known: " + String.join(", ", knownProviders()) + ")");
+        problems.add(field + " " + unknownProvider(type));
     }
 
     /** Whether the engine has a model builder for this provider type. */

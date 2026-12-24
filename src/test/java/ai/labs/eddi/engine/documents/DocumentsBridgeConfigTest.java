@@ -88,7 +88,8 @@ class DocumentsBridgeConfigTest {
     void resolves() throws Exception {
         Bridge bridge = EffectiveDocumentsConfig.resolve(parse(DocumentsDesignJson.BRIDGE_SET), DocumentSettings.none()).bridge();
 
-        assertEquals(new Bridge.Model("openai", Map.of("modelName", "gpt-4o-mini", "apiKey", "${vault:openai-api-key}"), 0.15, 0.60, 300, null),
+        assertEquals(new Bridge.Model("openai", Map.of("modelName", "gpt-4o-mini", "apiKey", "${vault:openai-api-key}"), 0.15, 0.60, 300, null,
+                "Describe the figure in German.", "Beschreibe die Abbildung."),
                 bridge.images());
         assertEquals(new Bridge.Model("openai", Map.of("modelName", "whisper-1", "apiKey", "${vault:openai-api-key}"), null, null, 0, 0.006),
                 bridge.audio());
@@ -111,6 +112,18 @@ class DocumentsBridgeConfigTest {
         Bridge bridge = EffectiveDocumentsConfig.resolve(parse("{\"bridge\":{\"images\":{\"type\":\"openai\"}}}"), settings).bridge();
         assertEquals(0.10, bridge.maxCostPerTurn());
         assertNull(bridge.audio());
+    }
+
+    @Test
+    @DisplayName("an operator default sets the description prompts, a designer's own wins, unset means built-in")
+    void promptDefaults() throws Exception {
+        var settings = DocumentSettings.of(Map.of("bridge.images.instructions", "Operator text."), DocumentBounds.none());
+        String unset = "{\"bridge\":{\"images\":{\"type\":\"openai\"}}}";
+        String own = "{\"bridge\":{\"images\":{\"type\":\"openai\",\"instructions\":\"Mine.\"}}}";
+
+        assertEquals("Operator text.", EffectiveDocumentsConfig.resolve(parse(unset), settings).bridge().images().instructions());
+        assertEquals("Mine.", EffectiveDocumentsConfig.resolve(parse(own), settings).bridge().images().instructions());
+        assertNull(EffectiveDocumentsConfig.resolve(parse(unset), DocumentSettings.none()).bridge().images().instructions());
     }
 
     @Test

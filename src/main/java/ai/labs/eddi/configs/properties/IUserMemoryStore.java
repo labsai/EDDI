@@ -568,6 +568,16 @@ public interface IUserMemoryStore {
 
     List<UserMemoryEntry> getEntriesByCategory(String userId, String category) throws IResourceStore.ResourceStoreException;
 
+    /**
+     * A page of every user's document memory cards (category
+     * {@code UserMemoryWriteRules.DOCUMENT_CATEGORY}), in the order of their ids.
+     * For reconciliation only.
+     *
+     * @param afterEntryIdOrNull
+     *            the last id of the page before; {@code null} for the first page
+     */
+    List<UserMemoryEntry> pageOfDocumentCards(String afterEntryIdOrNull, int limit) throws IResourceStore.ResourceStoreException;
+
     Optional<UserMemoryEntry> getByKey(String userId, String key) throws IResourceStore.ResourceStoreException;
 
     /**

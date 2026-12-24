@@ -238,14 +238,16 @@ public class AttachmentShareService {
 
     /**
      * Resolves what a model wrote to entries of {@code listing}: an exact display
-     * name first, then a 1-based entry number. A name that matches several entries
-     * is refused with their numbers. A name with a part suffix ({@code #u3},
-     * {@code #p4-9}) on a listed file resolves to an entry for that part — its unit
-     * is turned into pages only when it is shared ({@link #share}, under the
-     * policy's split) — or is refused when this service has no document structure.
-     * Anything else is "not found" — the same text whether the file exists
-     * somewhere else or nowhere, so the answer is no oracle; a listing the store
-     * did not answer for completely says that instead.
+     * name first, then a number of the listing's numbering. A name that matches
+     * several entries is refused with their numbers, a number whose entry is gone
+     * is refused, and so is a text that names one file and numbers another
+     * ({@link ConversationListing#nameNumberClash}). A name with a part suffix
+     * ({@code #u3}, {@code #p4-9}) on a listed file resolves to an entry for that
+     * part — its unit is turned into pages only when it is shared ({@link #share},
+     * under the policy's split) — or is refused when this service has no document
+     * structure. Anything else is "not found" — the same text whether the file
+     * exists somewhere else or nowhere, so the answer is no oracle; a listing the
+     * store did not answer for completely says that instead.
      */
     public Resolution resolveNames(ConversationListing listing, List<String> names) {
         ConversationListing list = listing != null ? listing : ConversationListing.empty();
@@ -270,32 +272,52 @@ public class AttachmentShareService {
                     matches.add(i);
                 }
             }
+            Optional<String> clash = list.nameNumberClash(parsed.name(),
+                    matches.stream().map(i -> list.entries().get(i).rootRef()).collect(Collectors.toSet()));
+            if (clash.isPresent()) {
+                countRefusal(Refusal.AMBIGUOUS);
+                refused.add(new ShareResult.Refused(requested, "ambiguous: " + clash.get()));
+                continue;
+            }
             if (matches.size() > 1) {
                 // A number is only an alias when no file is itself named that: a bare
-                // "2" selects the file called "2" first, so it is never offered then.
+                // "2" is then unclear, so it is never offered.
                 // Each number with the type and size listAttachments also shows: the
                 // model sees no numbered list, so this is how it tells which is which.
-                String candidates = matches.stream().filter(i -> !displayNames.contains(String.valueOf(i + 1)))
-                        .map(i -> (i + 1) + ": " + list.entries().get(i).mimeType() + ", " + list.entries().get(i).sizeBytes() + " bytes")
-                        .collect(Collectors.joining("; "));
+                List<ConversationListing.Entry> named = matches.stream().map(list.entries()::get).toList();
+                String choice;
+                if (list.numbersOf(named).isEmpty()) {
+                    choice = "; call listAttachments and name one by its number";
+                } else {
+                    String candidates = named.stream().filter(e -> !displayNames.contains(String.valueOf(list.numberOf(e))))
+                            .map(e -> list.numberOf(e) + ": " + e.mimeType() + ", " + e.sizeBytes() + " bytes").collect(Collectors.joining("; "));
+                    choice = candidates.isEmpty() ? "; rename one of them to tell them apart" : "; name one by its number (" + candidates + ")";
+                }
                 countRefusal(Refusal.AMBIGUOUS);
-                refused.add(new ShareResult.Refused(requested, "ambiguous: " + matches.size() + " files have this name"
-                        + (list.incomplete()
-                                ? "; " + ConversationListing.NO_NUMBERS
-                                : candidates.isEmpty()
-                                        ? "; rename one of them to tell them apart"
-                                        : "; name one by its number (" + candidates + ")")));
+                refused.add(new ShareResult.Refused(requested, "ambiguous: " + matches.size() + " files have this name" + choice));
                 continue;
             }
-            // A number of an incomplete listing may be another file's.
-            Integer index = !matches.isEmpty()
-                    ? matches.get(0)
-                    : list.incomplete() ? null : listingNumber(parsed.name(), displayNames.size());
-            if (index == null) {
-                refuse(refused, requested, list.incomplete() ? Refusal.UNREACHABLE : Refusal.NOT_FOUND);
-                continue;
+            ConversationListing.Entry entry;
+            if (!matches.isEmpty()) {
+                entry = list.entries().get(matches.get(0));
+            } else {
+                ConversationListing.Numbered numbered = list.byNumber(parsed.name()).orElse(null);
+                if (list.incomplete() && (numbered == null || numbered.entry() == null)) {
+                    // Not listed is not gone while the store does not answer.
+                    refuse(refused, requested, Refusal.UNREACHABLE);
+                    continue;
+                }
+                if (numbered == null) {
+                    refuse(refused, requested, Refusal.NOT_FOUND);
+                    continue;
+                }
+                if (numbered.entry() == null) {
+                    countRefusal(Refusal.NOT_FOUND);
+                    refused.add(new ShareResult.Refused(requested, numbered.gone()));
+                    continue;
+                }
+                entry = numbered.entry();
             }
-            ConversationListing.Entry entry = list.entries().get(index);
             if (parsed.hasPart()) {
                 if (entry.derived()) {
                     refuse(refused, requested, Refusal.NOT_FOUND);
@@ -325,15 +347,6 @@ public class AttachmentShareService {
         // Never cut between the halves of a surrogate pair (an emoji, say).
         int end = Character.isHighSurrogate(s.charAt(MAX_ECHO_CHARS - 1)) ? MAX_ECHO_CHARS - 1 : MAX_ECHO_CHARS;
         return s.substring(0, end) + "…";
-    }
-
-    /** The 0-based index a 1-based entry number names, or {@code null}. */
-    private static Integer listingNumber(String name, int size) {
-        if (name.isEmpty() || name.length() > 9 || !name.chars().allMatch(Character::isDigit)) {
-            return null;
-        }
-        int number = Integer.parseInt(name);
-        return number >= 1 && number <= size ? number - 1 : null;
     }
 
     /**

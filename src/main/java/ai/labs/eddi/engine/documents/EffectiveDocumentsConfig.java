@@ -195,12 +195,22 @@ public record EffectiveDocumentsConfig(Structure structure, Split split, UnitFor
          *            images: the longest description
          * @param pricePerMinute
          *            audio: dollars per minute, or {@code null} (unpriced)
+         * @param instructions
+         *            images: the system message, or {@code null} (built-in)
+         * @param request
+         *            images: the text sent with the figure, or {@code null} (built-in)
          */
         public record Model(String type, Map<String, String> parameters, Double inputPricePer1M, Double outputPricePer1M, int maxOutputTokens,
-                Double pricePerMinute) {
+                Double pricePerMinute, String instructions, String request) {
 
             public Model {
                 parameters = parameters == null ? Map.of() : Map.copyOf(parameters);
+            }
+
+            /** With the built-in prompts. */
+            public Model(String type, Map<String, String> parameters, Double inputPricePer1M, Double outputPricePer1M, int maxOutputTokens,
+                    Double pricePerMinute) {
+                this(type, parameters, inputPricePer1M, outputPricePer1M, maxOutputTokens, pricePerMinute, null, null);
             }
         }
     }
@@ -605,7 +615,11 @@ public record EffectiveDocumentsConfig(Structure structure, Split split, UnitFor
             int maxOutput = model instanceof DocumentsConfig.Bridge.ImageModel im
                     ? intValue(path + ".maxOutputTokens", im.getMaxOutputTokens(), Bridge.DEFAULT_MAX_OUTPUT_TOKENS)
                     : 0;
-            return new Bridge.Model(type, parameters, in, out, maxOutput, perMinute);
+            String instructions = model instanceof DocumentsConfig.Bridge.ImageModel im
+                    ? nullableString(path + ".instructions", im.getInstructions())
+                    : null;
+            String request = model instanceof DocumentsConfig.Bridge.ImageModel im ? nullableString(path + ".request", im.getRequest()) : null;
+            return new Bridge.Model(type, parameters, in, out, maxOutput, perMinute, instructions, request);
         }
 
         /** A designer price: live, finite and not negative, else unset. */
