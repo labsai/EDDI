@@ -37,6 +37,19 @@
     "signedIn": "Sessão iniciada",
     "initFailedBodyWorkforce": "O Workforce não conseguiu concluir o início de sessão. O serviço de início de sessão pode estar inacessível ou a sua sessão pode ter sido rejeitada."
   },
+  "changeNote": {
+    "labelOptional": "Motivo desta alteração (opcional)",
+    "labelRequired": "Motivo desta alteração (obrigatório)",
+    "placeholder": "Por exemplo: reduzir a temperatura do bot de suporte",
+    "hint": "Fica no histórico de alterações com o seu nome. Não insira senhas nem chaves.",
+    "missing": "Informe por que você está fazendo esta alteração antes de salvar.",
+    "tooLong": "O motivo pode ter no máximo {{max}} caracteres.",
+    "cancelled": "Esta alteração não foi feita: esta implantação pede um motivo para cada alteração.",
+    "promptTitle": "Por que você está fazendo esta alteração?",
+    "promptText": "Esta implantação registra um motivo em cada alteração de configuração.",
+    "promptConfirm": "Continuar",
+    "refusedCredential": "Esse motivo parece conter uma senha ou chave. Descreva a alteração sem ela."
+  },
   "nav": {
     "modeManager": "Gerenciador",
     "modeWorkforce": "Equipe",
@@ -564,6 +577,53 @@
     "rerunOnlyLast": "Só a última vez pode ser executada de novo."
   },
   "groups": {
+    "hitlCadence": {
+      "title": "Equipa permanente: execuções agendadas",
+      "hint": "Apenas para uma equipa que trabalha um backlog de acordo com um calendário.",
+      "paused": "Execuções em pausa que podem esperar enquanto outras começam",
+      "pausedHelp": "0 (predefinição): uma execução à espera de uma pessoa retém todas as seguintes desta equipa. Com um número maior, a execução em espera é posta de lado e a seguinte fica com as tarefas restantes. Cada execução posta de lado pode continuar e gerar custos.",
+      "pausedRange": "Um número inteiro de 0 a {{max}}.",
+      "keep": "Uma execução parada mantém as tarefas que terminou",
+      "keepHelp": "Desligado (predefinição): quando uma execução é cancelada, expira ou falha, todas as suas tarefas voltam ao backlog. Ligado: as tarefas verificadas ficam feitas e só o resto volta. As tarefas aprovadas por uma pessoa também ficam feitas se «A aprovação conta como concluída no backlog» estiver ligado. Se uma pessoa rejeitar uma fase inteira, tudo volta em ambos os casos.",
+      "sumPaused": "Execuções em pausa postas de lado",
+      "sumKeep": "A execução parada mantém as tarefas terminadas",
+      "yes": "Sim"
+    },
+    "negotiationConfig": {
+      "title": "Limites de negociação personalizados",
+      "custom": "Numa negociação, cada concessão é escrita num registo que as vezes seguintes leem. Estes limites definem quanto é escrito e lido; as entradas mais antigas são mantidas e o que já não cabe é contado.",
+      "defaults": "O registo tem sempre limites. Sem limites próprios são {{perMove}} concessões por vez, {{ledger}} no total e as {{rendered}} mais recentes mostradas em cada vez.",
+      "perMove": "Concessões que uma vez pode registar",
+      "ledger": "Concessões mantidas no total",
+      "rendered": "Concessões recentes lidas em cada vez",
+      "def": "(predefinição {{n}}, no máximo {{max}})",
+      "atLeast": "Pelo menos 1, ou deixe vazio para usar a predefinição.",
+      "atMost": "No máximo {{max}}.",
+      "summary": "Limites de negociação",
+      "summaryValue": "{{perMove}}/vez, {{ledger}} no total, {{rendered}} lidas por vez"
+    },
+    "groupTargets": {
+      "incomplete": "Nem todas as equipas estão listadas. Introduza o id de uma equipa em falta.",
+      "choose": "Escolher uma equipa…",
+      "team": "Equipa",
+      "title": "Iniciar a discussão de outra equipa",
+      "hint": "Os membros podem passar uma pergunta a uma destas equipas. Essa equipa discute-a com o seu próprio orçamento e devolve a resposta.",
+      "needs": "Cada agente membro também precisa de ter as ferramentas integradas ativadas, incluindo delegate_to_group, e a pessoa da conversa tem de poder usar a outra equipa.",
+      "off": "Ainda sem efeito: ative primeiro os agentes dinâmicos e a delegação em «Editar nome, membros e definições».",
+      "none": "Nenhuma equipa indicada, por isso os membros não podem iniciar a discussão de outra equipa.",
+      "label": "Equipas que os membros podem iniciar",
+      "add": "Adicionar uma equipa…",
+      "noMore": "Não há mais equipas para adicionar",
+      "remove": "Remover {{name}}",
+      "unknown": "Não está entre as equipas que pode ver",
+      "self": "É a própria equipa: os membros não a podem iniciar a partir da sua própria discussão.",
+      "loading": "A carregar equipas…",
+      "error": "Não foi possível carregar a lista de equipas.",
+      "forbidden": "Não tem permissão para listar equipas, por isso não é possível adicionar nenhuma aqui.",
+      "limit": "No máximo {{max}} equipas.",
+      "wait": "Os membros esperam pela outra equipa até {{wait}} segundos, mas a sua própria vez termina após {{turn}} segundos. Defina o tempo limite da delegação abaixo do tempo limite da vez; caso contrário, a resposta chega tarde demais.",
+      "summary": "Pode iniciar equipas"
+    },
     "attachmentConfig": {
       "title": "Membros podem compartilhar arquivos",
       "hint": "Oferece aos membros a ferramenta shareWithGroup, que entrega um arquivo da própria conversa à discussão. Cada agente membro também precisa permitir repassar arquivos a delegados na sua seção Documentos. Um arquivo é recusado enquanto o grupo tiver um membro HUMAN que não seja o dono dele.",
@@ -572,6 +632,8 @@
       "summary": "máx. {{n}} arquivos/discussão"
     },
     "documentSplit": {
+      "retry": "Repetir um capítulo falhado com outro membro",
+      "retryHint": "Ligado por predefinição: o membro seguinte tenta mais uma vez o capítulo que falhou. Desligado: aplica-se logo a regra de falha acima.",
       "title": "Dividir um documento pela equipe",
       "hint": "Cria uma tarefa por capítulo do PDF com que a discussão é iniciada, na ordem do documento, sem rodada de planejamento. Executa na fase PLAN ou EXECUTE, com exatamente um PDF armazenado anexado.",
       "instruction": "Instrução por capítulo",
@@ -1224,6 +1286,7 @@
     "message": "A configuração da sua equipe, incluindo os prompts e as chaves de API informados, ainda não foi criada e será perdida."
   },
   "grantRequired": {
+    "loadFailed": "Não foi possível carregar a pergunta sobre a chave do cofre, por isso a implantação foi cancelada. Recarregue a página e tente novamente.",
     "title": "Este agente não tem acesso às suas chaves do cofre",
     "titleRefused": "Implantação recusada: chave do cofre não autorizada",
     "copied": "Pedido copiado — envie-o a um administrador",

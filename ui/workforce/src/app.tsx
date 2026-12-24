@@ -3,6 +3,7 @@ import { Routes, Route, Navigate, useLocation, useParams } from "react-router-do
 import { PageLoader } from "@eddi/app-kit/components/layout/page-loader";
 import { ErrorBoundary } from "@eddi/app-kit/components/ui/error-boundary";
 import { NavigationGuardDialog } from "@eddi/app-kit/components/shared/navigation-guard-dialog";
+import { ChangeNotePrompt } from "@eddi/app-kit/components/shared/change-note-prompt";
 import { NotFoundPage } from "@eddi/app-kit/pages/not-found";
 import { lazyPage } from "@eddi/app-kit/lib/lazy-page";
 import { WorkforceLayout } from "@/components/workforce/workforce-layout";
@@ -74,6 +75,7 @@ export function App() {
         </Routes>
       </Suspense>
       <NavigationGuardDialog />
+      <ChangeNotePrompt client="workforce" />
     </ErrorBoundary>
   );
 }

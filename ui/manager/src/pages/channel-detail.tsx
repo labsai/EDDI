@@ -12,6 +12,7 @@ import {
   webhookEndpointUrl,
 } from "@/lib/api/channels";
 import { DiscordPlatformFields, DiscordSetup } from "@/components/channels/discord-settings";
+import { ChangeHistoryPanel } from "@/components/changes/change-history-panel";
 import { useResolvedVersion } from "@/hooks/use-resolved-version";
 import { TeamsPlatformFields } from "@/components/channels/teams-settings";
 import { getErrorMessage } from "@eddi/app-kit/lib/api-client";
@@ -1296,6 +1297,14 @@ export function ChannelDetailPage() {
           ))}
         </div>
       </section>
+
+      <ChangeHistoryPanel
+        key={`history-${id}`}
+        collection={{ store: "channelstore", plural: "channels" }}
+        resourceId={id!}
+        currentVersion={version}
+        latestVersion={version}
+      />
 
       {/* Raw JSON */}
       <section className="rounded-xl border border-border/50 overflow-hidden">

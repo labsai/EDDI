@@ -558,7 +558,7 @@ export function deleteSourceFile(
  * report how far an upload has got, and a 25 MB PDF on a slow connection with
  * no feedback reads as a hung page.
  */
-export function uploadSourceFile(
+export async function uploadSourceFile(
   kbId: string,
   sourceId: string,
   version: number,
@@ -569,58 +569,61 @@ export function uploadSourceFile(
   form.append("files", file, file.name);
   const url = `${api.getBaseUrl()}${base(kbId, sourceId)}/files?version=${version}`;
 
-  return new Promise<UploadFilesResult>((resolve, reject) => {
-    const request = new XMLHttpRequest();
-    request.open("POST", url);
-    for (const [header, value] of Object.entries(api.getAuthHeader())) {
-      request.setRequestHeader(header, value);
-    }
+  const stopIfCancelled = () => {
+    if (options.signal?.aborted) throw new DOMException("Upload cancelled", "AbortError");
+  };
 
-    request.upload.onprogress = (event) => {
-      if (event.lengthComputable && options.onProgress) {
-        options.onProgress(event.loaded / event.total);
+  const send = async (noteHeaders?: Record<string, string>) => {
+    // An XHR renews no token itself, and the second attempt waited on a person
+    // typing a reason. A cancel before or during the renewal sends nothing.
+    stopIfCancelled();
+    await api.ensureFreshToken();
+    stopIfCancelled();
+    return new Promise<XMLHttpRequest>((resolve, reject) => {
+      const request = new XMLHttpRequest();
+      request.open("POST", url);
+      for (const [header, value] of Object.entries({ ...api.getAuthHeader(), ...noteHeaders })) {
+        request.setRequestHeader(header, value);
       }
-    };
 
-    request.onload = () => {
-      // 400 is what the server answers when nothing in the request could be
-      // stored, and its body says why per file — which is the message worth
-      // showing. Only a response with no such body is a bare failure.
-      const parsed = parseUploadBody(request.responseText);
-      if (parsed) {
-        resolve(parsed);
-        return;
-      }
-      if (request.status >= 200 && request.status < 300) {
-        resolve({ stored: [], rejected: [] });
-        return;
-      }
-      if (request.status === 413) {
-        // The server refused the request before the code that knows this
-        // source's limit could answer, so "Request Entity Too Large" is all the
-        // response carries. Saying it in words beats passing that through.
-        reject(
-          new Error(
-            "This file is too large for the server to accept. Ask an operator to raise " +
-              "quarkus.http.limits.max-body-size, or upload a smaller file.",
-          ),
-        );
-        return;
-      }
-      void apiErrorFromResponse(
-        new Response(request.responseText || null, { status: request.status }),
-        request.statusText,
-        url,
-      ).then(reject);
-    };
+      request.upload.onprogress = (event) => {
+        if (event.lengthComputable && options.onProgress) {
+          options.onProgress(event.loaded / event.total);
+        }
+      };
 
-    request.onerror = () =>
-      reject(new Error("Network error: unable to reach server"));
-    request.onabort = () => reject(new DOMException("Upload cancelled", "AbortError"));
+      request.onload = () => resolve(request);
+      request.onerror = () =>
+        reject(new Error("Network error: unable to reach server"));
+      request.onabort = () => reject(new DOMException("Upload cancelled", "AbortError"));
 
-    options.signal?.addEventListener("abort", () => request.abort(), { once: true });
-    request.send(form);
-  });
+      options.signal?.addEventListener("abort", () => request.abort(), { once: true });
+      request.send(form);
+    });
+  };
+
+  const request = await api.withChangeNote(send, async (r) => (r.status === 400 ? r.responseText : null));
+
+  // 400 is what the server answers when nothing in the request could be
+  // stored, and its body says why per file — which is the message worth
+  // showing. Only a response with no such body is a bare failure.
+  const parsed = parseUploadBody(request.responseText);
+  if (parsed) return parsed;
+  if (request.status >= 200 && request.status < 300) return { stored: [], rejected: [] };
+  if (request.status === 413) {
+    // The server refused the request before the code that knows this
+    // source's limit could answer, so "Request Entity Too Large" is all the
+    // response carries. Saying it in words beats passing that through.
+    throw new Error(
+      "This file is too large for the server to accept. Ask an operator to raise " +
+        "quarkus.http.limits.max-body-size, or upload a smaller file.",
+    );
+  }
+  throw await apiErrorFromResponse(
+    new Response(request.responseText || null, { status: request.status }),
+    request.statusText,
+    url,
+  );
 }
 
 function parseUploadBody(body: string): UploadFilesResult | null {

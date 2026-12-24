@@ -200,9 +200,7 @@ public class ClusterMessageSigner {
                 }
             }
         }
-        this.maxRememberedNonces = config.maxRememberedNonces() > 0
-                ? config.maxRememberedNonces()
-                : ClusterSigningConfig.DEFAULT_MAX_REMEMBERED_NONCES;
+        this.maxRememberedNonces = config.maxRememberedNonces();
         this.rpcReserve = maxRememberedNonces / RPC_RESERVE_DIVISOR;
         // No maximumSize: a size bound EVICTS, and an evicted nonce whose message is
         // still inside its window can be replayed. Each nonce is kept exactly until

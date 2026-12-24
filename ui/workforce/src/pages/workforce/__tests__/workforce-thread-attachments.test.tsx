@@ -1,6 +1,8 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { screen, waitFor, fireEvent, within } from "@testing-library/react";
+import { http, HttpResponse } from "msw";
+import { server } from "@eddi/app-kit/test/mocks/server";
 import { renderPage, userEvent } from "@eddi/app-kit/test/test-utils";
 
 import * as useGroupsHook from "@eddi/app-kit/hooks/use-groups";
@@ -169,6 +171,52 @@ describe("WorkforceThread – Attachment Features", () => {
       });
     });
 
+    it("offers a PDF by link where the server does, and follows its reading in the thread", async () => {
+      server.use(
+        http.get("*/conversations/attachment-limits", () =>
+          HttpResponse.json({
+            maxSizeBytes: 20 * 1024 * 1024,
+            maxPerTurn: 5,
+            largeMaxSizeBytes: 500 * 1024 * 1024,
+            largeMimeTypes: ["application/pdf"],
+            urlUploads: true,
+          }),
+        ),
+        http.post("*/conversations/conv-test-123/attachments/from-url", () =>
+          HttpResponse.json(
+            {
+              storageRef: "ref-link",
+              fileName: "manual.pdf",
+              mimeType: "application/pdf",
+              sizeBytes: 300 * 1024 * 1024,
+              conversationId: "conv-test-123",
+              forwardableInline: false,
+              processingState: "queued",
+              processingMessage: "Waiting to be read.",
+            },
+            { status: 201 },
+          ),
+        ),
+      );
+      setupMocks();
+      renderThread();
+      await waitForInit();
+
+      fireEvent.click(await screen.findByRole("button", { name: "Add PDF by link" }));
+      fireEvent.change(screen.getByRole("textbox", { name: "Link to the file" }), {
+        target: { value: "https://files.example/manual.pdf" },
+      });
+      fireEvent.click(screen.getByTestId("attach-link-add"));
+      const chip = await screen.findByTestId("attachment-chip");
+      await waitFor(() => expect(chip).toHaveTextContent("Waiting to be read"));
+
+      fireEvent.click(screen.getByTestId("thread-send"));
+      await waitFor(() => expect(screen.queryByTestId("attachment-chip")).not.toBeInTheDocument());
+      // The sent message goes on showing it, and does not claim the agent never gets the file.
+      expect(screen.getByTestId("document-reading")).toHaveTextContent("Waiting to be read");
+      expect(screen.queryByTestId("attachment-not-forwarded")).not.toBeInTheDocument();
+    });
+
     it("rejects unsupported file types", async () => {
       setupMocks();
       const uploadSpy = vi
@@ -209,7 +257,7 @@ describe("WorkforceThread – Attachment Features", () => {
 
       // Wait for both the upload call AND the rendered chip
       await waitFor(() => {
-        expect(uploadSpy).toHaveBeenCalledWith("conv-test-123", file);
+        expect(uploadSpy).toHaveBeenCalledWith("conv-test-123", file, expect.any(Function), expect.any(AbortSignal));
         expect(screen.getByText("doc.pdf")).toBeInTheDocument();
       });
     });

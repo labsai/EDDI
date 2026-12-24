@@ -5,7 +5,7 @@
 package ai.labs.eddi.engine.audit;
 
 import java.util.OptionalLong;
-import java.util.function.Consumer;
+import java.util.function.BiConsumer;
 import java.util.function.LongSupplier;
 
 /**
@@ -41,6 +41,9 @@ public interface IAuditClusterSupport {
     /** Tells every other node that the erasure of {@code userId} started. */
     void announceUserErased(String userId);
 
-    /** Receives the hashes of users erased on other nodes. */
-    void onUserErased(Consumer<String> userIdHashHandler);
+    /**
+     * Receives, for every erasure another node announces, the user's hash and the
+     * id of the event. The same event may be delivered more than once.
+     */
+    void onUserErased(BiConsumer<String, String> userIdHashAndEventIdHandler);
 }

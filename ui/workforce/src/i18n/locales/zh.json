@@ -97,11 +97,9 @@
       "artifactsHint": "这些由团队成员用工具撰写。你可以查看服务器仍保留的每个版本。"
     },
     "thread": {
-      "fileTooLarge": "文件必须小于20MB",
       "fileTypeNotAllowed": "不支持此文件类型",
       "attachmentLimit": "每条消息最多 {{max}} 个附件",
       "notForwarded": "文件已存储但太大，无法发送给模型",
-      "uploadFailed": "上传失败：{{error}}",
       "noResponse": "无响应",
       "attachFile": "附加文件",
       "emptySubtitle": "发送消息以开始与 {{name}} 聊天。",
@@ -110,7 +108,6 @@
       "fromSession": "来自 {{boardName}} 会话",
       "placeholder": "输入消息…",
       "questionLabel": "问题",
-      "removeAttachment": "移除附件",
       "responseLabel": "回复",
       "send": "发送",
       "sendError": "抱歉，出现了错误。请重试。",

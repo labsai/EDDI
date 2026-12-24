@@ -65,7 +65,7 @@ import java.util.function.LongSupplier;
  * <li>Messages are sent with {@code textFormat: extendedmarkdown}.</li>
  * </ul>
  *
- * @since 6.7.0
+ * @since 6.8.0
  */
 @ApplicationScoped
 public class TeamsConnectorClient {

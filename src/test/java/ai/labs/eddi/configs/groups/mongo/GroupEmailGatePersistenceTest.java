@@ -10,6 +10,8 @@ import ai.labs.eddi.datastore.mongo.MongoResourceStorageFactory;
 import ai.labs.eddi.datastore.mongo.MongoTestBase;
 import ai.labs.eddi.datastore.postgres.PostgresResourceStorageFactory;
 import ai.labs.eddi.datastore.postgres.PostgresTestBase;
+import ai.labs.eddi.engine.api.IGroupConversationService;
+import ai.labs.eddi.engine.internal.groups.GroupConversationSchemaMigrations;
 import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.engine.security.EmailApprovalGate;
 import ai.labs.eddi.engine.security.TurnOrigin;
@@ -27,6 +29,7 @@ import java.util.stream.Stream;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * The email approval gate of a group discussion through the real stores: a leg
@@ -60,6 +63,7 @@ class GroupEmailGatePersistenceTest extends MongoTestBase {
             var gc = discussion();
             gc.setOrigin(TurnOrigin.EMAIL);
             gc.setEmailApprovalGate(gate);
+            gc.setSchemaVersion(gc.requiredSchemaVersion());
             store.create(gc);
 
             GroupConversation paused = store.read(gc.getId());
@@ -68,14 +72,34 @@ class GroupEmailGatePersistenceTest extends MongoTestBase {
 
             GroupConversation resumed = store.read(gc.getId());
             assertEquals(gate, resumed.getEmailApprovalGate(), backend);
+            assertEquals(GroupConversation.CURRENT_SCHEMA_VERSION, resumed.getSchemaVersion(), backend);
+            assertEquals(GroupConversation.CURRENT_SCHEMA_VERSION,
+                    GroupConversationSchemaMigrations.prepareForResume(resumed).getSchemaVersion(), backend);
             assertInstanceOf(List.class, resumed.getEmailApprovalGate().get("readOnlyTools"), backend);
             Map<String, Context> member = new HashMap<>();
             EmailApprovalGate.putGate(member, resumed.getEmailApprovalGate());
             assertEquals(EmailApprovalGate.startContextValue(gate).getValue(), member.get(EmailApprovalGate.CONTEXT_KEY).getValue(), backend);
         }
 
+        // What an older server leaves: the version it read, without the gate.
+        var lost = discussion();
+        lost.setSchemaVersion(GroupConversation.EMAIL_GATE_SCHEMA_VERSION);
+        store.create(lost);
+        GroupConversation storedLost = store.read(lost.getId());
+        assertThrows(IGroupConversationService.GroupEmailGateLostException.class,
+                () -> GroupConversationSchemaMigrations.prepareForResume(storedLost), backend);
+
+        // What a build from main stored for every discussion, gated or not.
+        var eleven = discussion();
+        eleven.setSchemaVersion(11);
+        store.create(eleven);
+        assertEquals(11, GroupConversationSchemaMigrations.prepareForResume(store.read(eleven.getId())).getSchemaVersion(), backend);
+
         var plain = discussion();
+        plain.setSchemaVersion(plain.requiredSchemaVersion());
         store.create(plain);
-        assertNull(store.read(plain.getId()).getEmailApprovalGate(), backend);
+        GroupConversation resumedPlain = GroupConversationSchemaMigrations.prepareForResume(store.read(plain.getId()));
+        assertNull(resumedPlain.getEmailApprovalGate(), backend);
+        assertEquals(GroupConversation.UNGATED_SCHEMA_VERSION, resumedPlain.getSchemaVersion(), backend + ": only a gated one claims 12");
     }
 }

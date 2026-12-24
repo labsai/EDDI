@@ -563,11 +563,12 @@ public final class EmailApprovalGate {
     /**
      * {@code metadata} with the gate {@code source} carries, as a new map. Only
      * ever adds or replaces a gate: a {@code source} without one leaves
-     * {@code metadata} as it is.
+     * {@code metadata} as it is, and one that says {@code none} never replaces a
+     * gate {@code metadata} already carries.
      */
     public static Map<String, Object> withGateOf(Map<String, Object> source, Map<String, Object> metadata) {
         Object gate = source == null ? null : source.get(SCHEDULE_METADATA_KEY);
-        if (gate == null) {
+        if (gate == null || (parse(gate) == null && metadata != null && metadata.get(SCHEDULE_METADATA_KEY) != null)) {
             return metadata;
         }
         Map<String, Object> gated = metadata == null ? new LinkedHashMap<>() : new LinkedHashMap<>(metadata);

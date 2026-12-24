@@ -5,6 +5,7 @@
 package ai.labs.eddi.engine.internal.groups;
 
 import ai.labs.eddi.configs.groups.model.GroupConversation;
+import ai.labs.eddi.engine.api.IGroupConversationService.GroupEmailGateLostException;
 import ai.labs.eddi.engine.security.EmailApprovalGate;
 import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.engine.api.IGroupConversationService.GroupDiscussionException;
@@ -57,7 +58,7 @@ class GroupConversationSchemaMigrationsTest {
 
         var result = GroupConversationSchemaMigrations.prepareForResume(legacy);
 
-        assertEquals(GroupConversation.CURRENT_SCHEMA_VERSION, result.getSchemaVersion());
+        assertEquals(GroupConversation.UNGATED_SCHEMA_VERSION, result.getSchemaVersion());
     }
 
     private GroupConversation mailDiscussion(int schemaVersion, boolean ofACadence) {
@@ -89,6 +90,7 @@ class GroupConversationSchemaMigrationsTest {
     @Test
     void prepareForResume_currentVersion_noOpReturnsSameVersion() throws Exception {
         var gc = gc(GroupConversation.CURRENT_SCHEMA_VERSION);
+        gc.setEmailApprovalGate(EmailApprovalGate.failClosedCarried());
 
         var result = GroupConversationSchemaMigrations.prepareForResume(gc);
 
@@ -102,7 +104,7 @@ class GroupConversationSchemaMigrationsTest {
      */
     @Test
     void inheritedMaxTurnsDocuments_claimAVersionAboveFive() throws Exception {
-        var child = gc(GroupConversation.CURRENT_SCHEMA_VERSION);
+        var child = gc(GroupConversation.UNGATED_SCHEMA_VERSION);
         child.setInheritedMaxTurns(7);
 
         assertTrue(child.getSchemaVersion() > 5, "a v5 pod must see a document carrying inheritedMaxTurns as newer than it understands");
@@ -117,7 +119,7 @@ class GroupConversationSchemaMigrationsTest {
      */
     @Test
     void cadenceRunFields_surviveTheRoundTripAndClaimAVersionAboveFive() throws Exception {
-        var gc = gc(GroupConversation.CURRENT_SCHEMA_VERSION);
+        var gc = gc(GroupConversation.UNGATED_SCHEMA_VERSION);
         gc.setRequiresGroupLease(true);
         gc.setState(GroupConversation.GroupConversationState.CLOSED);
         gc.setClosedFromState(GroupConversation.GroupConversationState.COMPLETED);
@@ -137,12 +139,12 @@ class GroupConversationSchemaMigrationsTest {
      */
     @Test
     void attachmentSelectorDocuments_claimAVersionAboveSix() throws Exception {
-        var gc = gc(GroupConversation.CURRENT_SCHEMA_VERSION);
+        var gc = gc(GroupConversation.UNGATED_SCHEMA_VERSION);
         gc.setAttachmentSelectors(new ArrayList<>());
 
         assertTrue(gc.getSchemaVersion() > 6, "a v6 pod must see a document carrying attachmentSelectors as newer than it understands");
         var result = GroupConversationSchemaMigrations.prepareForResume(gc(6));
-        assertEquals(GroupConversation.CURRENT_SCHEMA_VERSION, result.getSchemaVersion(), "a v6 document rides the identity hop");
+        assertEquals(GroupConversation.UNGATED_SCHEMA_VERSION, result.getSchemaVersion(), "a v6 document rides the identity hop");
         assertNull(result.getAttachmentSelectors(), "and has no list: it rebuilds as it did before");
     }
 
@@ -155,7 +157,7 @@ class GroupConversationSchemaMigrationsTest {
     void memberShareDocuments_claimAVersionAboveEight() throws Exception {
         var result = GroupConversationSchemaMigrations.prepareForResume(gc(8));
         assertTrue(result.getSchemaVersion() > 8, "a v8 pod must see a document carrying memberShares as newer than it understands");
-        assertEquals(GroupConversation.CURRENT_SCHEMA_VERSION, result.getSchemaVersion(), "a v8 document rides the identity hop");
+        assertEquals(GroupConversation.UNGATED_SCHEMA_VERSION, result.getSchemaVersion(), "a v8 document rides the identity hop");
         assertNull(result.getMemberShares(), "and has no shares");
     }
 
@@ -168,7 +170,7 @@ class GroupConversationSchemaMigrationsTest {
     void a2aPeerDocuments_claimAVersionAboveNine() throws Exception {
         var result = GroupConversationSchemaMigrations.prepareForResume(gc(9));
         assertTrue(result.getSchemaVersion() > 9, "a v9 pod must see a document carrying a2aPeer as newer than it understands");
-        assertEquals(GroupConversation.CURRENT_SCHEMA_VERSION, result.getSchemaVersion(), "a v9 document rides the identity hop");
+        assertEquals(GroupConversation.UNGATED_SCHEMA_VERSION, result.getSchemaVersion(), "a v9 document rides the identity hop");
         assertFalse(result.isA2aPeer(), "and has no mark");
     }
 
@@ -179,10 +181,52 @@ class GroupConversationSchemaMigrationsTest {
      */
     @Test
     void emailGateDocuments_claimAVersionAboveTen() throws Exception {
+        var gated = gc(10);
+        gated.setEmailApprovalGate(EmailApprovalGate.failClosedCarried());
+        var result = GroupConversationSchemaMigrations.prepareForResume(gated);
+        assertEquals(12, result.getSchemaVersion(), "above v10, which drops the gate, and above v11, which does not mark it");
+        assertEquals(EmailApprovalGate.failClosedCarried(), result.getEmailApprovalGate());
+    }
+
+    /**
+     * Builds from main stored every new discussion at version 11, gated or not. One
+     * without a gate is a normal discussion and must go on; one with a gate moves
+     * to the version that marks it.
+     */
+    @Test
+    void versionElevenDocuments_goOnWithoutAGateAndAreMarkedWithOne() throws Exception {
+        var plain = GroupConversationSchemaMigrations.prepareForResume(gc(11));
+        assertEquals(11, plain.getSchemaVersion());
+        assertNull(plain.getEmailApprovalGate());
+
+        var gated = gc(11);
+        gated.setEmailApprovalGate(EmailApprovalGate.failClosedCarried());
+        var marked = GroupConversationSchemaMigrations.prepareForResume(gated);
+        assertEquals(12, marked.getSchemaVersion());
+        var lost = gc(marked.getSchemaVersion());
+        assertThrows(GroupEmailGateLostException.class, () -> GroupConversationSchemaMigrations.prepareForResume(lost),
+                "from here on a dropped gate shows");
+    }
+
+    /**
+     * A version 12 document without a gate was re-saved by a pod that dropped it:
+     * nothing may resume it, or its members run ungated.
+     */
+    @Test
+    void documentThatLostItsEmailGate_isRefusedWithTheReason() {
+        var lost = gc(GroupConversation.EMAIL_GATE_SCHEMA_VERSION);
+
+        var ex = assertThrows(GroupEmailGateLostException.class, () -> GroupConversationSchemaMigrations.prepareForResume(lost));
+
+        assertEquals(GroupEmailGateLostException.MESSAGE, ex.getMessage());
+    }
+
+    /** Not v12, which only a discussion with a gate claims. */
+    @Test
+    void ungatedDocuments_claimTheVersionThatBroughtTheGate() throws Exception {
         var result = GroupConversationSchemaMigrations.prepareForResume(gc(10));
-        assertTrue(result.getSchemaVersion() > 10, "a v10 pod must see a document carrying emailApprovalGate as newer than it understands");
-        assertEquals(GroupConversation.CURRENT_SCHEMA_VERSION, result.getSchemaVersion(), "a v10 document rides the identity hop");
-        assertNull(result.getEmailApprovalGate(), "and has no gate");
+        assertEquals(11, result.getSchemaVersion(), "10 would say that the hop to the gate is still due");
+        assertNull(result.getEmailApprovalGate());
     }
 
     @Test
@@ -191,21 +235,21 @@ class GroupConversationSchemaMigrationsTest {
         // registered migration for that hop, the identity fallback still bumps the
         // version, per the plan's "most bumps ship an identity migration since new
         // fields default via Jackson" design.
-        var gc = gc(GroupConversation.CURRENT_SCHEMA_VERSION - 1);
+        var gc = gc(GroupConversation.UNGATED_SCHEMA_VERSION - 1);
 
         var result = GroupConversationSchemaMigrations.prepareForResume(gc);
 
-        assertEquals(GroupConversation.CURRENT_SCHEMA_VERSION, result.getSchemaVersion(),
+        assertEquals(GroupConversation.UNGATED_SCHEMA_VERSION, result.getSchemaVersion(),
                 "an older document must resume successfully, migrated forward to the current version");
     }
 
     @Test
     void prepareForResume_muchOlderVersion_walksEveryHopToCurrent() throws Exception {
-        var gc = gc(GroupConversation.CURRENT_SCHEMA_VERSION - 3);
+        var gc = gc(GroupConversation.UNGATED_SCHEMA_VERSION - 3);
 
         var result = GroupConversationSchemaMigrations.prepareForResume(gc);
 
-        assertEquals(GroupConversation.CURRENT_SCHEMA_VERSION, result.getSchemaVersion());
+        assertEquals(GroupConversation.UNGATED_SCHEMA_VERSION, result.getSchemaVersion());
     }
 
     @Test

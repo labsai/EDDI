@@ -50,7 +50,7 @@ import java.util.zip.ZipOutputStream;
  * through {@link IRestChannelIntegrationStore}, so the caller needs the same
  * role and workspace access as for reading the integration itself.
  *
- * @since 6.7.0
+ * @since 6.8.0
  */
 @ApplicationScoped
 @Path("/channelstore/teams")

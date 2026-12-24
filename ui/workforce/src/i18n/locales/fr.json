@@ -97,11 +97,9 @@
       "artifactsHint": "Les membres de l’équipe les rédigent avec leurs outils. Vous pouvez lire chaque version que le serveur conserve encore."
     },
     "thread": {
-      "fileTooLarge": "Le fichier doit faire moins de 20 Mo",
       "fileTypeNotAllowed": "Ce type de fichier n'est pas pris en charge",
       "attachmentLimit": "Maximum {{max}} pièces jointes par message",
       "notForwarded": "Fichier stocké mais trop volumineux pour le modèle",
-      "uploadFailed": "Échec du téléchargement : {{error}}",
       "noResponse": "Pas de réponse",
       "attachFile": "Joindre un fichier",
       "emptySubtitle": "Envoyez un message pour commencer à discuter avec {{name}}.",
@@ -110,7 +108,6 @@
       "fromSession": "Depuis la session {{boardName}}",
       "placeholder": "Saisissez un message…",
       "questionLabel": "Question",
-      "removeAttachment": "Retirer la pièce jointe",
       "responseLabel": "Réponse",
       "send": "Envoyer",
       "sendError": "Désolé, une erreur s'est produite. Veuillez réessayer.",

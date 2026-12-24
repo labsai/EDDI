@@ -37,6 +37,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -468,6 +469,43 @@ class JetStreamEventBusHardeningTest {
         deferred.getValue().run();
         waitFor(() -> flushes.get() == 2);
         assertEquals(2, flushes.get(), "the refusals inside the interval are repaired by one resync at its end");
+    }
+
+    @Test
+    @DisplayName("an event refused because the nonce cache is full still reaches the idempotent handlers; an expired or forged one does not")
+    void nonceCapacityRejectionReachesIdempotentHandlers() throws Exception {
+        AtomicLong clock = new AtomicLong(System.currentTimeMillis());
+        ClusterMessageSigner signer = new ClusterMessageSigner(
+                ClusterSigningConfig.of(KEY, List.of(), true, Duration.ofSeconds(60)).withMaxRememberedNonces(1), registry)
+                .withClock(clock::get);
+        JetStreamEventBus bus = new JetStreamEventBus(connections, registry, signer, Duration.ZERO);
+        bus.startCluster();
+        List<String> marked = new CopyOnWriteArrayList<>();
+        List<String> plain = new CopyOnWriteArrayList<>();
+        bus.subscribeIdempotent(ClusterEvent.GDPR_USER_ERASED, e -> marked.add(e.originNode()));
+        bus.subscribe(ClusterEvent.GDPR_USER_ERASED, e -> plain.add(e.originNode()));
+        String subject = "eddi.EDDI.evt." + ClusterEvent.GDPR_USER_ERASED;
+
+        byte[] first = event(ClusterEvent.GDPR_USER_ERASED, "n2");
+        bus.receive(subject, signer.sign(subject, first, null, ClusterEvent.VERSION), first, 1);
+        waitFor(() -> marked.size() == 1 && plain.size() == 1);
+        assertEquals(List.of("n2"), marked, "an accepted event reaches it once");
+
+        byte[] refused = event(ClusterEvent.GDPR_USER_ERASED, "n3");
+        Headers refusedHeaders = signer.sign(subject, refused, null, ClusterEvent.VERSION);
+        bus.receive(subject, refusedHeaders, refused, 2);
+        waitFor(() -> marked.size() == 2);
+        assertEquals(List.of("n2", "n3"), marked, "no resync marks the user as erased, so the event does");
+        assertEquals(List.of("n2"), plain, "a handler that did not say it is idempotent never sees an event whose replay cannot be refused");
+
+        ClusterMessageSigner attacker = new ClusterMessageSigner(
+                ClusterSigningConfig.of("another-key-that-is-long-enough-to-pass", List.of(), true, Duration.ofSeconds(60)), registry);
+        byte[] forged = event(ClusterEvent.GDPR_USER_ERASED, "n4");
+        bus.receive(subject, attacker.sign(subject, forged, null, ClusterEvent.VERSION), forged, 3);
+        clock.addAndGet(Duration.ofHours(48).toMillis());
+        bus.receive(subject, refusedHeaders, refused, 4); // captured, and sent again two days later
+        Thread.sleep(200);
+        assertEquals(2, marked.size(), "neither a forged event nor an expired copy is handled");
     }
 
     @Test

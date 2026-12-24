@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.model;
 
+import ai.labs.eddi.engine.memory.model.ContinuationArm;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 
 import java.util.HashMap;
@@ -68,6 +69,14 @@ public class InputData {
     private Boolean continuationBookedByAdmin;
 
     /**
+     * Set only with {@link #continuationNumber}: what identifies the fired
+     * continuation, so the turn is not run when it was withdrawn while the turn was
+     * queued. Engine-only, like the number.
+     */
+    @JsonIgnore
+    private ContinuationArm continuationArm;
+
+    /**
      * Set only by a schedule fire ({@code ScheduleFireExecutor}): the schedule's
      * creator was an administrator when they created it, which is what the fire's
      * own {@code USE} check admits it by ({@code creatorAdmin}). The turn runs with
@@ -91,6 +100,16 @@ public class InputData {
     private boolean idempotencyKeyPermanent;
 
     public InputData() {
+    }
+
+    @JsonIgnore
+    public ContinuationArm getContinuationArm() {
+        return continuationArm;
+    }
+
+    @JsonIgnore
+    public void setContinuationArm(ContinuationArm continuationArm) {
+        this.continuationArm = continuationArm;
     }
 
     @JsonIgnore

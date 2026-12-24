@@ -620,6 +620,10 @@ public class DiscordGroupThreads {
             // Waiting cannot clear a monthly budget refusal; no amounts are shown.
             metrics.groupRun("budget_refused");
             thread.post(BUDGET_REFUSED);
+        } else if (cause instanceof IGroupConversationService.GroupEmailGateLostException) {
+            // For good: waiting cannot bring the gate back.
+            metrics.groupRun("start_failed");
+            thread.post("⚠️ " + IGroupConversationService.GroupEmailGateLostException.MESSAGE);
         } else if (cause instanceof IGroupConversationService.GroupDiscussionException) {
             // Lost a race with another operation on the same discussion.
             metrics.groupRun("busy");
