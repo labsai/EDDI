@@ -153,7 +153,7 @@ Map an intent to one or more agent deployments for managed, automatically routed
 - **Oversight** (`/manage/oversight`) — how approvals turn out, what ran without approval, and which tool categories have earned less friction. See [HITL Oversight](hitl-oversight.md).
 - **Feedback** (`/manage/feedback`) — the ratings people gave your agents' conversations, and the ones still waiting for a look. See [Conversation Ratings](conversation-ratings.md).
 - **Alerts** (`/manage/alerts`) — rules that raise an alert on low ratings or failed turns, delivered to this inbox, Slack or a webhook. See [Alerts](alerts.md).
-- **Audit Trail** (`/manage/audit`) — the audit ledger by conversation or by agent: each pipeline task with its inputs, outputs, LLM details, tool calls, cost and timing, and its integrity verification. See [Audit Ledger](audit-ledger.md).
+- **Audit Trail** (`/manage/audit`) — the audit ledger by conversation or by agent: each pipeline task with its inputs, outputs, LLM details, tool calls, cost and timing, and its integrity verification. Administrators also see whether [signed checkpoints](audit-ledger.md#checkpoints) are on, the newest one, and whether publishing them works. See [Audit Ledger](audit-ledger.md).
 
 ## Admin
 

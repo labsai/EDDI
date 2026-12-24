@@ -13,8 +13,8 @@
  * **Append-only**, in a delimited block per package, in the same PR that ships
  * the control. `group-live-keys.test.ts` (in the Manager) fails on a key the
  * backend does not list. The backend lists keys the panel does not render
- * (`split.*`, `waitForStructure`, `retryOnOtherMember`): a stored value of one
- * of those round-trips untouched.
+ * (`split.*`, `waitForStructure`): a stored value of one of those round-trips
+ * untouched.
  */
 export const GROUP_DOCUMENT_SPLIT_LIVE_KEYS: ReadonlySet<string> = new Set([
   // --- WP-3.5: the document-split panel ---
@@ -29,6 +29,9 @@ export const GROUP_DOCUMENT_SPLIT_LIVE_KEYS: ReadonlySet<string> = new Set([
   "maxCostPerUnit",
   "onUnitFailure",
   // --- end WP-3.5 ---
+  // --- group settings without a form ---
+  "retryOnOtherMember",
+  // --- end group settings without a form ---
 ]);
 
 /** The prefix of an assignment to the members of one role. */

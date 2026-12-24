@@ -6,6 +6,7 @@ package ai.labs.eddi.modules.ingestion.connector;
 
 import ai.labs.eddi.configs.rag.model.IngestionSource;
 import ai.labs.eddi.configs.rag.model.MediaModality;
+import ai.labs.eddi.connections.IngestionSourceRef;
 
 import java.time.Instant;
 import java.util.EnumSet;
@@ -43,9 +44,14 @@ import java.util.Set;
  *            access check so that check, discovery and every fetch draw on one
  *            budget. A connector bounds its waits and retries by it. Null when
  *            the run has none
+ * @param stored
+ *            names the stored source this run is for, for a connector that
+ *            reads the knowledge base owner's own account; null when there is
+ *            none, and such a connector then refuses
  */
 public record SourceContext(IngestionSource source, String sourceKey, String runId, boolean preview,
-        SourceCredentials credentials, Instant deadline, Set<MediaModality> mediaModalities, String mediaSignature) {
+        SourceCredentials credentials, Instant deadline, Set<MediaModality> mediaModalities, String mediaSignature,
+        IngestionSourceRef stored) {
 
     public SourceContext {
         Objects.requireNonNull(source, "source");
@@ -54,6 +60,18 @@ public record SourceContext(IngestionSource source, String sourceKey, String run
         mediaModalities = mediaModalities == null || mediaModalities.isEmpty()
                 ? Set.of()
                 : Set.copyOf(EnumSet.copyOf(mediaModalities));
+    }
+
+    /** A run for a stored source, with media off. */
+    public SourceContext(IngestionSource source, String sourceKey, String runId, boolean preview,
+            SourceCredentials credentials, Instant deadline, IngestionSourceRef stored) {
+        this(source, sourceKey, runId, preview, credentials, deadline, Set.of(), null, stored);
+    }
+
+    /** A run that names no stored source. */
+    public SourceContext(IngestionSource source, String sourceKey, String runId, boolean preview,
+            SourceCredentials credentials, Instant deadline, Set<MediaModality> mediaModalities, String mediaSignature) {
+        this(source, sourceKey, runId, preview, credentials, deadline, mediaModalities, mediaSignature, null);
     }
 
     /**

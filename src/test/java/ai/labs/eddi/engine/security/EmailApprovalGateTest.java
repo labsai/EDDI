@@ -612,6 +612,28 @@ class EmailApprovalGateTest {
     @DisplayName("a group discussion a team cadence starts")
     class Discussions {
 
+        @Test
+        @DisplayName("a claim adds the stored row's gate to the copy a fire read, and never lifts one")
+        void withGateOf() {
+            Map<String, Object> clean = Map.of("type", "team_cadence");
+            Map<String, Object> gated = Map.of("type", "team_cadence", EmailApprovalGate.SCHEDULE_METADATA_KEY, failClosed);
+            Map<String, Object> none = Map.of("type", "team_cadence", EmailApprovalGate.SCHEDULE_METADATA_KEY, Map.of("policy", "none"));
+            Map<String, Object> unreadable = Map.of(EmailApprovalGate.SCHEDULE_METADATA_KEY, "garbage");
+
+            assertEquals(gated, EmailApprovalGate.withGateOf(gated, clean));
+            assertEquals(gated, EmailApprovalGate.withGateOf(gated, none), "an edit armed the gate");
+            assertEquals(gated, EmailApprovalGate.withGateOf(clean, gated));
+            assertEquals(gated, EmailApprovalGate.withGateOf(none, gated));
+            assertEquals(gated, EmailApprovalGate.withGateOf(null, gated));
+            Map<String, Object> other = Map.of("type", "team_cadence", EmailApprovalGate.SCHEDULE_METADATA_KEY,
+                    Map.of("policy", "actions", "readOnlyTools", List.of("lookup")));
+            assertEquals(gated, EmailApprovalGate.withGateOf(gated, other), "of two armed gates the stored one counts");
+            assertEquals(clean, EmailApprovalGate.withGateOf(clean, clean));
+            assertEquals(failClosed, EmailApprovalGate.withGateOf(gated, null).get(EmailApprovalGate.SCHEDULE_METADATA_KEY));
+            assertEquals(Map.of("policy", "unreadable"),
+                    EmailApprovalGate.carriedIn(EmailApprovalGate.withGateOf(unreadable, clean)), "still fails closed");
+        }
+
         private final Map<String, Object> failClosed = EmailApprovalGate.failClosedCarried();
 
         @Test

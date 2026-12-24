@@ -11,6 +11,7 @@ import ai.labs.eddi.configs.descriptors.IDocumentDescriptorStore;
 import ai.labs.eddi.configs.descriptors.model.AccessLevel;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 
+import ai.labs.eddi.configs.rag.rest.KnowledgeBaseOwnerGuard;
 import ai.labs.eddi.configs.workflows.IWorkflowStore;
 import ai.labs.eddi.configs.workflows.IRestWorkflowStore;
 import ai.labs.eddi.configs.workflows.model.WorkflowConfiguration;
@@ -156,7 +157,16 @@ public class RestWorkflowStore implements IRestWorkflowStore {
             restVersionInfo.requireEditAccess(id);
             requireAccessToReferences(workflowConfiguration, referencedIdsOfStoredVersion(id, version));
         }
+        ownerGuard.requireMayBind(workflowConfiguration, referencedIdsOfStoredVersion(id, version));
         return restVersionInfo.update(id, version, workflowConfiguration);
+    }
+
+    /** Who may bind a knowledge base with audience {@code OWNER}. */
+    private KnowledgeBaseOwnerGuard ownerGuard = new KnowledgeBaseOwnerGuard();
+
+    @Inject
+    void useOwnerGuard(KnowledgeBaseOwnerGuard guard) {
+        this.ownerGuard = guard;
     }
 
     /**
@@ -405,6 +415,7 @@ public class RestWorkflowStore implements IRestWorkflowStore {
 
     @Override
     public Response createWorkflow(WorkflowConfiguration workflowConfiguration) {
+        ownerGuard.requireMayBind(workflowConfiguration, Set.of());
         requireAccessToReferences(workflowConfiguration, Set.of());
         return restVersionInfo.create(workflowConfiguration);
     }
@@ -756,6 +767,7 @@ public class RestWorkflowStore implements IRestWorkflowStore {
             // The copy is the caller's, so it may only keep references the caller could
             // have written into a new workflow; a deep copy additionally reads each of
             // them to duplicate it.
+            ownerGuard.requireMayBind(workflowConfig, Set.of());
             requireAccessToReferences(workflowConfig, Set.of());
             if (deepCopy) {
                 for (var workflowStep : workflowConfig.getWorkflowSteps()) {

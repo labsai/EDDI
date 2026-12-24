@@ -17,6 +17,7 @@
     "./i18next": "./src/i18next/index.ts",
     "./paused-card": "./src/components/PausedCard.tsx",
     "./rating-card": "./src/components/RatingCard.tsx",
+    "./reading-note": "./src/components/DocumentReadingNote.tsx",
     "./markdown.css": "./src/styles/markdown.css"
   },
   "scripts": {

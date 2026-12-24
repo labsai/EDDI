@@ -83,6 +83,13 @@ export interface BacklogFeedback {
   verified: boolean;
 }
 
+/** Backend `GroupWorkspace.ParkedRun`: a paused cadence run that keeps the backlog tasks it pulled. */
+export interface ParkedRun {
+  discussionId: string;
+  claimedAt?: string | null;
+  pulledTaskIds: string[];
+}
+
 /**
  * A group's standing-team workspace (I13): a persistent backlog + metrics +
  * cadence list, auto-created empty on first `GET` if the group has none yet.
@@ -100,6 +107,8 @@ export interface GroupWorkspace {
   runningDiscussionId: string;
   /** Backlog task ids the in-flight claim pulled — cleared when the run settles. */
   pulledTaskIds: string[];
+  /** Paused runs set aside so that new ones could start (`hitlConfig.maxPausedCadenceRuns`). Absent on older workspaces. */
+  parkedRuns?: ParkedRun[];
   /** Cross-team handoff state: the intake inbox and the origin of handed-off tasks. Absent on a backend that predates handoff. */
   handoffs?: WorkspaceHandoffs;
   /** Retry feedback of the backlog tasks, oldest first, at most 8 per task. Absent on older workspaces. */

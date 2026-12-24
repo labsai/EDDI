@@ -242,6 +242,14 @@ class DiscordGroupThreadsTest {
     }
 
     @Test
+    void aContinuationThatLostItsEmailGateSaysWhy() throws Exception {
+        linked("g", USER, GroupConversationState.COMPLETED);
+        doThrow(new IGroupConversationService.GroupEmailGateLostException()).when(groups).continueDiscussion(eq("gc-1"), anyString(), any());
+        threads.run(THREAD, "g", USER, "q", posted::add);
+        assertEquals(List.of("⚠️ " + IGroupConversationService.GroupEmailGateLostException.MESSAGE), posted);
+    }
+
+    @Test
     @DisplayName("a continuation longer than the timeout is reported and keeps running")
     void continuationTimeout() throws Exception {
         linked("g", USER, GroupConversationState.COMPLETED);

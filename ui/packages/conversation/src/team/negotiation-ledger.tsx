@@ -115,6 +115,13 @@ export function NegotiationLedger({ negotiation, memberDisplayNames, className }
               </li>
             ))}
           </ul>
+          {(negotiation.droppedConcessions ?? 0) > 0 && (
+            <p className="mt-1.5 text-[10px] text-muted-foreground" data-testid="negotiation-not-recorded">
+              {t("groups.negotiationNotRecorded", "Not recorded because the ledger was full: {{n}}", {
+                n: negotiation.droppedConcessions,
+              })}
+            </p>
+          )}
         </div>
       )}
     </div>

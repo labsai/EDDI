@@ -381,6 +381,16 @@ public class RestVersionInfo<T> implements IRestVersionInfo {
     }
 
     /**
+     * The in-use refusal of a permanent delete without {@code force}, for a caller
+     * that removes something else before it deletes.
+     */
+    public void requireUnusedByAnyVersion(String id, Integer version) {
+        if (resourceURI != null && ResourceInUseGuard.isGuarded(resourceURI)) {
+            ResourceInUseGuard.requireUnusedOrForced(resourceURI, id, newestStoredVersion(id, version), true, false);
+        }
+    }
+
+    /**
      * Refuses a permanent delete addressed at anything but the resource's live
      * version.
      *

@@ -20,7 +20,7 @@ import java.util.Locale;
  * login: conversations started with it are not verified principals, so a
  * {@code PER_USER} connection is never resolved for them.
  *
- * @since 6.7.0
+ * @since 6.8.0
  */
 public final class TeamsUserIdentity {
 

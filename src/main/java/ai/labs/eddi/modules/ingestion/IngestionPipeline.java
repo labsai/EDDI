@@ -9,10 +9,12 @@ import ai.labs.eddi.configs.rag.model.EmbeddingParameters;
 import ai.labs.eddi.configs.rag.model.KnowledgeBaseSizing;
 import ai.labs.eddi.configs.rag.model.KnowledgeBaseStorage;
 import ai.labs.eddi.configs.rag.model.IngestionSource;
+import ai.labs.eddi.configs.rag.model.KnowledgeBaseAudience;
 import ai.labs.eddi.configs.rag.model.MediaModality;
 import ai.labs.eddi.configs.rag.model.MediaVectors;
 import ai.labs.eddi.configs.rag.model.MultimodalSettings;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
+import ai.labs.eddi.connections.IngestionSourceRef;
 import ai.labs.eddi.modules.ingestion.IIngestionStateStore.DocumentState;
 import ai.labs.eddi.modules.ingestion.IIngestionStateStore.IngestionRun;
 import ai.labs.eddi.modules.ingestion.IIngestionStateStore.OwedRemoval;
@@ -456,6 +458,10 @@ public class IngestionPipeline {
     @Inject
     SourceCredentials sourceCredentials = SourceCredentials.NONE;
 
+    /** Null for a pipeline assembled by hand, which then writes no audit entry. */
+    @Inject
+    PersonalSourceAudit personalSourceAudit;
+
     /**
      * Refuses a run into a vector space other than the one the store holds, and
      * checks the size of the first embedding. Field-injected so the constructors
@@ -730,14 +736,28 @@ public class IngestionPipeline {
                     // With the media the source reads, which a connector cannot work out: it
                     // depends on the knowledge base's multimodal block.
                     source.mediaModalities(knowledgeBase.getMultimodal(), requirePaidTierAck),
-                    currentMediaSignature(knowledgeBase.getMultimodal()));
+                    currentMediaSignature(knowledgeBase.getMultimodal()),
+                    new IngestionSourceRef(ragConfigId, source.effectiveId()));
+            if (personalSourceAudit != null) {
+                personalSourceAudit.runStarted(ragConfigId, knowledgeBase, source, runId, mode == Mode.PREVIEW);
+            }
             // A continuation drains what an earlier listing queued and lists nothing,
             // so it concludes nothing about what is gone: INCREMENTAL coverage.
             boolean drainOnly = mode == Mode.INGEST && trigger == IngestionRun.Trigger.CONTINUATION;
             SourceRun sourceRun;
+            boolean drains = true;
             if (drainOnly) {
                 sourceRun = new SourceRun(WebCrawler.StopReason.COMPLETED, Coverage.INCREMENTAL, false, null, null,
                         null);
+                if (KnowledgeBaseAudience.readsPersonalAccount(source)) {
+                    // Listing nothing, a continuation would never see that another account
+                    // was linked, and would drain what the previous one queued.
+                    SourceRun stopped = checkLinkedAccount(connector, context, source, mode, collector);
+                    if (stopped != null) {
+                        sourceRun = stopped;
+                        drains = false;
+                    }
+                }
             } else {
                 sourceRun = discover(connector, context, source, mode, collector);
                 collector.flushQueue();
@@ -756,7 +776,9 @@ public class IngestionPipeline {
                 // drain then meets — a throttle, the deadline — says nothing about which
                 // documents exist.
                 collector.retryWithdrawals();
-                drain(connector, context, ragConfigId, source, sourceKey, runId, collector);
+                if (drains) {
+                    drain(connector, context, ragConfigId, source, sourceKey, runId, collector);
+                }
                 sourceRun = afterDrain(sourceRun, collector);
                 if (!collector.claimsKept) {
                     // cancelWork leaves this run's own claims alone and reports nothing
@@ -1440,20 +1462,29 @@ public class IngestionPipeline {
      * A source that never recorded a signature (its state predates folder scoping,
      * or this is its first run) is not treated as changed: there is no earlier
      * scope to compare with, and fast-tracking its first reconciliation would only
-     * drop the miss grace of documents that are simply missing.
+     * drop the miss grace of documents that are simply missing. The exception is a
+     * SharePoint source with a folder scope: a library read whole never recorded a
+     * signature, and its chunks carry no folder chain for retrieval to judge, so
+     * without this the documents just scoped out would keep answering for the whole
+     * grace.
      */
     private boolean scopeChanged(IngestionSource source, String sourceKey, SourceRun sourceRun) {
         if (sourceRun.scopeSignature() == null) {
             return false;
         }
         String applied = stateStore.scopeSignature(sourceKey).orElse(null);
-        if (applied == null || applied.equals(sourceRun.scopeSignature())) {
+        if (applied == null && !firstFolderScope(source) || sourceRun.scopeSignature().equals(applied)) {
             return false;
         }
         LOGGER.infof("The scope of source '%s' changed since its last completed listing; documents this listing did "
                 + "not see are removed now, not after tombstoneAfterMissedRuns runs",
                 LogSanitizer.sanitize(source.getName()));
         return true;
+    }
+
+    private static boolean firstFolderScope(IngestionSource source) {
+        return IngestionSource.TYPE_MICROSOFT_365_FILES.equals(source.getType()) && source.getMicrosoft365Files() != null
+                && source.getMicrosoft365Files().hasFolderScope();
     }
 
     /**
@@ -1792,6 +1823,16 @@ public class IngestionPipeline {
     }
 
     /**
+     * Removes every vector of a knowledge base, whichever source or upload made it.
+     *
+     * @throws RuntimeException
+     *             when they could not be removed
+     */
+    public void removeAllVectors(String ragConfigId, RagConfiguration knowledgeBase) {
+        embeddingStoreFactory.removeKnowledgeBaseVectors(ragConfigId, knowledgeBase);
+    }
+
+    /**
      * Throws when the vault grant withholds the knowledge base's store key from
      * knowledge-base work, so the caller can refuse a change whose cleanup could
      * not run: {@link #forgetSource} would fail, and the content would stay
@@ -1890,6 +1931,9 @@ public class IngestionPipeline {
         // Forgotten on UNSUPPORTED too, as before: nothing will ever remove those
         // chunks through this source again, and its state must not outlive it.
         stateStore.purgeSource(sourceKey);
+        if (KnowledgeBaseAudience.readsPersonalAccount(source)) {
+            stateStore.purgeSource(accountKey(sourceKey));
+        }
         return removal == VectorRemoval.REMOVED;
     }
 
@@ -2525,6 +2569,9 @@ public class IngestionPipeline {
      */
     private Map<String, PartitionCursor> storedCursors(IngestionSource source, String sourceKey,
                                                        List<Partition> partitions, Mode mode, Collector collector) {
+        if (KnowledgeBaseAudience.readsPersonalAccount(source)) {
+            startOverForAnotherAccount(source, sourceKey, partitions, mode, collector);
+        }
         // A raised dollar ceiling makes documents that never fitted eligible again:
         // their
         // version tokens are forgotten, and the source is listed in full, since a
@@ -2581,6 +2628,106 @@ public class IngestionPipeline {
             collector.cursorReset(CURSOR_RESET_RESYNC);
         }
         return Map.of();
+    }
+
+    /**
+     * The account check of a run that lists nothing.
+     *
+     * @return null to go on, or how the run ends when the account could not be
+     *         asked for now: it then drains nothing. Any other failure fails the
+     *         run, which drains nothing either.
+     */
+    private SourceRun checkLinkedAccount(SourceConnector connector, SourceContext context, IngestionSource source, Mode mode,
+                                         Collector collector) {
+        List<Partition> partitions;
+        try {
+            partitions = connector.listPartitions(context);
+        } catch (SourceException e) {
+            if (e.error() instanceof SourceError.BudgetSpent) {
+                collector.onFailure(null, e.error());
+                return new SourceRun(WebCrawler.StopReason.BUDGET_EXHAUSTED, Coverage.PARTIAL, false,
+                        "the source's own budget stopped the run: " + e.error().reason(), null, null);
+            }
+            if (e.error() instanceof SourceError.Throttled throttled) {
+                collector.listingThrottled(throttled);
+                return new SourceRun(WebCrawler.StopReason.THROTTLED, Coverage.PARTIAL, false,
+                        "the source throttled its partition lookup", null, null);
+            }
+            throw new OperatorFailureException(e.getMessage(), e);
+        }
+        if (partitions.isEmpty()) {
+            throw new IllegalStateException("Source type '" + connector.type() + "' lists no partitions");
+        }
+        startOverForAnotherAccount(source, context.sourceKey(), partitions, mode, collector);
+        return null;
+    }
+
+    /**
+     * A source that reads its owner's own drive names one drive, so another drive
+     * than the recorded one means the owner has linked a different account. What
+     * the first account held is removed before the new one is read. Waiting for a
+     * later listing to miss it, as for a drive that dropped out of a list, would
+     * keep answering from an account the owner has replaced.
+     *
+     * <p>
+     * The new drive is recorded last: until the removal succeeds, every run finds
+     * the old one, tries again and reads nothing. Recorded on its own, because a
+     * source with a folder scope keeps no cursor.
+     *
+     * <p>
+     * A run that was taken over deletes nothing: it asks again directly before the
+     * delete, which can follow a wait for the store. Nothing fences the delete
+     * itself, so a takeover between that question and the store call can still
+     * remove what the successor wrote; every document's content is then forgotten,
+     * and a later run embeds it again. A document the successor records after that
+     * forgetting, from before the delete, stays missing until it changes.
+     */
+    private void startOverForAnotherAccount(IngestionSource source, String sourceKey, List<Partition> partitions, Mode mode,
+                                            Collector collector) {
+        if (mode != Mode.INGEST) {
+            return;
+        }
+        String linked = partitions.getFirst().id();
+        String recorded = stateStore.storeFingerprint(accountKey(sourceKey)).orElse(null);
+        if (linked.equals(recorded)) {
+            return;
+        }
+        if (recorded == null) {
+            stateStore.recordStoreFingerprint(accountKey(sourceKey), linked);
+            return;
+        }
+        if (!collector.stillOwnsRun(true)) {
+            throw new IllegalStateException("Another run took over this source");
+        }
+        LOGGER.infof("Source '%s' now reads another account; everything it stored from the previous one is removed",
+                LogSanitizer.sanitize(source.getName()));
+        try {
+            EmbeddingStore<TextSegment> store = collector.store();
+            // What the previous account queued is not to be read with the new one.
+            stateStore.cancelUnlistedWork(sourceKey, collector.runId);
+            // Directly before the delete, which nothing fences.
+            if (!collector.stillOwnsRun(true)) {
+                throw new IllegalStateException("Another run took over this source");
+            }
+            store.removeAll(metadataKey(METADATA_SOURCE_KEY).isEqualTo(sourceKey));
+        } catch (UnsupportedFeatureException e) {
+            throw new OperatorFailureException("Another account was linked, and this vector store cannot delete what the previous one "
+                    + "left. Remove this source and add it to a new knowledge base", e);
+        }
+        // Whoever holds the source now, those chunks are gone: a row that still calls
+        // its document unchanged would keep it out of the store for good.
+        stateStore.invalidateContent(sourceKey);
+        if (!collector.stillOwnsRun(true)) {
+            throw new IllegalStateException("Another run took over this source");
+        }
+        stateStore.cursors(sourceKey).forEach(cursor -> stateStore.clearCursorOwnedBy(sourceKey, cursor.partitionId(), collector.runId));
+        collector.cursorReset(CURSOR_RESET_PARTITION_REMOVED);
+        stateStore.recordStoreFingerprint(accountKey(sourceKey), linked);
+    }
+
+    /** Where the drive a personal source last read is recorded. */
+    static String accountKey(String sourceKey) {
+        return "account:" + sourceKey;
     }
 
     /**

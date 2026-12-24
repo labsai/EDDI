@@ -1185,7 +1185,8 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
             Work row = entry.getValue();
             DocumentState state = documents.get(entry.getKey());
             if (!row.sourceId.equals(sourceId) || !owns(entry.getKey(), runId)
-                    || (row.state != WorkState.PENDING && row.state != WorkState.POISON)
+                    || (row.state != WorkState.PENDING && row.state != WorkState.POISON
+                            && !(row.state == WorkState.CLAIMED && !runId.equals(row.claimedBy)))
                     || DELETE_TOKEN.equals(row.token)
                     || (state != null && runId.equals(state.lastRunId()))) {
                 continue;

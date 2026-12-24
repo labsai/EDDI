@@ -235,7 +235,16 @@ class Infra:
         conf = os.path.join(HERE, "nginx-demo.conf")
         sh("docker", "rm", "-f", f"{P}-lb")
         sh("docker", "run", "-d", "--name", f"{P}-lb", "--network", NET, "--memory", "64m",
-           "-p", f"127.0.0.1:{LB_PORT}:7230", "-v", f"{conf}:/etc/nginx/nginx.conf:ro", "nginx:1.27.3-alpine", check=True)
+           "-p", f"127.0.0.1:{LB_PORT}:7230", "-v", f"{conf}:/etc/nginx/demo.conf:ro", "nginx:1.27.3-alpine",
+           # nginx runs on a copy, so lb_without can change it
+           "sh", "-c", "cp /etc/nginx/demo.conf /etc/nginx/nginx.conf && exec nginx -g 'daemon off;'", check=True)
+
+    def lb_without(self, i=None):
+        """Routes no new turn to node i; without an argument, to all three nodes again. /mcp is left
+        alone: moving a client to another node would lose its MCP session."""
+        script = "" if i is None else f"/upstream eddi {{/,/}}/s/^\\( *server {self.node(i)}:[^;]*\\);/\\1 down;/"
+        sh("docker", "exec", f"{P}-lb", "sh", "-c",
+           f"sed '{script}' /etc/nginx/demo.conf > /etc/nginx/nginx.conf && nginx -t && nginx -s reload", check=True)
 
     def start_mock(self):
         if os.path.exists(MOCK_LOG):
@@ -530,9 +539,13 @@ def s3_nats(infra, ctx):
 
 
 def s4_rolling(infra, ctx):
-    """Rolling restart of all three nodes under continuous load through the LB."""
+    """Rolling restart of all three nodes under continuous load through the LB. As on Kubernetes,
+    a stopping node leaves the LB shortly after it reports not ready, inside its readiness grace (3 s).
+    A turn sent straight to the node in that grace has to be answered."""
     agent = ctx["llm"]
     convs = [start_conv(LB, agent) for _ in range(5)]
+    grace_convs = [start_conv(LB, agent) for _ in range(3)]
+    in_grace = []
     stop = threading.Event()
     log = []
 
@@ -552,16 +565,32 @@ def s4_rolling(infra, ctx):
     threads = [threading.Thread(target=client, args=(c, k)) for k, c in enumerate(convs)]
     for t in threads:
         t.start()
-    time.sleep(10)
-    for i in range(3):
-        sh("docker", "stop", "-t", "70", infra.node(i))
-        sh("docker", "start", infra.node(i))
-        infra.node_ready(i)
+    try:
+        time.sleep(10)
+        for i in range(3):
+            stopping = threading.Thread(target=sh, args=("docker", "stop", "-t", "70", infra.node(i)))
+            stopping.start()
+            try:
+                # The grace starts with the SIGTERM, which readiness shows: a turn sent before it would prove nothing.
+                if not wait_until(lambda: http(NODES[i], "GET", "/q/health/ready", timeout=5)[0] != 200, 30, 0.1):
+                    raise RuntimeError(f"node {i + 1} still reports ready 30 s after docker stop")
+                time.sleep(0.5)  # the LB still routes here: these turns are served in the grace
+                infra.lb_without(i)
+                in_grace.append(say(NODES[i], grace_convs[i], "[s4-grace] hello", timeout=30)[0])
+            finally:
+                stopping.join()
+                sh("docker", "start", infra.node(i))
+                ready = infra.node_ready(i)  # here too: a failed step must not hand on a node that is still starting
+            if not ready:
+                raise RuntimeError(f"node {i + 1} was not ready again 240 s after its restart")
+            infra.lb_without()
+            time.sleep(5)
         time.sleep(5)
-    time.sleep(5)
-    stop.set()
-    for t in threads:
-        t.join(200)
+    finally:  # a crash here must not leave the load running, or a node out of the LB, for the next scenarios
+        stop.set()
+        for t in threads:
+            t.join(200)
+        infra.lb_without()
     statuses = collections.Counter(s for _, _, s, _ in log)
     # 409 (the lease is busy) and 503 (a draining node; nginx does not re-send a POST)
     # are "not now" answers the client retries, so they are not failures.
@@ -573,8 +602,8 @@ def s4_rolling(infra, ctx):
         lost += sorted(sent_ok - set(stored_after(c, sent_ok)))
     recovery_fired = sum(l.count("Recovered stuck IN_PROGRESS") for l in [infra.logs(i) for i in range(3)])
     record("4", "rolling restart of all nodes under load: no failed or lost turns beyond retried 409/503",
-           not failed and not lost and not no_retry_after and recovery_fired == 0,
-           requests=len(log), statuses=dict(statuses), failed=failed[:10], lost=lost[:10], conflicts_without_retry_after=no_retry_after,
+           not failed and not lost and not no_retry_after and recovery_fired == 0 and in_grace == [200] * 3,
+           requests=len(log), statuses=dict(statuses), turns_in_grace=in_grace, failed=failed[:10], lost=lost[:10], conflicts_without_retry_after=no_retry_after,
            hitl_recovery_on_live_conversations=recovery_fired)
 
 
