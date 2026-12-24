@@ -20,6 +20,7 @@ import jakarta.ws.rs.NotFoundException;
 import jakarta.annotation.security.RolesAllowed;
 import jakarta.ws.rs.NotFoundException;
 import jakarta.ws.rs.container.AsyncResponse;
+import jakarta.ws.rs.container.CompletionCallback;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.StreamingOutput;
 import org.eclipse.microprofile.context.ManagedExecutor;
@@ -550,6 +551,62 @@ class RestAttachmentUploadTest {
             var body = new ByteArrayOutputStream();
             ((StreamingOutput) response.getEntity()).write(body);
             assertArrayEquals(new byte[]{1, 2, 3, 4}, body.toByteArray());
+        }
+
+        @Test
+        void shouldAnnounceTheLengthOfAStreamedFileAndFailWhenItEndsEarly() throws Exception {
+            var meta = new Attachment("ref-1", "doc.pdf", "application/pdf", 4, "conv-1");
+            when(attachmentStore.getMetadata("ref-1", "conv-1")).thenReturn(meta);
+            when(attachmentStore.load("ref-1", "conv-1")).thenThrow(new AttachmentTooLargeForMemoryException(4, 2));
+
+            for (byte[] stored : List.of(new byte[]{1, 2, 3, 4}, new byte[]{1, 2, 3, 4, 5})) {
+                when(attachmentStore.open("ref-1", "conv-1")).thenReturn(new ByteArrayInputStream(stored));
+                Response response = captureAsync(ar -> endpoint.downloadAttachment("conv-1", "ref-1", ar));
+                assertEquals("4", response.getHeaderString("Content-Length"));
+                var body = new ByteArrayOutputStream();
+                ((StreamingOutput) response.getEntity()).write(body);
+                assertArrayEquals(new byte[]{1, 2, 3, 4}, body.toByteArray(), "never more than announced");
+            }
+
+            when(attachmentStore.open("ref-1", "conv-1")).thenReturn(new ByteArrayInputStream(new byte[]{1, 2, 3}));
+            Response cut = captureAsync(ar -> endpoint.downloadAttachment("conv-1", "ref-1", ar));
+            assertEquals("4", cut.getHeaderString("Content-Length"), "the client sees that a byte is missing, however the body ends");
+            assertThrows(IOException.class, () -> ((StreamingOutput) cut.getEntity()).write(new ByteArrayOutputStream()));
+        }
+
+        @Test
+        void shouldStreamAFileOfUnknownSizeWithoutALength() throws Exception {
+            when(attachmentStore.getMetadata("ref-1", "conv-1")).thenReturn(new Attachment("ref-1", "doc.pdf", "application/pdf", 0, "conv-1"));
+            when(attachmentStore.load("ref-1", "conv-1")).thenThrow(new AttachmentTooLargeForMemoryException(4, 2));
+            when(attachmentStore.open("ref-1", "conv-1")).thenReturn(new ByteArrayInputStream(new byte[]{1, 2, 3}));
+
+            Response response = captureAsync(ar -> endpoint.downloadAttachment("conv-1", "ref-1", ar));
+
+            assertNull(response.getHeaderString("Content-Length"));
+            var body = new ByteArrayOutputStream();
+            ((StreamingOutput) response.getEntity()).write(body);
+            assertArrayEquals(new byte[]{1, 2, 3}, body.toByteArray());
+        }
+
+        @Test
+        void shouldCloseTheStreamOfAHeadRequest() throws Exception {
+            when(attachmentStore.getMetadata("ref-1", "conv-1")).thenReturn(new Attachment("ref-1", "doc.pdf", "application/pdf", 1, "conv-1"));
+            when(attachmentStore.load("ref-1", "conv-1")).thenThrow(new AttachmentTooLargeForMemoryException(4, 2));
+            InputStream opened = mock(InputStream.class);
+            when(opened.read()).thenReturn(1);
+            when(opened.read(any(), anyInt(), anyInt())).thenReturn(1);
+            when(attachmentStore.open("ref-1", "conv-1")).thenReturn(opened);
+            AsyncResponse asyncResponse = mock(AsyncResponse.class);
+            when(asyncResponse.resume(any(Object.class))).thenReturn(true);
+
+            endpoint.downloadAttachment("conv-1", "ref-1", asyncResponse);
+
+            verify(asyncResponse, timeout(5000)).resume(any(Object.class));
+            verify(opened, never()).close();
+            var done = ArgumentCaptor.forClass(Object.class);
+            verify(asyncResponse).register(done.capture());
+            ((CompletionCallback) done.getValue()).onComplete(null);
+            verify(opened).close();
         }
 
         @Test
