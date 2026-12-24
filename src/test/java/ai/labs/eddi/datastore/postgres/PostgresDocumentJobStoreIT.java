@@ -15,6 +15,7 @@ import javax.sql.DataSource;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
@@ -64,13 +65,21 @@ class PostgresDocumentJobStoreIT extends PostgresTestBase implements DocumentJob
     @Test
     @DisplayName("a job this release cannot read is passed over by a page, which still leads to the next one")
     void pagesOverUnreadableJobs() throws Exception {
-        DocumentJobStoreContract.pagesOverUnreadableJobs(store, "owner_scope", (id, column, value) -> {
-            try (Connection conn = DATA_SOURCE.getConnection();
-                    PreparedStatement ps = conn.prepareStatement("UPDATE document_jobs SET " + column + " = ? WHERE id = ?")) {
-                ps.setString(1, value);
-                ps.setString(2, id);
-                assertEquals(1, ps.executeUpdate());
-            }
-        });
+        DocumentJobStoreContract.pagesOverUnreadableJobs(store, "owner_scope", PostgresDocumentJobStoreIT::writeRaw);
+    }
+
+    @Test
+    @DisplayName("a sweep passes over jobs this release cannot read and leaves them as they are")
+    void sweepsPastUnreadableJobs() throws Exception {
+        DocumentJobStoreContract.sweepsPastUnreadableJobs(store, "owner_scope", PostgresDocumentJobStoreIT::writeRaw);
+    }
+
+    private static void writeRaw(String id, String column, String value) throws SQLException {
+        try (Connection conn = DATA_SOURCE.getConnection();
+                PreparedStatement ps = conn.prepareStatement("UPDATE document_jobs SET " + column + " = ? WHERE id = ?")) {
+            ps.setString(1, value);
+            ps.setString(2, id);
+            assertEquals(1, ps.executeUpdate());
+        }
     }
 }

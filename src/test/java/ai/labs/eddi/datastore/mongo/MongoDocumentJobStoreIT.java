@@ -55,8 +55,17 @@ class MongoDocumentJobStoreIT extends MongoTestBase implements DocumentJobStoreC
     @Test
     @DisplayName("a job this release cannot read is passed over by a page, which still leads to the next one")
     void pagesOverUnreadableJobs() throws Exception {
-        DocumentJobStoreContract.pagesOverUnreadableJobs(store, "ownerScope",
-                (id, field, value) -> assertEquals(1, getDatabase().getCollection(MongoDocumentJobStore.COLLECTION)
-                        .updateOne(Filters.eq("_id", id), Updates.set(field, value)).getModifiedCount()));
+        DocumentJobStoreContract.pagesOverUnreadableJobs(store, "ownerScope", MongoDocumentJobStoreIT::writeRaw);
+    }
+
+    @Test
+    @DisplayName("a sweep passes over jobs this release cannot read and leaves them as they are")
+    void sweepsPastUnreadableJobs() throws Exception {
+        DocumentJobStoreContract.sweepsPastUnreadableJobs(store, "ownerScope", MongoDocumentJobStoreIT::writeRaw);
+    }
+
+    private static void writeRaw(String id, String field, String value) {
+        assertEquals(1, getDatabase().getCollection(MongoDocumentJobStore.COLLECTION).updateOne(Filters.eq("_id", id), Updates.set(field, value))
+                .getModifiedCount());
     }
 }

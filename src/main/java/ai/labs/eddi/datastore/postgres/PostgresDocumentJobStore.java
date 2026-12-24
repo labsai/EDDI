@@ -41,6 +41,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * PostgreSQL {@link IDocumentJobStore}: one row per job in
@@ -114,6 +115,13 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
                 PRIMARY KEY (user_id, day)
             )
             """;
+
+    /**
+     * The jobs of an owner scope this release knows: the sweep neither starts nor
+     * fails the others, which a later release wrote.
+     */
+    private static final String KNOWN_SCOPE = Stream.of(OwnerScope.values()).map(scope -> "'" + scope.name() + "'")
+            .collect(Collectors.joining(", ", "owner_scope IN ('', ", ")"));
 
     private static final String COLUMNS = "id, owner_scope, owner_key, root_ref, stages, config_hash, state, acting_user_id, acting_teams, "
             + "acting_tenant_id, requested_by, claimed_by, heartbeat_at, attempts, windows_done, failed_windows, pages_done, pages_total, "
@@ -331,13 +339,15 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
     @Override
     public int requeueStale(Instant staleBefore, int maxAttempts) {
         return update("UPDATE document_jobs SET state = 'QUEUED', claimed_by = NULL, updated_at = ? "
-                + "WHERE state = 'RUNNING' AND heartbeat_at < ? AND attempts < ?", now(), timestamp(staleBefore), maxAttempts);
+                + "WHERE state = 'RUNNING' AND " + KNOWN_SCOPE + " AND heartbeat_at < ? AND attempts < ?", now(), timestamp(staleBefore),
+                maxAttempts);
     }
 
     @Override
     public int failStale(Instant staleBefore, int maxAttempts) {
         return update("UPDATE document_jobs SET state = 'FAILED', reason = ?, updated_at = ? "
-                + "WHERE state = 'RUNNING' AND heartbeat_at < ? AND attempts >= ?", DocumentJob.REASON_ATTEMPTS_EXHAUSTED, now(),
+                + "WHERE state = 'RUNNING' AND " + KNOWN_SCOPE + " AND heartbeat_at < ? AND attempts >= ?", DocumentJob.REASON_ATTEMPTS_EXHAUSTED,
+                now(),
                 timestamp(staleBefore), maxAttempts);
     }
 
@@ -346,7 +356,8 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
         if (limit <= 0) {
             return List.of();
         }
-        List<DocumentJob> oldestFirst = query("SELECT " + COLUMNS + " FROM document_jobs WHERE state = 'QUEUED' ORDER BY created_at, id LIMIT ?",
+        List<DocumentJob> oldestFirst = queryReadable(
+                "SELECT " + COLUMNS + " FROM document_jobs WHERE state = 'QUEUED' AND " + KNOWN_SCOPE + " ORDER BY created_at, id LIMIT ?",
                 QUEUE_SCAN);
         return IDocumentJobStore.roundRobin(oldestFirst, limit);
     }
@@ -466,11 +477,7 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
                 while (rs.next()) {
                     rows++;
                     last = rs.getString("id");
-                    try {
-                        found.add(fromRow(rs));
-                    } catch (RuntimeException e) {
-                        LOGGER.debugf("Document job %s is left out: this release cannot read it (%s)", last, e.getClass().getSimpleName());
-                    }
+                    addReadable(found, rs);
                 }
             }
         } catch (SQLException e) {
@@ -484,7 +491,7 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
         if (max <= 0) {
             return List.of();
         }
-        return query("SELECT " + COLUMNS + " FROM document_jobs WHERE root_ref = ? ORDER BY created_at DESC, id DESC LIMIT ?", rootRef, max);
+        return queryReadable("SELECT " + COLUMNS + " FROM document_jobs WHERE root_ref = ? ORDER BY created_at DESC, id DESC LIMIT ?", rootRef, max);
     }
 
     @Override
@@ -496,7 +503,7 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
         // a
         // name is an enum constant, never input.
         String without = excluded.stream().map(stage -> " AND stages NOT LIKE '%" + stage.name() + "%'").collect(Collectors.joining());
-        return query("SELECT " + COLUMNS + " FROM document_jobs WHERE root_ref = ?" + without + " ORDER BY created_at DESC, id DESC LIMIT ?",
+        return queryReadable("SELECT " + COLUMNS + " FROM document_jobs WHERE root_ref = ?" + without + " ORDER BY created_at DESC, id DESC LIMIT ?",
                 rootRef, max);
     }
 
@@ -659,14 +666,37 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
         return found.isEmpty() ? Optional.empty() : Optional.of(found.get(0));
     }
 
+    /** Takes one row into the result. */
+    private interface RowReader {
+        void add(List<DocumentJob> jobs, ResultSet rs) throws SQLException;
+    }
+
+    /** Adds the job, or passes over one this release cannot read. */
+    private static void addReadable(List<DocumentJob> jobs, ResultSet rs) throws SQLException {
+        try {
+            jobs.add(fromRow(rs));
+        } catch (RuntimeException e) {
+            LOGGER.debugf("Document job %s is left out: this release cannot read it (%s)", rs.getString("id"), e.getClass().getSimpleName());
+        }
+    }
+
+    /** As {@link #query}, without the jobs this release cannot read. */
+    private List<DocumentJob> queryReadable(String sql, Object... params) {
+        return query(PostgresDocumentJobStore::addReadable, sql, params);
+    }
+
     private List<DocumentJob> query(String sql, Object... params) {
+        return query((found, rs) -> found.add(fromRow(rs)), sql, params);
+    }
+
+    private List<DocumentJob> query(RowReader reader, String sql, Object... params) {
         ensureSchema();
         try (Connection connection = dataSourceInstance.get().getConnection(); PreparedStatement ps = connection.prepareStatement(sql)) {
             bind(ps, params);
             List<DocumentJob> found = new ArrayList<>();
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
-                    found.add(fromRow(rs));
+                    reader.add(found, rs);
                 }
             }
             return found;

@@ -4,15 +4,21 @@
  */
 package ai.labs.eddi.engine.documents.job;
 
+import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.OwnerScope;
 import ai.labs.eddi.engine.documents.job.DocumentJob.ActingAs;
 import ai.labs.eddi.engine.documents.job.DocumentJob.Progress;
 import ai.labs.eddi.engine.documents.job.DocumentJob.Stage;
 import ai.labs.eddi.engine.documents.job.DocumentJob.State;
 import ai.labs.eddi.engine.documents.job.IDocumentJobStore.JobPage;
+import ai.labs.eddi.engine.gdpr.GdprComplianceService;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
@@ -38,6 +44,10 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 /**
  * The {@link IDocumentJobStore} contract, run against a real database by
@@ -430,6 +440,60 @@ public interface DocumentJobStoreContract {
             JobPage mixed = store.page(ids.get(1), 2);
             assertEquals(List.of(ids.get(3)), mixed.jobs().stream().map(DocumentJob::id).toList());
             assertEquals(ids.get(3), mixed.next());
+        } finally {
+            store.deleteByRoot(root);
+        }
+    }
+
+    /**
+     * A sweep over a queued and a stale running job with a scope this release does
+     * not know, on a real store: neither changes, and the pass goes on.
+     */
+    @SuppressWarnings("unchecked")
+    static void sweepsPastUnreadableJobs(IDocumentJobStore store, String scopeColumn, RawWrite raw) throws Exception {
+        String root = fresh("root-");
+        try {
+            List<DocumentJob> later = new ArrayList<>();
+            for (int i = 0; i < 2; i++) {
+                later.add(store.create(DocumentJob.queued(OwnerScope.CONVERSATION, fresh("conv-"), root, BOTH, "cfg-1", ActingAs.NOBODY, "u",
+                        LONG_AGO.plusSeconds(i))));
+            }
+            later.set(1, store.claim(later.get(1).id(), "node-gone", LONG_AGO).orElseThrow());
+            for (DocumentJob job : later) {
+                raw.set(job.id(), scopeColumn, "GALAXY");
+            }
+            DocumentJob ours = store.create(DocumentJob.queued(OwnerScope.CONVERSATION, fresh("conv-"), root, BOTH, "cfg-1", ActingAs.NOBODY, "u",
+                    LONG_AGO.plusSeconds(5)));
+
+            IAttachmentStore attachments = mock(IAttachmentStore.class);
+            when(attachments.rootOf(anyString(), anyString())).thenAnswer(call -> call.getArgument(0));
+            Instance<IAttachmentStore> instance = mock(Instance.class);
+            when(instance.get()).thenReturn(attachments);
+            DocumentJobMetrics metrics = new DocumentJobMetrics(new SimpleMeterRegistry());
+            // The database is shared: room for whatever other tests left queued.
+            DocumentJobLimits limits = new DocumentJobLimits(1000, 1000, 1000, 1000, 1000, 3, Duration.ofMinutes(5));
+            DocumentJobService service = new DocumentJobService(store, instance, mock(GdprComplianceService.class), () -> limits, metrics, null,
+                    Clock.systemUTC());
+            List<DocumentJobStage> stages = BOTH.stream().map(stage -> DocumentJobSweeperTest.stage(stage, DocumentJobStage.Context::progress))
+                    .toList();
+            DocumentJobSweeper sweeper = new DocumentJobSweeper(store, service, () -> limits, metrics, () -> fresh("node-"), () -> stages,
+                    Clock.systemUTC());
+            DocumentReconciler reconciler = mock(DocumentReconciler.class);
+            sweeper.reconciler = mock(Instance.class);
+            when(sweeper.reconciler.isResolvable()).thenReturn(true);
+            when(sweeper.reconciler.get()).thenReturn(reconciler);
+
+            sweeper.sweep();
+            store.failStale(Instant.now(), 1);
+
+            assertEquals(State.READY, store.read(ours.id()).orElseThrow().state());
+            verify(reconciler).reconcile();
+            assertEquals(List.of(ours.id()), store.findByRoot(root, 10).stream().map(DocumentJob::id).toList());
+            assertEquals(List.of(ours.id()), store.findByRootWithout(root, Set.of(Stage.SUMMARY), 10).stream().map(DocumentJob::id).toList());
+            for (DocumentJob job : later) {
+                raw.set(job.id(), scopeColumn, OwnerScope.CONVERSATION.name());
+                assertEquals(job, store.read(job.id()).orElseThrow(), "not claimed, requeued or failed");
+            }
         } finally {
             store.deleteByRoot(root);
         }

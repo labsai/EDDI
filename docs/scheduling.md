@@ -887,8 +887,10 @@ Each fire, on whichever node holds the schedule's claim:
    owner is moved to the document's current one; a card whose document is no longer in the user's library
    is deleted. The document is read from the primary, a failed read changes nothing, and a record that
    changed since it was read is left alone. After 30 seconds no further job is started, and the next pass
-   goes on behind the last one handled. A job record with a scope, stage or state this release does not
-   know (written by a later one) is passed over. A failure here is logged and does not fail the pass.
+   goes on behind the last one handled. A failure here is logged and does not fail the pass.
+
+A job record with an owner scope or state this release does not know (written by a later one) is passed
+over by the whole sweep: it is not started, requeued or failed, and the other jobs go on.
 
 A request is idempotent on `(owner, document, stages, configuration hash)`: asking twice returns the
 same job, and a `FAILED` or `CANCELLED` one is queued again. Two users with the same file never share

@@ -146,7 +146,8 @@ public interface IDocumentJobStore {
     /**
      * Puts back in the queue every {@code RUNNING} job whose heartbeat is older
      * than {@code staleBefore} and that has been claimed fewer than
-     * {@code maxAttempts} times. Its claim is cleared; its attempts are kept.
+     * {@code maxAttempts} times. Its claim is cleared; its attempts are kept. A job
+     * with an owner scope this release does not know is left alone.
      *
      * @return how many were re-queued
      */
@@ -155,7 +156,7 @@ public interface IDocumentJobStore {
     /**
      * Fails every {@code RUNNING} job whose heartbeat is older than
      * {@code staleBefore} and that has been claimed {@code maxAttempts} times or
-     * more.
+     * more. A job with an owner scope this release does not know is left alone.
      *
      * @return how many were failed
      */
@@ -165,7 +166,7 @@ public interface IDocumentJobStore {
      * Up to {@code limit} queued jobs, round-robin across owners: each owner's
      * oldest first, then each owner's second oldest, …; owners in the order of
      * their oldest job. Reads at most {@link #QUEUE_SCAN} queued jobs, oldest
-     * first.
+     * first. A job this release cannot read (see {@link JobPage}) is left out.
      */
     List<DocumentJob> queuedRoundRobin(int limit);
 
@@ -222,16 +223,19 @@ public interface IDocumentJobStore {
      * A page of jobs.
      *
      * @param jobs
-     *            the jobs this release can read. A record with a scope, stage or
-     *            state it does not know (written by a later release) is left out,
-     *            so a page can be empty although others follow
+     *            the jobs this release can read. A record with a scope or state it
+     *            does not know (written by a later release) is left out, so a page
+     *            can be empty although others follow
      * @param next
      *            where the next page starts; {@code null} after the last page
      */
     record JobPage(List<DocumentJob> jobs, String next) {
     }
 
-    /** The jobs of a root, newest first, at most {@code max}. */
+    /**
+     * The jobs of a root, newest first, at most {@code max}. A job this release
+     * cannot read is left out.
+     */
     List<DocumentJob> findByRoot(String rootRef, int max);
 
     /**
