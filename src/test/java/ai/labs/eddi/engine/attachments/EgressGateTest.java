@@ -192,6 +192,13 @@ class EgressGateTest {
             assertEquals(EgressGate.Refusal.DAMAGED.text(), reasonOf(clearApproved(List.of("report.pdf"), OPEN)));
         }
 
+        @Test
+        @DisplayName("a listed file above the memory guard is too large, not misspelled")
+        void aboveTheMemoryGuard() throws Exception {
+            doThrow(new IAttachmentStore.AttachmentTooLargeForMemoryException(28_038_701, 20_971_520)).when(spyGate()).load(any(), any());
+            assertEquals(EgressGate.Refusal.TOO_LARGE_TO_LOAD.text(), reasonOf(clearApproved(List.of("report.pdf"), OPEN)));
+        }
+
         private IAttachmentStore spyGate() {
             IAttachmentStore spyStore = spy(store);
             gate = new EgressGate(spyStore, (TeamExternalShare) null, ledger, true);

@@ -117,9 +117,10 @@ public class EgressGate {
                                                                                 "this file belongs to a team that does not allow sending its files out of this deployment"), MIME_TYPE(
                                                                                         "this kind of file may not be sent to this agent"), TOO_MANY(
                                                                                                 "too many files for one call"), TOO_LARGE(
-                                                                                                        "the files of this call are larger than this agent accepts"), UNAVAILABLE(
-                                                                                                                "sending files is not available"), WITHHELD_UNKNOWN(
-                                                                                                                        "whether this file may be sent could not be checked just now; try again");
+                                                                                                        "the files of this call are larger than this agent accepts"), TOO_LARGE_TO_LOAD(
+                                                                                                                "this file is too large to be sent from here"), UNAVAILABLE(
+                                                                                                                        "sending files is not available"), WITHHELD_UNKNOWN(
+                                                                                                                                "whether this file may be sent could not be checked just now; try again");
 
         private final String text;
 
@@ -436,10 +437,14 @@ public class EgressGate {
 
     /**
      * Why the store did not hand out a listed file: lost bytes and a store that
-     * does not answer are named, anything else is "not found" (absent and not
-     * readable alike).
+     * does not answer are named, and so is a file above the memory guard (the store
+     * says that only to who may read it); anything else is "not found" (absent and
+     * not readable alike).
      */
     private static Refusal notHandedOut(Exception e) {
+        if (e instanceof IAttachmentStore.AttachmentTooLargeForMemoryException) {
+            return Refusal.TOO_LARGE_TO_LOAD;
+        }
         return StoredFileProblem.of(e).map(problem -> problem == StoredFileProblem.DAMAGED ? Refusal.DAMAGED : Refusal.UNREACHABLE)
                 .orElse(Refusal.NOT_FOUND);
     }

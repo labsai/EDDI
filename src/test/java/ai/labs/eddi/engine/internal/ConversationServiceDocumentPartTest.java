@@ -86,7 +86,7 @@ class ConversationServiceDocumentPartTest {
             throw outside;
         };
         assertSame(outside, assertThrows(SelectorException.class,
-                () -> resolver.namingEndedJob(root -> "failed: time was up").resolve(BOOK, CONV, null, "90", null)));
+                () -> resolver.namingEndedJob((ref, conversation) -> "failed: time was up").resolve(BOOK, CONV, null, "90", null)));
     }
 
     @Test
@@ -96,6 +96,28 @@ class ConversationServiceDocumentPartTest {
         String foreign = errorFor(STRANGER, BOOK, processing(job(State.FAILED)));
         assertEquals(errorFor(CONV, invented, processing(job(State.FAILED))).replace(invented, BOOK), foreign);
         assertEquals(errorFor(STRANGER, BOOK, null), foreign);
+    }
+
+    @Test
+    @DisplayName("the job is found by the file's own reference, also when another spelling of it was sent")
+    void otherSpelling() throws Exception {
+        IAttachmentStore store = mock(IAttachmentStore.class);
+        when(store.rootOf("OTHER-SPELLING", CONV)).thenReturn(BOOK);
+        DocumentStructureService structure = mock(DocumentStructureService.class);
+        AttachmentContextExtractor.PartResolver tooLarge = (ref, conversation, unit, pages, split) -> {
+            throw new SelectorException(SelectorException.Reason.UNREADABLE, "the file is too large",
+                    new IAttachmentStore.AttachmentTooLargeForMemoryException(2, 1));
+        };
+        when(structure.partResolver(any(), any())).thenReturn(tooLarge);
+        ConversationService service = mock(ConversationService.class, CALLS_REAL_METHODS);
+        service.attachmentStore = store;
+        service.documentStructureService = structure;
+        service.documentProcessing = processing(job(State.FAILED));
+        AttachmentContextExtractor.PartResolver resolver = service.attachmentPartResolver(new ConversationMemory(CONV, "agent-a", 1, "user-1"));
+
+        SelectorException refused = assertThrows(SelectorException.class, () -> resolver.resolve("OTHER-SPELLING", CONV, null, "3-4", null));
+
+        assertTrue(refused.getMessage().endsWith("failed: a stored file of this document is damaged"), refused.getMessage());
     }
 
     private static DocumentProcessing processing(DocumentJob... job) {

@@ -4021,7 +4021,26 @@ public class ConversationService implements IConversationService, UserErasurePar
         AttachmentContextExtractor.PartResolver resolver = (storageRef, conversationId, unit, pages, split) -> structure
                 .partResolver(structure.deploymentSplit(), ReadTime.of(memory))
                 .resolve(storageRef, conversationId, unit, pages, split);
-        return documentProcessing == null ? resolver : resolver.namingEndedJob(documentProcessing::ended);
+        return documentProcessing == null
+                ? resolver
+                : resolver.namingEndedJob((storageRef, conversationId) -> documentProcessing.ended(canonicalRef(storageRef, conversationId)));
+    }
+
+    /**
+     * The reference the store and the document jobs know a file by: a store may
+     * accept other spellings of it. As sent when the store cannot tell.
+     */
+    private String canonicalRef(String storageRef, String conversationId) {
+        if (attachmentStore == null) {
+            return storageRef;
+        }
+        try {
+            String root = attachmentStore.rootOf(storageRef, conversationId);
+            return root == null ? storageRef : root;
+        } catch (IAttachmentStore.AttachmentStoreException | RuntimeException e) {
+            LOGGER.debugf("The root of an attachment could not be read: %s", sanitize(e.getMessage()));
+            return storageRef;
+        }
     }
 
     /** Whether a standing team's scheduled run starts this conversation. */

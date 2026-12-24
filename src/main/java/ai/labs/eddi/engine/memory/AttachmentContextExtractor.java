@@ -25,7 +25,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
-import java.util.function.UnaryOperator;
+import java.util.function.BinaryOperator;
 
 /**
  * Extracts {@link Attachment} objects from the conversation context map.
@@ -272,17 +272,17 @@ public final class AttachmentContextExtractor {
          * conversation that may not read the file.
          *
          * @param endedJob
-         *            how the reading job of a root ended, or {@code null}
-         *            ({@code DocumentProcessing#ended})
+         *            how the reading job of the file ended, or {@code null}
+         *            ({@code DocumentProcessing#ended}); gets the reference as it was
+         *            sent and the conversation
          */
-        default PartResolver namingEndedJob(UnaryOperator<String> endedJob) {
+        default PartResolver namingEndedJob(BinaryOperator<String> endedJob) {
             return (storageRef, conversationId, unit, pages, split) -> {
                 try {
                     return resolve(storageRef, conversationId, unit, pages, split);
                 } catch (SelectorException e) {
-                    // Only a root is loaded to resolve a part: the reference is the job's.
                     String ended = e.getCause() instanceof IAttachmentStore.AttachmentTooLargeForMemoryException
-                            ? endedJob.apply(storageRef)
+                            ? endedJob.apply(storageRef, conversationId)
                             : null;
                     if (ended == null) {
                         throw e;
