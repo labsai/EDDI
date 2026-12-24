@@ -34,3 +34,12 @@ mail after the approval contained it. The pause now records which outputs of the
 (`hitl:narration` in the step's conversation output, a list of positions), and email replies leave them out. The text
 itself stays in the conversation, so the Manager and the chat show it as before. A conversation that paused before the
 upgrade has no such record, and its mail is as before.
+
+### Origin taint of a conversation EDDI starts through its own API (#1572)
+
+No behaviour change. A new test shows that a conversation which an httpcall of a mail-started turn starts through
+`/agents/{agentId}/start` inherits the email taint.
+
+**Decision:** `ConversationMemorySnapshot.CURRENT_SCHEMA_VERSION` stays `1`. A conversation stored without `origin` has
+nothing to migrate (an email conversation is recognised by its user id, and every mail turn states the taint again),
+and a bump would make nodes of the previous release refuse to resume conversations during a rolling upgrade.
