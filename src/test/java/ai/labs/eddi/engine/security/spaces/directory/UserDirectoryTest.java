@@ -521,15 +521,14 @@ class UserDirectoryTest {
         }
 
         @Test
-        @DisplayName("an outage hides labels, but a caller that decides access sees it, and it is not cached as 'unknown'")
-        void anOutageIsNoAnswer() {
-            when(store.findAll(any())).thenThrow(new IllegalStateException("db down"))
-                    .thenThrow(new IllegalStateException("db down"))
-                    .thenReturn(Map.of("bob", user("bob", "bob", null, false, "Bob Builder")));
+        @DisplayName("an access check reads past the label cache, and an outage reaches it")
+        void anAccessCheckReadsTheStore() {
+            when(store.findAll(any())).thenReturn(Map.of("bob", user("bob", "bob", null, false, "Bob Builder")));
+            when(store.find("bob")).thenReturn(Optional.empty()).thenThrow(new IllegalStateException("db down"));
+            directory.lookup(List.of("bob"));
 
-            assertTrue(directory.lookup(List.of("bob")).isEmpty());
-            assertThrows(IllegalStateException.class, () -> directory.lookupOrThrow(List.of("bob")));
-            assertEquals("Bob Builder", directory.lookupOrThrow(List.of("bob")).get("bob").label());
+            assertTrue(directory.findForAccessCheck("bob").isEmpty(), "the cached label is not the answer");
+            assertThrows(IllegalStateException.class, () -> directory.findForAccessCheck("bob"));
         }
     }
 

@@ -923,7 +923,7 @@ public class ScheduleFireExecutor {
         if (snapshot == null || snapshot.isEmpty() || userDirectory == null || schedule.getCreatedAt() == null || !userDirectory.isActive()) {
             return snapshot;
         }
-        DirectoryUser seen = userDirectory.lookupOrThrow(List.of(schedule.getCreatedBy())).get(schedule.getCreatedBy());
+        DirectoryUser seen = userDirectory.findForAccessCheck(schedule.getCreatedBy()).orElse(null);
         if (seen == null || seen.lastSeen() == null || seen.lastSeen().isBefore(schedule.getCreatedAt())) {
             return snapshot;
         }

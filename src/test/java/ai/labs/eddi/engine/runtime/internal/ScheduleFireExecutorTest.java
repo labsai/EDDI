@@ -71,6 +71,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -2913,7 +2914,7 @@ class ScheduleFireExecutorTest {
         schedule.setCreatorAdmin(true);
         var directory = mock(UserDirectory.class);
         when(directory.isActive()).thenReturn(true);
-        when(directory.lookupOrThrow(List.of("alice"))).thenReturn(Map.of("alice", new DirectoryUser("alice", "sub", "alice", null, false, "Alice",
+        when(directory.findForAccessCheck("alice")).thenReturn(Optional.of(new DirectoryUser("alice", "sub", "alice", null, false, "Alice",
                 List.of("team:sales", "team:later"), Instant.now(), Instant.now())));
         setField(executor, "userDirectory", directory);
         when(teamCadenceService.processScheduledFire(any(), any(), any()))
@@ -2938,7 +2939,7 @@ class ScheduleFireExecutorTest {
         schedule.setCreatorTeams(List.of("team:engineering"));
         var directory = mock(UserDirectory.class);
         when(directory.isActive()).thenReturn(true);
-        when(directory.lookupOrThrow(any())).thenThrow(new IllegalStateException("db down"));
+        when(directory.findForAccessCheck(any())).thenThrow(new IllegalStateException("db down"));
         setField(executor, "userDirectory", directory);
         when(teamCadenceService.processScheduledFire(any(), any(), any()))
                 .thenReturn(new TeamCadenceService.CadenceResult("group-1", "cadence-1", "gc-1", 3, null, null));

@@ -19,7 +19,8 @@ A live test handed a file to a standing team. The team's cadence pulled the task
 
 - The creator's membership is consulted only to narrow. They own the discussion, so without it somebody who left the team, or who was only given EDIT on its group, could have had a cadence read team documents to them.
 - A paused run keeps the answer about its creator from its start: the discussion does not hold the schedule it would have to ask again.
-- A cadence without a record of its creator's teams is refused, and creating it again fixes that. Such runs never had library tools, so nothing is taken away.
+- A cadence whose schedule has no record of its creator's teams still fires, but its run gets no team library tools, unless its creator is an administrator. Deleting the cadence and creating it again records the teams. Such runs never had library tools, so nothing is taken away.
+- The creator's teams are read from the database at every fire, not from a server's cache, so a membership another server removed counts at once.
 - A person's continuation or follow-up of a cadence discussion is not the schedule's run and gets no team documents without their own membership; that now holds for a signed-in creator who continues the discussion too. A run that paused for the approval of a phase and goes on is still the schedule's run.
 - A failed tool call does not fail a task. That is how every task works, so it is documented and not changed here ([Team Handoff](../team-handoff.md#files-with-a-handoff)).
 
