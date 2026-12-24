@@ -34,6 +34,8 @@ public class AgentUseCaseIT extends ContainerBaseIT {
     @BeforeEach
     void setUp() throws Exception {
         if (!agentImported) {
+            // Its API call goes to this container's own health endpoint, not to a live
+            // weather service: no assertion reads the answer.
             weatherAgentId = importAgent("weather_agent_v1");
             agentImported = true;
         }

@@ -95,3 +95,7 @@ While the stored allowances cannot be read, a conversation under a ceiling makes
   too, since a ceiling that forgets spend is none. The allowances live in the same database as the conversation, so
   this adds few new failures. A read that fails within a second is repeated once; after that the store is asked again
   after 5 seconds, and never under the lock the turn's parallel tool calls share.
+
+- **Test only:** the weather agent of `AgentUseCaseIT` and `PostgresAgentUseCaseIT` called api.openweathermap.org, whose
+  outage threw an unrelated pull request out of the merge queue. Its API call now goes to the tested server's own health
+  endpoint; no assertion ever read the answer.
