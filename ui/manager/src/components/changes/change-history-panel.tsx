@@ -217,6 +217,7 @@ function ChangeRow({
               type="button"
               onClick={() => onOpenVersion(version)}
               disabled={openDisabled}
+              data-testid={`change-history-open-${version}`}
               className="rounded-md bg-primary/10 px-1.5 py-0.5 text-xs font-semibold text-primary hover:bg-primary/20 disabled:opacity-50"
               aria-label={t("changeHistory.openVersion", "Open version {{version}}", { version })}
               title={
@@ -251,7 +252,7 @@ function ChangeRow({
             {change.note}
           </p>
         ) : (
-          <p className="text-xs italic text-muted-foreground">{t("changeHistory.noReason", "No reason given")}</p>
+          <p className="text-xs italic text-muted-foreground" data-testid="change-history-no-reason">{t("changeHistory.noReason", "No reason given")}</p>
         ))}
       {details.length > 0 && <p className="break-words text-xs text-muted-foreground">{details.join(" · ")}</p>}
     </li>

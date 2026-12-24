@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { server } from "@eddi/app-kit/test/mocks/server";
@@ -91,6 +91,27 @@ describe("AuditCheckpointCard", () => {
     server.use(http.get(STATUS_URL, () => new HttpResponse(null, { status })));
     const { container } = mount();
     await waitFor(() => expect(container).toBeEmptyDOMElement());
+  });
+
+  it("says the status shown is old when reading it again fails", async () => {
+    let calls = 0;
+    server.use(
+      http.get(STATUS_URL, () => {
+        calls += 1;
+        return calls === 1 ? HttpResponse.json(on([LOG_OFF])) : new HttpResponse(null, { status: 503 });
+      }),
+    );
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, retryDelay: 1 } } });
+    render(
+      <QueryClientProvider client={client}>
+        <AuditCheckpointCard />
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByTestId("audit-checkpoints-latest")).toBeInTheDocument();
+    expect(screen.queryByTestId("refetch-error-notice")).not.toBeInTheDocument();
+    await act(() => client.refetchQueries());
+    expect(await screen.findByTestId("refetch-error-notice")).toBeInTheDocument();
+    expect(screen.getByTestId("audit-checkpoints-latest")).toBeInTheDocument();
   });
 
   it("says so when the status cannot be loaded", async () => {

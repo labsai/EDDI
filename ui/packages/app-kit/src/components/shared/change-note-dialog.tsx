@@ -26,6 +26,11 @@ export interface ChangeNoteDialogProps {
  */
 export function ChangeNoteDialog({ refusal, typed, onCancel, onConfirm }: ChangeNoteDialogProps) {
   const { t } = useTranslation();
+  // The deployment's limit, as the last refusal that named one said it: the
+  // refusal of a credential names none, and must not shorten the reason.
+  const limit = useRef(DEFAULT_MAX_LENGTH);
+  const named = Number(/(?:at most|longer than) (\d+) characters/.exec(refusal ?? "")?.[1]);
+  if (named) limit.current = named;
   return (
     <DialogPrimitive.Root open={refusal !== null} onOpenChange={(open) => !open && onCancel()}>
       <DialogPrimitive.Portal>
@@ -42,7 +47,9 @@ export function ChangeNoteDialog({ refusal, typed, onCancel, onConfirm }: Change
           <DialogPrimitive.Description className="mt-1 text-sm text-muted-foreground">
             {t("changeNote.promptText", "This deployment records a reason with every configuration change.")}
           </DialogPrimitive.Description>
-          {refusal !== null && <PromptBody refusal={refusal} typed={typed} onCancel={onCancel} onConfirm={onConfirm} />}
+          {refusal !== null && (
+            <PromptBody refusal={refusal} maxLength={limit.current} typed={typed} onCancel={onCancel} onConfirm={onConfirm} />
+          )}
         </DialogPrimitive.Content>
       </DialogPrimitive.Portal>
     </DialogPrimitive.Root>
@@ -51,11 +58,13 @@ export function ChangeNoteDialog({ refusal, typed, onCancel, onConfirm }: Change
 
 function PromptBody({
   refusal,
+  maxLength,
   typed,
   onCancel,
   onConfirm,
 }: {
   refusal: string;
+  maxLength: number;
   typed: RefObject<string>;
   onCancel: () => void;
   onConfirm: (note: string) => void;
@@ -64,7 +73,6 @@ function PromptBody({
   const [value, setValue] = useState(() => typed.current);
   const [refused, setRefused] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
-  const maxLength = Number(/(?:at most|longer than) (\d+) characters/.exec(refusal)?.[1]) || DEFAULT_MAX_LENGTH;
   const length = noteLength(value);
   const problem = length === 0 ? "missing" : length > maxLength ? "tooLong" : null;
 
@@ -101,7 +109,7 @@ function PromptBody({
         onEnter={submit}
       />
       <div className="flex justify-end gap-2">
-        <Button variant="outline" onClick={onCancel}>
+        <Button variant="outline" onClick={onCancel} data-testid="change-note-cancel">
           {t("common.cancel", "Cancel")}
         </Button>
         <Button onClick={submit} data-testid="change-note-confirm">

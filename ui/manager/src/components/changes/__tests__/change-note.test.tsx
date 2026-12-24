@@ -35,7 +35,9 @@ function Editor() {
   return (
     <>
       <ChangeNoteField note={note} />
-      <button onClick={() => note.check() && saved(changeHeaders(note.change()))}>save</button>
+      <button data-testid="fixture-save" onClick={() => note.check() && saved(changeHeaders(note.change()))}>
+        save
+      </button>
     </>
   );
 }
@@ -46,8 +48,10 @@ describe("ChangeNoteField", () => {
   it("sends an optional reason percent-encoded, with the client and a changeset", async () => {
     serveRules({ mode: "optional", maxLength: 280 });
     wrap(<Editor />);
-    await userEvent.type(await screen.findByLabelText("Reason for this change (optional)"), "  Gründe & mehr ");
-    await userEvent.click(screen.getByText("save"));
+    const field = await screen.findByTestId("change-note-input");
+    expect(field).not.toBeRequired();
+    await userEvent.type(field, "  Gründe & mehr ");
+    await userEvent.click(screen.getByTestId("fixture-save"));
     expect(saved).toHaveBeenCalledWith({
       "X-EDDI-Client": "manager",
       "X-EDDI-Changeset": expect.stringMatching(/^[A-Za-z0-9._:-]{1,64}$/),
@@ -59,8 +63,8 @@ describe("ChangeNoteField", () => {
     serveRules({ mode: "optional", maxLength: 280 });
     wrap(<Editor />);
     await screen.findByTestId("change-note-input");
-    await userEvent.click(screen.getByText("save"));
-    await userEvent.click(screen.getByText("save"));
+    await userEvent.click(screen.getByTestId("fixture-save"));
+    await userEvent.click(screen.getByTestId("fixture-save"));
     const [first, second] = saved.mock.calls.map(([h]) => h as Record<string, string>);
     expect(first).not.toHaveProperty("X-EDDI-Change-Note");
     expect(first!["X-EDDI-Changeset"]).not.toBe(second!["X-EDDI-Changeset"]);
@@ -69,15 +73,16 @@ describe("ChangeNoteField", () => {
   it("refuses a save without a required reason, says why and focuses the field", async () => {
     serveRules({ mode: "required", maxLength: 280 });
     wrap(<Editor />);
-    const input = await screen.findByLabelText("Reason for this change (required)");
-    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-    await userEvent.click(screen.getByText("save"));
+    const input = await screen.findByTestId("change-note-input");
+    expect(input).toBeRequired();
+    expect(screen.queryByTestId("change-note-problem")).not.toBeInTheDocument();
+    await userEvent.click(screen.getByTestId("fixture-save"));
     expect(saved).not.toHaveBeenCalled();
-    expect(screen.getByRole("alert")).toHaveTextContent("Say why");
+    expect(screen.getByTestId("change-note-problem")).toHaveTextContent("Say why");
     expect(input).toHaveFocus();
     await userEvent.type(input, "because");
-    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-    await userEvent.click(screen.getByText("save"));
+    expect(screen.queryByTestId("change-note-problem")).not.toBeInTheDocument();
+    await userEvent.click(screen.getByTestId("fixture-save"));
     expect(saved).toHaveBeenCalledTimes(1);
   });
 
@@ -87,10 +92,10 @@ describe("ChangeNoteField", () => {
     const input = await screen.findByTestId("change-note-input");
     await userEvent.click(input);
     await userEvent.paste("😀😀😀");
-    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("change-note-problem")).not.toBeInTheDocument();
     await userEvent.paste("x");
-    expect(screen.getByRole("alert")).toHaveTextContent("at most 3 characters");
-    await userEvent.click(screen.getByText("save"));
+    expect(screen.getByTestId("change-note-problem")).toHaveTextContent("at most 3 characters");
+    await userEvent.click(screen.getByTestId("fixture-save"));
     expect(saved).not.toHaveBeenCalled();
   });
 
@@ -150,8 +155,8 @@ describe("ChangeNotePrompt", () => {
     const failure = api.delete("/llmstore/llms/a?version=1").catch((e: Error) => e.message);
     await screen.findByTestId("change-note-prompt");
     await userEvent.click(screen.getByTestId("change-note-confirm"));
-    expect(screen.getByRole("alert")).toHaveTextContent("Say why");
-    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.getByTestId("change-note-problem")).toHaveTextContent("Say why");
+    await userEvent.click(screen.getByTestId("change-note-cancel"));
     expect(await failure).toContain("This change was not made");
     expect(written).toEqual([]);
   });
@@ -220,7 +225,7 @@ describe("ChangeNotePrompt", () => {
       vi.setSystemTime(Date.now() + 4000);
       const later = api.delete("/llmstore/llms/a?version=1").catch(() => "cancelled");
       await screen.findByTestId("change-note-prompt");
-      await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      await userEvent.click(screen.getByTestId("change-note-cancel"));
       expect(await later).toBe("cancelled");
     } finally {
       vi.useRealTimers();
@@ -260,6 +265,127 @@ describe("ChangeNotePrompt", () => {
     await userEvent.type(await screen.findByTestId("change-note-input"), "handbook{Enter}");
     expect((await upload).stored).toHaveLength(1);
     expect(notes).toEqual([null, "handbook"]);
+  });
+
+  it("sends the retry to the workspace chosen when the write was made, not to one chosen since", async () => {
+    const spaces: (string | null)[] = [];
+    server.use(
+      http.post("*/llmstore/llms", ({ request }) => {
+        spaces.push(request.headers.get("X-EDDI-Space"));
+        return request.headers.get("X-EDDI-Change-Note")
+          ? new HttpResponse(null, { status: 204 })
+          : new HttpResponse(REFUSAL, { status: 400 });
+      }),
+    );
+    wrap(<ChangeNotePrompt client="manager" />);
+    try {
+      for (const chosen of ["space-a", null]) {
+        spaces.length = 0;
+        api.setCreateSpace(chosen);
+        const action = api.post("/llmstore/llms", {});
+        const input = await screen.findByTestId("change-note-input");
+        api.setCreateSpace("space-b");
+        await userEvent.type(input, "new config{Enter}");
+        await action;
+        expect(spaces).toEqual([chosen, chosen]);
+        await userEvent.click(document.body);
+      }
+    } finally {
+      api.setCreateSpace(null);
+    }
+  });
+
+  it("asks again for an action the user starts afterwards, however soon", async () => {
+    const written = serveRequired();
+    wrap(
+      <>
+        <ChangeNotePrompt client="manager" />
+        <button data-testid="save" onClick={() => void api.post("/llmstore/llms", {})}>
+          save
+        </button>
+        <button data-testid="remove" onClick={() => void api.delete("/llmstore/llms/a?version=1")}>
+          remove
+        </button>
+      </>,
+    );
+    await userEvent.click(screen.getByTestId("save"));
+    await userEvent.type(await screen.findByTestId("change-note-input"), "tune it{Enter}");
+    await waitFor(() => expect(written).toHaveLength(1));
+
+    await userEvent.click(screen.getByTestId("remove"));
+    const input = await screen.findByTestId("change-note-input");
+    expect(input).toHaveValue("");
+    await userEvent.type(input, "no longer used{Enter}");
+    await waitFor(() => expect(written).toHaveLength(2));
+    expect(written.map((w) => w.note)).toEqual(["tune%20it", "no%20longer%20used"]);
+    expect(written[0]!.changeset).not.toBe(written[1]!.changeset);
+  });
+
+  it("does not answer one action's refusal with the reason asked for another", async () => {
+    const written = serveRequired();
+    let release = () => {};
+    const slow = new Promise<void>((resolve) => (release = resolve));
+    server.use(
+      http.put("*/llmstore/llms/:id", async ({ request }) => {
+        const note = request.headers.get("X-EDDI-Change-Note");
+        if (!note) {
+          await slow;
+          return new HttpResponse(REFUSAL, { status: 400 });
+        }
+        written.push({ url: "slow", note, changeset: request.headers.get("X-EDDI-Changeset") });
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+    const first = vi.fn<() => Promise<unknown>>(() => api.put("/llmstore/llms/a?version=1", {}));
+    let firstDone: Promise<unknown> | undefined;
+    wrap(
+      <>
+        <ChangeNotePrompt client="manager" />
+        <button data-testid="save" onClick={() => (firstDone = first())}>
+          save
+        </button>
+        <button data-testid="remove" onClick={() => void api.delete("/llmstore/llms/b?version=1")}>
+          remove
+        </button>
+      </>,
+    );
+    await userEvent.click(screen.getByTestId("save"));
+    await userEvent.click(screen.getByTestId("remove"));
+    const input = await screen.findByTestId("change-note-input");
+    release();
+    await act(async () => void (await new Promise((resolve) => setTimeout(resolve, 50))));
+    await userEvent.type(input, "for the removal{Enter}");
+    await userEvent.type(await screen.findByTestId("change-note-input"), "for the save{Enter}");
+    await firstDone;
+    expect(written.map((w) => w.note)).toEqual(["for%20the%20removal", "for%20the%20save"]);
+  });
+
+  it("keeps the deployment's length limit when a later refusal names none", async () => {
+    const sent: string[] = [];
+    server.use(
+      http.delete("*/llmstore/llms/:id", ({ request }) => {
+        const note = request.headers.get("X-EDDI-Change-Note");
+        if (!note) return new HttpResponse(REFUSAL.replace("280", "1000"), { status: 400 });
+        sent.push(decodeURIComponent(note));
+        return note.includes("sk-")
+          ? new HttpResponse("Change notes must not contain credentials", { status: 400 })
+          : new HttpResponse(null, { status: 204 });
+      }),
+    );
+    wrap(<ChangeNotePrompt client="manager" />);
+    const action = api.delete("/llmstore/llms/a?version=1");
+    const long = "x".repeat(400);
+    await userEvent.click(await screen.findByTestId("change-note-input"));
+    await userEvent.paste(`${long}sk-1`);
+    await userEvent.keyboard("{Enter}");
+    await screen.findByTestId("change-note-refused");
+    const input = screen.getByTestId("change-note-input");
+    await userEvent.clear(input);
+    await userEvent.paste(long);
+    expect(screen.queryByTestId("change-note-problem")).not.toBeInTheDocument();
+    await userEvent.keyboard("{Enter}");
+    await action;
+    expect(sent).toEqual([`${long}sk-1`, long]);
   });
 
   it("leaves any other refusal alone", async () => {

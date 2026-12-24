@@ -2556,7 +2556,7 @@
       "on": "Ativado",
       "off": "Desativado",
       "loadError": "Não foi possível carregar o status dos pontos de verificação.",
-      "offHint": "Nenhum novo ponto de verificação é gravado. Com eles, qualquer pessoa com a chave pública pode provar que nenhuma entrada do registro foi removida ou substituída. Um operador os ativa com {{property}}.",
+      "offHint": "Nenhum novo ponto de verificação é gravado. Com eles, qualquer pessoa com a chave pública pode verificar que as entradas do registro cobertas por um ponto de verificação não foram removidas nem substituídas. Isso não comprova o que uma entrada diz, e a exclusão dos pontos de verificação mais recentes só é percebida se você guardar uma cópia deles fora desta implantação. Um operador os ativa com {{property}}.",
       "latest": "Ponto de verificação mais recente: #{{number}}, {{time}}. Entradas cobertas: {{entries}}.",
       "none": "Nenhum ponto de verificação foi gravado ainda.",
       "interval": "Intervalo: {{interval}}. Um ponto de verificação é gravado quando há novas entradas.",

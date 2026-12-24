@@ -5,6 +5,7 @@ import { AlertTriangle, CheckCircle2, CircleDashed, Stamp } from "lucide-react";
 import { Badge } from "@eddi/ui";
 import { isApiError } from "@eddi/app-kit/lib/api-client";
 import { ErrorState } from "@/components/shared/error-state";
+import { RefetchErrorNotice } from "@/components/shared/refetch-error-notice";
 import { getAuditCheckpointStatus, type CheckpointSinkStatus } from "@/lib/api/audit-checkpoints";
 import { formatDateTimeWithZone } from "@/lib/date-format";
 
@@ -53,11 +54,12 @@ export function AuditCheckpointCard() {
         />
       ) : (
         <div className="mt-2 space-y-2 text-sm">
+          {query.isError && <RefetchErrorNotice onRetry={() => void query.refetch()} />}
           {!status.enabled && (
             <p className="text-muted-foreground">
               {t(
                 "audit.checkpoints.offHint",
-                "No new checkpoints are written. With them, anyone holding the public key can prove that ledger entries were not removed or replaced. An operator switches them on with {{property}}.",
+                "No new checkpoints are written. With them, anyone holding the public key can check that the ledger entries a checkpoint covers were not removed or replaced. This does not prove what an entry says, and deleting the newest checkpoints is only noticed if you keep a copy of them outside this deployment. An operator switches them on with {{property}}.",
                 { property: "eddi.audit.checkpoints.enabled=true" },
               )}
             </p>

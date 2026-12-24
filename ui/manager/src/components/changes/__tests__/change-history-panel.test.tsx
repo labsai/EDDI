@@ -55,7 +55,7 @@ describe("ChangeHistoryPanel", () => {
     expect(rows[0]).toHaveTextContent("update_resource");
     expect(within(rows[0]!).getByTestId("change-history-note")).toHaveTextContent("Lower temperature");
     expect(rows[1]).toHaveTextContent("EDDI itself");
-    expect(rows[1]).toHaveTextContent("No reason given");
+    expect(within(rows[1]!).getByTestId("change-history-no-reason")).toBeInTheDocument();
     expect(screen.queryByTestId("change-history-starts-late")).not.toBeInTheDocument();
   });
 
@@ -72,16 +72,16 @@ describe("ChangeHistoryPanel", () => {
     const onOpenVersion = vi.fn();
     renderPanel({ onOpenVersion });
     await open();
-    await userEvent.click(await screen.findByRole("button", { name: "Open version 1" }));
+    await userEvent.click(await screen.findByTestId("change-history-open-1"));
     expect(onOpenVersion).toHaveBeenCalledWith(1);
-    expect(screen.queryByRole("button", { name: "Open version 2" })).not.toBeInTheDocument();
+    expect(screen.queryByTestId("change-history-open-2")).not.toBeInTheDocument();
   });
 
   it("does not switch versions while edits are unsaved", async () => {
     answer([row({ resourceVersion: 2 }), row({ resourceVersion: 1, kind: "CREATE" })]);
     renderPanel({ onOpenVersion: vi.fn(), openDisabled: true });
     await open();
-    expect(await screen.findByRole("button", { name: "Open version 1" })).toBeDisabled();
+    expect(await screen.findByTestId("change-history-open-1")).toBeDisabled();
   });
 
   it("tells a viewer the reasons are withheld instead of calling them missing", async () => {
@@ -89,7 +89,7 @@ describe("ChangeHistoryPanel", () => {
     renderPanel();
     await open();
     expect(await screen.findByTestId("change-history-redacted")).toBeInTheDocument();
-    expect(screen.queryByText("No reason given")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("change-history-no-reason")).not.toBeInTheDocument();
   });
 
   it("names a person the directory does not know by principal for an administrator, else as unknown", async () => {
@@ -161,7 +161,7 @@ describe("ChangeHistoryPanel", () => {
     );
     renderPanel();
     await open();
-    await userEvent.click(await screen.findByRole("button", { name: "Retry" }));
+    await userEvent.click(await screen.findByTestId("error-state-retry"));
     expect(await screen.findByTestId("change-history-row")).toBeInTheDocument();
   });
 });

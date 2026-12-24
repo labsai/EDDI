@@ -8,6 +8,7 @@ import {
   RagEditor,
   type RagConfig,
 } from "@/components/editors/rag-editor";
+import { ChangeNotePrompt } from "@eddi/app-kit/components/shared/change-note-prompt";
 
 const emptyConfig: RagConfig = {};
 
@@ -342,6 +343,34 @@ describe("RagEditor", () => {
     );
     await openSection(user, "Document Ingestion");
     expect(screen.getByTestId("ingestion-panel")).toBeInTheDocument();
+  });
+
+  it("asks for the reason a pasted text needs, and ingests it with that reason", async () => {
+    const notes: (string | null)[] = [];
+    server.use(
+      http.post("*/ragstore/rags/:id/ingest", ({ request }) => {
+        const note = request.headers.get("X-EDDI-Change-Note");
+        notes.push(note);
+        return note
+          ? HttpResponse.json({ ingestionId: "ing-1" })
+          : new HttpResponse(
+              "This deployment requires a change note: send the X-EDDI-Change-Note header (percent-encoded UTF-8, at most 280 characters)",
+              { status: 400 },
+            );
+      }),
+    );
+    const user = userEvent.setup();
+    renderWithProviders(
+      <>
+        <ChangeNotePrompt client="manager" />
+        <RagEditor data={populatedConfig} onChange={onChange} resourceId="abc123" version={1} />
+      </>,
+    );
+    await openSection(user, "Document Ingestion");
+    await user.type(screen.getByTestId("ingest-text-input"), "handbook text");
+    await user.click(screen.getByTestId("ingest-text-btn"));
+    await user.type(await screen.findByTestId("change-note-input"), "handbook{Enter}");
+    await vi.waitFor(() => expect(notes).toEqual([null, "handbook"]));
   });
 
   it("hides ingestion panel in readOnly mode", async () => {

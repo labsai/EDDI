@@ -2556,7 +2556,7 @@
       "on": "Activado",
       "off": "Desactivado",
       "loadError": "No se pudo cargar el estado de los puntos de control.",
-      "offHint": "No se escriben nuevos puntos de control. Con ellos, cualquiera que tenga la clave pública puede demostrar que no se eliminaron ni reemplazaron entradas del registro. Un operador los activa con {{property}}.",
+      "offHint": "No se escriben nuevos puntos de control. Con ellos, cualquiera que tenga la clave pública puede comprobar que las entradas del registro cubiertas por un punto de control no se han eliminado ni sustituido. Esto no demuestra lo que dice una entrada, y la eliminación de los puntos de control más recientes solo se detecta si guarda una copia de ellos fuera de esta instalación. Un operador los activa con {{property}}.",
       "latest": "Último punto de control: #{{number}}, {{time}}. Entradas cubiertas: {{entries}}.",
       "none": "Todavía no se ha escrito ningún punto de control.",
       "interval": "Intervalo: {{interval}}. Se escribe un punto de control cuando hay entradas nuevas.",

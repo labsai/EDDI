@@ -58,8 +58,9 @@ describe("ResourceDetailPage: the reason for a change", () => {
     expect(writes[1]).toEqual(writes[0]);
     expect(writes[2]).toEqual(writes[0]);
     await waitFor(() => expect(screen.queryByTestId("dirty-indicator")).not.toBeInTheDocument());
-    const input = screen.queryByTestId("change-note-input");
-    if (input) expect(input).toHaveValue("");
+    // A clean editor hides the field; the next edit must show it empty.
+    await user.selectOptions(screen.getByTestId("model-type-select"), "anthropic");
+    expect(await screen.findByTestId("change-note-input")).toHaveValue("");
   });
 
   it("writes nothing while a required reason is missing, and keeps the edit", async () => {
@@ -67,10 +68,10 @@ describe("ResourceDetailPage: the reason for a change", () => {
     renderPage(PATH, <ResourceDetailPage />, ROUTE);
     const user = userEvent.setup();
     await edit(user);
-    await screen.findByText("Reason for this change (required)");
+    await waitFor(() => expect(screen.getByTestId("change-note-input")).toBeRequired());
     await user.click(screen.getByTestId("save-btn"));
 
-    expect(await screen.findByRole("alert")).toHaveTextContent("Say why");
+    expect(await screen.findByTestId("change-note-problem")).toHaveTextContent("Say why");
     expect(writes).toEqual([]);
     expect(screen.getByTestId("dirty-indicator")).toBeInTheDocument();
 

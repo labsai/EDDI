@@ -274,13 +274,19 @@ export const CHANGE_NOTE_HEADER = "X-EDDI-Change-Note";
 /** Who to ask why a change is made, for a write refused for lack of a reason. */
 export interface ChangeNoteProvider {
   /**
+   * The user action a write starting now belongs to. A reason covers the writes
+   * of the action it was asked for (a cascade, a wizard) and no other.
+   */
+  action(): number;
+  /**
    * Resolves the headers to send with the write, or rejects when the user gives
    * no reason.
    *
    * @param refusal the server's words
    * @param again whether the reason this provider gave a moment ago was refused
+   * @param action what {@link action} answered when the write started
    */
-  ask(refusal: string, again: boolean): Promise<Record<string, string>>;
+  ask(refusal: string, again: boolean, action: number): Promise<Record<string, string>>;
   /** A write carrying the provider's reason was accepted. */
   accepted(): void;
 }
@@ -386,13 +392,16 @@ class ApiClient {
     send: (noteHeaders?: Record<string, string>) => Promise<R>,
     refusalOf: (result: R) => Promise<string | null>,
   ): Promise<R> {
+    // Read before the first send: by the time it is refused, the user may have
+    // started something else.
+    const action = this.changeNoteProvider?.action() ?? 0;
     let result = await send();
     const provider = this.changeNoteProvider;
     if (!provider) return result;
     let refusal = await refusalOf(result);
     if (refusal === null || !isMissingChangeNote(refusal)) return result;
     for (let again = false; ; again = true) {
-      result = await send(await provider.ask(refusal, again));
+      result = await send(await provider.ask(refusal, again, action));
       const next = await refusalOf(result);
       if (next === null || !(isMissingChangeNote(next) || REFUSED_CHANGE_NOTES.some((start) => next.startsWith(start)))) {
         break;
@@ -420,14 +429,10 @@ class ApiClient {
   private async send(
     url: string,
     method: string,
-    path: string,
     body: unknown,
     requestHeaders?: Record<string, string>,
   ): Promise<Response> {
     const mergedHeaders: Record<string, string> = { ...this.headers, ...requestHeaders };
-    if (method === "POST" && this.createSpace && createsResources(path) && !(SPACE_HEADER in mergedHeaders)) {
-      mergedHeaders[SPACE_HEADER] = this.createSpace;
-    }
     try {
       return await fetch(url, {
         method,
@@ -560,16 +565,15 @@ class ApiClient {
   private async sendWithRefresh(
     url: string,
     method: string,
-    path: string,
     body: unknown,
     requestHeaders?: Record<string, string>,
   ): Promise<Response> {
     await this.refreshToken(false);
-    let response = await this.send(url, method, path, body, requestHeaders);
+    let response = await this.send(url, method, body, requestHeaders);
     if (response.status === 401 && this.tokenRefresher) {
       const refreshed = await this.refreshToken(true);
       if (refreshed) {
-        response = await this.send(url, method, path, body, requestHeaders);
+        response = await this.send(url, method, body, requestHeaders);
       }
       if (response.status === 401) this.unauthorizedHandler?.();
     }
@@ -583,7 +587,7 @@ class ApiClient {
    */
   async getRaw(path: string, requestHeaders?: Record<string, string>): Promise<Response> {
     const url = `${this.baseUrl}${path}`;
-    const response = await this.sendWithRefresh(url, "GET", path, undefined, requestHeaders);
+    const response = await this.sendWithRefresh(url, "GET", undefined, requestHeaders);
     if (!response.ok) throw await apiErrorFromResponse(response, response.statusText, url);
     return response;
   }
@@ -604,9 +608,14 @@ class ApiClient {
     requestHeaders?: Record<string, string>
   ): Promise<ApiResponse<T>> {
     const url = `${this.baseUrl}${path}`;
+    // The destination is chosen once, when the write is made. A resend (for a
+    // change note, or after a 401) must not follow a choice changed since.
+    if (method === "POST" && this.createSpace && createsResources(path) && !(SPACE_HEADER in (requestHeaders ?? {}))) {
+      requestHeaders = { ...requestHeaders, [SPACE_HEADER]: this.createSpace };
+    }
 
     const send = (noteHeaders?: Record<string, string>) =>
-      this.sendWithRefresh(url, method, path, body, noteHeaders ? { ...noteHeaders, ...requestHeaders } : requestHeaders);
+      this.sendWithRefresh(url, method, body, noteHeaders ? { ...noteHeaders, ...requestHeaders } : requestHeaders);
     const response =
       method === "GET" || (requestHeaders && CHANGE_NOTE_HEADER in requestHeaders)
         ? await send()

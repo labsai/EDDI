@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
-import { api } from "../../lib/api-client";
+import { api, type ChangeNoteProvider } from "../../lib/api-client";
 import { changeHeaders, newChange, type ChangeClient } from "../../lib/api/change-note";
 import type { ChangeNoteDialog } from "./change-note-dialog";
 
@@ -9,15 +9,24 @@ import type { ChangeNoteDialog } from "./change-note-dialog";
  * How long an answer also covers the writes that follow it. One action can write
  * several resources, one request after another (a wizard creates a config, then
  * the workflow, then the agent), and asking for each would be asking the same
- * question. Counted from the end of the last write that used it.
+ * question. Counted from the end of the last write that used it. It only ever
+ * covers writes of the same action (see {@link ACTION_EVENTS}).
  */
 const REUSE_MS = 3000;
+
+/**
+ * What a user does to start something. Each one begins a new action, so that a
+ * reason (and its changeset) given for one is never recorded for the next. The
+ * writes of a cascade or a wizard follow one another without any of these.
+ */
+const ACTION_EVENTS = ["click", "submit", "keydown", "drop"] as const;
 
 function notMade(t: TFunction): Error {
   return new Error(t("changeNote.cancelled", "This change was not made: this deployment asks for a reason with every change."));
 }
 
 interface PendingAnswer {
+  action: number;
   promise: Promise<Record<string, string>>;
   resolve: (headers: Record<string, string>) => void;
   reject: (reason: Error) => void;
@@ -39,21 +48,39 @@ export function ChangeNotePrompt({ client }: { client: ChangeClient }) {
   const pending = useRef<PendingAnswer | null>(null);
   /** What was typed last, to correct rather than type again after a refusal. */
   const typed = useRef("");
-  const last = useRef<{ headers: Record<string, string>; until: number } | null>(null);
+  const last = useRef<{ headers: Record<string, string>; action: number; until: number } | null>(null);
+  const actions = useRef(0);
   const [Dialog, setDialog] = useState<typeof ChangeNoteDialog | null>(null);
   /** For the provider, which is registered once and must still speak the current language. */
   const translate = useRef(t);
   translate.current = t;
 
   useEffect(() => {
-    api.setChangeNoteProvider({
-      ask(reason, again) {
-        if (pending.current) return pending.current.promise;
+    const onAction = (event: Event) => {
+      // Typing is not starting something; Enter and shortcuts are.
+      if (event instanceof KeyboardEvent && event.key !== "Enter" && !event.ctrlKey && !event.metaKey) return;
+      // Answering the question is part of the action that was asked about.
+      if (event.target instanceof Element && event.target.closest('[data-testid="change-note-prompt"]')) return;
+      actions.current += 1;
+    };
+    for (const type of ACTION_EVENTS) window.addEventListener(type, onAction, true);
+
+    const provider: ChangeNoteProvider = {
+      action: () => actions.current,
+      ask(reason, again, action) {
+        if (pending.current) {
+          if (pending.current.action === action) return pending.current.promise;
+          // Another action's question is open: this one is asked after it.
+          const next = () => provider.ask(reason, again, action);
+          return pending.current.promise.then(next, next);
+        }
         // An answer the server has just refused is never given twice.
         if (again) {
           last.current = null;
         } else {
-          if (last.current && Date.now() < last.current.until) return Promise.resolve(last.current.headers);
+          if (last.current?.action === action && Date.now() < last.current.until) {
+            return Promise.resolve(last.current.headers);
+          }
           typed.current = "";
         }
         let resolve!: PendingAnswer["resolve"];
@@ -62,7 +89,7 @@ export function ChangeNotePrompt({ client }: { client: ChangeClient }) {
           resolve = res;
           reject = rej;
         });
-        pending.current = { promise, resolve, reject };
+        pending.current = { action, promise, resolve, reject };
         setRefusal(reason);
         import("./change-note-dialog").then(
           (module) => setDialog(() => module.ChangeNoteDialog),
@@ -80,8 +107,12 @@ export function ChangeNotePrompt({ client }: { client: ChangeClient }) {
       accepted() {
         if (last.current) last.current.until = Date.now() + REUSE_MS;
       },
-    });
-    return () => api.setChangeNoteProvider(null);
+    };
+    api.setChangeNoteProvider(provider);
+    return () => {
+      for (const type of ACTION_EVENTS) window.removeEventListener(type, onAction, true);
+      api.setChangeNoteProvider(null);
+    };
   }, []);
 
   const cancel = useCallback(() => {
@@ -94,7 +125,7 @@ export function ChangeNotePrompt({ client }: { client: ChangeClient }) {
     (note: string) => {
       typed.current = note;
       const headers = changeHeaders(newChange(note), client)!;
-      last.current = { headers, until: Date.now() + REUSE_MS };
+      if (pending.current) last.current = { headers, action: pending.current.action, until: Date.now() + REUSE_MS };
       pending.current?.resolve(headers);
       pending.current = null;
       setRefusal(null);

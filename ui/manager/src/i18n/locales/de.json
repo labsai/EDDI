@@ -2528,7 +2528,7 @@
       "on": "Ein",
       "off": "Aus",
       "loadError": "Der Status der Prüfpunkte konnte nicht geladen werden.",
-      "offHint": "Es werden keine neuen Prüfpunkte geschrieben. Mit ihnen kann jeder, der den öffentlichen Schlüssel hat, nachweisen, dass keine Einträge entfernt oder ersetzt wurden. Ein Betreiber schaltet sie mit {{property}} ein.",
+      "offHint": "Es werden keine neuen Prüfpunkte geschrieben. Mit ihnen kann jeder, der den öffentlichen Schlüssel besitzt, prüfen, dass die von einem Prüfpunkt erfassten Protokolleinträge nicht entfernt oder ersetzt wurden. Den Inhalt eines Eintrags belegt das nicht, und das Löschen der neuesten Prüfpunkte fällt nur auf, wenn Sie eine Kopie davon außerhalb dieser Installation aufbewahren. Ein Betreiber schaltet sie mit {{property}} ein.",
       "latest": "Neuester Prüfpunkt: #{{number}}, {{time}}. Abgedeckte Einträge: {{entries}}.",
       "none": "Es wurde noch kein Prüfpunkt geschrieben.",
       "interval": "Intervall: {{interval}}. Ein Prüfpunkt wird geschrieben, wenn es neue Einträge gibt.",

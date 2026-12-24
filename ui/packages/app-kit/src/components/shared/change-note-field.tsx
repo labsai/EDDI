@@ -64,6 +64,7 @@ export function ChangeNoteField({
         id={`${id}-hint`}
         className={cn("text-xs", problem ? "text-destructive" : "text-muted-foreground")}
         role={problem ? "alert" : undefined}
+        data-testid={problem ? "change-note-problem" : undefined}
       >
         {problem ?? t("changeNote.hint", "Kept in the change history with your name. Do not enter passwords or keys.")}
       </p>

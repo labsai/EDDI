@@ -30,3 +30,12 @@ EDDI records every configuration change, but the rows could only be read in the 
 - Workforce does not offer a reason in `optional` mode.
 
 **Files:** [`ConfigChangeHistory.java`](../../src/main/java/ai/labs/eddi/configs/changes/ConfigChangeHistory.java), [`IRestVersionInfo.java`](../../src/main/java/ai/labs/eddi/configs/IRestVersionInfo.java), [`config-change-history.md`](../config-change-history.md)
+
+### Review follow-ups
+
+- A resend (for a reason, or after a 401) keeps the workspace chosen when the write was made, not one chosen while the dialog was open.
+- A reason covers the writes of the action it was asked for and no other: a click, submit, drop, Enter or shortcut starts a new action. The three-second limit still applies. A cascade or wizard that needs a click half way (a permission grant) asks a second time for what follows.
+- The paste-text ingest asks for a reason too; it sent its own request and failed with 400 in `required` mode.
+- The dialog keeps the deployment's length limit when a later refusal (a credential) names none.
+- The history no longer shows an email-shaped principal as the author's name below administrator.
+- The checkpoint card says a status it could not refresh is old, and its hint claims no more than [the audit ledger](../audit-ledger.md#checkpoints) does.

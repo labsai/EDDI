@@ -2556,7 +2556,7 @@
       "on": "Activé",
       "off": "Désactivé",
       "loadError": "L'état des points de contrôle n'a pas pu être chargé.",
-      "offHint": "Aucun nouveau point de contrôle n'est écrit. Grâce à eux, toute personne disposant de la clé publique peut prouver qu'aucune entrée du registre n'a été supprimée ou remplacée. Un opérateur les active avec {{property}}.",
+      "offHint": "Aucun nouveau point de contrôle n'est écrit. Grâce à eux, toute personne détenant la clé publique peut vérifier que les entrées du registre couvertes par un point de contrôle n'ont été ni supprimées ni remplacées. Cela ne prouve pas le contenu d'une entrée, et la suppression des points de contrôle les plus récents n'est détectée que si vous en conservez une copie en dehors de ce déploiement. Un opérateur les active avec {{property}}.",
       "latest": "Dernier point de contrôle : #{{number}}, {{time}}. Entrées couvertes : {{entries}}.",
       "none": "Aucun point de contrôle n'a encore été écrit.",
       "interval": "Intervalle : {{interval}}. Un point de contrôle est écrit lorsqu'il y a de nouvelles entrées.",

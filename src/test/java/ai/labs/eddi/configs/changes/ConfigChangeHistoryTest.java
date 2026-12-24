@@ -174,6 +174,21 @@ class ConfigChangeHistoryTest {
     }
 
     @Test
+    @DisplayName("an email-shaped principal the directory has no name for stays unnamed below administrator")
+    void emailPrincipalIsNotALabel() {
+        String email = "carol@example.com";
+        var carol = new DirectoryUser(email, "sub-1", email, email, true, null, List.of(), Instant.EPOCH, Instant.EPOCH);
+        when(directory.lookup(any())).thenReturn(Map.of(email, carol));
+        when(changes.history(ID, 0, 20)).thenReturn(List.of(row("ai.labs.llm", email)));
+
+        var view = historyFor("bob", false, "eddi-editor").read(LLM_URI, ID, 0, 20).getFirst();
+
+        assertNull(view.actorLabel());
+        assertNull(view.actor());
+        assertEquals(email, historyFor("root", false, "eddi-admin").read(LLM_URI, ID, 0, 20).getFirst().actor());
+    }
+
+    @Test
     @DisplayName("system and anonymous are named: neither is a person")
     void systemAndAnonymousAreNamed() {
         when(changes.history(ID, 0, 20)).thenReturn(List.of(row("ai.labs.llm", "system"), row("ai.labs.llm", "anonymous")));

@@ -2611,7 +2611,7 @@
       "on": "On",
       "off": "Off",
       "loadError": "The checkpoint status could not be loaded.",
-      "offHint": "No new checkpoints are written. With them, anyone holding the public key can prove that ledger entries were not removed or replaced. An operator switches them on with {{property}}.",
+      "offHint": "No new checkpoints are written. With them, anyone holding the public key can check that the ledger entries a checkpoint covers were not removed or replaced. This does not prove what an entry says, and deleting the newest checkpoints is only noticed if you keep a copy of them outside this deployment. An operator switches them on with {{property}}.",
       "latest": "Newest checkpoint: #{{number}}, {{time}}. Entries covered: {{entries}}.",
       "none": "No checkpoint has been written yet.",
       "interval": "Interval: {{interval}}. A checkpoint is written when there are new entries.",
