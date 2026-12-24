@@ -62,7 +62,13 @@ type: application
 #
 # 3.3.0: eddi.attachments.large.* switches large uploads on and gives their work
 # directory a volume. Unset, the chart renders what it did before.
-version: 3.3.0
+#
+# 3.3.1: the ingress-nginx defaults set proxy-body-size (ingress.proxyBodySize) to
+# EDDI's own 60 MB body limit; the controller's 1 MB default refused ordinary
+# uploads. The annotation beats a limit in the controller's ConfigMap: where that
+# one is above 60 MB, set ingress.proxyBodySize to "" or to it. An annotation of
+# your own wins also when it is 0 or empty, and on the /mcp Ingress.
+version: 3.3.1
 appVersion: "6.7.1"
 home: https://eddi.technology
 sources:

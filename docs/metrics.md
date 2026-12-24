@@ -987,8 +987,8 @@ The summary meters are recorded by the `SUMMARY` stage ([document-handover.md â†
 The personal document library and its tools ([document-handover.md â†’ The personal library](document-handover.md#the-personal-library)).
 
 ```text
-eddi_document_library_documents_total       # Documents put into a library; tag: scope (self, global)
-eddi_document_library_refused_total         # Library operations refused; tag: reason (not_found, ambiguous, withheld, not_owned, library_full, scope_not_offered, turn_limit, unavailable)
+eddi_document_library_documents_total       # Documents put into a library; tag: scope (self, global, team)
+eddi_document_library_refused_total         # Library operations refused; tag: reason (not_found, ambiguous, withheld, not_owned, library_full, scope_not_offered, turn_limit, not_confirmed, not_admitted, unavailable)
 eddi_document_library_audit_lost_total      # Team library operations done without an audit record, because the ledger did not take it; no tag
 eddi_document_library_reaped_total          # Library documents the reaper deleted; tag: reason (expired, removed, team-expired, orphaned)
 eddi_document_library_orphans_total         # Checks of whether a team still exists: grace period started, ended, or could not tell; tag: transition (orphaned, returned, unknown)
@@ -997,6 +997,8 @@ eddi_document_library_orphans_total         # Checks of whether a team still exi
 `eddi_document_library_audit_lost_total` should stay at zero. Above it, the [team library audit trail](audit-ledger.md#team-library-records) has gaps.
 
 `eddi_document_library_documents_total` is a counter of saves, not a gauge of what the libraries hold: the attachment store has no deployment-wide count of library documents, and a count kept per node would be wrong after a restart and across nodes. A rising `library_full` rate means users hit `eddi.documents.library.max-per-user` or `.max-total-bytes-per-user`; `withheld` counts files of a turn an input guardrail refused that an agent tried to save or open. `eddi_document_library_reaped_total` counts deletions by the hourly `document-library-reaper` ([scheduling.md](scheduling.md#document-library-reaper)): `expired` for retention, `removed` for soft-removed documents purged after the grace period, `team-expired` for a team's retention, `orphaned` for documents of a team that no longer exists. `eddi_document_library_orphans_total` counts team libraries whose grace period started (`orphaned`) or ended because the team is back (`returned`), and checks that could not tell (`unknown`, once per library and pass): a steady `unknown` rate means the user directory is off, unreadable or empty, and that no library of a vanished team is ever cleaned up. Alert on `orphaned`: the documents are deleted when the grace period ends. No tag carries a title, a document name, a reference or a user id.
+
+On `eddi_document_library_refused_total`, `not_confirmed` is an add to a team's library without the member's own confirmation, and `not_admitted` an opening of a team document in a conversation, or by an agent, that it may not reach.
 
 ### Outbound HTTP Metrics
 

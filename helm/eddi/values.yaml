@@ -389,7 +389,7 @@ eddi:
       # be above 20971520 (eddi.attachments.max-size-bytes), or EDDI refuses to
       # start and says so. The chart then also raises EDDI's HTTP body limit to
       # this plus 1 MiB when its own 60 MB is too small, and with the ingress-nginx
-      # defaults the Ingress's to match (proxy-body-size, 1 MB otherwise). Any other proxy
+      # defaults the Ingress's to match (proxy-body-size, 60 MB otherwise). Any other proxy
       # in front of EDDI needs the same. Needs EDDI 6.8.0+ on every replica.
       maxSizeBytes: ""
       # Bytes one user's attachments may take; large files count here. Empty: 1 GiB.
@@ -771,13 +771,24 @@ ingress:
   # className: nginx
   annotations: {}
   # With className "nginx" (ingress-nginx) the chart adds what EDDI needs from
-  # the controller: no response buffering and a read timeout of
+  # the controller: a request body limit (proxyBodySize, below), no response
+  # buffering and a read timeout of
   # readTimeoutSeconds on every path (SSE turns and the coordinator stream;
   # the controller's 60 s default cuts them off) and, in cluster mode, a second
   # Ingress for /mcp that routes by client address — an MCP session lives on the
-  # replica that opened it. Your own annotations win. Other controllers need the
+  # replica that opened it. Your own annotations win, whatever their value; one set
+  # to null is not rendered. Other controllers need the
   # equivalent settings by hand: see docs/kubernetes.md.
   nginxDefaults: true
+  # The largest request body ingress-nginx lets through, as its proxy-body-size
+  # annotation: bytes, or an nginx size such as 513m; 0 is no limit. The default is
+  # EDDI's own limit (quarkus.http.limits.max-body-size, 60 MB); the controller's
+  # 1 MB refuses ordinary uploads. An annotation on the Ingress beats the
+  # controller's ConfigMap: if you raised proxy-body-size there above 60 MB for
+  # EDDI, set this to "" (no annotation, the controller's limit applies) or to
+  # your limit, or the chart lowers it. Raise it together with
+  # QUARKUS_HTTP_LIMITS_MAX_BODY_SIZE for large uploads (docs/attachments-guide.md).
+  proxyBodySize: 62914560
   readTimeoutSeconds: 300
   hosts:
     - host: eddi.example.com

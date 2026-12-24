@@ -12,6 +12,7 @@ import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor.WithheldFiles;
 import ai.labs.eddi.modules.llm.tools.impl.AttachmentTextExtractor.AttachmentExtractionException;
 import ai.labs.eddi.utils.LogSanitizer;
+import ai.labs.eddi.utils.UnicodeText;
 import dev.langchain4j.agent.tool.P;
 import dev.langchain4j.agent.tool.Tool;
 import jakarta.enterprise.inject.Vetoed;
@@ -284,10 +285,11 @@ public class ReadAttachmentTool {
         }
         // The listing shows a file name with its surrounding white space removed, so
         // both sides are compared the same way.
-        String wanted = nameOrRef.strip();
+        String wanted = UnicodeText.asKnown(attachments.stream().map(Attachment::filename).filter(Objects::nonNull).map(String::strip).toList(),
+                nameOrRef.strip());
         List<Attachment> named = attachments.stream().filter(a -> a.filename() != null && wanted.equals(a.filename().strip())).toList();
         if (named.isEmpty()) {
-            named = attachments.stream().filter(a -> a.filename() != null && a.filename().strip().equalsIgnoreCase(wanted)).toList();
+            named = attachments.stream().filter(a -> a.filename() != null && UnicodeText.equalsIgnoreCase(a.filename().strip(), wanted)).toList();
         }
         if (named.size() > 1) {
             return new Lookup(null, ambiguity(wanted, named, withheldRefs));

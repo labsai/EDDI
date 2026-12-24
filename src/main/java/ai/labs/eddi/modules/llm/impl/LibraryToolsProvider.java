@@ -34,6 +34,7 @@ import ai.labs.eddi.modules.llm.tools.impl.LibrarySaveTool;
 import ai.labs.eddi.modules.llm.tools.impl.LibraryTeamAddTool;
 import ai.labs.eddi.modules.llm.tools.impl.LibraryTools;
 import ai.labs.eddi.modules.llm.tools.impl.TeamRunLibraryTools;
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.langchain4j.agent.tool.ToolExecutionRequest;
@@ -147,6 +148,42 @@ class LibraryToolsProvider implements ToolSourceProvider {
     }
 
     /**
+     * The teams the agent works with that the conversation's user was no member of
+     * when this instance last contributed.
+     */
+    private List<TeamSpace> notMemberOf = List.of();
+
+    /** Pins an add, and says why one approved earlier is no longer possible. */
+    private final class TeamAddResolver implements ToolRequestResolver {
+
+        private final TeamAddOffer offer;
+        private final List<TeamSpace> notMemberOf;
+
+        TeamAddResolver(TeamAddOffer offer, List<TeamSpace> notMemberOf) {
+            this.offer = offer;
+            this.notMemberOf = notMemberOf;
+        }
+
+        @Override
+        public ResolvedRequest resolve(ToolExecutionRequest request) {
+            return offer == null ? null : resolveTeamAdd(offer, request);
+        }
+
+        @Override
+        public String refusalReason(ToolExecutionRequest request) {
+            try {
+                Optional<TeamSpace> named = TeamSpace.parse(JSON.readTree(request.arguments()).path("team").asText(""));
+                return named.flatMap(team -> notMemberOf.stream().filter(t -> t.ownerKey().equals(team.ownerKey())).findFirst())
+                        .map(team -> "the user of this conversation is not a verified member of team " + team.path()
+                                + " now, so nothing was added")
+                        .orElse(null);
+            } catch (JsonProcessingException e) {
+                return null;
+            }
+        }
+    }
+
+    /**
      * A file name as the approver reads it: no control characters, at most 120
      * characters.
      */
@@ -219,9 +256,11 @@ class LibraryToolsProvider implements ToolSourceProvider {
         }
         var reflected = ToolObjectReflector.reflect(tools);
         TeamAddOffer offer = teamAddOffer;
-        Map<String, ToolRequestResolver> resolvers = offer == null
+        // Without the tool too: an add approved before the user left the team is told
+        // so.
+        Map<String, ToolRequestResolver> resolvers = offer == null && notMemberOf.isEmpty()
                 ? Map.of()
-                : Map.of(LibraryTeamAddTool.TOOL_NAME, request -> resolveTeamAdd(offer, request));
+                : Map.of(LibraryTeamAddTool.TOOL_NAME, new TeamAddResolver(offer, notMemberOf));
         return new ToolContribution(reflected.specs(), reflected.executors(), reflected.toolSources(), Map.of(),
                 List.of(), reflected.toolCanonicalNames(), resolvers);
     }
@@ -426,6 +465,7 @@ class LibraryToolsProvider implements ToolSourceProvider {
             TeamLibraryTurn adding = members.offered().equals(members.current())
                     ? teams
                     : teamTurns(config, effectiveSettings, memory, groupConversationId, members.offered()).get();
+            notMemberOf = members.missing();
             if (!adding.addable().isEmpty()) {
                 tools.add(new LibraryTeamAddTool(memory, attachmentStore, library, caller, adding, changes, maxChanges,
                         new LibraryTeamAddTool.AddAuthority() {
@@ -510,10 +550,12 @@ class LibraryToolsProvider implements ToolSourceProvider {
      *            {@code current}, or on a turn that is not the user's own the
      *            snapshot the user's turn wrote; it decides only whether
      *            {@code addToTeamLibrary} is still assembled
+     * @param missing
+     *            the candidate teams that are not in {@code offered}
      */
-    private record Memberships(List<String> current, List<String> offered) {
+    private record Memberships(List<String> current, List<String> offered, List<TeamSpace> missing) {
 
-        static final Memberships NONE = new Memberships(List.of(), List.of());
+        static final Memberships NONE = new Memberships(List.of(), List.of(), List.of());
     }
 
     /**
@@ -532,6 +574,7 @@ class LibraryToolsProvider implements ToolSourceProvider {
             return Memberships.NONE;
         }
         List<String> offered = teamEnvironment.memberSpaceIds(candidates, memory, TeamLibraryTurn.KEY_MEMBERSHIP);
-        return new Memberships(teamEnvironment.isUsersOwnTurn(memory) ? offered : List.of(), offered);
+        return new Memberships(teamEnvironment.isUsersOwnTurn(memory) ? offered : List.of(), offered,
+                candidates.stream().filter(team -> !offered.contains(team.spaceId())).toList());
     }
 }

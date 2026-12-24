@@ -10,6 +10,8 @@ import ai.labs.eddi.engine.audit.AuditVerificationStatus;
 import ai.labs.eddi.engine.audit.IAuditStore;
 import ai.labs.eddi.engine.audit.model.AuditEntry;
 import ai.labs.eddi.engine.audit.model.AuditVerificationReport.ChainStatus;
+import ai.labs.eddi.engine.documents.library.audit.DocumentLibraryAudit;
+import jakarta.ws.rs.BadRequestException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -18,15 +20,18 @@ import org.junit.jupiter.params.provider.EnumSource;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 /**
  * Unit tests for {@link RestAuditStore} — verifies correct delegation to
@@ -677,5 +682,57 @@ class RestAuditStoreTest {
         restAuditStore.getAdminActions("", 0, 0);
 
         verify(auditStore).getEntriesByTask(AuditLedgerService.ADMIN_ACTION_TASK_ID, null, 0, 100);
+    }
+
+    @Test
+    @DisplayName("the team-library listing selects by actor and document in the store: a reference is hashed, a documentId taken as given")
+    void documentLibraryRecords_filters() {
+        String reference = "6560a1b2c3d4e5f6a7b8c9d0";
+        String documentId = DocumentLibraryAudit.documentId(reference);
+        var expected = List.of(sampleEntry());
+        when(auditStore.getEntriesByTask(DocumentLibraryAudit.TASK_ID, "ann", documentId, 0, 1_000)).thenReturn(expected);
+
+        assertEquals(expected, restAuditStore.getDocumentLibraryRecords(" ann ", " " + reference + " ", " ", -5, 5_000));
+        assertEquals(expected, restAuditStore.getDocumentLibraryRecords("ann", null, documentId.toUpperCase(Locale.ROOT), 0, 1_000));
+        assertEquals(expected, restAuditStore.getDocumentLibraryRecords("ann", reference, documentId, 0, 1_000));
+        restAuditStore.getDocumentLibraryRecords("", "", null, 3, 0);
+
+        verify(auditStore).getEntriesByTask(DocumentLibraryAudit.TASK_ID, null, null, 3, 100);
+    }
+
+    @Test
+    @DisplayName("a documentId that is none, or one that contradicts the reference, is a 400 and reads nothing")
+    void documentLibraryRecords_badFilter() {
+        String other = DocumentLibraryAudit.documentId("another");
+        for (String bad : List.of("6560a1b2c3d4e5f6a7b8c9d0", "z".repeat(32), "0".repeat(33))) {
+            assertThrows(BadRequestException.class, () -> restAuditStore.getDocumentLibraryRecords(null, null, bad, 0, 10), bad);
+            assertThrows(BadRequestException.class, () -> restAuditStore.verifyDocumentLibraryRecords(null, null, bad, 0, 10), bad);
+        }
+        assertThrows(BadRequestException.class, () -> restAuditStore.getDocumentLibraryRecords(null, "ref", other, 0, 10));
+        verifyNoInteractions(auditStore);
+    }
+
+    @Test
+    @DisplayName("records without a conversation are verified one by one, with no chain verdict, under the listing's filters")
+    void verifyRecordsWithoutConversation() {
+        when(auditLedgerService.isSigningEnabled()).thenReturn(true);
+        var entry = sampleEntry();
+        String documentId = DocumentLibraryAudit.documentId("ref");
+        when(auditStore.getEntriesByTask(DocumentLibraryAudit.TASK_ID, "ann", documentId, 0, 1_000)).thenReturn(List.of(entry));
+        when(auditStore.getEntriesByTask(AuditLedgerService.ADMIN_ACTION_TASK_ID, "root", 0, 10_000)).thenReturn(List.of(entry, entry));
+        when(auditLedgerService.verifyEntry(any(), any())).thenReturn(AuditVerificationStatus.VALID, AuditVerificationStatus.VALID,
+                AuditVerificationStatus.INVALID);
+
+        var library = restAuditStore.verifyDocumentLibraryRecords("ann", "ref", null, -1, 0);
+        var admin = restAuditStore.verifyAdminActions("root", 0, 1_000_000);
+
+        assertEquals(1, library.valid());
+        assertEquals(ChainStatus.NOT_APPLICABLE, library.chainStatus());
+        assertEquals("ai.labs.documents.library", library.scopeId());
+        assertTrue(library.intact());
+        assertEquals(2, admin.entriesChecked());
+        assertEquals(1, admin.invalid());
+        assertEquals("ai.labs.admin", admin.scopeId());
+        assertTrue(admin.tamperingSuspected());
     }
 }

@@ -17,6 +17,7 @@ import ai.labs.eddi.engine.memory.AttachmentContextExtractor.WithheldFiles;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.security.ResolutionPrincipal;
 import ai.labs.eddi.utils.LogSanitizer;
+import ai.labs.eddi.utils.UnicodeText;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
@@ -366,11 +367,11 @@ public class EgressGate {
         long totalBytes = 0;
         for (String raw : requested) {
             String name = echo(raw);
-            String wanted = raw.strip();
+            String wanted = UnicodeText.asKnown(displayNames, raw.strip());
             List<ConversationListing.Entry> matches = listing.entries().stream().filter(e -> e.displayName().equals(wanted)).toList();
             if (matches.isEmpty()) {
                 // A part named as it was spelled before 6.8.0 (p.7–7 for p.7).
-                String current = SelectorText.currentSpelling(wanted);
+                String current = UnicodeText.asKnown(displayNames, SelectorText.currentSpelling(wanted));
                 matches = listing.entries().stream().filter(e -> e.displayName().equals(current)).toList();
             }
             if (matches.isEmpty()) {

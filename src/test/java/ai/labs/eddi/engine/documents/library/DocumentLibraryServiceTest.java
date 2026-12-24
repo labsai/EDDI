@@ -10,6 +10,7 @@ import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentStoreException
 import ai.labs.eddi.engine.attachments.InMemoryAttachmentStore;
 import ai.labs.eddi.engine.attachments.LibraryEntry;
 import ai.labs.eddi.engine.attachments.LibraryMeta;
+import ai.labs.eddi.engine.attachments.IAttachmentStore.OwnerRef;
 import ai.labs.eddi.engine.attachments.OwnerScope;
 import ai.labs.eddi.engine.documents.EffectiveDocumentsConfig;
 import ai.labs.eddi.engine.documents.library.DocumentLibraryService.Caller;
@@ -21,6 +22,7 @@ import ai.labs.eddi.engine.memory.ConversationMemory;
 import ai.labs.eddi.engine.security.ResolutionPrincipal.Provenance;
 import ai.labs.eddi.engine.security.spaces.SpaceTenants;
 import ai.labs.eddi.engine.security.spaces.Subjects;
+import ai.labs.eddi.engine.documents.library.team.TeamSpace;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -28,7 +30,11 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
 import org.junit.jupiter.api.function.Executable;
+import java.text.Normalizer.Form;
+import java.text.Normalizer;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
@@ -334,6 +340,58 @@ class DocumentLibraryServiceTest {
             for (String name : List.of("mine/annual-report", "annual-report", "ANNUAL REPORT", "annual-report.pdf")) {
                 assertEquals(REPORT, service.resolve(caller(AGENT, CONV), name).storageRef(), name);
             }
+        }
+
+        @Test
+        @DisplayName("a title or file name is found whichever way Unicode writes it")
+        void otherUnicodeSpelling() throws Exception {
+            String composed = "Prüfbericht é";
+            String decomposed = Normalizer.normalize(composed, Form.NFD);
+            store.put("6560a1b2c3d4e5f6a7b8c9d4", decomposed + ".pdf", "application/pdf", 10, CONV);
+            service.save(caller(AGENT, CONV), "6560a1b2c3d4e5f6a7b8c9d4", Set.of(), Scope.GLOBAL, decomposed, decomposed + ".pdf");
+            for (String name : List.of(composed, decomposed, composed.toUpperCase(Locale.ROOT), composed + ".pdf")) {
+                assertEquals("6560a1b2c3d4e5f6a7b8c9d4", service.resolve(caller(AGENT, CONV), name).storageRef(), name);
+                assertEquals(1, service.list(caller(AGENT, CONV), name, null, 10).matched(), name);
+            }
+        }
+
+        @Test
+        @DisplayName("two titles that differ only in how the accent is written, or in case: the one typed is found, a third spelling is ambiguous")
+        void exactTitleFirst() throws Exception {
+            String composed = "Pr\u00fcfplan";
+            String decomposed = Normalizer.normalize(composed, Form.NFD);
+            String upper = composed.toUpperCase(Locale.ROOT);
+            List<Map.Entry<String, String>> refs = List.of(Map.entry(composed, "6560a1b2c3d4e5f6a7b8c9d4"),
+                    Map.entry(decomposed, "6560a1b2c3d4e5f6a7b8c9d5"), Map.entry(upper, "6560a1b2c3d4e5f6a7b8c9d6"));
+            for (var entry : refs) {
+                store.put(entry.getValue(), entry.getValue() + ".pdf", "application/pdf", 10, CONV);
+                service.save(caller(AGENT, CONV), entry.getValue(), Set.of(), Scope.GLOBAL, entry.getKey(), "slug" + entry.getValue());
+            }
+            for (var entry : refs) {
+                assertEquals(entry.getValue(), service.resolve(caller(AGENT, CONV), entry.getKey()).storageRef(), entry.getKey());
+            }
+            var e = assertThrows(LibraryRefusal.class, () -> service.resolve(caller(AGENT, CONV), composed.toLowerCase(Locale.ROOT)));
+            assertEquals(Reason.AMBIGUOUS, e.reason());
+        }
+
+        @Test
+        @DisplayName("the same in a team's library")
+        void exactTeamTitleFirst() throws Exception {
+            TeamSpace team = TeamSpace.parse("team:engineering").orElseThrow();
+            String composed = "Pr\u00fcfplan";
+            List<Map.Entry<String, String>> refs = List.of(Map.entry(composed, "6560a1b2c3d4e5f6a7b8c9d4"),
+                    Map.entry(Normalizer.normalize(composed, Form.NFD), "6560a1b2c3d4e5f6a7b8c9d5"),
+                    Map.entry(composed.toUpperCase(Locale.ROOT), "6560a1b2c3d4e5f6a7b8c9d6"));
+            for (var entry : refs) {
+                store.put(entry.getValue(), entry.getValue() + ".pdf", "application/pdf", 10, CONV);
+                store.promote(entry.getValue(), CONV, new OwnerRef(OwnerScope.TEAM, team.ownerKey(), "alice"),
+                        new LibraryMeta(entry.getKey(), "slug-" + entry.getValue(), null, null));
+            }
+            for (var entry : refs) {
+                assertEquals(entry.getValue(), service.resolveTeam(caller(AGENT, CONV), team, entry.getKey()).storageRef(), entry.getKey());
+            }
+            var e = assertThrows(LibraryRefusal.class, () -> service.resolveTeam(caller(AGENT, CONV), team, composed.toLowerCase(Locale.ROOT)));
+            assertEquals(Reason.AMBIGUOUS, e.reason());
         }
 
         @Test

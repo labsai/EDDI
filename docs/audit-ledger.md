@@ -106,6 +106,22 @@ GET /auditstore/admin-actions?actor=admin-ann&skip=0&limit=100
 
 Returns the [administrative-action records](#administrative-actions), newest first — who changed, deployed, imported, erased or refused what. `actor` (optional) narrows the list to one principal. `limit` defaults to `100`, at most `1000`.
 
+### List Team Library Records
+
+```
+GET /auditstore/document-library?actor=ann&skip=0&limit=100
+GET /auditstore/document-library?document={storageRef}
+GET /auditstore/document-library?documentId={documentId}
+```
+
+Returns the [team library records](#team-library-records), newest first: who added, opened, searched, downloaded, shared, removed, restored or moved a team document, and who changed a team's library settings. Administrators only (`eddi-admin`), like the rest of this API. The filters are optional and combine; `limit` defaults to `100`, at most `1000`.
+
+- **Everything one person did in the team libraries:** `actor` with their user id (after an erasure, with the pseudonym their records then carry).
+- **Everything that happened to one document:** `document` with its storage reference, the `ref` the library lists it with. The records do not hold the reference, only a digest of it; the server computes that digest, so nobody has to. The query works for a document that has since been removed, moved or deleted.
+- **From one record to the others of the same document:** `documentId` with the value in that record's `output.documentId`. Anything but 32 hexadecimal digits is refused with `400`, and so are a `document` and a `documentId` that name two documents.
+
+A search and a settings change name no document, so a document filter leaves them out. An erasure removes the `output` of the erased person's records, with it `team` and `documentId`: those records keep their action, time and pseudonym, but a document filter no longer finds them. A record that a document filter returns can be checked with [the verification below](#verify-records-without-a-conversation).
+
 ### Get Entry Count
 
 ```
@@ -135,6 +151,15 @@ GET /auditstore/verify/agent/{agentId}?agentVersion=1&skip=0&limit=1000
 ```
 
 Same per-entry check, HMAC and agent signature, across all of an agent's conversations. Because the sweep spans many conversations, the chain verdict is `NOT_APPLICABLE`. The `agentVersion` parameter is optional; the `skip`/`limit` semantics are those of the conversation sweep.
+
+### Verify Records Without a Conversation
+
+```
+GET /auditstore/verify/document-library?actor=ann&document={storageRef}&skip=0&limit=1000
+GET /auditstore/verify/admin-actions?actor=admin-ann&skip=0&limit=1000
+```
+
+The same per-entry check for the [team library records](#team-library-records) and the [administrative actions](#administrative-actions), which belong to no conversation and no agent. Each takes the filters of its listing (`documentId` too) and answers the same report with the scope `task`. These records take no chain position, so the chain verdict is `NOT_APPLICABLE`: a changed record is reported `INVALID`, a deleted one is not noticed here. A [checkpoint](#checkpoints) written while it existed does notice.
 
 ## HMAC Integrity
 
@@ -241,7 +266,7 @@ List them with [`GET /auditstore/admin-actions`](#list-administrative-actions). 
 
 ### Team library records
 
-Every operation on a [team document library](workspaces.md#team-document-libraries) writes one record, whichever surface it came through — the library tools, REST or [MCP](mcp-server.md#document-library-tools-5). Like administrative actions, the records have no conversation and take no chain position, are HMAC-signed, and never fail the operation they describe.
+Every operation on a [team document library](workspaces.md#team-document-libraries) writes one record, whichever surface it came through — the library tools, REST or [MCP](mcp-server.md#document-library-tools-5). Like administrative actions, the records have no conversation and take no chain position, are HMAC-signed, and never fail the operation they describe. `GET /auditstore/document-library` lists them; given a document's reference as `document`, it computes the `documentId` itself.
 
 **They are best effort.** A record is handed to the ledger after the operation has committed. If the ledger does not take it (its queue is full, or the hand-off fails), the operation stands and no record of it exists; nothing re-creates it later. Every such case is logged at WARN and counted in `eddi_document_library_audit_lost_total`: alert on that counter if the trail has to be complete. A disabled ledger records nothing and counts nothing.
 
@@ -255,7 +280,7 @@ Every operation on a [team document library](workspaces.md#team-document-librari
 | `output` | `surface` (`tool`, `rest`, `mcp`, `system`), `team` (`team:<path>`), `documentId` (the first 16 bytes of the SHA-256 of the document's reference, hex — never the reference itself); an add also `actingAs` (when a mandatory approval confirmed it: `USER` — the tool refuses an administrator's approval on the user's behalf, so `ADMIN_ON_BEHALF` and `onBehalfOf`, the user's keyed pseudonym, are defined but not written in this release); a search `matched`, the number of documents found; a move `toTeam`; a share onward `target` (for a handoff, `handoff <id> to group <groupId>`); a deletion by the system `reason` (`contributor_erased`, `orphaned`) |
 | `actions` | the `action` |
 
-A record never holds a search query, a title, a file name or any text of the document. An administrator who holds a document's reference finds its records by computing its `documentId`. In this release the tools, REST and MCP write `ADDED`, `OPENED`, `SEARCHED`, `DOWNLOADED`, `REMOVED`, `RESTORED`, `MOVED` and `SETTINGS_CHANGED`, and a filed [handoff that carries files](team-handoff.md#files-with-a-handoff) writes one `SHARED_ONWARD` per document (`output.target` names the handoff and the receiving group). The system writes, with `userId` `system:document-library`: `EXPIRED` for a document past the team's retention, `DELETED` for one whose contributor was erased under `delete` or whose team no longer exists, `CONTRIBUTOR_PSEUDONYMIZED` for one kept by an erasure, and `ORPHANED` and `RETURNED` for a library whose team is gone or back. They name no person.
+A record never holds a search query, a title, a file name or any text of the document. An administrator who holds a document's reference finds its records with `GET /auditstore/document-library?document=<reference>`; the server computes the `documentId`. In this release the tools, REST and MCP write `ADDED`, `OPENED`, `SEARCHED`, `DOWNLOADED`, `REMOVED`, `RESTORED`, `MOVED` and `SETTINGS_CHANGED`, and a filed [handoff that carries files](team-handoff.md#files-with-a-handoff) writes one `SHARED_ONWARD` per document (`output.target` names the handoff and the receiving group). The system writes, with `userId` `system:document-library`: `EXPIRED` for a document past the team's retention, `DELETED` for one whose contributor was erased under `delete` or whose team no longer exists, `CONTRIBUTOR_PSEUDONYMIZED` for one kept by an erasure, and `ORPHANED` and `RETURNED` for a library whose team is gone or back. They name no person.
 
 ### Keyed GDPR pseudonyms
 
@@ -644,22 +669,23 @@ The asymmetry is deliberate. A re-queued entry has already consumed its chain po
 ### MongoDB (default)
 
 - Collection: `audit_ledger`
-- Indexes: `conversationId`, `(agentId, agentVersion)`, `timestamp` (descending), `userId`, `(conversationId asc, timestamp desc)`, `(conversationId asc, sequence desc)`, `(taskId asc, timestamp desc)` — the last one backs the administrative-action listing
+- Indexes: `conversationId`, `(agentId, agentVersion)`, `timestamp` (descending), `userId`, `(userId asc, timestamp desc, _id desc)`, `(conversationId asc, timestamp desc)`, `(conversationId asc, sequence desc)`, `(taskId asc, timestamp desc, _id desc)` — the last one backs the listings of administrative actions and of team library records
 - Operations: `insertOne` and `insertMany`, plus the two GDPR erasure mutations — `pseudonymizeByUserId` (an `updateMany` that overwrites `userId`) and `redactEntry` (an `updateOne` per row, conditional on its stored `hmac`, that rewrites `userId`, `input`, `output`, `llmDetail`, `toolCalls`, `hmac` and `agentSignature` — see [GDPR erasure](#gdpr-erasure-redaction-not-deletion)). Nothing else mutates a stored entry, and nothing ever deletes one. Pseudonymisation alone is HMAC-preserving for v3+ rows (the signature covers the identity *token*, which is the same for an identifier and its pseudonym)
 
 #### Building the MongoDB indexes ahead of a deploy
 
-`userId` backs the GDPR export and erasure scans, the two `conversationId` compound indexes serve the per-conversation read's filter and sort together (which is what stops large conversations hitting MongoDB's in-memory sort limit) and back `maxSequence`, and `(taskId, timestamp)` — the newest — backs the administrative-action listing.
+The two on `userId` back the GDPR export and erasure scans, the two `conversationId` compound indexes serve the per-conversation read's filter and sort together (which is what stops large conversations hitting MongoDB's in-memory sort limit) and back `maxSequence`, and `(taskId, timestamp, _id)` — the newest — backs the listings of administrative actions and of team library records. Earlier releases built `(taskId, timestamp)` for the former; it is left in place and no longer needed: once every node runs this release, `db.audit_ledger.dropIndex("taskId_1_timestamp_-1")` removes it.
 
-`AuditStore`'s constructor issues all seven `createIndex` calls synchronously, so on an existing multi-million-document `audit_ledger` the thread that first builds the bean blocks until the new ones are built. The collection stays readable and writable while they build — MongoDB 4.2+ takes the exclusive lock only briefly at the start and end — but the first request that touches the ledger after a deploy waits it out.
+`AuditStore`'s constructor issues all eight `createIndex` calls synchronously, so on an existing multi-million-document `audit_ledger` the thread that first builds the bean blocks until the new ones are built. The collection stays readable and writable while they build — MongoDB 4.2+ takes the exclusive lock only briefly at the start and end — but the first request that touches the ledger after a deploy waits it out.
 
 To take that wait out of the deploy, build them first:
 
 ```javascript
 db.audit_ledger.createIndex({ userId: 1 });
+db.audit_ledger.createIndex({ userId: 1, timestamp: -1, _id: -1 });
 db.audit_ledger.createIndex({ conversationId: 1, timestamp: -1 });
 db.audit_ledger.createIndex({ conversationId: 1, sequence: -1 });
-db.audit_ledger.createIndex({ taskId: 1, timestamp: -1 });
+db.audit_ledger.createIndex({ taskId: 1, timestamp: -1, _id: -1 });
 ```
 
 `createIndex` is idempotent for an identical key pattern, so the startup calls then find the indexes already present and return immediately.

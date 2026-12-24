@@ -228,7 +228,7 @@ class GdprGroupDataTest {
         verify(attachmentStore).listByConversation("member-1");
         assertFalse(export.groupConversationsTruncated());
         assertFalse(export.sharedArtifactsTruncated());
-        assertEquals(List.of("schedules", "journalEntries"), export.omittedCategories());
+        assertEquals(List.of("schedules", "journalEntries", "teamDocuments"), export.omittedCategories());
     }
 
     @Test

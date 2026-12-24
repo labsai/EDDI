@@ -47,6 +47,7 @@ import ai.labs.eddi.engine.org.OrgBound;
 import ai.labs.eddi.engine.security.ConversationAccessGuard;
 import ai.labs.eddi.engine.security.ResolutionPrincipal.Provenance;
 import ai.labs.eddi.utils.PageBounds;
+import ai.labs.eddi.utils.UnicodeText;
 import io.quarkus.security.ForbiddenException;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
@@ -197,7 +198,7 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
         // The default is clamped too: a deployment with a lower maximum than 50 never
         // gets a larger page by leaving the limit out.
         int size = Math.min(limit == null || limit <= 0 ? DEFAULT_LIMIT : limit, PageBounds.maxLimit());
-        String q = query == null ? "" : query.strip().toLowerCase(Locale.ROOT);
+        String q = query == null ? "" : UnicodeText.folded(query.strip());
         IAttachmentStore store = requireStore();
 
         List<LibraryEntry> matched = new ArrayList<>();
@@ -734,7 +735,7 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
         }
         int from = offset == null || offset < 0 ? 0 : offset;
         int size = Math.min(limit == null || limit <= 0 ? DEFAULT_LIMIT : limit, PageBounds.maxLimit());
-        String q = query == null ? "" : query.strip().toLowerCase(Locale.ROOT);
+        String q = query == null ? "" : UnicodeText.folded(query.strip());
         IAttachmentStore store = requireStore();
 
         Scan scanned = scan(store, space.ownerKey(), Boolean.TRUE.equals(includeRemoved));
@@ -1125,7 +1126,7 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
         return s == null || s.isBlank();
     }
 
-    private static boolean contains(String haystack, String lowerNeedle) {
-        return haystack != null && haystack.toLowerCase(Locale.ROOT).contains(lowerNeedle);
+    private static boolean contains(String haystack, String foldedNeedle) {
+        return haystack != null && UnicodeText.folded(haystack).contains(foldedNeedle);
     }
 }

@@ -20,6 +20,8 @@ import org.junit.jupiter.api.Test;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
+import java.text.Normalizer.Form;
+import java.text.Normalizer;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
@@ -93,6 +95,19 @@ class ReadAttachmentToolTest {
         assertTrue(tool.listAttachments().contains("1. notes.txt ["), "listed without the trailing space");
         assertTrue(tool.readAttachment("notes.txt", 0).contains("the notes"));
         assertTrue(tool.readAttachment("  NOTES.txt", 0).contains("the notes"));
+    }
+
+    @Test
+    void aNameStoredDecomposed_isFoundWhenWrittenComposed_andTheOtherWayRound() throws Exception {
+        String composed = "Übung.txt";
+        String decomposed = Normalizer.normalize(composed, Form.NFD);
+        for (String stored : List.of(composed, decomposed)) {
+            when(store.listAccessible(CONV)).thenReturn(List.of(att("r1", stored, "text/plain", 12)));
+            when(store.load("r1", CONV)).thenReturn("the notes".getBytes(StandardCharsets.UTF_8));
+            for (String written : List.of(composed, decomposed, "ÜBUNG.TXT")) {
+                assertTrue(tool.readAttachment(written, 0).contains("the notes"));
+            }
+        }
     }
 
     @Test

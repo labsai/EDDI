@@ -45,6 +45,8 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
+import java.text.Normalizer.Form;
+import java.text.Normalizer;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -434,6 +436,16 @@ class RestDocumentLibraryTest {
     }
 
     // ------------------------------------------------------------------ list
+
+    @Test
+    @DisplayName("a title is found whichever way Unicode writes it")
+    void otherUnicodeSpelling() {
+        add(ALICE_CONV, PDF, "global", Normalizer.normalize("Prüfbericht", Form.NFD));
+        add(ALICE_CONV, NOTES, "global", "Prüfplan");
+        for (String query : List.of("prüf", Normalizer.normalize("PRÜF", Form.NFD))) {
+            assertEquals(2, rest.listDocuments(null, query, null, null, null, null).total(), query);
+        }
+    }
 
     @Nested
     @DisplayName("GET /documentlibrary/documents")

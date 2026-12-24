@@ -175,6 +175,8 @@ class AuditStoreTest {
                 "per-conversation reads filter and sort together: " + created);
         assertTrue(created.stream().anyMatch(i -> i.contains("conversationId") && i.contains("sequence")),
                 "maxSequence sorts by sequence within a conversation on the submit path: " + created);
+        assertTrue(created.contains("{\"taskId\": 1, \"timestamp\": -1, \"_id\": -1}"),
+                "the listing by task filters and sorts together: " + created);
     }
 
     private static MongoWriteException writeException(int code) {
@@ -497,10 +499,13 @@ class AuditStoreTest {
 
         store.getEntriesByTask("ai.labs.admin", "admin-ann", 0, 10);
         store.getEntriesByTask("ai.labs.admin", null, 0, 10);
+        store.getEntriesByTask("ai.labs.documents.library", null, "00ff", 0, 10);
 
         ArgumentCaptor<Bson> filters = ArgumentCaptor.forClass(Bson.class);
-        verify(collection, times(2)).find(filters.capture());
+        verify(collection, times(3)).find(filters.capture());
         assertEquals(new Document("taskId", "ai.labs.admin").append("userId", "admin-ann"), filters.getAllValues().get(0));
+        assertEquals(new Document("taskId", "ai.labs.documents.library").append("output.documentId", "00ff"), filters.getAllValues().get(2));
         assertEquals(new Document("taskId", "ai.labs.admin"), filters.getAllValues().get(1));
+        verify(iterable, times(3)).sort(new Document("timestamp", -1).append("_id", -1));
     }
 }

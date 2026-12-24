@@ -233,8 +233,13 @@ public record UserDataExport(
      * answer rather than a footnote in the interface Javadoc: a data subject whose
      * data lives only in these categories would otherwise be handed an empty bundle
      * described as complete.
+     * <p>
+     * {@code teamDocuments}: documents the user added to a team's library belong to
+     * the team, so this bundle does not list them. They are named here, for every
+     * user, because an operator answering the request has to know that this copy of
+     * the user's contribution exists elsewhere.
      */
-    public static final List<String> OMITTED_CATEGORIES = List.of("schedules", "journalEntries");
+    public static final List<String> OMITTED_CATEGORIES = List.of("schedules", "journalEntries", "teamDocuments");
 
     /**
      * The categories this bundle is known not to cover.

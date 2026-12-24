@@ -684,6 +684,24 @@ public interface AttachmentStoreContract {
         assertEquals(2, rootDeletions().size());
     }
 
+    /**
+     * What work that outlived its conversation relies on: it learns that the file
+     * is gone, and cannot store a view of it.
+     */
+    @Test
+    default void aDeletedRootHasNoOwnerAndTakesNoView() throws Exception {
+        String deleted = upload(OWNER, "deleted").storageRef();
+        assertTrue(store().delete(deleted, OWNER));
+        String erased = upload(OWNER, "of an erased conversation").storageRef();
+        assertEquals(1, store().deleteByConversation(OWNER));
+
+        for (String root : List.of(deleted, erased)) {
+            assertThrows(AttachmentNotFoundException.class, () -> store().ownerOf(root, OWNER));
+            assertThrows(AttachmentNotFoundException.class, () -> deriveText(root, "u1", "too late", OWNER));
+            assertEquals(0, lineageRows(root));
+        }
+    }
+
     @Test
     default void aSliceReusedByItsBytesCountsAsRecentlyUsed() throws Exception {
         setDerivedLimits(new DerivedCaps.Limits(0, 0, 2, 0, 0));

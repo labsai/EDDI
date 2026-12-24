@@ -1056,9 +1056,10 @@ name other people; review them before handing the bundle over.
 >   **Today this list is never empty**: schedules and HITL journal entries are
 >   erased by the Art. 17 cascade as this user's personal data but are not yet
 >   exportable (group transcripts and shared artifacts are exported since the
->   2026-10-17 review). So the export endpoint currently answers **207 on every
->   request** and `complete` is always `false`. It becomes 200 when those two
->   exporters land.
+>   2026-10-17 review), and `teamDocuments`, the documents the user added to a team's
+>   library, are listed for every user, whether or not there are any. So the export endpoint currently answers **207 on every
+>   request** and `complete` is always `false`. It becomes 200 when this list
+>   is empty.
 > - `conversationsTruncated` — the per-request conversation cap (1,000) bit,
 >   because each snapshot is a full document load assembled in memory on the
 >   request thread. `totalConversations` says how many the user actually has, and
@@ -1333,7 +1334,7 @@ and reduce them to the minimum necessary for your use case.
 Erasure covers every store EDDI keys by a user — the steps and the
 participants listed above. Export is narrower: it is the bundle described under
 [Right of Access](#2-right-of-access-gdpr-art-15--data-portability-art-20--right-to-know-ccpa-1798100),
-and what it leaves out — schedules and HITL journal entries among them — is named in its
+and what it leaves out — schedules, HITL journal entries and documents added to a team's library among them — is named in its
 `omittedCategories`, so an export must not be handed over as complete without
 reading that field. Beyond both, several classes of data sit outside EDDI's reach
 altogether, each for a different reason; a controller's record of processing
@@ -1427,7 +1428,7 @@ Document this in your CCPA privacy notice.
 ### Right to Know (§1798.100)
 
 Use the export endpoint (`GET /admin/gdpr/{userId}/export`). It does **not**
-yet cover every category: schedules and HITL journal entries are listed in
+yet cover every category: schedules, HITL journal entries and documents added to a team's library are listed in
 `omittedCategories`, so today the response is
 always `207` with `complete: false` — see
 [Right of Access](#2-right-of-access-gdpr-art-15--data-portability-art-20--right-to-know-ccpa-1798100).

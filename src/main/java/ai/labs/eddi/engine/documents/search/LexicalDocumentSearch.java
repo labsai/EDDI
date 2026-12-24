@@ -24,7 +24,10 @@ import org.jboss.logging.Logger;
 import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.text.Normalizer;
+import java.text.Normalizer.Form;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
@@ -85,6 +88,13 @@ public class LexicalDocumentSearch {
 
     /** The most distinct words of a query that are searched for. */
     public static final int MAX_TERMS = 32;
+
+    /** The most characters composed as one, and moved past at a snippet's edge. */
+    static final int MAX_CLUSTER_CHARS = 32;
+
+    /** Conjoining Hangul vowels and final consonants. */
+    private static final int HANGUL_VOWELS_FROM = 0x1160;
+    private static final int HANGUL_FINALS_TO = 0x11FF;
 
     /** Characters of a snippet, before the ellipses. */
     static final int SNIPPET_CHARS = 240;
@@ -365,8 +375,63 @@ public class LexicalDocumentSearch {
      * The words of a text: runs of letters and digits, lower-cased. A word of one
      * character counts only when it is a digit or an ideograph, so the letters left
      * of a contraction or an initial do not match everywhere.
+     * <p>
+     * A text gives the words of its composed form (NFC): some PDFs hold an umlaut
+     * as a letter and a combining mark, which is not a letter and would split the
+     * word. The positions given are those of {@code text} itself.
      */
     static void tokens(CharSequence text, TokenSink sink) {
+        if (Normalizer.isNormalized(text, Form.NFC)) {
+            words(text, sink);
+            return;
+        }
+        StringBuilder composed = new StringBuilder(text.length());
+        // Where in the text each character of the composed form came from.
+        int[] origins = new int[text.length()];
+        int start = 0;
+        while (start < text.length()) {
+            int end = clusterEnd(text, start);
+            String part = end - start == 1 ? null : Normalizer.normalize(text.subSequence(start, end), Form.NFC);
+            int length = part == null ? 1 : part.length();
+            if (origins.length < composed.length() + length) {
+                origins = Arrays.copyOf(origins, Math.max(origins.length * 2, composed.length() + length));
+            }
+            Arrays.fill(origins, composed.length(), composed.length() + length, start);
+            if (part == null) {
+                composed.append(text.charAt(start));
+            } else {
+                composed.append(part);
+            }
+            start = end;
+        }
+        int[] starts = origins;
+        words(composed, (at, token) -> sink.token(starts[at], token));
+    }
+
+    /**
+     * The end of the character at {@code start} with what combines with it: marks,
+     * and the vowels and final consonants of a decomposed Hangul syllable. At most
+     * {@value #MAX_CLUSTER_CHARS} characters, so a run of marks stays cheap.
+     */
+    private static int clusterEnd(CharSequence text, int start) {
+        int end = start + Character.charCount(Character.codePointAt(text, start));
+        while (end < text.length() && end - start < MAX_CLUSTER_CHARS) {
+            int cp = Character.codePointAt(text, end);
+            if (!combines(cp)) {
+                break;
+            }
+            end += Character.charCount(cp);
+        }
+        return end;
+    }
+
+    private static boolean combines(int cp) {
+        int type = Character.getType(cp);
+        return type == Character.NON_SPACING_MARK || type == Character.COMBINING_SPACING_MARK || type == Character.ENCLOSING_MARK
+                || cp >= HANGUL_VOWELS_FROM && cp <= HANGUL_FINALS_TO;
+    }
+
+    private static void words(CharSequence text, TokenSink sink) {
         int length = text.length();
         int i = 0;
         StringBuilder token = new StringBuilder();
@@ -502,6 +567,13 @@ public class LexicalDocumentSearch {
             from++;
         }
         if (to < text.length() && to > 0 && Character.isHighSurrogate(text.charAt(to - 1))) {
+            to--;
+        }
+        // Neither edge separates a letter from its marks.
+        for (int i = 0; from > 0 && from < to && i < MAX_CLUSTER_CHARS && combines(text.charAt(from)); i++) {
+            from++;
+        }
+        for (int i = 0; to < text.length() && to > from && i < MAX_CLUSTER_CHARS && combines(text.charAt(to)); i++) {
             to--;
         }
         String cleaned = clean(text.subSequence(from, to));

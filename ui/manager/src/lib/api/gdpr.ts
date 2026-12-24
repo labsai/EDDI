@@ -68,10 +68,9 @@ export interface UserDataExport {
   /**
    * Personal-data categories this exporter does not reach yet.
    *
-   * Always non-empty today: EDDI erases group transcripts, shared artifacts,
-   * schedules and HITL journal entries as this user's personal data, and
-   * exports none of them. The two halves of the feature disagree about what the
-   * user's data is, and only the deleting half is right.
+   * Always non-empty today: EDDI erases schedules and HITL journal entries as
+   * this user's personal data and does not export them, and documents the user
+   * added to a team's library (`teamDocuments`) are not listed either.
    */
   omittedCategories: string[];
   /**

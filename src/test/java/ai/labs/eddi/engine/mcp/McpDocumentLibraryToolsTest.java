@@ -5,6 +5,7 @@
 package ai.labs.eddi.engine.mcp;
 
 import ai.labs.eddi.datastore.serialization.JsonSerialization;
+import ai.labs.eddi.datastore.serialization.PersistenceMapperProducer;
 import ai.labs.eddi.engine.audit.model.AuditEntry;
 import ai.labs.eddi.engine.documents.library.LibraryIdentity;
 import ai.labs.eddi.engine.documents.library.audit.DocumentLibraryAudit.Surface;
@@ -25,6 +26,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
 import java.lang.reflect.Method;
@@ -80,7 +83,7 @@ class McpDocumentLibraryToolsTest {
     }
 
     private McpDocumentLibraryTools tools(RestDocumentLibrary rest, Set<String> roles) {
-        return new McpDocumentLibraryTools(rest, new JsonSerialization(mapper), identity(roles), true);
+        return new McpDocumentLibraryTools(rest, new JsonSerialization(new PersistenceMapperProducer().persistenceMapper()), identity(roles), true);
     }
 
     private static SecurityIdentity identity(Set<String> roles) {
@@ -117,6 +120,30 @@ class McpDocumentLibraryToolsTest {
         ArgumentCaptor<AuditEntry> audit = ArgumentCaptor.forClass(AuditEntry.class);
         verify(f.ledger).submit(audit.capture());
         return audit.getValue();
+    }
+
+    @Test
+    @DisplayName("times are ISO-8601, as REST shows them, though the tools' mapper writes an Instant as epoch seconds")
+    void timesAreIso() throws Exception {
+        f.as("alice");
+        String expected = f.rest.readDocument(ALICES_DOC, null).savedAt().toString();
+        assertEquals(expected, json(tools.readLibraryDocument(ALICES_DOC, null)).path("savedAt").asText());
+        JsonNode listed = json(tools.listLibraryDocuments(null, null, null, null, null)).path("items").get(0);
+        assertEquals(expected, listed.path("savedAt").asText());
+        assertTrue(listed.path("expiresAt").isMissingNode() || listed.path("expiresAt").isTextual(), listed.toString());
+        JsonNode found = json(tools.searchLibraryDocument(listed.path("title").asText(), null, null, null)).path("items").get(0);
+        assertEquals(expected, found.path("savedAt").asText());
+    }
+
+    @ParameterizedTest(name = "limit {0}")
+    @ValueSource(ints = {0, -1})
+    @DisplayName("a page size of 0 or less is the default page, as over REST")
+    void noPositiveLimitIsTheDefault(int limit) throws Exception {
+        f.as("alice");
+        int rest = f.rest.listDocuments(null, null, null, null, limit, null).limit();
+        assertEquals(50, rest);
+        assertEquals(rest, json(tools.listLibraryDocuments(null, null, null, null, limit)).path("limit").asInt());
+        assertEquals(rest, json(tools.searchLibraryDocument("a", null, null, limit)).path("limit").asInt());
     }
 
     @Nested

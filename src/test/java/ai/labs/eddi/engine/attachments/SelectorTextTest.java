@@ -6,6 +6,8 @@ package ai.labs.eddi.engine.attachments;
 
 import org.junit.jupiter.api.Test;
 
+import java.text.Normalizer.Form;
+import java.text.Normalizer;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -89,6 +91,16 @@ class SelectorTextTest {
     void whitespaceIsIgnored_andNullIsEmpty() {
         assertEquals(new SelectorText.Parsed("report.pdf", null, null), SelectorText.parse("  report.pdf \n", NONE));
         assertEquals(new SelectorText.Parsed("", null, null), SelectorText.parse(null, null));
+    }
+
+    @Test
+    void aNameWrittenTheOtherWayUnicodeAllows_isTheKnownName() {
+        String decomposed = Normalizer.normalize("Übung.pdf", Form.NFD);
+        for (String known : List.of("Übung.pdf", decomposed)) {
+            String written = known.equals(decomposed) ? "Übung.pdf" : decomposed;
+            assertEquals(new SelectorText.Parsed(known, null, null), SelectorText.parse(written, List.of(known)));
+            assertEquals(new SelectorText.Parsed(known, null, "4-9"), SelectorText.parse(written + "#p4-9", List.of(known)));
+        }
     }
 
     @Test

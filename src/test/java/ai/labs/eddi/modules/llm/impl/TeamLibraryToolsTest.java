@@ -61,6 +61,8 @@ import ai.labs.eddi.modules.llm.model.LlmConfiguration;
 import ai.labs.eddi.modules.llm.tools.impl.LibraryTeamAddTool;
 import ai.labs.eddi.modules.llm.tools.spi.ToolAssemblyContext;
 import ai.labs.eddi.modules.llm.tools.spi.ToolContribution;
+import ai.labs.eddi.modules.llm.tools.spi.ToolRequestResolver;
+import ai.labs.eddi.modules.llm.tools.spi.ToolSourceRegistry;
 import dev.langchain4j.agent.tool.ToolExecutionRequest;
 import dev.langchain4j.agent.tool.ToolSpecification;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -392,6 +394,43 @@ class TeamLibraryToolsTest {
         }
 
         @Test
+        @DisplayName("the user lost the team during the pause: the refusal says so, also with another team still open to adds")
+        void leavingTheTeamIsNamed() {
+            contribute(provider(), memory, teamTask(), null);
+            env.identity = identity("alice", "team:finance");
+            for (var task : List.of(teamTask(), task(List.of(TEAM, "team:finance"), List.of("self", "team"), "TOOL"))) {
+                var resolvers = assembled(memory, task);
+                var resolver = resolvers.get(LibraryTeamAddTool.TOOL_NAME);
+                assertNotNull(resolver, "the approved call can still be told why it does not run");
+                assertEquals("the user of this conversation is not a verified member of team engineering now, so nothing was added",
+                        resolver.refusalReason(addCall("handbook.pdf", TEAM)));
+                assertNull(resolver.refusalReason(addCall("handbook.pdf", "team:unknown\",\"x\":\"")),
+                        "a team the agent does not name is not echoed");
+            }
+            env.identity = identity("alice", TEAM);
+            var member = assembled(memory, teamTask()).get(LibraryTeamAddTool.TOOL_NAME);
+            assertNull(member.refusalReason(addCall("handbook.pdf", TEAM)), "still a member: whatever changed, it was not this");
+        }
+
+        /** The resolvers of the turn as the orchestrator assembles it. */
+        private Map<String, ToolRequestResolver> assembled(ConversationMemory m, LlmConfiguration.Task task) {
+            return ToolSourceRegistry.newMerger().add(provider(), new ToolAssemblyContext(m, task, null, null, m.getUserId(), AGENT, null))
+                    .build().toolRequestResolvers();
+        }
+
+        @Test
+        @DisplayName("a withdrawn tool's resolver never speaks for another source's tool of that name")
+        void anotherToolOfThatNameKeepsItsOwn() {
+            env.identity = identity("alice", "team:finance");
+            var spec = ToolSpecification.builder().name(LibraryTeamAddTool.TOOL_NAME).description("d").build();
+            var other = new ToolContribution(List.of(spec), Map.of(spec.name(), (request, id) -> "x"), Map.of(), Map.of(), List.of(), Map.of(),
+                    Map.of());
+            var context = new ToolAssemblyContext(memory, teamTask(), null, null, "alice", AGENT, null);
+            assertTrue(ToolSourceRegistry.newMerger().add(provider(), context).addContribution("http", other).build().toolRequestResolvers()
+                    .isEmpty());
+        }
+
+        @Test
         @DisplayName("an approval that arrives without the user's token (a channel button) cannot establish membership")
         void approvalWithoutTokenCannotAdd() {
             contribute(provider(), memory, teamTask(), null);
@@ -598,6 +637,12 @@ class TeamLibraryToolsTest {
             assertEquals(OwnerScope.CONVERSATION, ownerScope());
 
             doReturn(FILE).when(store).rootOf(eq(slice), any());
+            // The store answers now: the file's own root is withheld.
+            LibraryToolsProvider answering = provider();
+            answering.contribute(ctx);
+            String withheld = MandatoryApprovals.evaluate(answering.mandatoryApprovals(ctx), addCall("handbook.pdf", TEAM)).summaryForApprover();
+            assertTrue(withheld.contains("a file of this conversation"), withheld);
+            assertFalse(withheld.contains("handbook.pdf"), withheld);
             String resolved = approvedRun(contribute(provider(), memory, teamTask(), null), addCall("handbook.pdf", TEAM), alice, true);
             assertTrue(resolved.startsWith("Not added: no file named"), resolved);
             assertEquals(OwnerScope.CONVERSATION, ownerScope());

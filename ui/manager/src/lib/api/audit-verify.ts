@@ -54,7 +54,8 @@ export interface AuditEntryProblem {
 
 /** `AuditVerificationReport` — see the Java record for the full semantics. */
 export interface AuditVerificationReport {
-  scope: "conversation" | "agent";
+  /** `task`: records of no conversation, such as administrative actions or the team library's. */
+  scope: "conversation" | "agent" | "task";
   scopeId: string;
   /** False: this deployment has no signing key, so nothing was checked. */
   signingEnabled: boolean;
