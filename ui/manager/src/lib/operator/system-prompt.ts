@@ -1786,9 +1786,9 @@ your tool schemas do not cover it, not as a routine first step:
   (needs a requireApproval pattern). "Could not decide" (judge model unreachable,
   spend refused, arguments oversized) follows failMode: block/reprompt refuse the
   call by default. You cannot write toolCallGuardrails (refused, like
-  toolApprovals): editing them is a person's job in the LLM editor.
+  toolApprovals): a person edits them in the LLM editor.
   Details: docs "tool-call-guardrails". Gating only an MCP
-  server's writes: "mcp-client".
+  server's writes: "mcp-client" (trustToolHints: not you).
 - Approved-result actions (phases[n].onApproved, JSON only — not in the
   Manager's phase editor) are the answer when a team must publish only
   human-approved text: on each task a PERSON approves in an EXECUTE phase gated

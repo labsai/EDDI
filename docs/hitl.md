@@ -461,7 +461,7 @@ A call a rule matches is gated **before** the pattern precedence below is evalua
 | A timeout policy or the no-progress guard decides | A `system:*` decision never approves it; an effective `AUTO_APPROVE` timeout (scalar, rule or explicit) waits instead (`WAIT_INDEFINITELY`). |
 | `maxPausesPerTurn` reached | Refused, as any gated call — never run. |
 | The model reissues the approved, executed call | Gated again as a repeat, and still needs the same approver. |
-| An approver amends the arguments | Refused with `400` for a mandatory call. A pattern-gated call amended into one a rule matches is answered `NOT_EXECUTED`. |
+| An approver amends the arguments | Refused with `400` for a mandatory call. A pattern-gated call amended into one a tool source's rule matches is answered `NOT_EXECUTED`; one that a [`require_approval` guardrail](tool-call-guardrails.md#require_approval) would flag runs, since the approver who wrote those arguments is the human it asks for. |
 
 **Who may approve (`ApproverRule`).**
 

@@ -65,6 +65,12 @@ import java.util.regex.Pattern;
  * differs; without one, a body that carries {@code hitlConfig} or
  * {@code toolApprovals} at all is refused, because it cannot be told apart from
  * a removal.</li>
+ * <li><b>An MCP configuration write that sets {@code trustToolHints}.</b> It
+ * lets the server's own marks answer to {@code mcp.readonly:}, so where an
+ * agent exempts that address, turning it on opens the gate as an edit of the
+ * exemption would. Whether a server is trusted that far is a human's decision.
+ * A body that carries it as {@code false} says nothing and passes; a patch may
+ * not name it at all.</li>
  * </ol>
  * The URI tests are substring tests on the URI as {@link GuardText} decodes and
  * lower-cases it, deliberately loose in the same direction as the Manager's: a
@@ -96,6 +102,8 @@ public final class SelfUngatingGuard {
     private static final String TOOL_APPROVALS_KEY = "toolApprovals";
     private static final String TOOL_CALL_GUARDRAILS_KEY = "toolCallGuardrails";
     private static final String HITL_CONFIG_KEY = "hitlConfig";
+    private static final String MCP_STORE_PATH = "/mcpcallsstore/mcpcalls";
+    private static final String TRUST_TOOL_HINTS_KEY = "trustToolHints";
 
     public static final String OWN_AGENT_REASON = "an agent may not modify, deploy or start itself";
     public static final String OWN_RESOURCE_REASON = "an agent may not modify the workflow or configuration resources it runs on";
@@ -107,6 +115,7 @@ public final class SelfUngatingGuard {
     public static final String LLM_GUARDRAIL_REMOVAL_REASON = "an agent may not remove or replace tool-call guardrails (toolCallGuardrails) "
             + "stored in an LLM configuration";
     public static final String GATE_REMOVAL_REASON = "an agent may not remove or change another agent's tool-approval gate (hitlConfig)";
+    public static final String HINT_TRUST_REASON = "an agent may not decide to trust an MCP server's read-only marks (trustToolHints)";
     public static final String PATCH_OP_REASON = "a configuration patch may only use add, replace, remove and test operations";
     private static final Set<String> PATCH_OPS = Set.of("add", "replace", "remove", "test");
     public static final String UNVERIFIABLE_REASON = "the LLM configuration body could not be verified to carry no tool-approval gate";
@@ -227,11 +236,44 @@ public final class SelfUngatingGuard {
             String refusal = llmStoreRefusal(method, body);
             return refusal != null ? refusal : storedLlmGateRefusal(method, body, decodedUri, p.storedLlms());
         }
+        if (decodedUri.contains(MCP_STORE_PATH)) {
+            return mcpStoreRefusal(method, body);
+        }
         Matcher agentTarget = AGENT_STORE_TARGET.matcher(decodedUri);
         if (agentTarget.find()) {
             return agentStoreRefusal(method, body, agentTarget.group(1), p.storedGates());
         }
         return null;
+    }
+
+    private static String mcpStoreRefusal(String method, String body) {
+        if (body == null || body.isBlank()) {
+            return null;
+        }
+        try {
+            JsonNode tree = MAPPER.readTree(body);
+            if (tree.isArray() && isPatch(method)) {
+                String named = patchRefusal(tree, TRUST_TOOL_HINTS_KEY);
+                return GATE_WRITE_REASON.equals(named) ? HINT_TRUST_REASON : named;
+            }
+            return trustsToolHints(tree) ? HINT_TRUST_REASON : null;
+        } catch (JsonProcessingException e) {
+            // The store cannot read it either, so it cannot set anything.
+            return null;
+        }
+    }
+
+    /**
+     * Whether {@code trustToolHints} appears at any depth with a value other than
+     * {@code false} or {@code null}: a string or number may be coerced to true.
+     */
+    private static boolean trustsToolHints(JsonNode node) {
+        for (JsonNode value : node.findValues(TRUST_TOOL_HINTS_KEY)) {
+            if (!value.isNull() && !(value.isBoolean() && !value.booleanValue())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static String llmStoreRefusal(String method, String body) {
@@ -627,6 +669,12 @@ public final class SelfUngatingGuard {
         }
         if (decoded.contains(HITL_CONFIG_KEY.toLowerCase(Locale.ROOT))) {
             return GATE_REMOVAL_REASON;
+        }
+        // By value, unlike the keys above: every MCP document read back carries this
+        // one
+        // as false, and an edit that hands it back unchanged must stay possible.
+        if (decoded.contains(TRUST_TOOL_HINTS_KEY.toLowerCase(Locale.ROOT)) && !GuardText.onlySwitchedOff(rawArguments, TRUST_TOOL_HINTS_KEY)) {
+            return HINT_TRUST_REASON;
         }
         return storedLlmReplacementRefusal(rawArguments, p.storedLlms());
     }

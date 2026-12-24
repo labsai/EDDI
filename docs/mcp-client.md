@@ -437,6 +437,8 @@ default a task-level `exempt` is ignored ([Precedence](hitl.md#precedence)):
 * **The mark is the server's own claim; nothing checks it.** A server that marks a
   writing tool read-only gets it past this gate. That is why it is off by default and
   set per server: turn it on only for a server you trust that far.
+* An agent cannot turn it on, not even with an approval: such a write is refused when it
+  would run. Set it in the Manager or over the REST API.
 * With `exposeResources`, a trusted server's two resource tools count as read-only.
 * The marks are re-read with the tool list, every `eddi.mcp.tool-cache.ttl-ms`.
 

@@ -84,11 +84,11 @@ A guardrail that cannot decide — its model is unreachable, its spend is refuse
 ]
 ```
 
-- The approver reads `blockMessage` as the reason; without one, a sentence that names the guardrail and the field. Neither quotes the arguments.
+- The approver reads `blockMessage` as the reason (its first 500 characters); without one, a sentence that names the guardrail and the field. Neither quotes the arguments.
 - It is a [mandatory approval](hitl.md#mandatory-approvals): an `exempt` pattern does not release the call, a timeout never approves it, and the approver can approve or reject it but **not edit its arguments** (`400`).
 - **It needs an active approval gate**: at least one `requireApproval` pattern on the agent or the task, for any tool. Without one there is nobody to ask, and the call is refused (`NOT_EXECUTED`). The same happens in a group member's turn, which cannot pause.
 - An entry later in the list still runs. If it blocks the call, nobody is asked.
-- After the approval the entry is recorded only, because the human it asks for has decided. The other actions still refuse, as described [below](#where-it-runs).
+- After the approval the entry is recorded only, because the human it asks for has decided. That holds too when a person approves a call another pattern paused and edits its arguments into ones the entry would flag. The other actions still refuse, as described [below](#where-it-runs).
 - With `"failMode": "open"`, a check that cannot decide lets the call run without asking.
 
 On input and output guardrails there is no call to pause: `require_approval` behaves as `block` there, with a warning in the log.

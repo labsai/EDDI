@@ -1209,12 +1209,6 @@ public class McpToolProviderManager {
      * which discovery then cached as "this server has no tools" and never reported.
      */
     private static ToolProviderResult listTools(McpClient client) {
-        // The client keeps its own copy of the list, dropped only when the server
-        // announces a change. Without this a discovery after EDDI's own tool-cache TTL
-        // got that copy back, and eddi.mcp.tool-cache.ttl-ms refreshed nothing.
-        if (client instanceof DefaultMcpClient defaultClient) {
-            defaultClient.evictToolListCache();
-        }
         McpToolProvider toolProvider = McpToolProvider.builder().mcpClients(List.of(client)).failIfOneServerFails(true)
                 .returnToolResultAttributes(RETURN_TOOL_RESULT_ATTRIBUTES).build();
         return toolProvider.provideTools(null);
@@ -1313,7 +1307,10 @@ public class McpToolProviderManager {
                 // The client is shared by callers whose credential can differ (a variable-
                 // backed key may select a PER_USER or caller-supplied connection), and its
                 // own resource-list cache answers before the call's credential is used.
-                .cacheResourceList(false).metaSupplier(traceMetaSupplier()).autoHealthCheck(false).build();
+                // cacheToolList(false): the client otherwise answers every listing from its
+                // own copy until the server announces a change, and eddi.mcp.tool-cache.ttl-ms
+                // refreshed nothing. It still keeps the last list for the Mcp-Param headers.
+                .cacheResourceList(false).cacheToolList(false).metaSupplier(traceMetaSupplier()).autoHealthCheck(false).build();
     }
 
     /**
@@ -2826,7 +2823,8 @@ public class McpToolProviderManager {
         if (!result.changed()) {
             return spec;
         }
-        return ToolSpecification.builder().name(spec.name()).description(spec.description()).parameters(result.schema()).build();
+        return ToolSpecification.builder().name(spec.name()).description(spec.description()).parameters(result.schema()).metadata(spec.metadata())
+                .build();
     }
 
     private static int utf8Length(String text) {

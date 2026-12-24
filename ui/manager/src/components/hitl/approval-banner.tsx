@@ -1133,6 +1133,11 @@ function ToolCallRow({
         )}
       </div>
       {extra}
+      {call.mandatorySummary && (
+        <p className="mb-1.5 break-words text-xs text-foreground" data-testid={`tool-mandatory-${call.callId}`}>
+          {call.mandatorySummary}
+        </p>
+      )}
       {call.arguments && (
         <div className="min-w-0">
           {views.length > 1 && (
@@ -1178,7 +1183,8 @@ function ToolCallRow({
           )}
         </div>
       )}
-      {!call.argsTruncated && (
+      {/* The server refuses amended arguments on a mandatory call. */}
+      {!call.argsTruncated && !call.mandatoryReasonCode && (
         <div className="mt-1.5">
           <button
             type="button"
