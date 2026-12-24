@@ -364,6 +364,14 @@ class GraphMailTransportTest {
         }
 
         @Test
+        void aFloorAtTheEdgeOfTheWindowIsKeptByTheNextPoll() throws Exception {
+            // A renewal sets the floor to exactly the window; it is listed a poll later.
+            transport = new GraphMailTransport(graph, () -> NOW.plus(1, ChronoUnit.MINUTES));
+            Instant floor = NOW.minus(29, ChronoUnit.DAYS);
+            assertEquals(floor.getEpochSecond(), listedFrom(GraphCursor.start("support@example.com", FOLDER, floor)).floor());
+        }
+
+        @Test
         void theReplayWindowNeverExceedsTheRetention() throws Exception {
             transport.ledgerRetention = Duration.ofMinutes(30);
             assertEquals(NOW.minus(30, ChronoUnit.MINUTES).getEpochSecond(), caughtUp(chain(GraphCursor.CHAIN_CAP), Map.of()).floor());

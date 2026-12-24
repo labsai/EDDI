@@ -554,20 +554,27 @@ public class GraphMailTransport implements MailTransport {
          * stays in the folder, unprocessed.
          */
         private GraphCursor withinLedger(GraphCursor chain) {
-            Instant oldest = clock.get().minus(known()).truncatedTo(ChronoUnit.SECONDS);
-            if (chain.floor() >= oldest.getEpochSecond()) {
+            // Cut only what is older than the retention itself: a floor set to the window
+            // a poll ago is a moment older than the window now, and nothing is forgotten.
+            Instant now = clock.get().truncatedTo(ChronoUnit.SECONDS);
+            if (chain.floor() >= now.minus(retention()).getEpochSecond()) {
                 return chain;
             }
+            Instant oldest = now.minus(known());
             LOGGER.warnf("Email integration %s: not listing mail received before %s (the delta started at %s): the ledger may have "
                     + "forgotten it, and it could run twice. Such mail still in the folder is not processed", sanitize(integrationId), oldest,
                     Instant.ofEpochSecond(chain.floor()));
             return chain.floored(oldest.getEpochSecond());
         }
 
+        /** The ledger's retention: zero or negative means the default, as there. */
+        private Duration retention() {
+            return ledgerRetention == null || !ledgerRetention.isPositive() ? Duration.ofDays(30) : ledgerRetention;
+        }
+
         /** How long the ledger surely still knows a processed message. */
         private Duration known() {
-            // Zero or negative means the default, as for the ledger itself.
-            Duration retention = ledgerRetention == null || !ledgerRetention.isPositive() ? Duration.ofDays(30) : ledgerRetention;
+            Duration retention = retention();
             Duration known = retention.minusDays(1);
             known = known.compareTo(Duration.ofHours(1)) < 0 ? Duration.ofHours(1) : known;
             return known.compareTo(retention) > 0 ? retention : known;

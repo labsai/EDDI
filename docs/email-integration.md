@@ -238,8 +238,10 @@ or removing `smtpHost` included), another `folder` or `processedAction`, when it
 `maxPerDay` excepted), or lets another agent (`sendOutTarget`) or another role (`sendOut`) send, or, with send-out on,
 lets a sender ask for a send who could not before. That last one is judged by what the sender's mail would meet: the
 sender lists, the role it resolves to (first match, so removing or moving an earlier role counts), the role's `targets`
-and `tools`, and the target's `allowedSenders`. So adding such a sender to the `senderAllowlist` needs USE too, also
-when a reviewer does it with a held mail's *allow sender*. This holds for every auth
+and `tools`, and the target's `allowedSenders`. So adding such a sender to the `senderAllowlist` needs USE too. Where
+`onRefused.notAllowlisted` is `review`, the allowlist keeps nobody out (a reviewer can release the mail, which then runs
+under its sender's role): a new send-out sender needs USE whether or not it is listed, and so does switching review on
+while that would let one in. This holds for every auth
 type, `BASIC` included. With `transport: graph` there are no hosts to compare: another `mailbox`, a new or another
 `canaryMailbox`, or a switch of the `transport` is checked instead. The [S/MIME signing](#smime-signing) connection is checked again when the update names another
 one, switches signing on, changes `address` or the SMTP relay, switches to `conversation` mode, or switches send-out

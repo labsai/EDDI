@@ -553,6 +553,32 @@ class EmailChannelSupportTest {
         }
 
         @Test
+        @DisplayName("where not-allowlisted mail is held for review, the allowlist keeps nobody from asking for a send")
+        void reviewedAllowlistIsNoGate() throws Exception {
+            denyEveryConnection();
+            var guest = role("guest", "dave@contoso.com");
+            var dropped = withPlatformConfig(reach(List.of(guest, role("staff", "alice@contoso.com"))), "senderAllowlist",
+                    "alice@contoso.com");
+            var reviewed = heldForReview(withPlatformConfig(reach(List.of(guest, role("staff", "alice@contoso.com"))), "senderAllowlist",
+                    "alice@contoso.com"));
+            var wider = heldForReview(withPlatformConfig(reach(List.of(guest, role("staff", "alice@contoso.com", "carol@contoso.com"))),
+                    "senderAllowlist", "alice@contoso.com"));
+
+            // A reviewer can release anyone's held mail, which then runs under its role.
+            assertNeedsUse(wider, reviewed);
+            var wideRole = withPlatformConfig(reach(List.of(role("staff", "*@contoso.com"))), "senderAllowlist", "alice@contoso.com");
+            assertNeedsUse(heldForReview(wideRole), withPlatformConfig(reach(List.of(role("staff", "*@contoso.com"))), "senderAllowlist",
+                    "alice@contoso.com"));
+            // Switching it on lets nobody new in while only listed senders may send.
+            assertDoesNotThrow(() -> support.validateAgainstDeployment(reviewed, "int-1", dropped));
+        }
+
+        private ChannelIntegrationConfiguration heldForReview(ChannelIntegrationConfiguration config) {
+            config.getEmailControl().setOnRefused(new EmailControl.OnRefused(EmailControl.OnRefused.REVIEW, null, null));
+            return config;
+        }
+
+        @Test
         @DisplayName("with send-out on, edits that add nobody who can ask for a send need no USE")
         void narrowerSendOutNeedsNoUse() throws Exception {
             var access = denyEveryConnection();

@@ -13,6 +13,7 @@ import ai.labs.eddi.configs.channels.model.EmailSenderLists;
 import ai.labs.eddi.engine.security.TurnToolCeiling;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
@@ -23,6 +24,7 @@ import java.util.Set;
  * role the sender resolves to (first match), that role's targets and tools, and
  * the send-out target's {@code allowedSenders}. Comparing the configured lists
  * would miss that removing or moving an earlier role assigns its senders anew.
+ * A sender a reviewer could let in counts as let in.
  */
 final class SendOutReach {
 
@@ -38,6 +40,9 @@ final class SendOutReach {
     static boolean widened(ChannelIntegrationConfiguration now, ChannelIntegrationConfiguration was) {
         EmailChannelSettings settings = EmailChannelSettings.from(now);
         EmailChannelSettings before = EmailChannelSettings.from(was);
+        if (inputs(now, settings).equals(inputs(was, before))) {
+            return false; // nothing that decides who may send was touched
+        }
         Set<String> senders = new LinkedHashSet<>();
         addProbes(senders, now, settings);
         addProbes(senders, was, before);
@@ -51,10 +56,20 @@ final class SendOutReach {
         return false;
     }
 
+    /** Everything {@link #maySend} reads of a configuration. */
+    private static List<Object> inputs(ChannelIntegrationConfiguration configuration, EmailChannelSettings settings) {
+        EmailControl control = configuration.getEmailControl();
+        return Arrays.asList(settings.senderAllowlist(), settings.senderBlocklist(), settings.reviewsNotAllowlisted(),
+                control == null ? null : control.getSenderRoles(), control == null ? null : control.getRolePolicies(),
+                sendOutTargets(configuration).stream().map(t -> Arrays.asList(t.getTargetId(), t.getName(), t.getAllowedSenders())).toList());
+    }
+
     private static boolean maySend(ChannelIntegrationConfiguration configuration, EmailChannelSettings settings, String agentId,
                                    String sender) {
-        if (SenderPatterns.matchesAny(sender, settings.senderBlocklist())
-                || !settings.senderAllowlist().isEmpty() && !SenderPatterns.matchesAny(sender, settings.senderAllowlist())) {
+        // Where not-allowlisted mail is held for review, the allowlist is no gate: a
+        // reviewer can release such a mail, and it runs under its sender's role.
+        if (SenderPatterns.matchesAny(sender, settings.senderBlocklist()) || !settings.reviewsNotAllowlisted()
+                && !settings.senderAllowlist().isEmpty() && !SenderPatterns.matchesAny(sender, settings.senderAllowlist())) {
             return false;
         }
         var role = EmailSenderRoleResolver.resolve(configuration.getEmailControl(), sender, true, 0);
