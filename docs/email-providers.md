@@ -161,9 +161,12 @@ cannot.
 - A delta token Graph no longer accepts restarts the delta from the cursor's first poll time. Microsoft documents a
   reset as `410 Gone`, and an expired token as "a 40X-series error" with a code such as `syncStateNotFound`
   [[M18]](#sources); EDDI treats `410`, those codes and any `400` on a stored link as a reset; the message ledger keeps mail from running twice for
-  as long as it remembers it (`eddi.email.ledger-retention`). Mail older than that which could not be moved out of the
-  folder is then processed again
-  (`eddi_email_poll_cursor_resets_total`).
+  as long as it remembers it (`eddi.email.ledger-retention`). Each such reset counts in
+  `eddi_email_poll_cursor_resets_total`.
+- A delta that is listed from its start (a new or restarted one) never reaches further back than the ledger remembers:
+  `eddi.email.ledger-retention` minus one day (at least an hour, never more than the retention). Older mail still in
+  the folder, whether it could not be moved or was never processed because polling stopped that long, is **not
+  processed**; a WARN names the integration and both times. Look through the folder after such a pause.
 - Microsoft caps a filtered message delta at 5,000 messages [[M12]](#sources) and does not say whether that is per
   request round or for the life of the delta token. EDDI therefore starts a new delta once 2,500 messages were
   listed and it has caught up, 1,000 of them new or a day after it caught up, reaching back seven days before the last poll that had read everything (less when

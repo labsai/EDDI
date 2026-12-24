@@ -21,6 +21,16 @@
 - **A long-running Graph mailbox cannot go silent at Microsoft's 5,000-message cap.** The delta is renewed after
   2,500 listed messages, once 1,000 of them are new or a day has passed (an hour when 5,000 came at once): mail that could not be moved is listed again. The cap's exact meaning is undocumented and was not tested against a real tenant.
 - **S/MIME:** a save warns `email.smime-no-certificate` only when `sign: true` was set explicitly.
+- **Widening send-out by sender (review):** a new sender, domain or wildcard in a send-out role, a sender moved into
+  one, an earlier role removed or reordered, and a sender list, `allowedSenders` or role `targets`/`tools` change that
+  lets another sender ask for a send now need USE (`SendOutReach`). This includes a reviewer's *allow sender*.
+- **Graph cursor (review):** the new counters travel inside the `settled` field, so a worker from before them reads the
+  cursor and continues its link instead of starting a new delta from a day back.
+- **Old mail after a long pause (review):** a delta listed from its start reaches back only as far as the ledger
+  remembers, and never further than `eddi.email.ledger-retention`. Older mail is left in the folder, with a WARN.
+- **Retry-After (review)** counts from the failure, not from the start of the attempt.
+- **Known limit:** a build of `main` with send-out but without `UNKNOWN` reads such a send as not sent and drops the
+  reply correlation. No release has send-out; the guide says to upgrade every node.
 - **Log text:** a restarted Graph delta is no longer explained with IMAP's UIDVALIDITY.
 
 ### Design decisions

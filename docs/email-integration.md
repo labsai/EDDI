@@ -235,7 +235,11 @@ An update checks USE access on the mail `connection` again when it names another
 OAuth login opens the mailbox `address` names, and replies are sent as it), or another IMAP or SMTP host or port (adding
 or removing `smtpHost` included), another `folder` or `processedAction`, when it switches from `trigger` to
 `conversation` mode, or when it switches send-out on or changes it while it is on (fewer recipients or a lower
-`maxPerDay` excepted), or lets another agent (`sendOutTarget`) or another role (`sendOut`) send. This holds for every auth
+`maxPerDay` excepted), or lets another agent (`sendOutTarget`) or another role (`sendOut`) send, or, with send-out on,
+lets a sender ask for a send who could not before. That last one is judged by what the sender's mail would meet: the
+sender lists, the role it resolves to (first match, so removing or moving an earlier role counts), the role's `targets`
+and `tools`, and the target's `allowedSenders`. So adding such a sender to the `senderAllowlist` needs USE too, also
+when a reviewer does it with a held mail's *allow sender*. This holds for every auth
 type, `BASIC` included. With `transport: graph` there are no hosts to compare: another `mailbox`, a new or another
 `canaryMailbox`, or a switch of the `transport` is checked instead. The [S/MIME signing](#smime-signing) connection is checked again when the update names another
 one, switches signing on, changes `address` or the SMTP relay, switches to `conversation` mode, or switches send-out
@@ -1768,6 +1772,11 @@ build finish: it is done once the validity check above returns all six with `tru
 (`pg_stat_progress_create_index` shows a build in progress). On a rollback, wait for a running build to finish first.
 Or build the indexes ahead of the upgrade with the statements above, which leaves nothing to build in the background
 once that check passes.
+
+**Mixed builds of `main`.** A node with send-out but without the `UNKNOWN` outcome reads a send whose outcome is not
+known as not sent: asked about the same call it answers `NOT_SENT` (it does not send again), and it treats the
+recipient's answer as ordinary mail. Upgrade every node, and do not ask for such a send again before you have checked
+whether it arrived.
 
 **Rolling back after a send-out.** A release without send-out cannot read a ledger row of kind `SENDOUT`, so enable
 send-out only once every node is upgraded. After a rollback, and until those rows leave by

@@ -13,16 +13,21 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 
 /**
  * The position of a Graph mail poll, as {@link MailboxCursor#position()}:
- * {@code g1|<mailbox>|<folderId>|<floor>|<settled>|<link>|<listed>}, each part
- * percent-encoded.
+ * {@code g1|<mailbox>|<folderId>|<floor>|<settled>|<link>}, mailbox, folder and
+ * link percent-encoded. The counters below travel as one more entry of
+ * {@code settled}, {@code ~<listed>.<renewedAt>.<caughtUp>.<endedAt>}, which
+ * matches no message key: a worker from before them reads the cursor and goes
+ * on with the same link instead of starting over.
  * <ul>
  * <li>{@code mailbox} and {@code folderId} bind the cursor to what it was
  * written for: a cursor of another mailbox or folder is never continued.</li>
@@ -40,7 +45,7 @@ import java.util.Set;
  * the page is settled.</li>
  * <li>{@code listed} is how many entries this chain has returned: Microsoft
  * caps a filtered delta at 5,000 messages, so a chain is replaced well before
- * that ({@link #renewed}). A cursor written before this part existed counts as
+ * that ({@link #renewed}). A cursor written before this count existed counts as
  * {@link #RENEW_AFTER}, because nobody counted.</li>
  * <li>{@code renewedAt}, for a chain that replaced another, is when it caught
  * up, and until then when it started (epoch seconds; 0: it replaced none).
@@ -58,6 +63,7 @@ record GraphCursor(String mailbox, String folderId, long floor, Set<String> sett
         long renewedAt, int caughtUp, long endedAt) {
 
     static final String VERSION = "g1";
+    private static final String COUNTERS = "~";
     /** Microsoft: a delta with a filter "returns only up to 5,000 messages". */
     static final int CHAIN_CAP = 5_000;
     /** Entries after which a chain that has caught up is replaced by a new one. */
@@ -114,6 +120,11 @@ record GraphCursor(String mailbox, String folderId, long floor, Set<String> sett
         return new GraphCursor(mailbox, folderId, newFloor, Set.of(), null, 0, now.getEpochSecond(), -1, 0);
     }
 
+    /** This cursor with a later start of its chain. */
+    GraphCursor floored(long newFloor) {
+        return new GraphCursor(mailbox, folderId, newFloor, settled, link, listed, renewedAt, caughtUp, endedAt);
+    }
+
     /** The same chain from its start, after Graph stopped accepting its link. */
     GraphCursor restarted() {
         return new GraphCursor(mailbox, folderId, floor, Set.of(), null, 0, renewedAt, -1, 0);
@@ -154,8 +165,9 @@ record GraphCursor(String mailbox, String folderId, long floor, Set<String> sett
     }
 
     private String position(Set<String> keys) {
-        return String.join("|", VERSION, enc(mailbox), enc(folderId), Long.toString(floor), String.join(",", keys), enc(link),
-                Integer.toString(listed), Long.toString(renewedAt), Integer.toString(caughtUp), Long.toString(endedAt));
+        List<String> entries = new ArrayList<>(keys);
+        entries.add(COUNTERS + listed + "." + renewedAt + "." + caughtUp + "." + endedAt);
+        return String.join("|", VERSION, enc(mailbox), enc(folderId), Long.toString(floor), String.join(",", entries), enc(link));
     }
 
     /** Reads a cursor this transport wrote; empty for anything else. */
@@ -164,7 +176,7 @@ record GraphCursor(String mailbox, String folderId, long floor, Set<String> sett
             return Optional.empty();
         }
         String[] parts = cursor.position().split("\\|", -1);
-        if (parts.length < 6 || parts.length > 10 || !VERSION.equals(parts[0])) {
+        if (parts.length != 6 || !VERSION.equals(parts[0])) {
             return Optional.empty();
         }
         try {
@@ -178,10 +190,18 @@ record GraphCursor(String mailbox, String folderId, long floor, Set<String> sett
                 keys.addAll(Arrays.asList(parts[4].split(",")));
             }
             String link = dec(parts[5]);
-            int listed = parts.length >= 7 ? Integer.parseInt(parts[6]) : link == null ? 0 : RENEW_AFTER;
-            return Optional.of(new GraphCursor(mailbox, folderId, Long.parseLong(parts[3]), keys, link, listed,
-                    parts.length >= 8 ? Long.parseLong(parts[7]) : 0, parts.length >= 9 ? Integer.parseInt(parts[8]) : -1,
-                    parts.length == 10 ? Long.parseLong(parts[9]) : 0));
+            long floor = Long.parseLong(parts[3]);
+            Optional<String> counters = keys.stream().filter(k -> k.startsWith(COUNTERS)).findFirst();
+            if (counters.isEmpty()) {
+                return Optional.of(new GraphCursor(mailbox, folderId, floor, keys, link, link == null ? 0 : RENEW_AFTER, 0, -1, 0));
+            }
+            keys.remove(counters.get());
+            String[] counts = counters.get().substring(COUNTERS.length()).split("\\.", -1);
+            if (counts.length != 4) {
+                return Optional.empty();
+            }
+            return Optional.of(new GraphCursor(mailbox, folderId, floor, keys, link, Integer.parseInt(counts[0]),
+                    Long.parseLong(counts[1]), Integer.parseInt(counts[2]), Long.parseLong(counts[3])));
         } catch (IllegalArgumentException e) {
             return Optional.empty();
         }

@@ -327,12 +327,46 @@ class GraphMailTransportTest {
 
         @Test
         void aCursorWithoutACountIsReplacedOnceItCaughtUp() throws Exception {
-            String position = chain(7).toMailboxCursor().position();
-            MailboxCursor old = new MailboxCursor(EmailChannelSettings.TRANSPORT_GRAPH,
-                    String.join("|", List.of(position.split("\\|", -1)).subList(0, 6)));
+            String[] parts = chain(7).toMailboxCursor().position().split("\\|", -1);
+            parts[4] = "";
+            MailboxCursor old = new MailboxCursor(EmailChannelSettings.TRANSPORT_GRAPH, String.join("|", parts));
             GraphCursor parsed = GraphCursor.parse(old).orElseThrow();
             assertEquals(GraphCursor.RENEW_AFTER, parsed.listed());
             assertEquals(NOW.minus(GraphMailTransport.RENEWAL_OVERLAP).getEpochSecond(), caughtUp(parsed, Map.of()).floor());
+        }
+
+        @Test
+        void anOlderWorkerCanStillContinueTheCursor() throws Exception {
+            // Before the counters it read exactly six parts, and only compared the settled
+            // entries with message keys.
+            GraphCursor cursor = chain(0).renewed(chain(0).floor(), NOW).at(BASE + "/delta?$deltatoken=d1", Set.of(GraphCursor.key("a")))
+                    .counting(3000).atEnd(NOW);
+            String position = cursor.toMailboxCursor().position();
+            assertEquals(6, position.split("\\|", -1).length, position);
+            assertEquals(cursor, GraphCursor.parse(cursor.toMailboxCursor()).orElseThrow());
+        }
+
+        private GraphCursor listedFrom(GraphCursor cursor) throws Exception {
+            when(graph.getJson(any(), startsWith("/users/support%40example.com/mailFolders/AAMkAGInbox%3D%3D/messages/delta?")))
+                    .thenReturn(page(null, BASE + "/delta?$deltatoken=d2"));
+            Batch batch = open().messagesAfter(cursor.toMailboxCursor(), 100);
+            return GraphCursor.parse(batch.end()).orElseThrow();
+        }
+
+        @Test
+        void aChainThatStartsAfterALongPauseDoesNotReachBeyondTheLedger() throws Exception {
+            GraphCursor old = GraphCursor.start("support@example.com", FOLDER, NOW.minus(40, ChronoUnit.DAYS));
+            assertEquals(NOW.minus(29, ChronoUnit.DAYS).getEpochSecond(), listedFrom(old).floor());
+            ArgumentCaptor<String> request = ArgumentCaptor.forClass(String.class);
+            verify(graph, atLeastOnce()).getJson(any(), request.capture());
+            assertTrue(request.getAllValues().getLast().contains("receivedDateTime%20ge%202026-11-04T10%3A00%3A00Z"),
+                    request.getAllValues().getLast());
+        }
+
+        @Test
+        void theReplayWindowNeverExceedsTheRetention() throws Exception {
+            transport.ledgerRetention = Duration.ofMinutes(30);
+            assertEquals(NOW.minus(30, ChronoUnit.MINUTES).getEpochSecond(), caughtUp(chain(GraphCursor.CHAIN_CAP), Map.of()).floor());
         }
 
         @Test
@@ -359,19 +393,19 @@ class GraphMailTransportTest {
         @Test
         void anExpiredTokenRestartsFromTheFloorWithAReset() throws Exception {
             MailboxSession session = open();
-            Instant floor = Instant.parse("2026-11-01T00:00:00Z");
+            Instant floor = Instant.parse("2026-11-10T00:00:00Z");
             MailboxCursor stale = GraphCursor.start("support@example.com", FOLDER, floor).at(BASE + "/delta?$deltatoken=old", Set.of())
                     .toMailboxCursor();
             when(graph.getJson(any(), eq(BASE + "/delta?$deltatoken=old")))
                     .thenThrow(new GraphException(GraphException.Kind.CURSOR_INVALID, 410, null, null, "gone", null));
             when(graph.getJson(any(), startsWith("/users/support%40example.com/mailFolders/AAMkAGInbox%3D%3D/messages/delta?")))
-                    .thenReturn(page(null, BASE + "/delta?$deltatoken=new", item("x", "2026-11-02T00:00:00Z")));
+                    .thenReturn(page(null, BASE + "/delta?$deltatoken=new", item("x", "2026-11-11T00:00:00Z")));
             Batch batch = session.messagesAfter(stale, 100);
             assertTrue(batch.cursorReset());
             assertEquals(1, batch.entries().size());
             ArgumentCaptor<String> request = ArgumentCaptor.forClass(String.class);
             verify(graph, atLeastOnce()).getJson(any(), request.capture());
-            assertTrue(request.getAllValues().getLast().contains("2026-11-01T00%3A00%3A00Z"), request.getAllValues().getLast());
+            assertTrue(request.getAllValues().getLast().contains("2026-11-10T00%3A00%3A00Z"), request.getAllValues().getLast());
         }
 
         @Test

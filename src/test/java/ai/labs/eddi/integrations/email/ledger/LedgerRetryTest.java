@@ -21,7 +21,6 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -102,11 +101,12 @@ class LedgerRetryTest {
         @Test
         @DisplayName("a provider's longer Retry-After replaces the backoff, a shorter one does not, and an hour is the most")
         void retryAfter() {
-            var retry = new LedgerRetry(ledger, 6, Duration.ofMinutes(1));
             for (Duration[] c : new Duration[][]{{Duration.ofSeconds(90), Duration.ofSeconds(90)}, {Duration.ofSeconds(5), Duration.ofMinutes(1)},
                     {Duration.ofHours(3), LedgerRetry.MAX_BACKOFF}, {null, Duration.ofMinutes(1)}}) {
-                retry.deferOrFail(row(1), "OTHER: throttled", false, c[0], NOW, () -> calls.add("fail"), () -> calls.add("retry"));
-                verify(ledger, atLeastOnce()).reschedule("row-1", "claim-1", NOW.plus(c[1]), "OTHER: throttled", NOW);
+                IEmailMessageLedger fresh = mock(IEmailMessageLedger.class);
+                new LedgerRetry(fresh, 6, Duration.ofMinutes(1)).deferOrFail(row(1), "OTHER: throttled", false, c[0], NOW,
+                        () -> calls.add("fail"), () -> calls.add("retry"));
+                verify(fresh).reschedule("row-1", "claim-1", NOW.plus(c[1]), "OTHER: throttled", NOW);
             }
         }
 

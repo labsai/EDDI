@@ -463,6 +463,9 @@ public class GraphMailTransport implements MailTransport {
             MailboxCursor start = reset ? from.toMailboxCursor() : asked;
             MailboxCursor end = start;
             for (int page = 0; page < MAX_PAGES_PER_LISTING && entries.size() < max; page++) {
+                if (position.link() == null) {
+                    position = withinLedger(position);
+                }
                 String request = position.link() != null ? position.link() : initialRequest(position);
                 Instant asOf = clock.get();
                 JsonNode body;
@@ -544,12 +547,30 @@ public class GraphMailTransport implements MailTransport {
             return chain.renewed(floor, asOf);
         }
 
+        /**
+         * The floor of a chain that is about to be listed from its start, raised to
+         * what the ledger still knows: a renewal or a reset may run long after the
+         * floor was chosen, and a message the ledger forgot would run again. Older mail
+         * stays in the folder, unprocessed.
+         */
+        private GraphCursor withinLedger(GraphCursor chain) {
+            Instant oldest = clock.get().minus(known()).truncatedTo(ChronoUnit.SECONDS);
+            if (chain.floor() >= oldest.getEpochSecond()) {
+                return chain;
+            }
+            LOGGER.warnf("Email integration %s: not listing mail received before %s (the delta started at %s): the ledger may have "
+                    + "forgotten it, and it could run twice. Such mail still in the folder is not processed", sanitize(integrationId), oldest,
+                    Instant.ofEpochSecond(chain.floor()));
+            return chain.floored(oldest.getEpochSecond());
+        }
+
         /** How long the ledger surely still knows a processed message. */
         private Duration known() {
             // Zero or negative means the default, as for the ledger itself.
             Duration retention = ledgerRetention == null || !ledgerRetention.isPositive() ? Duration.ofDays(30) : ledgerRetention;
             Duration known = retention.minusDays(1);
-            return known.compareTo(Duration.ofHours(1)) < 0 ? Duration.ofHours(1) : known;
+            known = known.compareTo(Duration.ofHours(1)) < 0 ? Duration.ofHours(1) : known;
+            return known.compareTo(retention) > 0 ? retention : known;
         }
 
         private String initialRequest(GraphCursor position) {

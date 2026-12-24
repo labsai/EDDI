@@ -194,7 +194,8 @@ public class EmailChannelSupport {
         // checked first, with the one answer a missing and a forbidden connection
         // share, so no later error describes a connection this caller may not use.
         if (before != null && sendOutWidened(configuration, previous)) {
-            // Another agent or role may send as the mailbox: a new use of its connections.
+            // Another agent, role or sender may send as the mailbox: a new use of its
+            // connections.
             before = null;
         }
         String loginRefusal = mailLoginKept(settings, before) ? null : useRefusal("platformConfig.connection", settings.connection());
@@ -436,12 +437,13 @@ public class EmailChannelSupport {
     }
 
     /**
-     * Whether, with send-out on, {@code now} lets an agent or a sender role send
-     * mail that {@code was} did not.
+     * Whether, with send-out on, {@code now} lets an agent, a sender role or a
+     * sender send mail that {@code was} did not.
      */
     private static boolean sendOutWidened(ChannelIntegrationConfiguration now, ChannelIntegrationConfiguration was) {
         return EmailSendOut.of(now.getEmailControl()).enabled()
-                && (!sendOutAgents(was).containsAll(sendOutAgents(now)) || !sendOutRoles(was).containsAll(sendOutRoles(now)));
+                && (!sendOutAgents(was).containsAll(sendOutAgents(now)) || !sendOutRoles(was).containsAll(sendOutRoles(now))
+                        || SendOutReach.widened(now, was));
     }
 
     private static Set<String> sendOutAgents(ChannelIntegrationConfiguration configuration) {
