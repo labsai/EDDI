@@ -691,6 +691,18 @@ class DocumentModalityBridgeTest {
         assertEquals(TextContent.from("Now."), ((UserMessage) sent.getValue().messages().get(1)).contents().get(0));
     }
 
+    @Test
+    @DisplayName("a longer configured prompt raises the estimate the turn budget is checked against")
+    void longPromptsAreEstimated() {
+        // 200,000 characters: about 50,000 tokens, $0.05 at $1 per million.
+        var longPrompt = new Bridge(prompted("x".repeat(200_000), null), null, 0.04);
+
+        assertNotNull(part(bridge(gate), memory(OWNER_CONV, OWNER_USER), new Bridge(VISION, null, 0.04), true).describe(figure("i-1"), LOADER)
+                .text());
+        assertNotNull(part(bridge(gate), memory(OWNER_CONV, OWNER_USER), longPrompt, true).describe(figure("i-2"), LOADER).refusal());
+        assertEquals(1, describeCalls.get());
+    }
+
     private static Bridge.Model prompted(String instructions, String request) {
         return new Bridge.Model(VISION.type(), VISION.parameters(), 1.0, 1.0, 300, null, instructions, request);
     }

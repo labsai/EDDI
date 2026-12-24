@@ -84,6 +84,26 @@ class DocumentSettingsDefaultsTest {
         assertEquals(0, new BigDecimal("5").compareTo(DocumentBounds.current().boundFor("library.maxCardsRecalled").orElseThrow()));
     }
 
+    @Test
+    @DisplayName("bridge.audio.default-model-name: a ${vars:…} reference is kept, another expression is expanded, whisper-1 without a value")
+    void bridgeAudioDefaultModel() {
+        assertEquals("whisper-1", new DocumentSettings().bridgeAudioDefaultModel());
+        try {
+            System.setProperty(DocumentSettings.BRIDGE_AUDIO_DEFAULT_MODEL, "${vars:transcription-model}");
+            assertEquals("${vars:transcription-model}", new DocumentSettings().bridgeAudioDefaultModel());
+
+            System.setProperty("test.transcription.model", "gpt-4o-transcribe");
+            System.setProperty(DocumentSettings.BRIDGE_AUDIO_DEFAULT_MODEL, "${test.transcription.model}");
+            assertEquals("gpt-4o-transcribe", new DocumentSettings().bridgeAudioDefaultModel());
+
+            System.setProperty(DocumentSettings.BRIDGE_AUDIO_DEFAULT_MODEL, "${test.unset.model:whisper-2}");
+            assertEquals("whisper-2", new DocumentSettings().bridgeAudioDefaultModel());
+        } finally {
+            System.clearProperty(DocumentSettings.BRIDGE_AUDIO_DEFAULT_MODEL);
+            System.clearProperty("test.transcription.model");
+        }
+    }
+
     // --- WP-5a.4 ---
 
     @Test
