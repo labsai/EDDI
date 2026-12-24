@@ -743,6 +743,24 @@ public interface LibraryStoreContract {
     }
 
     @Test
+    default void aTeamDocumentIsFoundByItsRefOnlyWhileATeamHasIt() throws Exception {
+        String root = upload(ORIGIN, "for the team").storageRef();
+        assertTrue(store().teamDocument(root).isEmpty(), "a conversation's upload");
+        promote(root, "handbook");
+        assertTrue(store().teamDocument(root).isEmpty(), "a personal library's document");
+
+        store().moveOwner(root, LIB_KEY, new OwnerRef(OwnerScope.TEAM, LIB_TEAM_KEY, null));
+
+        LibraryEntry found = store().teamDocument(root).orElseThrow();
+        assertEquals(root, found.storageRef());
+        assertEquals(LIB_TEAM_KEY, found.ownerKey());
+        assertEquals(LIB_USER, found.contributedBy());
+
+        assertTrue(store().deleteLibraryDocument(LIB_TEAM_KEY, root));
+        assertTrue(store().teamDocument(root).isEmpty(), "deleted");
+    }
+
+    @Test
     default void aTeamAddPromotesIntoTheTeamWithItsContributorAndApproval() throws Exception {
         String root = upload(ORIGIN, "for the team").storageRef();
         String view = textView(root, "u1", "its view", ORIGIN).storageRef();
