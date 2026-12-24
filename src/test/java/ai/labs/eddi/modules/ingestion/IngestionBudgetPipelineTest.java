@@ -1004,6 +1004,24 @@ class IngestionBudgetPipelineTest {
         assertNull(armed.getLast(), "no continuation");
     }
 
+    @Test
+    @DisplayName("a source refused for its size still wakes for a deletion the vector store failed to make")
+    void aRefusedRunKeepsTheRetryOfAFailedDeletion() {
+        list("a", "b");
+        run(source(null, null));
+        embedded.clear();
+        armed.clear();
+        list("a");
+        embeddingStore.withFailingRemoval();
+        IngestionSource refused = source(null, null);
+
+        pipeline().run(KB, oversized(refused), refused, Mode.INGEST, null, IngestionRun.Trigger.SCHEDULED);
+
+        assertEquals(1, counts().waiting(), "the deletion waits for its retry");
+        assertEquals(clock.plus(IngestionPipeline.WORK_RETRY_BACKOFF), armed.getLast(), "and the source is woken for it");
+        assertTrue(embedded.isEmpty());
+    }
+
     // === the tenant's spend event, and the turn of the day ===
 
     @Test

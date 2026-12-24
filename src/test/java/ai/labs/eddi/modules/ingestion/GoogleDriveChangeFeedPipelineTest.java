@@ -398,6 +398,8 @@ class GoogleDriveChangeFeedPipelineTest {
 
         assertEquals(IngestionReport.Outcome.FAILED, report.outcome());
         assertFalse(live("s1"), "its deletion is on the second page");
+        assertEquals(0, report.documentsIngested());
+        assertTrue(embeddingStore.segmentsOf("l1").get(0).text().contains("fourteen"), "the refused run embeds nothing");
         assertEquals(before, cursor().orElseThrow(), "the edit is still to be read by a run that may embed");
 
         run();

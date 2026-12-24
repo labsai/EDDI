@@ -1153,7 +1153,9 @@ from the vector store and forgets its state — for a crawl as much as for uploa
 to be skipped on the theory that its documents come back on the next run; a removed source has no next
 run, so its chunks stayed retrievable with nothing left to list or delete them. The removal is on
 record before the update is stored, so a server that stops in between does not lose it, and a source
-that takes the removed one's place cannot run until it is done. The record alone deletes nothing: a later
+that takes the removed one's place cannot run until it is done. When the state store cannot take that
+record, the update is saved all the same and the removal is made right after it; a server that stops
+between the two leaves the chunks (and an upload source's files) with nothing to retry them. The record alone deletes nothing: a later
 retry first checks that the version after the one the update replaced no longer has the source, and drops
 the record if the update was refused or never stored. A retry leaves the record alone for its first
 minute. A run that was already working for the removed source is stopped. One that started just as the
@@ -2423,10 +2425,14 @@ the vector store first, and it is marked gone after that.
   counts, or until the source is purged and its next complete runs have swept them. Such a node also
   starts a source that replaced a removed one without waiting for the removal, which can then take what
   that run wrote; purge the source's state and run it to get it back. Upgrade every node before removing
-  sources or changing their type.
+  sources or changing their type. A node of an earlier release also still gives up on a queued deletion
+  after `eddi.rag.ingestion.work.max-attempts` attempts; if the source shows documents that failed, use
+  **Retry failed**.
 - **After a rollback**, the deletions recorded with a source wait until the new version runs again.
 - **A store that cannot delete by metadata** keeps the chunks. The run reports it
-  (`replaceUnsupported`) and nothing is retried.
+  (`replaceUnsupported`) and nothing is retried. The removal of a source counts as done there too, so a
+  source that takes its place writes beside the old chunks: remove them in the store by hand, or name a
+  different table or collection.
 
 #### When the embedding provider throttles
 

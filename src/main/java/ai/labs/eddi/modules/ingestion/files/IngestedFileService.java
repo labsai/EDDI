@@ -442,7 +442,8 @@ public class IngestedFileService {
                                 String fileId) {
 
         String sourceKey = IngestionPipeline.stateKey(ragConfigId, source);
-        if (fileStore.find(sourceKey, fileId).isEmpty()) {
+        Optional<IIngestedFileStore.StoredFile> found = fileStore.find(sourceKey, fileId);
+        if (found.isEmpty()) {
             return DeleteOutcome.NOT_FOUND;
         }
 
@@ -467,7 +468,16 @@ public class IngestedFileService {
                 // file was left for the operator to try again with.
                 return DeleteOutcome.REMOVAL_FAILED;
             }
-            fileStore.delete(sourceKey, fileId);
+            // Only the version found above, and only while the claim holds: a delete that
+            // lost its claim at the vector store may have left a successor's chunks, and
+            // that run's file must stay.
+            try {
+                fileStore.deleteVersionUnderClaim(sourceKey, found.get(), claim.get());
+            } catch (IIngestedFileStore.ClaimNotHeldException e) {
+                LOGGER.warnf("The claim on source '%s' was lost while a file was deleted; the file is kept",
+                        LogSanitizer.sanitize(source.getName()));
+                return DeleteOutcome.BUSY;
+            }
             meterRegistry.counter("eddi.ingestion.files.deleted",
                     Tags.of("source", String.valueOf(source.getName()))).increment();
             return vectors == IngestionPipeline.ForgetOutcome.REMOVED

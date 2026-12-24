@@ -43,6 +43,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -64,6 +65,7 @@ class Microsoft365FilesIngestionPipelineTest {
 
     private InMemoryIngestionStateStore stateStore;
     private RecordingEmbeddingStore embeddingStore;
+    private EmbeddingModel model;
     private GraphClient graph;
     private IngestionPipeline pipeline;
 
@@ -73,7 +75,7 @@ class Microsoft365FilesIngestionPipelineTest {
         embeddingStore = new RecordingEmbeddingStore();
         var storeFactory = mock(EmbeddingStoreFactory.class);
         var modelFactory = mock(EmbeddingModelFactory.class);
-        EmbeddingModel model = mock(EmbeddingModel.class);
+        model = mock(EmbeddingModel.class);
         when(storeFactory.getOrCreate(anyString(), any(RagConfiguration.class), any())).thenReturn(embeddingStore);
         when(storeFactory.getOrCreateForIngestion(anyString(), any(RagConfiguration.class), any())).thenReturn(embeddingStore);
         when(modelFactory.getOrCreate(any(RagConfiguration.class), any(EmbeddingInputType.class), any())).thenReturn(model);
@@ -155,8 +157,15 @@ class Microsoft365FilesIngestionPipelineTest {
         IngestionSource source = source();
         source.getMicrosoft365Files().setMaxFiles(1);
 
-        pipeline.run(KB, refused, source, Mode.INGEST);
+        String embeddedBefore = embeddingStore.segmentsOf("i1").get(0).text();
+        clearInvocations(model);
 
+        IngestionReport report = pipeline.run(KB, refused, source, Mode.INGEST);
+
+        assertEquals(IngestionReport.Outcome.FAILED, report.outcome());
+        assertTrue(report.message().contains("in-memory vector store cannot hold"), report.message());
+        verify(model, never()).embedAll(any());
+        assertEquals(embeddedBefore, embeddingStore.segmentsOf("i1").get(0).text());
         assertTrue(tombstoned("i2"));
         assertTrue(embeddingStore.segmentsOf("i2").isEmpty());
         assertTrue(stateStore.cursors(IngestionPipeline.stateKey(KB, source())).getFirst().cursor().contains("token=one"));

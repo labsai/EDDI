@@ -27,6 +27,8 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -220,5 +222,28 @@ class PostgresIngestionStateStoreTest extends PostgresTestBase
         } catch (SQLException e) {
             throw new IllegalStateException("could not set the document owner", e);
         }
+    }
+
+    @Test
+    @DisplayName("a settlement that overlaps the reaping of its run leaves the owed removal in place")
+    void aSettlementOverlappingAReapSettlesNothing() throws Exception {
+        String run = store.startRun("src-settle").orElseThrow();
+        var owed = IIngestionStateStore.OwedRemoval.document("doc-1");
+        assertTrue(store.oweRemovals("src-settle", run, List.of(owed)));
+
+        try (Connection reaper = dataSource.getConnection()) {
+            reaper.setAutoCommit(false);
+            try (PreparedStatement statement = reaper.prepareStatement("UPDATE rag_ingestion_runs SET status = 'FAILED' WHERE run_id = ?")) {
+                statement.setString(1, run);
+                assertEquals(1, statement.executeUpdate());
+            }
+            var settlement = CompletableFuture.runAsync(() -> store.settleOwedRemovals("src-settle", run, List.of(owed)));
+            // Long enough to get as far as it can while the reap is not committed.
+            Thread.sleep(1_000);
+            reaper.commit();
+            settlement.get(30, TimeUnit.SECONDS);
+        }
+
+        assertEquals(List.of(owed), store.owedRemovals("src-settle"));
     }
 }

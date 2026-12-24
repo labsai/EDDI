@@ -704,22 +704,41 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
         if (removals.isEmpty()) {
             return;
         }
-        String sql = """
-                DELETE FROM rag_ingestion_owed_removals
-                 WHERE source_id = ? AND kind = ? AND removal_id = ?
-                   AND EXISTS (SELECT 1 FROM rag_ingestion_runs
-                                WHERE run_id = ? AND source_id = ? AND status = 'RUNNING')
-                """;
-        try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
-            for (OwedRemoval removal : removals) {
-                statement.setString(1, sourceId);
-                statement.setString(2, removal.kind().name());
-                statement.setString(3, removal.id());
-                statement.setString(4, runId);
-                statement.setString(5, sourceId);
-                statement.addBatch();
+        // The run row FOR SHARE, as oweRemovals: without the lock a run reaped while
+        // this waits still reads as RUNNING, and the delete takes the record its
+        // successor has just written again.
+        String fence = "SELECT 1 FROM rag_ingestion_runs WHERE run_id = ? AND source_id = ? AND status = 'RUNNING' FOR SHARE";
+        String delete = "DELETE FROM rag_ingestion_owed_removals WHERE source_id = ? AND kind = ? AND removal_id = ?";
+        try (Connection connection = connection()) {
+            boolean autoCommit = connection.getAutoCommit();
+            connection.setAutoCommit(false);
+            try {
+                try (PreparedStatement statement = connection.prepareStatement(fence)) {
+                    statement.setString(1, runId);
+                    statement.setString(2, sourceId);
+                    try (ResultSet rows = statement.executeQuery()) {
+                        if (!rows.next()) {
+                            connection.rollback();
+                            return;
+                        }
+                    }
+                }
+                try (PreparedStatement statement = connection.prepareStatement(delete)) {
+                    for (OwedRemoval removal : removals) {
+                        statement.setString(1, sourceId);
+                        statement.setString(2, removal.kind().name());
+                        statement.setString(3, removal.id());
+                        statement.addBatch();
+                    }
+                    statement.executeBatch();
+                }
+                connection.commit();
+            } catch (SQLException | RuntimeException e) {
+                connection.rollback();
+                throw e;
+            } finally {
+                connection.setAutoCommit(autoCommit);
             }
-            statement.executeBatch();
         } catch (SQLException e) {
             throw new IngestionStateStoreException("Failed to settle the removals a source owes", e);
         }

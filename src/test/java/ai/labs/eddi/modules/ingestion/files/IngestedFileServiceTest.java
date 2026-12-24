@@ -674,6 +674,30 @@ class IngestedFileServiceTest {
         }
 
         @Test
+        @DisplayName("keeps the file when its claim was lost while the vectors were removed")
+        void keepsTheFileWhenTheClaimWasLost() {
+            var source = source(500, 100_000L, 1_000_000L);
+            var stored = service.upload(KB_ID, source,
+                    List.of(file("notes.txt", 10))).accepted().getFirst();
+            String key = IngestionPipeline.stateKey(KB_ID, source);
+            fileStore.useClaimCheck((sourceKey, claimId) -> stateStore.activeRun(sourceKey)
+                    .map(run -> run.runId().equals(claimId)).orElse(false));
+            when(pipeline.forgetDocument(anyString(), any(), any(), anyString(), anyString())).thenAnswer(invocation -> {
+                // Reaped while the delete ran, and a successor run took the source.
+                stateStore.finishRun(new IIngestionStateStore.IngestionRun(invocation.getArgument(4), key,
+                        IIngestionStateStore.IngestionRun.Status.CANCELLED, null, Instant.now(),
+                        0, 0, 0, 0, 0, 0, 0.0, "reaped"));
+                stateStore.startRun(key);
+                return IngestionPipeline.ForgetOutcome.REMOVED;
+            });
+
+            var outcome = service.delete(KB_ID, new RagConfiguration(), source, stored.fileId());
+
+            assertEquals(IngestedFileService.DeleteOutcome.BUSY, outcome);
+            assertTrue(fileStore.find(key, stored.fileId()).isPresent(), "the successor's run may hold its chunks");
+        }
+
+        @Test
         @DisplayName("releases the claim even when the store fails, so the source is not stuck")
         void releasesTheClaimOnFailure() {
             var source = source(500, 100_000L, 1_000_000L);

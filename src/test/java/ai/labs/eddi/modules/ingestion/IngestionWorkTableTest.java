@@ -542,6 +542,21 @@ class IngestionWorkTableTest {
     private final List<Instant> armed = new ArrayList<>();
     private RagIngestionContinuations continuations = null;
 
+    @Test
+    @DisplayName("a page that fails to queue owes no deletion for a document listed live again after it")
+    void aDeletionSupersededOnTheSamePageIsNotOwed() {
+        list("v1", "a", "b");
+        run();
+        list("v2", "a");
+        drive.deletesBefore.add("a");
+        drive.deletesBefore.add("b");
+        stateStore.enqueueFailure = new IllegalStateException("page failed");
+
+        assertEquals(IngestionReport.Outcome.FAILED, run().outcome());
+
+        assertEquals(List.of(OwedRemoval.document("b")), stateStore.owedRemovals(sourceKey()));
+    }
+
     private void recordContinuations() {
         continuations = new RagIngestionContinuations(mock(IScheduleStore.class)) {
             @Override

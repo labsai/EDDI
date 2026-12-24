@@ -106,6 +106,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -3118,7 +3119,10 @@ public class IngestionPipeline {
             boolean runBudgetStop = collector.budgetExhausted && collector.budgetResumeAfter == null;
             // Only the dollar ceiling: it is the chain's, while a continuation would get a
             // segment budget of its own.
-            if (BUDGET_RUN.equals(collector.costCeiling) && counts.nextAttemptAt() != null && collector.storeRefused == null
+            // A run refused for its size is one too: every continuation of it is refused
+            // the same way, so it can only delete.
+            if ((BUDGET_RUN.equals(collector.costCeiling) || REFUSED_SIZE.equals(collector.costCeiling))
+                    && counts.nextAttemptAt() != null && collector.storeRefused == null
                     && collector.providerRefused == null) {
                 // A budget must not hold back a deletion, and one in its retry backoff has
                 // no other wake-up. The continuation is of the same run chain, so it
@@ -4687,9 +4691,10 @@ public class IngestionPipeline {
         /**
          * Makes this a run that lists and removes and embeds nothing. It takes the path
          * of a spent cost ceiling, met before the first document: pages are read past
-         * it, the drain applies queued deletions only, and no continuation is armed.
-         * Unlike a ceiling it holds for every kind of source, queues no document (the
-         * queue counts towards the size that was refused), and fails the run.
+         * it, the drain applies queued deletions only, and a continuation is armed only
+         * for one that waits for its retry. Unlike a ceiling it holds for every kind of
+         * source, queues no document (the queue counts towards the size that was
+         * refused), and fails the run.
          *
          * @param listing
          *            whether the run lists its source
@@ -5006,9 +5011,13 @@ public class IngestionPipeline {
                 // upsert it was to replace, and a continuation, which lists nothing, would
                 // index the deleted document. Recorded as owed, it is queued again by the
                 // next run, listing or not; else the next listing has to replay it.
-                List<String> deleted = page.stream()
-                        .filter(request -> IngestionWorkQueue.DELETE_TOKEN.equals(request.versionToken()))
-                        .map(WorkRequest::documentId).toList();
+                // Only what the page ends on: a deletion a later request of it replaced is
+                // out of date.
+                Map<String, String> last = new LinkedHashMap<>();
+                page.forEach(request -> last.put(request.documentId(), request.versionToken()));
+                List<String> deleted = last.entrySet().stream()
+                        .filter(entry -> IngestionWorkQueue.DELETE_TOKEN.equals(entry.getValue()))
+                        .map(Map.Entry::getKey).toList();
                 if (!oweDocuments(deleted)) {
                     disarmContinuation();
                 } else {

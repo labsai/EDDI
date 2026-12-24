@@ -576,7 +576,8 @@ public class RagSourceIngestionService {
             IngestionPipeline.ForgetOutcome outcome = pipeline.forgetRun(ragConfigId, ranWith, source, runId);
             boolean removed = outcome == IngestionPipeline.ForgetOutcome.REMOVED;
             if (outcome == IngestionPipeline.ForgetOutcome.FAILED) {
-                boolean shared = history == History.ANOTHER_RUN && replacedBy != null
+                // With no run listed too: a purge erases the run rows and keeps the chunks.
+                boolean shared = replacedBy != null
                         && Objects.equals(KnowledgeBaseStorage.locationKey(ragConfigId, ranWith),
                                 KnowledgeBaseStorage.locationKey(ragConfigId, replacedBy));
                 if (shared) {
@@ -1782,6 +1783,8 @@ public class RagSourceIngestionService {
         pipeline.removeAllVectors(ragConfigId, knowledgeBase);
         // Settles what only the removal above was needed for.
         retryPendingCleanups(ragConfigId);
+        // Every source of an update that was not stored was removed above.
+        dropUnstoredAnnouncements(ragConfigId);
         if (!complete || !stateStore.pendingCleanups(ragConfigId).isEmpty()) {
             throw new IllegalStateException("Not everything knowledge base " + ragConfigId + " ingested could be removed");
         }
@@ -1936,21 +1939,22 @@ public class RagSourceIngestionService {
         }
         String ragConfigId = cleanup.ragConfigId();
         try {
-            int replaced = Integer.parseInt(cleanup.recordId().split(":", 3)[1]);
-            Integer current;
-            try {
-                current = ragStore.getCurrentResourceId(ragConfigId).getVersion();
-            } catch (IResourceStore.ResourceNotFoundException e) {
-                // The knowledge base is gone, and its sources with it.
-                current = null;
-            }
+            int replaced = replacedVersion(cleanup);
+            Integer current = currentVersion(ragConfigId);
             if (current != null && current <= replaced) {
                 // Not stored, or not yet. The source is still there, and only a source of
                 // another kind would have to wait for the record.
                 return false;
             }
+            // Read again, after the version: the listing may be older than the
+            // confirmation. An update confirms before it is stored, so one still
+            // unconfirmed once the version has moved on can no longer be stored.
+            Optional<PendingCleanup> stored = stillRecorded(cleanup);
+            if (stored.isEmpty()) {
+                return false;
+            }
             IngestionSource source = readSource(cleanup);
-            if (cleanup.attempts() == 0 || source == null || current != null && hasStill(ragConfigId, replaced + 1, source)) {
+            if (stored.get().attempts() == 0 || source == null || current != null && hasStill(ragConfigId, replaced + 1, source)) {
                 LOGGER.infof("The update that was to remove a source of knowledge base %s was not stored; its removal is dropped",
                         LogSanitizer.sanitize(ragConfigId));
                 clearPendingCleanup(cleanup);
@@ -1962,6 +1966,42 @@ public class RagSourceIngestionService {
             LOGGER.warnf(e, "Could not tell whether the update that announced the removal %s was stored; it is decided later",
                     LogSanitizer.sanitize(cleanup.cleanupKey()));
             return false;
+        }
+    }
+
+    private static int replacedVersion(PendingCleanup announced) {
+        return Integer.parseInt(announced.recordId().split(":", 3)[1]);
+    }
+
+    /** The current version, or null when the knowledge base is gone. */
+    private Integer currentVersion(String ragConfigId) throws IResourceStore.ResourceStoreException {
+        try {
+            return ragStore.getCurrentResourceId(ragConfigId).getVersion();
+        } catch (IResourceStore.ResourceNotFoundException e) {
+            return null;
+        }
+    }
+
+    /**
+     * Drops the announcements of updates that were not stored. They owe nothing and
+     * would never become due on a knowledge base that no update moves on, and an
+     * erasure waits for every record.
+     */
+    private void dropUnstoredAnnouncements(String ragConfigId) {
+        List<PendingCleanup> announced = stateStore.pendingCleanups(ragConfigId).stream()
+                .filter(RagSourceIngestionService::isAnnounced).toList();
+        if (announced.isEmpty()) {
+            return;
+        }
+        try {
+            Integer current = currentVersion(ragConfigId);
+            for (PendingCleanup cleanup : announced) {
+                if (current != null && current <= replacedVersion(cleanup)) {
+                    clearPendingCleanup(cleanup);
+                }
+            }
+        } catch (IResourceStore.ResourceStoreException e) {
+            throw new IllegalStateException("Could not read knowledge base " + ragConfigId, e);
         }
     }
 
@@ -2622,7 +2662,7 @@ public class RagSourceIngestionService {
         RagConfiguration knowledgeBase = currentKnowledgeBase(ragConfigId).orElse(null);
         IngestionSource now = knowledgeBase == null ? null : knowledgeBase.findSource(sourceIdOf(source));
         if (now == null) {
-            return removeOwed(cleanup, target, pinned, source, files, lease);
+            return removeOwed(cleanup, target, pinned, source, files, lease, true);
         }
         // Against the recorded destination, which the pinned parameters were verified
         // to address.
@@ -2630,7 +2670,8 @@ public class RagSourceIngestionService {
             case DIFFERENT -> {
                 LOGGER.infof("Source %s is part of knowledge base %s again, at another vector location; only the vectors left at "
                         + "the old one are removed", LogSanitizer.sanitize(source.getName()), LogSanitizer.sanitize(ragConfigId));
-                return removeOwed(cleanup, target, pinned, source, now.isUpload() ? List.of() : files, lease);
+                // The account record stays: it is the re-added source's now.
+                return removeOwed(cleanup, target, pinned, source, now.isUpload() ? List.of() : files, lease, false);
             }
             case AMBIGUOUS -> {
                 LOGGER.errorf("Source %s is part of knowledge base %s again, at a vector location that may or may not be the one "
@@ -2649,7 +2690,7 @@ public class RagSourceIngestionService {
                     clearPendingCleanup(cleanup);
                     return null;
                 }
-                return removeOwed(cleanup, target, pinned, source, files, lease);
+                return removeOwed(cleanup, target, pinned, source, files, lease, true);
             }
             default -> throw new IllegalStateException("Unknown destination match");
         }
@@ -2671,7 +2712,8 @@ public class RagSourceIngestionService {
      * @return the record when it is still owed, {@code null} once it is settled
      */
     private PendingCleanup removeOwed(PendingCleanup cleanup, RagConfiguration target, IngestionPipeline.PinnedDestination pinned,
-                                      IngestionSource source, List<StoredFile> files, MaintenanceClaimLease lease) {
+                                      IngestionSource source, List<StoredFile> files, MaintenanceClaimLease lease,
+                                      boolean forgetAccount) {
         String ragConfigId = cleanup.ragConfigId();
         String sourceKey = IngestionPipeline.stateKey(ragConfigId, source);
         if (!lease.held()) {
@@ -2731,6 +2773,11 @@ public class RagSourceIngestionService {
                 lease.claimId());
         if (purged == IIngestionStateStore.PurgeOutcome.CLAIM_LOST) {
             return claimLost(cleanup, pinned, source, sourceKey);
+        }
+        if (forgetAccount) {
+            // As forgetSource does for a removal made at once. Whatever the source's
+            // kind: the record kept of a removed source no longer says.
+            stateStore.purgeSource(IngestionPipeline.accountKey(sourceKey));
         }
         if (!lease.held()) {
             // The state went under the claim; acknowledging the vectors and deleting the

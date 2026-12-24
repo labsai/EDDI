@@ -72,6 +72,8 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
@@ -498,6 +500,26 @@ class RagSourceTypeChangeCleanupTest {
     }
 
     @Test
+    @DisplayName("with no run listed, a failed delete still owes only that run's chunks, not the replacement's")
+    void aFailedDeleteAfterAPurgeStaysRunScoped() {
+        String oldRun = oldRunOutlivesTheSave();
+        runNewType(context -> context.accept(WorkItem.prefetched(document("file-1"), context.partition())));
+        assertTrue(service.purge(KB_ID, newTypeSource()));
+        embeddingStore.beforeRemove = () -> {
+            throw new IllegalStateException("vector store is unwell");
+        };
+
+        service.cleanUpAfterRun(KB_ID, knowledgeBase(oldTypeSource()), oldTypeSource(), oldRun);
+
+        assertEquals(List.of(), recordIds(), "no removal of the whole source key");
+        assertEquals(List.of(OwedRemoval.run(oldRun)), stateStore.owedRemovals(key()));
+        embeddingStore.beforeRemove = () -> {
+        };
+        retry();
+        assertEquals(1, chunks.segmentsOf("file-1").size(), "the replacement's");
+    }
+
+    @Test
     @DisplayName("what a run of a removed source left, and could not be deleted, is owed like any removed source's content")
     void aFailedDeleteOfARemovedSourceIsOwed() throws Exception {
         when(ragStore.read(KB_ID, 2)).thenReturn(emptyKnowledgeBase());
@@ -734,6 +756,49 @@ class RagSourceTypeChangeCleanupTest {
     }
 
     @Test
+    @DisplayName("a sweep that listed a removal before it was confirmed does not drop it once the update is stored")
+    void aStaleListingDoesNotDropAConfirmedRemoval() throws Exception {
+        chunkWrittenBy("run-1", "https://example.com/before");
+        List<Announced> announced = announcedAndStored(emptyKnowledgeBase());
+        // As the sweep listed it: not confirmed yet.
+        doReturn(List.of(announced.getFirst().cleanup())).when(stateStore).listPendingCleanups(anyInt());
+
+        service.retryAllPendingCleanups();
+
+        assertEquals(1, recordIds().size(), "still owed");
+        anHourLater();
+        retry();
+        assertTrue(chunks.segmentsOf("https://example.com/before").isEmpty());
+    }
+
+    @Test
+    @DisplayName("an erasure is not held up by the announcement of an update that was never stored")
+    void anErasureDropsAnAnnouncementNeverStored() throws Exception {
+        chunkWrittenBy("run-1", "https://example.com/before");
+        stored(1, knowledgeBase(oldTypeSource()));
+        assertEquals(1, service.announceRemovals(KB_ID, 1, knowledgeBase(oldTypeSource()), emptyKnowledgeBase()).size());
+        // The server stops here.
+
+        service.eraseContent(KB_ID, knowledgeBase(oldTypeSource()));
+
+        assertEquals(List.of(), recordIds());
+        assertTrue(chunks.segmentsOf("https://example.com/before").isEmpty());
+    }
+
+    @Test
+    @DisplayName("an announced removal forgets which account the removed source read")
+    void anAnnouncedRemovalForgetsTheRecordedAccount() throws Exception {
+        chunkWrittenBy("run-1", "https://example.com/before");
+        stateStore.recordStoreFingerprint(IngestionPipeline.accountKey(key()), "drive-of-alice");
+        List<Announced> announced = announcedAndStored(emptyKnowledgeBase());
+
+        service.discardRemovedSources(KB_ID, knowledgeBase(oldTypeSource()), emptyKnowledgeBase(), announced);
+
+        assertEquals(List.of(), recordIds());
+        assertEquals(Optional.empty(), stateStore.storeFingerprint(IngestionPipeline.accountKey(key())));
+    }
+
+    @Test
     @DisplayName("an announcement that came too late, after another update had replaced the source, deletes nothing")
     void aLateAnnouncementDeletesNothing() throws Exception {
         stored(1, knowledgeBase(oldTypeSource()));
@@ -926,16 +991,19 @@ class RagSourceTypeChangeCleanupTest {
     @Test
     @DisplayName("a run that stalls while it stores a new document and lands after its successor takes its chunks back")
     void aLateFirstPublishOfANewDocumentIsTakenBack() {
+        List<IngestionReport> successor = new ArrayList<>();
         chunks.beforeNextAdd(() -> {
             String stale = stateStore.activeRun(key()).orElseThrow().runId();
             stateStore.finishRun(new IngestionRun(stale, key(), IngestionRun.Status.CANCELLED, null, Instant.now(),
                     0, 0, 0, 0, 0, 0, 0.0, "reaped"));
-            runNewType(context -> context.accept(WorkItem.prefetched(document("file-1"), context.partition())));
+            successor.add(runNewType(context -> context.accept(WorkItem.prefetched(document("file-1"), context.partition()))));
         });
 
         runNewType(context -> context.accept(WorkItem.prefetched(document("file-1"), context.partition())));
 
-        assertEquals(1, chunks.segmentsOf("file-1").size(), "the successor's");
+        assertEquals(1, chunks.segmentsOf("file-1").size());
+        assertEquals(successor.getFirst().runId(), chunks.segmentsOf("file-1").getFirst().metadata()
+                .getString(IngestionPipeline.METADATA_RUN_ID), "the successor's");
     }
 
     private static IResourceStore.IResourceId resourceId(int version) {

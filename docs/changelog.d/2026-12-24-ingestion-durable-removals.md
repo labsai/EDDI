@@ -25,6 +25,19 @@
   a SharePoint library are read on in such a run without moving the cursor, as far as the time budget and the
   day's Drive units allow. Deletions beyond that point are found once the size problem is fixed.
 
+### Review follow-ups and the merge with #1775
+
+- Settling an owed removal locks the run row on PostgreSQL, so a run reaped meanwhile settles nothing.
+- Deleting an uploaded file keeps it when the delete lost its claim at the vector store.
+- A run refused for its size still arms the continuation for a deletion that waits for its retry.
+- A page that fails to queue owes only the deletions that are still its last request for a document.
+- With no run listed (after a purge), a failed late delete owes that run's chunks only, not the source's.
+- A retry reads the announced record again after the knowledge base's version, so a listing older than
+  the confirmation does not drop the removal.
+- With personal knowledge bases (#1775): erasure drops the announcement of an update that was never
+  stored, which would otherwise keep the erasure from completing, and an announced removal forgets the
+  account the source read, as an immediate one does.
+
 ### Storage
 
 `rag_ingestion_documents` has two new fields, `chunk_runs` and `chunk_runs_at` (`chunkRuns` and

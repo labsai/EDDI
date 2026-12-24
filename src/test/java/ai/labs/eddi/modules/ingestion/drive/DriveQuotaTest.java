@@ -95,6 +95,7 @@ class DriveQuotaTest {
             listings++;
         }
 
+        assertTrue(downloads > 0, "downloads are not refused outright");
         assertTrue(listings * DriveQuota.LIST_UNITS >= reserve, "one listing fits: " + listings);
         assertEquals(10_000, downloads * DriveQuota.DOWNLOAD_UNITS + listings * DriveQuota.LIST_UNITS, "the ceiling is still the whole day");
     }
