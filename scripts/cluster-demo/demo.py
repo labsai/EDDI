@@ -240,8 +240,9 @@ class Infra:
            "sh", "-c", "cp /etc/nginx/demo.conf /etc/nginx/nginx.conf && exec nginx -g 'daemon off;'", check=True)
 
     def lb_without(self, i=None):
-        """Routes no new request to node i; without an argument, to all three nodes again."""
-        script = "" if i is None else f"/server {self.node(i)}:/s/;/ down;/"
+        """Routes no new turn to node i; without an argument, to all three nodes again. /mcp is left
+        alone: moving a client to another node would lose its MCP session."""
+        script = "" if i is None else f"/upstream eddi {{/,/}}/s/^\\( *server {self.node(i)}:[^;]*\\);/\\1 down;/"
         sh("docker", "exec", f"{P}-lb", "sh", "-c",
            f"sed '{script}' /etc/nginx/demo.conf > /etc/nginx/nginx.conf && nginx -t && nginx -s reload", check=True)
 
@@ -579,7 +580,9 @@ def s4_rolling(infra, ctx):
             finally:
                 stopping.join()
                 sh("docker", "start", infra.node(i))
-            infra.node_ready(i)
+                ready = infra.node_ready(i)  # here too: a failed step must not hand on a node that is still starting
+            if not ready:
+                raise RuntimeError(f"node {i + 1} was not ready again 240 s after its restart")
             infra.lb_without()
             time.sleep(5)
         time.sleep(5)

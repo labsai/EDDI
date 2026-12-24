@@ -60,7 +60,8 @@ the node log shows `HTTP connect timed out`. Scenario 4 counts such a 408 as a f
 node logs before blaming the cluster.
 
 `/mcp` is routed by client address in `nginx-demo.conf`: an MCP session lives on the node that
-opened it (see [Clustering](../../docs/clustering.md#residual-limitations)).
+opened it (see [Clustering](../../docs/clustering.md#residual-limitations)). For the same reason
+scenario 4 takes a stopping node out of the turn pool only, not out of the `/mcp` pool.
 
 ## Scenarios
 

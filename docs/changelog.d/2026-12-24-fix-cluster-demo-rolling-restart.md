@@ -8,6 +8,8 @@ With the shutdown fix of #1776, scenario 4 of the cluster demo still failed in 2
 
 - [`demo.py`](../../scripts/cluster-demo/demo.py): scenario 4 marks the node `down` in nginx about half a second after its readiness goes down on SIGTERM, inside the 3 s readiness grace, and adds it again once it is ready.
 - The scenario now also sends one turn straight to each stopping node during its grace and requires a 200 (`turns_in_grace`). Before, HTTP closing at SIGTERM showed only when a request happened to hit that moment.
+- Only the turn pool drops the node. The `/mcp` pool keeps it: moving an MCP client to another node would lose its session.
+- A node that is not ready again 240 s after its restart now fails the scenario. The restart is also waited for when a step failed, so the next scenario does not get a node that is still starting.
 
 ### Design decisions
 
