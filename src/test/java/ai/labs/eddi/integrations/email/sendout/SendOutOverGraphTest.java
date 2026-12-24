@@ -119,6 +119,15 @@ class SendOutOverGraphTest {
     }
 
     @Test
+    void anUnexpectedErrorLeavesTheOutcomeUnknown() throws Exception {
+        overGraph();
+        when(graph.send(anyString(), any(), any(), anyList())).thenThrow(new IllegalStateException("bug"));
+        assertTrue(send().contains("UNKNOWN"));
+        assertTrue(send().contains("not sent again"));
+        verify(graph, times(1)).send(anyString(), any(), any(), anyList());
+    }
+
+    @Test
     void aConnectionThatWasNeverMadeSentNothing() throws Exception {
         overGraph();
         when(graph.send(anyString(), any(), any(), anyList()))

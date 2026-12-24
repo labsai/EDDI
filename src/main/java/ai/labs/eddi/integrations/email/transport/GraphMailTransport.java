@@ -430,7 +430,7 @@ public class GraphMailTransport implements MailTransport {
                 long floor = parsed.filter(p -> p.mailbox().equals(settings.graphMailbox()))
                         .map(GraphCursor::floor)
                         .orElse(clock.get().minus(1, ChronoUnit.DAYS).getEpochSecond());
-                current = new GraphCursor(settings.graphMailbox(), folderId, floor, Set.of(), null, 0, 0);
+                current = new GraphCursor(settings.graphMailbox(), folderId, floor, Set.of(), null, 0, 0, -1);
                 reset = true;
             }
             try {
@@ -488,8 +488,11 @@ public class GraphMailTransport implements MailTransport {
                 // may come back in another order, or with other messages, and none is lost.
                 Set<String> done = new LinkedHashSet<>(position.settled());
                 GraphCursor after = position.counting(body.path("value").size()).at(following, Set.of());
-                if (nextLink == null && after.dueForRenewal(asOf)) {
-                    after = renewed(after, asOf);
+                if (nextLink == null) {
+                    after = after.atEnd();
+                    if (after.dueForRenewal(asOf)) {
+                        after = renewed(after, asOf);
+                    }
                 }
                 List<Listed> listed = listed(body).stream().filter(l -> !done.contains(GraphCursor.key(l.id()))).toList();
                 // This page's own link: what a stop inside the page keeps.

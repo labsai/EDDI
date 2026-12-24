@@ -239,17 +239,32 @@ class GraphMailTransportTest {
         }
 
         @Test
-        void aNewChainIsNotReplacedAgainWithinADay() throws Exception {
-            // Mail that cannot be moved is listed again by every new chain.
-            for (int listed : new int[]{GraphCursor.RENEW_AFTER, GraphCursor.CHAIN_CAP}) {
-                GraphCursor hourOld = renewedAt(NOW.minus(1, ChronoUnit.HOURS), listed);
-                assertEquals(listed + 2, caughtUp(hourOld, Map.of()).listed());
-                assertEquals(0, caughtUp(renewedAt(NOW.minus(1, ChronoUnit.DAYS), listed), Map.of()).listed());
-            }
+        void mailThatCannotBeMovedDoesNotRenewTheChainAgainAndAgain() throws Exception {
+            // Every new chain lists it again, so its length alone says nothing.
+            GraphCursor first = caughtUp(renewedAt(NOW.minus(1, ChronoUnit.HOURS), 3000, -1), Map.of());
+            assertEquals(3002, first.listed());
+            assertEquals(3002, first.caughtUp());
+            assertEquals(3999, caughtUp(renewedAt(NOW.minus(1, ChronoUnit.HOURS), 3997, 3002), Map.of()).listed());
+            assertEquals(0, caughtUp(renewedAt(NOW.minus(1, ChronoUnit.DAYS), 3000, 3000), Map.of()).listed());
         }
 
-        private GraphCursor renewedAt(Instant when, int listed) {
-            return chain(0).renewed(chain(0).floor(), when).at(BASE + "/delta?$deltatoken=d1", Set.of()).counting(listed);
+        @Test
+        void aBusyMailboxRenewsItsChainAgainTheSameDay() throws Exception {
+            // Or it would reach Microsoft's cap, and new mail would wait for the next day.
+            Instant hourAgo = NOW.minus(1, ChronoUnit.HOURS);
+            assertEquals(0, caughtUp(renewedAt(hourAgo, GraphCursor.RENEW_AFTER, 100), Map.of()).listed());
+            assertEquals(0, caughtUp(renewedAt(hourAgo, 4000, 3002), Map.of()).listed());
+        }
+
+        @Test
+        void aChainCutShortIsListedAgainAfterAnHour() throws Exception {
+            assertEquals(0, caughtUp(renewedAt(NOW.minus(1, ChronoUnit.HOURS), GraphCursor.CHAIN_CAP, -1), Map.of()).listed());
+            assertEquals(5002, caughtUp(renewedAt(NOW.minus(5, ChronoUnit.MINUTES), GraphCursor.CHAIN_CAP, -1), Map.of()).listed());
+        }
+
+        private GraphCursor renewedAt(Instant when, int listed, int caughtUp) {
+            GraphCursor chain = chain(0).renewed(chain(0).floor(), when).at(BASE + "/delta?$deltatoken=d1", Set.of());
+            return caughtUp < 0 ? chain.counting(listed) : chain.counting(caughtUp).atEnd().counting(listed - caughtUp);
         }
 
         @Test

@@ -176,7 +176,7 @@ public class EmailChannelSupport {
      * same way (the mailbox login for the same address to the same origins, the
      * signing connection for the same address with signing on and through the same
      * relay, the same folder, and neither replies nor send-out newly switched on or
-     * send-out changed) is not checked for USE again, so an editor without USE on
+     * send-out widened) is not checked for USE again, so an editor without USE on
      * it can still change the sender lists or the sender roles, or allow a held
      * mail's sender. A connection the save names anew, or puts to a new use, is
      * checked.
