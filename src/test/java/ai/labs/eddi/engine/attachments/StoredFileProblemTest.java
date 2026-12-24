@@ -61,7 +61,16 @@ class StoredFileProblemTest {
     static Stream<Throwable> refusals() {
         return Stream.of(new AttachmentNotFoundException("x"), new AttachmentAccessDeniedException("x"),
                 new IllegalStateException(new AttachmentAccessDeniedException("x")),
-                new AttachmentTooLargeForMemoryException(9, 5), new AttachmentStoreException("some refusal"));
+                new AttachmentTooLargeForMemoryException(9, 5), new AttachmentStoreException("some refusal"),
+                because(new AttachmentNotFoundException("x"), new NoSuchFileException("blob")),
+                because(new AttachmentAccessDeniedException("x"), new MongoGridFSException("chunk")),
+                because(new AttachmentTooLargeForMemoryException(9, 5), new SQLException("no connection")),
+                wrapping(new AttachmentNotFoundException("x")));
+    }
+
+    /** A refusal stays one, whatever made the store refuse. */
+    private static Throwable because(Throwable refusal, Throwable cause) {
+        return refusal.initCause(cause);
     }
 
     @ParameterizedTest

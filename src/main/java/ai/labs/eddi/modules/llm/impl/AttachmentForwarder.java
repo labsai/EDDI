@@ -1270,9 +1270,7 @@ public class AttachmentForwarder {
         }
         try {
             return new LoadedImage(attachmentStore.load(imageRef, conversationId), null);
-        } catch (IAttachmentStore.AttachmentStoreException | RuntimeException e) {
-            LOGGER.debugf("A stored figure could not be loaded for conversation='%s': %s", LogSanitizer.sanitize(conversationId),
-                    e.getClass().getSimpleName());
+        } catch (IAttachmentStore.AttachmentStoreException e) {
             return null;
         }
     }
