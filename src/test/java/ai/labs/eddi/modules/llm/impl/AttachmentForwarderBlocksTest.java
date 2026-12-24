@@ -221,6 +221,7 @@ class AttachmentForwarderBlocksTest {
             attach(pages("6-6"));
             String sent = unfenced(send(forwarder(), false, true, config(WITH_IMAGES)).getFirst());
             assertTrue(sent.contains("those pages have no extractable text. No other part"), sent);
+            assertFalse(sent.contains("secret-host"), sent);
         }
 
         @Test

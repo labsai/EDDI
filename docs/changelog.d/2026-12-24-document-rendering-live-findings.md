@@ -29,3 +29,11 @@ Live tests on MongoDB and PostgreSQL ran the document tools, the team libraries 
 
 - A bridge call that brings no answer is charged at the estimate that also counts configured image prompts, which arrived from main while the charge moved into the call itself.
 - `DocumentManifestNodesIT` names its two databases with `Named` instead of an unused test parameter.
+
+### After review
+
+- **The time for drawing is counted when the drawing starts.** It was fixed before the file was read, so reading and then drawing could together pass the half of the turn. `RenderTime` now carries the end of that share, and the executor's 2 second grace no longer reaches past it.
+- A description call admitted before a slow cache lookup is waited for only as long as the pass still has.
+- **A call settled after its turn names a user only when the store can say the file still does.** When the owner cannot be read, the team and the tenant pay. The erasure guard does not cover this: it judges a charge by when it is incurred, and a settlement comes after the erasure. A store outage at that moment therefore costs that user's daily counter the call.
+- **One failed write no longer loses a paid description.** A busy lock or a failed database call is tried twice more, 200 ms apart; a file that is gone, refused, damaged or full is not.
+- `docs/configuration-reference.md`: what a rolling upgrade does to page-level render stops, and the exact rule for giving a page up.
