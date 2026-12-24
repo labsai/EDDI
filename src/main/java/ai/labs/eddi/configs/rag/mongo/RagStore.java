@@ -40,6 +40,8 @@ public class RagStore extends AbstractResourceStore<RagConfiguration> implements
 
     private static final String DEFAULT_CHUNK_STRATEGY = "recursive";
 
+    private static final int MAX_HOLD_ATTEMPTS = 5;
+
     @Inject
     public RagStore(IResourceStorageFactory storageFactory, IDocumentBuilder documentBuilder) {
         super(storageFactory, "rags", documentBuilder, RagConfiguration.class);
@@ -91,24 +93,33 @@ public class RagStore extends AbstractResourceStore<RagConfiguration> implements
      * Audience and owner are fixed at creation, here as well as in the REST layer:
      * imports and upgrades reach this store directly, and a knowledge base that
      * lost either would answer people its content is not for.
+     * <p>
+     * The write lands only while the row checked here is unchanged. An erasure on
+     * another node rewrites it without a new version ({@link #holdForErasure}), so
+     * a version check alone would let a stale update put the erased owner back.
      */
     @Override
     public Integer update(String id, Integer version, RagConfiguration content)
             throws ResourceStoreException, ResourceModifiedException, ResourceNotFoundException {
-        RagConfiguration stored = content == null ? null : storedVersion(id, version);
-        if (stored != null && (!KnowledgeBaseAudience.of(stored).equals(KnowledgeBaseAudience.of(content))
-                || !Objects.equals(stored.getOwner(), content.getOwner()))) {
-            throw new IllegalArgumentException("The audience and owner of a knowledge base cannot be changed");
+        var current = content == null ? null : resourceStorage.read(id, version);
+        if (current == null) {
+            // Nothing to write over: the update itself says what is wrong.
+            return super.update(id, version, content);
         }
-        return super.update(id, version, content);
-    }
-
-    /** Null when absent: the update itself then says what is wrong. */
-    private RagConfiguration storedVersion(String id, Integer version) throws ResourceStoreException {
+        validate(content);
         try {
-            return read(id, version);
-        } catch (ResourceNotFoundException e) {
-            return null;
+            RagConfiguration stored = current.getData();
+            if (!KnowledgeBaseAudience.of(stored).equals(KnowledgeBaseAudience.of(content))
+                    || !Objects.equals(stored.getOwner(), content.getOwner())) {
+                throw new IllegalArgumentException("The audience and owner of a knowledge base cannot be changed");
+            }
+            int next = version + 1;
+            if (!resourceStorage.storeHistoryAndUpdateIfUnchanged(resourceStorage.newResource(id, next, content), current)) {
+                throw new ResourceModifiedException("Knowledge base " + id + " changed while it was saved; read it again");
+            }
+            return next;
+        } catch (IOException e) {
+            throw new ResourceStoreException(e.getLocalizedMessage(), e);
         }
     }
 
@@ -139,6 +150,12 @@ public class RagStore extends AbstractResourceStore<RagConfiguration> implements
             for (int version = 1; version < newest; version++) {
                 resourceStorage.store(resourceStorage.newHistoryResourceFor(resourceStorage.newResource(id, version, blank), false));
             }
+            // The newest version is archived blank too: an update that read before the
+            // hold can still archive what it read (MongoDB archives before it decides),
+            // and must find this row there, or have it overwritten.
+            var archive = resourceStorage.newHistoryResourceFor(resourceStorage.newResource(id, newest, blank), false);
+            resourceStorage.store(archive);
+            resourceStorage.replaceHistory(archive);
             // Last, and over the current record: until here it still names its owner,
             // so an erasure that failed part way finds it again.
             resourceStorage.store(resourceStorage.newResource(id, newest, blank));
@@ -149,27 +166,32 @@ public class RagStore extends AbstractResourceStore<RagConfiguration> implements
 
     @Override
     public void holdForErasure(String id, String userId) throws ResourceStoreException {
-        int newest;
-        try {
-            newest = resourceStore.getNewestVersionIncludingDeleted(id);
-        } catch (ResourceNotFoundException e) {
-            return;
+        for (int attempt = 0; attempt < MAX_HOLD_ATTEMPTS; attempt++) {
+            int newest;
+            try {
+                newest = resourceStore.getNewestVersionIncludingDeleted(id);
+            } catch (ResourceNotFoundException e) {
+                return;
+            }
+            if (!resourceStore.hasCurrentVersionOnPrimary(id)) {
+                return;
+            }
+            var current = resourceStorage.read(id, newest);
+            if (current == null) {
+                continue;
+            }
+            try {
+                RagConfiguration held = current.getData();
+                held.setOwner(KnowledgeBaseAudience.beingErased(userId));
+                // Conditional, so that a save landing in between is not rolled back.
+                if (resourceStorage.replaceIfUnchanged(resourceStorage.newResource(id, newest, held), current)) {
+                    return;
+                }
+            } catch (IOException e) {
+                throw new ResourceStoreException(e.getLocalizedMessage(), e);
+            }
         }
-        if (!resourceStore.hasCurrentVersionOnPrimary(id)) {
-            return;
-        }
-        RagConfiguration current;
-        try {
-            current = read(id, newest);
-        } catch (ResourceNotFoundException e) {
-            return;
-        }
-        current.setOwner(KnowledgeBaseAudience.beingErased(userId));
-        try {
-            resourceStorage.store(resourceStorage.newResource(id, newest, current));
-        } catch (IOException e) {
-            throw new ResourceStoreException(e.getLocalizedMessage(), e);
-        }
+        throw new ResourceStoreException("Knowledge base " + id + " kept changing while it was held for an erasure");
     }
 
     private static RagConfiguration blank() {

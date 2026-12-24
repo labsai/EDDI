@@ -32,4 +32,18 @@ class PersonalKnowledgeBaseStoreMongoContainerTest extends MongoTestBase {
     void erasure() throws Exception {
         PersonalKnowledgeBaseStoreChecks.erasure(store);
     }
+
+    @Test
+    @DisplayName("a stale update cannot undo an erasure running on another node")
+    void staleUpdate() throws Exception {
+        PersonalKnowledgeBaseStoreChecks
+                .staleUpdate(new PersonalKnowledgeBaseStoreChecks.Racing(new MongoResourceStorageFactory(getDatabase()), documentBuilder), store);
+    }
+
+    @Test
+    @DisplayName("an erasure does not roll back an update that landed while it read")
+    void holdAfterAnUpdate() throws Exception {
+        PersonalKnowledgeBaseStoreChecks.holdAfterAnUpdate(
+                new PersonalKnowledgeBaseStoreChecks.Racing(new MongoResourceStorageFactory(getDatabase()), documentBuilder), store);
+    }
 }

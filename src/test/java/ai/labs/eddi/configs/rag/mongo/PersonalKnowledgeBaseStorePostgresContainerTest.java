@@ -17,11 +17,15 @@ import org.junit.jupiter.api.Test;
 class PersonalKnowledgeBaseStorePostgresContainerTest extends PostgresTestBase {
 
     private RagStore store;
+    private PostgresResourceStorageFactory factory;
+    private DocumentBuilder documentBuilder;
 
     @BeforeEach
     void setUp() {
         var json = new JsonSerialization(SerializationCustomizer.configureObjectMapper(new ObjectMapper(), false));
-        store = new RagStore(new PostgresResourceStorageFactory(createDataSourceInstance(), json), new DocumentBuilder(json));
+        factory = new PostgresResourceStorageFactory(createDataSourceInstance(), json);
+        documentBuilder = new DocumentBuilder(json);
+        store = new RagStore(factory, documentBuilder);
     }
 
     @Test
@@ -34,5 +38,17 @@ class PersonalKnowledgeBaseStorePostgresContainerTest extends PostgresTestBase {
     @DisplayName("an erasure leaves no version naming the person, and the versions stay readable")
     void erasure() throws Exception {
         PersonalKnowledgeBaseStoreChecks.erasure(store);
+    }
+
+    @Test
+    @DisplayName("a stale update cannot undo an erasure running on another node")
+    void staleUpdate() throws Exception {
+        PersonalKnowledgeBaseStoreChecks.staleUpdate(new PersonalKnowledgeBaseStoreChecks.Racing(factory, documentBuilder), store);
+    }
+
+    @Test
+    @DisplayName("an erasure does not roll back an update that landed while it read")
+    void holdAfterAnUpdate() throws Exception {
+        PersonalKnowledgeBaseStoreChecks.holdAfterAnUpdate(new PersonalKnowledgeBaseStoreChecks.Racing(factory, documentBuilder), store);
     }
 }
