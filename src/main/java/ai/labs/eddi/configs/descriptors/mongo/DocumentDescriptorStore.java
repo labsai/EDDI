@@ -107,10 +107,11 @@ public class DocumentDescriptorStore implements IDocumentDescriptorStore {
 
         requireOwnShape(resourceId, descriptor);
         descriptorStore.rewriteDescriptor(resourceId, version, stored -> withStoredState(descriptor, stored));
+        // Recorded first: the flag has landed, whatever carrying it on does.
+        recorder.record(kind, descriptor.getResource(), null);
         if (descriptor.isDeleted()) {
             flagLaterVersionsDeleted(resourceId, version);
         }
-        recorder.record(kind, descriptor.getResource(), null);
     }
 
     /**

@@ -136,7 +136,19 @@ class DocumentDescriptorAdvanceTest {
                 () -> store.advanceDescriptor(ID, URI.create(TYPE + ID + "?version=3"), ChangeKind.UPDATE));
 
         verify(store, times(IDocumentDescriptorStore.ADVANCE_ATTEMPTS)).updateDescriptor(anyString(), anyInt(), any(), any());
-        verify(store, never()).recordChange(any(), any());
+        // The version is stored all the same, and no later caller knows who wrote it.
+        verify(store).recordChange(URI.create(TYPE + ID + "?version=3"), ChangeKind.UPDATE);
+    }
+
+    /** In-process callers have no response filter to claim the version for them. */
+    @Test
+    void aVersionWithoutADescriptorIsClaimedAndTheMissIsReported() throws Exception {
+        doThrow(new IResourceStore.ResourceNotFoundException("no descriptor")).when(store).getCurrentResourceId(ID);
+        URI written = URI.create(TYPE + ID + "?version=3");
+
+        assertThrows(IResourceStore.ResourceNotFoundException.class, () -> store.advanceDescriptor(ID, written, ChangeKind.UPDATE));
+
+        verify(store).recordChange(written, ChangeKind.UPDATE);
     }
 
     @Test

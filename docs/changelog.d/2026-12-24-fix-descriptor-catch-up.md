@@ -20,7 +20,7 @@ and then answered with `404 Resource not found`, and the new versions could not 
   version overtaken after its store had recorded it got a second one. Every writer now claims the version it wrote, and the
   change log keeps the first claim: the row id of an `UPDATE`, `IMPORT` or `SYNC` is derived from the resource and its
   version (`IConfigChangeStore.appendIfAbsent`, one insert against the primary key, no schema change). A save without a
-  descriptor, or one whose descriptor writers kept moving, now gets its row too.
+  descriptor, or one whose descriptor writers kept moving, now gets its row too, when the save goes through `advanceDescriptor`.
 - **A delete stays a delete.** A save that had read the descriptor before a `DELETE` flagged it could move it afterwards
   with `deleted=false`, and the deleted resource was listed again. The descriptor store keeps a stored deleted flag on
   every descriptor write, and carries a delete on to a version that was moved in while the delete ran.

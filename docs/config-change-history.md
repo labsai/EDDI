@@ -26,7 +26,7 @@ One row per event:
 
 Rows outlive their resource, a permanent delete included. Nothing updates or deletes them.
 
-A resource version has at most one `UPDATE`, `IMPORT` or `SYNC` row, however many parts of EDDI report the write, on any number of replicas: the row's id is derived from the resource and the version.
+A resource version after the first has at most one `UPDATE`, `IMPORT` or `SYNC` row, however many parts of EDDI report the write, on any number of replicas: the row's id is derived from the resource and the version.
 
 ## Reading the history
 

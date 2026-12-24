@@ -215,8 +215,6 @@ public class DocumentDescriptorFilter {
         } catch (IResourceStore.ResourceNotFoundException | IResourceStore.ResourceModifiedException e) {
             log.warnf("Stored %s, but its descriptor could not be moved to that version: %s", sanitize(stored.toString()),
                     sanitize(e.getMessage()));
-            // The version is stored all the same, and no later caller knows who wrote it.
-            documentDescriptorStore.recordChange(stored, ChangeKind.UPDATE);
         }
     }
 

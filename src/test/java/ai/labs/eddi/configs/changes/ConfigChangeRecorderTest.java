@@ -28,6 +28,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 
+import static org.mockito.Mockito.doReturn;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -379,6 +380,46 @@ class ConfigChangeRecorderTest {
                         "alice", ChangeOrigin.API, "manager", null, "Tighter prompt", "cs-7", 2, 1, true),
                 row.getValue());
         assertEquals(1.0, meters.counter("eddi.config.changes.recorded").count());
+    }
+
+    @Test
+    @DisplayName("the writes of one version share a row id, whatever layer or kind reports them")
+    void theWritesOfOneVersionShareARowId() {
+        when(context.current()).thenReturn(byActor("alice"));
+
+        recorder.record(ChangeKind.UPDATE, AGENT_V3, 2);
+        recorder.record(ChangeKind.IMPORT, AGENT_V3, null);
+        recorder.record(ChangeKind.SYNC, AGENT_V3, null);
+
+        ArgumentCaptor<String> ids = ArgumentCaptor.forClass(String.class);
+        verify(store, times(3)).appendIfAbsent(ids.capture(), any());
+        assertEquals(1, ids.getAllValues().stream().distinct().count());
+        assertTrue(ids.getValue().matches("[0-9a-f]{24}"), "a valid ObjectId for MongoDB");
+    }
+
+    @Test
+    @DisplayName("events that are not the write of a later version are always appended")
+    void otherRowsAreAppended() {
+        when(context.current()).thenReturn(byActor("alice"));
+
+        recorder.record(ChangeKind.IMPORT, "ai.labs.agent", "6740832a2b0f614abcaee7a1", 1, null);
+        recorder.record(ChangeKind.RENAME, AGENT_V3, null);
+        recorder.record(ChangeKind.ROLLBACK, AGENT_V3, null);
+
+        verify(store, never()).appendIfAbsent(any(), any());
+        verify(store, times(3)).append(any());
+    }
+
+    @Test
+    @DisplayName("a version that has its row is neither counted again nor a failure")
+    void aSecondClaimIsNotCounted() {
+        when(context.current()).thenReturn(byActor("alice"));
+        doReturn(null).when(store).appendIfAbsent(any(), any());
+
+        recorder.record(ChangeKind.UPDATE, AGENT_V3, 2);
+
+        assertEquals(0.0, meters.counter("eddi.config.changes.recorded").count());
+        assertEquals(0.0, meters.counter("eddi.config.changes.append_failures").count());
     }
 
     @Test

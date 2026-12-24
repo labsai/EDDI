@@ -175,6 +175,11 @@ public interface IDocumentDescriptorStore extends IDescriptorStore<DocumentDescr
      * descriptor is read again and the same decision taken, up to
      * {@link #ADVANCE_ATTEMPTS} times.
      *
+     * <p>
+     * A version whose descriptor is missing, or kept being moved, is claimed too
+     * before the exception is thrown: it is stored all the same, and no later
+     * caller knows who wrote it.
+     *
      * @return whether the descriptor moved to {@code newResource}
      */
     default boolean advanceDescriptor(String resourceId, URI newResource, ChangeKind kind)
@@ -183,40 +188,45 @@ public interface IDocumentDescriptorStore extends IDescriptorStore<DocumentDescr
         if (target == null || target.getVersion() == null || target.getVersion() <= 0) {
             return false;
         }
-        int refused = 0;
-        while (true) {
-            IResourceStore.IResourceId current = getCurrentResourceId(resourceId);
-            if (current == null || current.getVersion() == null) {
-                return false;
-            }
-            DocumentDescriptor descriptor = readDescriptor(resourceId, current.getVersion());
-            Integer described = describedVersion(descriptor);
-            if (described != null && described >= target.getVersion()) {
-                recordChange(newResource, kind);
-                return false;
-            }
-            int next = current.getVersion() + 1;
-            boolean arrives = next >= target.getVersion();
-            if (arrives) {
-                descriptor.setResource(newResource);
-                descriptor.setLastModifiedOn(new Date());
-            } else {
-                // Never back to an earlier version than the descriptor names already.
-                descriptor.setResource(withVersion(newResource, described == null ? next : Math.max(next, described)));
-            }
-            // Carrying the descriptor forward carries its ownership; rebuilding lets one
-            // written before the access index existed acquire it.
-            DescriptorAccess.rebuildIndex(descriptor);
-            try {
-                updateDescriptor(resourceId, current.getVersion(), descriptor, arrives ? kind : ChangeKind.NONE);
+        try {
+            int refused = 0;
+            while (true) {
+                IResourceStore.IResourceId current = getCurrentResourceId(resourceId);
+                if (current == null || current.getVersion() == null) {
+                    return false;
+                }
+                DocumentDescriptor descriptor = readDescriptor(resourceId, current.getVersion());
+                Integer described = describedVersion(descriptor);
+                if (described != null && described >= target.getVersion()) {
+                    recordChange(newResource, kind);
+                    return false;
+                }
+                int next = current.getVersion() + 1;
+                boolean arrives = next >= target.getVersion();
                 if (arrives) {
-                    return true;
+                    descriptor.setResource(newResource);
+                    descriptor.setLastModifiedOn(new Date());
+                } else {
+                    // Never back to an earlier version than the descriptor names already.
+                    descriptor.setResource(withVersion(newResource, described == null ? next : Math.max(next, described)));
                 }
-            } catch (IResourceStore.ResourceModifiedException e) {
-                if (++refused >= ADVANCE_ATTEMPTS) {
-                    throw e;
+                // Carrying the descriptor forward carries its ownership; rebuilding lets one
+                // written before the access index existed acquire it.
+                DescriptorAccess.rebuildIndex(descriptor);
+                try {
+                    updateDescriptor(resourceId, current.getVersion(), descriptor, arrives ? kind : ChangeKind.NONE);
+                    if (arrives) {
+                        return true;
+                    }
+                } catch (IResourceStore.ResourceModifiedException e) {
+                    if (++refused >= ADVANCE_ATTEMPTS) {
+                        throw e;
+                    }
                 }
             }
+        } catch (IResourceStore.ResourceNotFoundException | IResourceStore.ResourceModifiedException e) {
+            recordChange(newResource, kind);
+            throw e;
         }
     }
 

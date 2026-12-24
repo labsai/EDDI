@@ -197,7 +197,7 @@ public class ConfigChangeRecorder {
             ConfigChange row = new ConfigChange(null, resourceType, resourceId, version, kind, at, ctx.actor(), ctx.origin(),
                     ctx.client(), ctx.via(), ctx.note(), ctx.changesetId(), basedOnVersion, ctx.restoredFrom(), ctx.compatible());
             ConfigChange stored;
-            if (version != null && isVersionWrite(kind)) {
+            if (version != null && version > 1 && isVersionWrite(kind)) {
                 stored = store.appendIfAbsent(versionWriteId(resourceType, resourceId, version), row);
                 if (stored == null) {
                     return;
@@ -213,7 +213,11 @@ public class ConfigChangeRecorder {
         }
     }
 
-    /** Whether {@code kind} says that a resource version was written. */
+    /**
+     * Whether {@code kind} says that a resource version was written. Version 1 is
+     * left out of the once-only rule: it is recorded by whoever creates the
+     * resource, and nothing claims it a second time.
+     */
     private static boolean isVersionWrite(ChangeKind kind) {
         return kind == ChangeKind.UPDATE || kind == ChangeKind.IMPORT || kind == ChangeKind.SYNC;
     }
