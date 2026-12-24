@@ -9,6 +9,7 @@ import ai.labs.eddi.engine.attachments.TeamLibraryPolicy;
 import ai.labs.eddi.engine.cluster.NodeIdentity;
 import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.documents.job.DocumentJob.Stage;
+import ai.labs.eddi.engine.documents.job.DocumentReconciler.Outcome;
 import ai.labs.eddi.engine.documents.job.DocumentJob.State;
 import ai.labs.eddi.engine.documents.job.DocumentJobService.Allowance;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -99,9 +100,17 @@ public class DocumentJobSweeper {
      * @param reconciled
      *            jobs moved to their root's owner, roots found gone whose jobs were
      *            removed, and memory cards removed ({@link DocumentReconciler})
+     * @param owed
+     *            deleted roots whose index chunks could not all be removed yet
+     *            ({@link DocumentReconciler.Outcome#owed})
      */
-    public record Result(int failed, int requeued, int claimed, int finished, int cancelled, int reconciled) {
+    public record Result(int failed, int requeued, int claimed, int finished, int cancelled, int reconciled, int owed) {
 
+        /**
+         * Whether the pass changed nothing. {@link #owed} alone does not count: a
+         * lasting index failure would add a fire log every minute, and the gauge and a
+         * warning report it already.
+         */
         public boolean isEmpty() {
             return failed == 0 && requeued == 0 && claimed == 0 && finished == 0 && cancelled == 0 && reconciled == 0;
         }
@@ -202,8 +211,11 @@ public class DocumentJobSweeper {
         if (metrics != null) {
             metrics.observed(store.count(State.QUEUED), store.count(State.RUNNING));
         }
-        int reconciled = reconciler != null && reconciler.isResolvable() ? reconciler.get().reconcile() : 0;
-        return new Result(failed, requeued, pass.claimed, pass.finished, pass.cancelled, reconciled);
+        Outcome reconciled = reconciler != null && reconciler.isResolvable() ? reconciler.get().reconcile() : new Outcome(0, 0);
+        if (metrics != null) {
+            metrics.cleanupOwed(reconciled.owed());
+        }
+        return new Result(failed, requeued, pass.claimed, pass.finished, pass.cancelled, reconciled.repaired(), reconciled.owed());
     }
 
     /**

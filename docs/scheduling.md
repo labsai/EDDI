@@ -885,11 +885,19 @@ Each fire, on whichever node holds the schedule's claim:
    documents, and the walk starts over after the last (each node keeps its own position, in memory). A
    job whose document is gone is cancelled, the document's chunks are deleted from every document index,
    and only when every index confirmed that are its job records deleted: with an index busy or
-   unreachable the records stay, and the next pass over them tries again. A job still under an earlier
+   unreachable the records stay, and the next pass over them tries again. An index whose vector store
+   cannot delete by metadata counts as confirmed: its chunks of the document stay, a warning names the
+   index, and the job records go, because no later pass could remove them either. An index that failed, or
+   a list of indexes that could not be read, is not tried again in the same pass; the other jobs of the
+   pass are repaired first, and one warning and the gauge `eddi_document_jobs_cleanup_owed` give the number
+   of deleted documents still owed a cleanup. A job still under an earlier
    owner is moved to the document's current one. A card whose document is no longer in the user's library
    is deleted, and so is the card of a removed document that can still be restored, unless the card carries
    the taint of a [mail-started conversation](email-integration.md#a-mail-cannot-change-its-own-rules):
-   that one stays until the document is deleted, because nothing else records the taint. The document is read from the primary, a failed read changes nothing, and a record that
+   the sweep leaves that one until the document is deleted, because nothing else records the taint, and it
+   is not recalled while the document is removed. (An agent's `removeFromLibrary` deletes the card itself,
+   tainted or not; the next open of the restored document writes a new one, which has only the taint of
+   that conversation.) The document is read from the primary, a failed read changes nothing, and a record that
    changed since it was read is left alone. After 30 seconds no further job is started, and the next pass
    goes on behind the last one handled. A failure here is logged and does not fail the pass.
 

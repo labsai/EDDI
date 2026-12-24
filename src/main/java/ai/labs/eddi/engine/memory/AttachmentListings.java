@@ -28,9 +28,11 @@ import java.util.Set;
  * ({@link #carryNumbering}). Two turns that ran at once on two nodes cut off
  * from each other ({@code eddi.cluster.degraded.turns=local}) can both be
  * stored and can have given one number to two files. The steps then disagree
- * ({@link #merged}): that number is refused from then on, and both files get
- * new ones. A conversation without a numbering, such as one stored by an
- * earlier release, is numbered in listing order at the first use.
+ * ({@link #merged}): that number is refused from then on. A file left without a
+ * number by that gets a new one; a file the longer numbering also has under a
+ * number no other step contradicts keeps that one. A conversation without a
+ * numbering, such as one stored by an earlier release, is numbered in listing
+ * order at the first use.
  *
  * @since 6.8.0
  */

@@ -135,7 +135,7 @@ class DocumentJobErasureIT extends MongoTestBase {
         assertEquals(List.of(State.CANCELLED, State.CANCELLED), store.findByRoot(root, 10).stream().map(DocumentJob::state).toList(), name);
 
         when(ingestion.deleteByDocumentId(index.id(), index.config(), root)).thenReturn(DeleteOutcome.DELETED);
-        assertTrue(chunks.removeDeletedRoot(root), "the sweep");
+        assertTrue(chunks.deletedRootCleanup().test(root), "the sweep");
         assertTrue(store.findByRoot(root, 10).isEmpty(), name);
         assertFalse(store.heartbeat(running.id(), "node-a/boot", claimed.claims(), Progress.NONE, Instant.now()));
     }

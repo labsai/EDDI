@@ -506,6 +506,7 @@ public interface DocumentJobStoreContract {
             DocumentJobSweeper sweeper = new DocumentJobSweeper(store, service, () -> limits, metrics, () -> fresh("node-"), () -> stages,
                     Clock.systemUTC());
             DocumentReconciler reconciler = mock(DocumentReconciler.class);
+            when(reconciler.reconcile()).thenReturn(new DocumentReconciler.Outcome(0, 0));
             sweeper.reconciler = mock(Instance.class);
             when(sweeper.reconciler.isResolvable()).thenReturn(true);
             when(sweeper.reconciler.get()).thenReturn(reconciler);

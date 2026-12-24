@@ -39,9 +39,14 @@ import org.junit.jupiter.api.Test;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
 import java.util.Map;
+import java.util.logging.Handler;
+import java.util.logging.Level;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -61,6 +66,7 @@ import static org.mockito.Mockito.when;
 class DocumentIndexLifecycleListenerTest {
 
     private static final String ROOT = "65a1b2c3d4e5f60718293a4b";
+    private static final String OTHER_ROOT = "65a1b2c3d4e5f60718293a4c";
     private static final String CONV = "64b7f0c2a1d3e4f5a6b7c8d9";
     private static final String INDEX_A = "65f0aa11bb22cc33dd44ee77";
     private static final String INDEX_B = "65f0aa11bb22cc33dd44ee88";
@@ -191,15 +197,105 @@ class DocumentIndexLifecycleListenerTest {
             when(ingestion.deleteByDocumentId(INDEX_A, a, ROOT)).thenReturn(DeleteOutcome.BUSY).thenThrow(new IllegalStateException("down"))
                     .thenReturn(DeleteOutcome.DELETED);
 
-            assertFalse(listener.removeDeletedRoot(ROOT));
-            assertFalse(listener.removeDeletedRoot(ROOT));
+            assertFalse(listener.deletedRootCleanup().test(ROOT));
+            assertFalse(listener.deletedRootCleanup().test(ROOT));
             when(jobs.findByRootWithout(eq(ROOT), any(), anyInt())).thenThrow(new IllegalStateException("store down")).thenReturn(List.of());
-            assertFalse(listener.removeDeletedRoot(ROOT), "an index only its jobs name would be missed");
+            assertFalse(listener.deletedRootCleanup().test(ROOT), "an index only its jobs name would be missed");
             verify(jobs, never()).deleteReadableByRoot(any());
 
-            assertTrue(listener.removeDeletedRoot(ROOT));
+            assertTrue(listener.deletedRootCleanup().test(ROOT));
             verify(jobs).deleteReadableByRoot(ROOT);
             verify(jobs, never()).deleteByRoot(any());
+        }
+
+        @Test
+        @DisplayName("within one pass of the sweep a failed index is not tried again for the next root")
+        void failedIndexIsNotRepeatedWithinAPass() {
+            RagConfiguration a = config();
+            RagConfiguration b = config();
+            when(directory.cached()).thenReturn(List.of(new Index(INDEX_A, a), new Index(INDEX_B, b)));
+            when(ingestion.deleteByDocumentId(eq(INDEX_A), any(), anyString())).thenThrow(new IllegalStateException("down"));
+            when(ingestion.deleteByDocumentId(eq(INDEX_B), any(), anyString())).thenReturn(DeleteOutcome.DELETED);
+
+            var pass = listener.deletedRootCleanup();
+            assertFalse(pass.test(ROOT));
+            assertFalse(pass.test(OTHER_ROOT));
+            verify(ingestion, times(1)).deleteByDocumentId(eq(INDEX_A), any(), anyString());
+            verify(ingestion).deleteByDocumentId(INDEX_B, b, OTHER_ROOT);
+        }
+
+        @Test
+        @DisplayName("nor is a failed listing of the indexes")
+        void failedListingIsNotRepeatedWithinAPass() {
+            when(directory.cached()).thenThrow(new IllegalStateException("down"));
+            var withoutListing = listener.deletedRootCleanup();
+            assertFalse(withoutListing.test(ROOT));
+            assertFalse(withoutListing.test(OTHER_ROOT));
+            verify(directory, times(1)).cached();
+        }
+
+        @Test
+        @DisplayName("nor a failed read of the job store")
+        void failedJobStoreIsNotRepeatedWithinAPass() {
+            when(jobs.findByRootWithout(anyString(), any(), anyInt())).thenThrow(new IllegalStateException("down"));
+            var withoutJobs = listener.deletedRootCleanup();
+            assertFalse(withoutJobs.test(ROOT));
+            assertFalse(withoutJobs.test(OTHER_ROOT));
+            verify(jobs, times(1)).findByRootWithout(anyString(), any(), anyInt());
+            verify(jobs, never()).deleteReadableByRoot(any());
+        }
+
+        @Test
+        @DisplayName("the last error says the sweep tries again only when a job record is left to lead it there")
+        void lastErrorIsTrue() {
+            RagConfiguration a = config();
+            when(directory.cached()).thenReturn(List.of(new Index(INDEX_A, a)));
+            when(ingestion.deleteByDocumentId(INDEX_A, a, ROOT)).thenReturn(DeleteOutcome.BUSY);
+            when(jobs.findByRoot(ROOT, 1)).thenReturn(List.of(indexJob(INDEX_A, CONV))).thenReturn(List.of());
+            var event = new AttachmentRootDeleted(ROOT, OwnerScope.CONVERSATION, CONV, "user-1");
+
+            List<String> errors = errorsOf(() -> {
+                listener.onRootDeleted(event);
+                listener.onRootDeleted(event);
+            });
+
+            assertEquals(2, errors.size(), errors.toString());
+            assertTrue(errors.get(0).contains("the document job sweep tries again"), errors.get(0));
+            assertFalse(errors.get(1).contains("the document job sweep tries again"), errors.get(1));
+            assertTrue(errors.get(1).contains("nothing tries again"), errors.get(1));
+        }
+
+        private List<String> errorsOf(Runnable action) {
+            List<String> errors = new ArrayList<>();
+            Handler handler = new Handler() {
+                @Override
+                public void publish(LogRecord entry) {
+                    if (entry.getLevel().intValue() >= Level.SEVERE.intValue()) {
+                        errors.add(entry.getMessage() + " " + Arrays.toString(entry.getParameters()));
+                    }
+                }
+
+                @Override
+                public void flush() {
+                    // nothing is buffered
+                }
+
+                @Override
+                public void close() {
+                    // nothing to release
+                }
+            };
+            Logger logger = Logger.getLogger(DocumentIndexLifecycleListener.class.getName());
+            Level level = logger.getLevel();
+            logger.setLevel(Level.ALL);
+            logger.addHandler(handler);
+            try {
+                action.run();
+            } finally {
+                logger.removeHandler(handler);
+                logger.setLevel(level);
+            }
+            return errors;
         }
 
         @Test

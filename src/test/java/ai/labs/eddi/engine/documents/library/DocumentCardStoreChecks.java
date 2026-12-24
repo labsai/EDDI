@@ -7,6 +7,7 @@ package ai.labs.eddi.engine.documents.library;
 import ai.labs.eddi.configs.properties.IUserMemoryStore;
 import ai.labs.eddi.configs.properties.model.Property.Visibility;
 import ai.labs.eddi.configs.properties.model.UserMemoryEntry;
+import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.LibraryEntry;
 import ai.labs.eddi.engine.attachments.OwnerScope;
 import ai.labs.eddi.engine.security.ResolutionPrincipal.Provenance;
@@ -20,6 +21,11 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /**
  * WP-5a.3 memory cards through a real user-memory store — run by the MongoDB
@@ -147,6 +153,8 @@ public final class DocumentCardStoreChecks {
      */
     public static void taintedCardRoundTrip(IUserMemoryStore store) throws Exception {
         var writer = new DocumentCardWriter(store);
+        IAttachmentStore library = mock(IAttachmentStore.class);
+        when(library.pageOfLibrary(eq(ownerKey()), isNull(), anyInt())).thenReturn(List.of(document(REPORT, "report", null)));
         assertTrue(writer.write(USER, document(REPORT, "report", null), "email"));
         tick();
         assertTrue(writer.write(USER, document(MINUTES, "minutes", null)));
@@ -163,9 +171,17 @@ public final class DocumentCardStoreChecks {
         assertEquals(2, store.getEntriesByCategory(USER, "document").size());
 
         assertEquals(List.of("mine/minutes"),
-                DocumentCardWriter.recall(store, USER, AGENT, false, false, 5).stream().map(c -> c.get("name")).toList());
+                DocumentCardWriter.recall(store, null, USER, AGENT, false, false, 5).stream().map(c -> c.get("name")).toList());
         assertEquals(List.of("mine/report", "mine/minutes"),
-                DocumentCardWriter.recall(store, USER, AGENT, false, true, 5).stream().map(c -> c.get("name")).toList());
+                DocumentCardWriter.recall(store, library, USER, AGENT, false, true, 5).stream().map(c -> c.get("name")).toList());
+
+        LibraryEntry report = document(REPORT, "report", null);
+        when(library.pageOfLibrary(eq(ownerKey()), isNull(), anyInt()))
+                .thenReturn(List.of(new LibraryEntry(REPORT, report.title(), report.slug(), report.scope(), report.ownerKey(), null, USER,
+                        report.filename(), report.mimeType(), 100, 7, report.savedAt(), report.savedAt(), Instant.now(), null)));
+        assertEquals(List.of("mine/minutes"),
+                DocumentCardWriter.recall(store, library, USER, AGENT, false, true, 1).stream().map(c -> c.get("name")).toList(),
+                "the card of a removed document is hidden and takes no slot");
     }
 
     private static String taintOf(IUserMemoryStore store, String name) throws Exception {

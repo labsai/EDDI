@@ -15,6 +15,7 @@ import ai.labs.eddi.engine.documents.job.DocumentJob.ActingAs;
 import ai.labs.eddi.engine.documents.job.DocumentJob.Progress;
 import ai.labs.eddi.engine.documents.job.DocumentJob.Stage;
 import ai.labs.eddi.engine.documents.job.DocumentJob.State;
+import ai.labs.eddi.engine.documents.job.DocumentReconciler.Outcome;
 import ai.labs.eddi.engine.documents.job.IDocumentJobStore.JobPage;
 import ai.labs.eddi.engine.documents.library.DocumentCardWriter;
 import ai.labs.eddi.engine.documents.library.LibraryIdentity;
@@ -59,6 +60,7 @@ class DocumentReconcilerTest {
     private final List<AttachmentOwnerChanged> chunksRemoved = new ArrayList<>();
     private final AtomicLong clock = new AtomicLong();
     private long chunkDeleteTime;
+    private long cleanupTime;
     private String failingRoot;
     private InMemoryDocumentJobStore jobs;
     private IAttachmentStore attachments;
@@ -72,8 +74,9 @@ class DocumentReconcilerTest {
         when(attachments.currentOwners(any())).thenAnswer(call -> new HashMap<>(owners));
         memories = mock(IUserMemoryStore.class);
         when(memories.deleteEntryIfUnchanged(anyString(), any())).thenReturn(true);
-        reconciler = new DocumentReconciler(jobs, instance(attachments), instance(memories), root -> {
+        reconciler = new DocumentReconciler(jobs, instance(attachments), instance(memories), () -> root -> {
             deleted.add(root);
+            clock.addAndGet(cleanupTime);
             if (indexBusy) {
                 return false;
             }
@@ -122,7 +125,7 @@ class DocumentReconcilerTest {
         owners.put("root-1", new OwnerRef(OwnerScope.USER, LIBRARY, USER));
         owners.put("root-2", new OwnerRef(OwnerScope.CONVERSATION, "conv-2", USER));
 
-        assertEquals(2, reconciler.reconcile());
+        assertEquals(2, reconciler.reconcile().repaired());
 
         for (DocumentJob moved : List.of(stale, second)) {
             assertEquals(LIBRARY, jobs.read(moved.id()).orElseThrow().ownerKey());
@@ -131,7 +134,7 @@ class DocumentReconcilerTest {
         assertEquals(right, jobs.read(right.id()).orElseThrow());
         assertEquals(List.of(new AttachmentOwnerChanged("root-1", "conv-1", LIBRARY, OwnerScope.USER)), chunksRemoved, "once per root");
         assertTrue(deleted.isEmpty());
-        assertEquals(0, reconciler.reconcile(), "nothing is left to do");
+        assertEquals(0, reconciler.reconcile().repaired(), "nothing is left to do");
     }
 
     @Test
@@ -143,7 +146,7 @@ class DocumentReconcilerTest {
             return Map.of("root-1", new OwnerRef(OwnerScope.USER, LIBRARY, USER));
         });
 
-        assertEquals(0, reconciler.reconcile());
+        assertEquals(0, reconciler.reconcile().repaired());
 
         assertEquals("team-1", jobs.read(job.id()).orElseThrow().ownerKey());
     }
@@ -154,7 +157,7 @@ class DocumentReconcilerTest {
         job("conv-1", "root-1", "a");
         job("conv-1", "root-1", "b");
 
-        assertEquals(1, reconciler.reconcile());
+        assertEquals(1, reconciler.reconcile().repaired());
 
         assertEquals(List.of("root-1"), deleted);
         assertTrue(jobs.findByRoot("root-1", 10).isEmpty());
@@ -167,13 +170,13 @@ class DocumentReconcilerTest {
         DocumentJob claimed = jobs.claim(running.id(), "node", WRITTEN).orElseThrow();
         indexBusy = true;
 
-        assertEquals(0, reconciler.reconcile(), "nothing is put right yet");
+        assertEquals(0, reconciler.reconcile().repaired(), "nothing is put right yet");
 
         assertEquals(State.CANCELLED, jobs.read(running.id()).orElseThrow().state());
         assertFalse(jobs.heartbeat(running.id(), "node", claimed.claims(), Progress.NONE, WRITTEN), "its runner stops");
 
         indexBusy = false;
-        assertEquals(1, reconciler.reconcile());
+        assertEquals(1, reconciler.reconcile().repaired());
         assertEquals(List.of("root-1", "root-1"), deleted);
         assertTrue(jobs.findByRoot("root-1", 10).isEmpty());
     }
@@ -183,10 +186,10 @@ class DocumentReconcilerTest {
     void failedRead() {
         DocumentJob job = job("conv-1", "root-1", "a");
         when(attachments.currentOwners(any())).thenThrow(new IllegalStateException("database unreachable"));
-        assertEquals(0, reconciler.reconcile());
+        assertEquals(0, reconciler.reconcile().repaired());
 
         doReturn(Map.of("root-1", new OwnerRef(null, "somewhere", USER))).when(attachments).currentOwners(any());
-        assertEquals(0, reconciler.reconcile());
+        assertEquals(0, reconciler.reconcile().repaired());
 
         assertEquals(job, jobs.read(job.id()).orElseThrow());
         assertTrue(deleted.isEmpty());
@@ -202,9 +205,9 @@ class DocumentReconcilerTest {
         }
         when(attachments.currentOwners(any())).thenThrow(new IllegalStateException("down")).thenAnswer(call -> new HashMap<>(owners));
 
-        assertEquals(0, reconciler.reconcile());
-        assertEquals(5, reconciler.reconcile());
-        assertEquals(DocumentReconciler.JOBS_PER_PASS, reconciler.reconcile(), "and starts over");
+        assertEquals(0, reconciler.reconcile().repaired());
+        assertEquals(5, reconciler.reconcile().repaired());
+        assertEquals(DocumentReconciler.JOBS_PER_PASS, reconciler.reconcile().repaired(), "and starts over");
     }
 
     @Test
@@ -213,7 +216,7 @@ class DocumentReconcilerTest {
         when(memories.pageOfDocumentCards(isNull(), anyInt())).thenReturn(List.of(card("m1", "gone"), card("m2", "live"), card("m3", "removed")));
         when(attachments.pageOfLibrary(eq(LIBRARY), isNull(), anyInt())).thenReturn(List.of(entry("live", null), entry("removed", WRITTEN)));
 
-        assertEquals(2, reconciler.reconcile());
+        assertEquals(2, reconciler.reconcile().repaired());
 
         verify(memories).deleteEntryIfUnchanged("m1", WRITTEN);
         verify(memories).deleteEntryIfUnchanged("m3", WRITTEN);
@@ -227,7 +230,7 @@ class DocumentReconcilerTest {
                 .thenReturn(List.of(card("m1", "gone").withOrigin(TurnOrigin.EMAIL), card("m2", "removed").withOrigin(TurnOrigin.EMAIL)));
         when(attachments.pageOfLibrary(eq(LIBRARY), isNull(), anyInt())).thenReturn(List.of(entry("removed", WRITTEN)));
 
-        assertEquals(1, reconciler.reconcile());
+        assertEquals(1, reconciler.reconcile().repaired());
 
         verify(memories).deleteEntryIfUnchanged("m1", WRITTEN);
         verify(memories, never()).deleteEntryIfUnchanged(eq("m2"), any());
@@ -239,7 +242,7 @@ class DocumentReconcilerTest {
         when(memories.pageOfDocumentCards(isNull(), anyInt())).thenReturn(List.of(card("m1", "live")));
         when(attachments.pageOfLibrary(any(), any(), anyInt())).thenThrow(new IllegalStateException("database unreachable"));
 
-        assertEquals(0, reconciler.reconcile());
+        assertEquals(0, reconciler.reconcile().repaired());
 
         verify(memories, never()).deleteEntryIfUnchanged(anyString(), any());
     }
@@ -256,10 +259,10 @@ class DocumentReconcilerTest {
         }
         List<String> roots = all.stream().sorted(Comparator.comparing(DocumentJob::id)).map(DocumentJob::rootRef).toList();
 
-        assertEquals(2, reconciler.reconcile());
+        assertEquals(2, reconciler.reconcile().repaired());
         assertEquals(roots.subList(0, 2), chunksRemoved.stream().map(AttachmentOwnerChanged::rootRef).toList());
 
-        assertEquals(2, reconciler.reconcile());
+        assertEquals(2, reconciler.reconcile().repaired());
         assertEquals(roots.subList(0, 4), chunksRemoved.stream().map(AttachmentOwnerChanged::rootRef).toList());
 
         chunkDeleteTime = 0;
@@ -277,8 +280,8 @@ class DocumentReconcilerTest {
             owners.put("root-" + i, new OwnerRef(OwnerScope.USER, LIBRARY, USER));
         }
 
-        assertEquals(1, reconciler.reconcile());
-        assertEquals(1, reconciler.reconcile());
+        assertEquals(1, reconciler.reconcile().repaired());
+        assertEquals(1, reconciler.reconcile().repaired());
     }
 
     @Test
@@ -290,10 +293,46 @@ class DocumentReconcilerTest {
             owners.put("root-" + i, new OwnerRef(OwnerScope.USER, LIBRARY, USER));
         }
 
-        assertEquals(2, reconciler.reconcile());
+        assertEquals(2, reconciler.reconcile().repaired());
 
         failingRoot = null;
-        assertEquals(1, reconciler.reconcile());
+        assertEquals(1, reconciler.reconcile().repaired());
+    }
+
+    @Test
+    @DisplayName("deleted roots whose index is down are counted, and hold up neither the other repairs nor the next pages")
+    void lastingIndexFailure() throws Exception {
+        indexBusy = true;
+        cleanupTime = DocumentReconciler.JOBS_BUDGET.toNanos();
+        for (int i = 0; i < DocumentReconciler.JOBS_PER_PASS + 1; i++) {
+            job("conv-1", "root-" + i, "a");
+        }
+        List<DocumentJob> all = jobs.page(null, 1000).jobs();
+        // The last job of the first page and the one behind it only have to move.
+        for (DocumentJob job : all.subList(DocumentReconciler.JOBS_PER_PASS - 1, all.size())) {
+            owners.put(job.rootRef(), new OwnerRef(OwnerScope.USER, LIBRARY, USER));
+        }
+        when(memories.pageOfDocumentCards(isNull(), anyInt())).thenReturn(List.of(card("m1", "gone")));
+        when(attachments.pageOfLibrary(eq(LIBRARY), isNull(), anyInt())).thenReturn(List.of());
+
+        assertEquals(new Outcome(2, DocumentReconciler.JOBS_PER_PASS - 1), reconciler.reconcile(), "one job moved and one card removed");
+        assertEquals(1, deleted.size(), "the time is up after one");
+        assertEquals(new Outcome(2, 0), reconciler.reconcile(), "the next page");
+    }
+
+    @Test
+    @DisplayName("deleted roots a pass had no time for are the first of the next one")
+    void deletedRootsInSeveralPasses() {
+        cleanupTime = DocumentReconciler.JOBS_BUDGET.toNanos();
+        for (int i = 0; i < DocumentReconciler.JOBS_PER_PASS + 1; i++) {
+            job("conv-1", "root-" + i, "a");
+        }
+        List<String> roots = jobs.page(null, 1000).jobs().stream().map(DocumentJob::rootRef).toList();
+
+        assertEquals(new Outcome(1, DocumentReconciler.JOBS_PER_PASS - 1), reconciler.reconcile());
+        assertEquals(new Outcome(1, DocumentReconciler.JOBS_PER_PASS - 1), reconciler.reconcile());
+
+        assertEquals(roots.subList(0, 2), deleted);
     }
 
     @Test
@@ -301,7 +340,7 @@ class DocumentReconcilerTest {
     void unreadablePage() {
         IDocumentJobStore store = mock(IDocumentJobStore.class);
         when(store.page(any(), anyInt())).thenReturn(new JobPage(List.of(), "job-100"));
-        var over = new DocumentReconciler(store, instance(attachments), instance(memories), root -> false, chunksRemoved::add, clock::get);
+        var over = new DocumentReconciler(store, instance(attachments), instance(memories), () -> root -> false, chunksRemoved::add, clock::get);
 
         over.reconcile();
         over.reconcile();
