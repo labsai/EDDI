@@ -300,6 +300,25 @@ class LlmConfigSaveValidatorTest {
     }
 
     @Test
+    @DisplayName("an image bridge type without a builder is refused on an interactive save, and only logged for a config that exists")
+    void imageBridgeProvider() throws Exception {
+        String json = "{\"tasks\":[{\"id\":\"t\",\"type\":\"openai\",\"documents\":{\"bridge\":{\"images\":{\"type\":\"%s\"}}}}]}";
+
+        for (String unknown : List.of("opneai", "${vars:provider}")) {
+            LlmConfiguration config = read(json.formatted(unknown));
+            var refused = assertThrows(IllegalArgumentException.class, () -> LlmConfigSaveValidator.validate(config));
+            assertTrue(refused.getMessage().contains("tasks[0].documents.bridge.images.type '" + unknown + "' is not a known LLM provider"),
+                    refused.getMessage());
+            assertDoesNotThrow(() -> LenientConfigWrite.call(() -> {
+                LlmConfigSaveValidator.validate(config);
+                return null;
+            }));
+        }
+        assertTrue(problems(json.formatted("anthropic")).isEmpty());
+        assertTrue(problems(json.formatted(" openai ")).isEmpty(), "the bridge strips the type");
+    }
+
+    @Test
     @DisplayName("the shipped reference config (written by an earlier release) passes unchanged")
     void shippedFixturePasses() throws Exception {
         Path fixture = Path.of("docs", "agent-configs", "google-workspace-tools", "bbb000000000000000000001", "1",

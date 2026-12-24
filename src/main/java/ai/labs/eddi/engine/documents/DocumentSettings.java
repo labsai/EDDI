@@ -985,6 +985,26 @@ public class DocumentSettings {
     }
 
     /**
+     * The transcription model of an {@code openai} {@code documents.bridge.audio}
+     * whose parameters name none.
+     */
+    public static final String BRIDGE_AUDIO_DEFAULT_MODEL = "eddi.documents.bridge.audio.default-model-name";
+
+    /** The built-in {@link #BRIDGE_AUDIO_DEFAULT_MODEL}. */
+    public static final String DEFAULT_BRIDGE_AUDIO_MODEL = "whisper-1";
+
+    /**
+     * {@link #BRIDGE_AUDIO_DEFAULT_MODEL}. Explicit settings return the default.
+     */
+    public String bridgeAudioDefaultModel() {
+        if (explicit) {
+            return DEFAULT_BRIDGE_AUDIO_MODEL;
+        }
+        return ConfigProvider.getConfig().getOptionalValue(BRIDGE_AUDIO_DEFAULT_MODEL, String.class).map(String::strip)
+                .filter(name -> !name.isEmpty()).orElse(DEFAULT_BRIDGE_AUDIO_MODEL);
+    }
+
+    /**
      * {@value LibraryRetention#REMOVAL_GRACE_DAYS_PROPERTY}: days a soft-removed
      * library document stays restorable. Explicit settings return the default.
      */
