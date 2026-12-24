@@ -15,9 +15,14 @@ import {
 
 type ScopeKind = "include" | "exclude";
 
+/** The scope fields Google Drive and SharePoint sources share. */
+type FolderScope = Pick<GoogleDriveSource, "folderIds" | "folders" | "excludeFolders">;
+
 export interface DriveFolderScopeProps {
-  drive: GoogleDriveSource | undefined;
-  onChange: (patch: Partial<GoogleDriveSource>) => void;
+  drive: FolderScope | undefined;
+  onChange: (patch: FolderScope) => void;
+  /** False for a provider the server lists no folders for: paths only. */
+  browsable?: boolean;
   kbId?: string;
   sourceId?: string;
   version: number;
@@ -56,6 +61,7 @@ function normalizePath(path: string): string {
 export function DriveFolderScope({
   drive,
   onChange,
+  browsable = true,
   kbId,
   sourceId,
   version,
@@ -85,7 +91,7 @@ export function DriveFolderScope({
       // exclusion") is the honest answer until the admin picks another folder.
       const keptFolders = folders.filter((f) => !sameFolder(f, folder));
       const keptIds = folder.id ? legacyIds.filter((id) => id !== folder.id) : legacyIds;
-      const patch: Partial<GoogleDriveSource> = { excludeFolders: [...excluded, folder] };
+      const patch: FolderScope = { excludeFolders: [...excluded, folder] };
       if (keptFolders.length + keptIds.length > 0) {
         if (keptFolders.length !== folders.length) patch.folders = keptFolders;
         if (keptIds.length !== legacyIds.length) patch.folderIds = keptIds;
@@ -211,21 +217,28 @@ export function DriveFolderScope({
             <FolderMinus className="me-1 h-3.5 w-3.5" />
             {t("ragEditor.sources.driveScope.exclude", "Exclude")}
           </Button>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => setBrowsing(true)}
-            disabled={!canBrowse}
-            data-testid={`${testId}-drive-scope-browse`}
-          >
-            <FolderOpen className="me-1 h-3.5 w-3.5" />
-            {t("ragEditor.sources.driveScope.browse", "Browse the drive")}
-          </Button>
+          {browsable && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setBrowsing(true)}
+              disabled={!canBrowse}
+              data-testid={`${testId}-drive-scope-browse`}
+            >
+              <FolderOpen className="me-1 h-3.5 w-3.5" />
+              {t("ragEditor.sources.driveScope.browse", "Browse the drive")}
+            </Button>
+          )}
         </div>
       )}
       <span className="block text-[11px] text-muted-foreground">
-        {canBrowse || readOnly
+        {!browsable
+          ? t(
+              "ragEditor.sources.driveScope.pathHint",
+              "A path is read from the root, one folder name per level. A left-out folder's whole subtree is skipped, even inside a folder to read.",
+            )
+          : canBrowse || readOnly
           ? t(
               "ragEditor.sources.driveScope.hint",
               "A path is read from the drive's root, one folder name per level. A left-out folder's whole subtree is skipped, even inside a folder to read. Renaming a folder in Drive later does not change what is read.",

@@ -360,6 +360,26 @@ public interface IngestionWorkQueueContract {
     }
 
     @Test
+    @DisplayName("an unlisted document's claim left by a closed run is withdrawn too; the run's own claim stays")
+    default void cancelUnlistedWorkWithdrawsInheritedClaims() {
+        String first = openRun(WORK_SOURCE);
+        Instant at = now();
+        store().enqueueWork(WORK_SOURCE, first, request("held", "v1"), at);
+        closeRun(first, WORK_SOURCE);
+        // Claimed by a run that is closed and released nothing, as a reaped one.
+        assertEquals(1, claimAll(WORK_SOURCE, first, at).size());
+
+        String second = openRun(WORK_SOURCE);
+        assertEquals(1, store().cancelUnlistedWork(WORK_SOURCE, second));
+        assertEquals(List.of(), claimAll(WORK_SOURCE, second, at));
+
+        store().enqueueWork(WORK_SOURCE, second, request("own", "v1"), at);
+        assertEquals(1, claimAll(WORK_SOURCE, second, at).size());
+        assertEquals(0, store().cancelUnlistedWork(WORK_SOURCE, second));
+        closeRun(second, WORK_SOURCE);
+    }
+
+    @Test
     @DisplayName("a deletion withdraws the pending work of that one document, fenced on the run")
     default void cancelWorkWithdrawsOneDocument() {
         String first = openRun(WORK_SOURCE);
