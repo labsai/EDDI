@@ -191,8 +191,9 @@ public class EmailMailboxPoller {
             // (already flagged, too old) messages do not stall the cursor.
             Batch batch = session.messagesAfter(state.get().cursor(), maxMessagesPerPoll * 20);
             if (batch.cursorReset()) {
-                LOGGER.warnf("Email integration %s: the cursor of '%s' can no longer be continued (IMAP: UIDVALIDITY changed) — rescanning "
-                        + "the folder, deduplicated by the ledger", sanitize(id), sanitize(settings.folder()));
+                LOGGER.warnf("Email integration %s: the cursor of '%s' can no longer be continued (%s) — rescanning "
+                        + "the folder, deduplicated by the ledger", sanitize(id), sanitize(settings.folder()),
+                        settings.usesGraph() ? "Graph no longer accepts its delta link" : "IMAP: UIDVALIDITY changed");
                 metrics.cursorReset(id, settings);
             }
             MailboxCursor settledUpTo = batch.start();

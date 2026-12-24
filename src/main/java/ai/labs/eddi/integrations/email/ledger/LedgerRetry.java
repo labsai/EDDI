@@ -55,6 +55,14 @@ public final class LedgerRetry {
         return delay.compareTo(MAX_BACKOFF) > 0 ? MAX_BACKOFF : delay;
     }
 
+    private Duration delay(int attempts, Duration retryAfter) {
+        Duration backoff = backoff(attempts);
+        if (retryAfter == null || retryAfter.compareTo(backoff) <= 0) {
+            return backoff;
+        }
+        return retryAfter.compareTo(MAX_BACKOFF) > 0 ? MAX_BACKOFF : retryAfter;
+    }
+
     /** This policy's backoff after {@code attempts} attempts. */
     public Duration backoff(int attempts) {
         return backoff(base, attempts);
@@ -66,15 +74,30 @@ public final class LedgerRetry {
 
     /**
      * After a failed attempt of the claimed {@code row}: {@code onFail} when the
-     * failure is permanent or the row has no attempt left — it is the caller that
-     * ends the row, since what a failure records differs — otherwise the row is
-     * rescheduled after its backoff with {@code error}, and {@code onRetry} runs
-     * when this claim still held it.
+     * failure is permanent, the row has no attempt left or it expires before the
+     * next one — it is the caller that ends the row, since what a failure records
+     * differs — otherwise the row is rescheduled after its backoff with
+     * {@code error}, and {@code onRetry} runs when this claim still held it.
      */
     public void deferOrFail(LedgerEntry row, String error, boolean permanent, Instant now, Runnable onFail, Runnable onRetry) {
-        if (permanent || row.attempts() >= maxAttempts) {
+        deferOrFail(row, error, permanent, null, now, onFail, onRetry);
+    }
+
+    /**
+     * As
+     * {@link #deferOrFail(LedgerEntry, String, boolean, Instant, Runnable, Runnable)},
+     * waiting at least {@code retryAfter} — what the provider asked for, or null —
+     * and never longer than {@link #MAX_BACKOFF}.
+     */
+    public void deferOrFail(LedgerEntry row, String error, boolean permanent, Duration retryAfter, Instant now, Runnable onFail,
+                            Runnable onRetry) {
+        Instant next = now.plus(delay(row.attempts(), retryAfter));
+        // An expired row is deleted, and nobody hears of it: with a short retention a
+        // retry that would come too late is a failure now.
+        boolean expiresFirst = row.expiresAt() != null && !next.isBefore(row.expiresAt());
+        if (permanent || row.attempts() >= maxAttempts || expiresFirst) {
             onFail.run();
-        } else if (ledger.reschedule(row.id(), row.claimToken(), now.plus(backoff(row.attempts())), error, now)) {
+        } else if (ledger.reschedule(row.id(), row.claimToken(), next, error, now)) {
             onRetry.run();
         }
     }

@@ -100,6 +100,6 @@ class GroupEmailGatePersistenceTest extends MongoTestBase {
         store.create(plain);
         GroupConversation resumedPlain = GroupConversationSchemaMigrations.prepareForResume(store.read(plain.getId()));
         assertNull(resumedPlain.getEmailApprovalGate(), backend);
-        assertEquals(GroupConversation.UNGATED_SCHEMA_VERSION, resumedPlain.getSchemaVersion(), backend + ": older nodes keep it");
+        assertEquals(GroupConversation.UNGATED_SCHEMA_VERSION, resumedPlain.getSchemaVersion(), backend + ": only a gated one claims 12");
     }
 }

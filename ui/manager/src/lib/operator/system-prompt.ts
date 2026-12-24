@@ -1980,8 +1980,8 @@ your tool schemas do not cover it, not as a routine first step:
   emailControl.smime.connection = a connection with authType SMIME_SIGNING
   (smimeSigning.certificate and .password as \${vault:...}; baseUrlAllowlist =
   the SMTP origins it may sign for; it never serves as a header or login). Mail
-  sent through the integration's own SMTP is then S/MIME-signed. true without a
-  connection sends unsigned, warning email.smime-no-certificate; "required"
+  sent through the integration's SMTP is then signed. An explicit true without
+  a connection sends unsigned, warning email.smime-no-certificate; "required"
   HOLDS a reply when the certificate is missing, expired, mismatched or
   unreadable (ledger reason smime_unavailable, retried hourly) and gives it up
   after eddi.email.smime.max-hold (default 72h) as smime_unavailable:expired.

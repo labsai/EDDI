@@ -160,15 +160,33 @@ cannot.
   marked as read or deleted.
 - A delta token Graph no longer accepts restarts the delta from the cursor's first poll time. Microsoft documents a
   reset as `410 Gone`, and an expired token as "a 40X-series error" with a code such as `syncStateNotFound`
-  [[M18]](#sources); EDDI treats `410`, those codes and any `400` on a stored link as a reset; the message ledger keeps any mail from running twice
-  (`eddi_email_poll_cursor_resets_total`).
+  [[M18]](#sources); EDDI treats `410`, those codes and any `400` on a stored link as a reset; the message ledger keeps mail from running twice for
+  as long as it remembers it (`eddi.email.ledger-retention`). Each such reset counts in
+  `eddi_email_poll_cursor_resets_total`.
+- A delta that is listed from its start (a new or restarted one) and would reach back further than
+  `eddi.email.ledger-retention` starts instead at the retention minus one day (at least an hour, never more than the
+  retention). Older mail still in
+  the folder, whether it could not be moved or was never processed because polling stopped that long, is **not
+  processed**; a WARN names the integration and both times. Look through the folder after such a pause.
+- Microsoft caps a filtered message delta at 5,000 messages [[M12]](#sources) and does not say whether that is per
+  request round or for the life of the delta token. EDDI therefore starts a new delta once 2,500 messages were
+  listed and it has caught up, 1,000 of them new or a day after it caught up, reaching back seven days before the last poll that had read everything (less when
+  `eddi.email.ledger-retention` is shorter); the ledger drops the repeats. Mail received more than seven
+  days ago and moved into the folder after that is not picked up. If 5,000 come back before a new delta has caught
+  up for the first time, it logs a warning and lists again from the same start, as far back as
+  the ledger remembers, which returns the mail not yet moved: at once the first time, then an hour after each listing.
+  This cannot help while 5,000 mails or more stay in the folder because moving them fails: allow the app to move mail.
 - `429`/`503` are retried after `Retry-After` within `eddi.microsoft.graph.max-retries` /
   `eddi.microsoft.graph.max-retry-wait`; past that the poll fails and backs off. At most
   `eddi.microsoft.graph.max-concurrent-per-key` (3) requests per mailbox run at once on a node — Graph allows 4 per app
   per mailbox [[M10]](#sources); replies sent from another node add to that, and Graph's own `429` is the backstop.
 - [Send-out](email-integration.md#send-out-to-third-parties) works over Graph as well: the mail and the requester's
-  `Cc` copy are one `sendMail` call. A send-out call that times out is reported as failed although Graph may have
-  accepted it, so a second request can deliver the mail twice.
+  `Cc` copy are one `sendMail` call. When the connection breaks or times out, Graph may have accepted the mail: the
+  agent is told `UNKNOWN` (it may have been sent, and is not sent again), and a second request can deliver it twice.
+  SMTP send-out answers the same way.
+- Two integrations are refused for one mailbox only when both name it the same way. Name a mailbox by its address in
+  every integration, never by its object id in one of them: each would process every mail.
+- If a server stops in the middle of a poll, another one continues after the poll's 10-minute lease.
 - Changing `mailbox` or `address`, naming a new `canaryMailbox` or switching from trigger to conversation
   mode is a new use of the connection: whoever
   saves it needs use access to the connection, even when its name stays the same.

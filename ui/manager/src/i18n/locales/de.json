@@ -6999,7 +6999,8 @@
     "saved": "Als Version {{version}} gespeichert.",
     "conflict": "Jemand hat diese Integration inzwischen geändert. Sie wurde neu geladen, Ihre Änderungen blieben erhalten; prüfen Sie sie und wenden Sie sie erneut an.",
     "targetsRemoved": "In der gespeicherten Version entfernt, umbenannt oder einem anderen Agenten zugewiesen, aber noch in Ihren ungespeicherten Einstellungen: {{targets}}. Speichern schreibt Ihre Fassung zurück; prüfen Sie sie vorher.",
-    "approvalReplaced": "Ein inzwischen gespeicherter Freigabewert hat den abweichenden Wert ersetzt, den Sie in den Einstellungen gesetzt hatten, für: {{targets}}. Prüfen Sie sie im Tab Mail-Steuerung.",
+    "approvalReplaced": "Eine inzwischen gespeicherte Regel hat die aus Ihren ungespeicherten Einstellungen ersetzt, für: {{targets}}. Prüfen Sie sie vor dem Speichern.",
+    "policyKept": "Aus Ihren ungespeicherten Einstellungen beibehalten, obwohl die gespeicherte Version andere Regeln hat: {{targets}}. Speichern schreibt Ihre Fassung zurück; vergleichen Sie sie vorher.",
     "discard": "Verwerfen",
     "senders": {
       "title": "Absenderlisten",

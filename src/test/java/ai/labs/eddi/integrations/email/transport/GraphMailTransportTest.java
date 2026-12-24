@@ -23,7 +23,10 @@ import org.mockito.ArgumentCaptor;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.HexFormat;
@@ -31,6 +34,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.logging.Handler;
+import java.util.logging.Level;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -207,6 +214,207 @@ class GraphMailTransportTest {
             assertEquals(List.of("graph:early", "graph:c"), batch.entries().stream().map(e -> e.message().sourceRef()).toList());
         }
 
+        private GraphCursor caughtUp(GraphCursor before, Map<String, String> extra) throws Exception {
+            when(graph.getJson(any(), eq(BASE + "/delta?$deltatoken=d1"))).thenReturn(page(null, BASE + "/delta?$deltatoken=d2",
+                    item("a", "2026-12-03T09:59:00Z"), item("b", "2026-12-03T10:00:00Z")));
+            Batch batch = transport.open("int-1", settings(extra)).messagesAfter(before.toMailboxCursor(), 100);
+            assertEquals(2, batch.entries().size());
+            assertFalse(batch.cursorReset());
+            assertEquals(batch.end(), batch.entries().getLast().settles());
+            return GraphCursor.parse(batch.end()).orElseThrow();
+        }
+
+        private GraphCursor chain(int listed) {
+            return GraphCursor.start("support@example.com", FOLDER, Instant.parse("2026-10-01T00:00:00Z"))
+                    .at(BASE + "/delta?$deltatoken=d1", Set.of())
+                    .counting(listed);
+        }
+
+        @Test
+        void aChainCountsWhatItListedAndGoesOnBelowTheLimit() throws Exception {
+            GraphCursor end = caughtUp(chain(GraphCursor.RENEW_AFTER - 3), Map.of());
+            assertEquals(GraphCursor.RENEW_AFTER - 1, end.listed());
+            assertEquals(BASE + "/delta?$deltatoken=d2", end.link());
+        }
+
+        @Test
+        void aLongChainThatCaughtUpIsReplacedFromAWeekBefore() throws Exception {
+            GraphCursor end = caughtUp(chain(GraphCursor.RENEW_AFTER - 2), Map.of());
+            assertEquals(chain(0).renewed(NOW.minus(GraphMailTransport.RENEWAL_OVERLAP).getEpochSecond(), NOW), end);
+        }
+
+        @Test
+        void mailThatCannotBeMovedDoesNotRenewTheChainAgainAndAgain() throws Exception {
+            // Every new chain lists it again, so its length alone says nothing.
+            // However long listing it took: the time counts from the end of it.
+            GraphCursor first = caughtUp(renewedAt(NOW.minus(3, ChronoUnit.DAYS), 3000, -1), Map.of());
+            assertEquals(3002, first.listed());
+            assertEquals(NOW.getEpochSecond(), first.renewedAt());
+            assertEquals(3002, first.caughtUp());
+            assertEquals(3999, caughtUp(renewedAt(NOW.minus(1, ChronoUnit.HOURS), 3997, 3002), Map.of()).listed());
+            assertEquals(0, caughtUp(renewedAt(NOW.minus(1, ChronoUnit.DAYS), 3000, 3000), Map.of()).listed());
+        }
+
+        @Test
+        void aBusyMailboxRenewsItsChainAgainTheSameDay() throws Exception {
+            // Or it would reach Microsoft's cap, and new mail would wait for the next day.
+            Instant hourAgo = NOW.minus(1, ChronoUnit.HOURS);
+            assertEquals(0, caughtUp(renewedAt(hourAgo, GraphCursor.RENEW_AFTER, 100), Map.of()).listed());
+            assertEquals(0, caughtUp(renewedAt(hourAgo, 4000, 3002), Map.of()).listed());
+        }
+
+        @Test
+        void aChainCutShortIsListedAgainAfterAnHour() throws Exception {
+            transport.ledgerRetention = Duration.ofDays(3650);
+            int cap = GraphCursor.CHAIN_CAP;
+            GraphCursor again = caughtUp(renewedAt(NOW.minus(1, ChronoUnit.HOURS), cap, cap), Map.of());
+            assertEquals(0, again.listed());
+            assertEquals(chain(0).floor(), again.floor(), "the same start, for what was left out");
+            assertEquals(5002, caughtUp(renewedAt(NOW.minus(5, ChronoUnit.MINUTES), cap, cap), Map.of()).listed());
+            assertEquals(5002, caughtUp(renewedAt(NOW.minus(3, ChronoUnit.HOURS), cap, -1), Map.of()).listed(),
+                    "listing it took hours: not again at once");
+        }
+
+        @Test
+        void aChainThatGrewToTheCapAfterItCaughtUpDoesNotStartOver() throws Exception {
+            transport.ledgerRetention = Duration.ofDays(3650);
+            GraphCursor next = caughtUp(renewedAt(NOW.minus(1, ChronoUnit.HOURS), GraphCursor.CHAIN_CAP, 3900), Map.of());
+            assertEquals(0, next.listed());
+            assertEquals(NOW.minus(GraphMailTransport.RENEWAL_OVERLAP).getEpochSecond(), next.floor());
+        }
+
+        @Test
+        void afterAPauseANewChainReachesBackToBeforeIt() throws Exception {
+            // The round after the pause may have been cut at the cap: what it left out
+            // arrived during the pause.
+            GraphCursor before = chain(100).atEnd(NOW.minus(10, ChronoUnit.DAYS)).counting(GraphCursor.CHAIN_CAP);
+            GraphCursor next = caughtUp(before, Map.of());
+            assertEquals(0, next.listed());
+            assertEquals(NOW.minus(10, ChronoUnit.DAYS).minus(GraphMailTransport.RENEWAL_OVERLAP).getEpochSecond(), next.floor());
+            transport.ledgerRetention = Duration.ofDays(3);
+            assertEquals(NOW.minus(2, ChronoUnit.DAYS).getEpochSecond(), caughtUp(before, Map.of()).floor(), "never beyond the ledger");
+        }
+
+        @Test
+        void aRetentionOfZeroMeansTheDefault() throws Exception {
+            transport.ledgerRetention = Duration.ZERO;
+            assertEquals(NOW.minus(GraphMailTransport.RENEWAL_OVERLAP).getEpochSecond(),
+                    caughtUp(chain(GraphCursor.RENEW_AFTER), Map.of()).floor());
+        }
+
+        private GraphCursor renewedAt(Instant when, int listed, int caughtUp) {
+            GraphCursor chain = chain(0).renewed(chain(0).floor(), when).at(BASE + "/delta?$deltatoken=d1", Set.of());
+            return caughtUp < 0 ? chain.counting(listed) : chain.counting(caughtUp).atEnd(when).counting(listed - caughtUp).atEnd(NOW);
+        }
+
+        @Test
+        void aNewChainNeverReachesBackBeyondWhatTheLedgerKnows() throws Exception {
+            transport.ledgerRetention = Duration.ofDays(3);
+            long twoDays = NOW.minus(2, ChronoUnit.DAYS).getEpochSecond();
+            assertEquals(twoDays, caughtUp(chain(GraphCursor.RENEW_AFTER), Map.of()).floor());
+            assertEquals(twoDays, caughtUp(chain(GraphCursor.CHAIN_CAP), Map.of()).floor());
+        }
+
+        @Test
+        void aLongChainIsNotReplacedWhileMorePagesFollow() throws Exception {
+            when(graph.getJson(any(), eq(BASE + "/delta?$deltatoken=d1")))
+                    .thenReturn(page(BASE + "/delta?$skiptoken=p2", null, item("a", "2026-12-03T09:59:00Z")));
+            Batch batch = open().messagesAfter(chain(GraphCursor.CHAIN_CAP).toMailboxCursor(), 1);
+            assertEquals(BASE + "/delta?$skiptoken=p2", GraphCursor.parse(batch.end()).orElseThrow().link());
+        }
+
+        @Test
+        void aChainAtMicrosoftsCapIsListedAgainFromItsFloor() throws Exception {
+            transport.ledgerRetention = Duration.ofDays(3650);
+            GraphCursor before = chain(GraphCursor.CHAIN_CAP - 2);
+            assertEquals(before.renewed(before.floor(), NOW), caughtUp(before, Map.of()));
+        }
+
+        @Test
+        void aCursorWithoutACountIsReplacedOnceItCaughtUp() throws Exception {
+            String[] parts = chain(7).toMailboxCursor().position().split("\\|", -1);
+            parts[4] = "";
+            MailboxCursor old = new MailboxCursor(EmailChannelSettings.TRANSPORT_GRAPH, String.join("|", parts));
+            GraphCursor parsed = GraphCursor.parse(old).orElseThrow();
+            assertEquals(GraphCursor.RENEW_AFTER, parsed.listed());
+            assertEquals(NOW.minus(GraphMailTransport.RENEWAL_OVERLAP).getEpochSecond(), caughtUp(parsed, Map.of()).floor());
+        }
+
+        @Test
+        void anOlderWorkerCanStillContinueTheCursor() throws Exception {
+            // Before the counters it read exactly six parts, and only compared the settled
+            // entries with message keys.
+            GraphCursor cursor = chain(0).renewed(chain(0).floor(), NOW).at(BASE + "/delta?$deltatoken=d1", Set.of(GraphCursor.key("a")))
+                    .counting(3000).atEnd(NOW);
+            String position = cursor.toMailboxCursor().position();
+            assertEquals(6, position.split("\\|", -1).length, position);
+            assertEquals(cursor, GraphCursor.parse(cursor.toMailboxCursor()).orElseThrow());
+        }
+
+        @Test
+        void aRenewalAfterAPauseLongerThanTheLedgerRemembersSaysSo() throws Exception {
+            List<String> logged = new ArrayList<>();
+            Handler handler = new Handler() {
+                @Override
+                public void publish(LogRecord record) {
+                    logged.add(String.valueOf(record.getMessage()));
+                }
+
+                @Override
+                public void flush() {
+                }
+
+                @Override
+                public void close() {
+                }
+            };
+            Logger logger = Logger.getLogger(GraphMailTransport.class.getName());
+            Level level = logger.getLevel();
+            logger.setLevel(Level.ALL);
+            logger.addHandler(handler);
+            try {
+                caughtUp(chain(100).atEnd(NOW.minus(10, ChronoUnit.DAYS)).counting(GraphCursor.CHAIN_CAP), Map.of());
+                assertTrue(logged.stream().noneMatch(m -> m.contains("not listing mail received before")), logged.toString());
+
+                caughtUp(chain(100).atEnd(NOW.minus(40, ChronoUnit.DAYS)).counting(GraphCursor.CHAIN_CAP), Map.of());
+                assertEquals(1, logged.stream().filter(m -> m.contains("not listing mail received before")).count(), logged.toString());
+            } finally {
+                logger.removeHandler(handler);
+                logger.setLevel(level);
+            }
+        }
+
+        private GraphCursor listedFrom(GraphCursor cursor) throws Exception {
+            when(graph.getJson(any(), startsWith("/users/support%40example.com/mailFolders/AAMkAGInbox%3D%3D/messages/delta?")))
+                    .thenReturn(page(null, BASE + "/delta?$deltatoken=d2"));
+            Batch batch = open().messagesAfter(cursor.toMailboxCursor(), 100);
+            return GraphCursor.parse(batch.end()).orElseThrow();
+        }
+
+        @Test
+        void aChainThatStartsAfterALongPauseDoesNotReachBeyondTheLedger() throws Exception {
+            GraphCursor old = GraphCursor.start("support@example.com", FOLDER, NOW.minus(40, ChronoUnit.DAYS));
+            assertEquals(NOW.minus(29, ChronoUnit.DAYS).getEpochSecond(), listedFrom(old).floor());
+            ArgumentCaptor<String> request = ArgumentCaptor.forClass(String.class);
+            verify(graph, atLeastOnce()).getJson(any(), request.capture());
+            assertTrue(request.getAllValues().getLast().contains("receivedDateTime%20ge%202026-11-04T10%3A00%3A00Z"),
+                    request.getAllValues().getLast());
+        }
+
+        @Test
+        void aFloorAtTheEdgeOfTheWindowIsKeptByTheNextPoll() throws Exception {
+            // A renewal sets the floor to exactly the window; it is listed a poll later.
+            transport = new GraphMailTransport(graph, () -> NOW.plus(1, ChronoUnit.MINUTES));
+            Instant floor = NOW.minus(29, ChronoUnit.DAYS);
+            assertEquals(floor.getEpochSecond(), listedFrom(GraphCursor.start("support@example.com", FOLDER, floor)).floor());
+        }
+
+        @Test
+        void theReplayWindowNeverExceedsTheRetention() throws Exception {
+            transport.ledgerRetention = Duration.ofMinutes(30);
+            assertEquals(NOW.minus(30, ChronoUnit.MINUTES).getEpochSecond(), caughtUp(chain(GraphCursor.CHAIN_CAP), Map.of()).floor());
+        }
+
         @Test
         void aCursorRoundTripsItsSettledKeys() throws Exception {
             GraphCursor cursor = GraphCursor.start("support@example.com", FOLDER, NOW).at(BASE + "/delta?$skiptoken=x|y",
@@ -231,19 +439,19 @@ class GraphMailTransportTest {
         @Test
         void anExpiredTokenRestartsFromTheFloorWithAReset() throws Exception {
             MailboxSession session = open();
-            Instant floor = Instant.parse("2026-11-01T00:00:00Z");
+            Instant floor = Instant.parse("2026-11-10T00:00:00Z");
             MailboxCursor stale = GraphCursor.start("support@example.com", FOLDER, floor).at(BASE + "/delta?$deltatoken=old", Set.of())
                     .toMailboxCursor();
             when(graph.getJson(any(), eq(BASE + "/delta?$deltatoken=old")))
                     .thenThrow(new GraphException(GraphException.Kind.CURSOR_INVALID, 410, null, null, "gone", null));
             when(graph.getJson(any(), startsWith("/users/support%40example.com/mailFolders/AAMkAGInbox%3D%3D/messages/delta?")))
-                    .thenReturn(page(null, BASE + "/delta?$deltatoken=new", item("x", "2026-11-02T00:00:00Z")));
+                    .thenReturn(page(null, BASE + "/delta?$deltatoken=new", item("x", "2026-11-11T00:00:00Z")));
             Batch batch = session.messagesAfter(stale, 100);
             assertTrue(batch.cursorReset());
             assertEquals(1, batch.entries().size());
             ArgumentCaptor<String> request = ArgumentCaptor.forClass(String.class);
             verify(graph, atLeastOnce()).getJson(any(), request.capture());
-            assertTrue(request.getAllValues().getLast().contains("2026-11-01T00%3A00%3A00Z"), request.getAllValues().getLast());
+            assertTrue(request.getAllValues().getLast().contains("2026-11-10T00%3A00%3A00Z"), request.getAllValues().getLast());
         }
 
         @Test

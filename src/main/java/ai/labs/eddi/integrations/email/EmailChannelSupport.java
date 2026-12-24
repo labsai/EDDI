@@ -175,10 +175,11 @@ public class EmailChannelSupport {
      * The same holds for the connections: one the stored version already used the
      * same way (the mailbox login for the same address to the same origins, the
      * signing connection for the same address with signing on and through the same
-     * relay, and replies not newly switched on) is not checked for USE again, so an
-     * editor without USE on it can still change the sender lists or the sender
-     * roles, or allow a held mail's sender. A connection the save names anew, or
-     * puts to a new use, is checked.
+     * relay, the same folder, and neither replies nor send-out newly switched on or
+     * send-out widened) is not checked for USE again, so an editor without USE on
+     * it can still change the sender lists or the sender roles, or allow a held
+     * mail's sender. A connection the save names anew, or puts to a new use, is
+     * checked.
      *
      * @param previous
      *            the stored version this save replaces; null on create or when it
@@ -192,6 +193,11 @@ public class EmailChannelSupport {
         // Naming a connection is using it, as for every connection-backed channel type:
         // checked first, with the one answer a missing and a forbidden connection
         // share, so no later error describes a connection this caller may not use.
+        if (before != null && sendOutWidened(configuration, previous)) {
+            // Another agent, role or sender may send as the mailbox: a new use of its
+            // connections.
+            before = null;
+        }
         String loginRefusal = mailLoginKept(settings, before) ? null : useRefusal("platformConfig.connection", settings.connection());
         if (settings.usesGraph()) {
             validateGraph(settings, loginRefusal, errors);
@@ -372,11 +378,15 @@ public class EmailChannelSupport {
      * then starts sending what the agent writes. A Graph integration has no such
      * origins: there the connection's app reads whatever mailbox the settings name,
      * so the mailbox must be the same as well, and a canary mailbox (which the save
-     * reads with the connection) must not be new.
+     * reads with the connection) must not be new. Another folder, or another way to
+     * mark processed mail, reads or changes other parts of the mailbox, and a
+     * send-out setting decides whom the mailbox writes to: each is a new use.
      */
     static boolean mailLoginKept(EmailChannelSettings settings, EmailChannelSettings before) {
         if (before == null || settings.connection() == null || !settings.connection().equals(before.connection())
-                || settings.usesGraph() != before.usesGraph() || !sendingKept(settings, before)) {
+                || settings.usesGraph() != before.usesGraph() || !sendingKept(settings, before)
+                || !Objects.equals(settings.folder(), before.folder())
+                || !Objects.equals(settings.processedAction(), before.processedAction())) {
             return false;
         }
         if (settings.usesGraph()) {
@@ -405,11 +415,60 @@ public class EmailChannelSupport {
     /**
      * Whether {@code settings} sends as the same mailbox address (both are
      * normalised, so another spelling is the same one) through the same relay, with
-     * replies not newly switched on.
+     * replies not newly switched on and send-out off, unchanged or narrower.
      */
     private static boolean sendingKept(EmailChannelSettings settings, EmailChannelSettings before) {
+        EmailSendOut.Effective sendOut = EmailSendOut.of(settings.emailControl());
+        if (sendOut.enabled() && !withinSendOut(sendOut, EmailSendOut.of(before.emailControl()))) {
+            return false;
+        }
         return settings.address() != null && settings.address().equals(before.address()) && (before.replies() || !settings.replies())
                 && Objects.equals(settings.smtpOrigin(), before.smtpOrigin());
+    }
+
+    /**
+     * Whether {@code now} differs from {@code was} at most by fewer recipients or a
+     * lower daily limit.
+     */
+    private static boolean withinSendOut(EmailSendOut.Effective now, EmailSendOut.Effective was) {
+        return was.enabled() && was.outboundRecipients().containsAll(now.outboundRecipients()) && now.maxPerDay() <= was.maxPerDay()
+                && now.equals(new EmailSendOut.Effective(true, now.outboundRecipients(), was.approveInternal(), now.maxPerDay(),
+                        was.copyRequester(), was.allowReplies(), was.replyWindow(), was.internalDomains()));
+    }
+
+    /**
+     * Whether, with send-out on, {@code now} lets an agent, a sender role or a
+     * sender send mail that {@code was} did not.
+     */
+    private static boolean sendOutWidened(ChannelIntegrationConfiguration now, ChannelIntegrationConfiguration was) {
+        return EmailSendOut.of(now.getEmailControl()).enabled()
+                && (!sendOutAgents(was).containsAll(sendOutAgents(now)) || !sendOutRoles(was).containsAll(sendOutRoles(now))
+                        || SendOutReach.widened(now, was));
+    }
+
+    private static Set<String> sendOutAgents(ChannelIntegrationConfiguration configuration) {
+        Set<String> agents = new HashSet<>();
+        if (configuration.getTargets() != null) {
+            for (ChannelTarget target : configuration.getTargets()) {
+                if (target != null && target.sendsOut()) {
+                    agents.add(target.getTargetId());
+                }
+            }
+        }
+        return agents;
+    }
+
+    private static Set<String> sendOutRoles(ChannelIntegrationConfiguration configuration) {
+        Set<String> roles = new HashSet<>();
+        EmailControl control = configuration.getEmailControl();
+        if (control != null && control.getRolePolicies() != null) {
+            control.getRolePolicies().forEach((role, policy) -> {
+                if (policy != null && Boolean.TRUE.equals(policy.sendOut())) {
+                    roles.add(role);
+                }
+            });
+        }
+        return roles;
     }
 
     /**
@@ -611,7 +670,7 @@ public class EmailChannelSupport {
         if (control == null || control.getReview() == null || control.getReview().getExpiry() == null) {
             return;
         }
-        Duration max = ledgerRetention == null ? Duration.ofDays(29) : ledgerRetention.minusDays(1);
+        Duration max = ledgerRetention == null || !ledgerRetention.isPositive() ? Duration.ofDays(29) : ledgerRetention.minusDays(1);
         if (EmailChannelSettings.from(configuration).reviewExpiry().compareTo(max) > 0) {
             errors.add("emailControl.review.expiry must be at most the ledger retention (eddi.email.ledger-retention) minus one day: "
                     + max + ".");

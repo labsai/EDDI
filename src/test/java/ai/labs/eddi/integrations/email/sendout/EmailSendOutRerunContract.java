@@ -171,7 +171,7 @@ public interface EmailSendOutRerunContract {
         SendOutTestSupport support = internalSends("never");
         when(support.transport.send(anyString(), any(), any(), anyString()))
                 .thenThrow(new MailSendException(MailSendException.Category.CONNECT, false, "connection reset", null));
-        assertTrue(toolOf(support, "run-1").execute(call("call-a", BOB, "Report"), null).contains("\"FAILED\""));
+        assertTrue(toolOf(support, "run-1").execute(call("call-a", BOB, "Report"), null).contains("\"UNKNOWN\""));
         assertEquals(Set.of("run-1"), ledger().sendOutRunsOtherThan(INTEGRATION, "row-1", "run-2", BOB));
 
         clear();
@@ -217,7 +217,7 @@ public interface EmailSendOutRerunContract {
             default -> {
                 doThrow(new MailSendException(MailSendException.Category.CONNECT, false, "connection reset", null)).when(support.transport)
                         .send(anyString(), any(), any(), anyString());
-                assertTrue(toolOf(support, "run-1").execute(request, null).contains("\"FAILED\""));
+                assertTrue(toolOf(support, "run-1").execute(request, null).contains("\"UNKNOWN\""));
                 doReturn("250 OK").when(support.transport).send(anyString(), any(), any(), anyString());
             }
         }
