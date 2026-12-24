@@ -3226,6 +3226,13 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
                     sanitize(candidate.getLlmTaskId()), index, sanitize(memory.getConversationId()));
             return false;
         }
+        // As before an LLM task of a turn: before the revision or a later task reads a
+        // file.
+        if (teamGrantPruner != null && !teamGrantPruner.beforeTurn(memory.getConversationId(), memory.getUserId())) {
+            LOGGER.warnf("hitl.revision.failed: access to team documents could not be checked in conversation '%s' — the rejection applies as is",
+                    sanitize(memory.getConversationId()));
+            return false;
+        }
         IWritableConversationStep currentStep = memory.getCurrentStep();
         Map<String, Object> templateDataObjects;
         Revision revision;

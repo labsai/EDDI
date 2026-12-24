@@ -76,7 +76,7 @@ public class TeamGrantPruner {
                 || !Objects.equals(identity.userId(), conversationUserId)) {
             return true;
         }
-        if (identity.teamSubjects().isEmpty() && !identity.hasToken()) {
+        if (identity.teamSubjects().isEmpty() && !identity.hasToken() && !identity.tokenWithheld()) {
             // No token to read teams from: unknown, not "in no team".
             return true;
         }

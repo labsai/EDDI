@@ -118,4 +118,16 @@ class TeamGrantPrunerTest {
         when(identities.capture()).thenReturn(bound);
         assertFalse(pruner.beforeDownload(CONV, "carol"));
     }
+
+    @Test
+    @DisplayName("a token that was withheld still says the user is in no team; an identity that never had one says nothing")
+    void withheldCredentials() {
+        bound = identity(null, "carol").withoutCredentials();
+        pruner.beforeTurn(CONV, "carol");
+        verifyNoInteractions(store);
+
+        bound = identity("jwt", "carol").withoutCredentials().withoutCredentials();
+        pruner.beforeTurn(CONV, "carol");
+        verify(store).revokeTeamGrants(CONV, Set.of());
+    }
 }
