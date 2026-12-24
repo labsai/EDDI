@@ -1099,11 +1099,11 @@ export function ChannelDetailPage() {
           </div>
           <div className="space-y-1">
             <label htmlFor={`${uid}-bot`} className="text-xs font-medium">{t("channelDetail.botToken", "Bot Token")}</label>
-            <SecretKeyPicker key={`${id}-bot-token`} id={`${uid}-bot`} referenceOnly testId="channel-bot-token" value={draft.platformConfig.botToken ?? ""} onChange={(v) => setDraft((prev) => prev ? { ...prev, platformConfig: { ...prev.platformConfig, botToken: v } } : prev)} placeholder="${vault:slack-bot-token}" />
+            <SecretKeyPicker key={`${id}-bot-token`} id={`${uid}-bot`} referenceOnly usage="channel" testId="channel-bot-token" value={draft.platformConfig.botToken ?? ""} onChange={(v) => setDraft((prev) => prev ? { ...prev, platformConfig: { ...prev.platformConfig, botToken: v } } : prev)} placeholder="${vault:slack-bot-token}" />
           </div>
           <div className="space-y-1">
             <label htmlFor={`${uid}-signing`} className="text-xs font-medium">{t("channelDetail.signingSecret", "Signing Secret")}</label>
-            <SecretKeyPicker key={`${id}-signing-secret`} id={`${uid}-signing`} referenceOnly testId="channel-signing-secret" value={draft.platformConfig.signingSecret ?? ""} onChange={(v) => setDraft((prev) => prev ? { ...prev, platformConfig: { ...prev.platformConfig, signingSecret: v } } : prev)} placeholder="${vault:slack-signing-secret}" />
+            <SecretKeyPicker key={`${id}-signing-secret`} id={`${uid}-signing`} referenceOnly usage="signing" testId="channel-signing-secret" value={draft.platformConfig.signingSecret ?? ""} onChange={(v) => setDraft((prev) => prev ? { ...prev, platformConfig: { ...prev.platformConfig, signingSecret: v } } : prev)} placeholder="${vault:slack-signing-secret}" />
           </div>
 
           {/* Human-in-the-Loop approvals (optional) — routes HITL approval cards

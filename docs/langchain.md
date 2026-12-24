@@ -1804,7 +1804,8 @@ When `maxContextTokens` is -1 (default), the existing `conversationHistoryLimit`
 > reference.
 
 `retry` on an LLM task bounds how the engine re-attempts a failed model call. Only errors the
-engine classifies as retriable are retried — transport faults, rate limits and 5xx responses —
+engine classifies as retriable are retried — transport faults (including a connection
+closed before the response was complete), rate limits and 5xx responses —
 never a malformed request, an authentication failure or a spent quota.
 
 **An LLM task with no `retry` block still retries**: the defaults below apply, so a transient

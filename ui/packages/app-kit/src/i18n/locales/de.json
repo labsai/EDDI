@@ -1121,7 +1121,25 @@
     "createAllAgents": "Dieses Feld weiß nicht, zu welchem Agent es gehört, deshalb wird das Secret für alle Agents angelegt. Schränken Sie es anschließend unter Secrets ein.",
     "literalNudge": "Das sieht nach einem im Klartext eingegebenen Secret aus. Es würde in der Konfiguration, ihrem Versionsverlauf und in Exporten gespeichert. Legen Sie es besser im Tresor ab und verweisen Sie darauf.",
     "literalStoreInVault": "Im Tresor ablegen",
-    "literalKeepPlain": "Als Klartext behalten"
+    "literalKeepPlain": "Als Klartext behalten",
+    "askAdmin": "Administrator fragen",
+    "copyRequest": "Anfrage für einen Administrator kopieren",
+    "noVault": "Auf diesem System können noch keine API-Schlüssel gespeichert werden. Bitten Sie einen Administrator, den Vault einzurichten.",
+    "keysLoadFailed": "Die gespeicherten Schlüssel konnten nicht geladen werden. Laden Sie die Seite neu, um es erneut zu versuchen.",
+    "literalNudgeAuthor": "Das sieht nach einem Geheimnis im Klartext aus. Es würde in der Konfiguration, ihrem Versionsverlauf und in Exporten gespeichert. Wählen Sie einen gespeicherten Schlüssel oder bitten Sie einen Administrator, diesen zu speichern.",
+    "mustBeReferenceAuthor": "Dieses Feld erwartet einen Verweis auf einen gespeicherten Schlüssel, nicht das Geheimnis selbst. Wählen Sie einen Schlüssel oder bitten Sie einen Administrator, ihn zu speichern.",
+    "requestCopied": "Anfrage kopiert",
+    "requestCopyFailed": "Die Anfrage konnte nicht kopiert werden",
+    "lockedNotGranted": "„{{key}}“ ist bestimmten Agenten vorbehalten. Bitten Sie einen Administrator um Zugriff.",
+    "lockedNoHostLimit": "„{{key}}“ könnte an jeden Server gesendet werden. Ein Administrator muss zuerst die erlaubten Hosts einschränken.",
+    "noneAvailable": "Für Sie sind noch keine Schlüssel freigegeben. Wenden Sie sich an einen Administrator.",
+    "requestGrant": "Bitte erlauben Sie dem Agenten {{agent}}, den Vault-Schlüssel „{{key}}“ zu verwenden.",
+    "requestGrantAnyAgent": "Ich möchte den Vault-Schlüssel „{{key}}“ für einen Agenten verwenden. Können Sie das freigeben?",
+    "lockedKnowledgeBase": "„{{key}}“ ist bestimmten Agenten vorbehalten. Eine Wissensdatenbank braucht einen Schlüssel, den jeder Agent verwenden darf.",
+    "requestKnowledgeBase": "Ich brauche einen Vault-Schlüssel für eine Wissensdatenbank. „{{key}}“ ist bestimmten Agenten vorbehalten, eine Wissensdatenbank braucht aber einen Schlüssel, den jeder Agent verwenden darf.",
+    "ownKeyHint": "Sie können auch einen eigenen Schlüssel auf der Seite „Workspaces“ speichern und seinen Verweis hier eingeben.",
+    "requestHostLimit": "Bitte schränken Sie ein, an welche Hosts der Vault-Schlüssel „{{key}}“ gesendet werden darf, damit ich ihn verwenden kann.",
+    "keysUnavailable": "Die Liste der gespeicherten Schlüssel ist für Sie nicht verfügbar. Fragen Sie einen Administrator nach dem Namen des Schlüssels und geben Sie {{example}} ein."
   },
   "Workforce": {
     "advisor": {
