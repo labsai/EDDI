@@ -91,7 +91,7 @@ public class DocumentDescriptorStore implements IDocumentDescriptorStore {
             throws ResourceStoreException, ResourceModifiedException, ResourceNotFoundException {
 
         requireOwnShape(resourceId, descriptor);
-        Integer updated = descriptorStore.updateDescriptor(resourceId, version, stored -> withStoredSharing(descriptor, stored));
+        Integer updated = descriptorStore.updateDescriptor(resourceId, version, stored -> withStoredState(descriptor, stored));
         recorder.record(kind, descriptor.getResource(), kind == ChangeKind.UPDATE ? previousVersion(descriptor.getResource()) : null);
         return updated;
     }
@@ -106,8 +106,30 @@ public class DocumentDescriptorStore implements IDocumentDescriptorStore {
             throws ResourceStoreException, ResourceNotFoundException {
 
         requireOwnShape(resourceId, descriptor);
-        descriptorStore.rewriteDescriptor(resourceId, version, stored -> withStoredSharing(descriptor, stored));
+        descriptorStore.rewriteDescriptor(resourceId, version, stored -> withStoredState(descriptor, stored));
+        if (descriptor.isDeleted()) {
+            flagLaterVersionsDeleted(resourceId, version);
+        }
         recorder.record(kind, descriptor.getResource(), null);
+    }
+
+    /**
+     * Carries the deleted flag to a descriptor version promoted past
+     * {@code flagged} after the delete read its version: without it the flag lands
+     * on a history row and the resource stays listed. A promotion that starts after
+     * this reads the flag from the row it supersedes ({@link #withStoredState}).
+     */
+    private void flagLaterVersionsDeleted(String resourceId, Integer flagged)
+            throws ResourceStoreException, ResourceNotFoundException {
+        int done = flagged;
+        for (int current = descriptorStore.getCurrentResourceId(resourceId).getVersion(); current > done; current = descriptorStore
+                .getCurrentResourceId(resourceId).getVersion()) {
+            descriptorStore.rewriteDescriptor(resourceId, current, stored -> {
+                stored.setDeleted(true);
+                return stored;
+            });
+            done = current;
+        }
     }
 
     @Override
@@ -132,9 +154,12 @@ public class DocumentDescriptorStore implements IDocumentDescriptorStore {
      * {@code written} with the owner, space, visibility and grants of
      * {@code stored}, the row it replaces: what the caller carries of them was read
      * earlier, and a revoke or a GDPR erasure since must not be undone. Only
-     * {@link #modifyDescriptor} changes them.
+     * {@link #modifyDescriptor} changes them. A stored deleted flag stays too: a
+     * save that read the descriptor before a delete must not bring the resource
+     * back into the listings.
      */
-    private static DocumentDescriptor withStoredSharing(DocumentDescriptor written, DocumentDescriptor stored) {
+    private static DocumentDescriptor withStoredState(DocumentDescriptor written, DocumentDescriptor stored) {
+        written.setDeleted(written.isDeleted() || stored.isDeleted());
         written.setOwnerId(stored.getOwnerId());
         written.setSpaceId(stored.getSpaceId());
         written.setVisibility(stored.getVisibility());

@@ -15,7 +15,15 @@ and then answered with `404 Resource not found`, and the new versions could not 
 - **A lagging descriptor catches up on the next save.** The filter looked for the descriptor exactly one version behind. It
   now uses `IDocumentDescriptorStore.advanceDescriptor`, which starts from the descriptor's own version and writes one
   descriptor version per resource version, because deployment and conversation start look it up by the resource's version.
-  The versions it missed get no change-log row: who wrote them is not known at that point.
+  The versions it missed get no change-log row from that catch-up: who wrote them is not known there.
+- **One change-log row per saved version.** A save whose version a later save's catch-up had filled in lost its row, and a
+  version overtaken after its store had recorded it got a second one. Every writer now claims the version it wrote, and the
+  change log keeps the first claim: the row id of an `UPDATE`, `IMPORT` or `SYNC` is derived from the resource and its
+  version (`IConfigChangeStore.appendIfAbsent`, one insert against the primary key, no schema change). A save without a
+  descriptor, or one whose descriptor writers kept moving, now gets its row too.
+- **A delete stays a delete.** A save that had read the descriptor before a `DELETE` flagged it could move it afterwards
+  with `deleted=false`, and the deleted resource was listed again. The descriptor store keeps a stored deleted flag on
+  every descriptor write, and carries a delete on to a version that was moved in while the delete ran.
 - **A stored save is no longer answered 404 or 400** because its descriptor is missing or other writers kept moving it; that
   is logged. No descriptor is created on a save, as that would make the editor the owner. A stale `version` in the request
   is still refused with `409`, and a database error is still a `500`.
@@ -25,5 +33,5 @@ and then answered with `404 Resource not found`, and the new versions could not 
   now catch up as well. Groups and channel sender lists already used `advanceDescriptor` and get it from there.
   `RestVersionInfo` already flagged a delete at the descriptor's own version. Conversation descriptors stay at version 0 and
   are not moved by this filter.
-- **Upgrade note:** nothing to do. A descriptor that lags today catches up when its configuration is next saved.
-- **Tests:** `DescriptorCatchUpParityTest` runs the real stores on MongoDB and PostgreSQL.
+- **Upgrade note:** nothing to do. Rows written by older releases keep their random ids. A descriptor that lags today catches up when its configuration is next saved.
+- **Tests:** `DescriptorCatchUpParityTest` runs the real stores, change log included, on MongoDB and PostgreSQL.

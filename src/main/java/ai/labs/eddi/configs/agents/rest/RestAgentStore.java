@@ -1856,17 +1856,16 @@ public class RestAgentStore implements IRestAgentStore {
     public void advanceDescriptor(String id, int fromVersion, int toVersion) {
         URI saved = RestUtilities.createURI(resourceURI, id, versionQueryParam, toVersion);
         try {
-            DocumentDescriptor descriptor;
             try {
-                descriptor = documentDescriptorStore.readDescriptor(id, fromVersion);
-            } catch (IResourceStore.ResourceNotFoundException lagging) {
+                DocumentDescriptor descriptor = documentDescriptorStore.readDescriptor(id, fromVersion);
+                descriptor.setLastModifiedOn(new Date());
+                descriptor.setResource(saved);
+                DescriptorAccess.rebuildIndex(descriptor);
+                documentDescriptorStore.updateDescriptor(id, fromVersion, descriptor, ChangeKind.UPDATE);
+            } catch (IResourceStore.ResourceNotFoundException | IResourceStore.ResourceModifiedException elsewhere) {
+                // Lagging, or moved on by a concurrent save.
                 documentDescriptorStore.advanceDescriptor(id, saved, ChangeKind.UPDATE);
-                return;
             }
-            descriptor.setLastModifiedOn(new Date());
-            descriptor.setResource(saved);
-            DescriptorAccess.rebuildIndex(descriptor);
-            documentDescriptorStore.updateDescriptor(id, fromVersion, descriptor, ChangeKind.UPDATE);
         } catch (Exception e) {
             log.errorf(e, "Agent %s was saved as version %d, but its descriptor could not be moved from version %d", sanitize(id), toVersion,
                     fromVersion);

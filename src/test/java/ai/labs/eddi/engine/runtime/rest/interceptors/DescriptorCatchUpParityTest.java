@@ -5,7 +5,10 @@
 package ai.labs.eddi.engine.runtime.rest.interceptors;
 
 import ai.labs.eddi.configs.changes.ChangeKind;
+import ai.labs.eddi.configs.changes.ConfigChangeContext;
 import ai.labs.eddi.configs.changes.ConfigChangeRecorder;
+import ai.labs.eddi.configs.changes.IConfigChangeStore;
+import ai.labs.eddi.configs.changes.mongo.ConfigChangeStore;
 import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.configs.descriptors.mongo.DocumentDescriptorStore;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
@@ -15,12 +18,14 @@ import ai.labs.eddi.datastore.IResourceStorageFactory;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.datastore.mongo.MongoResourceStorageFactory;
 import ai.labs.eddi.datastore.mongo.MongoTestBase;
+import ai.labs.eddi.datastore.postgres.PostgresConfigChangeStore;
 import ai.labs.eddi.datastore.postgres.PostgresResourceStorageFactory;
 import ai.labs.eddi.datastore.postgres.PostgresTestBase;
 import ai.labs.eddi.datastore.serialization.DocumentBuilder;
 import ai.labs.eddi.engine.memory.descriptor.IConversationDescriptorStore;
 import ai.labs.eddi.engine.org.OrgTestRequests;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.container.ContainerResponseContext;
 import jakarta.ws.rs.core.Response;
@@ -37,6 +42,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -57,7 +63,8 @@ class DescriptorCatchUpParityTest extends MongoTestBase {
         MONGO, POSTGRES
     }
 
-    private final ConfigChangeRecorder recorder = mock(ConfigChangeRecorder.class);
+    private ConfigChangeRecorder recorder;
+    private IConfigChangeStore changes;
     private final UriInfo uriInfo = mock(UriInfo.class);
     private DocumentDescriptorStore descriptors;
     private RestVersionInfo<RagConfiguration> rags;
@@ -70,6 +77,13 @@ class DescriptorCatchUpParityTest extends MongoTestBase {
                 ? new MongoResourceStorageFactory(getDatabase())
                 : new PostgresResourceStorageFactory(PostgresTestBase.createDataSourceInstance(), jsonSerialization);
         var builder = new DocumentBuilder(jsonSerialization);
+        changes = backend == Backend.MONGO
+                ? new ConfigChangeStore(getDatabase())
+                : new PostgresConfigChangeStore(PostgresTestBase.createDataSourceInstance());
+        // The real recorder over the real change log: how many rows a version gets is
+        // decided there, not by how often it is asked.
+        recorder = spy(new ConfigChangeRecorder(changes, new ConfigChangeContext(null, null, null), new SimpleMeterRegistry(), null,
+                null));
         descriptors = new DocumentDescriptorStore(factory, builder, recorder);
         ResourceAccessGuard guard = mock(ResourceAccessGuard.class);
         when(guard.stampNewDescriptor(any())).thenAnswer(invocation -> invocation.getArgument(0));
@@ -184,5 +198,97 @@ class DescriptorCatchUpParityTest extends MongoTestBase {
         DocumentDescriptor current = descriptors.readCurrentDescriptor(id);
         assertTrue(current.isDeleted());
         verify(recorder, times(1)).record(ChangeKind.DELETE, current.getResource(), null);
+    }
+    private long updateRows(int version) {
+        return changes.history(id, 0, 50).stream().filter(row -> row.kind() == ChangeKind.UPDATE && row.resourceVersion() == version).count();
+    }
+
+    private DocumentDescriptor flaggedDeleted(int descriptorVersion) throws Exception {
+        DocumentDescriptor descriptor = descriptors.readDescriptor(id, descriptorVersion);
+        descriptor.setDeleted(true);
+        return descriptor;
+    }
+
+    /**
+     * A save read the descriptor, a DELETE flagged it, then the save promoted it.
+     */
+    @ParameterizedTest
+    @EnumSource(Backend.class)
+    void aPromotionReadBeforeADeleteDoesNotUndoIt(Backend backend) throws Exception {
+        given(backend);
+        Response saved = rags.update(id, 1, named("v2"));
+        DocumentDescriptor readBeforeTheDelete = descriptors.readDescriptor(id, 1);
+        descriptors.setDescriptor(id, 1, flaggedDeleted(1), ChangeKind.DELETE);
+
+        readBeforeTheDelete.setResource(saved.getLocation());
+        descriptors.updateDescriptor(id, 1, readBeforeTheDelete, ChangeKind.UPDATE);
+
+        assertTrue(descriptors.readCurrentDescriptor(id).isDeleted());
+    }
+
+    /**
+     * A DELETE read the descriptor version, a save promoted it, then the DELETE
+     * flagged.
+     */
+    @ParameterizedTest
+    @EnumSource(Backend.class)
+    void aDeleteOvertakenByAPromotionFlagsTheCurrentDescriptor(Backend backend) throws Exception {
+        given(backend);
+        Response saved = rags.update(id, 1, named("v2"));
+        DocumentDescriptor deleted = flaggedDeleted(1);
+        answer("PUT", 1, saved);
+
+        descriptors.setDescriptor(id, 1, deleted, ChangeKind.DELETE);
+
+        assertEquals(2, descriptors.getCurrentResourceId(id).getVersion());
+        assertTrue(descriptors.readCurrentDescriptor(id).isDeleted());
+    }
+
+    /**
+     * A later save's catch-up has filled this save's version in, recording nothing,
+     * and has not moved on yet.
+     */
+    @ParameterizedTest
+    @EnumSource(Backend.class)
+    void aSaveWhoseVersionALaterOneFilledInKeepsItsRow(Backend backend) throws Exception {
+        given(backend);
+        Response first = rags.update(id, 1, named("v2"));
+        Response second = rags.update(id, 2, named("v3"));
+        descriptors.advanceDescriptor(id, first.getLocation(), ChangeKind.NONE);
+        assertEquals(0, updateRows(2), "the catch-up does not know who wrote it");
+
+        answer("PUT", 1, first);
+        answer("PUT", 2, second);
+
+        assertEquals(1, updateRows(2));
+        assertEquals(1, updateRows(3));
+    }
+
+    /** The store moved the descriptor in-process, a later save overtook it. */
+    @ParameterizedTest
+    @EnumSource(Backend.class)
+    void aVersionClaimedTwiceGetsOneRow(Backend backend) throws Exception {
+        given(backend);
+        Response first = rags.update(id, 1, named("v2"));
+        descriptors.advanceDescriptor(id, first.getLocation(), ChangeKind.UPDATE);
+        Response second = rags.update(id, 2, named("v3"));
+        descriptors.advanceDescriptor(id, second.getLocation(), ChangeKind.UPDATE);
+
+        answer("PUT", 1, first);
+        answer("PUT", 2, second);
+
+        assertEquals(1, updateRows(2));
+        assertEquals(1, updateRows(3));
+    }
+
+    @ParameterizedTest
+    @EnumSource(Backend.class)
+    void aSaveWithoutADescriptorStillHasItsRow(Backend backend) {
+        given(backend);
+        descriptors.deleteAllDescriptor(id, ChangeKind.NONE);
+
+        answer("PUT", 1, rags.update(id, 1, named("v2")));
+
+        assertEquals(1, updateRows(2));
     }
 }

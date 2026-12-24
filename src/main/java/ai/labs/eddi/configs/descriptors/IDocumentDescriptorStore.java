@@ -122,10 +122,11 @@ public interface IDocumentDescriptorStore extends IDescriptorStore<DocumentDescr
 
     /**
      * Records {@code kind} for {@code resource} in the change log without writing a
-     * descriptor: for a version a later write overtook before its descriptor could
-     * name it ({@link #advanceDescriptor}). For an {@link ChangeKind#UPDATE} the
-     * row's {@code basedOnVersion} is the resource version before
-     * {@code resource}'s, as {@link #updateDescriptor} records it.
+     * descriptor: for a written version whose descriptor this caller does not move
+     * ({@link #advanceDescriptor}). An UPDATE, IMPORT or SYNC of a version that has
+     * one already adds nothing. For an {@link ChangeKind#UPDATE} the row's
+     * {@code basedOnVersion} is the resource version before {@code resource}'s, as
+     * {@link #updateDescriptor} records it.
      */
     void recordChange(URI resource, ChangeKind kind);
 
@@ -163,14 +164,16 @@ public interface IDocumentDescriptorStore extends IDescriptorStore<DocumentDescr
      * last write names {@code newResource} and records {@code kind}. A walk that is
      * cut short leaves a descriptor that still lags, for the next call to continue.
      * <p>
-     * Every version written through here gets its row, whatever the descriptor
-     * does. When it already names this version, whoever moved it there recorded it.
-     * When it names a later one, a concurrent write overtook this one between its
-     * resource write and this call: the descriptor stays where it is, and this
-     * version's row is recorded here ({@link #recordChange}). When a concurrent
-     * move lands between the read and the write here
-     * ({@code ResourceModifiedException}), the descriptor is read again and the
-     * same decision taken, up to {@link #ADVANCE_ATTEMPTS} times.
+     * Every version written through here gets one row, whatever the descriptor
+     * does. When it already names this version or a later one, the descriptor stays
+     * where it is and the version is claimed here ({@link #recordChange}): a later
+     * save may have overtaken this one, or its catch-up may have filled this
+     * version in without recording it. The change log keeps the first claim of a
+     * version, so a second one adds nothing. Only the caller that wrote a version
+     * may therefore pass it with a recording kind. When a concurrent move lands
+     * between the read and the write here ({@code ResourceModifiedException}), the
+     * descriptor is read again and the same decision taken, up to
+     * {@link #ADVANCE_ATTEMPTS} times.
      *
      * @return whether the descriptor moved to {@code newResource}
      */
@@ -189,9 +192,7 @@ public interface IDocumentDescriptorStore extends IDescriptorStore<DocumentDescr
             DocumentDescriptor descriptor = readDescriptor(resourceId, current.getVersion());
             Integer described = describedVersion(descriptor);
             if (described != null && described >= target.getVersion()) {
-                if (described > target.getVersion()) {
-                    recordChange(newResource, kind);
-                }
+                recordChange(newResource, kind);
                 return false;
             }
             int next = current.getVersion() + 1;

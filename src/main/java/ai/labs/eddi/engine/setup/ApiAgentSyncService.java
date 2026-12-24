@@ -848,17 +848,16 @@ public class ApiAgentSyncService {
         }
         int previous = written.getVersion() - 1;
         try {
-            DocumentDescriptor descriptor;
             try {
-                descriptor = descriptors.readDescriptor(written.getId(), previous);
-            } catch (IResourceStore.ResourceNotFoundException lagging) {
+                DocumentDescriptor descriptor = descriptors.readDescriptor(written.getId(), previous);
+                descriptor.setLastModifiedOn(new Date());
+                descriptor.setResource(URI.create(location));
+                DescriptorAccess.rebuildIndex(descriptor);
+                descriptors.updateDescriptor(written.getId(), previous, descriptor, ChangeKind.UPDATE);
+            } catch (IResourceStore.ResourceNotFoundException | IResourceStore.ResourceModifiedException elsewhere) {
+                // Lagging, or moved on already (by this store, or by a concurrent save).
                 descriptors.advanceDescriptor(written.getId(), URI.create(location), ChangeKind.UPDATE);
-                return;
             }
-            descriptor.setLastModifiedOn(new Date());
-            descriptor.setResource(URI.create(location));
-            DescriptorAccess.rebuildIndex(descriptor);
-            descriptors.updateDescriptor(written.getId(), previous, descriptor, ChangeKind.UPDATE);
         } catch (Exception e) {
             throw new IllegalStateException("Wrote " + LogSanitizer.sanitize(location) + ", but its descriptor could not be moved from version "
                     + previous, e);

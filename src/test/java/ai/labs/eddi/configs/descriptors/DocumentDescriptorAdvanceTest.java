@@ -70,14 +70,19 @@ class DocumentDescriptorAdvanceTest {
         assertEquals("support inbox", written.getValue().getName(), "the rest of the descriptor is carried forward");
     }
 
+    /**
+     * The claim is repeated on purpose: a later save's catch-up can have put the
+     * descriptor on this version without recording it. The change log keeps one row
+     * per version.
+     */
     @Test
-    void aDescriptorAlreadyNamingTheVersionIsLeftAlone() throws Exception {
+    void aDescriptorAlreadyNamingTheVersionIsNotMovedButTheVersionIsClaimed() throws Exception {
         currentDescriptorNames(3);
 
         assertFalse(store.advanceDescriptor(ID, URI.create(TYPE + ID + "?version=3"), ChangeKind.UPDATE));
 
         verify(store, never()).updateDescriptor(anyString(), anyInt(), any(), any());
-        verify(store, never()).recordChange(any(), any());
+        verify(store).recordChange(URI.create(TYPE + ID + "?version=3"), ChangeKind.UPDATE);
     }
 
     /**

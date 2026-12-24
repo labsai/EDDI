@@ -54,6 +54,14 @@ class ConfigChangeRecorderTest {
     @BeforeEach
     void setUp() {
         store = mock(IConfigChangeStore.class);
+        // A version's write goes in under a derived id; the assertions below look at
+        // the appended row either way.
+        when(store.appendIfAbsent(any(), any())).thenAnswer(invocation -> {
+            ConfigChange row = invocation.getArgument(1);
+            ConfigChange appended = store.append(row);
+            // null means the id was taken, which no test here sets up.
+            return appended != null ? appended : row;
+        });
         context = mock(ConfigChangeContext.class);
         meters = new SimpleMeterRegistry();
         recorder = new ConfigChangeRecorder(store, context, meters, Clock.fixed(NOW, ZoneOffset.UTC));
