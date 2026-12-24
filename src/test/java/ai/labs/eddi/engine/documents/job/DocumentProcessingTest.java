@@ -85,6 +85,22 @@ class DocumentProcessingTest {
     }
 
     @Test
+    void indexAndSummaryJobsAreNeverAskedForAsTheReadingJob() {
+        // Both read the structure too, but their failure is their own: the query
+        // leaves them out, however many there are.
+        processing.status(ROOT);
+
+        verify(jobs).statusOfRootWithout(ROOT, Set.of(Stage.INDEX, Stage.SUMMARY));
+    }
+
+    @Test
+    void aJobOfOtherStagesDoesNotCount() {
+        when(jobs.statusOfRootWithout(eq(ROOT), any())).thenReturn(List.of(job(State.READY, List.of(Stage.SUMMARY), null)));
+
+        assertEquals(Phase.NOT_STARTED, processing.status(ROOT).phase());
+    }
+
+    @Test
     void howAJobEndedIsItsReasonAlone() {
         assertNull(processing.ended(ROOT), "nobody asked for it");
         for (State state : List.of(State.RUNNING, State.READY)) {
@@ -99,22 +115,6 @@ class DocumentProcessingTest {
         assertEquals("failed.", processing.ended(ROOT));
         when(jobs.statusOfRootWithout(eq(ROOT), any())).thenThrow(new IllegalStateException("db down"));
         assertNull(processing.ended(ROOT));
-    }
-
-    @Test
-    void indexAndSummaryJobsAreNeverAskedForAsTheReadingJob() {
-        // Both read the structure too, but their failure is their own: the query
-        // leaves them out, however many there are.
-        processing.status(ROOT);
-
-        verify(jobs).statusOfRootWithout(ROOT, Set.of(Stage.INDEX, Stage.SUMMARY));
-    }
-
-    @Test
-    void aJobOfOtherStagesDoesNotCount() {
-        when(jobs.statusOfRootWithout(eq(ROOT), any())).thenReturn(List.of(job(State.READY, List.of(Stage.SUMMARY), null)));
-
-        assertEquals(Phase.NOT_STARTED, processing.status(ROOT).phase());
     }
 
     @Test
