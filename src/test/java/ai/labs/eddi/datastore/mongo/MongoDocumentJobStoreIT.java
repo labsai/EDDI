@@ -75,15 +75,15 @@ class MongoDocumentJobStoreIT extends MongoTestBase implements DocumentJobStoreC
     }
 
     @Test
-    @DisplayName("a job written before the re-open count existed matches a re-open bound to no earlier re-open")
+    @DisplayName("a job written before the counts existed can be re-opened by who judged it")
     void reopensAJobWithoutTheCount() {
         DocumentJob job = store().create(DocumentJob.queued(OwnerScope.CONVERSATION, DocumentJobStoreContract.fresh("conv-"),
                 DocumentJobStoreContract.fresh("root-"), DocumentJobStoreContract.BOTH, "cfg-1", ActingAs.NOBODY, null, Instant.now()));
         store().cancel(job.id(), "no");
         assertEquals(1, getDatabase().getCollection(MongoDocumentJobStore.COLLECTION)
-                .updateOne(Filters.eq("_id", job.id()), Updates.unset("reopens")).getModifiedCount());
+                .updateOne(Filters.eq("_id", job.id()), Updates.combine(Updates.unset("reopens"), Updates.unset("claims"))).getModifiedCount());
 
-        assertEquals(1, store().reopen(job.id(), ActingAs.NOBODY, null, Instant.now(), 0).orElseThrow().reopens());
+        assertEquals(1, store().reopen(job.id(), ActingAs.NOBODY, null, Instant.now(), store().read(job.id()).orElseThrow()).orElseThrow().reopens());
     }
 
     private static void writeRaw(String id, String field, String value) {

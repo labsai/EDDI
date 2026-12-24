@@ -76,14 +76,15 @@ public interface IDocumentJobStore {
      * summary job counts them against its ceiling. Compare-and-set on the terminal
      * state.
      *
-     * @param expectedReopens
-     *            {@link DocumentJob#reopens} of the end the caller judged, also
-     *            compared and set: a job put back in the queue since, and ended
-     *            again, is left alone; null for any end
+     * @param judged
+     *            the job as the caller judged it, also compared and set
+     *            ({@link DocumentJob#sameEndAs}): a job put back in the queue
+     *            since, and ended again, or whose end was corrected, is left alone;
+     *            null for any end
      * @return the re-queued job; empty if it does not exist, is not FAILED or
-     *         CANCELLED, or is not at {@code expectedReopens}
+     *         CANCELLED, or is not at the end of {@code judged}
      */
-    Optional<DocumentJob> reopen(String jobId, ActingAs actingAs, String requestedBy, Instant now, Integer expectedReopens);
+    Optional<DocumentJob> reopen(String jobId, ActingAs actingAs, String requestedBy, Instant now, DocumentJob judged);
 
     /** Puts an ended job back in the queue, whichever end it is at. */
     default Optional<DocumentJob> reopen(String jobId, ActingAs actingAs, String requestedBy, Instant now) {

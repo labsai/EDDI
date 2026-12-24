@@ -159,6 +159,23 @@ class DocumentJobServiceTest {
         assertEquals(State.QUEUED, service.request(plain).job().state(), "an explicit request still runs it");
     }
 
+    @Test
+    @DisplayName("a tool that judged the end of the staleness rule does not run a job whose runner has corrected that end since")
+    void correctedEndIsNotTheOneJudged() {
+        DocumentJob job = service.request(request(ROOT, USER)).job();
+        DocumentJob claimed = store.claim(job.id(), "node-a", NOW.minus(Duration.ofDays(1))).orElseThrow();
+        store.failStale(NOW, 1);
+        DocumentJob stale = store.read(job.id()).orElseThrow();
+        assertTrue(store.finish(job.id(), "node-a", claimed.claims(), State.FAILED, Progress.NONE, "Its file is damaged."));
+
+        Request plain = request(ROOT, USER);
+        var result = service.request(new Request(plain.ownerScope(), plain.ownerKey(), plain.rootRef(), plain.stages(), plain.configHash(),
+                plain.actingAs(), plain.requestedBy(), stale));
+
+        assertEquals("Its file is damaged.", result.job().reason());
+        assertEquals(State.FAILED, store.read(job.id()).orElseThrow().state());
+    }
+
     static Stream<Arguments> coolDowns() {
         String outage = DocumentJob.outageReason(3, "the vector store of the document index could not be reached");
         String time = DocumentJob.timeReason(120, true, Stage.STRUCTURE);

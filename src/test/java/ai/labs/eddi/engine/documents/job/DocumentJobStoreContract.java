@@ -548,17 +548,30 @@ public interface DocumentJobStoreContract {
     }
 
     @Test
-    @DisplayName("a re-open bound to an end leaves a job alone that was run again since and ended once more")
+    @DisplayName("a re-open bound to an end leaves a job alone that was run again since and ended once more, or whose end was corrected")
     default void reopenOfAnOlderEnd() {
         DocumentJob job = created(fresh("conv-"), fresh("root-"), "u1");
-        store().cancel(job.id(), "no");
-        assertTrue(store().reopen(job.id(), ActingAs.NOBODY, "u1", Instant.now(), 1).isEmpty(), "not run again yet");
-        assertEquals(1, store().reopen(job.id(), ActingAs.NOBODY, "u1", Instant.now(), 0).orElseThrow().reopens());
-        store().cancel(job.id(), "no");
+        assertTrue(store().reopen(job.id(), ActingAs.NOBODY, "u2", Instant.now(), job).isEmpty(), "it has not ended");
+        DocumentJob claimed = store().claim(job.id(), "node-a", LONG_AGO).orElseThrow();
+        store().failStale(LONG_AGO.plusSeconds(60), 1);
+        DocumentJob stale = store().read(job.id()).orElseThrow();
+        assertEquals(State.FAILED, stale.state());
+        assertTrue(store().finish(job.id(), "node-a", claimed.claims(), State.FAILED, Progress.NONE, "damaged"));
+        assertTrue(store().reopen(job.id(), ActingAs.NOBODY, "u2", Instant.now(), stale).isEmpty(), "its runner corrected the end");
 
-        assertTrue(store().reopen(job.id(), ActingAs.NOBODY, "u2", Instant.now(), 0).isEmpty(), "the end judged is gone");
-        assertEquals(State.CANCELLED, store().read(job.id()).orElseThrow().state());
-        assertEquals(2, store().reopen(job.id(), ActingAs.NOBODY, "u2", Instant.now(), 1).orElseThrow().reopens());
+        DocumentJob first = store().read(job.id()).orElseThrow();
+        assertEquals(1, store().reopen(job.id(), ActingAs.NOBODY, "u2", Instant.now(), first).orElseThrow().reopens());
+        assertTrue(store().reopen(job.id(), ActingAs.NOBODY, "u3", Instant.now(), first).isEmpty(), "it waits already");
+        DocumentJob again = store().claim(job.id(), "node-a", Instant.now()).orElseThrow();
+        store().finish(job.id(), "node-a", again.claims(), State.FAILED, Progress.NONE, "damaged");
+        assertTrue(store().reopen(job.id(), ActingAs.NOBODY, "u3", Instant.now(), first).isEmpty(), "the same end, but of a later run");
+        assertEquals(State.FAILED, store().read(job.id()).orElseThrow().state());
+        assertEquals(2, store().reopen(job.id(), ActingAs.NOBODY, "u3", Instant.now()).orElseThrow().reopens(), "any end");
+
+        DocumentJob cancelled = created(fresh("conv-"), fresh("root-"), "u1");
+        store().cancel(cancelled.id(), null);
+        DocumentJob judged = store().read(cancelled.id()).orElseThrow();
+        assertTrue(store().reopen(cancelled.id(), ActingAs.NOBODY, "u2", Instant.now(), judged).isPresent(), "an end without a reason");
     }
 
     @Test

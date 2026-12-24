@@ -85,10 +85,10 @@ public class InMemoryDocumentJobStore implements IDocumentJobStore {
 
     @Override
     public synchronized Optional<DocumentJob> reopen(String jobId, ActingAs actingAs, String requestedBy, Instant now,
-                                                     Integer expectedReopens) {
+                                                     DocumentJob judged) {
         DocumentJob j = jobs.get(jobId);
         if (j == null || (j.state() != State.FAILED && j.state() != State.CANCELLED)
-                || expectedReopens != null && j.reopens() != expectedReopens) {
+                || judged != null && !j.sameEndAs(judged)) {
             return Optional.empty();
         }
         DocumentJob reopened = with(j, State.QUEUED, null, null, 0, new Progress(0, List.of(), 0, null, j.progress().costUsd()), null,

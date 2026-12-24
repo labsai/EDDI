@@ -279,9 +279,9 @@ public class DocumentJobService {
             }
             if (existing.isPresent()) {
                 Optional<DocumentJob> reopened = store.reopen(existing.get().id(), actingAs, request.requestedBy(), clock.instant(),
-                        request.judged() == null ? null : request.judged().reopens());
-                // Lost a race with another request that re-opened it first: that one is the
-                // job.
+                        request.judged());
+                // Lost a race with another request, or with a run that corrected its end:
+                // the job as it is now is the answer.
                 return nudged(new RequestResult(reopened.or(() -> store.read(existing.get().id())).orElse(existing.get()), null, null));
             }
             DocumentJob job = DocumentJob.queued(request.ownerScope(), request.ownerKey(), request.rootRef(), request.stages(),
@@ -369,7 +369,7 @@ public class DocumentJobService {
 
     /** Whether the ended job is at the end a tool judged, or no tool judged one. */
     private static boolean wasJudged(DocumentJob judged, DocumentJob job) {
-        return judged == null || judged.id().equals(job.id()) && judged.reopens() == job.reopens();
+        return judged == null || job.sameEndAs(judged);
     }
 
     private static boolean reopenable(DocumentJob job) {

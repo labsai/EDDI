@@ -353,6 +353,15 @@ public record DocumentJob(String id, OwnerScope ownerScope, String ownerKey, Str
                 && stages.equals(other.stages) && Objects.equals(configHash, other.configHash);
     }
 
+    /**
+     * Whether both are the same end of one job: neither ran since the other was
+     * read, nor was its reason corrected.
+     */
+    public boolean sameEndAs(DocumentJob other) {
+        return other != null && Objects.equals(id, other.id) && state.terminal() && state == other.state && claims == other.claims
+                && reopens == other.reopens && Objects.equals(reason, other.reason);
+    }
+
     static Instant millis(Instant instant) {
         return instant == null ? null : instant.truncatedTo(ChronoUnit.MILLIS);
     }

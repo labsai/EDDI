@@ -34,7 +34,6 @@ import org.jboss.logging.Logger;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collection;
 import java.util.Date;
 import java.util.HashSet;
@@ -225,7 +224,7 @@ public class MongoDocumentJobStore implements IDocumentJobStore {
     }
 
     @Override
-    public Optional<DocumentJob> reopen(String jobId, ActingAs actingAs, String requestedBy, Instant now, Integer expectedReopens) {
+    public Optional<DocumentJob> reopen(String jobId, ActingAs actingAs, String requestedBy, Instant now, DocumentJob judged) {
         ActingAs acting = actingAs == null ? ActingAs.NOBODY : actingAs;
         Bson update = Updates.combine(Updates.set(F_STATE, State.QUEUED.name()), Updates.set(F_ATTEMPTS, 0), Updates.set(F_CLAIMED_BY, null),
                 Updates.set(F_HEARTBEAT, null), Updates.set(F_REASON, null), Updates.set(F_USER, acting.userId()),
@@ -234,11 +233,19 @@ public class MongoDocumentJobStore implements IDocumentJobStore {
                 Updates.set(F_WINDOWS_DONE, 0), Updates.set(F_FAILED_WINDOWS, List.of()), Updates.set(F_PAGES_DONE, 0),
                 Updates.set(F_PAGES_TOTAL, null), Updates.set(F_UPDATED, date(now)), Updates.inc(F_REOPENS, 1));
         Bson ended = and(eq(F_ID, jobId), in(F_STATE, REOPENABLE));
-        if (expectedReopens != null) {
-            // A job written before the count existed has none, which reads as 0.
-            ended = and(ended, in(F_REOPENS, expectedReopens == 0 ? Arrays.asList(0, null) : List.of(expectedReopens)));
+        if (judged != null) {
+            ended = and(ended, eq(F_STATE, judged.state().name()), counter(F_CLAIMS, judged.claims()), counter(F_REOPENS, judged.reopens()),
+                    eq(F_REASON, judged.reason()));
         }
         return findAndUpdate(ended, update);
+    }
+
+    /**
+     * A counter as it was read: a job written before the count existed has none,
+     * which reads as 0.
+     */
+    private static Bson counter(String field, int value) {
+        return value == 0 ? in(field, 0, null) : eq(field, value);
     }
 
     @Override
