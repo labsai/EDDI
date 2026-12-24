@@ -1001,6 +1001,14 @@ jobs:
             || { echo "::error::the ingress keeps the 60 s read timeout that cuts SSE off (C13)"; exit 1; }
           grep -qF 'nginx.ingress.kubernetes.io/upstream-hash-by: $remote_addr' <<<"$rendered" \
             || { echo "::error::/mcp has no client affinity (C13)"; exit 1; }
+          rendered=$(helm template eddi helm/eddi --set eddi.vaultMasterKey=$key --set mongodb.rootPassword=$mongopw \
+            "${optin[@]}" --set eddi.security.allowUnauthenticated=true --set eddi.messagingType=nats \
+            --set nats.externalUrl=nats://nats.example.com:4222 --set ingress.enabled=true --set ingress.className=nginx \
+            --set-json 'ingress.annotations={"nginx.ingress.kubernetes.io/upstream-hash-by":"$request_uri"}')
+          grep -qF 'nginx.ingress.kubernetes.io/upstream-hash-by: $request_uri' <<<"$rendered" \
+            || { echo "::error::an operator's own hash key is not on the main ingress"; exit 1; }
+          grep -qF 'nginx.ingress.kubernetes.io/upstream-hash-by: $remote_addr' <<<"$rendered" \
+            || { echo "::error::an operator's own hash key took /mcp off its client affinity"; exit 1; }
           echo "--- ingress-nginx: EDDI's body limit, and an operator's own 0 beats it"
           grep -qF 'nginx.ingress.kubernetes.io/proxy-body-size: "62914560"' <<<"$rendered" \
             || { echo "::error::the ingress keeps the controller's 1 MB body limit"; exit 1; }

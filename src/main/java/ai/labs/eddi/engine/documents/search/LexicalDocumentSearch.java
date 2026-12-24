@@ -573,18 +573,28 @@ public class LexicalDocumentSearch {
         if (from > 0 && Character.isLowSurrogate(text.charAt(from))) {
             from++;
         }
-        if (to < text.length() && to > 0 && Character.isHighSurrogate(text.charAt(to - 1))) {
-            to--;
-        }
         // Neither edge separates a letter from its marks.
         for (int i = 0; from > 0 && from < to && i < MAX_CLUSTER_CHARS && combines(Character.codePointAt(text, from)); i++) {
             from += Character.charCount(Character.codePointAt(text, from));
         }
-        for (int i = 0; to < text.length() && to > from && i < MAX_CLUSTER_CHARS && combines(Character.codePointAt(text, to)); i++) {
-            to -= Character.charCount(Character.codePointBefore(text, to));
-        }
+        to = wholeEnd(text, from, to);
         String cleaned = clean(text.subSequence(from, to));
         return (from > 0 ? "…" : "") + cleaned + (to < text.length() ? "…" : "");
+    }
+
+    /**
+     * {@code to}, or the place before it where a text cut there loses no half of a
+     * character and no mark of its last letter.
+     */
+    static int wholeEnd(CharSequence text, int from, int to) {
+        int end = to;
+        if (end < text.length() && end > from && Character.isHighSurrogate(text.charAt(end - 1)) && Character.isLowSurrogate(text.charAt(end))) {
+            end--;
+        }
+        for (int i = 0; end < text.length() && end > from && i < MAX_CLUSTER_CHARS && combines(Character.codePointAt(text, end)); i++) {
+            end -= Character.charCount(Character.codePointBefore(text, end));
+        }
+        return end;
     }
 
     /**
