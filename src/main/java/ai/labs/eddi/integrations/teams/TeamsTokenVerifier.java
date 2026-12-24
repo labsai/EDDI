@@ -40,7 +40,7 @@ import java.util.function.Predicate;
  * There is no setting that disables any of these checks; the documentation says
  * an implementation should not offer one, and this one does not.
  *
- * @since 6.7.0
+ * @since 6.8.0
  */
 @ApplicationScoped
 public class TeamsTokenVerifier {
@@ -52,7 +52,7 @@ public class TeamsTokenVerifier {
 
     /** Why a token was refused; {@link #VALID} when it was not. */
     public enum Outcome {
-        VALID, MISSING, MALFORMED, ALGORITHM, UNKNOWN_KEY, SIGNATURE, ENDORSEMENT, ISSUER, AUDIENCE, EXPIRED, NOT_YET_VALID, SERVICE_URL
+        VALID, MISSING, MALFORMED, ALGORITHM, UNKNOWN_KEY, KEYS_UNAVAILABLE, SIGNATURE, ENDORSEMENT, ISSUER, AUDIENCE, EXPIRED, NOT_YET_VALID, SERVICE_URL
     }
 
     /**
@@ -132,7 +132,12 @@ public class TeamsTokenVerifier {
         if (kid == null || kid.isBlank()) {
             return Verification.refused(Outcome.MALFORMED);
         }
-        TeamsSigningKeys.SigningKey key = signingKeys.find(kid);
+        TeamsSigningKeys.SigningKey key;
+        try {
+            key = signingKeys.find(kid);
+        } catch (TeamsSigningKeys.KeysUnavailableException e) {
+            return Verification.refused(Outcome.KEYS_UNAVAILABLE);
+        }
         if (key == null) {
             return Verification.refused(Outcome.UNKNOWN_KEY);
         }

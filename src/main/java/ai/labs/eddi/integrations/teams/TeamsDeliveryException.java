@@ -8,7 +8,7 @@ package ai.labs.eddi.integrations.teams;
  * A message could not be delivered to Teams. The message never contains a
  * credential.
  *
- * @since 6.7.0
+ * @since 6.8.0
  */
 public class TeamsDeliveryException extends RuntimeException {
 
