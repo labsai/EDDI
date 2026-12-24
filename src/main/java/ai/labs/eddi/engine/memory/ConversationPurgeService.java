@@ -9,6 +9,7 @@ import ai.labs.eddi.datastore.IResourceStore.ResourceStoreException;
 import ai.labs.eddi.engine.agenttests.AgentTestConversations;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
+import ai.labs.eddi.engine.delegation.DelegationLedger;
 import ai.labs.eddi.engine.gdpr.erasure.ErasureGuard;
 import ai.labs.eddi.engine.gdpr.erasure.ErasureGuard.ErasureIncompleteException;
 import ai.labs.eddi.engine.health.HealthDirtyDays;
@@ -83,6 +84,13 @@ public class ConversationPurgeService {
      */
     @Inject
     Instance<StandaloneDynamicAgents> standaloneDynamicAgents;
+
+    /**
+     * Allowances of delegations from and to the conversation. Field-injected for
+     * the same reason; null when the service is built by hand.
+     */
+    @Inject
+    Instance<DelegationLedger> delegationLedger;
 
     /**
      * Agent Health turn rows of an agent-test conversation, deleted with it (best
@@ -482,8 +490,9 @@ public class ConversationPurgeService {
 
     /**
      * Deletes everything stored about the conversation outside its snapshot and
-     * descriptors - attachments, memory checkpoints, HITL tool-journal entries.
-     * Every part is attempted even when an earlier one fails.
+     * descriptors - attachments, memory checkpoints, HITL tool-journal entries,
+     * delegation allowances. Every part is attempted even when an earlier one
+     * fails.
      *
      * @return false when any part could not be deleted - the caller must then keep
      *         the snapshot and descriptors, which a retry needs to find the
@@ -493,7 +502,27 @@ public class ConversationPurgeService {
         boolean attachments = deleteAttachments(conversationId);
         boolean checkpoints = deleteCheckpoints(conversationId);
         boolean journal = deleteToolJournal(conversationId);
-        return attachments && checkpoints && journal;
+        boolean delegations = settleDelegations(conversationId);
+        return attachments && checkpoints && journal && delegations;
+    }
+
+    /**
+     * Settles the allowances of delegations to the conversation - read from its
+     * steps, so before the snapshot goes - and deletes those of its own.
+     *
+     * @return false when the store failed
+     */
+    private boolean settleDelegations(String conversationId) {
+        if (delegationLedger == null || !delegationLedger.isResolvable()) {
+            return true;
+        }
+        try {
+            delegationLedger.get().conversationDeleted(conversationId);
+            return true;
+        } catch (Exception e) {
+            LOGGER.warnf("Failed to delete the delegation allowances of conversation %s: %s", sanitize(conversationId), sanitize(e.getMessage()));
+            return false;
+        }
     }
 
     /**

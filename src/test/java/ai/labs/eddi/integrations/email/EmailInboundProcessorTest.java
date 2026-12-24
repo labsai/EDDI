@@ -1994,6 +1994,39 @@ class EmailInboundProcessorTest {
         }
 
         @Test
+        @DisplayName("a mail submitted again carries a grant of the same mail row and another run")
+        void resubmissionIsAnotherRun() throws Exception {
+            List<Map<?, ?>> grants = new ArrayList<>();
+            doAnswer(invocation -> {
+                InputData data = invocation.getArgument(4);
+                grants.add((Map<?, ?>) data.getContext().get(SendOutGrant.CONTEXT_KEY).getValue());
+                if (grants.size() == 1) {
+                    throw new QuotaExceededException("tenant over its API-call rate");
+                }
+                return null;
+            }).when(conversations).say(anyString(), any(), any(), anyList(), any(InputData.class), anyBoolean(),
+                    any(ConversationResponseHandler.class));
+            // The second submission continues the conversation the first one started.
+            var started = new SimpleConversationMemorySnapshot();
+            started.setAgentId(CLERK);
+            when(conversations.readConversation(eq("conv-1"), any(), any(), any())).thenReturn(started);
+            Instant now = Instant.now();
+            EmailTestMail mail = EmailTestMail.mail().subject("send: the offer to Jane");
+
+            processor.process(withSendOut(Map.of(), true), mail.polled(1), now);
+            processor.process(withSendOut(Map.of(), true), mail.polled(1), now.plus(Duration.ofMinutes(6)));
+
+            assertEquals(2, grants.size());
+            String mailRowId = row(mail).id();
+            assertNotNull(mailRowId);
+            for (Map<?, ?> grant : grants) {
+                assertEquals(mailRowId, grant.get("mailRowId"));
+                assertNotNull(grant.get("run"));
+            }
+            assertNotEquals(grants.get(0).get("run"), grants.get(1).get("run"));
+        }
+
+        @Test
         @DisplayName("a sender whose role has no sendOut gets no sendMail, even at the send-out target")
         void roleWithoutSendOut() throws Exception {
             processor.process(withSendOut(Map.of(), null), EmailTestMail.mail().subject("send: the offer to Jane").polled(1), Instant.now());

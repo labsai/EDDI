@@ -14,8 +14,6 @@ import ai.labs.eddi.configs.descriptors.model.DocumentDescriptor;
 import ai.labs.eddi.configs.descriptors.model.ResourceDescriptor;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.memory.descriptor.IConversationDescriptorStore;
-import jakarta.ws.rs.BadRequestException;
-import jakarta.ws.rs.NotFoundException;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.container.ContainerResponseContext;
 import jakarta.ws.rs.core.UriInfo;
@@ -25,6 +23,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.jboss.resteasy.reactive.server.ServerResponseFilter;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -56,6 +55,12 @@ class DocumentDescriptorFilterTest {
         // the ownership stamping it would otherwise apply has its own tests.
         resourceAccessGuard = mock(ResourceAccessGuard.class);
         when(resourceAccessGuard.stampNewDescriptor(any())).thenAnswer(invocation -> invocation.getArgument(0));
+        // The interface's own advanceDescriptor, over the reads and writes stubbed
+        // here.
+        when(documentDescriptorStore.advanceDescriptor(any(), any(), any())).thenCallRealMethod();
+        IResourceStore.IResourceId current = mock(IResourceStore.IResourceId.class);
+        when(current.getVersion()).thenReturn(1);
+        when(documentDescriptorStore.getCurrentResourceId("aabbccdd11223344eeff5566")).thenReturn(current);
         filter = new DocumentDescriptorFilter(documentDescriptorStore, conversationDescriptorStore, resourceAccessGuard,
                 OrgTestRequests.singleMode());
 
@@ -63,6 +68,20 @@ class DocumentDescriptorFilterTest {
         Field uriInfoField = DocumentDescriptorFilter.class.getDeclaredField("uriInfo");
         uriInfoField.setAccessible(true);
         uriInfoField.set(filter, uriInfo);
+    }
+
+    /**
+     * Quarkus skips a cancellable response filter once the client has disconnected,
+     * although the configuration was stored: the descriptor then missed a version.
+     */
+    @Test
+    @DisplayName("runs even when the client gave up waiting for the answer")
+    void runsAfterTheClientDisconnected() throws Exception {
+        var declared = DocumentDescriptorFilter.class.getMethod("filter", ContainerRequestContext.class, ContainerResponseContext.class)
+                .getAnnotation(ServerResponseFilter.class);
+
+        assertNotNull(declared);
+        assertFalse(declared.cancellable());
     }
 
     @Nested
@@ -741,7 +760,7 @@ class DocumentDescriptorFilterTest {
             when(uriInfo.getPath()).thenReturn("/groupstore/groups/aabbccdd11223344eeff5566");
             var current = new DocumentDescriptor();
             current.setResource(URI.create("eddi://ai.labs.group/groupstore/groups/aabbccdd11223344eeff5566?version=2"));
-            doReturn(current).when(documentDescriptorStore).readCurrentDescriptor("aabbccdd11223344eeff5566");
+            doReturn(current).when(documentDescriptorStore).readDescriptor("aabbccdd11223344eeff5566", 1);
 
             filter.filter(request, response);
 
@@ -770,7 +789,7 @@ class DocumentDescriptorFilterTest {
     class ErrorHandling {
 
         @Test
-        @DisplayName("should throw NotFoundException for ResourceNotFoundException")
+        @DisplayName("a completed delete is not answered 404 because its descriptor is missing")
         void resourceNotFound() throws Exception {
             var request = mock(ContainerRequestContext.class);
             var response = mock(ContainerResponseContext.class);
@@ -784,11 +803,12 @@ class DocumentDescriptorFilterTest {
             doThrow(new IResourceStore.ResourceNotFoundException("Not found"))
                     .when(documentDescriptorStore).readDescriptor("aabbccdd11223344eeff5566", 1);
 
-            assertThrows(NotFoundException.class, () -> filter.filter(request, response));
+            assertDoesNotThrow(() -> filter.filter(request, response));
+            verify(documentDescriptorStore, never()).setDescriptor(any(), anyInt(), any(), any());
         }
 
         @Test
-        @DisplayName("should throw BadRequestException for ResourceModifiedException")
+        @DisplayName("a stored save is not answered 400 because other writers kept moving its descriptor")
         void resourceModified() throws Exception {
             var request = mock(ContainerRequestContext.class);
             var response = mock(ContainerResponseContext.class);
@@ -807,34 +827,8 @@ class DocumentDescriptorFilterTest {
             doThrow(new IResourceStore.ResourceModifiedException("Modified"))
                     .when(documentDescriptorStore).updateDescriptor(eq("aabbccdd11223344eeff5566"), eq(1), any(), any());
 
-            assertThrows(BadRequestException.class, () -> filter.filter(request, response));
-        }
-    }
-
-    @Nested
-    @DisplayName("getDescriptorStore routing (private)")
-    class DescriptorStoreRouting {
-
-        @Test
-        @DisplayName("should return conversationDescriptorStore for conversation URI")
-        void conversationUri() throws Exception {
-            Method method = DocumentDescriptorFilter.class.getDeclaredMethod(
-                    "getDescriptorStore", String.class);
-            method.setAccessible(true);
-
-            var result = method.invoke(filter, "eddi://ai.labs.conversation/conversationstore/conversations/abc");
-            assertSame(conversationDescriptorStore, result);
-        }
-
-        @Test
-        @DisplayName("should return documentDescriptorStore for non-conversation URI")
-        void nonConversationUri() throws Exception {
-            Method method = DocumentDescriptorFilter.class.getDeclaredMethod(
-                    "getDescriptorStore", String.class);
-            method.setAccessible(true);
-
-            var result = method.invoke(filter, "eddi://ai.labs.agent/agentstore/agents/abc");
-            assertSame(documentDescriptorStore, result);
+            assertDoesNotThrow(() -> filter.filter(request, response));
+            verify(documentDescriptorStore, times(IDocumentDescriptorStore.ADVANCE_ATTEMPTS)).updateDescriptor(any(), anyInt(), any(), any());
         }
     }
 }

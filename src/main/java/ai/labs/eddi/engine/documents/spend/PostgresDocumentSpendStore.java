@@ -50,6 +50,33 @@ public class PostgresDocumentSpendStore implements IDocumentSpendStore {
             )
             """;
 
+    /** The charges a bucket took; deleted with the bucket. */
+    private static final String CREATE_CHARGES_TABLE = """
+            CREATE TABLE IF NOT EXISTS document_spend_charges (
+                charge_id TEXT NOT NULL,
+                subject_kind VARCHAR(16) NOT NULL,
+                subject TEXT NOT NULL,
+                day BIGINT NOT NULL,
+                PRIMARY KEY (subject_kind, subject, day, charge_id),
+                FOREIGN KEY (subject_kind, subject, day) REFERENCES document_spend_days ON DELETE CASCADE
+            )
+            """;
+
+    private static final String REMEMBER_CHARGE = """
+            INSERT INTO document_spend_charges (charge_id, subject_kind, subject, day) VALUES (?, ?, ?, ?)
+            ON CONFLICT DO NOTHING
+            """;
+
+    private static final String TAKE_BACK = """
+            WITH taken AS (
+                DELETE FROM document_spend_charges WHERE subject_kind = 'USER' AND day = ? AND charge_id = ?
+                RETURNING subject_kind, subject, day
+            )
+            UPDATE document_spend_days d SET spent_usd = d.spent_usd - ?, calls = d.calls - 1
+            FROM taken t WHERE d.subject_kind = t.subject_kind AND d.subject = t.subject AND d.day = t.day
+            RETURNING d.subject
+            """;
+
     private static final String CREATE_DAY_INDEX = "CREATE INDEX IF NOT EXISTS idx_document_spend_day ON document_spend_days (day)";
 
     private static final String ADD = """
@@ -85,6 +112,7 @@ public class PostgresDocumentSpendStore implements IDocumentSpendStore {
         try (Connection connection = dataSourceInstance.get().getConnection(); Statement statement = connection.createStatement()) {
             statement.execute(CREATE_TABLE);
             statement.execute(CREATE_DAY_INDEX);
+            statement.execute(CREATE_CHARGES_TABLE);
             schemaInitialized = true;
         } catch (SQLException e) {
             // schemaInitialized stays false, so the next call retries the DDL.
@@ -92,28 +120,66 @@ public class PostgresDocumentSpendStore implements IDocumentSpendStore {
         }
     }
 
+    /**
+     * The increment and the charge's id in one transaction. The increment comes
+     * first (it creates the bucket the id refers to and takes its row lock) and is
+     * rolled back when the id turns out to be there already.
+     */
     @Override
-    public DaySpend add(SubjectKind kind, String subject, long epochDay, double usd, long oldestRetainedDay) {
+    public DayPosting addOnce(String chargeId, SubjectKind kind, String subject, long epochDay, double usd, long oldestRetainedDay) {
         createSchema();
         double amount = Double.isFinite(usd) && usd > 0.0 ? usd : 0.0;
         DaySpend after;
+        boolean added;
         try (Connection connection = dataSourceInstance.get().getConnection()) {
-            try (PreparedStatement statement = connection.prepareStatement(ADD)) {
-                statement.setString(1, kind.name());
-                statement.setString(2, subject);
-                statement.setLong(3, epochDay);
-                statement.setDouble(4, amount);
-                try (ResultSet rows = statement.executeQuery()) {
-                    rows.next();
-                    after = new DaySpend(kind, subject, epochDay, rows.getDouble(1), rows.getLong(2));
+            boolean autoCommit = connection.getAutoCommit();
+            connection.setAutoCommit(false);
+            try {
+                after = increment(connection, kind, subject, epochDay, amount);
+                added = chargeId == null || remember(connection, chargeId, kind, subject, epochDay);
+                if (added) {
+                    connection.commit();
+                } else {
+                    connection.rollback();
+                    after = new DaySpend(kind, subject, epochDay, after.spentUsd() - amount, after.calls() - 1);
                 }
+            } catch (SQLException e) {
+                connection.rollback();
+                throw e;
+            } finally {
+                connection.setAutoCommit(autoCommit);
             }
             deleteExpired(connection, kind, subject, oldestRetainedDay);
         } catch (SQLException e) {
             throw new DocumentSpendStoreException("Could not record document spend", e);
         }
         sweepIfDue(oldestRetainedDay);
-        return after;
+        return new DayPosting(after, added);
+    }
+
+    private static DaySpend increment(Connection connection, SubjectKind kind, String subject, long epochDay, double amount)
+            throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(ADD)) {
+            statement.setString(1, kind.name());
+            statement.setString(2, subject);
+            statement.setLong(3, epochDay);
+            statement.setDouble(4, amount);
+            try (ResultSet rows = statement.executeQuery()) {
+                rows.next();
+                return new DaySpend(kind, subject, epochDay, rows.getDouble(1), rows.getLong(2));
+            }
+        }
+    }
+
+    private static boolean remember(Connection connection, String chargeId, SubjectKind kind, String subject, long epochDay)
+            throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(REMEMBER_CHARGE)) {
+            statement.setString(1, chargeId);
+            statement.setString(2, kind.name());
+            statement.setString(3, subject);
+            statement.setLong(4, epochDay);
+            return statement.executeUpdate() > 0;
+        }
     }
 
     /**
@@ -139,6 +205,45 @@ public class PostgresDocumentSpendStore implements IDocumentSpendStore {
                 deleteBefore(oldestRetainedDay);
             } catch (DocumentSpendStoreException e) {
                 LOGGER.debugf("Document spend sweep failed; retried later: %s", sanitize(e.getMessage()));
+            }
+        }
+    }
+
+    @Override
+    public void removeUserCharge(String chargeId, long epochDay, double usd) {
+        createSchema();
+        double amount = Double.isFinite(usd) && usd > 0.0 ? usd : 0.0;
+        // One transaction: a retry after a failure starts from the charge again.
+        try (Connection connection = dataSourceInstance.get().getConnection()) {
+            boolean autoCommit = connection.getAutoCommit();
+            connection.setAutoCommit(false);
+            try {
+                takeBack(connection, chargeId, epochDay, amount);
+                connection.commit();
+            } catch (SQLException e) {
+                connection.rollback();
+                throw e;
+            } finally {
+                connection.setAutoCommit(autoCommit);
+            }
+        } catch (SQLException e) {
+            throw new DocumentSpendStoreException("Could not take back document spend", e);
+        }
+    }
+
+    private static void takeBack(Connection connection, String chargeId, long epochDay, double amount) throws SQLException {
+        try (PreparedStatement takeBack = connection.prepareStatement(TAKE_BACK);
+                PreparedStatement deleteEmpty = connection
+                        .prepareStatement("DELETE FROM document_spend_days WHERE subject_kind = 'USER' AND subject = ? AND day = ? AND calls <= 0")) {
+            takeBack.setLong(1, epochDay);
+            takeBack.setString(2, chargeId);
+            takeBack.setDouble(3, amount);
+            try (ResultSet rows = takeBack.executeQuery()) {
+                if (rows.next()) {
+                    deleteEmpty.setString(1, rows.getString(1));
+                    deleteEmpty.setLong(2, epochDay);
+                    deleteEmpty.executeUpdate();
+                }
             }
         }
     }

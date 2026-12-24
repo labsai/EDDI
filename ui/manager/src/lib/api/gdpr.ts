@@ -31,12 +31,20 @@ export interface GdprDeletionResult {
   groupConversationsDeleted: number;
   sharedArtifactsDeleted: number;
   schedulesDeleted: number;
+  /** Further counters by step name, such as `teamDocumentsDeleted`. */
+  additionalDeleted?: Record<string, number>;
   /**
    * Cascade steps that failed. Non-empty means some of the user's data may
    * still exist, and the erasure must NOT be reported to the data subject as
    * fulfilled.
    */
   failedSteps: string[];
+  /**
+   * What was kept and needs a human look, one display string per item (EDDI
+   * 6.8+): documents the person added to a team's library, which can themselves
+   * contain the person's data. Absent on an older EDDI.
+   */
+  reviewItems?: string[];
   completedAt?: string;
   /** Derived by EDDI: `failedSteps` is empty. */
   complete: boolean;

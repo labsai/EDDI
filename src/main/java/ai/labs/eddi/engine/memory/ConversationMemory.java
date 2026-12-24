@@ -139,6 +139,8 @@ public class ConversationMemory implements IConversationMemory {
     /** Transient — never serialized to MongoDB. Set per-turn for SSE streaming. */
     private transient ConversationEventSink eventSink;
     private transient Consumer<String> toolCallObserver;
+    private transient String discussionTurnOf;
+    private transient boolean cadenceTurn;
 
     /**
      * Transient — never serialized. The running turn's deadline, set per turn.
@@ -236,10 +238,20 @@ public class ConversationMemory implements IConversationMemory {
         for (IConversationStep abandoned : redoCache) {
             discardedSpend += recordedSpend(abandoned);
         }
+        Map<String, Double> discardedCharges = DelegationCharges.ofSteps(redoCache);
+        Map<String, Double> discardedDelegationSpend = DelegationCharges.discardedSpendOf(redoCache);
         redoCache.clear();
         IConversationStep step = startNextStep(null);
         if (discardedSpend > 0.0) {
             currentStep.storeData(new Data<>(MemoryKeys.AUDIT_DISCARDED_COST, discardedSpend));
+        }
+        if (!discardedCharges.isEmpty()) {
+            // The delegations they were charged for stay charged, too.
+            currentStep.storeData(new Data<>(MemoryKeys.AUDIT_DELEGATION_CHARGES, discardedCharges));
+        }
+        if (!discardedDelegationSpend.isEmpty()) {
+            // Nor does this turn take over their context: only whose spend it was.
+            currentStep.storeData(new Data<>(MemoryKeys.AUDIT_DISCARDED_DELEGATION_SPEND, discardedDelegationSpend));
         }
         return step;
     }
@@ -713,6 +725,22 @@ public class ConversationMemory implements IConversationMemory {
     @Override
     public void setToolCallObserver(Consumer<String> toolCallObserver) {
         this.toolCallObserver = toolCallObserver;
+    }
+
+    @Override
+    public String getDiscussionTurnOf() {
+        return discussionTurnOf;
+    }
+
+    @Override
+    public boolean isCadenceTurn() {
+        return cadenceTurn;
+    }
+
+    @Override
+    public void setDiscussionTurn(String groupConversationId, boolean cadenceTurn) {
+        this.discussionTurnOf = groupConversationId;
+        this.cadenceTurn = cadenceTurn;
     }
 
     @Override

@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.integrations.email.ledger;
 
+import java.util.stream.Collectors;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -42,6 +43,7 @@ public class InMemoryEmailMessageLedger implements IEmailMessageLedger {
 
     @Override
     public synchronized boolean insertIfAbsent(LedgerEntry entry) {
+        entry.storedKind();
         for (LedgerEntry existing : rows.values()) {
             if (existing.idempotencyKey().equals(entry.idempotencyKey()) || (existing.integrationId().equals(entry.integrationId())
                     && existing.direction() == entry.direction() && existing.messageId().equals(entry.messageId()))) {
@@ -377,6 +379,23 @@ public class InMemoryEmailMessageLedger implements IEmailMessageLedger {
     }
 
     @Override
+    public synchronized Set<String> sendOutRunsOtherThan(String integrationId, String mailRowId, String run, String recipient) {
+        String mail = IEmailMessageLedger.sendOutMail(mailRowId);
+        return rows.values().stream()
+                .filter(r -> integrationId.equals(r.integrationId()) && r.kind() == Kind.SENDOUT && r.sourceRef() != null
+                        && r.sourceRef().contains(mail) && !r.sourceRef().endsWith(mail + run) && r.state() != State.SUPPRESSED
+                        && (r.recipient() == null || r.recipient().equals(recipient)))
+                .map(r -> IEmailMessageLedger.sendOutRunOf(r.sourceRef())).collect(Collectors.toSet());
+    }
+
+    @Override
+    public synchronized boolean noteSendOutUnconfirmed(String id, String note, Instant now) {
+        LedgerEntry r = rows.get(id);
+        return r != null && r.kind() == Kind.SENDOUT && r.nextAttemptAt() != null
+                && transition(id, State.PENDING, State.PENDING, null, null, note, false, now);
+    }
+
+    @Override
     public synchronized long deleteByRecipient(String recipient) {
         List<LedgerEntry> sendOuts = rows.values().stream()
                 .filter(r -> (recipient.equals(r.recipient()) || recipient.equals(r.requester())) && r.kind() == Kind.SENDOUT).toList();
@@ -392,6 +411,14 @@ public class InMemoryEmailMessageLedger implements IEmailMessageLedger {
         int before = rows.size();
         rows.values().removeIf(r -> recipient.equals(r.recipient()) || recipient.equals(r.requester()));
         return sendOuts.size() + before - rows.size();
+    }
+
+    /** Gives a row another stored kind, read back as the stores read it. */
+    synchronized void storeKind(String id, String kind) {
+        LedgerEntry r = rows.get(id);
+        store(new LedgerEntry(r.id(), r.integrationId(), Kind.of(kind), r.direction(), r.messageId(), r.conversationId(), r.sourceRef(),
+                r.idempotencyKey(), r.recipient(), r.state(), r.attempts(), r.nextAttemptAt(), r.claimToken(), r.providerId(), r.lastError(),
+                r.createdAt(), r.updatedAt(), r.expiresAt(), r.threadKey(), r.signed()).withApprovalOf(r).withRequester(r.requester()));
     }
 
     /** Every row, for assertions. */

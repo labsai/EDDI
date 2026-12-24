@@ -519,6 +519,17 @@ class UserDirectoryTest {
 
             verify(store, times(2)).findAll(any());
         }
+
+        @Test
+        @DisplayName("an access check reads past the label cache, and an outage reaches it")
+        void anAccessCheckReadsTheStore() {
+            when(store.findAll(any())).thenReturn(Map.of("bob", user("bob", "bob", null, false, "Bob Builder")));
+            when(store.find("bob")).thenReturn(Optional.empty()).thenThrow(new IllegalStateException("db down"));
+            directory.lookup(List.of("bob"));
+
+            assertTrue(directory.findForAccessCheck("bob").isEmpty(), "the cached label is not the answer");
+            assertThrows(IllegalStateException.class, () -> directory.findForAccessCheck("bob"));
+        }
     }
 
     /**

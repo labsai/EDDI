@@ -4678,6 +4678,27 @@ function findMockSecret(tenantId: unknown, keyName: unknown): MockSecret | undef
 }
 
 export const secretsHandlers = [
+  // The author's view: names and a state, as `RestSecretKeys` derives it.
+  http.get("*/secretstore/keys", ({ request }) => {
+    const query = new URL(request.url).searchParams;
+    const usage = query.get("usage") ?? "agent";
+    // A knowledge base is built outside any agent, so only an open grant admits it.
+    const agentId = usage === "knowledge-base" ? null : query.get("agentId");
+    const keys = secretsState
+      .filter((s) => s.tenantId === "default")
+      .map((s) => {
+        // Agent grants do not apply to a channel's credentials or a signing secret,
+        // and a signing secret is never sent anywhere, so it needs no host limit.
+        const open =
+          usage === "channel" || usage === "signing" || !s.allowedAgents?.length || s.allowedAgents.includes("*");
+        const granted = open || (agentId !== null && s.allowedAgents.includes(agentId));
+        const sendable = usage === "signing" || Boolean(s.allowedHosts?.length);
+        const state = !granted ? "AGENT_NOT_GRANTED" : sendable ? "AVAILABLE" : "NO_HOST_LIMIT";
+        return { keyName: s.keyName, state, ...(state === "AVAILABLE" ? { description: s.description } : {}) };
+      });
+    return HttpResponse.json({ keys, incomplete: false, workspacesEnforced: false });
+  }),
+
   // List secrets (tenant-scoped, no agentId)
   http.get("*/secretstore/secrets/:tenantId", ({ params, request }) => {
     // Skip the health endpoint
@@ -5981,6 +6002,23 @@ export const backupSyncHandlers = [
         },
       ].filter((file) => !isSavedToLibrary(params.conversationId, file.storageRef)),
     );
+  }),
+
+  // RestAttachmentUpload.StructureResponse of an ordinary PDF: never read in the background.
+  http.get("*/conversations/:conversationId/attachments/:storageRef/structure", () => {
+    return HttpResponse.json({
+      fileName: "document.pdf",
+      mimeType: "application/pdf",
+      sizeBytes: 102400,
+      pageCount: null,
+      state: "not_started",
+      message: "not started yet.",
+      pagesDone: 0,
+      pagesTotal: null,
+      failedWindows: [],
+      outline: [],
+      units: [],
+    });
   }),
 
   http.delete("*/conversations/:conversationId/attachments/:storageRef", ({ params }) => {

@@ -6,6 +6,7 @@ package ai.labs.eddi.engine.tenancy;
 
 import ai.labs.eddi.datastore.mongo.MongoTestBase;
 import ai.labs.eddi.datastore.postgres.PostgresTestBase;
+import ai.labs.eddi.engine.tenancy.model.CostPosting;
 import ai.labs.eddi.engine.tenancy.model.QuotaCheckResult;
 import ai.labs.eddi.engine.tenancy.model.TenantQuota;
 import org.junit.jupiter.api.DisplayName;
@@ -24,6 +25,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.YearMonth;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.function.Function;
@@ -369,5 +371,146 @@ class TenantQuotaStoreParityTest extends MongoTestBase {
         clock.advance(Duration.ofMinutes(11));
         assertTrue(store.tryReserveCost(tenant, 10.0, 10.0, TTL).granted(),
                 storeName + ": an unreleased hold is dropped once its newest hold is stale");
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("steppingStores")
+    @DisplayName("a charge id is added once, into its own month, and never into a later one")
+    void aChargeIsPostedOnceIntoItsMonth(String storeName, Function<Clock, ITenantQuotaStore> factory) {
+        SteppingClock clock = new SteppingClock(Instant.parse("2026-06-30T23:00:00Z"));
+        ITenantQuotaStore store = factory.apply(clock);
+        String tenant = freshTenant(storeName);
+        YearMonth june = YearMonth.of(2026, 6);
+        YearMonth july = YearMonth.of(2026, 7);
+
+        assertEquals(CostPosting.RECORDED, store.tryAddCostOnce(tenant, "a", june, 2.0, 5.0), storeName);
+        assertEquals(CostPosting.ALREADY_RECORDED, store.tryAddCostOnce(tenant, "a", june, 2.0, 5.0), storeName);
+        assertEquals(CostPosting.RECORDED_OVER_BUDGET, store.tryAddCostOnce(tenant, "b", june, 3.0, 5.0), storeName);
+        assertEquals(5.0, store.getMonthlyCost(tenant), 1e-9, storeName);
+
+        clock.advance(Duration.ofHours(2));
+        assertEquals(CostPosting.RECORDED, store.tryAddCostOnce(tenant, "c", july, 1.0, 5.0), storeName + ": a new month starts at 0");
+        assertEquals(CostPosting.PERIOD_CLOSED, store.tryAddCostOnce(tenant, "d", june, 4.0, 5.0), storeName);
+        assertEquals(CostPosting.ALREADY_RECORDED, store.tryAddCostOnce(tenant, "a", june, 2.0, 5.0), storeName);
+        assertEquals(1.0, store.getMonthlyCost(tenant), 1e-9, storeName + ": June's charges did not reach July");
+    }
+
+    /**
+     * Far ahead, because MongoDB deletes expired ids by its own clock and not by
+     * the test's.
+     */
+    private static final YearMonth MONTH = YearMonth.of(2100, 6);
+
+    private static Instant inMonth(int day) {
+        return MONTH.atDay(day).atTime(12, 0).toInstant(ZoneOffset.UTC);
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("steppingStores")
+    @DisplayName("a charge posted again later in the month counts once, however many others came in between")
+    void chargeIdsOutliveLaterCharges(String storeName, Function<Clock, ITenantQuotaStore> factory) {
+        SteppingClock clock = new SteppingClock(inMonth(2));
+        ITenantQuotaStore store = factory.apply(clock);
+        String tenant = freshTenant(storeName);
+        int charges = 1_700;
+        for (int i = 0; i < charges; i++) {
+            assertEquals(CostPosting.RECORDED, store.tryAddCostOnce(tenant, "charge-" + i, MONTH, 0.25, -1), storeName + ": charge " + i);
+        }
+        assertEquals(CostPosting.ALREADY_RECORDED, store.tryAddCostOnce(tenant, "charge-0", MONTH, 0.25, -1), storeName);
+
+        clock.advance(Duration.ofDays(20));
+        assertEquals(CostPosting.RECORDED, store.tryAddCostOnce(tenant, "later", MONTH, 0.25, -1), storeName);
+        for (int i : new int[]{0, 499, 500, 999, 1_000, 1_699}) {
+            assertEquals(CostPosting.ALREADY_RECORDED, store.tryAddCostOnce(tenant, "charge-" + i, MONTH, 0.25, -1), storeName + ": charge " + i);
+        }
+        assertEquals((charges + 1) * 0.25, store.getMonthlyCost(tenant), 0.0, storeName);
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("steppingStores")
+    @DisplayName("a charge whose month ended too long ago is not added, although no later charge has moved the counter on")
+    void tooLateCharges(String storeName, Function<Clock, ITenantQuotaStore> factory) {
+        SteppingClock clock = new SteppingClock(inMonth(30));
+        ITenantQuotaStore store = factory.apply(clock);
+        String tenant = freshTenant(storeName);
+        assertEquals(CostPosting.RECORDED, store.tryAddCostOnce(tenant, "a", MONTH, 1.0, -1), storeName);
+
+        clock.advance(ITenantQuotaStore.LATE_CHARGES.plusDays(1));
+
+        assertEquals(CostPosting.PERIOD_CLOSED, store.tryAddCostOnce(tenant, "a", MONTH, 1.0, -1), storeName);
+        assertEquals(CostPosting.PERIOD_CLOSED, store.tryAddCostOnce(tenant, "b", MONTH, 1.0, -1), storeName);
+        assertTrue(ITenantQuotaStore.chargeIdsExpireAt(MONTH).isAfter(clock.instant()), "the ids are still there when that starts");
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("stores")
+    @DisplayName("a reset sets the total to 0 and does not forget which charges were counted")
+    void resetKeepsChargeIds(String storeName, Supplier<ITenantQuotaStore> factory) {
+        ITenantQuotaStore store = factory.get();
+        String tenant = freshTenant(storeName);
+        YearMonth june = YearMonth.of(2026, 6);
+        store.tryAddCostOnce(tenant, "a", june, 2.0, -1);
+        store.tryIncrementApiCalls(tenant, 5);
+        store.tryReserveCost(tenant, 1.0, 10.0, TTL);
+
+        store.resetUsage(tenant);
+
+        assertEquals(0.0, store.getMonthlyCost(tenant), storeName);
+        assertEquals(0, store.getUsage(tenant).apiCallsThisMinute(), storeName);
+        assertEquals(0.0, store.getUsage(tenant).reservedUsd(), storeName);
+        assertEquals(CostPosting.ALREADY_RECORDED, store.tryAddCostOnce(tenant, "a", june, 2.0, -1), storeName);
+        assertEquals(CostPosting.RECORDED, store.tryAddCostOnce(tenant, "b", june, 3.0, -1), storeName);
+        assertEquals(3.0, store.getMonthlyCost(tenant), 1e-9, storeName);
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("stores")
+    @DisplayName("a charge from a node already in the next month starts that month, and this node does not move it back")
+    void aLaterMonthStartsTheCounter(String storeName, Supplier<ITenantQuotaStore> factory) {
+        ITenantQuotaStore store = factory.get();
+        String tenant = freshTenant(storeName);
+        YearMonth june = YearMonth.of(2026, 6);
+        store.tryAddCostOnce(tenant, "a", june, 2.0, -1);
+
+        assertEquals(CostPosting.RECORDED, store.tryAddCostOnce(tenant, "b", june.plusMonths(1), 3.0, -1), storeName);
+        assertEquals(3.0, store.getMonthlyCost(tenant), 1e-9, storeName + ": June's 2 is not in it");
+        assertEquals(CostPosting.PERIOD_CLOSED, store.tryAddCostOnce(tenant, "c", june, 4.0, -1), storeName);
+        store.tryAddCost(tenant, 1.0, -1);
+        assertEquals(4.0, store.getMonthlyCost(tenant), 1e-9, storeName);
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("sharedStores")
+    @DisplayName("several nodes posting the same charges at once count each once")
+    void concurrentReplaysCountOnce(String storeName, Function<Clock, ITenantQuotaStore> factory) throws Exception {
+        Clock clock = Clock.fixed(inMonth(15), ZoneOffset.UTC);
+        String tenant = freshTenant(storeName);
+        int charges = 1_300;
+        AtomicInteger recorded = new AtomicInteger();
+        List<Future<?>> nodes = new ArrayList<>();
+        try (ExecutorService pool = Executors.newFixedThreadPool(4)) {
+            for (int n = 0; n < 4; n++) {
+                ITenantQuotaStore node = factory.apply(clock);
+                nodes.add(pool.submit(() -> {
+                    for (int i = 0; i < charges; i++) {
+                        CostPosting posting = node.tryAddCostOnce(tenant, "charge-" + i, MONTH, 0.25, -1);
+                        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
+                        while (posting == CostPosting.UNAVAILABLE) {
+                            assertFalse(Thread.currentThread().isInterrupted() || System.nanoTime() > deadline,
+                                    storeName + " stayed unavailable for charge-" + i);
+                            posting = node.tryAddCostOnce(tenant, "charge-" + i, MONTH, 0.25, -1);
+                        }
+                        if (posting == CostPosting.RECORDED) {
+                            recorded.incrementAndGet();
+                        }
+                    }
+                }));
+            }
+            for (Future<?> node : nodes) {
+                node.get(300, TimeUnit.SECONDS);
+            }
+        }
+        assertEquals(charges, recorded.get(), storeName);
+        assertEquals(charges * 0.25, factory.apply(clock).getMonthlyCost(tenant), 0.0, storeName);
     }
 }

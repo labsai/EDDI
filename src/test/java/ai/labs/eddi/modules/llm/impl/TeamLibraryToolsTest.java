@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.llm.impl;
 
+import ai.labs.eddi.configs.groups.model.GroupConversation;
 import ai.labs.eddi.configs.hitl.model.ToolApprovalsConfig;
 import ai.labs.eddi.configs.properties.IUserMemoryStore;
 import ai.labs.eddi.engine.attachments.Derivation;
@@ -128,6 +129,19 @@ class TeamLibraryToolsTest {
         GroupFacts group;
         CallerIdentity identity;
         boolean approverBound;
+        boolean orphaned;
+        /** The scheduled run every member conversation belongs to, or null. */
+        GroupConversation cadenceRun;
+
+        @Override
+        protected Optional<GroupConversation> cadenceRunOf(String groupConversationId, String memberConversationId) {
+            return Optional.ofNullable(cadenceRun);
+        }
+
+        @Override
+        public boolean orphaned(String spaceId) {
+            return orphaned;
+        }
 
         @Override
         public boolean enabled() {
@@ -884,6 +898,25 @@ class TeamLibraryToolsTest {
             assertTrue(run(contribution, call("openLibraryDocument", "{\"name\":\"team:engineering/handbook\"}"))
                     .startsWith("No document"));
             assertFalse(store.isGranted(FILE, CONV_2));
+        }
+
+        @Test
+        @DisplayName("WP-5b.3: a cadence run reads the documents of its space only while the space exists")
+        void cadenceRunOfAnOrphanedTeam() {
+            addAsAlice();
+            env.identity = null;
+            env.group = new GroupFacts(null, TEAM, List.of(), true);
+            env.cadenceRun = new GroupConversation();
+            env.cadenceRun.setCadenceLibrarySpace(TEAM);
+            ConversationMemory unattended = memory(CONV_2, "system:standing-team");
+            unattended.setDiscussionTurn("g-1", true);
+            var readTask = task(List.of(TEAM), List.of("self"), "NEVER");
+            assertTrue(run(contribute(provider(), unattended, readTask, "g-1"), call("listLibraryDocuments", "{}"))
+                    .contains("team:engineering/handbook"), "the space exists");
+            env.orphaned = true;
+            var orphaned = contribute(provider(), unattended, readTask, "g-1");
+            assertFalse(names(orphaned).contains("listLibraryDocuments"), "its space is gone");
+            assertFalse(names(orphaned).contains("openLibraryDocument"));
         }
 
         @Test

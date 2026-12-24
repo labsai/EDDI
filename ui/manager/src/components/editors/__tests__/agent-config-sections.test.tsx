@@ -31,6 +31,7 @@ vi.mock("@eddi/app-kit/hooks/use-secrets", () => ({
     data: [{ keyName: "slack-bot-token", description: "Bot token" }, { keyName: "slack-signing-secret", description: "Signing secret" }],
     isLoading: false,
   }),
+  useSecretKeys: () => ({ data: undefined, isLoading: false, isError: false }),
   useStoreSecret: () => ({
     mutate: vi.fn(),
     isPending: false,

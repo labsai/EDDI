@@ -5,6 +5,7 @@
 package ai.labs.eddi.modules.ingestion;
 
 import ai.labs.eddi.configs.rag.model.IngestionSource;
+import ai.labs.eddi.configs.rag.model.KnowledgeBaseSizing;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.integrations.microsoft.graph.GraphClient;
 import ai.labs.eddi.integrations.microsoft.graph.GraphException;
@@ -42,6 +43,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -63,6 +65,7 @@ class Microsoft365FilesIngestionPipelineTest {
 
     private InMemoryIngestionStateStore stateStore;
     private RecordingEmbeddingStore embeddingStore;
+    private EmbeddingModel model;
     private GraphClient graph;
     private IngestionPipeline pipeline;
 
@@ -72,7 +75,7 @@ class Microsoft365FilesIngestionPipelineTest {
         embeddingStore = new RecordingEmbeddingStore();
         var storeFactory = mock(EmbeddingStoreFactory.class);
         var modelFactory = mock(EmbeddingModelFactory.class);
-        EmbeddingModel model = mock(EmbeddingModel.class);
+        model = mock(EmbeddingModel.class);
         when(storeFactory.getOrCreate(anyString(), any(RagConfiguration.class), any())).thenReturn(embeddingStore);
         when(storeFactory.getOrCreateForIngestion(anyString(), any(RagConfiguration.class), any())).thenReturn(embeddingStore);
         when(modelFactory.getOrCreate(any(RagConfiguration.class), any(EmbeddingInputType.class), any())).thenReturn(model);
@@ -129,6 +132,43 @@ class Microsoft365FilesIngestionPipelineTest {
 
     private boolean tombstoned(String id) {
         return stateStore.lookup(IngestionPipeline.stateKey(KB, source()), id).orElseThrow().tombstoned();
+    }
+
+    @Test
+    @DisplayName("a source refused for its size reads past maxFiles, and finds the deletions behind it")
+    void aRefusedSizeReadsPastMaxFiles() throws Exception {
+        when(graph.getJson(any(), eq(START))).thenReturn(json("{'value':[" + file("i1", "leave.txt", "c1") + ","
+                + file("i2", "travel.txt", "c1") + "],'@odata.deltaLink':'" + LINK_1 + "'}"));
+        run();
+        when(graph.getJson(any(), eq(LINK_1))).thenReturn(json("{'value':[" + file("i1", "leave.txt", "c2")
+                + "],'@odata.nextLink':'" + LINK_2 + "'}"));
+        when(graph.getJson(any(), eq(LINK_2))).thenReturn(json("{'value':[{'id':'i2','deleted':{}}],'@odata.deltaLink':'"
+                + LINK_2 + "'}"));
+        // A second source too large for the in-memory store refuses the whole knowledge
+        // base.
+        var large = new IngestionSource();
+        large.setId("large");
+        large.setName("large");
+        large.setWeb(new IngestionSource.WebSource());
+        large.getWeb().setStartUrl("https://example.com/");
+        large.getWeb().setMaxPages(KnowledgeBaseSizing.LARGE_SOURCE_DOCUMENTS + 1);
+        RagConfiguration refused = knowledgeBase();
+        refused.setSources(List.of(large));
+        IngestionSource source = source();
+        source.getMicrosoft365Files().setMaxFiles(1);
+
+        String embeddedBefore = embeddingStore.segmentsOf("i1").get(0).text();
+        clearInvocations(model);
+
+        IngestionReport report = pipeline.run(KB, refused, source, Mode.INGEST);
+
+        assertEquals(IngestionReport.Outcome.FAILED, report.outcome());
+        assertTrue(report.message().contains("in-memory vector store cannot hold"), report.message());
+        verify(model, never()).embedAll(any());
+        assertEquals(embeddedBefore, embeddingStore.segmentsOf("i1").get(0).text());
+        assertTrue(tombstoned("i2"));
+        assertTrue(embeddingStore.segmentsOf("i2").isEmpty());
+        assertTrue(stateStore.cursors(IngestionPipeline.stateKey(KB, source())).getFirst().cursor().contains("token=one"));
     }
 
     @Test

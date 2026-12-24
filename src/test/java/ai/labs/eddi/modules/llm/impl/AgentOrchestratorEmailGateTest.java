@@ -4,6 +4,9 @@
  */
 package ai.labs.eddi.modules.llm.impl;
 
+import ai.labs.eddi.configs.channels.model.EmailControl;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.ParameterizedTest;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.hitl.model.ToolApprovalsConfig;
 import ai.labs.eddi.configs.properties.IUserMemoryStore;
@@ -342,7 +345,7 @@ class AgentOrchestratorEmailGateTest {
         when(currentStep.getData("context:" + EmailApprovalGate.CONTEXT_KEY)).thenReturn(gate);
         IData<Object> grant = new Data<>("context:" + SendOutGrant.CONTEXT_KEY,
                 SendOutGrant.contextValue(SendOutTestSupport.INTEGRATION, SendOutTestSupport.REQUESTER, "row-1",
-                        SendOutTestSupport.AGENT));
+                        SendOutTestSupport.AGENT, "run-1"));
         when(currentStep.getData("context:" + SendOutGrant.CONTEXT_KEY)).thenReturn(grant);
         return support;
     }
@@ -476,5 +479,133 @@ class AgentOrchestratorEmailGateTest {
                 true);
 
         verify(support.transport, never()).send(anyString(), any(), any(), anyString());
+    }
+
+    private static void copyRequester(SendOutTestSupport support, boolean on) {
+        support.sendOut(new EmailControl.SendOut(true, List.of("*@customer.com", BOB), null, "never", null, on, null, null),
+                List.of("company.com"));
+    }
+
+    private static final String BOB = "bob@company.com";
+
+    /** The pause the tool loop itself produces for {@code request}. */
+    private PendingToolCallBatch livePause(ToolExecutionRequest request) {
+        ChatModel chatModel = mock(ChatModel.class);
+        when(chatModel.chat(any(ChatRequest.class))).thenReturn(toolBatch(request));
+        var pause = assertThrows(ToolApprovalRequiredException.class, () -> orchestrator.executeIfToolsEnabled(chatModel, "sys",
+                List.of(UserMessage.from("send it")), twoToolTask(), memory, null, 0));
+        pause.getBatch().setPauseEpoch("epoch-1");
+        return pause.getBatch();
+    }
+
+    private void resume(PendingToolCallBatch batch, Map<String, ToolCallDecision> perCall) throws Exception {
+        when(journalStore.tryClaim(eq("conv-1"), eq("epoch-1"), eq("s1"), eq("sendMail"), anyString())).thenReturn(true);
+        ChatModel chatModel = mock(ChatModel.class);
+        when(chatModel.chat(any(ChatRequest.class))).thenReturn(text("Done."));
+        orchestrator.resumeToolLoop(chatModel, twoToolTask(), memory, batch, approved(perCall), true);
+    }
+
+    private static void sent(SendOutTestSupport support, String recipient, int expected) throws Exception {
+        verify(support.transport, times(expected)).send(eq(SendOutTestSupport.INTEGRATION), any(), any(), eq(recipient));
+    }
+
+    /** Of the three, only a copy that was shown and is still switched on leaves. */
+    @ParameterizedTest(name = "copy shown: {0}, switched on at the resume: {1}")
+    @CsvSource({"true,true,1", "false,true,0", "true,false,0", "false,false,0"})
+    @DisplayName("send-out resume: switching copyRequester while the approval waits never refuses the mail nor adds a copy nobody was shown")
+    void resumeAfterCopySwitched(boolean shown, boolean now, int copies) throws Exception {
+        var support = sendOutTurn();
+        copyRequester(support, shown);
+        var batch = livePause(sendMail(SendOutTestSupport.JANE));
+        copyRequester(support, now);
+
+        resume(batch, null);
+
+        sent(support, SendOutTestSupport.JANE, 1);
+        sent(support, SendOutTestSupport.REQUESTER, copies);
+    }
+
+    @Test
+    @DisplayName("send-out resume: an edited mail follows the same rule for the copy")
+    void resumeAmendedAfterCopySwitchedOn() throws Exception {
+        var support = sendOutTurn();
+        copyRequester(support, false);
+        var batch = livePause(sendMail(SendOutTestSupport.JANE));
+        copyRequester(support, true);
+        var amend = new ToolCallDecision();
+        amend.setVerdict(HitlDecision.HitlVerdict.APPROVED);
+        amend.setAmendedArguments(SendOutTestSupport.args(SendOutTestSupport.JANE, "Offer", "Edited."));
+
+        resume(batch, Map.of("s1", amend));
+
+        sent(support, SendOutTestSupport.JANE, 1);
+        sent(support, SendOutTestSupport.REQUESTER, 0);
+    }
+
+    @Test
+    @DisplayName("send-out resume: a pause without a stored preview still sends the mail, without a copy")
+    void resumeWithoutPreview() throws Exception {
+        var support = sendOutTurn();
+        var batch = livePause(sendMail(SendOutTestSupport.JANE));
+        batch.getCalls().get(0).setRequestPreview(null);
+
+        resume(batch, null);
+
+        sent(support, SendOutTestSupport.JANE, 1);
+        sent(support, SendOutTestSupport.REQUESTER, 0);
+    }
+
+    /**
+     * SHA-256 over the NUL-separated recipient, subject and body of
+     * {@link #sendMail}, as releases before the copy handling pinned it.
+     */
+    private static final String PIN_BEFORE_THE_UPGRADE = "8af973200dce50687121324cb37a18edf8da1070793208058a0561bf4f382257";
+
+    @Test
+    @DisplayName("send-out resume: a call that paused before the upgrade holds the same pin and is sent")
+    void resumePinFromBeforeTheUpgrade() throws Exception {
+        var support = sendOutTurn();
+        var batch = livePause(sendMail(SendOutTestSupport.JANE));
+        assertEquals(PIN_BEFORE_THE_UPGRADE, batch.getCalls().get(0).getRequestFingerprint(), "an older node can resume it too");
+        batch.getCalls().get(0).setRequestFingerprint(PIN_BEFORE_THE_UPGRADE);
+
+        resume(batch, null);
+
+        sent(support, SendOutTestSupport.JANE, 1);
+        sent(support, SendOutTestSupport.REQUESTER, 1);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"joe@customer.com,Offer,Here it is.", "jane@customer.com,Another offer,Here it is.", "jane@customer.com,Offer,Something else."})
+    @DisplayName("send-out resume: an unedited mail that is not the approved one is refused")
+    void resumeChangedMailRefused(String recipient, String subject, String body) throws Exception {
+        var support = sendOutTurn();
+        var batch = livePause(sendMail(SendOutTestSupport.JANE));
+        batch.getCalls().get(0).setArgumentsRaw(SendOutTestSupport.args(recipient, subject, body));
+
+        resume(batch, null);
+
+        verify(support.transport, never()).send(anyString(), any(), any(), anyString());
+    }
+
+    @Test
+    @DisplayName("send-out resume: an approved repeat with the first run's call id and text is sent once")
+    void resumeApprovedRepeat() throws Exception {
+        var support = sendOutTurn();
+        copyRequester(support, false);
+        var request = sendMail(BOB);
+        var firstRun = new SendOutGrant.Grant(SendOutTestSupport.INTEGRATION, SendOutTestSupport.REQUESTER, "row-1", SendOutTestSupport.AGENT,
+                "run-0");
+        support.service.send(firstRun, SendOutTestSupport.AGENT, "conv-1", "s1",
+                support.service.check(firstRun, SendOutTestSupport.AGENT, request.arguments()));
+        sent(support, BOB, 1);
+        var batch = livePause(request);
+
+        resume(batch, null);
+        sent(support, BOB, 2);
+
+        // The journal is keyed by the pause; the ledger holds on its own too.
+        resume(batch, null);
+        sent(support, BOB, 2);
     }
 }

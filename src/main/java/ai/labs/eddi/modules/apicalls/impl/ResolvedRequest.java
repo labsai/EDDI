@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.modules.apicalls.impl;
 
+import com.fasterxml.jackson.annotation.JsonIgnoreType;
+
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -11,8 +13,10 @@ import java.util.List;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 /**
@@ -50,6 +54,20 @@ import java.util.stream.Collectors;
  * fingerprint is never exposed to any client, so hashing the raw body reveals
  * nothing. The URI and the query parameters follow the body: hashed as
  * resolved, stored redacted.
+ *
+ * <h2>EDDI's default User-Agent: shown, not fingerprinted.</h2>
+ *
+ * It names the running release ({@code EDDI.TECHNOLOGY/6.7.1}), so hashing it
+ * made every upgrade refuse the approvals that were waiting across it, although
+ * the requests were the same. It is left out only when the HTTP client put it
+ * there itself; a User-Agent the agent designer configured is pinned like any
+ * other header. {@link #matchesApproved} covers the fingerprints earlier
+ * releases stored, which do include it.
+ *
+ * @param defaultUserAgent
+ *            what {@link #matchesApproved} needs to rebuild a fingerprint that
+ *            covers a default User-Agent; null when the request carries none or
+ *            is not pinned
  */
 public record ResolvedRequest(
         String method,
@@ -57,7 +75,25 @@ public record ResolvedRequest(
         Map<String, String> queryParams,
         Map<String, String> headers,
         String body,
-        String fingerprint) {
+        String fingerprint,
+        DefaultUserAgent defaultUserAgent) {
+
+    private static final String USER_AGENT = "user-agent";
+
+    /** A request without a default User-Agent of EDDI's HTTP client. */
+    public ResolvedRequest(String method, String uri, Map<String, String> queryParams, Map<String, String> headers, String body,
+            String fingerprint) {
+        this(method, uri, queryParams, headers, body, fingerprint, null);
+    }
+
+    /**
+     * As {@link #of(String, String, Map, Map, String, boolean, String)}, for a
+     * request that carries no default User-Agent: every header is pinned.
+     */
+    public static ResolvedRequest of(String method, String uri, Map<String, List<String>> queryParams, Map<String, String> redactedHeaders,
+                                     String rawBody, boolean fingerprintable) {
+        return of(method, uri, queryParams, redactedHeaders, rawBody, fingerprintable, null);
+    }
 
     /**
      * Build a resolved request: fingerprint the raw body, store a redacted one.
@@ -76,9 +112,14 @@ public record ResolvedRequest(
      *            side effects — see {@link IApiCallExecutor#resolve}. The preview
      *            is still produced; {@link #fingerprint()} is null, and enforcement
      *            is skipped rather than failing a call it cannot honestly pin.
+     * @param defaultUserAgent
+     *            the User-Agent EDDI's HTTP client set by itself
+     *            ({@code IRequest#getDefaultUserAgent}), which is shown but not
+     *            fingerprinted; null when the agent designer configured one, which
+     *            then is.
      */
     public static ResolvedRequest of(String method, String uri, Map<String, List<String>> queryParams, Map<String, String> redactedHeaders,
-                                     String rawBody, boolean fingerprintable) {
+                                     String rawBody, boolean fingerprintable, String defaultUserAgent) {
 
         var sortedQuery = sorted(queryParams);
         var sortedHeaders = sortedByLowercasedName(redactedHeaders);
@@ -86,9 +127,117 @@ public record ResolvedRequest(
         // the same reason, as the body below: two different credentials in the same
         // query position must not collapse to one marker before hashing, or swapping
         // one for the other would pass the pre-execution re-check as "unchanged".
-        String fingerprint = fingerprintable ? fingerprintOf(method, uri, sortedQuery, sortedHeaders, rawBody) : null;
+        String fingerprint = null;
+        DefaultUserAgent excluded = null;
+        if (fingerprintable && defaultUserAgent != null) {
+            var before = new TreeMap<>(sortedHeaders.headMap(USER_AGENT, false));
+            var after = new TreeMap<>(sortedHeaders.tailMap(USER_AGENT, false));
+            excluded = new DefaultUserAgent(defaultUserAgent, canonicalHead(method, uri, sortedQuery, before), canonicalTail(after, rawBody));
+            fingerprint = excluded.fingerprintWithout();
+        } else if (fingerprintable) {
+            fingerprint = sha256(canonicalHead(method, uri, sortedQuery, sortedHeaders) + canonicalTail(Map.of(), rawBody));
+        }
         return new ResolvedRequest(method, RequestRedactor.redactUri(uri), displayQuery(sortedQuery), sortedHeaders,
-                RequestRedactor.redactBody(rawBody), fingerprint);
+                RequestRedactor.redactBody(rawBody), fingerprint, excluded);
+    }
+
+    /**
+     * Whether this request is the one that was approved.
+     * <p>
+     * Equal fingerprints, or one difference that is not a change of the request:
+     * releases up to 6.7.1 hashed EDDI's default User-Agent, so a pause stored by
+     * one of them carries a fingerprint over <em>its</em> version string. For those
+     * the fingerprint is rebuilt from this request with the User-Agent the pause
+     * recorded, and must then match exactly. That is tried only when this request
+     * carries EDDI's default itself and the recorded value is a default of this
+     * EDDI too; a User-Agent the agent designer configured, changed or removed
+     * meanwhile is a different request and does not match. The one exception is the
+     * removal of a configured value that reads exactly like such a default: nothing
+     * stored tells it apart from an upgrade.
+     *
+     * @param approvedFingerprint
+     *            the fingerprint stored with the pause
+     * @param approvedHeaders
+     *            the headers of the preview stored with the pause, or null
+     */
+    public boolean matchesApproved(String approvedFingerprint, Map<String, String> approvedHeaders) {
+        if (fingerprint == null || approvedFingerprint == null) {
+            return false;
+        }
+        if (fingerprint.equals(approvedFingerprint)) {
+            return true;
+        }
+        if (defaultUserAgent == null || approvedHeaders == null) {
+            return false;
+        }
+        String approvedUserAgent = sortedByLowercasedName(approvedHeaders).get(USER_AGENT);
+        return defaultUserAgent.isSameProduct(approvedUserAgent)
+                && approvedFingerprint.equals(defaultUserAgent.fingerprintWith(approvedUserAgent));
+    }
+
+    /**
+     * EDDI's default User-Agent on this request, and the canonical encoding on
+     * either side of where it would be hashed.
+     * <p>
+     * Holds the request <b>as resolved</b>, credentials in the URI, query or body
+     * included, because a fingerprint cannot be rebuilt from the redacted form.
+     * Callers get no way to read it: a class with private fields and no accessors
+     * rather than a record, {@link #toString()} prints only the User-Agent, and
+     * serializers skip it.
+     */
+    @JsonIgnoreType
+    public static final class DefaultUserAgent {
+
+        /** What follows the product name: a version, and nothing else. */
+        private static final Pattern VERSION = Pattern.compile("\\d[0-9A-Za-z.+_-]{0,63}");
+
+        private final String value;
+        private final String canonicalBefore;
+        private final String canonicalAfter;
+
+        private DefaultUserAgent(String value, String canonicalBefore, String canonicalAfter) {
+            this.value = value;
+            this.canonicalBefore = canonicalBefore;
+            this.canonicalAfter = canonicalAfter;
+        }
+
+        /** Whether {@code other} is this default in any release. */
+        boolean isSameProduct(String other) {
+            int versionAt = value.lastIndexOf('/') + 1;
+            return other != null && versionAt > 1 && other.startsWith(value.substring(0, versionAt))
+                    && VERSION.matcher(other.substring(versionAt)).matches();
+        }
+
+        /** The fingerprint of this request with {@code userAgent} hashed in place. */
+        String fingerprintWith(String userAgent) {
+            var header = new StringBuilder();
+            appendHeader(header, USER_AGENT, userAgent);
+            return sha256(canonicalBefore + header + canonicalAfter);
+        }
+
+        /** The fingerprint of this request with its own User-Agent left out. */
+        private String fingerprintWithout() {
+            return sha256(canonicalBefore + canonicalAfter);
+        }
+
+        /**
+         * By User-Agent only: the rest of the request is in the enclosing record's
+         * fingerprint.
+         */
+        @Override
+        public boolean equals(Object other) {
+            return this == other || other instanceof DefaultUserAgent that && value.equals(that.value);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hashCode(value);
+        }
+
+        @Override
+        public String toString() {
+            return "DefaultUserAgent[" + value + "]";
+        }
     }
 
     /**
@@ -110,7 +259,8 @@ public record ResolvedRequest(
             headers.forEach((key, value) -> shownHeaders.put(key, RequestRedactor.redactResolvedSecrets(value, resolvedSecrets)));
         }
         return new ResolvedRequest(method, RequestRedactor.redactResolvedSecrets(uri, resolvedSecrets), queryParams == null ? null : shownQuery,
-                headers == null ? null : shownHeaders, RequestRedactor.redactResolvedSecrets(body, resolvedSecrets), fingerprint);
+                headers == null ? null : shownHeaders, RequestRedactor.redactResolvedSecrets(body, resolvedSecrets), fingerprint,
+                defaultUserAgent);
     }
 
     /** Whether this request was pinned to a fingerprint at gate time. */
@@ -119,7 +269,11 @@ public record ResolvedRequest(
     }
 
     /**
-     * SHA-256 over a length-prefixed canonical encoding.
+     * The canonical encoding that is fingerprinted, up to and including
+     * {@code headers}; {@link #canonicalTail} is the rest. In two parts so that a
+     * header between them can be left out or put back ({@link DefaultUserAgent}).
+     * Stored fingerprints were computed over this encoding: changing it refuses
+     * every approval waiting across the upgrade.
      * <p>
      * Length prefixes rather than plain delimiters because a JSON body can contain
      * any separator we might pick: without them, moving a newline from a body into
@@ -127,8 +281,7 @@ public record ResolvedRequest(
      * Header names are lowercased and both maps sorted, so ordering and casing —
      * neither of which changes what the request does — cannot change the hash.
      */
-    private static String fingerprintOf(String method, String uri, Map<String, List<String>> queryParams, Map<String, String> headers,
-                                        String body) {
+    private static String canonicalHead(String method, String uri, Map<String, List<String>> queryParams, Map<String, String> headers) {
 
         var canonical = new StringBuilder();
         appendField(canonical, "method", method == null ? "" : method.toUpperCase(Locale.ROOT));
@@ -143,14 +296,26 @@ public record ResolvedRequest(
                 appendField(canonical, "query." + entry.getKey() + "[" + i + "]", values.get(i));
             }
         }
-        for (var entry : headers.entrySet()) {
-            appendField(canonical, "header." + entry.getKey(), entry.getValue());
-        }
-        appendField(canonical, "body", body);
+        headers.forEach((name, value) -> appendHeader(canonical, name, value));
+        return canonical.toString();
+    }
 
+    /** The headers after {@link #canonicalHead}'s, then the body. */
+    private static String canonicalTail(Map<String, String> headers, String body) {
+        var canonical = new StringBuilder();
+        headers.forEach((name, value) -> appendHeader(canonical, name, value));
+        appendField(canonical, "body", body);
+        return canonical.toString();
+    }
+
+    private static void appendHeader(StringBuilder canonical, String name, String value) {
+        appendField(canonical, "header." + name, value);
+    }
+
+    private static String sha256(String canonical) {
         try {
             var digest = MessageDigest.getInstance("SHA-256");
-            byte[] hash = digest.digest(canonical.toString().getBytes(StandardCharsets.UTF_8));
+            byte[] hash = digest.digest(canonical.getBytes(StandardCharsets.UTF_8));
             var hex = new StringBuilder(hash.length * 2);
             for (byte b : hash) {
                 hex.append(Character.forDigit((b >> 4) & 0xF, 16)).append(Character.forDigit(b & 0xF, 16));
@@ -213,7 +378,7 @@ public record ResolvedRequest(
         return result;
     }
 
-    private static Map<String, String> sortedByLowercasedName(Map<String, String> values) {
+    private static TreeMap<String, String> sortedByLowercasedName(Map<String, String> values) {
         var result = new TreeMap<String, String>();
         if (values != null) {
             values.forEach((key, value) -> result.put(key == null ? "" : key.toLowerCase(Locale.ROOT), value == null ? "" : value));

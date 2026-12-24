@@ -9,6 +9,10 @@ import ai.labs.eddi.engine.documents.spend.IDocumentSpendStore.SubjectKind;
 import ai.labs.eddi.engine.gdpr.IGdprParticipant;
 import ai.labs.eddi.engine.gdpr.UserDataExport;
 import ai.labs.eddi.engine.gdpr.UserErasureParticipant;
+import ai.labs.eddi.engine.gdpr.erasure.ErasureGuard;
+import ai.labs.eddi.engine.pricing.SpendCharge;
+import ai.labs.eddi.engine.pricing.SpendErasureWriter;
+import ai.labs.eddi.engine.pricing.SpendOutbox;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
@@ -27,28 +31,41 @@ import java.util.Map;
  * and stay. The participant works on the store alone, without any conversation
  * lookup, because it runs after the conversation cascade.
  * <p>
- * Nothing in flight is keyed by these counters, so {@link #stopInFlightWork}
- * signals nothing; the jobs that charge them are stopped by their own
- * participant.
+ * {@link #stopInFlightWork} signals nothing: a charge being posted is waited
+ * for by the erasure's drain barrier, and one that waits for a retry, on any
+ * node, is checked against the erasure before it is written
+ * ({@link SpendErasureWriter}). The erasure step fails when a row or a pending
+ * removal is left.
  * <p>
  * The export carries the user's buckets — UTC day, dollars, calls — under
- * {@code days}, at most {@link #MAX_EXPORTED_DAYS}; past that the section is
- * marked {@link UserDataExport#SECTION_TRUNCATED}.
+ * {@code days}, and the user's charges that still wait in the
+ * {@link SpendOutbox} under {@code pendingCharges}, each at most
+ * {@link #MAX_EXPORTED_DAYS}; past that the section is marked
+ * {@link UserDataExport#SECTION_TRUNCATED}.
  */
 @ApplicationScoped
 public class DocumentSpendGdprParticipant implements IGdprParticipant, UserErasureParticipant {
 
     /** The participant's name in erasure results and exports. */
-    public static final String NAME = "documentSpend";
+    public static final String NAME = SpendErasureWriter.NAME;
 
     /** An export carries at most this many day buckets. */
     static final int MAX_EXPORTED_DAYS = 1_000;
 
     private final IDocumentSpendStore store;
+    private final SpendOutbox outbox;
+    private final ErasureGuard erasureGuard;
+
+    /** Without charges still waiting to be posted (tests). */
+    public DocumentSpendGdprParticipant(IDocumentSpendStore store) {
+        this(store, null, null);
+    }
 
     @Inject
-    public DocumentSpendGdprParticipant(IDocumentSpendStore store) {
+    public DocumentSpendGdprParticipant(IDocumentSpendStore store, SpendOutbox outbox, ErasureGuard erasureGuard) {
         this.store = store;
+        this.outbox = outbox;
+        this.erasureGuard = erasureGuard;
     }
 
     @Override
@@ -71,7 +88,16 @@ public class DocumentSpendGdprParticipant implements IGdprParticipant, UserErasu
         if (userId == null || userId.isEmpty()) {
             return 0L;
         }
-        return store.deleteBySubject(SubjectKind.USER, userId);
+        // The waiting charges first: posted after the buckets are gone, one would
+        // create
+        // a bucket for the erased user again.
+        long pending = outbox != null ? outbox.eraseUser(userId) : 0L;
+        long erased = pending + store.deleteBySubject(SubjectKind.USER, userId);
+        if (erasureGuard != null) {
+            erasureGuard.verifyUserErased(SpendErasureWriter.NAME, userId,
+                    () -> store.findBySubject(SubjectKind.USER, userId, 1).size() + (outbox != null ? outbox.findByUser(userId, 1).size() : 0));
+        }
+        return erased;
     }
 
     @Override
@@ -81,7 +107,8 @@ public class DocumentSpendGdprParticipant implements IGdprParticipant, UserErasu
         }
         // One more than the cap, to know whether the cap cut anything off.
         List<DaySpend> held = store.findBySubject(SubjectKind.USER, userId, MAX_EXPORTED_DAYS + 1);
-        if (held.isEmpty()) {
+        List<SpendCharge> pending = outbox != null ? outbox.findByUser(userId, MAX_EXPORTED_DAYS + 1) : List.of();
+        if (held.isEmpty() && pending.isEmpty()) {
             return null;
         }
         boolean truncated = held.size() > MAX_EXPORTED_DAYS;
@@ -95,7 +122,19 @@ public class DocumentSpendGdprParticipant implements IGdprParticipant, UserErasu
         }
         Map<String, Object> section = new LinkedHashMap<>();
         section.put("days", days);
+        if (!pending.isEmpty()) {
+            section.put("pendingCharges", pending.stream().limit(MAX_EXPORTED_DAYS).map(DocumentSpendGdprParticipant::pendingRow).toList());
+            truncated |= pending.size() > MAX_EXPORTED_DAYS;
+        }
         section.put(UserDataExport.SECTION_TRUNCATED, truncated);
         return section;
+    }
+
+    private static Map<String, Object> pendingRow(SpendCharge charge) {
+        Map<String, Object> row = new LinkedHashMap<>();
+        row.put("counter", charge.target().name());
+        row.put("incurredAt", charge.incurredAt().toString());
+        row.put("usd", charge.usd());
+        return row;
     }
 }

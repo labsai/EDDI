@@ -46,6 +46,7 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Pattern;
 
@@ -93,6 +94,11 @@ public class EmailSendOutService {
         return row.state() == State.FAILED && row.lastError() != null && row.lastError().startsWith(OUTCOME_UNKNOWN);
     }
 
+    /**
+     * The {@code lastError} of a send dropped because another run of its mail sent.
+     */
+    static final String OTHER_RUN = "sendout:other_run";
+
     /** Bidirectional format characters: shown escaped, never sent, in a subject. */
     private static final Pattern BIDI = Pattern.compile("[\\u202A-\\u202E\\u2066-\\u2069\\u200E\\u200F]");
 
@@ -116,14 +122,34 @@ public class EmailSendOutService {
      *            why it is refused (naming the rule, never a value), or null
      * @param hash
      *            SHA-256 over (recipient, subject, body) — what an approval binds
+     * @param copyRequester
+     *            the requester gets a copy (never when they are the recipient)
+     * @param repeated
+     *            an earlier run of the same inbound mail already attempted a mail
+     *            to this recipient: a person decides, whatever
+     *            {@code approveInternal} says
      */
     public record Decision(Need need, String refusal, String recipient, String subject, String body, String hash, boolean internal,
-            boolean copyRequester) {
+            boolean copyRequester, boolean repeated) {
 
         static Decision refused(String why) {
-            return new Decision(Need.REFUSED, why, null, null, null, null, false, false);
+            return new Decision(Need.REFUSED, why, null, null, null, null, false, false, false);
+        }
+
+        Decision withoutCopy() {
+            return new Decision(need, refusal, recipient, subject, body, hash, internal, false, repeated);
         }
     }
+
+    /** How often a run looks whether the other one gave up. */
+    private static final int RACE_CHECKS = 20;
+
+    /** The wait between two looks; tests replace it. */
+    interface RacePause {
+        void pause() throws InterruptedException;
+    }
+
+    RacePause racePause = () -> Thread.sleep(100);
 
     /** The parsed arguments of one call. */
     record Request(String recipient, String subject, String body) {
@@ -201,6 +227,7 @@ public class EmailSendOutService {
             return Decision.refused("The recipient is not on this integration's list of outbound recipients; nothing was sent and "
                     + "nobody was asked. Only an administrator can add an address to that list.");
         }
+        boolean repeated;
         try {
             if (suppressions.isSuppressed(grant.integrationId(), request.recipient())) {
                 return Decision.refused("The recipient is on this integration's suppression list (an earlier mail bounced); nothing was "
@@ -211,19 +238,67 @@ public class EmailSendOutService {
                 return Decision.refused("This integration's send-out limit for today (" + settings.maxPerDay() + ") is reached; nothing "
                         + "was sent.");
             }
+            repeated = sentByOtherRun(grant, request.recipient());
         } catch (RuntimeException e) {
             return Decision.refused("The send-out limits could not be checked; nothing was sent. Try again later.");
         }
         boolean internal = EmailSendOut.isInternal(settings.internalDomains(), request.recipient());
         Need need = Need.APPROVAL;
-        if (internal) {
+        if (internal && !repeated) {
             if (EmailSendOut.APPROVE_NEVER.equals(settings.approveInternal())) {
                 need = Need.DIRECT;
             } else if (EmailSendOut.APPROVE_NEW.equals(settings.approveInternal())) {
                 need = knownRecipient(grant.integrationId(), request.recipient()) ? Need.DIRECT : Need.APPROVAL;
             }
         }
-        return new Decision(need, null, request.recipient(), request.subject(), request.body(), hash(request), internal, settings.copyRequester());
+        return new Decision(need, null, request.recipient(), request.subject(), request.body(), hash(request), internal,
+                settings.copyRequester() && !grant.requester().equals(request.recipient()),
+                repeated);
+    }
+
+    /**
+     * Whether the inbound mail ran before (its node died before the turn was
+     * stored) and that run already attempted a mail to {@code recipient}.
+     */
+    private boolean sentByOtherRun(SendOutGrant.Grant grant, String recipient) {
+        return !otherRuns(grant, recipient).isEmpty();
+    }
+
+    private Set<String> otherRuns(SendOutGrant.Grant grant, String recipient) {
+        return grant.mailRowId() == null || grant.run() == null
+                ? Set.of()
+                : ledger.sendOutRunsOtherThan(grant.integrationId(), grant.mailRowId(), grant.run(), recipient);
+    }
+
+    /**
+     * Whether this run, whose reservation is already written, may send although
+     * nobody approved a repeat: only when no other run holds a reservation or an
+     * attempt for {@code recipient}.
+     * <p>
+     * That alone keeps two runs from both sending: each writes its row before it
+     * looks, and a run that may send never becomes {@code SUPPRESSED}, so the one
+     * that looks last sees it. The order of the run ids decides only who gives up
+     * at once and who waits a moment for the other to give up, so that two runs
+     * that see each other do not both give up. A run that waited in vain gives up
+     * too.
+     */
+    private boolean mayStillSend(SendOutGrant.Grant grant, String recipient) {
+        for (int check = 0; check < RACE_CHECKS; check++) {
+            Set<String> others = otherRuns(grant, recipient);
+            if (others.isEmpty()) {
+                return true;
+            }
+            if (others.stream().anyMatch(other -> other.compareTo(grant.run()) < 0)) {
+                return false;
+            }
+            try {
+                racePause.pause();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+        }
+        return false;
     }
 
     private boolean knownRecipient(String integrationId, String recipient) {
@@ -266,6 +341,18 @@ public class EmailSendOutService {
      * @return the tool result (JSON)
      */
     public String send(SendOutGrant.Grant grant, String agentId, String conversationId, String callId, Decision decision) {
+        return send(grant, agentId, conversationId, callId, decision, false);
+    }
+
+    /**
+     * As {@link #send(SendOutGrant.Grant, String, String, String, Decision)};
+     * {@code approvedRepeat} when a person approved the call knowing that another
+     * run of the inbound mail may have mailed the recipient. What that run did
+     * under the same call id then does not stop this send. The approval is stored
+     * with the paused call, so every attempt of the call is keyed alike and it
+     * sends at most once.
+     */
+    String send(SendOutGrant.Grant grant, String agentId, String conversationId, String callId, Decision decision, boolean approvedRepeat) {
         Optional<EmailIntegrationDirectory.EmailIntegration> found = directory.find(grant.integrationId());
         if (found.isEmpty()) {
             return result("REFUSED", "The email integration no longer exists; nothing was sent.");
@@ -274,9 +361,23 @@ public class EmailSendOutService {
         EmailSendOut.Effective sendOut = EmailSendOut.of(found.get().configuration().getEmailControl());
         // At most once per (conversation, call, mail): providers repeat call ids, so
         // the id alone would answer a different approved mail with "already sent".
-        String call = digest(conversationId + "\n" + callId);
-        String key = IEmailMessageLedger.sendOutKey(call, digest(conversationId + "\n" + callId + "\n" + decision.hash()));
-        Optional<LedgerEntry> earlier = ledger.findByIdempotencyKey(key);
+        boolean ownKey = approvedRepeat && grant.mailRowId() != null && grant.run() != null;
+        String source = IEmailMessageLedger.sendOutSource(agentId, grant.mailRowId(), grant.run());
+        String callName = conversationId + "\n" + callId;
+        Optional<LedgerEntry> earlier = Optional.empty();
+        if (ownKey) {
+            // The other run's row does not count. One of this run, or one that names no
+            // run (written by an older release), does.
+            earlier = ledger.findByIdempotencyKey(keyOf(callName, decision))
+                    .filter(row -> source.equals(row.sourceRef()) || row.sourceRef() == null
+                            || !row.sourceRef().contains(IEmailMessageLedger.sendOutMail(grant.mailRowId())));
+            callName += "\nrun=" + grant.run();
+        }
+        String call = digest(callName);
+        String key = keyOf(callName, decision);
+        if (earlier.isEmpty()) {
+            earlier = ledger.findByIdempotencyKey(key);
+        }
         if (earlier.isPresent()) {
             return switch (earlier.get().state()) {
                 case SENT -> result("SENT", "This mail was already sent.");
@@ -296,7 +397,8 @@ public class EmailSendOutService {
         }
         Instant now = clock.instant();
         String messageId = MessageIds.generate(IEmailSuppressionStore.domainOf(settings.address()));
-        String copy = sendOut.copyRequester() && !grant.requester().equals(decision.recipient()) ? grant.requester() : null;
+        // The decision says what may be copied; a copy switched off since is not sent.
+        String copy = decision.copyRequester() && sendOut.copyRequester() ? grant.requester() : null;
         PlainTextMailRenderer.RenderedMail mail;
         try {
             mail = PlainTextMailRenderer.render(new OutboundMail(new MailAddress(settings.address(), settings.fromName()),
@@ -306,7 +408,8 @@ public class EmailSendOutService {
             return result("REFUSED", "The mail could not be built: " + e.getMessage());
         }
         LedgerEntry row = new LedgerEntry(UUID.randomUUID().toString(), grant.integrationId(), Kind.SENDOUT, Direction.OUT, mail.messageId(), null,
-                "sendout:" + agentId, key, decision.recipient(), State.PENDING, 1, now.plus(Duration.ofMinutes(5)),
+                source, key, decision.recipient(), State.PENDING, 1,
+                now.plus(Duration.ofMinutes(5)),
                 UUID.randomUUID().toString(), null, null, now, now, now.plus(retention), THREAD_KEY).withRequester(grant.requester());
         if (!ledger.insertIfAbsent(row)) {
             return result("NOT_SENT", "This mail is already being sent.");
@@ -317,6 +420,12 @@ public class EmailSendOutService {
         if (ledger.countByThreadSince(grant.integrationId(), THREAD_KEY, Kind.SENDOUT, startOfUtcDay(now)) > sendOut.maxPerDay()) {
             complete(grant.integrationId(), row, State.SUPPRESSED, null, DAILY_CAP);
             return result("REFUSED", "This integration's send-out limit for today (" + sendOut.maxPerDay() + ") is reached; nothing was sent.");
+        }
+        // Asked again now that this run's row is visible: of two runs of one mail that
+        // both passed the check at most one sends, unless a person approved the repeat.
+        if (!approvedRepeat && !mayStillSend(grant, decision.recipient())) {
+            complete(grant.integrationId(), row, State.SUPPRESSED, null, OTHER_RUN);
+            return result("NOT_SENT", "Another run of this request is mailing this recipient or already tried to; this mail was not sent.");
         }
         // Graph delivers to every address the headers name, in one submission: the
         // requester's Cc goes out with it, and a second one would deliver both again.
@@ -361,6 +470,10 @@ public class EmailSendOutService {
         return result("SENT", copy == null
                 ? "The mail was sent."
                 : copied ? "The mail was sent; the requester got a copy." : "The mail was sent; the requester's copy could not be delivered.");
+    }
+
+    private static String keyOf(String callName, Decision decision) {
+        return IEmailMessageLedger.sendOutKey(digest(callName), digest(callName + "\n" + decision.hash()));
     }
 
     /**

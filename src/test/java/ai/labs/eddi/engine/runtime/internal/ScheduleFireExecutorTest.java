@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.engine.runtime.internal;
 
+import ai.labs.eddi.engine.security.spaces.directory.UserDirectory;
+import ai.labs.eddi.engine.security.spaces.directory.DirectoryUser;
 import ai.labs.eddi.engine.agenttests.AgentTestConversations;
 import java.util.Set;
 import ai.labs.eddi.engine.security.TurnToolCeiling;
@@ -69,6 +71,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -238,16 +241,16 @@ class ScheduleFireExecutorTest {
         schedule.setName(DocumentLibrarySchedules.SCHEDULE_NAME);
         schedule.setMetadata(DocumentLibrarySchedules.reaperMetadata());
 
-        when(reaper.reap()).thenReturn(new DocumentLibraryReaper.Result(0, 0, 0, 0));
+        when(reaper.reap()).thenReturn(new DocumentLibraryReaper.Result(0, 0, 0, 0, 0));
         ScheduleFireLog idle = executor.fire(schedule, "node-1", 1);
         assertEquals(FireStatus.COMPLETED.name(), idle.status());
         verify(scheduleStore, never()).logFire(any());
 
-        when(reaper.reap()).thenReturn(new DocumentLibraryReaper.Result(2, 1, 0, 0));
+        when(reaper.reap()).thenReturn(new DocumentLibraryReaper.Result(2, 1, 0, 0, 0));
         assertEquals(FireStatus.COMPLETED.name(), executor.fire(schedule, "node-1", 1).status());
         verify(scheduleStore).logFire(any());
 
-        when(reaper.reap()).thenReturn(new DocumentLibraryReaper.Result(1, 0, 0, 1));
+        when(reaper.reap()).thenReturn(new DocumentLibraryReaper.Result(1, 0, 0, 0, 1));
         assertEquals(FireStatus.FAILED.name(), executor.fire(schedule, "node-1", 1).status(), "a failed deletion or step");
 
         when(reaper.reap()).thenThrow(new IllegalStateException("db down"));
@@ -2567,7 +2570,7 @@ class ScheduleFireExecutorTest {
         assertEquals(FireStatus.FAILED.name(), result.status());
         assertTrue(result.errorMessage().contains("can no longer use group group-1"), result.errorMessage());
         verify(scheduleStore).setScheduleEnabled("sched-cadence-revoked", false, null, ScheduleConfiguration.DISABLED_ACCESS_REVOKED);
-        verify(teamCadenceService, never()).processScheduledFire(any(), any());
+        verify(teamCadenceService, never()).processScheduledFire(any(), any(), any());
     }
 
     @Test
@@ -2837,7 +2840,7 @@ class ScheduleFireExecutorTest {
         metadata.put(TurnOrigin.CONTEXT_KEY, TurnOrigin.EMAIL);
         schedule.setMetadata(metadata);
         var duringFire = new AtomicReference<String>("not fired");
-        when(teamCadenceService.processScheduledFire(any(), any())).thenAnswer(inv -> {
+        when(teamCadenceService.processScheduledFire(any(), any(), any())).thenAnswer(inv -> {
             duringFire.set(TurnOrigin.current());
             return new TeamCadenceService.CadenceResult("group-1", "cadence-1", "gc-1", 3, null, null);
         });
@@ -2885,23 +2888,73 @@ class ScheduleFireExecutorTest {
     @Timeout(10)
     void fire_teamCadenceSchedule_dispatchesToTheCadenceService() throws Exception {
         var schedule = makeTeamCadenceSchedule("sched-cadence-1");
-        when(teamCadenceService.processScheduledFire(any(), any()))
+        when(teamCadenceService.processScheduledFire(any(), any(), any()))
                 .thenReturn(new TeamCadenceService.CadenceResult("group-1", "cadence-1", "gc-1", 3, null, null));
 
         ScheduleFireLog result = executor.fire(schedule, "instance-1", 1);
 
         assertEquals(FireStatus.COMPLETED.name(), result.status());
         assertEquals("gc-1", result.conversationId(), "the fire log records WHICH discussion the cadence started");
-        verify(teamCadenceService).processScheduledFire(schedule.getId(), schedule.getMetadata());
+        verify(teamCadenceService).processScheduledFire(schedule.getId(), schedule.getMetadata(), new TeamCadenceService.Creator(null, false));
         // A cadence pull is orchestration, not a conversation turn.
         verifyNoInteractions(conversationService);
+    }
+
+    /**
+     * The creator's teams decide whether the run may read its team's document
+     * library, so each fire hands them over as they are known then.
+     */
+    @Test
+    @Timeout(10)
+    void fire_teamCadenceSchedule_handsOverTheCreatorAsKnownNow() throws Exception {
+        var schedule = makeTeamCadenceSchedule("sched-cadence-creator");
+        schedule.setCreatedBy("alice");
+        schedule.setCreatedAt(Instant.now().minusSeconds(3600));
+        schedule.setCreatorTeams(List.of("team:engineering", "team:sales"));
+        schedule.setCreatorAdmin(true);
+        var directory = mock(UserDirectory.class);
+        when(directory.isActive()).thenReturn(true);
+        when(directory.findForAccessCheck("alice")).thenReturn(Optional.of(new DirectoryUser("alice", "sub", "alice", null, false, "Alice",
+                List.of("team:sales", "team:later"), Instant.now(), Instant.now())));
+        setField(executor, "userDirectory", directory);
+        when(teamCadenceService.processScheduledFire(any(), any(), any()))
+                .thenReturn(new TeamCadenceService.CadenceResult("group-1", "cadence-1", "gc-1", 3, null, null));
+
+        executor.fire(schedule, "instance-1", 1);
+
+        verify(teamCadenceService).processScheduledFire(schedule.getId(), schedule.getMetadata(),
+                new TeamCadenceService.Creator(List.of("team:sales"), true));
+    }
+
+    /**
+     * The creator can read what the run opens, so an unreadable directory must not
+     * bring back a team they may have left since.
+     */
+    @Test
+    @Timeout(10)
+    void fire_teamCadenceSchedule_unreadableDirectory_confirmsNoTeams() throws Exception {
+        var schedule = makeTeamCadenceSchedule("sched-cadence-outage");
+        schedule.setCreatedBy("alice");
+        schedule.setCreatedAt(Instant.now().minusSeconds(3600));
+        schedule.setCreatorTeams(List.of("team:engineering"));
+        var directory = mock(UserDirectory.class);
+        when(directory.isActive()).thenReturn(true);
+        when(directory.findForAccessCheck(any())).thenThrow(new IllegalStateException("db down"));
+        setField(executor, "userDirectory", directory);
+        when(teamCadenceService.processScheduledFire(any(), any(), any()))
+                .thenReturn(new TeamCadenceService.CadenceResult("group-1", "cadence-1", "gc-1", 3, null, null));
+
+        ScheduleFireLog result = executor.fire(schedule, "instance-1", 1);
+
+        assertEquals(FireStatus.COMPLETED.name(), result.status(), "the run itself goes on");
+        verify(teamCadenceService).processScheduledFire(schedule.getId(), schedule.getMetadata(), TeamCadenceService.Creator.unconfirmed(false));
     }
 
     @Test
     @Timeout(10)
     void fire_teamCadenceSchedule_skipIsCompleted_failureRetries() throws Exception {
         var skipped = makeTeamCadenceSchedule("sched-cadence-2");
-        when(teamCadenceService.processScheduledFire(any(), any()))
+        when(teamCadenceService.processScheduledFire(any(), any(), any()))
                 .thenReturn(new TeamCadenceService.CadenceResult("group-1", "cadence-1", null, 0,
                         "No executable backlog tasks", null));
         ScheduleFireLog skip = executor.fire(skipped, "instance-1", 1);
@@ -2910,7 +2963,7 @@ class ScheduleFireExecutorTest {
                 "the fire history says why the team did nothing, as it does for a skipped conversation fire");
 
         var failing = makeTeamCadenceSchedule("sched-cadence-3");
-        when(teamCadenceService.processScheduledFire(any(), any()))
+        when(teamCadenceService.processScheduledFire(any(), any(), any()))
                 .thenReturn(new TeamCadenceService.CadenceResult("group-1", "cadence-1", null, 0, null,
                         "No workspace exists for group group-1"));
         ScheduleFireLog failed = executor.fire(failing, "instance-1", 2);
@@ -2929,7 +2982,7 @@ class ScheduleFireExecutorTest {
     @Timeout(10)
     void fire_teamCadence_fireLogFailure_doesNotChangeTheOutcome() throws Exception {
         var schedule = makeTeamCadenceSchedule("sched-cadence-4");
-        when(teamCadenceService.processScheduledFire(any(), any()))
+        when(teamCadenceService.processScheduledFire(any(), any(), any()))
                 .thenReturn(new TeamCadenceService.CadenceResult("group-1", "cadence-1", "gc-9", 2, null, null));
         doThrow(new RuntimeException("db down")).when(scheduleStore).logFire(any());
 

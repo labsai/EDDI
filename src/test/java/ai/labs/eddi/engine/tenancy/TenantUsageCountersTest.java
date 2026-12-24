@@ -4,12 +4,14 @@
  */
 package ai.labs.eddi.engine.tenancy;
 
+import ai.labs.eddi.engine.tenancy.model.CostPosting;
 import ai.labs.eddi.engine.tenancy.model.UsageSnapshot;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.time.Clock;
 import java.time.Instant;
+import java.time.YearMonth;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 
@@ -162,6 +164,24 @@ class TenantUsageCountersTest {
 
         assertEquals(0, counters.getConversationsToday());
         assertEquals(Instant.parse("2026-03-05T00:00:00Z"), counters.toSnapshot("t").dayStart());
+    }
+
+    @Test
+    @DisplayName("a charge of a later month starts that month, and this clock does not move it back")
+    void laterMonthStartsAtZero() {
+        var clock = new MutableClock(Instant.parse("2026-06-30T23:59:59Z"));
+        var counters = new TenantUsageCounters(clock);
+        counters.addCost(5.0);
+
+        assertEquals(CostPosting.RECORDED, counters.addCostOnce("a", YearMonth.of(2026, 7), 1.0));
+        assertEquals(1.0, counters.getMonthlyCostUsd(), 1e-12);
+        counters.resetExpiredWindows();
+        assertEquals(1.0, counters.getMonthlyCostUsd(), 1e-12);
+        assertEquals("2026-07", counters.toSnapshot("t").costMonth().toString());
+
+        clock.set(Instant.parse("2026-08-01T00:00:00Z"));
+        counters.resetExpiredWindows();
+        assertEquals(0.0, counters.getMonthlyCostUsd(), 1e-12);
     }
 
     /** A {@link Clock} whose "now" a test can step forward deliberately. */

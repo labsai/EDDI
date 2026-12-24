@@ -7,6 +7,7 @@ package ai.labs.eddi.engine.documents.library.audit;
 import ai.labs.eddi.engine.audit.AuditLedgerService;
 import ai.labs.eddi.engine.audit.model.AuditEntry;
 import ai.labs.eddi.engine.hitl.tools.MandatoryApprovalAttribution;
+import ai.labs.eddi.engine.runtime.internal.TeamCadenceService;
 import ai.labs.eddi.utils.LogSanitizer;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -72,9 +73,11 @@ public class DocumentLibraryAudit {
     /** Records the ledger did not take; no tag. */
     static final String METER_LOST = "eddi.document.library.audit.lost";
 
+    private static final String SYSTEM_ACTOR = "system:document-library";
+
     /** The events of D§12.7, as the record's single action. */
     public enum Event {
-        ADDED, OPENED, SEARCHED, SHARED_ONWARD, DOWNLOADED, REMOVED, RESTORED, MOVED, EXPIRED, SETTINGS_CHANGED;
+        ADDED, OPENED, SEARCHED, SHARED_ONWARD, DOWNLOADED, REMOVED, RESTORED, MOVED, EXPIRED, SETTINGS_CHANGED, DELETED, CONTRIBUTOR_PSEUDONYMIZED, ORPHANED, RETURNED;
 
         /** The action written into the record, e.g. {@code TEAM_LIBRARY_ADDED}. */
         public String action() {
@@ -148,6 +151,26 @@ public class DocumentLibraryAudit {
         submit(actor, Event.SEARCHED, output);
     }
 
+    /**
+     * A standing team's scheduled run opened a document. Nobody signed in for it,
+     * so the record names no person as having opened it: the actor is
+     * {@value TeamCadenceService#FALLBACK_USER_ID}, and the discussion says which
+     * run.
+     */
+    public void openedByRun(String discussionId, String teamSpaceId, String storageRef) {
+        Map<String, Object> output = base(Surface.TOOL, teamSpaceId, storageRef);
+        output.put("discussionId", bounded(discussionId));
+        submit(TeamCadenceService.FALLBACK_USER_ID, Event.OPENED, output);
+    }
+
+    /** {@link #searched} by a standing team's scheduled run. */
+    public void searchedByRun(String discussionId, String teamSpaceId, int matched) {
+        Map<String, Object> output = base(Surface.TOOL, teamSpaceId, null);
+        output.put("matched", matched);
+        output.put("discussionId", bounded(discussionId));
+        submit(TeamCadenceService.FALLBACK_USER_ID, Event.SEARCHED, output);
+    }
+
     /** A team document was handed on to another agent, group or peer. */
     public void sharedOnward(String actor, Surface surface, String teamSpaceId, String storageRef, String target) {
         Map<String, Object> output = base(surface, teamSpaceId, storageRef);
@@ -181,7 +204,40 @@ public class DocumentLibraryAudit {
 
     /** A team document expired (retention); the actor is the system. */
     public void expired(String teamSpaceId, String storageRef) {
-        submit("system:document-library", Event.EXPIRED, base(Surface.SYSTEM, teamSpaceId, storageRef));
+        submit(SYSTEM_ACTOR, Event.EXPIRED, base(Surface.SYSTEM, teamSpaceId, storageRef));
+    }
+
+    /** Why the system deleted a team document other than by its retention. */
+    public enum DeletionReason {
+        /** The person who added it was erased, under {@code delete}. */
+        CONTRIBUTOR_ERASED,
+        /** The team's space no longer exists, and the grace period is over. */
+        ORPHANED
+    }
+
+    /** A team document was deleted by the system, not by its retention. */
+    public void deleted(String teamSpaceId, String storageRef, DeletionReason reason) {
+        Map<String, Object> output = base(Surface.SYSTEM, teamSpaceId, storageRef);
+        output.put("reason", reason.name().toLowerCase(Locale.ROOT));
+        submit(SYSTEM_ACTOR, Event.DELETED, output);
+    }
+
+    /**
+     * The contributor of a team document that stays was pseudonymized by their
+     * erasure. Written after the ledger's own erasure ran, so it names nobody.
+     */
+    public void contributorPseudonymized(String teamSpaceId, String storageRef) {
+        submit(SYSTEM_ACTOR, Event.CONTRIBUTOR_PSEUDONYMIZED, base(Surface.SYSTEM, teamSpaceId, storageRef));
+    }
+
+    /** The team's space no longer exists: the grace period of its library began. */
+    public void orphaned(String teamSpaceId) {
+        submit(SYSTEM_ACTOR, Event.ORPHANED, base(Surface.SYSTEM, teamSpaceId, null));
+    }
+
+    /** The team's space exists again: the grace period ended. */
+    public void returned(String teamSpaceId) {
+        submit(SYSTEM_ACTOR, Event.RETURNED, base(Surface.SYSTEM, teamSpaceId, null));
     }
 
     /** A team's library settings were changed. */

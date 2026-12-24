@@ -298,11 +298,16 @@ class MemberTurnExecutorTest {
         var gc = new GroupConversation();
         gc.setId("gc-1");
         gc.setGroupId("group-1");
+        gc.setRequiresGroupLease(true);
 
         var entry = executor.tryResolveMemberToolPause(member(), gc, "conv-1", 5, 0,
                 phase(PhaseType.OPINION), TranscriptEntryType.OPINION, null);
 
         assertNotNull(entry, "a completed resume yields a real contribution, not a fallback");
+        var resumed = ArgumentCaptor.forClass(ConversationResponseHandler.class);
+        verify(conversationService).resumeConversation(anyString(), any(), resumed.capture(), any(), any(), any());
+        assertEquals("gc-1", IConversationService.discussionTurnOf(resumed.getValue()), "the member's turn goes on");
+        assertTrue(IConversationService.isCadenceTurn(resumed.getValue()));
         assertEquals("tool-less answer", entry.content());
         verify(signingGuard).sign(eq(gc), argThat(e -> AGENT_A.equals(e.speakerAgentId()) && "tool-less answer".equals(e.content())));
         assertEquals("sig-abc", entry.signature());
@@ -1133,6 +1138,7 @@ class MemberTurnExecutorTest {
 
         var captor = ArgumentCaptor.forClass(GroupConversationEventSink.MemberToolCallEvent.class);
         verify(listener).onMemberToolCall(captor.capture());
+        assertEquals("gc-1", IConversationService.discussionTurnOf(handler[0]), "also through the observer");
         assertEquals(AGENT_A, captor.getValue().agentId());
         assertEquals("Agent A", captor.getValue().displayName());
         assertEquals("web_search", captor.getValue().tool());
@@ -1149,6 +1155,13 @@ class MemberTurnExecutorTest {
         assertDoesNotThrow(() -> executor.executeAgentTurn(member(), newGc(), "input", protocol(MemberFailurePolicy.SKIP), 0,
                 phase(PhaseType.OPINION), null, null, null));
         assertFalse(handler[0] instanceof IConversationService.ToolCallObserving, "no listener: the turn must not carry an observer");
+        assertEquals("gc-1", IConversationService.discussionTurnOf(handler[0]), "the turn says which discussion it is taken for");
+        assertFalse(IConversationService.isCadenceTurn(handler[0]), "an ordinary discussion");
+
+        var cadence = newGc();
+        cadence.setRequiresGroupLease(true);
+        executor.executeAgentTurn(member(), cadence, "input", protocol(MemberFailurePolicy.SKIP), 0, phase(PhaseType.OPINION), null, null, null);
+        assertTrue(IConversationService.isCadenceTurn(handler[0]), "a standing team's scheduled run");
     }
 
     @Test
@@ -1628,9 +1641,12 @@ class MemberTurnExecutorTest {
                 new GroupSigningGuard(null, null, "default"), new GroupContextBuilder(null), Mockito.mock(GroupConversationService.class),
                 new SimpleMeterRegistry().counter("test.member.pause.skipped"), 180, 2);
         var gc = newGc();
+        gc.setRequiresGroupLease(true);
 
         assertNull(executor.rejectFollowUpToolPause(member(), gc, "conv-1", 1, phase(PhaseType.OPINION)));
 
+        assertFalse(IConversationService.isCadenceTurn(handler[0]),
+                "somebody's follow-up to a finished cadence run is their turn, although the discussion keeps the run's marks");
         assertEquals(0.25, gc.getMemberCosts().get(member().agentId()), 1e-9);
     }
 }

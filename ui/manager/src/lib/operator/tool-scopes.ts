@@ -562,6 +562,12 @@ export const READ_ENDPOINTS: readonly string[] = [
   "GET /documentlibrary/documents",
   "GET /documentlibrary/documents/{ref}",
   // --- end WP-5a.6 ---
+  // Deliberately NOT granted (WP-4.6):
+  // `GET /conversations/{conversationId}/attachments/{storageRef}/structure`,
+  // where the background reading of a conversation's PDF stands. It needs a
+  // storage reference, which no granted read is meant to hand out, and it answers
+  // with the chapter titles of a user's document. The conversation's page in the
+  // manager shows the state, and the prompt sends the admin there.
 ] as const;
 
 /**

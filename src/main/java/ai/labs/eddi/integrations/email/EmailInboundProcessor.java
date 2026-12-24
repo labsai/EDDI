@@ -461,13 +461,18 @@ public class EmailInboundProcessor {
         }
         // The relay can deliver, and the recipient answer, before the send-out row
         // says SENT. Judged as an ordinary mail now, that answer would be refused for
-        // good, so it waits while the row's send lease runs. A row still PENDING after
-        // that was never confirmed as sent and admits nobody.
+        // good, so it waits while the row's send lease runs. After the lease the answer
+        // itself is the evidence that was missing: only the delivered mail carries the
+        // Message-ID its authenticated recipient names.
         if (answer != null && answer.root().state() == State.PENDING) {
             if (answer.root().nextAttemptAt() != null && answer.root().nextAttemptAt().isAfter(now)) {
                 return defer(ctx, row, now.plus(RETRY_SHORT), "sendout_pending", EmailMetrics.DEFERRED, now);
             }
-            answer = null;
+            try {
+                answer = confirmSendOut(answer.root(), now) ? answer : null;
+            } catch (RuntimeException e) {
+                return defer(ctx, row, now.plus(RETRY_SHORT), "store_unavailable", EmailMetrics.DEFERRED, now);
+            }
         }
         // 6b. The reviewable checks (v3 plan §7): the allowlist and the authentication
         // requirement, both evaluated. The mail is held for a reviewer when every
@@ -997,7 +1002,8 @@ public class EmailInboundProcessor {
             // sender whose role allows it, send-out enabled, an authenticated sender —
             // and never a send-out recipient's answer.
             if (grantsSendOut(ctx, target, role, authenticated, answer, existingConversation == null ? null : owner)) {
-                context.put(SendOutGrant.CONTEXT_KEY, SendOutGrant.contextValue(id, sender, row.id(), target.getTargetId()));
+                context.put(SendOutGrant.CONTEXT_KEY, SendOutGrant.contextValue(id, sender, row.id(), target.getTargetId(),
+                        UUID.randomUUID().toString()));
             }
             input = renderInput(settings.inputTemplate(), mailData(parsed, attachmentData, true, addressed));
             InputData inputData = new InputData(input, context);
@@ -1325,8 +1331,25 @@ public class EmailInboundProcessor {
     }
 
     /**
+     * Records {@code root}, a send-out whose outcome was never written, as
+     * {@code SENT}: its recipient answered it.
+     *
+     * @return whether the row says {@code SENT} now; false when the send's own
+     *         worker recorded another outcome, or an erasure stripped the row
+     */
+    private boolean confirmSendOut(LedgerEntry root, Instant now) {
+        if (ledger.complete(root.id(), root.claimToken(), State.SENT, null, null, now)) {
+            LOGGER.infof("Email integration %s: send-out %s had no recorded outcome; its recipient's answer shows it was sent",
+                    sanitize(root.integrationId()), root.id());
+            return true;
+        }
+        return ledger.findById(root.id()).filter(r -> r.state() == State.SENT && root.recipient().equals(r.recipient())).isPresent();
+    }
+
+    /**
      * The agent a {@code SENDOUT} row was sent by: its source is
-     * {@code sendout:<agentId>} (no conversation id: the row names none).
+     * {@code sendout:<agentId>[:<mail row>:<run>]} (no conversation id: the row
+     * names none).
      */
     static String sendOutAgentOf(LedgerEntry root) {
         String source = root.sourceRef();

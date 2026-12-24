@@ -15,9 +15,13 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.HexFormat;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
@@ -190,13 +194,47 @@ public class ConfigChangeRecorder {
                 return;
             }
             Instant at = Instant.now(clock).truncatedTo(ChronoUnit.MILLIS);
-            ConfigChange stored = store.append(new ConfigChange(null, resourceType, resourceId, version, kind, at, ctx.actor(), ctx.origin(),
-                    ctx.client(), ctx.via(), ctx.note(), ctx.changesetId(), basedOnVersion, ctx.restoredFrom(), ctx.compatible()));
+            ConfigChange row = new ConfigChange(null, resourceType, resourceId, version, kind, at, ctx.actor(), ctx.origin(),
+                    ctx.client(), ctx.via(), ctx.note(), ctx.changesetId(), basedOnVersion, ctx.restoredFrom(), ctx.compatible());
+            ConfigChange stored;
+            if (version != null && version > 1 && isVersionWrite(kind)) {
+                stored = store.appendIfAbsent(versionWriteId(resourceType, resourceId, version), row);
+                if (stored == null) {
+                    return;
+                }
+            } else {
+                stored = store.append(row);
+            }
             recorded.increment();
             scrubIfErased(stored, erasureCheckTime(ctx, at));
         } catch (RuntimeException e) {
             appendFailures.increment();
             LOGGER.warnf(e, "Failed to record a %s of %s/%s in the config change log", kind, sanitize(resourceType), sanitize(resourceId));
+        }
+    }
+
+    /**
+     * Whether {@code kind} says that a resource version was written. Version 1 is
+     * left out of the once-only rule: it is recorded by whoever creates the
+     * resource, and nothing claims it a second time.
+     */
+    private static boolean isVersionWrite(ChangeKind kind) {
+        return kind == ChangeKind.UPDATE || kind == ChangeKind.IMPORT || kind == ChangeKind.SYNC;
+    }
+
+    /**
+     * The row id of the write of one resource version. A version is written once
+     * but claimed by every layer that moves its descriptor, possibly in different
+     * requests (a sync and the loopback write it makes); the store keeps the first
+     * claim. The kinds share the id.
+     */
+    static String versionWriteId(String resourceType, String resourceId, int version) {
+        try {
+            byte[] hash = MessageDigest.getInstance("SHA-256")
+                    .digest((resourceType + '\n' + resourceId + '\n' + version).getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(hash, 0, 12);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("Every JVM has SHA-256", e);
         }
     }
 

@@ -1134,6 +1134,10 @@ class ConversationHitlService {
             // onNoProgress / maxAutoApprovalsPerTurn from it in onComplete.
             populateToolApprovalsConfig(memory);
 
+            // The group engine's own rejection of a member's gated call continues the
+            // member's turn; anybody else's decision does not.
+            memory.setDiscussionTurn(IConversationService.discussionTurnOf(handler), IConversationService.isCadenceTurn(handler));
+
             // A streamed resume reports the continued turn through the same sink a
             // streamed say installs, so task, tool and token events reach the client.
             if (streaming != null) {

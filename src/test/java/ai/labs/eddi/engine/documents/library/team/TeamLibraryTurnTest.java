@@ -75,12 +75,27 @@ class TeamLibraryTurnTest {
     }
 
     @Test
-    void cadenceRun_ofAStandingTeamFiledInTheSpace_readsWithoutMembership() {
-        Facts filed = new Facts(true, true, List.of(ENG), null, "system:team-cadence", Provenance.VERIFIED, List.of(),
-                new GroupFacts("system:team-cadence", ENG, List.of(), true));
-        assertFalse(TeamLibraryTurn.of(filed).isEmpty());
-        Facts elsewhere = new Facts(true, true, List.of(ENG), null, "system:team-cadence", Provenance.VERIFIED, List.of(),
-                new GroupFacts("system:team-cadence", "team:sales", List.of(), true));
-        assertTrue(TeamLibraryTurn.of(elsewhere).isEmpty());
+    void cadenceRun_ofAStandingTeamFiledInTheSpace_readsWithoutAToken_whenItsCreatorIsInTheTeam() {
+        assertFalse(TeamLibraryTurn.of(cadence(ENG, ENG)).isEmpty());
+        assertTrue(TeamLibraryTurn.of(cadence("team:sales", ENG)).isEmpty(), "the group is filed elsewhere");
+        assertTrue(TeamLibraryTurn.of(cadence(ENG, "team:sales")).isEmpty(), "the creator is in another team");
+        assertTrue(TeamLibraryTurn.of(cadence(ENG, null)).isEmpty(), "nothing is known of the creator");
+        assertTrue(TeamLibraryTurn.of(new Facts(true, true, List.of(ENG), null, "system:team-cadence", Provenance.VERIFIED, List.of(),
+                new GroupFacts("system:team-cadence", ENG, List.of(), true))).isEmpty(), "nor by default");
+    }
+
+    private static Facts cadence(String groupSpace, String creatorsTeam) {
+        return new Facts(true, true, List.of(ENG), null, "system:team-cadence", Provenance.VERIFIED, List.of(),
+                new GroupFacts("system:team-cadence", groupSpace, List.of(), true, false, creatorsTeam));
+    }
+
+    @Test
+    void cadenceRun_withItsCreatorAsHumanMember_readsOnlyWhenTheCreatorIsAVerifiedMember() {
+        GroupFacts group = new GroupFacts("alice", ENG, List.of("alice"), true, false, ENG);
+        assertTrue(TeamLibraryTurn.of(new Facts(true, true, List.of(ENG), null, "alice", Provenance.SELF_ASSERTED, List.of(ENG), group)).isEmpty());
+        assertTrue(TeamLibraryTurn.of(new Facts(true, true, List.of(ENG), null, "alice", Provenance.VERIFIED, List.of(), group)).isEmpty());
+        assertFalse(TeamLibraryTurn.of(new Facts(true, true, List.of(ENG), null, "alice", Provenance.VERIFIED, List.of(ENG), group)).isEmpty());
+        assertFalse(TeamLibraryTurn.of(new Facts(true, true, List.of(ENG), null, "alice", Provenance.SELF_ASSERTED, List.of(),
+                new GroupFacts("alice", ENG, List.of(), true, false, ENG))).isEmpty(), "no HUMAN member");
     }
 }

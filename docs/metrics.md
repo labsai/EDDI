@@ -610,14 +610,16 @@ eddi_tenant_cost_metering_total{outcome}    # Settle-time cost charges: recorded
 eddi_conversation_titles_total{outcome}     # Conversation titles: auto / auto_skipped (already titled) / llm / llm_skipped (owner renamed meanwhile) / llm_empty / llm_busy / llm_refused_budget / llm_refused_unpriced / llm_error / error
 eddi_tenant_cost_reservation_total{outcome} # Hard-ceiling reservations (opt-in): reserved / refused / unavailable / release_failed
 eddi_tenant_cost_reservation_usd_total{direction} # USD held (held) and given back (released) by those reservations
-eddi_llm_spend_refused_total{reason}        # Paid LLM calls skipped by the spend checks — a task's model call, a re-ask, a cascade escalation, a guardrail reprompt, a `classifier` or `judge` guardrail call (tenant_budget / tenant_accounting_unavailable / conversation_ceiling / tenant_check_error — the budget check threw, a defect). Tool calls are counted only when the tool loop stops on the conversation ceiling (conversation_ceiling) or the tenant budget check throws (tenant_check_error); a tool call refused because the tenant budget is spent or its accounting is unavailable returns an error to the model without incrementing it
+eddi_llm_spend_refused_total{reason}        # Paid LLM calls skipped by the spend checks — a task's model call, a re-ask, a cascade escalation, a guardrail reprompt, a `classifier` or `judge` guardrail call (tenant_budget / tenant_accounting_unavailable / conversation_ceiling / delegation_accounting_unavailable — a ceiling applies and the stored delegation allowances cannot be read / tenant_check_error — the budget check threw, a defect). Tool calls are counted only when the tool loop stops on the conversation ceiling (conversation_ceiling, delegation_accounting_unavailable) or the tenant budget check throws (tenant_check_error); a tool call refused because the tenant budget is spent or its accounting is unavailable returns an error to the model without incrementing it
 ```
 
 `eddi_tenant_usage_cost_total` moves whenever a settled turn (or a Dream run) with
 **priced** spend is charged to an enabled tenant quota — see
 [Tenant Quotas → The monthly cost budget](tenant-quotas.md#the-monthly-cost-budget).
 An unpriced model meters $0, so a flat line on a busy deployment usually means
-the models carry no `inputPricePer1M` / `outputPricePer1M`. A rising
+the models carry no `inputPricePer1M` / `outputPricePer1M`. A
+[system charge](tenant-quotas.md#charges-the-store-could-not-take) that had to be posted more than once
+moves it once, when it is settled. A rising
 `outcome="unavailable"` means turns spent money the counter could not record at
 the time — the quota store was down when they settled. The amount is carried on the
 conversation (`audit:pending_cost`) and charged at its next settle.
@@ -988,12 +990,13 @@ The personal document library and its tools ([document-handover.md → The perso
 eddi_document_library_documents_total       # Documents put into a library; tag: scope (self, global)
 eddi_document_library_refused_total         # Library operations refused; tag: reason (not_found, ambiguous, withheld, not_owned, library_full, scope_not_offered, turn_limit, unavailable)
 eddi_document_library_audit_lost_total      # Team library operations done without an audit record, because the ledger did not take it; no tag
-eddi_document_library_reaped_total          # Library documents the reaper deleted; tag: reason (expired, removed)
+eddi_document_library_reaped_total          # Library documents the reaper deleted; tag: reason (expired, removed, team-expired, orphaned)
+eddi_document_library_orphans_total         # Checks of whether a team still exists: grace period started, ended, or could not tell; tag: transition (orphaned, returned, unknown)
 ```
 
 `eddi_document_library_audit_lost_total` should stay at zero. Above it, the [team library audit trail](audit-ledger.md#team-library-records) has gaps.
 
-`eddi_document_library_documents_total` is a counter of saves, not a gauge of what the libraries hold: the attachment store has no deployment-wide count of library documents, and a count kept per node would be wrong after a restart and across nodes. A rising `library_full` rate means users hit `eddi.documents.library.max-per-user` or `.max-total-bytes-per-user`; `withheld` counts files of a turn an input guardrail refused that an agent tried to save or open. `eddi_document_library_reaped_total` counts deletions by the hourly `document-library-reaper` ([scheduling.md](scheduling.md#document-library-reaper)): `expired` for retention, `removed` for soft-removed documents purged after the grace period. No tag carries a title, a document name, a reference or a user id.
+`eddi_document_library_documents_total` is a counter of saves, not a gauge of what the libraries hold: the attachment store has no deployment-wide count of library documents, and a count kept per node would be wrong after a restart and across nodes. A rising `library_full` rate means users hit `eddi.documents.library.max-per-user` or `.max-total-bytes-per-user`; `withheld` counts files of a turn an input guardrail refused that an agent tried to save or open. `eddi_document_library_reaped_total` counts deletions by the hourly `document-library-reaper` ([scheduling.md](scheduling.md#document-library-reaper)): `expired` for retention, `removed` for soft-removed documents purged after the grace period, `team-expired` for a team's retention, `orphaned` for documents of a team that no longer exists. `eddi_document_library_orphans_total` counts team libraries whose grace period started (`orphaned`) or ended because the team is back (`returned`), and checks that could not tell (`unknown`, once per library and pass): a steady `unknown` rate means the user directory is off, unreadable or empty, and that no library of a vanished team is ever cleaned up. Alert on `orphaned`: the documents are deleted when the grace period ends. No tag carries a title, a document name, a reference or a user id.
 
 ### Outbound HTTP Metrics
 

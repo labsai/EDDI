@@ -83,7 +83,13 @@ class SendMailToolTest {
      * conversation.
      */
     String asApproved(ToolExecutionRequest approved, String fingerprint, boolean amended, ToolExecutionRequest running) {
-        var binding = new ApprovedCallScope.ApprovedCall("sendMail", approved.id(), approved.arguments(), fingerprint, amended);
+        Map<String, String> shown = null;
+        try {
+            shown = tool.resolver().resolve(approved).headers();
+        } catch (Exception e) {
+            // Refused before anyone is asked: no preview.
+        }
+        var binding = new ApprovedCallScope.ApprovedCall("sendMail", approved.id(), approved.arguments(), fingerprint, amended, shown);
         return ApprovedCallScope.run(null, CONVERSATION, null, binding, true, () -> ApprovedCallScope.inConversation(CONVERSATION,
                 () -> tool.execute(running, null)));
     }
@@ -199,7 +205,8 @@ class SendMailToolTest {
             assertEquals(State.SENT, row.state());
             assertEquals(REQUESTER, row.requester());
             assertNull(row.conversationId(), "never the requester's conversation: an answer cannot correlate into it");
-            assertEquals("sendout:" + SendOutTestSupport.AGENT, row.sourceRef(), "the agent, never the conversation");
+            assertEquals("sendout:" + SendOutTestSupport.AGENT + ":row-1:run-1", row.sourceRef(),
+                    "the agent and the run of the inbound mail, never the conversation");
         }
 
         @Test
@@ -224,6 +231,17 @@ class SendMailToolTest {
             assertTrue(asApproved(call("c2", request.arguments()), pin, false, request).contains("NOT_APPROVED"), "another call");
             assertTrue(asApproved(request, null, false, request).contains("NOT_APPROVED"), "unpinned");
             neverSent();
+        }
+
+        @Test
+        @DisplayName("the pin is the hash of the mail alone, with and without the copy, so a pause survives an upgrade and a rollback")
+        void pinIsTheMailHash() throws Exception {
+            var request = call("c1", args(JANE, "Offer", "Here it is."));
+            assertEquals(support.service.hashOf(request.arguments()), fingerprintOf(request));
+
+            support.sendOut(new EmailControl.SendOut(true, List.of("*@customer.com"), null, null, null, false, null, null), List.of("company.com"));
+
+            assertEquals(support.service.hashOf(request.arguments()), fingerprintOf(request));
         }
 
         @Test
@@ -417,7 +435,7 @@ class SendMailToolTest {
                     "no longer a send-out target");
 
             support.configuration.getTargets().getFirst().setSendOutTarget(true);
-            var outsider = new SendOutGrant.Grant(INTEGRATION, "guest@elsewhere.example", "row-1", SendOutTestSupport.AGENT);
+            var outsider = new SendOutGrant.Grant(INTEGRATION, "guest@elsewhere.example", "row-1", SendOutTestSupport.AGENT, "run-1");
             assertEquals(Need.REFUSED, support.service.check(outsider, SendOutTestSupport.AGENT, args(JANE, "Offer", "Body")).need(),
                     "the default role never sends out");
         }
@@ -465,6 +483,22 @@ class SendMailToolTest {
             var resolved = tool.resolver().resolve(call("c1", args(JANE, "Offer", "Body")));
 
             assertFalse(resolved.headers().containsValue(REQUESTER));
+        }
+
+        @Test
+        @DisplayName("copyRequester switched off between the check and the submission: the mail goes out without the copy")
+        void copySwitchedOffAfterTheCheck() throws Exception {
+            var decision = support.service.check(grant(), SendOutTestSupport.AGENT, args(JANE, "Offer", "Body"));
+            assertTrue(decision.copyRequester());
+            support.sendOut(new EmailControl.SendOut(true, List.of("*@customer.com"), null, null, null, false, null, null), List.of());
+
+            String result = support.service.send(grant(), SendOutTestSupport.AGENT, CONVERSATION, "c1", decision);
+
+            assertTrue(result.contains("\"SENT\""), result);
+            ArgumentCaptor<byte[]> mime = ArgumentCaptor.forClass(byte[].class);
+            verify(support.transport).send(eq(INTEGRATION), any(), mime.capture(), eq(JANE));
+            verify(support.transport, never()).send(eq(INTEGRATION), any(), any(), eq(REQUESTER));
+            assertFalse(new String(mime.getValue(), StandardCharsets.UTF_8).contains(REQUESTER));
         }
 
         @Test

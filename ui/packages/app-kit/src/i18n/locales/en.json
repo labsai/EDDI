@@ -1121,7 +1121,25 @@
     "createAllAgents": "This field does not know which agent it belongs to, so the secret is created for every agent. Narrow it under Secrets afterwards.",
     "literalNudge": "This looks like a secret typed in plain text. It would be saved in the configuration, its version history and exports. Store it in the vault and reference it instead.",
     "literalStoreInVault": "Store in vault",
-    "literalKeepPlain": "Keep as plain text"
+    "literalKeepPlain": "Keep as plain text",
+    "askAdmin": "Ask an administrator",
+    "copyRequest": "Copy request for an administrator",
+    "noVault": "No API keys can be stored on this system yet. Ask an administrator to set up the vault.",
+    "keysLoadFailed": "The stored keys could not be loaded. Reload the page to try again.",
+    "literalNudgeAuthor": "This looks like a secret typed in plain text. It would be saved in the configuration, its version history and exports. Pick a stored key, or ask an administrator to store this one.",
+    "mustBeReferenceAuthor": "This field takes a reference to a stored key, not the secret itself. Pick a key, or ask an administrator to store it.",
+    "requestCopied": "Request copied",
+    "requestCopyFailed": "Could not copy the request",
+    "lockedNotGranted": "\"{{key}}\" is reserved for certain agents. Ask an administrator for access.",
+    "lockedNoHostLimit": "\"{{key}}\" could be sent to any server. An administrator has to limit its hosts first.",
+    "noneAvailable": "No keys are shared with you yet. Ask an administrator.",
+    "requestGrant": "Please allow the agent {{agent}} to use the vault key \"{{key}}\".",
+    "requestGrantAnyAgent": "I would like to use the vault key \"{{key}}\" for an agent. Can you allow that?",
+    "lockedKnowledgeBase": "\"{{key}}\" is reserved for certain agents. A knowledge base needs a key that every agent may use.",
+    "requestKnowledgeBase": "I need a vault key for a knowledge base. \"{{key}}\" is reserved for certain agents, but a knowledge base needs a key that every agent may use.",
+    "ownKeyHint": "You can also store a key of your own on the Workspaces page and enter its reference here.",
+    "requestHostLimit": "Please limit the hosts the vault key \"{{key}}\" may be sent to, so that I can use it.",
+    "keysUnavailable": "The list of stored keys is not available to you. Ask an administrator for the key's name and type {{example}}."
   },
   "Workforce": {
     "advisor": {

@@ -691,7 +691,7 @@ class ToolLoopResumer {
                 // as finally built and sent (ApiCallExecutor), not only to the preview
                 // checked above, which preRequest property instructions can change.
                 var approvedCall = new ApprovedCallScope.ApprovedCall(c.getToolName(), c.getCallId(), c.getArgumentsRaw(),
-                        c.getRequestFingerprint(), amended != null);
+                        c.getRequestFingerprint(), amended != null, c.getRequestPreview() == null ? null : c.getRequestPreview().getHeaders());
                 // A mandatory call's attribution is bound around it, so a record the call
                 // creates can store who approved it and on whose behalf.
                 // An automated approval (a timeout's AUTO_APPROVE, system:timeout) binds
@@ -1096,7 +1096,8 @@ class ToolLoopResumer {
             if (current == null || current.fingerprint() == null) {
                 return "the request could no longer be resolved for comparison";
             }
-            if (!current.fingerprint().equals(c.getRequestFingerprint())) {
+            var approvedPreview = c.getRequestPreview();
+            if (!current.matchesApproved(c.getRequestFingerprint(), approvedPreview == null ? null : approvedPreview.getHeaders())) {
                 return "the resolved request no longer matches the approved fingerprint";
             }
             return null;

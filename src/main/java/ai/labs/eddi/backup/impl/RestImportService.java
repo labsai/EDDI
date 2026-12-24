@@ -4317,9 +4317,28 @@ public class RestImportService extends AbstractBackupService implements IRestImp
                         // version.
                         try {
                             IResourceId currentDescriptorId = documentDescriptorStore.getCurrentResourceId(newResourceId.getId());
+                            if (currentDescriptorId != null && currentDescriptorId.getVersion() < newResourceId.getVersion() - 1) {
+                                // An earlier save never moved it: the update below moves it by one
+                                // version, so the ones it missed come first (NONE: only the
+                                // version this import wrote is this import's to record).
+                                URI previous = URI.create(newUri.toString().substring(0, newUri.toString().lastIndexOf('=') + 1)
+                                        + (newResourceId.getVersion() - 1));
+                                documentDescriptorStore.advanceDescriptor(newResourceId.getId(), previous, ChangeKind.NONE);
+                                currentDescriptorId = documentDescriptorStore.getCurrentResourceId(newResourceId.getId());
+                            }
                             if (currentDescriptorId != null) {
                                 DocumentDescriptor existingDescriptor = documentDescriptorStore.readDescriptor(
                                         currentDescriptorId.getId(), currentDescriptorId.getVersion());
+                                IResourceId described = existingDescriptor.getResource() == null
+                                        ? null
+                                        : RestUtilities.extractResourceId(existingDescriptor.getResource());
+                                if (described != null && described.getVersion() != null
+                                        && described.getVersion() > newResourceId.getVersion()) {
+                                    // A save after this import's write moved the descriptor on: it stays
+                                    // that save's, and only the imported version is recorded.
+                                    documentDescriptorStore.recordChange(newUri, ChangeKind.IMPORT);
+                                    return;
+                                }
 
                                 // Apply name/description from the ZIP's descriptor
                                 if (zipDescriptor != null && zipDescriptor.getName() != null) {
@@ -4354,6 +4373,11 @@ public class RestImportService extends AbstractBackupService implements IRestImp
                                     documentDescriptorStore.setDescriptor(
                                             currentDescriptorId.getId(), currentDescriptorId.getVersion(), existingDescriptor,
                                             ChangeKind.NONE);
+                                    if (newResourceId.getVersion() > 1) {
+                                        // A merge whose version a later save's catch-up filled in, which
+                                        // records nothing. Adds nothing when it is recorded already.
+                                        documentDescriptorStore.recordChange(newUri, ChangeKind.IMPORT);
+                                    }
                                 }
                             }
                         } catch (IResourceStore.ResourceNotFoundException e) {
@@ -4606,9 +4630,9 @@ public class RestImportService extends AbstractBackupService implements IRestImp
     /**
      * The vault references of an imported LLM config this instance cannot resolve —
      * told only to a caller who may read secret metadata (an administrator, as for
-     * {@code GET /secretstore}). Anyone else importing would otherwise learn,
-     * reference by reference, whether a secret exists, in any tenant the archive
-     * names.
+     * {@code GET /secretstore/secrets}). Anyone else importing would otherwise
+     * learn, reference by reference, whether a secret exists, in any tenant the
+     * archive names.
      */
     private List<String> missingVaultReferences(LlmConfiguration config) {
         if (resourceAccessGuard == null || !resourceAccessGuard.isAdmin()) {

@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.tenancy;
 
+import ai.labs.eddi.engine.tenancy.model.CostPosting;
 import ai.labs.eddi.engine.tenancy.model.QuotaCheckResult;
 import ai.labs.eddi.engine.tenancy.model.TenantQuota;
 import ai.labs.eddi.engine.tenancy.model.UsageSnapshot;
@@ -15,6 +16,7 @@ import org.jboss.logging.Logger;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
+import java.time.YearMonth;
 import java.util.List;
 import java.util.Map;
 import java.time.Clock;
@@ -164,6 +166,18 @@ public class InMemoryTenantQuotaStore implements ITenantQuotaStore {
                         String.format("Monthly cost budget ($%.2f) exceeded for tenant '%s'", limit, tenantId));
             }
             return QuotaCheckResult.OK;
+        }
+    }
+
+    @Override
+    public CostPosting tryAddCostOnce(String tenantId, String chargeId, YearMonth month, double cost, double limit) {
+        TenantUsageCounters counters = getOrCreateCounters(tenantId);
+        synchronized (counters) {
+            counters.resetExpiredWindows();
+            CostPosting posting = counters.addCostOnce(chargeId, month, cost);
+            return posting == CostPosting.RECORDED && limit >= 0 && counters.getMonthlyCostUsd() >= limit
+                    ? CostPosting.RECORDED_OVER_BUDGET
+                    : posting;
         }
     }
 

@@ -561,6 +561,29 @@ Since 6.6.0 the same gate also covers what the agent id alone left open (securit
 
 **Headers are fingerprinted redacted; the body is fingerprinted raw.** For **headers** the fingerprint deliberately covers the redacted form: `ApiCallExecutor` resolves `${caller:token}` into `Authorization` at execution time, and the approver is routinely a different person than whoever's turn raised the pause — fingerprinting the live header would mismatch on every cross-user approval (the normal case) and the check would have to be disabled. Redacting first makes the fingerprint answer what approval is actually about — *what the request does* — and leaves *whose credentials carry it* to authentication, which the fingerprint does not participate in.
 
+**EDDI's own default User-Agent is shown, not pinned.** Unless the endpoint configures one, EDDI's HTTP client sends `User-Agent: EDDI.TECHNOLOGY/<version>`. That value names the running release, not the request, so it stays in `requestPreview.headers` but is not part of the fingerprint. Releases up to 6.7.1 did fingerprint it, and so refused such a call when it was approved after an upgrade. A `User-Agent` the agent designer configures is pinned like any other header: adding, changing or removing it while a call waits refuses the call. (One exception: removing a configured value that reads exactly like EDDI's default, `EDDI.TECHNOLOGY/` and a version, cannot be told apart from an upgrade and is allowed.)
+
+**Approvals that wait across an upgrade.** For an `http` call that carries the default User-Agent, the result depends on which release stored the pause and which one carries out the decision:
+
+| Pause stored by | Decision carried out by | Result |
+| --- | --- | --- |
+| 6.7.1 or earlier | 6.8.0 or later | Runs if the call still resolves to the same request. The fingerprint is rebuilt with the default User-Agent recorded in the pause's preview and must then match exactly; any other difference is refused. |
+| 6.8.0 or later | 6.8.0 or later, any version | Runs if the call still resolves to the same request. |
+| 6.8.0 or later | 6.7.1 or earlier (an old pod during a rolling upgrade, or after a rollback) | **Refused**, nothing runs. The old release fingerprints its own User-Agent and cannot recognise the new fingerprint. |
+| 6.7.1 or earlier | a different release up to 6.7.1 | **Refused**, as it always was. |
+
+A refused decision still answers `200` and uses up the pause; the refusal is in the call's result and in the log (`hitl.tool.request_changed`). In a rolling upgrade, therefore, finish the rollout before deciding approvals that a new pod raised, or send decisions only to upgraded pods.
+
+A pause from an old release is also refused when 6.8.0 builds or fingerprints the same configuration differently. That includes calls with:
+
+- `${caller:userId}` in a header or query value, which is now pinned unresolved;
+- a JSON body with a tool argument that needs escaping, such as a quote or a line break, which is now escaped;
+- a header value that is now redacted and was not before, such as a literal key in a custom `…-Key` header;
+- a target that is this deployment itself, when the pause was stored before 6.7.0 or the target was not recognised as such then: the request now carries `X-EDDI-Agent-Call`;
+- the default User-Agent, when `systemRuntime.projectDomain` (the part before the `/`) was changed together with the upgrade.
+
+Nothing runs in these cases either. Ask the agent again to get a new approval.
+
 The **body** has no such legitimate variance (`${caller:token}` is rejected outside headers, and a `${vault:…}` reference resolves identically at gate time and at execution), so it is hashed as resolved and only the *stored* copy is redacted. Redacting before hashing would collapse two different credentials to one marker and therefore to one fingerprint, letting a swapped secret pass the pre-execution re-check unnoticed.
 
 The fingerprint is never returned through the client API — but it is a SHA-256 digest, not encryption, and it *is* persisted on the pause record. Treat the stored value as sensitive internal data: for a predictable body it supports offline guessing, and equal digests reveal that two requests were identical. It is excluded from every client-facing projection for that reason, not merely because it is meaningless to a human.
@@ -613,7 +636,7 @@ The Slack integration is tool-pause-aware. When `hitlApprovalChannel` is set, a 
 
 ### Group members
 
-A group has no per-member human reviewer, so a member agent's gated tool call inside a group turn is resolved **gracefully, not stranded**: the framework issues a `system:group` **REJECTED** decision through the normal resume path (note: *"tool approval is not available during group discussions in this version"*), the member's LLM receives the rejection tool-result and produces a coherent tool-less contribution, and that becomes the turn's output. If the resume cannot complete in the member-turn budget (or the member re-pauses), it falls back to the existing member-pause handling (turn recorded SKIPPED, stranded pause auto-cancelled as `system:group`). The `inGroupTurns: "INBOX"` mode (routing member tool pauses to a human inbox instead) is reserved and rejected at save time in v1.
+A group has no per-member human reviewer, so a member agent's gated tool call inside a group turn is resolved **gracefully, not stranded**: the framework issues a `system:group` **REJECTED** decision through the normal resume path (note: *"tool approval is not available during group discussions in this version"*), the member's LLM receives the rejection tool-result and produces a coherent tool-less contribution, and that becomes the turn's output. In a discussion a mail started, what the member wrote ahead of the rejected call is left out of its contribution, because the group's answer can be mailed; if nothing else was written, the turn is recorded as failed. If the resume cannot complete in the member-turn budget (or the member re-pauses), it falls back to the existing member-pause handling (turn recorded SKIPPED, stranded pause auto-cancelled as `system:group`). The `inGroupTurns: "INBOX"` mode (routing member tool pauses to a human inbox instead) is reserved and rejected at save time in v1.
 
 To have a group *act* on human-approved work — post an approved comment, publish an approved draft — gate the draft task instead (`granularity: TASK`, `requiresApproval` on the EXECUTE phase) and give that phase an `onApproved` action: on each approval the group makes one configured httpcalls call with the approved, possibly edited result, at most once. See [Group Approved-Result Actions](group-approved-result-actions.md).
 
@@ -629,6 +652,7 @@ The gate is guarded by a feature flag: `eddi.hitl.tool.enabled` (default `true`;
 
 - **Enabling on a cluster:** complete the rollout of the new version to **all** pods *before* enabling gates in agent configs. A pod running the previous version cannot read a `TOOL_CALL`-paused conversation (it does not understand the `AWAITING_HUMAN`/`TOOL_CALL` state), so mixed-version pods should not be producing tool pauses.
 - **Downgrading:** set `eddi.hitl.tool.enabled=false` and **drain existing tool pauses** (resolve or cancel them) before rolling back to a version without this feature — otherwise those paused conversations are unreadable by the old code.
+- **Rolling back to 6.7.1 or earlier:** settle or cancel the waiting approvals of `http` calls that carry EDDI's default User-Agent before you remove the last upgraded pod. An older release cannot recognise such an approval: it refuses the call, and the pause is used up all the same, so bringing an upgraded pod back afterwards does not restore it.
 
 ## Plan Binding (`planHash`)
 

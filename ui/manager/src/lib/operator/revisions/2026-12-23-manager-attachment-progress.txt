@@ -1,0 +1,3 @@
+Knows large PDFs: when an agent gets a card instead of the whole file, the
+background reading and summaries with their cost limit, and why an upload above
+20 MB is refused.

@@ -15,6 +15,15 @@ import ai.labs.eddi.datastore.IResourceStore;
  */
 public interface IRagStore extends IResourceStore<RagConfiguration> {
 
+    /**
+     * The newest version stored, of a soft-deleted knowledge base too, read from
+     * the primary.
+     *
+     * @throws IResourceStore.ResourceNotFoundException
+     *             if no version is left
+     */
+    Integer getNewestVersionIncludingDeleted(String id) throws IResourceStore.ResourceNotFoundException;
+
     /** The newest version, a deleted one included; null when none is left. */
     default RagConfiguration readNewestIncludingDeleted(String id) throws ResourceStoreException {
         throw new UnsupportedOperationException("readNewestIncludingDeleted");

@@ -48,6 +48,19 @@ class GdprDeletionResultTest {
     }
 
     @Test
+    @DisplayName("review items: none by default, copied, serialised, and no part of complete()")
+    void reviewItems() throws Exception {
+        assertTrue(new GdprDeletionResult("user-1", 5, 3, 2, 10, 15, COMPLETED_AT).reviewItems().isEmpty());
+        var items = new ArrayList<>(List.of("team:eng/handbook (document kept; contributor pseudonymized)"));
+        var result = new GdprDeletionResult("user-1", 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, List.of(), COMPLETED_AT, null, 0, null, items);
+        items.clear();
+        assertEquals(1, result.reviewItems().size());
+        assertTrue(result.complete());
+        String json = new ObjectMapper().findAndRegisterModules().writeValueAsString(result);
+        assertTrue(json.contains("\"reviewItems\":[\"team:eng/handbook (document kept; contributor pseudonymized)\"]"), json);
+    }
+
+    @Test
     @DisplayName("a supplied failedSteps list is defensively copied, so a later mutation cannot flip complete()")
     void suppliedFailedStepsIsCopied() {
         var steps = new ArrayList<>(List.of("userMemories"));

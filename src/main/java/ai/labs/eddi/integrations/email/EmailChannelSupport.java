@@ -783,6 +783,13 @@ public class EmailChannelSupport {
             LOGGER.warnf("Email integration '%s' uses a MAILBOX connection, and its mailbox is not linked yet: polling fails as not "
                     + "connected until an administrator links it under Connections → Mailbox grants.", sanitize(configuration.getName()));
         }
+        EmailSendOut.Effective sendOut = EmailSendOut.of(configuration.getEmailControl());
+        if (sendOut.enabled() && sendOut.allowReplies() && ledgerRetention != null && ledgerRetention.isPositive()
+                && sendOut.replyWindow().compareTo(ledgerRetention) > 0) {
+            warnings.add(EmailChannelSettings.WARNING_REPLY_WINDOW_EXCEEDS_RETENTION);
+            LOGGER.warnf("Email integration '%s': sendOut.replyWindow (%s) is longer than eddi.email.ledger-retention (%s); a later answer is "
+                    + "treated as an ordinary mail.", sanitize(configuration.getName()), sendOut.replyWindow(), ledgerRetention);
+        }
         List<String> ungated = toolsInspector.targetsWithUngatedTools(configuration.getTargets());
         if (!ungated.isEmpty()) {
             warnings.add(EmailChannelSettings.WARNING_TOOLS_WITHOUT_APPROVALS);

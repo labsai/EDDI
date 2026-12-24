@@ -1595,7 +1595,7 @@ class RagSourceIngestionServiceTest {
             fileStore.store(keyOf(source), "handbook.pdf", "application/pdf", "x".getBytes(UTF_8));
             var before = knowledgeBase(source);
 
-            service.discardRemovedSources(KB_ID, before, knowledgeBase());
+            service.discardRemovedSources(KB_ID, before, knowledgeBase(), List.of());
 
             // Deleting the files and leaving the vectors is the worst of the three
             // outcomes: agents keep citing a document the operator believes is gone,
@@ -1617,7 +1617,7 @@ class RagSourceIngestionServiceTest {
                 return true;
             });
 
-            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase());
+            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase(), List.of());
 
             var left = fileStore.list(keyOf(source));
             assertEquals(1, left.size(), left.toString());
@@ -1633,7 +1633,7 @@ class RagSourceIngestionServiceTest {
             when(pipeline.forgetSource(eq(KB_ID), any(), any()))
                     .thenThrow(new SecretResolver.SecretNotGrantedException("Vault secret ${vault:store-key} is not resolved for no agent"));
 
-            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase());
+            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase(), List.of());
 
             assertEquals(1, fileStore.list(keyOf(source)).size(), "deleting them would strand chunks nothing lists");
         }
@@ -1674,7 +1674,7 @@ class RagSourceIngestionServiceTest {
                             new SecretResolver.SecretNotGrantedException("Vault secret ${vault:store-key} is not resolved for no agent"),
                             "dest:A"));
 
-            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase());
+            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase(), List.of());
 
             assertEquals("dest:A", owed().destination());
         }
@@ -1688,7 +1688,7 @@ class RagSourceIngestionServiceTest {
             // The failed attempt addressed store A; the variable now expands to B.
             when(pipeline.destinationOf(anyString(), any())).thenReturn("dest:B");
 
-            service.discardRemovedSources(KB_ID, knowledgeBase(crawl), knowledgeBase());
+            service.discardRemovedSources(KB_ID, knowledgeBase(crawl), knowledgeBase(), List.of());
 
             var record = owed();
             assertFalse(record.vectorsRemoved(), "the vectors are still owed");
@@ -1701,7 +1701,7 @@ class RagSourceIngestionServiceTest {
             var crawl = crawlSource("src-web");
             when(pipeline.forgetSource(eq(KB_ID), any(), any())).thenReturn(false);
 
-            service.discardRemovedSources(KB_ID, knowledgeBase(crawl), knowledgeBase());
+            service.discardRemovedSources(KB_ID, knowledgeBase(crawl), knowledgeBase(), List.of());
 
             assertTrue(stateStore.pendingCleanups(KB_ID).isEmpty());
         }
@@ -1714,13 +1714,13 @@ class RagSourceIngestionServiceTest {
             refusedOnce();
             when(pipeline.removeSourceVectors(eq(KB_ID), any(), any(), any())).thenReturn(true);
 
-            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase());
+            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase(), List.of());
             assertEquals(1, stateStore.pendingCleanups(KB_ID).size(), "the saved configuration no longer lists the source");
 
             // A later update that removes nothing: the configuration it reads as
             // "previous" does not list the source either, so only the record asks again.
             currentIs(knowledgeBase());
-            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase());
+            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase(), List.of());
 
             verify(pipeline, times(1)).forgetSource(anyString(), any(), any());
             verify(pipeline).removeSourceVectors(eq(KB_ID),
@@ -1743,7 +1743,7 @@ class RagSourceIngestionServiceTest {
             before.setStoreParameters(Map.of("host", "qdrant.internal", "apiKey", "${vault:store-key}"));
             refusedOnce();
 
-            service.discardRemovedSources(KB_ID, before, knowledgeBase(other));
+            service.discardRemovedSources(KB_ID, before, knowledgeBase(other), List.of());
 
             var cleanup = owed();
             assertFalse(cleanup.knowledgeBase().contains("sk-literal-embedding-key"), cleanup.knowledgeBase());
@@ -1764,8 +1764,8 @@ class RagSourceIngestionServiceTest {
                     .thenThrow(new SecretResolver.SecretNotGrantedException("Vault secret ${vault:store-key} is not resolved for no agent"));
             currentIs(knowledgeBase());
 
-            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase());
-            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase());
+            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase(), List.of());
+            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase(), List.of());
 
             verify(pipeline).removeSourceVectors(eq(KB_ID), any(), any(), any());
             assertEquals(1, owed().attempts());
@@ -1782,8 +1782,8 @@ class RagSourceIngestionServiceTest {
             when(pipeline.removeSourceVectors(eq(KB_ID), any(), any(), any())).thenReturn(false);
             currentIs(knowledgeBase());
 
-            service.discardRemovedSources(KB_ID, knowledgeBase(crawl), knowledgeBase());
-            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase());
+            service.discardRemovedSources(KB_ID, knowledgeBase(crawl), knowledgeBase(), List.of());
+            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase(), List.of());
 
             assertEquals(1, owed().attempts());
         }
@@ -1795,11 +1795,11 @@ class RagSourceIngestionServiceTest {
             fileStore.store(keyOf(source), "handbook.pdf", "application/pdf", "x".getBytes(UTF_8));
             refusedOnce();
 
-            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase());
+            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase(), List.of());
             // Same id, same kind: it owns the same state key, and the removal would take
             // what it holds now.
             currentIs(knowledgeBase(uploadSource("src-files")));
-            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase(uploadSource("src-files")));
+            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase(uploadSource("src-files")), List.of());
 
             verify(pipeline, never()).removeSourceVectors(anyString(), any(), any(), any());
             assertTrue(stateStore.pendingCleanups(KB_ID).isEmpty());
@@ -1812,12 +1812,12 @@ class RagSourceIngestionServiceTest {
             var source = uploadSource("src-files");
             fileStore.store(keyOf(source), "handbook.pdf", "application/pdf", "x".getBytes(UTF_8));
             refusedOnce();
-            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase());
+            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase(), List.of());
 
             // The caller's configuration does not list the source; an authorized edit
             // has re-added it since. The store says so.
             currentIs(knowledgeBase(uploadSource("src-files")));
-            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase());
+            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase(), List.of());
 
             var order = inOrder(pipeline, ragStore);
             order.verify(pipeline).claimForMaintenance(eq(KB_ID), any());
@@ -1831,11 +1831,11 @@ class RagSourceIngestionServiceTest {
         void aRunHoldingTheSourceDefersTheRetry() throws Exception {
             var source = uploadSource("src-files");
             refusedOnce();
-            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase());
+            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase(), List.of());
             stateStore.startRun(keyOf(source)).orElseThrow();
             currentIs(knowledgeBase());
 
-            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase());
+            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase(), List.of());
 
             verify(pipeline, never()).removeSourceVectors(anyString(), any(), any(), any());
             assertEquals(1, owed().attempts());
@@ -1847,7 +1847,7 @@ class RagSourceIngestionServiceTest {
             var source = uploadSource("src-files");
             fileStore.store(keyOf(source), "old.pdf", "application/pdf", "x".getBytes(UTF_8));
             refusedOnce();
-            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase());
+            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase(), List.of());
             when(pipeline.removeSourceVectors(eq(KB_ID), any(), any(), any())).thenReturn(true);
             // Read with the source absent — and right after, the source is re-added and a
             // file uploaded to it.
@@ -1857,7 +1857,7 @@ class RagSourceIngestionServiceTest {
                 return knowledgeBase();
             });
 
-            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase());
+            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase(), List.of());
 
             assertEquals(List.of("new.pdf"), fileStore.list(keyOf(source)).stream().map(f -> f.fileName()).toList());
             assertTrue(stateStore.pendingCleanups(KB_ID).isEmpty());
@@ -1883,14 +1883,14 @@ class RagSourceIngestionServiceTest {
             fileStore.store(keyOf(source), "handbook.pdf", "application/pdf", "x".getBytes(UTF_8));
             refusedOnce();
             when(pipeline.removeSourceVectors(eq(KB_ID), any(), any(), any())).thenReturn(true);
-            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase());
+            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase(), List.of());
             currentIs(knowledgeBase());
 
-            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase());
+            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase(), List.of());
             assertTrue(owed().vectorsRemoved(), "the vectors are acknowledged on their own");
             assertEquals(1, fileStore.list(keyOf(source)).size());
 
-            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase());
+            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase(), List.of());
 
             verify(pipeline, times(1)).removeSourceVectors(anyString(), any(), any(), any());
             assertTrue(fileStore.list(keyOf(source)).isEmpty());
@@ -1911,7 +1911,7 @@ class RagSourceIngestionServiceTest {
             fileStore.store(keyOf(source), "handbook.pdf", "application/pdf", "x".getBytes(UTF_8));
             when(pipeline.forgetSource(eq(KB_ID), any(), any())).thenReturn(false);
 
-            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase());
+            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase(), List.of());
 
             assertEquals(1, stateStore.pendingCleanups(KB_ID).size(), "nothing would ever retry the files otherwise");
             assertFalse(owed().vectorsRemoved(), "an unconfirmed removal is never recorded as done");
@@ -1936,17 +1936,17 @@ class RagSourceIngestionServiceTest {
             fileStore.store(keyOf(source), "handbook.pdf", "application/pdf", "x".getBytes(UTF_8));
             refusedOnce();
             when(pipeline.removeSourceVectors(eq(KB_ID), any(), any(), any())).thenReturn(true);
-            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase());
+            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase(), List.of());
             currentIs(knowledgeBase());
             failing.set(true);
 
-            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase());
+            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase(), List.of());
 
             verify(pipeline, times(1)).removeSourceVectors(anyString(), any(), any(), any());
             assertTrue(owed().vectorsRemoved(), "the vectors are acknowledged though the files could not be listed");
             assertEquals(1, fileStore.list(keyOf(source)).size(), "the files wait for a retry that can list them");
 
-            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase());
+            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase(), List.of());
 
             assertTrue(fileStore.list(keyOf(source)).isEmpty());
             assertTrue(stateStore.pendingCleanups(KB_ID).isEmpty());
@@ -1970,14 +1970,14 @@ class RagSourceIngestionServiceTest {
                     null, Instant.now(), 0, 0, 0, 0, 0, 0, 0.0, null));
             refusedOnce();
             when(pipeline.removeSourceVectors(eq(KB_ID), any(), any(), any())).thenReturn(true);
-            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase());
+            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase(), List.of());
             currentIs(knowledgeBase());
-            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase());
+            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase(), List.of());
             assertTrue(owed().vectorsRemoved());
 
             // Re-added under the same id, kind and location: handed over.
             currentIs(knowledgeBase(uploadSource("src-files")));
-            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase(uploadSource("src-files")));
+            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase(uploadSource("src-files")), List.of());
 
             assertTrue(stateStore.pendingCleanups(KB_ID).isEmpty());
             assertTrue(stateStore.lookup(keyOf(source), stored.fileId()).isEmpty(),
@@ -1988,11 +1988,11 @@ class RagSourceIngestionServiceTest {
         @DisplayName("a removal the grant still refuses takes no claim on the removed source")
         void aStillRefusedRemovalTakesNoClaim() throws Exception {
             refusedOnce();
-            service.discardRemovedSources(KB_ID, knowledgeBase(crawlSource("src-web")), knowledgeBase());
+            service.discardRemovedSources(KB_ID, knowledgeBase(crawlSource("src-web")), knowledgeBase(), List.of());
             doThrow(new SecretResolver.SecretNotGrantedException("refused")).when(pipeline).requireCanForget(any(), any());
             currentIs(knowledgeBase());
 
-            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase());
+            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase(), List.of());
 
             verify(pipeline, never()).claimForMaintenance(anyString(), any());
             assertEquals(1, owed().attempts());
@@ -2007,11 +2007,11 @@ class RagSourceIngestionServiceTest {
             fileStore.store(keyOf(source), "handbook.pdf", "application/pdf", "x".getBytes(UTF_8));
             doReturn(true).when(pipeline).forgetSource(eq(KB_ID), any(), any());
 
-            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase());
+            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase(), List.of());
             assertTrue(owed().vectorsRemoved());
 
             currentIs(knowledgeBase());
-            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase());
+            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase(), List.of());
 
             verify(pipeline, never()).removeSourceVectors(anyString(), any(), any(), any());
             assertTrue(fileStore.list(keyOf(source)).isEmpty());
@@ -2033,7 +2033,7 @@ class RagSourceIngestionServiceTest {
             fileStore.store(keyOf(source), "handbook.pdf", "application/pdf", "x".getBytes(UTF_8));
             ranAt(keyOf(source), "handbook.pdf", "gen-a", "dest:product-docs");
             refusedOnce();
-            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase());
+            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase(), List.of());
             assertEquals("dest:product-docs", owed().destination());
             assertEquals("gen-a", owed().stateGeneration());
 
@@ -2045,7 +2045,7 @@ class RagSourceIngestionServiceTest {
             ranAt(keyOf(source), "handbook-2.pdf", "gen-b", "dest:product-docs-2024");
             when(pipeline.removeSourceVectors(eq(KB_ID), any(), any(), any())).thenReturn(true);
 
-            service.discardRemovedSources(KB_ID, knowledgeBase(), moved);
+            service.discardRemovedSources(KB_ID, knowledgeBase(), moved, List.of());
 
             verify(pipeline).removeSourceVectors(eq(KB_ID), argThat(kb -> "product-docs".equals(kb.getName())),
                     argThat(pinned -> "dest:product-docs".equals(pinned.destination())
@@ -2077,13 +2077,13 @@ class RagSourceIngestionServiceTest {
             var source = crawlSource("src-web");
             ranAt(keyOf(source), "https://example.com/a", "gen-a", "dest:product-docs");
             refusedOnce();
-            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase());
+            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase(), List.of());
             var moved = knowledgeBase(crawlSource("src-web"));
             moved.setName("product-docs-2024");
             currentIs(moved);
             when(pipeline.removeSourceVectors(eq(KB_ID), any(), any(), any())).thenReturn(true);
 
-            service.discardRemovedSources(KB_ID, knowledgeBase(), moved);
+            service.discardRemovedSources(KB_ID, knowledgeBase(), moved, List.of());
 
             assertTrue(stateStore.lookup(keyOf(source), "https://example.com/a").isEmpty(),
                     "it vouched for vectors at the old location, which are gone");
@@ -2098,7 +2098,7 @@ class RagSourceIngestionServiceTest {
             fileStore.store(keyOf(source), "handbook.pdf", "application/pdf", "x".getBytes(UTF_8));
             ranAt(keyOf(source), "handbook.pdf", "gen-a", "dest:default");
             refusedOnce();
-            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase());
+            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase(), List.of());
             currentIs(knowledgeBase());
             // Between this retry's listing and its claim, another retry removed the
             // vectors, purged their state and acknowledged it — and a re-added source
@@ -2114,7 +2114,7 @@ class RagSourceIngestionServiceTest {
                 return stateStore.startRun(key);
             }).when(pipeline).claimForMaintenance(anyString(), any());
 
-            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase());
+            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase(), List.of());
 
             verify(pipeline, never()).removeSourceVectors(anyString(), any(), any(), any());
             assertTrue(stateStore.lookup(keyOf(source), "handbook-new.pdf").isPresent(), "a later run's state is not purged");
@@ -2131,7 +2131,7 @@ class RagSourceIngestionServiceTest {
             refusedOnce();
             when(pipeline.destinationOf(anyString(), any()))
                     .thenAnswer(invocation -> "dest:" + ((RagConfiguration) invocation.getArgument(1)).getName());
-            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase());
+            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase(), List.of());
             var moved = knowledgeBase(crawlSource("src-web"));
             moved.setName("product-docs-2024");
             currentIs(moved);
@@ -2146,7 +2146,7 @@ class RagSourceIngestionServiceTest {
                 return true;
             });
 
-            service.discardRemovedSources(KB_ID, knowledgeBase(), moved);
+            service.discardRemovedSources(KB_ID, knowledgeBase(), moved, List.of());
 
             assertTrue(stateStore.lookup(keyOf(source), "https://example.com/new").isPresent(), "the replacement's tracking stays");
             assertEquals("gen-b", stateStore.stateGeneration(keyOf(source)).orElseThrow().generation());
@@ -2163,14 +2163,14 @@ class RagSourceIngestionServiceTest {
             var source = crawlSource("src-web");
             ranAt(keyOf(source), "https://example.com/a", "gen-a", "dest:default");
             refusedOnce();
-            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase());
+            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase(), List.of());
             currentIs(knowledgeBase());
             when(pipeline.removeSourceVectors(eq(KB_ID), any(), any(), any())).thenAnswer(invocation -> {
                 stateStore.reapStaleRuns(keyOf(source), Instant.now().plusSeconds(60));
                 return true;
             });
 
-            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase());
+            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase(), List.of());
 
             assertNull(stateStore.lookup(keyOf(source), "https://example.com/a").orElseThrow().contentHash(),
                     "its vectors were just removed; it must not read as unchanged");
@@ -2185,14 +2185,14 @@ class RagSourceIngestionServiceTest {
             service = new RagSourceIngestionService(pipeline, stateStore, scheduleStore, ragStore, fileStore, JSON);
             fileStore.store(keyOf(source), "handbook.pdf", "application/pdf", "x".getBytes(UTF_8));
             when(pipeline.forgetSource(eq(KB_ID), any(), any())).thenReturn(true);
-            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase());
+            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase(), List.of());
             assertTrue(owed().vectorsRemoved());
             assertNull(owed().stateGeneration(), "the removal that took the vectors took their state");
 
             // Re-added as an upload source and run before the retry.
             currentIs(knowledgeBase(uploadSource("src-files")));
             ranAt(keyOf(source), "handbook.pdf", "gen-new", "dest:default");
-            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase(uploadSource("src-files")));
+            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase(uploadSource("src-files")), List.of());
 
             assertTrue(stateStore.pendingCleanups(KB_ID).isEmpty());
             assertEquals("hash-handbook.pdf", stateStore.lookup(keyOf(source), "handbook.pdf").orElseThrow().contentHash(),
@@ -2208,14 +2208,14 @@ class RagSourceIngestionServiceTest {
             service = new RagSourceIngestionService(pipeline, stateStore, scheduleStore, ragStore, fileStore, JSON);
             fileStore.store(keyOf(source), "handbook.pdf", "application/pdf", "x".getBytes(UTF_8));
             when(pipeline.forgetSource(eq(KB_ID), any(), any())).thenReturn(true);
-            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase());
+            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase(), List.of());
             assertTrue(owed().vectorsRemoved(), "the files are owed, so the retry has something to do");
             // The global variable its store parameters use was deleted, or repointed.
             doThrow(new IllegalStateException("${vars:store-host} is not defined")).when(pipeline).pinDestination(anyString(), any());
             doThrow(new IllegalStateException("${vars:store-host} is not defined")).when(pipeline).destinationOf(anyString(), any());
             currentIs(knowledgeBase());
 
-            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase());
+            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase(), List.of());
 
             assertTrue(fileStore.list(keyOf(source)).isEmpty());
             assertTrue(stateStore.pendingCleanups(KB_ID).isEmpty());
@@ -2231,13 +2231,13 @@ class RagSourceIngestionServiceTest {
             var source = crawlSource("src-web");
             ranAt(keyOf(source), "https://example.com/a", "gen-a", "sha256:named:table:q");
             refusedOnce();
-            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase());
+            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase(), List.of());
             var readded = knowledgeBase(crawlSource("src-web"));
             readded.setName("product-docs-bare");
             currentIs(readded);
             when(pipeline.removeSourceVectors(eq(KB_ID), any(), any(), any())).thenReturn(true);
 
-            service.discardRemovedSources(KB_ID, knowledgeBase(), readded);
+            service.discardRemovedSources(KB_ID, knowledgeBase(), readded, List.of());
 
             verify(pipeline, never()).removeSourceVectors(anyString(), any(), any(), any());
             assertEquals(1, owed().attempts());
@@ -2254,7 +2254,7 @@ class RagSourceIngestionServiceTest {
             ranAt(keyOf(source), "https://example.com/b", "gen-b", "dest:product-docs-2024");
             refusedOnce();
 
-            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase());
+            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase(), List.of());
 
             assertEquals("dest:product-docs", owed().destination());
             assertNull(owed().stateGeneration(), "gen-b vouches for vectors elsewhere; a purge of this record must never match it");
@@ -2280,7 +2280,7 @@ class RagSourceIngestionServiceTest {
                 return stateStore.startRun(IngestionPipeline.stateKey(invocation.getArgument(0), invocation.getArgument(1)));
             }).when(pipeline).claimForMaintenance(anyString(), any());
 
-            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase());
+            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase(), List.of());
 
             verify(pipeline, never()).removeSourceVectors(anyString(), any(), any(), any());
             assertEquals("dest:A", owed().destination(), "still owed where the other retry pinned it");
@@ -2300,7 +2300,7 @@ class RagSourceIngestionServiceTest {
             var source = crawlSource("src-web");
             refusedOnce();
 
-            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase());
+            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase(), List.of());
 
             assertFalse(owed().vectorsRemoved(), "the vectors are still owed");
             assertNull(owed().stateGeneration(), "no purge is authorized for state that could not be read");
@@ -2323,7 +2323,7 @@ class RagSourceIngestionServiceTest {
             var source = crawlSource("src-web");
             ranAt(keyOf(source), "https://example.com/a", "gen-a", "dest:default");
             refusedOnce();
-            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase());
+            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase(), List.of());
             assertNull(owed().stateGeneration());
             currentIs(knowledgeBase());
             when(pipeline.removeSourceVectors(eq(KB_ID), any(), any(), any())).thenAnswer(invocation -> {
@@ -2332,7 +2332,7 @@ class RagSourceIngestionServiceTest {
                 return true;
             });
 
-            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase());
+            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase(), List.of());
 
             assertNull(stateStore.lookup(keyOf(source), "https://example.com/a").orElseThrow().contentHash(),
                     "a source re-added here must re-embed, not read as unchanged");
@@ -2351,7 +2351,7 @@ class RagSourceIngestionServiceTest {
             var source = crawlSource("src-web");
             ranAt(keyOf(source), "https://example.com/a", "gen-a", "dest:default");
             refusedOnce();
-            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase());
+            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase(), List.of());
             currentIs(knowledgeBase());
             when(pipeline.removeSourceVectors(eq(KB_ID), any(), any(), any())).thenAnswer(invocation -> {
                 // Forgotten as content before the vectors went, not after.
@@ -2359,7 +2359,7 @@ class RagSourceIngestionServiceTest {
                 return true;
             });
 
-            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase());
+            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase(), List.of());
 
             assertNull(stateStore.lookup(keyOf(source), "https://example.com/a").orElseThrow().contentHash(),
                     "the generation still vouched for vectors that are gone: a same-kind source re-added here would skip it");
@@ -2372,7 +2372,7 @@ class RagSourceIngestionServiceTest {
             var source = crawlSource("src-web");
             ranAt(keyOf(source), "https://example.com/a", "gen-a", "dest:default");
             refusedOnce();
-            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase());
+            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase(), List.of());
             currentIs(knowledgeBase());
             // The claim lapses during the delete; a re-added source of the same kind runs
             // at the same destination under a generation of its own, and the delete by
@@ -2383,7 +2383,7 @@ class RagSourceIngestionServiceTest {
                 return true;
             });
 
-            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase());
+            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase(), List.of());
 
             assertNull(stateStore.lookup(keyOf(source), "https://example.com/new").orElseThrow().contentHash(),
                     "its chunks may have gone with the delete; it must not read as unchanged");
@@ -2406,7 +2406,7 @@ class RagSourceIngestionServiceTest {
             fileStore.store(keyOf(source), "handbook.pdf", "application/pdf", "x".getBytes(UTF_8));
             ranAt(keyOf(source), "handbook.pdf", "gen-a", "dest:default");
             refusedOnce();
-            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase());
+            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase(), List.of());
             currentIs(knowledgeBase());
             claimsArePastTheirDeadline();
             var admitted = new AtomicReference<Optional<String>>();
@@ -2421,7 +2421,7 @@ class RagSourceIngestionServiceTest {
                 return true;
             });
 
-            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase());
+            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase(), List.of());
 
             assertEquals(0, reaped.get(), "renewed, the claim is not stale");
             assertTrue(admitted.get().isEmpty(), "no run is admitted while the delete runs");
@@ -2439,7 +2439,7 @@ class RagSourceIngestionServiceTest {
             fileStore.store(keyOf(source), "handbook.pdf", "application/pdf", "x".getBytes(UTF_8));
             ranAt(keyOf(source), "handbook.pdf", "gen-a", "dest:default");
             refusedOnce();
-            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase());
+            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase(), List.of());
             currentIs(knowledgeBase());
             claimsArePastTheirDeadline();
             var admitted = new AtomicReference<Optional<String>>();
@@ -2449,7 +2449,7 @@ class RagSourceIngestionServiceTest {
                 return true;
             });
 
-            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase());
+            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase(), List.of());
 
             assertTrue(admitted.get().isPresent(), "reaped and taken over");
             assertFalse(owed().vectorsRemoved(), "nothing acknowledged on a claim it no longer held");
@@ -2467,7 +2467,7 @@ class RagSourceIngestionServiceTest {
             fileStore.store(keyOf(source), "handbook.pdf", "application/pdf", "x".getBytes(UTF_8));
             ranAt(keyOf(source), "handbook.pdf", "gen-a", "dest:default");
             refusedOnce();
-            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase());
+            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase(), List.of());
             currentIs(knowledgeBase());
             when(pipeline.removeSourceVectors(eq(KB_ID), any(), any(), any())).thenAnswer(invocation -> {
                 // Reaped while the delete ran (this process stalled past the lease); the
@@ -2478,7 +2478,7 @@ class RagSourceIngestionServiceTest {
                 return true;
             });
 
-            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase());
+            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase(), List.of());
 
             verify(pipeline, times(1)).renewClaim(anyString(), any(), anyString());
             assertFalse(owed().vectorsRemoved());
@@ -2493,7 +2493,7 @@ class RagSourceIngestionServiceTest {
             var source = uploadSource("src-files");
             fileStore.store(keyOf(source), "handbook.pdf", "application/pdf", "x".getBytes(UTF_8));
             refusedOnce();
-            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase());
+            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase(), List.of());
             currentIs(knowledgeBase());
             doThrow(new IngestionStateStoreException("state store unwell", new IllegalStateException()))
                     .when(pipeline).renewClaim(anyString(), any(), anyString());
@@ -2502,7 +2502,7 @@ class RagSourceIngestionServiceTest {
                 return true;
             });
 
-            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase());
+            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase(), List.of());
 
             assertTrue(stateStore.pendingCleanups(KB_ID).isEmpty());
             assertTrue(fileStore.list(keyOf(source)).isEmpty());
@@ -2514,12 +2514,12 @@ class RagSourceIngestionServiceTest {
             var source = uploadSource("src-files");
             fileStore.store(keyOf(source), "handbook.pdf", "application/pdf", "x".getBytes(UTF_8));
             refusedOnce();
-            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase());
+            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase(), List.of());
             currentIs(knowledgeBase());
             // A lease shorter than the margin: never counted on.
             when(pipeline.claimLease(any())).thenReturn(Duration.ofSeconds(1));
 
-            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase());
+            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase(), List.of());
 
             verify(pipeline, never()).removeSourceVectors(anyString(), any(), any(), any());
             assertEquals(1, owed().attempts());
@@ -2536,11 +2536,11 @@ class RagSourceIngestionServiceTest {
             when(pipeline.forgetSource(eq(KB_ID), any(), any())).thenReturn(true);
             doThrow(new IllegalStateException("${vars:store-host} is not defined")).when(pipeline).destinationOf(anyString(), any());
 
-            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase());
+            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase(), List.of());
 
             assertTrue(owed().vectorsRemoved(), "the files are still owed");
             currentIs(knowledgeBase());
-            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase());
+            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase(), List.of());
 
             assertTrue(fileStore.list(keyOf(source)).isEmpty());
             assertTrue(stateStore.pendingCleanups(KB_ID).isEmpty());
@@ -2554,7 +2554,7 @@ class RagSourceIngestionServiceTest {
             fileStore.store(keyOf(source), "old.pdf", "application/pdf", "x".getBytes(UTF_8));
             fileStore.store(keyOf(source), "gone.pdf", "application/pdf", "z".getBytes(UTF_8));
             refusedOnce();
-            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase());
+            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase(), List.of());
             when(pipeline.removeSourceVectors(eq(KB_ID), any(), any(), any())).thenReturn(true);
             // Read with the source absent — and right after, the source is re-added and a
             // file of the same name uploaded to it: same id, other bytes.
@@ -2564,7 +2564,7 @@ class RagSourceIngestionServiceTest {
                 return knowledgeBase();
             });
 
-            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase());
+            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase(), List.of());
 
             var left = fileStore.list(keyOf(source));
             assertEquals(List.of("old.pdf"), left.stream().map(f -> f.fileName()).toList(), "the listed file of another name went");
@@ -2593,11 +2593,11 @@ class RagSourceIngestionServiceTest {
             service = new RagSourceIngestionService(pipeline, stateStore, scheduleStore, ragStore, fileStore, JSON);
             fileStore.store(keyOf(source), "handbook.pdf", "application/pdf", "x".getBytes(UTF_8));
             refusedOnce();
-            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase());
+            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase(), List.of());
             when(pipeline.removeSourceVectors(eq(KB_ID), any(), any(), any())).thenReturn(true);
             currentIs(knowledgeBase());
 
-            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase());
+            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase(), List.of());
 
             var left = fileStore.list(keyOf(source));
             assertEquals(1, left.size(), "the replacement is kept");
@@ -2611,7 +2611,7 @@ class RagSourceIngestionServiceTest {
             var upload = uploadSource("src-x");
             refusedOnce();
             var crawl = crawlSource("src-x");
-            service.discardRemovedSources(KB_ID, knowledgeBase(upload), knowledgeBase(crawl));
+            service.discardRemovedSources(KB_ID, knowledgeBase(upload), knowledgeBase(crawl), List.of());
             assertEquals("dest:default", owed().destination());
 
             assertThrows(SourceCleanupPendingException.class, () -> service.requireNoConflictAt(KB_ID, crawl, "dest:default"));
@@ -2632,7 +2632,7 @@ class RagSourceIngestionServiceTest {
                     JSON.serialize(RagSourceIngestionService.sourceIdentity(source)), Instant.now(), "dest:default", 0, null, true));
             currentIs(knowledgeBase(uploadSource("src-files")));
 
-            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase(uploadSource("src-files")));
+            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase(uploadSource("src-files")), List.of());
 
             assertNull(stateStore.lookup(keyOf(source), "handbook.pdf").orElseThrow().contentHash());
             assertTrue(stateStore.pendingCleanups(KB_ID).isEmpty());
@@ -2680,7 +2680,7 @@ class RagSourceIngestionServiceTest {
                     JSON.serialize(RagSourceIngestionService.sourceIdentity(source)), Instant.now(), "dest:default", 0, null, true));
             currentIs(knowledgeBase());
 
-            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase());
+            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase(), List.of());
 
             assertTrue(handedOff.get());
             assertEquals(1, refusals.get(), "the store refused the stale holder's first delete, and it stopped there");
@@ -2705,7 +2705,7 @@ class RagSourceIngestionServiceTest {
                     JSON.serialize(RagSourceIngestionService.sourceIdentity(source)), Instant.now(), "dest:default", 0, null, true));
             currentIs(knowledgeBase());
 
-            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase());
+            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase(), List.of());
 
             assertTrue(store.list(key).isEmpty());
             assertTrue(stateStore.pendingCleanups(KB_ID).isEmpty());
@@ -2717,13 +2717,13 @@ class RagSourceIngestionServiceTest {
             AtomicReference<String> resolvesTo = new AtomicReference<>("dest:original");
             when(pipeline.destinationOf(anyString(), any())).thenAnswer(invocation -> resolvesTo.get());
             refusedOnce();
-            service.discardRemovedSources(KB_ID, knowledgeBase(crawlSource("src-web")), knowledgeBase());
+            service.discardRemovedSources(KB_ID, knowledgeBase(crawlSource("src-web")), knowledgeBase(), List.of());
             when(pipeline.removeSourceVectors(eq(KB_ID), any(), any(), any())).thenReturn(true);
             currentIs(knowledgeBase());
 
             // A ${vars:...} the saved parameters use was repointed.
             resolvesTo.set("dest:elsewhere");
-            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase());
+            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase(), List.of());
 
             verify(pipeline, never()).removeSourceVectors(anyString(), any(), any(), any());
             assertEquals("dest:original", owed().destination());
@@ -2731,7 +2731,7 @@ class RagSourceIngestionServiceTest {
 
             // Pointing back, the removal goes through.
             resolvesTo.set("dest:original");
-            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase());
+            service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase(), List.of());
             assertTrue(stateStore.pendingCleanups(KB_ID).isEmpty());
         }
 
@@ -2743,7 +2743,7 @@ class RagSourceIngestionServiceTest {
             refusedOnce();
             var crawl = crawlSource("src-x");
             var current = knowledgeBase(crawl);
-            service.discardRemovedSources(KB_ID, knowledgeBase(upload), current);
+            service.discardRemovedSources(KB_ID, knowledgeBase(upload), current, List.of());
             currentIs(current);
             when(pipeline.removeSourceVectors(eq(KB_ID), any(), any(), any()))
                     .thenThrow(new SecretResolver.SecretNotGrantedException("Vault secret ${vault:store-key} is not resolved for no agent"));
@@ -2762,7 +2762,7 @@ class RagSourceIngestionServiceTest {
             refusedOnce();
             var crawl = crawlSource("src-x");
             var current = knowledgeBase(crawl);
-            service.discardRemovedSources(KB_ID, knowledgeBase(upload), current);
+            service.discardRemovedSources(KB_ID, knowledgeBase(upload), current, List.of());
             currentIs(current);
             when(pipeline.removeSourceVectors(eq(KB_ID), any(), any(), any()))
                     .thenThrow(new SecretResolver.SecretNotGrantedException("Vault secret ${vault:store-key} is not resolved for no agent"))
@@ -2786,7 +2786,7 @@ class RagSourceIngestionServiceTest {
             refusedOnce();
             var crawl = crawlSource("src-x");
             var current = knowledgeBase(crawl);
-            service.discardRemovedSources(KB_ID, knowledgeBase(upload), current);
+            service.discardRemovedSources(KB_ID, knowledgeBase(upload), current, List.of());
             currentIs(current);
             when(pipeline.removeSourceVectors(eq(KB_ID), any(), any(), any())).thenReturn(true);
             var held = new ArrayList<Runnable>();
@@ -2811,7 +2811,7 @@ class RagSourceIngestionServiceTest {
             var removed = crawlSource("src-web");
             var running = uploadSource("src-files");
             refusedOnce();
-            service.discardRemovedSources(KB_ID, knowledgeBase(removed, running), knowledgeBase(running));
+            service.discardRemovedSources(KB_ID, knowledgeBase(removed, running), knowledgeBase(running), List.of());
             var retried = new AtomicBoolean();
             when(pipeline.removeSourceVectors(eq(KB_ID), any(), any(), any())).thenAnswer(invocation -> {
                 retried.set(true);
@@ -2838,8 +2838,8 @@ class RagSourceIngestionServiceTest {
             // The upload is replaced by a crawl: the upload's removal is refused and owed.
             // Then
             // the crawl is removed: refused too, at the same key.
-            service.discardRemovedSources(KB_ID, knowledgeBase(upload), knowledgeBase(crawl));
-            service.discardRemovedSources(KB_ID, knowledgeBase(crawl), knowledgeBase());
+            service.discardRemovedSources(KB_ID, knowledgeBase(upload), knowledgeBase(crawl), List.of());
+            service.discardRemovedSources(KB_ID, knowledgeBase(crawl), knowledgeBase(), List.of());
             assertEquals(1, stateStore.pendingCleanups(KB_ID).size(), "one record per key");
             assertTrue(JSON.deserialize(owed().source(), IngestionSource.class).isUpload(), "the file obligation was not replaced by a crawl's");
             currentIsGone();
@@ -2913,7 +2913,7 @@ class RagSourceIngestionServiceTest {
             // Scheduled, as the fire is: a newest version without a schedule stops it.
             crawl.setCron("0 2 * * *");
             var current = knowledgeBase(crawl);
-            service.discardRemovedSources(KB_ID, knowledgeBase(upload), current);
+            service.discardRemovedSources(KB_ID, knowledgeBase(upload), current, List.of());
             currentIs(current);
             when(ragStore.read(KB_ID, 4)).thenReturn(current);
             when(pipeline.removeSourceVectors(eq(KB_ID), any(), any(), any()))
@@ -2930,7 +2930,7 @@ class RagSourceIngestionServiceTest {
         void aSameKindSourceIsNotHeldUp() throws Exception {
             var crawl = crawlSource("src-web");
             refusedOnce();
-            service.discardRemovedSources(KB_ID, knowledgeBase(crawl), knowledgeBase());
+            service.discardRemovedSources(KB_ID, knowledgeBase(crawl), knowledgeBase(), List.of());
 
             assertTrue(service.runAsync(KB_ID, knowledgeBase(crawl), crawl).isPresent());
             verify(pipeline, never()).removeSourceVectors(anyString(), any(), any(), any());
@@ -2942,7 +2942,7 @@ class RagSourceIngestionServiceTest {
             var removed = crawlSource("src-web");
             var remaining = uploadSource("src-files");
             refusedOnce();
-            service.discardRemovedSources(KB_ID, knowledgeBase(removed, remaining), knowledgeBase(remaining));
+            service.discardRemovedSources(KB_ID, knowledgeBase(removed, remaining), knowledgeBase(remaining), List.of());
             when(pipeline.removeSourceVectors(eq(KB_ID), any(), any(), any())).thenReturn(true);
 
             var current = knowledgeBase(remaining);
@@ -3012,7 +3012,7 @@ class RagSourceIngestionServiceTest {
             nowACrawl.setName("handbooks");
             nowACrawl.setWeb(web);
 
-            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase(nowACrawl));
+            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase(nowACrawl), List.of());
 
             // The id survives the change, so nothing else notices — and the files
             // become unreachable, since the file endpoints refuse a source that is
@@ -3027,7 +3027,7 @@ class RagSourceIngestionServiceTest {
             var source = uploadSource("src-files");
             fileStore.store(keyOf(source), "handbook.pdf", "application/pdf", "x".getBytes(UTF_8));
 
-            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase(uploadSource("src-files")));
+            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase(uploadSource("src-files")), List.of());
 
             verify(pipeline, never()).forgetSource(anyString(), any(), any());
             assertEquals(1, fileStore.list(keyOf(source)).size());
@@ -3051,7 +3051,7 @@ class RagSourceIngestionServiceTest {
             // stayed retrievable for good, and nothing could list or delete them.
             var crawl = crawlSource("src-web");
 
-            service.discardRemovedSources(KB_ID, knowledgeBase(crawl), knowledgeBase());
+            service.discardRemovedSources(KB_ID, knowledgeBase(crawl), knowledgeBase(), List.of());
 
             verify(pipeline).forgetSource(eq(KB_ID), any(), argThat(s -> "src-web".equals(s.getId())));
         }
@@ -3060,7 +3060,7 @@ class RagSourceIngestionServiceTest {
         @DisplayName("turning a crawl into a file source takes the crawled pages too")
         void changingACrawlIntoFilesTakesItsVectors() {
             service.discardRemovedSources(KB_ID, knowledgeBase(crawlSource("src-x")),
-                    knowledgeBase(uploadSource("src-x")));
+                    knowledgeBase(uploadSource("src-x")), List.of());
 
             verify(pipeline).forgetSource(eq(KB_ID), any(), argThat(s -> "src-x".equals(s.getId())));
         }
@@ -3069,7 +3069,7 @@ class RagSourceIngestionServiceTest {
         @DisplayName("leaves a crawl that is still there alone")
         void keepsACrawlThatIsStillThere() {
             service.discardRemovedSources(KB_ID, knowledgeBase(crawlSource("src-web")),
-                    knowledgeBase(crawlSource("src-web")));
+                    knowledgeBase(crawlSource("src-web")), List.of());
 
             verify(pipeline, never()).forgetSource(anyString(), any(), any());
         }
@@ -3094,7 +3094,7 @@ class RagSourceIngestionServiceTest {
             String key = keyOf(source);
             when(ragStore.getCurrentResourceId(KB_ID)).thenReturn(resourceId(3));
             when(ragStore.read(KB_ID, 3)).thenReturn(knowledgeBase());
-            when(pipeline.forgetRun(anyString(), any(), any(), anyString())).thenReturn(true);
+            when(pipeline.forgetRun(anyString(), any(), any(), anyString())).thenReturn(IngestionPipeline.ForgetOutcome.REMOVED);
 
             service.cleanUpAfterRun(KB_ID, knowledgeBase(source), source, "run-ended");
 
@@ -3116,7 +3116,7 @@ class RagSourceIngestionServiceTest {
             stateStore.recordIngested(key, "late.md", "hash", null, null, "run-ended");
             when(ragStore.getCurrentResourceId(KB_ID)).thenReturn(resourceId(3));
             when(ragStore.read(KB_ID, 3)).thenReturn(knowledgeBase());
-            when(pipeline.forgetRun(anyString(), any(), any(), anyString())).thenReturn(false);
+            when(pipeline.forgetRun(anyString(), any(), any(), anyString())).thenReturn(IngestionPipeline.ForgetOutcome.FAILED);
 
             service.cleanUpAfterRun(KB_ID, knowledgeBase(source), source, "run-ended");
 
@@ -3306,7 +3306,7 @@ class RagSourceIngestionServiceTest {
             doThrow(new IllegalStateException("vector store is unwell"))
                     .when(pipeline).forgetSource(anyString(), any(), any());
 
-            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase());
+            service.discardRemovedSources(KB_ID, knowledgeBase(source), knowledgeBase(), List.of());
 
             // Refusing to delete the files because the vectors could not go would
             // leave the operator with neither the content removed nor a way to try
@@ -3361,7 +3361,7 @@ class RagSourceIngestionServiceTest {
             assertEquals(SOURCE_ID, service.sourceHoldingDocument(KB_ID, kb, "https://example.com/pricing")
                     .map(IngestionSource::getId).orElse(null));
 
-            stateStore.markTombstoned(key, List.of("https://example.com/pricing"));
+            stateStore.markTombstoned(key, runId, List.of("https://example.com/pricing"));
             assertTrue(service.sourceHoldingDocument(KB_ID, kb, "https://example.com/pricing").isEmpty(),
                     "a tombstoned page's vectors are already gone");
         }

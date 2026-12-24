@@ -789,6 +789,27 @@ class EmailChannelSupportTest {
                 "an unlinked mailbox is a warning, never a refused save");
     }
 
+    private List<String> sendOutWarnings(Boolean enabled, Boolean allowReplies, String window) {
+        var configuration = conversation();
+        configuration.setEmailControl(new EmailControl(List.of(), Map.of(),
+                new EmailControl.SendOut(enabled, List.of("*@customer.com"), null, null, null, null, allowReplies, window), List.of()));
+        return support.warnings(configuration);
+    }
+
+    @Test
+    @DisplayName("a send-out replyWindow longer than the ledger retention saves with a warning, never clamped or refused")
+    void replyWindowBeyondRetentionWarns() {
+        String warning = EmailChannelSettings.WARNING_REPLY_WINDOW_EXCEEDS_RETENTION;
+        assertTrue(sendOutWarnings(true, true, "P31D").contains(warning));
+        assertTrue(sendOutWarnings(true, null, "P31D").contains(warning), "answers are allowed by default");
+        assertFalse(sendOutWarnings(true, true, "P30D").contains(warning), "within the retention");
+        assertFalse(sendOutWarnings(true, true, null).contains(warning), "the default window");
+        assertFalse(sendOutWarnings(true, false, "P31D").contains(warning), "answers switched off");
+        assertFalse(sendOutWarnings(false, true, "P31D").contains(warning), "send-out switched off");
+        support.ledgerRetention = Duration.ofDays(7);
+        assertTrue(sendOutWarnings(true, true, null).contains(warning), "the default window, a short retention");
+    }
+
     @Test
     @DisplayName("a linked mailbox, or a connection of any other binding, gets no such warning")
     void noWarningWhenLinkedOrNotMailbox() {

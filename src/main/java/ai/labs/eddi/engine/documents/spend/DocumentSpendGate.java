@@ -10,6 +10,8 @@ import ai.labs.eddi.engine.documents.spend.IDocumentSpendStore.SubjectKind;
 import ai.labs.eddi.engine.memory.TenantCostHolds;
 import ai.labs.eddi.engine.pricing.SpendOwner;
 import ai.labs.eddi.engine.pricing.SystemSpendMeter;
+import ai.labs.eddi.engine.pricing.SpendCharge;
+import ai.labs.eddi.engine.pricing.SpendOutbox;
 import ai.labs.eddi.engine.tenancy.TenantQuotaService;
 import ai.labs.eddi.engine.tenancy.model.QuotaCheckResult;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -17,6 +19,7 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
 import java.time.Clock;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.util.Locale;
@@ -107,14 +110,22 @@ public class DocumentSpendGate {
     private final IDocumentSpendStore store;
     private final Supplier<DocumentSpendLimits> limits;
     private final Clock clock;
+    private final SpendOutbox outbox;
 
     @Inject
-    public DocumentSpendGate(TenantQuotaService tenantQuotaService, IDocumentSpendStore store, DocumentSettings settings) {
-        this(tenantQuotaService, store, settings::spendLimits, Clock.systemUTC());
+    public DocumentSpendGate(TenantQuotaService tenantQuotaService, IDocumentSpendStore store, DocumentSettings settings, SpendOutbox outbox) {
+        this(tenantQuotaService, store, settings::spendLimits, Clock.systemUTC(), outbox);
     }
 
-    /** Explicit limits and clock (tests). */
+    /** Explicit limits and clock, an outbox in memory only (tests). */
     public DocumentSpendGate(TenantQuotaService tenantQuotaService, IDocumentSpendStore store, Supplier<DocumentSpendLimits> limits, Clock clock) {
+        this(tenantQuotaService, store, limits, clock, new SpendOutbox(tenantQuotaService, store, null, null, clock));
+    }
+
+    /** Everything explicit (tests). */
+    public DocumentSpendGate(TenantQuotaService tenantQuotaService, IDocumentSpendStore store, Supplier<DocumentSpendLimits> limits, Clock clock,
+            SpendOutbox outbox) {
+        this.outbox = outbox;
         this.tenantQuotaService = tenantQuotaService;
         this.store = store;
         this.limits = limits;
@@ -291,27 +302,23 @@ public class DocumentSpendGate {
 
     /**
      * Adds one charge of {@code usd} to the owner's user and team buckets for today
-     * (UTC). Never throws: the work already ran, so a store failure is logged and
-     * that amount is missing from the daily counters.
+     * (UTC). Never throws: the work already ran. A charge a counter cannot take now
+     * is kept by the {@link SpendOutbox} and added to this day's bucket later.
      */
     public void record(SpendOwner owner, double usd) {
         if (owner == null) {
             return;
         }
-        long today = today();
-        long oldestRetained = today - retentionDays() + 1;
-        recordOne(SubjectKind.USER, owner.userId(), today, usd, oldestRetained);
-        recordOne(SubjectKind.TEAM, owner.teamSpaceId(), today, usd, oldestRetained);
+        Instant now = clock.instant();
+        int retentionDays = retentionDays();
+        recordOne(SpendCharge.Target.USER_DAY, owner.userId(), now, usd, retentionDays);
+        recordOne(SpendCharge.Target.TEAM_DAY, owner.teamSpaceId(), now, usd, retentionDays);
     }
 
-    private void recordOne(SubjectKind kind, String subject, long today, double usd, long oldestRetained) {
-        if (subject == null || subject.isBlank()) {
-            return;
-        }
-        try {
-            store.add(kind, subject, today, usd, oldestRetained);
-        } catch (RuntimeException e) {
-            LOGGER.warnf("Document spend of $%.6f could not be added to the daily %s counter: %s", usd, kind, sanitize(e.getMessage()));
+    private void recordOne(SpendCharge.Target target, String subject, Instant now, double usd, int retentionDays) {
+        if (!isBlank(subject)) {
+            double amount = Double.isFinite(usd) && usd > 0.0 ? usd : 0.0;
+            outbox.post(SpendCharge.daily(target, subject, epochDay(now), now, amount, retentionDays));
         }
     }
 
@@ -328,7 +335,11 @@ public class DocumentSpendGate {
 
     /** Today, as a UTC epoch day. */
     long today() {
-        return LocalDate.ofInstant(clock.instant(), ZoneOffset.UTC).toEpochDay();
+        return epochDay(clock.instant());
+    }
+
+    private static long epochDay(Instant at) {
+        return LocalDate.ofInstant(at, ZoneOffset.UTC).toEpochDay();
     }
 
     /** {@code $0.25}; below a cent, four decimals ({@code $0.0030}). */

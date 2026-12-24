@@ -369,6 +369,57 @@ export async function listSecrets(
   return res.json();
 }
 
+/**
+ * Whether an agent author can use a key as it is (`SecretKeyView.State`):
+ * `AGENT_NOT_GRANTED` and `NO_HOST_LIMIT` both need an administrator first.
+ */
+export type SecretKeyState = "AVAILABLE" | "AGENT_NOT_GRANTED" | "NO_HOST_LIMIT";
+
+/** One vault key as an agent author sees it: no agents, no hosts, no value. */
+export interface SecretKeyView {
+  keyName: string;
+  state: SecretKeyState;
+  /** Only on an `AVAILABLE` key. */
+  description?: string | null;
+}
+
+export interface SecretKeyListing {
+  keys: SecretKeyView[];
+  /** Keys may exist that are not listed, so an unlisted key is not a missing one. */
+  incomplete: boolean;
+  /** Members can store keys of their own on the Workspaces page. */
+  workspacesEnforced?: boolean;
+}
+
+/**
+ * What a key is wanted for; each use has its own checks on the server.
+ *
+ * - `agent`: the agent must be granted, and the hosts limited
+ * - `knowledge-base`: runs outside an agent, so the key must be open to all
+ * - `channel`: agent grants do not apply
+ * - `signing`: the same, and the secret is never sent anywhere
+ */
+export type SecretKeyUsage = "agent" | "knowledge-base" | "channel" | "signing";
+
+/**
+ * The key names of the shared vault, for whoever builds agents (admin and editor).
+ * With `agentId`, a key granted to that agent counts as available.
+ */
+export async function listSecretKeys(agentId?: string, usage: SecretKeyUsage = "agent"): Promise<SecretKeyListing | null> {
+  const query = new URLSearchParams({ usage });
+  if (agentId) query.set("agentId", agentId);
+  const res = await api.authorizedFetch(`${api.getBaseUrl()}/secretstore/keys?${query}`, {
+    headers: api.getAuthHeader(),
+  });
+  // A refusal is an answer, not a failed load: as data it replaces the names
+  // fetched before, and a later failed refresh cannot bring them back.
+  if (res.status === 403) return null;
+  if (!res.ok) {
+    await throwVaultError(res, "list vault keys");
+  }
+  return res.json();
+}
+
 /** Store (create or update) a secret. */
 export async function storeSecret(
   tenantId: string,

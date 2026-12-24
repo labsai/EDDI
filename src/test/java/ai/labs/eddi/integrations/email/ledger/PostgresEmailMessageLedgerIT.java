@@ -5,6 +5,7 @@
 package ai.labs.eddi.integrations.email.ledger;
 
 import ai.labs.eddi.integrations.email.sendout.EmailSendOutErasureContract;
+import ai.labs.eddi.integrations.email.sendout.EmailSendOutRerunContract;
 import ai.labs.eddi.datastore.postgres.PostgresTestBase;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
@@ -12,6 +13,7 @@ import org.junit.jupiter.api.Test;
 
 import javax.sql.DataSource;
 import java.sql.Connection;
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
@@ -31,6 +33,7 @@ class PostgresEmailMessageLedgerIT extends PostgresTestBase
         implements
             EmailMessageLedgerContract,
             EmailSendOutErasureContract,
+            EmailSendOutRerunContract,
             EmailLedgerLogContract {
 
     private static PostgresEmailMessageLedger store;
@@ -132,5 +135,16 @@ class PostgresEmailMessageLedgerIT extends PostgresTestBase
             }
         }
         return names;
+    }
+
+    @Override
+    public void storeKind(String id, String kind) throws Exception {
+        try (Connection connection = dataSource.getConnection();
+                PreparedStatement update = connection
+                        .prepareStatement("UPDATE " + PostgresEmailMessageLedger.TABLE + " SET kind = ? WHERE id = ?")) {
+            update.setString(1, kind);
+            update.setString(2, id);
+            assertEquals(1, update.executeUpdate());
+        }
     }
 }

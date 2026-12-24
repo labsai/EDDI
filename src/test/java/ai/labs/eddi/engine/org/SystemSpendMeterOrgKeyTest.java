@@ -8,6 +8,7 @@ import ai.labs.eddi.engine.pricing.SpendOwner;
 import ai.labs.eddi.engine.pricing.SpendSinks;
 import ai.labs.eddi.engine.pricing.SystemSpendMeter;
 import ai.labs.eddi.engine.tenancy.TenantQuotaService;
+import ai.labs.eddi.engine.tenancy.model.CostPosting;
 import ai.labs.eddi.engine.tenancy.model.QuotaCheckResult;
 import ai.labs.eddi.modules.llm.pricing.PriceOverride;
 import org.junit.jupiter.api.AfterEach;
@@ -17,6 +18,7 @@ import org.junit.jupiter.api.Test;
 import java.util.List;
 import java.util.Map;
 
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyDouble;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -44,7 +46,7 @@ class SystemSpendMeterOrgKeyTest {
     void multiModeChargesTheBoundOrg() {
         TenantQuotaService quota = mock(TenantQuotaService.class);
         when(quota.getDefaultTenantId()).thenReturn("default");
-        when(quota.recordCost(anyString(), anyDouble())).thenReturn(QuotaCheckResult.OK);
+        when(quota.recordCostOnce(anyString(), anyString(), any(), anyDouble())).thenReturn(CostPosting.RECORDED);
         SystemSpendMeter.install(new SystemSpendMeter(quota, new SpendSinks(List.of(event -> {
         }))));
         OrgContext.configure(OrgMode.MULTI, null);
@@ -53,8 +55,8 @@ class SystemSpendMeterOrgKeyTest {
         OrgContext.runAs(OrgId.of("acme"), () -> SystemSpendMeter.charge(noTenant, "sum:leaf:org", PriceOverride.of(1.0, 2.0),
                 Map.of("inputTokens", 1_000_000, "outputTokens", 500_000), "summary:leaf"));
 
-        verify(quota).recordCost("acme", 2.0);
-        verify(quota, never()).recordCost(eq("default"), anyDouble());
+        verify(quota).recordCostOnce(eq("acme"), anyString(), any(), eq(2.0));
+        verify(quota, never()).recordCostOnce(eq("default"), anyString(), any(), anyDouble());
     }
 
     @Test
@@ -62,7 +64,7 @@ class SystemSpendMeterOrgKeyTest {
     void singleModeChargesTheDefault() {
         TenantQuotaService quota = mock(TenantQuotaService.class);
         when(quota.getDefaultTenantId()).thenReturn("default");
-        when(quota.recordCost(anyString(), anyDouble())).thenReturn(QuotaCheckResult.OK);
+        when(quota.recordCostOnce(anyString(), anyString(), any(), anyDouble())).thenReturn(CostPosting.RECORDED);
         SystemSpendMeter.install(new SystemSpendMeter(quota, new SpendSinks(List.of(event -> {
         }))));
         SpendOwner noTenant = new SpendOwner(null, "5f9a1c2b3d4e5f6a7b8c9d0e", null, null);
@@ -70,6 +72,6 @@ class SystemSpendMeterOrgKeyTest {
         OrgContext.runAs(OrgId.DEFAULT, () -> SystemSpendMeter.charge(noTenant, "sum:leaf:one", PriceOverride.of(1.0, 2.0),
                 Map.of("inputTokens", 1_000_000, "outputTokens", 500_000), "summary:leaf"));
 
-        verify(quota).recordCost("default", 2.0);
+        verify(quota).recordCostOnce(eq("default"), anyString(), any(), eq(2.0));
     }
 }

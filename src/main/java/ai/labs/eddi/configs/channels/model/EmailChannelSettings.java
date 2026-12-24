@@ -1527,6 +1527,13 @@ public record EmailChannelSettings(
      * /connections/{name}/mailbox-grants/authorize}).
      */
     public static final String WARNING_MAILBOX_NOT_LINKED = "email.mailbox-not-linked";
+    /**
+     * {@code emailControl.sendOut.replyWindow} is longer than
+     * {@code eddi.email.ledger-retention}: an answer is recognised by the
+     * send-out's ledger row, so one that arrives after the row expired is an
+     * ordinary mail.
+     */
+    public static final String WARNING_REPLY_WINDOW_EXCEEDS_RETENTION = "email.reply-window-exceeds-retention";
 
     /**
      * An allowlist entry admits far more than one organisation: a whole public

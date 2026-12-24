@@ -117,7 +117,13 @@ public class EmailOwnerNotifier {
          */
         REVIEW_FULL("review_full", "its held-mail review queue reached emailControl.review.maxHeldPerDay for today, so further mail "
                 + "that would have been held is dropped until the next UTC day; deciding the held mail does not free the cap "
-                + "(it counts mail by the day it was held), so raise the cap or wait for the next UTC day");
+                + "(it counts mail by the day it was held), so raise the cap or wait for the next UTC day"),
+        /**
+         * A send-out has no recorded outcome: the mail server may have taken it.
+         */
+        SENDOUT_UNCONFIRMED("sendout_unconfirmed", "the outcome of a mail it sent to a third party (sendMail) was never recorded, so that "
+                + "mail may or may not have gone out, and it is not sent again; check the email ledger rows of kind SENDOUT in state PENDING "
+                + "with reason outcome_unknown, and ask the recipient or look in the mail server's log");
 
         private final String id;
         private final String text;
@@ -139,6 +145,11 @@ public class EmailOwnerNotifier {
         /** About the S/MIME certificate; mail intake goes on. */
         boolean isSigningProblem() {
             return this == CERTIFICATE_EXPIRING || this == SMIME_UNAVAILABLE;
+        }
+
+        /** About a send-out; mail intake goes on. */
+        boolean isSendOutProblem() {
+            return this == SENDOUT_UNCONFIRMED;
         }
 
         /** About held mail; mail intake goes on. */
@@ -201,7 +212,7 @@ public class EmailOwnerNotifier {
             return false;
         }
         LOGGER.warnf(
-                reason.isReplyProblem() || reason.isSigningProblem() || reason.isReviewProblem()
+                reason.isReplyProblem() || reason.isSigningProblem() || reason.isReviewProblem() || reason.isSendOutProblem()
                         ? "Email integration %s: %s."
                         : "Email integration %s stopped taking mail: %s.",
                 sanitize(integrationId),
@@ -403,6 +414,10 @@ public class EmailOwnerNotifier {
             subject = "[EDDI] Email integration review queue full: " + name;
             text = "The email integration '" + name + "' (" + integrationId + "): " + reason.text
                     + ".\n\nNo content of any mail is included here.\n";
+        } else if (reason.isSendOutProblem()) {
+            subject = "[EDDI] Email integration send-out unconfirmed: " + name;
+            text = "The email integration '" + name + "' (" + integrationId + "): " + reason.text
+                    + ".\n\nMail keeps being processed. No address or content is included here.\n";
         } else if (reason.isSigningProblem()) {
             subject = "[EDDI] Email integration S/MIME certificate: " + name;
             text = "The email integration '" + name + "' (" + integrationId + "): " + reason.text

@@ -723,7 +723,9 @@ public class CreateSubAgentTool {
                 hold.release();
                 // The sub-agent exists; its first turn would spend past the creating
                 // conversation's ceiling, so it is not sent.
-                response = "[Initial message not sent: this conversation's cost ceiling is reached]";
+                response = hold.storeUnavailable()
+                        ? "[Initial message not sent: the delegation's budget could not be recorded]"
+                        : "[Initial message not sent: this conversation's cost ceiling is reached]";
             } else if (initialMessage != null && !initialMessage.isBlank()) {
                 boolean charged = false;
                 // The new conversation's total as last read (after its start turn), or NaN:
@@ -735,6 +737,7 @@ public class CreateSubAgentTool {
                     // first turn (and its start), as for converse_with_agent.
                     Map<String, Context> ceilingContext = new HashMap<>();
                     DelegationBudget.addCeiling(ceilingContext, remaining);
+                    hold.mark(ceilingContext);
                     ceilingContext.put(CONTEXT_OPENED_BY_AGENT, new Context(Context.ContextType.string, "true"));
                     if (peerOrigin.getAsBoolean()) {
                         // As converse_with_agent: a peer's sub-agent gets no document library.
@@ -752,6 +755,7 @@ public class CreateSubAgentTool {
                         throw startFailure;
                     }
                     conversationId = convResult.conversationId();
+                    boolean calleeRecorded = hold.started(conversationId);
 
                     // One allowance for both turns: the start turn's spend is not handed to
                     // the message turn again.
@@ -775,10 +779,18 @@ public class CreateSubAgentTool {
                             throw new IConversationService.ConversationAwaitingApprovalException(
                                     "the sub-agent's start turn is awaiting approval");
                         }
+                        if (!calleeRecorded) {
+                            // As converse_with_agent: no message, and the start turn's spend
+                            // charged.
+                            hold.charge(budget, startCost);
+                            hold.finish(startCost);
+                            charged = true;
+                            throw new IllegalStateException("the sub-agent's budget could not be recorded, so the message was not sent");
+                        }
                         messageAllowance = DelegationBudget.remainderAfter(remaining, startCost);
                         if (!(messageAllowance.getAsDouble() > 0.0)) {
-                            budget.charge(startCost);
-                            hold.release();
+                            hold.charge(budget, startCost);
+                            hold.finish(startCost);
                             charged = true;
                             throw new IllegalStateException("this conversation's cost ceiling was reached while the sub-agent started");
                         }
@@ -799,6 +811,7 @@ public class CreateSubAgentTool {
                     // treated as a fresh response — the default onSkipped→onComplete would
                     // report the PREVIOUS turn's output as the "Initial response".
                     // Flag the skip and discriminate below (busy vs not-active).
+                    hold.messageSent();
                     conversationService.say(DEFAULT_ENV, agentId, conversationId,
                             false, true, null, inputData, false,
                             new IConversationService.ConversationResponseHandler() {
@@ -827,8 +840,8 @@ public class CreateSubAgentTool {
                         // settled as a pause would be (as converse_with_agent does).
                         DelegationBudget.settlePaused(budget, hold, spent, remaining);
                     } else {
-                        budget.charge(spent);
-                        hold.release();
+                        hold.charge(budget, spent);
+                        hold.finish(spent);
                     }
                     charged = true;
                     // Finding 25: a sub-agent that pauses for approval on its first
@@ -864,7 +877,10 @@ public class CreateSubAgentTool {
                             + " is awaiting human approval; a reviewer must decide via POST /agents/"
                             + conversationId + "/resume before it can continue.";
                 } catch (Exception e) {
-                    if (!charged) {
+                    boolean cutOff = conversationId != null && (e instanceof InterruptedException || Thread.currentThread().isInterrupted());
+                    // As converse_with_agent: a call that is cut off leaves the accounting to
+                    // the stored allowance.
+                    if (!charged && !(cutOff && hold.abandon())) {
                         // The start turn may have run (and spent) before the message failed;
                         // a timed-out message may still be spending.
                         // The original allowance: the observed spend already includes the start turn.

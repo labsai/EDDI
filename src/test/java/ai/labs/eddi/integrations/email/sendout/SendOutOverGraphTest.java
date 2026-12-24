@@ -69,9 +69,13 @@ class SendOutOverGraphTest {
     }
 
     private String send() {
+        return send(true);
+    }
+
+    private String send(boolean copyRequester) {
         return service.send(SendOutTestSupport.grant(), SendOutTestSupport.AGENT, SendOutTestSupport.CONVERSATION, "call-1",
                 new EmailSendOutService.Decision(EmailSendOutService.Need.APPROVAL, null, SendOutTestSupport.JANE, "Offer", "Hello Jane", "hash",
-                        false, true));
+                        false, copyRequester, false));
     }
 
     @Test
@@ -89,7 +93,7 @@ class SendOutOverGraphTest {
     void withoutACopyGraphGetsTheRecipientAlone() throws Exception {
         support.sendOut(new EmailControl.SendOut(true, List.of("*@customer.com"), null, null, null, false, null, null), List.of("company.com"));
         overGraph();
-        String result = send();
+        String result = send(false);
         assertTrue(result.contains("The mail was sent."), result);
         verify(graph).send(eq(SendOutTestSupport.INTEGRATION), any(), any(), eq(SendOutTestSupport.JANE));
         verifyNoMoreInteractions(graph);

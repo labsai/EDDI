@@ -9,8 +9,18 @@ const TOKEN = "A".repeat(43);
 /** Where the panel keeps the waiting test of integration mail1 for this tab. */
 const STORED = "eddi.emailSelfTest.mail1";
 
+/**
+ * Wait until the panel's poll timer runs. "waiting" is on screen a moment before
+ * React has run the effect that starts the timer, and on a busy machine a test
+ * could move the clock in between: the timer then started too late and no poll came.
+ */
+async function pollTimerStarted() {
+  await waitFor(() => expect(setInterval).toHaveBeenCalledWith(expect.any(Function), SELF_TEST_POLL_MS));
+}
+
 describe("EmailSelfTestPanel", () => {
   afterEach(() => {
+    vi.restoreAllMocks();
     vi.useRealTimers();
     window.sessionStorage.clear();
   });
@@ -128,6 +138,7 @@ describe("EmailSelfTestPanel", () => {
 
   it("starts the test, then polls until the mail came back and shows the findings by level", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.spyOn(globalThis, "setInterval");
     let polls = 0;
     server.use(
       http.post("*/channelstore/channels/mail1/email-self-test", () =>
@@ -153,6 +164,7 @@ describe("EmailSelfTestPanel", () => {
     await waitFor(() => expect(screen.getByTestId("email-self-test-result")).toHaveAttribute("data-status", "waiting"));
     expect(screen.getByTestId("email-self-test-start")).toBeDisabled();
 
+    await pollTimerStarted();
     await act(async () => {
       vi.advanceTimersByTime(SELF_TEST_POLL_MS + 10);
     });
@@ -173,6 +185,7 @@ describe("EmailSelfTestPanel", () => {
 
   it("keeps asking after the expiry time passed, so the server's last word ends the wait", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.spyOn(globalThis, "setInterval");
     let polls = 0;
     server.use(
       http.post("*/channelstore/channels/mail1/email-self-test", () =>
@@ -188,6 +201,7 @@ describe("EmailSelfTestPanel", () => {
 
     await user.click(screen.getByTestId("email-self-test-start"));
     await waitFor(() => expect(screen.getByTestId("email-self-test-result")).toHaveAttribute("data-status", "waiting"));
+    await pollTimerStarted();
     await act(async () => {
       vi.advanceTimersByTime(SELF_TEST_POLL_MS + 10);
     });
@@ -198,6 +212,7 @@ describe("EmailSelfTestPanel", () => {
 
   it("clears a failed poll's error once a later poll succeeds", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.spyOn(globalThis, "setInterval");
     let polls = 0;
     server.use(
       http.post("*/channelstore/channels/mail1/email-self-test", () =>
@@ -213,6 +228,7 @@ describe("EmailSelfTestPanel", () => {
 
     await user.click(screen.getByTestId("email-self-test-start"));
     await waitFor(() => expect(screen.getByTestId("email-self-test-result")).toHaveAttribute("data-status", "waiting"));
+    await pollTimerStarted();
     await act(async () => {
       vi.advanceTimersByTime(SELF_TEST_POLL_MS + 10);
     });
@@ -226,6 +242,7 @@ describe("EmailSelfTestPanel", () => {
 
   it("stops polling and frees the button after a permanent answer (the integration is gone)", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.spyOn(globalThis, "setInterval");
     let polls = 0;
     server.use(
       http.post("*/channelstore/channels/mail1/email-self-test", () =>
@@ -241,6 +258,7 @@ describe("EmailSelfTestPanel", () => {
 
     await user.click(screen.getByTestId("email-self-test-start"));
     await waitFor(() => expect(screen.getByTestId("email-self-test-result")).toHaveAttribute("data-status", "waiting"));
+    await pollTimerStarted();
     await act(async () => {
       vi.advanceTimersByTime(SELF_TEST_POLL_MS + 10);
     });

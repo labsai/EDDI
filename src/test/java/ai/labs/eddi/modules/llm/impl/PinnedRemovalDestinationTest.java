@@ -157,7 +157,7 @@ class PinnedRemovalDestinationTest {
         var atA = seededAtA();
         repointOnClaim = "qdrant-b.internal";
 
-        service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase());
+        service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase(), List.of());
 
         assertEquals("qdrant-b.internal", host.get(), "the variable did move before the delete");
         assertEquals(List.of("qdrant-a.internal"), builtFor, "only the verified store was opened");
@@ -171,7 +171,7 @@ class PinnedRemovalDestinationTest {
         owedHere();
         var atA = seededAtA();
 
-        service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase());
+        service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase(), List.of());
 
         assertEquals(List.of("qdrant-a.internal"), builtFor);
         assertEquals(List.of("another source's chunk"), texts(atA));
@@ -184,7 +184,7 @@ class PinnedRemovalDestinationTest {
         owedHere();
         host.set("qdrant-b.internal");
 
-        service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase());
+        service.discardRemovedSources(KB_ID, knowledgeBase(), knowledgeBase(), List.of());
 
         assertTrue(builtFor.isEmpty());
         assertEquals(1, owed().size());
