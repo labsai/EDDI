@@ -2315,6 +2315,25 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
     }
 
     @Override
+    public Map<String, OwnerRef> currentOwners(Collection<String> rootRefs) {
+        ensureSchema();
+        Map<String, OwnerRef> owners = new HashMap<>();
+        try (Connection conn = dataSourceInstance.get().getConnection();
+                PreparedStatement ps = conn.prepareStatement("SELECT storage_ref, owner_scope, COALESCE(owner_key, conversation_id), user_id "
+                        + "FROM attachments WHERE storage_ref = ANY (?) AND root_ref IS NULL")) {
+            ps.setArray(1, conn.createArrayOf("text", rootRefs.toArray()));
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    owners.put(rs.getString(1), new OwnerRef(OwnerScope.fromStoredOrNull(rs.getString(2)), rs.getString(3), rs.getString(4)));
+                }
+            }
+            return owners;
+        } catch (SQLException e) {
+            throw new RuntimeException("Failed to read the owners of attachments", e);
+        }
+    }
+
+    @Override
     public Integer pageCount(String rootRef, String requestingConversationId) throws AttachmentStoreException {
         return readLineage(rootRef, requestingConversationId).pageCount();
     }
@@ -2739,6 +2758,16 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
                 + (includeRemoved ? "" : " AND removed_at IS NULL");
         Object[] params = agentScopeOrNull != null ? new Object[]{ownerKey, agentScopeOrNull} : new Object[]{ownerKey};
         return entriesWhere(where, "COALESCE(last_accessed_at, saved_at) DESC, storage_ref", limit, offset, params);
+    }
+
+    @Override
+    public List<LibraryEntry> pageOfLibrary(String ownerKey, String afterStorageRefOrNull, int limit) {
+        if (ownerKey == null) {
+            return List.of();
+        }
+        return afterStorageRefOrNull == null
+                ? entriesWhere(" AND owner_key = ?", "storage_ref", limit, 0, ownerKey)
+                : entriesWhere(" AND owner_key = ? AND storage_ref > ?", "storage_ref", limit, 0, ownerKey, afterStorageRefOrNull);
     }
 
     @Override

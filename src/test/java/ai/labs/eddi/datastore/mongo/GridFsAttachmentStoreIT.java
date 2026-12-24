@@ -15,6 +15,7 @@ import ai.labs.eddi.engine.attachments.AttachmentLockOrder.Lock;
 import ai.labs.eddi.engine.attachments.AttachmentOwnerChanged;
 import ai.labs.eddi.engine.attachments.AttachmentRootDeleted;
 import ai.labs.eddi.engine.attachments.LibraryStoreContract;
+import ai.labs.eddi.engine.attachments.LibraryEntry;
 import ai.labs.eddi.engine.attachments.LibraryMeta;
 import ai.labs.eddi.engine.attachments.LibraryStoreSupport;
 import ai.labs.eddi.engine.attachments.AttachmentStoreContract;
@@ -386,6 +387,34 @@ class GridFsAttachmentStoreIT extends MongoTestBase
         assertTrue(backfill.run(id -> true, 500, 10).complete());
 
         assertEquals(1, getDatabase().getCollection("migrationlog").countDocuments(Filters.eq("name", "attachment-grants-backfill-complete")));
+    }
+
+    @Test
+    void libraryDocumentsStoredBeforeStorageRefExistedArePagedAndTheirOwnersRead() throws Exception {
+        List<String> expected = new ArrayList<>();
+        for (int i = 0; i < 5; i++) {
+            String ref = store.store(("doc " + i).getBytes(StandardCharsets.UTF_8), "text/plain", "d.txt", OWNER, "default", LIB_USER).storageRef();
+            store.promote(ref, OWNER, LIB_MINE, new LibraryMeta("Doc", "doc-" + i, null, null));
+            if (i < 3) {
+                String hex = files().find(Filters.eq("metadata.storageRef", ref)).first().getObjectId("_id").toHexString();
+                files().updateOne(Filters.eq("metadata.storageRef", ref), Updates.unset("metadata.storageRef"));
+                expected.add(hex);
+            } else {
+                expected.add(ref);
+            }
+        }
+
+        List<String> seen = new ArrayList<>();
+        List<LibraryEntry> page = store.pageOfLibrary(LIB_KEY, null, 2);
+        while (!page.isEmpty() && seen.size() < 10) {
+            page.forEach(entry -> seen.add(entry.storageRef()));
+            page = store.pageOfLibrary(LIB_KEY, page.getLast().storageRef(), 2);
+        }
+
+        assertEquals(5, seen.size(), "each once: " + seen);
+        assertEquals(Set.copyOf(expected), Set.copyOf(seen));
+        assertEquals(Set.copyOf(expected), store.currentOwners(expected).keySet());
+        assertEquals(LIB_MINE, store.currentOwners(expected).get(expected.getFirst()));
     }
 
     @Test

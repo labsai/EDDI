@@ -52,7 +52,9 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * or whose user is restricted is cancelled instead;</li>
  * <li>hands each claimed job to the {@link DocumentJobRunner} — one virtual
  * thread per job, under the runner's own per-node permits, taken before the
- * claim — and records the queue's size in the gauges.</li>
+ * claim — and records the queue's size in the gauges;</li>
+ * <li>lets the {@link DocumentReconciler} compare the next records with their
+ * documents. It never fails the pass.</li>
  * </ol>
  * <p>
  * A job just requested may also be started at once on the requesting node
@@ -94,11 +96,14 @@ public class DocumentJobSweeper {
      * @param cancelled
      *            queued jobs cancelled because their root was gone or their user
      *            restricted
+     * @param reconciled
+     *            jobs moved to their root's owner, roots found gone whose jobs were
+     *            removed, and memory cards removed ({@link DocumentReconciler})
      */
-    public record Result(int failed, int requeued, int claimed, int finished, int cancelled) {
+    public record Result(int failed, int requeued, int claimed, int finished, int cancelled, int reconciled) {
 
         public boolean isEmpty() {
-            return failed == 0 && requeued == 0 && claimed == 0 && finished == 0 && cancelled == 0;
+            return failed == 0 && requeued == 0 && claimed == 0 && finished == 0 && cancelled == 0 && reconciled == 0;
         }
     }
 
@@ -108,6 +113,11 @@ public class DocumentJobSweeper {
      */
     @Inject
     Instance<TeamLibraryPolicy> teamLibraryPolicy;
+
+    /** {@code null} outside CDI (tests): nothing is reconciled. */
+    @Inject
+    Instance<DocumentReconciler> reconciler;
+
     @Inject
     public DocumentJobSweeper(IDocumentJobStore store, DocumentJobService service, DocumentSettings settings, DocumentJobMetrics metrics,
             NodeIdentity node, Instance<DocumentJobStage> stageBeans, DocumentJobRunner runner) {
@@ -192,7 +202,8 @@ public class DocumentJobSweeper {
         if (metrics != null) {
             metrics.observed(store.count(State.QUEUED), store.count(State.RUNNING));
         }
-        return new Result(failed, requeued, pass.claimed, pass.finished, pass.cancelled);
+        int reconciled = reconciler != null && reconciler.isResolvable() ? reconciler.get().reconcile() : 0;
+        return new Result(failed, requeued, pass.claimed, pass.finished, pass.cancelled, reconciled);
     }
 
     /**

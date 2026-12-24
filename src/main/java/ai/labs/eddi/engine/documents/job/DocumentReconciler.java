@@ -1,0 +1,184 @@
+/*
+ * Copyright EDDI contributors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package ai.labs.eddi.engine.documents.job;
+
+import ai.labs.eddi.configs.properties.IUserMemoryStore;
+import ai.labs.eddi.configs.properties.UserMemoryWriteRules;
+import ai.labs.eddi.configs.properties.model.UserMemoryEntry;
+import ai.labs.eddi.engine.attachments.AttachmentOwnerChanged;
+import ai.labs.eddi.engine.attachments.AttachmentRootDeleted;
+import ai.labs.eddi.engine.attachments.IAttachmentStore;
+import ai.labs.eddi.engine.attachments.IAttachmentStore.OwnerRef;
+import ai.labs.eddi.engine.attachments.LibraryEntry;
+import ai.labs.eddi.engine.documents.index.DocumentIndexLifecycleListener;
+import ai.labs.eddi.engine.documents.library.DocumentCardWriter;
+import ai.labs.eddi.engine.documents.library.LibraryIdentity;
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.event.Event;
+import jakarta.enterprise.inject.Instance;
+import jakarta.inject.Inject;
+import org.jboss.logging.Logger;
+
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.function.Consumer;
+
+import static ai.labs.eddi.utils.LogSanitizer.sanitize;
+
+/**
+ * Finds document jobs and memory cards that no longer match their document, and
+ * puts them right. The attachment stores announce a deletion
+ * ({@link AttachmentRootDeleted}) and an owner change
+ * ({@link AttachmentOwnerChanged}) after they committed, and an announcement
+ * can be lost (the node stopped, an observer's write failed) or arrive after a
+ * later one.
+ * <p>
+ * Each {@link DocumentJobSweeper} pass looks at the next
+ * {@value #JOBS_PER_PASS} jobs and {@value #CARDS_PER_PASS} cards, starting
+ * over after the last. The position is this node's own, in memory.
+ * <ul>
+ * <li>A job whose root is gone: the deletion is announced again, so its jobs
+ * and index chunks go.</li>
+ * <li>A job under another owner than its root's: its index chunks are removed
+ * as after any move, and the job is moved, unless its owner changed since it
+ * was read.</li>
+ * <li>A card whose document is not in its user's library, or is removed there:
+ * the card is deleted, unless it was written since it was read.</li>
+ * </ul>
+ * A record is always read <b>before</b> its document, and the document from the
+ * primary, so a record written for a new document is never taken for a stale
+ * one. A failed read changes nothing; every write is conditional or safe to
+ * repeat, so passes on several nodes may overlap.
+ *
+ * @since 6.8.0
+ */
+@ApplicationScoped
+public class DocumentReconciler {
+
+    private static final Logger LOGGER = Logger.getLogger(DocumentReconciler.class);
+
+    static final int JOBS_PER_PASS = 100;
+    static final int CARDS_PER_PASS = 25;
+    private static final int LIBRARY_PAGE = 100;
+
+    private final IDocumentJobStore jobs;
+    private final Instance<IAttachmentStore> attachments;
+    private final Instance<IUserMemoryStore> memories;
+    private final Consumer<AttachmentRootDeleted> rootDeleted;
+    private final Consumer<AttachmentOwnerChanged> chunksOfMovedRoot;
+
+    private String lastJob;
+    private String lastCard;
+
+    @Inject
+    public DocumentReconciler(IDocumentJobStore jobs, Instance<IAttachmentStore> attachments, Instance<IUserMemoryStore> memories,
+            Event<AttachmentRootDeleted> rootDeleted, DocumentIndexLifecycleListener index) {
+        // Not the owner-change event: its job observer moves the jobs whatever owner
+        // they have by then.
+        this(jobs, attachments, memories, rootDeleted::fire, index::onOwnerChanged);
+    }
+
+    /** Explicit collaborators (tests). */
+    DocumentReconciler(IDocumentJobStore jobs, Instance<IAttachmentStore> attachments, Instance<IUserMemoryStore> memories,
+            Consumer<AttachmentRootDeleted> rootDeleted, Consumer<AttachmentOwnerChanged> chunksOfMovedRoot) {
+        this.jobs = jobs;
+        this.attachments = attachments;
+        this.memories = memories;
+        this.rootDeleted = rootDeleted;
+        this.chunksOfMovedRoot = chunksOfMovedRoot;
+    }
+
+    /**
+     * One pass. Never throws.
+     *
+     * @return how many roots, jobs and cards were put right
+     */
+    public synchronized int reconcile() {
+        if (!attachments.isResolvable()) {
+            return 0;
+        }
+        int repaired = 0;
+        try {
+            repaired += reconcileJobs(attachments.get());
+        } catch (RuntimeException e) {
+            LOGGER.warnf("Document jobs could not be compared with their documents; a later pass does it: %s", sanitize(e.getMessage()));
+        }
+        try {
+            if (memories.isResolvable()) {
+                repaired += reconcileCards(attachments.get(), memories.get());
+            }
+        } catch (Exception e) {
+            LOGGER.warnf("Memory cards could not be compared with their documents; a later pass does it: %s", sanitize(e.getMessage()));
+        }
+        return repaired;
+    }
+
+    private int reconcileJobs(IAttachmentStore store) {
+        List<DocumentJob> page = jobs.page(lastJob, JOBS_PER_PASS);
+        // Moved on first, so that a page that fails does not hold up the ones behind
+        // it.
+        lastJob = page.size() < JOBS_PER_PASS ? null : page.getLast().id();
+        if (page.isEmpty()) {
+            return 0;
+        }
+        Map<String, OwnerRef> owners = store.currentOwners(page.stream().map(DocumentJob::rootRef).distinct().toList());
+        int repaired = 0;
+        Set<String> done = new HashSet<>();
+        for (DocumentJob job : page) {
+            String root = job.rootRef();
+            OwnerRef owner = owners.get(root);
+            if (owner == null) {
+                if (done.add(root)) {
+                    LOGGER.infof("The document of job %s is gone; removing its jobs", sanitize(job.id()));
+                    rootDeleted.accept(new AttachmentRootDeleted(root, job.ownerScope(), job.ownerKey(), null));
+                    repaired++;
+                }
+            } else if (owner.scope() != null && owner.ownerKey() != null && !owner.ownerKey().equals(job.ownerKey())) {
+                if (done.add(root)) {
+                    chunksOfMovedRoot.accept(new AttachmentOwnerChanged(root, job.ownerKey(), owner.ownerKey(), owner.scope()));
+                }
+                if (jobs.rekeyJob(job.id(), job.ownerKey(), owner.ownerKey(), owner.scope())) {
+                    repaired++;
+                }
+            }
+        }
+        return repaired;
+    }
+
+    private int reconcileCards(IAttachmentStore store, IUserMemoryStore memory) throws Exception {
+        List<UserMemoryEntry> page = memory.pageOfDocumentCards(lastCard, CARDS_PER_PASS);
+        lastCard = page.size() < CARDS_PER_PASS ? null : page.getLast().id();
+        Map<String, Set<String>> keysOfUser = new HashMap<>();
+        int removed = 0;
+        for (UserMemoryEntry card : page) {
+            String ownerKey = LibraryIdentity.ownerKeyOf(card.userId());
+            if (ownerKey == null || !UserMemoryWriteRules.isDocumentCardKey(card.key())) {
+                continue;
+            }
+            if (!keysOfUser.computeIfAbsent(card.userId(), user -> cardKeys(store, ownerKey)).contains(card.key())
+                    && memory.deleteEntryIfUnchanged(card.id(), card.updatedAt())) {
+                removed++;
+            }
+        }
+        return removed;
+    }
+
+    /** The keys of the cards a library's documents have. */
+    private static Set<String> cardKeys(IAttachmentStore store, String ownerKey) {
+        Set<String> keys = new HashSet<>();
+        String last = null;
+        while (true) {
+            List<LibraryEntry> page = store.pageOfLibrary(ownerKey, last, LIBRARY_PAGE);
+            if (page.isEmpty()) {
+                return keys;
+            }
+            page.stream().filter(entry -> !entry.removed()).forEach(entry -> keys.add(DocumentCardWriter.cardKey(ownerKey, entry.storageRef())));
+            last = page.getLast().storageRef();
+        }
+    }
+}

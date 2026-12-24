@@ -395,32 +395,60 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
             }
             int moved = 0;
             for (Map.Entry<String, String> entry : observed.entrySet()) {
-                String id = entry.getKey();
                 // Only move the job if it still has the owner this read saw: a concurrent owner
                 // change must not be undone.
-                try (PreparedStatement ps = connection.prepareStatement(
-                        "UPDATE document_jobs SET owner_key = ?, owner_scope = ?, updated_at = ? WHERE id = ? AND owner_key = ?")) {
-                    ps.setString(1, newOwnerKey);
-                    ps.setString(2, scope.name());
-                    ps.setObject(3, now());
-                    ps.setString(4, id);
-                    ps.setString(5, entry.getValue());
-                    moved += ps.executeUpdate();
-                } catch (SQLException e) {
-                    if (!UNIQUE_VIOLATION.equals(e.getSQLState())) {
-                        throw e;
-                    }
-                    // The new owner already has this work queued or done: that job covers it.
-                    try (PreparedStatement delete = connection.prepareStatement("DELETE FROM document_jobs WHERE id = ?")) {
-                        delete.setString(1, id);
-                        delete.executeUpdate();
-                    }
+                if (rekeyJob(connection, entry.getKey(), entry.getValue(), newOwnerKey, scope)) {
+                    moved++;
                 }
             }
             return moved;
         } catch (SQLException e) {
             throw new DocumentJobStoreException("Could not move the document jobs of a root to its new owner", e);
         }
+    }
+
+    @Override
+    public boolean rekeyJob(String jobId, String expectedOwnerKey, String newOwnerKey, OwnerScope newScope) {
+        ensureSchema();
+        try (Connection connection = dataSourceInstance.get().getConnection()) {
+            return rekeyJob(connection, jobId, expectedOwnerKey, newOwnerKey, newScope);
+        } catch (SQLException e) {
+            throw new DocumentJobStoreException("Could not move a document job to its root's owner", e);
+        }
+    }
+
+    private static boolean rekeyJob(Connection connection, String jobId, String expectedOwnerKey, String newOwnerKey, OwnerScope newScope)
+            throws SQLException {
+        try (PreparedStatement ps = connection
+                .prepareStatement("UPDATE document_jobs SET owner_key = ?, owner_scope = ?, updated_at = ? WHERE id = ? AND owner_key = ?")) {
+            ps.setString(1, newOwnerKey);
+            ps.setString(2, newScope.name());
+            ps.setObject(3, now());
+            ps.setString(4, jobId);
+            ps.setString(5, expectedOwnerKey);
+            return ps.executeUpdate() > 0;
+        } catch (SQLException e) {
+            if (!UNIQUE_VIOLATION.equals(e.getSQLState())) {
+                throw e;
+            }
+        }
+        // The new owner already has this work queued or done: that job covers it.
+        try (PreparedStatement delete = connection.prepareStatement("DELETE FROM document_jobs WHERE id = ? AND owner_key = ?")) {
+            delete.setString(1, jobId);
+            delete.setString(2, expectedOwnerKey);
+            delete.executeUpdate();
+            return false;
+        }
+    }
+
+    @Override
+    public List<DocumentJob> page(String afterJobIdOrNull, int limit) {
+        if (limit <= 0) {
+            return List.of();
+        }
+        return afterJobIdOrNull == null
+                ? query("SELECT " + COLUMNS + " FROM document_jobs ORDER BY id LIMIT ?", limit)
+                : query("SELECT " + COLUMNS + " FROM document_jobs WHERE id > ? ORDER BY id LIMIT ?", afterJobIdOrNull, limit);
     }
 
     @Override

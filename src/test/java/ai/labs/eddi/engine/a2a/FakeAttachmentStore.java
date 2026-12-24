@@ -17,6 +17,7 @@ import java.io.InputStream;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -269,6 +270,16 @@ final class FakeAttachmentStore implements IAttachmentStore {
 
     @Override
     public LibraryEntry moveOwner(String storageRef, String oldOwnerKey, OwnerRef newOwner) {
+        throw new UnsupportedOperationException("not used by the inbound A2A tests");
+    }
+
+    @Override
+    public Map<String, OwnerRef> currentOwners(Collection<String> rootRefs) {
+        throw new UnsupportedOperationException("not used by the inbound A2A tests");
+    }
+
+    @Override
+    public List<LibraryEntry> pageOfLibrary(String ownerKey, String afterStorageRefOrNull, int limit) {
         throw new UnsupportedOperationException("not used by the inbound A2A tests");
     }
 

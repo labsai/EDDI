@@ -274,21 +274,35 @@ public class InMemoryDocumentJobStore implements IDocumentJobStore {
     public synchronized int rekeyOwner(String rootRef, String newOwnerKey, OwnerScope newScope) {
         int moved = 0;
         for (DocumentJob j : List.copyOf(jobs.values())) {
-            if (!Objects.equals(j.rootRef(), rootRef) || Objects.equals(j.ownerKey(), newOwnerKey)) {
-                continue;
-            }
-            DocumentJob rekeyed = new DocumentJob(j.id(), newScope, newOwnerKey, j.rootRef(), j.stages(), j.configHash(), j.state(), j.actingAs(),
-                    j.requestedBy(), j.claimedBy(), j.heartbeatAt(), j.attempts(), j.claims(), j.progress(), j.reason(), j.createdAt(),
-                    Instant.now());
-            boolean clash = jobs.values().stream().anyMatch(other -> !other.id().equals(j.id()) && other.sameKeyAs(rekeyed));
-            if (clash) {
-                jobs.remove(j.id());
-            } else {
-                jobs.put(j.id(), rekeyed);
+            if (Objects.equals(j.rootRef(), rootRef) && !Objects.equals(j.ownerKey(), newOwnerKey)
+                    && rekeyJob(j.id(), j.ownerKey(), newOwnerKey, newScope)) {
                 moved++;
             }
         }
         return moved;
+    }
+
+    @Override
+    public synchronized boolean rekeyJob(String jobId, String expectedOwnerKey, String newOwnerKey, OwnerScope newScope) {
+        DocumentJob j = jobs.get(jobId);
+        if (j == null || !Objects.equals(j.ownerKey(), expectedOwnerKey)) {
+            return false;
+        }
+        DocumentJob rekeyed = new DocumentJob(j.id(), newScope, newOwnerKey, j.rootRef(), j.stages(), j.configHash(), j.state(), j.actingAs(),
+                j.requestedBy(), j.claimedBy(), j.heartbeatAt(), j.attempts(), j.claims(), j.progress(), j.reason(), j.createdAt(),
+                Instant.now());
+        if (jobs.values().stream().anyMatch(other -> !other.id().equals(j.id()) && other.sameKeyAs(rekeyed))) {
+            jobs.remove(j.id());
+            return false;
+        }
+        jobs.put(j.id(), rekeyed);
+        return true;
+    }
+
+    @Override
+    public synchronized List<DocumentJob> page(String afterJobIdOrNull, int limit) {
+        return jobs.values().stream().filter(j -> afterJobIdOrNull == null || j.id().compareTo(afterJobIdOrNull) > 0)
+                .sorted(Comparator.comparing(DocumentJob::id)).limit(Math.max(0, limit)).toList();
     }
 
     private List<DocumentJob> newestFirst(Predicate<DocumentJob> filter, int max) {

@@ -16,6 +16,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -349,6 +350,55 @@ public interface DocumentJobStoreContract {
         assertTrue(store().read(moved.id()).isEmpty(), "the clashing job is deleted");
         assertEquals(teams.id(), store().findByKey(team, root, BOTH, "cfg-1").orElseThrow().id());
         assertEquals(1, store().findByRoot(root, 10).size());
+    }
+
+    @Test
+    @DisplayName("one job is moved only while it has the owner the caller read; a clash keeps the new owner's job")
+    default void rekeyJob() {
+        String root = fresh("root-");
+        String read = fresh("conv-");
+        String library = fresh("tenant-");
+        String team = fresh("team-");
+        DocumentJob job = created(read, root, "u");
+
+        // Moved on by its event after the caller read it.
+        assertTrue(store().rekeyJob(job.id(), read, team, OwnerScope.TEAM));
+        assertFalse(store().rekeyJob(job.id(), read, library, OwnerScope.USER), "a later move is not undone");
+        DocumentJob now = store().read(job.id()).orElseThrow();
+        assertEquals(team, now.ownerKey());
+        assertEquals(OwnerScope.TEAM, now.ownerScope());
+
+        DocumentJob librarys = store()
+                .create(DocumentJob.queued(OwnerScope.USER, library, root, BOTH, "cfg-1", ActingAs.NOBODY, null, Instant.now()));
+        assertFalse(store().rekeyJob(job.id(), read, library, OwnerScope.USER));
+        assertTrue(store().read(job.id()).isPresent(), "nor is a job deleted that is no longer the one read");
+        assertFalse(store().rekeyJob(job.id(), team, library, OwnerScope.USER));
+        assertTrue(store().read(job.id()).isEmpty(), "the clashing job is deleted");
+        assertEquals(librarys.id(), store().findByRoot(root, 10).getFirst().id());
+        assertFalse(store().rekeyJob(fresh("no-job-"), read, library, OwnerScope.USER));
+    }
+
+    @Test
+    @DisplayName("paging by id sees every job once")
+    default void page() {
+        Set<String> mine = new HashSet<>();
+        for (int i = 0; i < 5; i++) {
+            mine.add(created(fresh("conv-"), fresh("root-"), "u").id());
+        }
+        List<String> seen = new ArrayList<>();
+        String last = null;
+        while (true) {
+            List<DocumentJob> page = store().page(last, 2);
+            if (page.isEmpty()) {
+                break;
+            }
+            assertTrue(page.size() <= 2);
+            page.forEach(job -> seen.add(job.id()));
+            last = page.getLast().id();
+        }
+        assertEquals(seen.size(), new HashSet<>(seen).size(), "no job twice");
+        assertTrue(seen.containsAll(mine));
+        assertTrue(store().page(null, 0).isEmpty());
     }
 
     @Test

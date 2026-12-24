@@ -13,6 +13,7 @@ import ai.labs.eddi.engine.security.ResolutionPrincipal.Provenance;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
@@ -73,6 +74,29 @@ public final class DocumentCardStoreChecks {
         assertEquals(50, verifying.size());
         assertTrue(verifying.stream().noneMatch(e -> e.key().startsWith("doc:")));
         assertEquals(2, store.getEntriesByCategory(USER, "document").size(), "the cards are stored");
+    }
+
+    /** Every user's cards, each once, and no other memory. */
+    public static void cardsArePagedById(IUserMemoryStore store) throws Exception {
+        Instant now = Instant.now();
+        store.upsert(new UserMemoryEntry(null, USER, "fact", "v", "fact", Visibility.self, AGENT, List.of(), null, false, 0, now, now));
+        var writer = new DocumentCardWriter(store);
+        for (String user : List.of(USER, "card-user-2", "card-user-3")) {
+            assertTrue(writer.write(user, document(REPORT, "report", null)));
+        }
+        assertTrue(writer.write(USER, document(MINUTES, "minutes", null)));
+
+        List<UserMemoryEntry> seen = new ArrayList<>();
+        List<UserMemoryEntry> page = store.pageOfDocumentCards(null, 3);
+        assertEquals(3, page.size());
+        while (!page.isEmpty()) {
+            seen.addAll(page);
+            page = store.pageOfDocumentCards(page.getLast().id(), 3);
+        }
+        assertEquals(4, seen.size());
+        assertEquals(4, seen.stream().map(UserMemoryEntry::id).distinct().count());
+        assertTrue(seen.stream().allMatch(e -> "document".equals(e.category())));
+        assertTrue(store.deleteEntryIfUnchanged(seen.getFirst().id(), seen.getFirst().updatedAt()), "with the time as it was read");
     }
 
     /**

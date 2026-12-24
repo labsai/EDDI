@@ -200,6 +200,23 @@ public interface IDocumentJobStore {
      */
     int rekeyOwner(String rootRef, String newOwnerKey, OwnerScope newScope);
 
+    /**
+     * {@link #rekeyOwner} for one job, only while it still has the owner key the
+     * caller read on it, so a decision made on an earlier read never undoes a later
+     * move.
+     *
+     * @return whether it was moved
+     */
+    boolean rekeyJob(String jobId, String expectedOwnerKey, String newOwnerKey, OwnerScope newScope);
+
+    /**
+     * A page of all jobs, in the order of their ids.
+     *
+     * @param afterJobIdOrNull
+     *            the last id of the page before; {@code null} for the first page
+     */
+    List<DocumentJob> page(String afterJobIdOrNull, int limit);
+
     /** The jobs of a root, newest first, at most {@code max}. */
     List<DocumentJob> findByRoot(String rootRef, int max);
 

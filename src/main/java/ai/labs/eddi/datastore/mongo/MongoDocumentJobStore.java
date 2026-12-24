@@ -47,6 +47,7 @@ import java.util.concurrent.TimeUnit;
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 import static com.mongodb.client.model.Filters.and;
 import static com.mongodb.client.model.Filters.eq;
+import static com.mongodb.client.model.Filters.gt;
 import static com.mongodb.client.model.Filters.gte;
 import static com.mongodb.client.model.Filters.in;
 import static com.mongodb.client.model.Filters.regex;
@@ -325,29 +326,41 @@ public class MongoDocumentJobStore implements IDocumentJobStore {
         int moved = 0;
         try {
             for (Document job : jobs.find(and(eq(F_ROOT, rootRef), ne(F_OWNER_KEY, newOwnerKey)))) {
-                Object id = job.get(F_ID);
                 // Only move the job if it still has the owner this read saw: a concurrent owner
                 // change must not be undone.
-                Object observedOwnerKey = job.get(F_OWNER_KEY);
-                try {
-                    if (jobs.updateOne(and(eq(F_ID, id), eq(F_OWNER_KEY, observedOwnerKey)),
-                            Updates.combine(Updates.set(F_OWNER_KEY, newOwnerKey), Updates.set(F_OWNER_SCOPE, scope.name()),
-                                    Updates.set(F_UPDATED, date(Instant.now()))))
-                            .getModifiedCount() > 0) {
-                        moved++;
-                    }
-                } catch (MongoException e) {
-                    if (ErrorCategory.fromErrorCode(e.getCode()) != ErrorCategory.DUPLICATE_KEY) {
-                        throw e;
-                    }
-                    // The new owner already has this work queued or done: that job covers it.
-                    jobs.deleteOne(eq(F_ID, id));
+                if (rekeyJob(job.getString(F_ID), job.getString(F_OWNER_KEY), newOwnerKey, scope)) {
+                    moved++;
                 }
             }
             return moved;
         } catch (MongoException e) {
             throw new DocumentJobStoreException("Could not move the document jobs of a root to its new owner", e);
         }
+    }
+
+    @Override
+    public boolean rekeyJob(String jobId, String expectedOwnerKey, String newOwnerKey, OwnerScope newScope) {
+        Bson asRead = and(eq(F_ID, jobId), eq(F_OWNER_KEY, expectedOwnerKey));
+        try {
+            return jobs.updateOne(asRead, Updates.combine(Updates.set(F_OWNER_KEY, newOwnerKey), Updates.set(F_OWNER_SCOPE, newScope.name()),
+                    Updates.set(F_UPDATED, date(Instant.now())))).getModifiedCount() > 0;
+        } catch (MongoException e) {
+            if (ErrorCategory.fromErrorCode(e.getCode()) != ErrorCategory.DUPLICATE_KEY) {
+                throw new DocumentJobStoreException("Could not move a document job to its root's owner", e);
+            }
+        }
+        try {
+            // The new owner already has this work queued or done: that job covers it.
+            jobs.deleteOne(asRead);
+            return false;
+        } catch (MongoException e) {
+            throw new DocumentJobStoreException("Could not remove a document job its root's owner already has", e);
+        }
+    }
+
+    @Override
+    public List<DocumentJob> page(String afterJobIdOrNull, int limit) {
+        return find(afterJobIdOrNull == null ? new Document() : gt(F_ID, afterJobIdOrNull), Sorts.ascending(F_ID), limit);
     }
 
     @Override

@@ -527,14 +527,16 @@ each of their conversations, and every node drains its asynchronous writers — 
     lookup) and deletes every document, soft-removed ones included, with its derived views (text
     parts, images, slices), the grants that let conversations read it and the library's quota
     reservations, and returns the number of documents. Each deletion is announced, which removes the
-    document's background jobs (not durably; `documentJobs` deletes the user's job records itself), its memory card (cards are user memories, so the memory erasure has
+    document's background jobs (`documentJobs` also deletes the user's job records itself), its memory card (cards are user memories, so the memory erasure has
     usually removed them already) and its cached structure. The participant has no in-flight work of its
     own: document jobs are stopped by `documentJobs`. The export lists the user's documents, removed ones
     included, under `documents` in the `libraryDocuments` section of `additionalData` — qualified name,
     title, file name, type, size, pages, scope (`self` / `global`), saved, last opened, removed, retention —
     with their derived views as `derivedViews`, one line per kind (`kind`, `count`, `totalBytes`):
     **metadata only, never the bytes**, a storage reference, an owner key or an agent id; at most 1,000
-    documents, past that the section says `"truncated": true`. The documents themselves are downloaded
+    documents, past that the section says `"truncated": true`. They are listed in the order of their
+    internal references, not of use, so that a document opened during the export is neither missed nor
+    listed twice. The documents themselves are downloaded
     through the library, not through the export. A removed one cannot be downloaded (`404`) until it is
     restored (`POST /documentlibrary/documents/{ref}/restore`), which is possible only while it is in the
     removal grace period

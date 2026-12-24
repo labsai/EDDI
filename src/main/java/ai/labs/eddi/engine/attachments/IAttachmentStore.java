@@ -12,7 +12,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 /**
@@ -393,6 +395,18 @@ public interface IAttachmentStore {
     OwnerRef ownerOf(String storageRef, String requestingConversationId) throws AttachmentStoreException;
 
     /**
+     * Who owns each of these roots now, read from the primary. For reconciliation
+     * only: it checks no requester.
+     *
+     * @return per given reference that names an existing root, its owner (the scope
+     *         {@code null} when it is one this release does not know); a reference
+     *         that is missing has no root
+     * @throws RuntimeException
+     *             when the store cannot answer
+     */
+    Map<String, OwnerRef> currentOwners(Collection<String> rootRefs);
+
+    /**
      * A root's page count, as recorded by {@link #setPageCount}; {@code null} when
      * unknown. For a derived ref, its root's.
      *
@@ -746,6 +760,20 @@ public interface IAttachmentStore {
      *            that ceiling
      */
     List<LibraryEntry> listByOwner(String ownerKey, String agentScopeOrNull, boolean includeRemoved, int offset, int limit);
+
+    /**
+     * A page of a whole library, soft-removed documents included, in an order that
+     * no access changes: a walk with it sees every document that is there
+     * throughout exactly once, whatever is opened meanwhile.
+     *
+     * @param afterStorageRefOrNull
+     *            the {@code storageRef} of the last document of the page before;
+     *            {@code null} for the first page
+     * @param limit
+     *            as for {@link #listByOwner}
+     * @return the next documents; empty after the last
+     */
+    List<LibraryEntry> pageOfLibrary(String ownerKey, String afterStorageRefOrNull, int limit);
 
     /**
      * One document of a library, soft-removed or not; empty when {@code ownerKey}

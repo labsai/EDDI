@@ -27,8 +27,9 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * resolves from the root at write time.</li>
  * </ul>
  * Observers must not throw: a failure is logged and does not undo the
- * attachment change. A job a failed delete leaves behind is cancelled by the
- * sweeper, which finds its root gone before claiming it.
+ * attachment change. The events are not durable either: what a failure, a node
+ * stopping or an event arriving after a later one leaves wrong,
+ * {@link DocumentReconciler} puts right.
  *
  * @since 6.8.0
  */
@@ -52,7 +53,7 @@ public class DocumentJobLifecycleListener {
             store.cancelByRoot(event.rootRef());
             store.deleteByRoot(event.rootRef());
         } catch (RuntimeException e) {
-            LOGGER.warnf("Could not remove the document jobs of a deleted root %s; the sweeper cancels them: %s", sanitize(event.rootRef()),
+            LOGGER.warnf("Could not remove the document jobs of a deleted root %s; the sweeper tries again: %s", sanitize(event.rootRef()),
                     sanitize(e.getMessage()));
         }
     }
@@ -64,7 +65,7 @@ public class DocumentJobLifecycleListener {
         try {
             store.rekeyOwner(event.rootRef(), event.newOwnerKey(), event.newScope());
         } catch (RuntimeException e) {
-            LOGGER.warnf("Could not move the document jobs of root %s to its new owner: %s", sanitize(event.rootRef()),
+            LOGGER.warnf("Could not move the document jobs of root %s to its new owner; the sweeper tries again: %s", sanitize(event.rootRef()),
                     sanitize(e.getMessage()));
         }
     }
