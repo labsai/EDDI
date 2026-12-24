@@ -3543,8 +3543,9 @@ public class GroupConversationService implements IGroupConversationService, User
 
         GroupConversation gc = new GroupConversation();
         // The field initialiser is the LEGACY sentinel so key-less stored documents
-        // read as legacy — a genuinely new document must claim current explicitly.
-        gc.setSchemaVersion(GroupConversation.CURRENT_SCHEMA_VERSION);
+        // read as legacy — a genuinely new document must claim its version explicitly
+        // (raised below when it carries an email approval gate).
+        gc.setSchemaVersion(gc.requiredSchemaVersion());
         // Likewise: an absent human-member record means "written before it existed",
         // and the GDPR export then trusts no agent evidence in this discussion.
         gc.startHumanMemberRecord();
@@ -3567,6 +3568,7 @@ public class GroupConversationService implements IGroupConversationService, User
         if (emailGate != null) {
             gc.setOrigin(TurnOrigin.EMAIL);
             gc.setEmailApprovalGate(emailGate);
+            gc.setSchemaVersion(gc.requiredSchemaVersion());
         }
         // Likewise the A2A peer mark of a delegating conversation.
         gc.setA2aPeer(A2AConversations.isPeerDiscussion());

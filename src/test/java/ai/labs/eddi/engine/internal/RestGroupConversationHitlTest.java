@@ -111,6 +111,23 @@ class RestGroupConversationHitlTest {
         when(identity.hasRole("eddi-admin")).thenReturn(true);
     }
 
+    @Test
+    @DisplayName("approve — a lost email gate is a 409 that says why, not 'not awaiting approval'")
+    void approve_lostEmailGate_saysWhy() throws Exception {
+        asAdmin("admin");
+        when(groupService.readGroupConversation(GC_ID)).thenReturn(makeGc(OWNER_ID));
+        when(groupService.resumeDiscussion(eq(GC_ID), any(), any())).thenThrow(new IGroupConversationService.GroupEmailGateLostException());
+        var decision = new HitlDecision();
+        decision.setVerdict(HitlDecision.HitlVerdict.APPROVED);
+        var request = new GroupApprovalRequest();
+        request.setDecision(decision);
+
+        var response = restGroupConversation.approveGroupPhase(GROUP_ID, GC_ID, request);
+
+        assertEquals(409, response.getStatus());
+        assertEquals(IGroupConversationService.GroupEmailGateLostException.MESSAGE, response.getEntity());
+    }
+
     // =================================================================
     // Ownership denied tests
     // =================================================================
