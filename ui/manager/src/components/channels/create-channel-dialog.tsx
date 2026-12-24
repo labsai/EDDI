@@ -207,7 +207,7 @@ export function CreateChannelDialog({
             <>
               <div className="space-y-1.5">
                 <label className="text-sm font-medium text-foreground" htmlFor="create-webhook-signing-field">{t("channels.signingSecret", "Signing Secret")}</label>
-                <SecretKeyPicker id="create-webhook-signing-field" referenceOnly testId="create-webhook-signing-secret" value={signingSecret} onChange={setSigningSecret} placeholder="${vault:webhook-signing-secret}" />
+                <SecretKeyPicker id="create-webhook-signing-field" referenceOnly usage="signing" testId="create-webhook-signing-secret" value={signingSecret} onChange={setSigningSecret} placeholder="${vault:webhook-signing-secret}" />
                 <p className="text-xs text-muted-foreground">{t("webhook.signingSecretHint", "Required. The shared HMAC secret, stored in the secrets vault and referenced as ${vault:…}.")}</p>
               </div>
               <div className="space-y-1.5">
@@ -250,12 +250,12 @@ export function CreateChannelDialog({
               </div>
               <div className="space-y-1.5">
                 <label className="text-sm font-medium text-foreground">{t("channels.botToken", "Bot Token")}</label>
-                <SecretKeyPicker referenceOnly testId="create-channel-bot-token" value={botToken} onChange={setBotToken} placeholder="${vault:slack-bot-token}" />
+                <SecretKeyPicker referenceOnly usage="channel" testId="create-channel-bot-token" value={botToken} onChange={setBotToken} placeholder="${vault:slack-bot-token}" />
                 <p className="text-xs text-muted-foreground">{t("channels.botTokenHint", "Bot User OAuth Token. Use a vault reference for security.")}</p>
               </div>
               <div className="space-y-1.5">
                 <label className="text-sm font-medium text-foreground">{t("channels.signingSecret", "Signing Secret")}</label>
-                <SecretKeyPicker referenceOnly testId="create-channel-signing-secret" value={signingSecret} onChange={setSigningSecret} placeholder="${vault:slack-signing-secret}" />
+                <SecretKeyPicker referenceOnly usage="signing" testId="create-channel-signing-secret" value={signingSecret} onChange={setSigningSecret} placeholder="${vault:slack-signing-secret}" />
                 <p className="text-xs text-muted-foreground">{t("channels.signingSecretHint", "From your Slack App's Basic Information page.")}</p>
               </div>
             </>
