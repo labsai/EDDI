@@ -23,7 +23,7 @@ import {
  *
  * Writes are minimal: a field the designer did not touch stays absent (the
  * placeholder shows the default), and keys the panel does not render
- * (`split.*`, `waitForStructure`, `retryOnOtherMember`) ride along untouched.
+ * (`split.*`, `waitForStructure`) ride along untouched.
  * Turning the switch off removes the block, with two exceptions, both because a
  * `split` decides how configured tasks' file parts resolve: a block with a
  * `split` stays, with `enabled: false`; a stored block that was not enabled to
@@ -313,6 +313,29 @@ export function GroupDocumentSplitSection({
                 ))}
                 {storedOption(value?.onUnitFailure, failureOffered)}
               </select>
+            </div>
+          )}
+
+          {isLiveGroupSplitKey("retryOnOtherMember") && (
+            <div className="space-y-0.5">
+              <label className="flex items-center gap-2 text-xs text-foreground">
+                <input
+                  type="checkbox"
+                  checked={value?.retryOnOtherMember !== false}
+                  // The backend default is true, so only "off" is written.
+                  onChange={(e) => set("retryOnOtherMember", e.target.checked ? undefined : false)}
+                  aria-describedby={`${uid}-retry-hint`}
+                  className="h-3 w-3 rounded border-input accent-primary"
+                  data-testid="split-retryOnOtherMember"
+                />
+                {t("groups.documentSplit.retry", "Retry a failed chapter on another member")}
+              </label>
+              <p id={`${uid}-retry-hint`} className="text-[10px] text-muted-foreground">
+                {t(
+                  "groups.documentSplit.retryHint",
+                  "On by default: a chapter that fails is tried once more by the next member. Off: it goes straight to the failure rule above.",
+                )}
+              </p>
             </div>
           )}
 

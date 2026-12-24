@@ -50,7 +50,7 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * acknowledged with 200 at once, and processed in the background — the Bot
  * Connector expects a prompt answer and retries a delivery it saw fail.
  *
- * @since 6.7.0
+ * @since 6.8.0
  */
 @ApplicationScoped
 @Path("/integrations/teams")
@@ -138,7 +138,12 @@ public class RestTeamsWebhook {
                 LOGGER.debugf("Teams activity refused: %s", verification.outcome());
             }
             metrics.refused(verification.outcome());
-            int status = verification.outcome() == TeamsTokenVerifier.Outcome.ENDORSEMENT ? 403 : 401;
+            int status = switch (verification.outcome()) {
+                case ENDORSEMENT -> 403;
+                // Undecided, not refused: a redelivery may be verified.
+                case KEYS_UNAVAILABLE -> 503;
+                default -> 401;
+            };
             return Response.status(status).build();
         }
         if (activity == null || !activity.isObject()) {

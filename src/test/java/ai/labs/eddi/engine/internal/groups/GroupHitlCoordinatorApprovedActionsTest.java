@@ -96,7 +96,7 @@ class GroupHitlCoordinatorApprovedActionsTest {
         gc.setGroupId(GROUP_ID);
         gc.setUserId("user-1");
         gc.setOriginalQuestion("Q?");
-        gc.setSchemaVersion(GroupConversation.CURRENT_SCHEMA_VERSION);
+        gc.setSchemaVersion(GroupConversation.UNGATED_SCHEMA_VERSION);
         gc.setState(GroupConversationState.AWAITING_APPROVAL);
         gc.setHitlPauseType(HitlPauseType.TASK);
         gc.setPausedAtPhaseIndex(0);

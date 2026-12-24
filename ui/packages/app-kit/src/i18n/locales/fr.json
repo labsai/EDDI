@@ -37,6 +37,19 @@
     "signedIn": "Session ouverte",
     "initFailedBodyWorkforce": "Workforce n’a pas pu terminer la connexion. Le service d’authentification est peut-être injoignable ou votre session a été rejetée."
   },
+  "changeNote": {
+    "labelOptional": "Raison de cette modification (facultatif)",
+    "labelRequired": "Raison de cette modification (obligatoire)",
+    "placeholder": "Par exemple : baisser la température du bot de support",
+    "hint": "Conservée dans l'historique des modifications avec votre nom. N'indiquez ni mot de passe ni clé.",
+    "missing": "Indiquez pourquoi vous effectuez cette modification avant d'enregistrer.",
+    "tooLong": "La raison peut comporter au maximum {{max}} caractères.",
+    "cancelled": "Cette modification n'a pas été effectuée : ce déploiement demande une raison pour chaque modification.",
+    "promptTitle": "Pourquoi effectuez-vous cette modification ?",
+    "promptText": "Ce déploiement enregistre une raison pour chaque modification de configuration.",
+    "promptConfirm": "Continuer",
+    "refusedCredential": "Cette raison semble contenir un mot de passe ou une clé. Décrivez la modification sans cette information."
+  },
   "nav": {
     "modeManager": "Gestionnaire",
     "modeWorkforce": "Équipe",
@@ -564,6 +577,53 @@
     "rerunOnlyLast": "Seul le dernier tour peut être relancé."
   },
   "groups": {
+    "hitlCadence": {
+      "title": "Équipe permanente : exécutions planifiées",
+      "hint": "Uniquement pour une équipe qui traite un backlog selon un calendrier.",
+      "paused": "Exécutions en pause qui peuvent attendre pendant que d'autres démarrent",
+      "pausedHelp": "0 (par défaut) : une exécution qui attend une personne bloque toutes les suivantes de cette équipe. Avec un nombre plus élevé, l'exécution en attente est mise de côté et la suivante prend les tâches restantes. Chaque exécution mise de côté peut reprendre et engendrer des coûts.",
+      "pausedRange": "Un nombre entier de 0 à {{max}}.",
+      "keep": "Une exécution arrêtée conserve ses tâches terminées",
+      "keepHelp": "Désactivé (par défaut) : quand une exécution est annulée, expire ou échoue, toutes ses tâches retournent au backlog. Activé : les tâches vérifiées restent faites et seul le reste y retourne. Les tâches approuvées par une personne restent faites aussi si « Une approbation vaut achèvement dans le backlog » est activé. Si une personne rejette une phase entière, tout y retourne dans les deux cas.",
+      "sumPaused": "Exécutions en pause mises de côté",
+      "sumKeep": "Une exécution arrêtée conserve ses tâches terminées",
+      "yes": "Oui"
+    },
+    "negotiationConfig": {
+      "title": "Limites de négociation personnalisées",
+      "custom": "Dans une négociation, chaque concession est inscrite dans un registre que les tours suivants lisent. Ces limites bornent ce qui est écrit et lu ; les entrées les plus anciennes sont conservées et ce qui ne tient plus est compté.",
+      "defaults": "Le registre a toujours des limites. Sans les vôtres : {{perMove}} concessions par tour, {{ledger}} au total, et les {{rendered}} plus récentes montrées à chaque tour.",
+      "perMove": "Concessions qu'un tour peut inscrire",
+      "ledger": "Concessions conservées au total",
+      "rendered": "Concessions récentes lues à chaque tour",
+      "def": "(par défaut {{n}}, {{max}} au plus)",
+      "atLeast": "Au moins 1, ou laissez vide pour la valeur par défaut.",
+      "atMost": "{{max}} au plus.",
+      "summary": "Limites de négociation",
+      "summaryValue": "{{perMove}}/tour, {{ledger}} au total, {{rendered}} lues par tour"
+    },
+    "groupTargets": {
+      "incomplete": "Toutes les équipes ne sont pas listées. Saisissez l’identifiant d’une équipe manquante.",
+      "choose": "Choisir une équipe…",
+      "team": "Équipe",
+      "title": "Lancer la discussion d'une autre équipe",
+      "hint": "Les membres peuvent transmettre une question à l'une de ces équipes. Elle en discute sur son propre budget et renvoie sa réponse.",
+      "needs": "Chaque agent membre doit aussi avoir ses outils intégrés activés, dont delegate_to_group, et la personne de la conversation doit avoir le droit d'utiliser l'autre équipe.",
+      "off": "Sans effet pour l'instant : activez d'abord les agents dynamiques et la délégation dans « Modifier le nom, les membres et les paramètres ».",
+      "none": "Aucune équipe indiquée : les membres ne peuvent pas lancer la discussion d'une autre équipe.",
+      "label": "Équipes que les membres peuvent lancer",
+      "add": "Ajouter une équipe…",
+      "noMore": "Aucune autre équipe à ajouter",
+      "remove": "Retirer {{name}}",
+      "unknown": "Absente des équipes que vous pouvez voir",
+      "self": "C'est l'équipe elle-même : ses membres ne peuvent pas la lancer depuis sa propre discussion.",
+      "loading": "Chargement des équipes…",
+      "error": "La liste des équipes n'a pas pu être chargée.",
+      "forbidden": "Vous n'avez pas le droit de lister les équipes ; aucune ne peut être ajoutée ici.",
+      "limit": "{{max}} équipes au maximum.",
+      "wait": "Les membres attendent l'autre équipe jusqu'à {{wait}} secondes, mais leur propre tour se termine après {{turn}} secondes. Réglez le délai de délégation en dessous du délai de tour, sinon la réponse arrive trop tard.",
+      "summary": "Peut lancer des équipes"
+    },
     "attachmentConfig": {
       "title": "Les membres peuvent partager des fichiers",
       "hint": "Donne aux membres l'outil shareWithGroup, qui transmet un fichier de leur propre conversation à la discussion. Chaque agent membre doit aussi autoriser la transmission de fichiers aux délégués dans sa section Documents. Un fichier est refusé tant que le groupe compte un membre HUMAN qui n'en est pas le propriétaire.",
@@ -572,6 +632,8 @@
       "summary": "{{n}} fichiers max./discussion"
     },
     "documentSplit": {
+      "retry": "Réessayer un chapitre échoué avec un autre membre",
+      "retryHint": "Activé par défaut : le membre suivant retente une fois un chapitre échoué. Désactivé : la règle d'échec ci-dessus s'applique aussitôt.",
       "title": "Répartir un document dans l'équipe",
       "hint": "Crée une tâche par chapitre du PDF avec lequel la discussion démarre, dans l'ordre du document, sans tour de planification. S'exécute à la phase PLAN ou EXECUTE, avec exactement un PDF stocké en pièce jointe.",
       "instruction": "Consigne par chapitre",
@@ -1242,6 +1304,7 @@
     "message": "La configuration de votre équipe, y compris les prompts et clés API saisis, n'a pas encore été créée et sera perdue."
   },
   "grantRequired": {
+    "loadFailed": "La question sur la clé du coffre n'a pas pu être chargée ; le déploiement a donc été annulé. Rechargez la page et réessayez.",
     "title": "Cet agent n'a pas accès à ses clés du coffre",
     "titleRefused": "Déploiement refusé : clé du coffre non autorisée",
     "copied": "Demande copiée — envoyez-la à un administrateur",

@@ -6,6 +6,7 @@ package ai.labs.eddi.engine.memory;
 
 import ai.labs.eddi.configs.hitl.HitlTimeoutPolicy;
 import ai.labs.eddi.configs.hitl.model.ToolApprovalsConfig;
+import ai.labs.eddi.engine.memory.model.ContinuationWithdrawal;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot.ConversationStepSnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot.ResultSnapshot;
@@ -500,5 +501,16 @@ class ConversationMemoryUtilitiesHitlTest {
             emptyBatch.setHitlPendingToolCalls(new PendingToolCallBatch());
             assertSame(emptyBatch, ConversationMemoryUtilities.sanitizePendingToolCallsForApprover(emptyBatch));
         }
+    }
+
+    @Test
+    void fullReadsDoNotShowTheContinuationWithdrawal() {
+        var raw = new ConversationMemorySnapshot();
+        raw.setContinuationWithdrawal(new ContinuationWithdrawal(1, 1, List.of("decision")));
+        assertNull(ConversationMemoryUtilities.redactRawPendingToolCallsForRead(raw).getContinuationWithdrawal());
+
+        var approver = new ConversationMemorySnapshot();
+        approver.setContinuationWithdrawal(new ContinuationWithdrawal(1, 1, List.of("decision")));
+        assertNull(ConversationMemoryUtilities.sanitizePendingToolCallsForApprover(approver).getContinuationWithdrawal());
     }
 }

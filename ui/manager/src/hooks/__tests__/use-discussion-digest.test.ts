@@ -90,6 +90,7 @@ function stream(overrides: Partial<GroupStreamState> = {}): GroupStreamState {
     humanInputRequest: null,
     retroRecorded: [],
     artifactUpdates: [],
+    teamHandoffs: [],
     memberCosts: new Map(),
     stances: new Map(),
     roundStartIndex: 0,

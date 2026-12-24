@@ -502,7 +502,7 @@ class GroupHitlCoordinatorTest {
         // looked; their decision must not approve the new pause.
         var coordinator = coordinator();
         var gc = gc(GroupConversationState.AWAITING_APPROVAL);
-        gc.setSchemaVersion(GroupConversation.CURRENT_SCHEMA_VERSION);
+        gc.setSchemaVersion(GroupConversation.UNGATED_SCHEMA_VERSION);
         gc.setPausedAt(Instant.ofEpochMilli(2_000L));
         when(conversationStore.read(GC_ID)).thenReturn(gc);
         var decision = new HitlDecision();
@@ -538,7 +538,7 @@ class GroupHitlCoordinatorTest {
 
     private GroupConversation approvalPausedGc(long pausedAtMillis) {
         var gc = gc(GroupConversationState.AWAITING_APPROVAL);
-        gc.setSchemaVersion(GroupConversation.CURRENT_SCHEMA_VERSION);
+        gc.setSchemaVersion(GroupConversation.UNGATED_SCHEMA_VERSION);
         gc.setPausedAt(Instant.ofEpochMilli(pausedAtMillis));
         return gc;
     }
@@ -761,6 +761,25 @@ class GroupHitlCoordinatorTest {
         assertEquals(GroupConversationState.AWAITING_HUMAN_INPUT, gc.getState());
         verify(conversationStore, never()).updateIfState(any(), any());
         verify(conversationStore, never()).updateIfStateAndPause(any(), any(), any());
+    }
+
+    @Test
+    void discussionThatLostItsEmailGate_isRefusedOnEveryPath() throws Exception {
+        var coordinator = coordinator();
+        var lost = new GroupConversation();
+        lost.setId(GC_ID);
+        lost.setSchemaVersion(GroupConversation.EMAIL_GATE_SCHEMA_VERSION);
+        when(conversationStore.read(GC_ID)).thenReturn(lost);
+
+        lost.setState(GroupConversationState.AWAITING_APPROVAL);
+        assertThrows(IGroupConversationService.GroupEmailGateLostException.class,
+                () -> coordinator.resumeDiscussion(GC_ID, new GroupApprovalRequest(), null));
+        lost.setState(GroupConversationState.AWAITING_HUMAN_INPUT);
+        assertThrows(IGroupConversationService.GroupEmailGateLostException.class,
+                () -> coordinator.submitHumanInput(GC_ID, "h-1", "text", "h-1", null));
+        // HitlTimeoutHandler recognises the wrapped refusal by this cause.
+        var skipped = assertThrows(IllegalStateException.class, () -> coordinator.skipHumanTurnOnTimeout(GC_ID, null));
+        assertInstanceOf(IGroupConversationService.GroupEmailGateLostException.class, skipped.getCause());
     }
 
     @Test
@@ -1043,7 +1062,7 @@ class GroupHitlCoordinatorTest {
                 new SimpleMeterRegistry().counter("test.group.failure"));
 
         var gc = gc(GroupConversationState.AWAITING_APPROVAL);
-        gc.setSchemaVersion(GroupConversation.CURRENT_SCHEMA_VERSION);
+        gc.setSchemaVersion(GroupConversation.UNGATED_SCHEMA_VERSION);
         gc.setPausedAtPhaseIndex(0);
         gc.setPausedPhaseName("Phase 1");
         gc.setHitlPauseType(GroupConversation.HitlPauseType.PHASE);

@@ -609,6 +609,12 @@ export interface DynamicAgentConfig {
    * deployed agent.
    */
   allowedDelegationTargets?: string[] | null;
+  /**
+   * Ids of the groups whose discussion this group's members may start
+   * (`delegate_to_group`). Empty/absent means NONE, and the tool is not offered —
+   * the opposite of {@link allowedDelegationTargets}. At most 50, no blank ids.
+   */
+  allowedGroupTargets?: string[] | null;
   allowedProviders: string[];
   allowedModels: Record<string, string[]>;
   inheritParentModel: boolean;
@@ -957,6 +963,34 @@ export interface Concession {
 export interface NegotiationState {
   proposals: Proposal[];
   concessions: Concession[];
+  /** Concessions the full ledger did not record (`negotiationConfig.maxLedgerConcessions`). Absent on older backends. */
+  droppedConcessions?: number;
+}
+
+/** One handoff of this discussion to another team's backlog (`HandoffRunState.FiledHandoff`), refused ones included. */
+export interface FiledHandoff {
+  handoffId?: string | null;
+  targetAlias?: string | null;
+  targetGroupId?: string | null;
+  /** The backend's `HandoffResult.Outcome` name, e.g. `FILED`, `QUEUED_FOR_REVIEW`, `NOT_ACCEPTED`. */
+  outcome: string;
+  subject?: string | null;
+}
+
+/** Payload of `team_handoff`: a {@link FiledHandoff} the moment it happens. */
+export interface TeamHandoffPayload extends FiledHandoff {
+  /** `AUTO` / `REVIEW`; `null` when the attempt ended before the target's rule was known. */
+  mode?: string | null;
+  /** `TOOL`: a member asked for it. `DECISION`: an `onDecision` rule filed it. */
+  trigger?: string | null;
+}
+
+/** One file (or pages of it) a member shared with the discussion (`shareWithGroup`). The backend sends no file name. */
+export interface MemberShare {
+  selector?: { storageRef?: string | null; pages?: string | null; unit?: string | null; split?: string | null } | null;
+  sharedByConversationId?: string | null;
+  /** Member conversations that have it, the sharer's own included. */
+  deliveredTo?: string[] | null;
 }
 
 /**
@@ -1169,6 +1203,15 @@ export interface GroupConversation {
   /** Open/superseded proposals and the concession ledger for a NEGOTIATION-style discussion (I11). `null` until the first PROPOSAL/BARGAIN phase produces state. */
   negotiation?: NegotiationState | null;
   /**
+   * A member of another team started this discussion with `delegate_to_group`.
+   * The backend does not say which team.
+   */
+  delegated?: boolean;
+  /** Handoffs to other teams; `filed` keeps the newest 50. `null` until something needs it. */
+  handoffState?: { filed?: FiledHandoff[] | null } | null;
+  /** Files members shared with the discussion, in order. */
+  memberShares?: MemberShare[] | null;
+  /**
    * A facilitator-diverged phase list (I12) — present once a facilitator move
    * (EXTEND_PHASE, CALL_VOTE) has altered the plan away from the config's own
    * `phases`. `null`/absent = the config's phases are still authoritative.
@@ -1229,8 +1272,8 @@ export const MAX_GROUP_ATTACHMENTS = 50;
  * as base64 (which inflates by a third) and then serialized into a single JSON
  * body: the tab dies long before the server gets a chance to reject it.
  *
- * Necessarily larger than {@link MAX_ATTACHMENT_BYTES}, or a single legal file
- * could not be attached. 32 MiB (~43 MiB encoded) leaves room for one maximal
+ * Independent of the per-file limit the server reports: with a larger one, this
+ * total still holds. 32 MiB (~43 MiB encoded) leaves room for one maximal
  * file plus several ordinary ones, and stays under the body limit a default
  * reverse proxy imposes.
  */
@@ -1283,6 +1326,7 @@ export type GroupSSEEventType =
   // A member created or updated a shared artifact (I17). NOT terminal. Carries
   // metadata only, never content.
   | "artifact_updated"
+  | "team_handoff"
   // A cost attribution landed in the discussion ledger. NOT terminal — fires
   // after every attribution, including system spend (the I9 window summarizer
   // and the stance summarizer), whose key names no member.

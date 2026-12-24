@@ -53,6 +53,7 @@ import {
   type StaticAuth,
 } from "@eddi/app-kit/lib/api/connections";
 import { getConnectionCurrentVersion } from "@eddi/app-kit/lib/api/connections";
+import { ChangeHistoryPanel } from "@/components/changes/change-history-panel";
 import { useResolvedVersion } from "@/hooks/use-resolved-version";
 import {
   bindingFor,
@@ -966,6 +967,14 @@ export function ConnectionDetailPage() {
       </section>
       )}
       </fieldset>
+
+      <ChangeHistoryPanel
+        key={`history-${id}`}
+        collection={{ store: "connectionstore", plural: "connections" }}
+        resourceId={id!}
+        currentVersion={version}
+        latestVersion={version}
+      />
 
       {/* Raw */}
       <section className="overflow-hidden rounded-xl border border-border/50">

@@ -10,6 +10,11 @@ vi.mock("@eddi/app-kit/hooks/use-agents", () => ({
   useAgentDescriptors: () => ({ data: [] }),
   groupAgentsByName: () => [],
 }));
+// The team list is refused here, so a target is typed by id; choosing one by
+// name is covered in group-target-picker.test.tsx.
+vi.mock("@eddi/app-kit/hooks/use-group-options", () => ({
+  useGroupOptions: () => ({ data: undefined, isLoading: false, isError: true, error: null, refetch: vi.fn() }),
+}));
 
 import { GroupAdvancedEditor } from "@eddi/app-kit/components/groups/group-advanced-editor";
 import type { AgentGroupConfiguration } from "@eddi/app-kit/lib/api/groups";
