@@ -5,6 +5,7 @@ import { PageLoader } from "@eddi/app-kit/components/layout/page-loader";
 import { ErrorBoundary } from "@eddi/app-kit/components/ui/error-boundary";
 import { CommandPalette } from "@/components/shared/command-palette";
 import { NavigationGuardDialog } from "@eddi/app-kit/components/shared/navigation-guard-dialog";
+import { ChangeNotePrompt } from "@eddi/app-kit/components/shared/change-note-prompt";
 import { LandingPage } from "@/pages/landing-page";
 import { NotFoundPage } from "@eddi/app-kit/pages/not-found";
 import { lazyPage } from "@eddi/app-kit/lib/lazy-page";
@@ -200,6 +201,7 @@ export function App() {
       </Suspense>
       <CommandPalette />
       <NavigationGuardDialog />
+      <ChangeNotePrompt client="manager" />
     </ErrorBoundary>
   );
 }

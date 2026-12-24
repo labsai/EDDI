@@ -37,6 +37,19 @@
     "signedIn": "로그인됨",
     "initFailedBodyWorkforce": "Workforce에서 로그인을 완료하지 못했습니다. 로그인 서비스에 연결할 수 없거나 세션이 거부되었을 수 있습니다."
   },
+  "changeNote": {
+    "labelOptional": "이 변경의 사유(선택 사항)",
+    "labelRequired": "이 변경의 사유(필수)",
+    "placeholder": "예: 지원 봇의 온도 낮추기",
+    "hint": "이름과 함께 변경 기록에 보관됩니다. 비밀번호나 키를 입력하지 마세요.",
+    "missing": "저장하기 전에 변경 사유를 입력하세요.",
+    "tooLong": "사유는 최대 {{max}}자까지 입력할 수 있습니다.",
+    "cancelled": "이 변경은 적용되지 않았습니다. 이 배포 환경은 모든 변경에 사유를 요구합니다.",
+    "promptTitle": "왜 이 변경을 하시나요?",
+    "promptText": "이 배포 환경은 모든 구성 변경에 사유를 기록합니다.",
+    "promptConfirm": "계속",
+    "refusedCredential": "이 사유에 비밀번호나 키가 포함된 것 같습니다. 이를 빼고 변경 내용을 설명하세요."
+  },
   "nav": {
     "modeManager": "매니저",
     "modeWorkforce": "워크포스",
@@ -1265,6 +1278,7 @@
     "message": "입력한 프롬프트와 API 키를 포함한 팀 설정이 아직 만들어지지 않았으며 사라집니다."
   },
   "grantRequired": {
+    "loadFailed": "볼트 키 확인 창을 불러올 수 없어 배포가 취소되었습니다. 페이지를 새로 고침한 후 다시 시도하세요.",
     "title": "이 에이전트에는 볼트 키 사용 권한이 없습니다",
     "titleRefused": "배포 거부됨: 볼트 키 권한 없음",
     "copied": "요청을 복사했습니다 — 관리자에게 보내세요",

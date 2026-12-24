@@ -53,6 +53,8 @@ export interface RagConfig {
    * except through the explicit "move to its own store" action.
    */
   storeNamespace?: string;
+  /** `OWNER`: only its owner gets answers from it. Fixed at creation. */
+  audience?: string;
   chunkStrategy?: string;
   chunkSize?: number;
   chunkOverlap?: number;
@@ -777,16 +779,16 @@ function IngestionPanel({
           documentName: name,
         });
         if (replace) params.set("replace", "true");
-        const response = await fetch(
-          `${api.getBaseUrl()}/ragstore/rags/${seg(kbId)}/ingest?${params.toString()}`,
-          {
-            method: "POST",
-            headers: {
-              "Content-Type": "text/plain",
-              ...api.getAuthHeader(),
-            },
-            body: content,
-          },
+        // Writes the knowledge base, so a deployment may ask for a reason first.
+        const response = await api.withChangeNote(
+          (noteHeaders) =>
+            // Renews the token: the retry waited on a person typing a reason.
+            api.authorizedFetch(`${api.getBaseUrl()}/ragstore/rags/${seg(kbId)}/ingest?${params.toString()}`, {
+              method: "POST",
+              headers: { "Content-Type": "text/plain", ...noteHeaders },
+              body: content,
+            }),
+          async (r) => (r.status === 400 ? r.clone().text().catch(() => null) : null),
         );
 
         if (!response.ok) {
@@ -1202,6 +1204,14 @@ export function RagEditor({
             <p className="mt-0.5 text-[10px] text-muted-foreground">
               {t("ragEditor.kbNameHint", "Used to reference this KB from LLM tasks")}
             </p>
+            {data.audience === "OWNER" && (
+              <p className="mt-1 text-xs text-foreground/80" data-testid="rag-owner-only">
+                {t(
+                  "ragEditor.ownerOnly",
+                  "Personal: only its owner gets answers from it, and never in a group conversation.",
+                )}
+              </p>
+            )}
           </div>
         </div>
       </Section>
@@ -1648,6 +1658,7 @@ export function RagEditor({
           version={version}
           readOnly={readOnly}
           hasUnsavedChanges={isDirty}
+          ownerOnly={data.audience === "OWNER"}
           knowledgeBase={{
             multimodal: data.multimodal,
             embeddingProvider: data.embeddingProvider,

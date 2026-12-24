@@ -6,6 +6,7 @@ import { MemoryRouter, Route, Routes, useNavigate, type NavigateFunction } from 
 import { http, HttpResponse } from "msw";
 import { ThemeProvider } from "@eddi/ui";
 import { AgentDetailPage } from "@/pages/agent-detail";
+import { ChangeNotePrompt } from "@eddi/app-kit/components/shared/change-note-prompt";
 import type { Agent } from "@eddi/app-kit/lib/api/agents";
 import { server } from "@eddi/app-kit/test/mocks/server";
 
@@ -89,7 +90,7 @@ function NavigateProbe() {
   return null;
 }
 
-function renderPage() {
+function renderPage(alongside?: React.ReactNode) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
@@ -99,6 +100,7 @@ function renderPage() {
       <QueryClientProvider client={queryClient}>
         <ThemeProvider defaultTheme="light" storageKey="eddi-theme-test-version-conflict">
           <NavigateProbe />
+          {alongside}
           <Routes>
             <Route path="/manage/agentview/:id" element={<AgentDetailPage />} />
           </Routes>
@@ -376,6 +378,97 @@ describe("Agent detail — a save that conflicts", () => {
 
     await waitFor(() => expect(screen.queryByTestId("delete-agent-open-conversations")).toBeNull());
     expect(deletes).toEqual([false]);
+  });
+});
+
+/** The reason for a change and a save that is refused: neither may cost the other. */
+describe("Agent detail — a conflicting save with a reason", () => {
+  /** The change headers of every PUT, in order, refused ones included. */
+  let sent: { note: string | null; changeset: string | null }[];
+
+  beforeEach(() => {
+    sent = [];
+    server.use(
+      http.get("*/workspaces", () =>
+        HttpResponse.json({
+          enabled: false,
+          spaces: [],
+          seesEverything: true,
+          changeNotes: { mode: "required", maxLength: 280 },
+        }),
+      ),
+      // Records, then falls through to the handler that writes or refuses.
+      http.put("*/agentstore/agents/:id", ({ request }) => {
+        sent.push({
+          note: request.headers.get("X-EDDI-Change-Note"),
+          changeset: request.headers.get("X-EDDI-Changeset"),
+        });
+      }),
+    );
+  });
+
+  async function refusedSave(theirs: Agent) {
+    docs[1] = { workflows: [], hitlConfig: { timeoutPolicy: "WAIT_INDEFINITELY", review: { allowAnswerEdits: false } } };
+    const user = userEvent.setup();
+    renderPage(<ChangeNotePrompt client="manager" />);
+    await waitFor(() => expect(screen.getByTestId("version-badge")).toHaveTextContent("v1"));
+    await user.click(screen.getByTestId("hitl-review-allow-edits"));
+    await user.type(await screen.findByTestId("change-note-input"), "allow edits");
+
+    current = 2;
+    docs[2] = theirs;
+    await user.click(screen.getByTestId("save-btn"));
+    await waitFor(() => expect(toast.error).toHaveBeenCalled());
+    await waitFor(() => expect(screen.getByTestId("version-picker")).toHaveValue("2"));
+    return user;
+  }
+
+  it("keeps the reason and the edit after a 409, sends the reason once with the retry, then clears it", async () => {
+    const user = await refusedSave({
+      workflows: [],
+      description: "edited elsewhere",
+      hitlConfig: { timeoutPolicy: "WAIT_INDEFINITELY", review: { allowAnswerEdits: false } },
+    });
+
+    expect(screen.getByTestId("change-note-input")).toHaveValue("allow edits");
+    expect(screen.getByTestId("hitl-review-allow-edits")).toBeChecked();
+    expect(screen.getByTestId("dirty-indicator")).toBeInTheDocument();
+    expect(sent).toHaveLength(1);
+
+    await user.click(screen.getByTestId("save-btn"));
+    await waitFor(() => expect(current).toBe(3));
+    expect(puts).toEqual([1, 2]);
+    // One header each (a second copy would read "a, a"), and a changeset per save.
+    expect(sent.map((s) => s.note)).toEqual(["allow%20edits", "allow%20edits"]);
+    expect(sent[1]!.changeset).not.toBe(sent[0]!.changeset);
+    expect(screen.queryByTestId("change-note-prompt")).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByTestId("dirty-indicator")).not.toBeInTheDocument());
+
+    await user.click(screen.getByTestId("hitl-review-allow-edits"));
+    expect(screen.getByTestId("change-note-input")).toHaveValue("");
+  });
+
+  it("sends nothing and opens no dialog while a conflict is open, and keeps the reason", async () => {
+    const user = await refusedSave({
+      workflows: [],
+      hitlConfig: {
+        timeoutPolicy: "WAIT_INDEFINITELY",
+        review: { allowAnswerEdits: false, approvalCategory: "a.b" },
+      },
+    });
+    expect(screen.getByTestId("merge-conflict-review")).toBeInTheDocument();
+
+    await user.click(screen.getByTestId("save-btn"));
+    await user.keyboard("{Control>}s{/Control}");
+    await act(() => new Promise((r) => setTimeout(r, 50)));
+    expect(puts).toEqual([1]);
+    expect(screen.queryByTestId("change-note-prompt")).not.toBeInTheDocument();
+    expect(screen.getByTestId("change-note-input")).toHaveValue("allow edits");
+
+    await user.click(screen.getByTestId("merge-keep-mine-review"));
+    await user.click(screen.getByTestId("save-btn"));
+    await waitFor(() => expect(current).toBe(3));
+    expect(sent.map((s) => s.note)).toEqual(["allow%20edits", "allow%20edits"]);
   });
 });
 

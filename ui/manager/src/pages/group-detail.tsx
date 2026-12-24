@@ -26,6 +26,7 @@ import {
 } from "@eddi/app-kit/hooks/use-group-discussion-stream";
 import { useCancelGroupDiscussion, useSubmitHumanInput } from "@eddi/app-kit/hooks/use-hitl";
 import { useUnsavedChangesGuard } from "@eddi/app-kit/hooks/use-unsaved-changes-guard";
+import { ChangeHistoryPanel } from "@/components/changes/change-history-panel";
 import { DiscussionTranscript } from "@/components/groups/discussion-transcript";
 import { DiscussionPanel } from "@eddi/app-kit/components/groups/overview/discussion-panel";
 import { DiscussionInsights } from "@eddi/conversation/team";
@@ -1324,6 +1325,14 @@ export function GroupDetailPage() {
               onEditingChange={setConfigEditing}
               className="flex-1 min-h-0"
             />
+            <ChangeHistoryPanel
+              key={`history-${groupId}`}
+              collection={{ store: "groupstore", plural: "groups" }}
+              resourceId={groupId ?? ""}
+              currentVersion={version}
+              latestVersion={version}
+              className="max-h-[50%] shrink-0 overflow-y-auto rounded-none border-x-0 border-b-0 shadow-none"
+            />
           </div>
         )}
       </div>
@@ -1344,6 +1353,14 @@ export function GroupDetailPage() {
             groupVersion={version}
             onVersionChange={setVersion}
             onEditingChange={setConfigEditing}
+          />
+          <ChangeHistoryPanel
+            key={`history-${groupId}`}
+            collection={{ store: "groupstore", plural: "groups" }}
+            resourceId={groupId ?? ""}
+            currentVersion={version}
+            latestVersion={version}
+            className="rounded-none border-x-0 border-b-0 shadow-none"
           />
         </div>
       </AccessibleDialog>

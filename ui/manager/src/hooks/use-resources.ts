@@ -15,6 +15,7 @@ import {
   cascadeSaveResource,
   type CascadeContext,
 } from "@eddi/app-kit/lib/api/cascade-save";
+import type { ChangeInfo } from "@eddi/app-kit/lib/api/change-note";
 
 
 function resourceKeys(slug: string) {
@@ -190,6 +191,7 @@ export function useCascadeSave(slug: string) {
       context,
       skipResourceSave,
       compatible,
+      change,
     }: {
       id: string;
       version: number;
@@ -198,12 +200,15 @@ export function useCascadeSave(slug: string) {
       skipResourceSave?: boolean;
       /** The agent version the cascade writes is compatible — see `CascadeOptions`. */
       compatible?: boolean;
+      /** The reason and changeset of this save — see `CascadeOptions`. */
+      change?: ChangeInfo;
     }) => {
       if (!rt)
         return Promise.reject(new Error(`Unknown resource type: ${slug}`));
       return cascadeSaveResource(rt, id, version, body, context, {
         skipResourceSave,
         ...(compatible ? { compatible: true } : {}),
+        ...(change ? { change } : {}),
       });
     },
     onSuccess: (result, { id, body, skipResourceSave }) => {

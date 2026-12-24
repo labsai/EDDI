@@ -1238,7 +1238,51 @@
     "switchToLatest": "Switch to latest",
     "mcpServerUrlHint": "The MCP server's address, starting with http:// or https://. An MCP configuration cannot be created without it.",
     "oldVersionReadOnly": "An older version cannot be changed: switch to the latest to edit.",
-    "newerVersionWhileEditing": "A newer version was saved meanwhile, so these edits cannot be saved over it: discard them to switch to the latest."
+    "newerVersionWhileEditing": "A newer version was saved meanwhile, so these edits cannot be saved over it: discard them to switch to the latest.",
+    "ragOwnerOnly": "Only I can get answers from it",
+    "ragOwnerOnlyHint": "Needed to read your own OneDrive. This cannot be changed later."
+  },
+  "changeHistory": {
+    "title": "Change history",
+    "subtitle": "Who changed this, when and why",
+    "forbidden": "You do not have access to the change history.",
+    "unavailable": "This {{productName}} server does not offer a change history.",
+    "loadError": "The change history could not be loaded.",
+    "empty": "No changes recorded. {{productName}} records changes since server version 6.8; versions written before that have no entry.",
+    "redacted": "Reasons and details are shown to people who can edit this.",
+    "showOlder": "Show older changes",
+    "startsLate": "Versions before v{{version}} have no entry: they were written before {{productName}} recorded changes.",
+    "openVersion": "Open version {{version}}",
+    "shown": "Shown now",
+    "noReason": "No reason given",
+    "client": "Made with: {{client}}",
+    "restoredFrom": "Restores v{{version}}",
+    "compatible": "Marked compatible with existing conversations",
+    "actor": {
+      "system": "{{productName}} itself",
+      "anonymous": "Anonymous (sign-in was off)",
+      "unknown": "Unknown person"
+    },
+    "kind": {
+      "CREATE": "Created",
+      "UPDATE": "Changed",
+      "DELETE": "Deleted",
+      "DELETE_PERMANENT": "Permanently deleted",
+      "RENAME": "Renamed",
+      "SHARING": "Sharing changed",
+      "IMPORT": "Imported",
+      "SYNC": "Synced",
+      "ROLLBACK": "Undone"
+    },
+    "origin": {
+      "API": "API",
+      "MCP": "MCP tool",
+      "CASCADE": "Agent cascade",
+      "IMPORT": "Import",
+      "SYNC": "Sync",
+      "AGENT": "Agent",
+      "SYSTEM": "System"
+    }
   },
   "editor": {
     "compare": "Compare",
@@ -2564,6 +2608,23 @@
     "keyExists": "A variable named \"{{key}}\" already exists. Edit it from the list instead."
   },
   "audit": {
+    "checkpoints": {
+      "title": "Signed checkpoints",
+      "on": "On",
+      "off": "Off",
+      "loadError": "The checkpoint status could not be loaded.",
+      "offHint": "No new checkpoints are written. With them, anyone holding the public key can check that the ledger entries a checkpoint covers were not removed or replaced. This does not prove what an entry says, and deleting the newest checkpoints is only noticed if you keep a copy of them outside this deployment. An operator switches them on with {{property}}.",
+      "latest": "Newest checkpoint: #{{number}}, {{time}}. Entries covered: {{entries}}.",
+      "none": "No checkpoint has been written yet.",
+      "interval": "Interval: {{interval}}. A checkpoint is written when there are new entries.",
+      "notPublished": "Not published: the checkpoints exist only in this deployment's database, so deleting the newest ones would go unnoticed.",
+      "sinkProblem": "Publishing failed on {{time}}: {{problem}}",
+      "sinkNothing": "Nothing delivered yet",
+      "sinkBehind": "Delivered up to #{{number}}; the newest is #{{newest}}",
+      "sinkOk": "Working. #{{number}} delivered {{time}}",
+      "sinkLog": "Log",
+      "sinkWebhook": "Webhook"
+    },
     "title": "Audit Trail",
     "description": "Browse the immutable audit ledger for compliance and debugging.",
     "byConversation": "By Conversation",
@@ -3006,7 +3067,8 @@
         "more": "Show more folders",
         "expand": "Show the subfolders of {{folder}}",
         "included": "Read",
-        "isExcluded": "Left out"
+        "isExcluded": "Left out",
+        "pathHint": "A path is read from the root, one folder name per level. A left-out folder's whole subtree is skipped, even inside a folder to read."
       },
       "driveFormats": "Formats",
       "driveFormatsHint": "Comma separated. Empty reads all of: {{formats}}",
@@ -3093,7 +3155,10 @@
       "resetCursorDone": "The next run lists the library again. A file deleted meanwhile is removed only once a run has listed the whole library in one go and the file has been missing for the configured number of runs.",
       "resetCursorTitle": "List the whole library on the next run?",
       "resetCursorDescription": "Runs normally read only what changed. Use this when the change feed may have missed something: the next run reads every file again and re-embeds only what changed. A deleted file is removed only once a run has listed the whole library in one go (a run stopped by its file limit has not) and the file has been missing for the configured number of runs.",
-      "resetCursorConfirm": "Reset"
+      "resetCursorConfirm": "Reset",
+      "ownDrive": "My OneDrive",
+      "ownDriveHint": "Read your own OneDrive instead of a SharePoint library",
+      "ownDriveConnectionHint": "A per-user connection with Files.Read that you have linked your account to"
     },
     "media": {
       "title": "Media",
@@ -3319,7 +3384,8 @@
     "reembedProvider": "the embedding provider",
     "reembedModel": "the embedding model",
     "reembedDimension": "the vector dimension",
-    "reembedChunking": "the chunk settings"
+    "reembedChunking": "the chunk settings",
+    "ownerOnly": "Personal: only its owner gets answers from it, and never in a group conversation."
   },
   "onboarding": {
     "welcome": {

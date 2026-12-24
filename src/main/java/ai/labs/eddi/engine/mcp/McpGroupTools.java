@@ -724,6 +724,8 @@ public class McpGroupTools {
             return bounded(jsonSerialization.serialize(gc), MAX_RESULT_CHARS, GROUP_RESULT_HINT, "transcript");
         } catch (ForbiddenException e) {
             return accessDenied("followup_with_member", groupConversationId);
+        } catch (IGroupConversationService.GroupEmailGateLostException e) {
+            return errorJson(IGroupConversationService.GroupEmailGateLostException.MESSAGE, "EMAIL_GATE_LOST", null);
         } catch (Exception e) {
             // Curated payload — never echo the raw exception text to MCP callers
             // (info exposure). Full detail (with stack trace) goes to the server log.
@@ -774,6 +776,8 @@ public class McpGroupTools {
                     LogSanitizer.sanitize(e.getMessage()));
             return errorJson(e.callerMessage(), "CONFLICT",
                     e.getGroupConversationId() == null ? null : Map.of("groupConversationId", e.getGroupConversationId()));
+        } catch (IGroupConversationService.GroupEmailGateLostException e) {
+            return errorJson(IGroupConversationService.GroupEmailGateLostException.MESSAGE, "EMAIL_GATE_LOST", null);
         } catch (Exception e) {
             LOGGER.error("continue_group_discussion failed", e);
             return errorJson("Failed to continue group discussion", "INTERNAL", null);

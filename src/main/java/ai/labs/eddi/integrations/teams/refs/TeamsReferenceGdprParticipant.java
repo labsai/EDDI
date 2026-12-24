@@ -15,7 +15,7 @@ import java.util.List;
  * Erases and exports the Teams conversation references that name a user (their
  * personal chats with a bot). Only {@code teams:…} user ids have any.
  *
- * @since 6.7.0
+ * @since 6.8.0
  */
 @ApplicationScoped
 public class TeamsReferenceGdprParticipant implements IGdprParticipant {

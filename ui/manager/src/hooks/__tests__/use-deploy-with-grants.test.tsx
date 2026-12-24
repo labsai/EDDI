@@ -6,7 +6,7 @@ import { render } from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import { createTestQueryClient, renderWithProviders, userEvent } from "@eddi/app-kit/test/test-utils";
-import { GrantRequiredDialogHost } from "@eddi/app-kit/components/secrets/grant-required-dialog";
+import { GrantRequiredDialogHost } from "@eddi/app-kit/components/secrets/grant-required-host";
 import { server } from "@eddi/app-kit/test/mocks/server";
 import { useDeployWithGrants, type DeployWithGrantsOutcome } from "@eddi/app-kit/hooks/use-deploy-with-grants";
 import { AuthContext, GUEST_CONTEXT } from "@eddi/app-kit/components/auth/auth-context";

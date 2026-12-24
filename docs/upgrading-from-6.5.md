@@ -803,6 +803,18 @@ does not support.
   supported: an older binary has no check, and on
   MongoDB it would read every organization's data without org filters.
 
+### Personal knowledge bases and SharePoint folder scopes need every node on 6.8
+
+A 6.7 (or earlier) server does not know a knowledge base's `audience` or `owner`, nor the `folders` and
+`excludeFolders` of a SharePoint source, and it ignores fields it does not know instead of refusing them. On a
+shared database it therefore retrieves from a personal knowledge base **for anybody** who talks to an agent bound
+to it, and applies no folder scope. Saving such a configuration through an older server may also drop these
+fields.
+
+- Create knowledge bases with `audience: "OWNER"`, and add folder scopes, only once **every** server runs 6.8.
+- **Before a rollback**, delete them or unbind them from every workflow, and purge the sources with a folder scope
+  if what lies outside it must not be answered.
+
 ### Export again: backups made with 6.7.1 or earlier can carry `${vault:REDACTED}`
 
 The export's secret scrubber in 6.7.1 and earlier mistook some ordinary values for keys and wrote
