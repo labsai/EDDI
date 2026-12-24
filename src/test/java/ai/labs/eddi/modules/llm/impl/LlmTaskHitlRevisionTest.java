@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.llm.impl;
 
+import ai.labs.eddi.engine.documents.library.team.TeamGrantPruner;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.hitl.HitlRejectionAction;
 import ai.labs.eddi.configs.variables.GlobalVariableResolver;
@@ -171,6 +172,18 @@ class LlmTaskHitlRevisionTest {
     private List<Object> outputList() {
         Object list = memory.getCurrentStep().getConversationOutput().get(MemoryKeys.OUTPUT_PREFIX);
         return list instanceof List<?> l ? (List<Object>) l : List.of();
+    }
+
+    @Test
+    @DisplayName("a revision reads nothing when the team grants cannot be checked: the rejection applies as before")
+    void revisionStopsWhenGrantsCannotBeChecked() throws Exception {
+        llmTask.teamGrantPruner = mock(TeamGrantPruner.class);
+        when(llmTask.teamGrantPruner.beforeTurn(memory.getConversationId(), "user-1")).thenReturn(false);
+        modelAnswers("revised");
+
+        assertFalse(llmTask.reviseAnswer(memory, config(false), new HitlRevisionRequest(candidate("the draft", false, 0), NOTE, 1)));
+
+        verifyNoInteractions(chatModel, chatModelRegistry);
     }
 
     @Nested

@@ -40,6 +40,8 @@ public final class RecordingEmbeddingStore implements EmbeddingStore<TextSegment
 
     private final List<TextSegment> segments = new ArrayList<>();
     private final List<Filter> removeFilters = new ArrayList<>();
+    /** Runs inside {@code removeAll(Filter)}, before anything is removed. */
+    Runnable beforeRemoval;
     private boolean removalSupported = true;
     private boolean removalFails;
     private boolean removalRefused;
@@ -105,6 +107,25 @@ public final class RecordingEmbeddingStore implements EmbeddingStore<TextSegment
      */
     public RecordingEmbeddingStore failAfterNextMetadataUpdate() {
         this.failAfterNextMetadataUpdate = true;
+        return this;
+    }
+
+    private Runnable beforeNextRemoval;
+
+    /**
+     * Runs {@code action} once the next removal has been sent and before it takes
+     * effect, as when the store answers slowly and somebody else goes on meanwhile.
+     */
+    public RecordingEmbeddingStore beforeNextRemoval(Runnable action) {
+        this.beforeNextRemoval = action;
+        return this;
+    }
+
+    private Runnable beforeNextAdd;
+
+    /** Runs {@code action} before the next document's chunks reach the store. */
+    public RecordingEmbeddingStore beforeNextAdd(Runnable action) {
+        this.beforeNextAdd = action;
         return this;
     }
 
@@ -224,6 +245,11 @@ public final class RecordingEmbeddingStore implements EmbeddingStore<TextSegment
 
     @Override
     public List<String> addAll(List<Embedding> embeddings, List<TextSegment> textSegments) {
+        if (beforeNextAdd != null) {
+            Runnable action = beforeNextAdd;
+            beforeNextAdd = null;
+            action.run();
+        }
         segments.addAll(textSegments);
         if (afterNextAdd != null) {
             Runnable action = afterNextAdd;
@@ -235,6 +261,11 @@ public final class RecordingEmbeddingStore implements EmbeddingStore<TextSegment
 
     @Override
     public void removeAll(Filter filter) {
+        if (beforeNextRemoval != null) {
+            Runnable action = beforeNextRemoval;
+            beforeNextRemoval = null;
+            action.run();
+        }
         if (!removalSupported) {
             throw new UnsupportedFeatureException("Not supported yet.");
         }
@@ -249,6 +280,9 @@ public final class RecordingEmbeddingStore implements EmbeddingStore<TextSegment
             throw new IllegalStateException("vector store is unwell");
         }
         removeFilters.add(filter);
+        if (beforeRemoval != null) {
+            beforeRemoval.run();
+        }
         // Evaluate the filter itself rather than pattern-matching one shape of it.
         // Matching only IsEqualTo made every compound filter a silent no-op here,
         // while the real stores honoured it — so the double disagreed with

@@ -22,6 +22,7 @@ import com.github.benmanes.caffeine.cache.Caffeine;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
@@ -505,6 +506,78 @@ public class ConnectionResolver {
             return accessToken;
         } catch (ConnectionException e) {
             record(connection, e.getReason().name().toLowerCase(Locale.ROOT), sample);
+            throw e;
+        }
+    }
+
+    /**
+     * Where {@link #resolveForIngestion} learns whose account a source reads.
+     * Without it every such request refuses.
+     */
+    @Inject
+    Instance<PersonalSourceLookup> personalSources;
+
+    /**
+     * The delegated credential of the person who owns an ingestion source, for a
+     * background run that reads their own account.
+     * <p>
+     * The only way a {@link Binding#PER_USER} grant is used without its owner being
+     * present, so the caller names the source and not the person: the owner is read
+     * from the saved knowledge base on every request. A thread that runs a
+     * conversation turn is refused, so no tool call can reach another user's grant
+     * by naming their source. There is no fallback: without a grant the run fails.
+     *
+     * @throws ConnectionException
+     *             when the source does not read its owner's account, the connection
+     *             is not {@code PER_USER} {@code OAUTH2_AUTHORIZATION_CODE}, or the
+     *             owner has no usable grant
+     */
+    public ResolvedCredential resolveForIngestion(String reference, URI targetUrl, IngestionSourceRef source, SecretAccess access) {
+        ConnectionReference parsed = ConnectionReference.parse(reference);
+        ConnectionConfiguration connection;
+        try {
+            connection = connectionRegistry.require(parsed);
+        } catch (ConnectionException e) {
+            countLookupFailure(e, PURPOSE_INGESTION);
+            throw e;
+        }
+        Timer.Sample sample = meterRegistry == null ? null : Timer.start(meterRegistry);
+        try {
+            if (connection.getBinding() != Binding.PER_USER || connection.getAuthType() != AuthType.OAUTH2_AUTHORIZATION_CODE) {
+                throw new ConnectionException(ConnectionException.Reason.UNSUPPORTED_PLACEMENT,
+                        "Connection '" + connection.getName() + "' is " + connection.getAuthType() + " / " + connection.getBinding()
+                                + ", not an OAUTH2_AUTHORIZATION_CODE connection bound PER_USER, so it holds no user's grant.");
+            }
+            if (resolutionPrincipalContext != null && resolutionPrincipalContext.current() != null) {
+                throw new ConnectionException(ConnectionException.Reason.NO_VERIFIED_PRINCIPAL, "Connection '" + connection.getName()
+                        + "' was asked for on behalf of an ingestion source from inside a conversation turn. Refusing.");
+            }
+            if (source == null || personalSources == null || !personalSources.isResolvable()) {
+                throw new ConnectionException(ConnectionException.Reason.NO_VERIFIED_PRINCIPAL,
+                        "Connection '" + connection.getName() + "' is PER_USER and this run names no saved source to read the owner from.");
+            }
+            PersonalSourceLookup.PersonalSource saved = personalSources.get().require(source);
+            if (!connection.getName().equals(saved.connection())) {
+                throw new ConnectionException(ConnectionException.Reason.NO_VERIFIED_PRINCIPAL, "The ingestion source is not saved with connection '"
+                        + connection.getName() + "'.");
+            }
+            if (saved.owner() == null || saved.owner().isBlank() || SERVICE_PRINCIPAL.equals(saved.owner())) {
+                throw new ConnectionException(ConnectionException.Reason.NO_VERIFIED_PRINCIPAL, "The ingestion source has no owner.");
+            }
+            if (targetUrl == null || !"https".equalsIgnoreCase(targetUrl.getScheme())) {
+                throw new ConnectionException(ConnectionException.Reason.TARGET_NOT_ALLOWED, "A user's credential is only sent over https.");
+            }
+            requireTargetAllowed(connection, targetUrl);
+            requireCredentialsGranted(connection, access);
+            String accessToken = acquireToken(connection, saved.owner(), access);
+            if (accessToken == null || accessToken.isBlank()) {
+                throw new ConnectionException(ConnectionException.Reason.GRANT_UNUSABLE,
+                        "Connection '" + connection.getName() + "' produced an empty access token.");
+            }
+            record(connection, "success", sample, PURPOSE_INGESTION);
+            return new ResolvedCredential("Authorization", "Bearer " + accessToken);
+        } catch (ConnectionException e) {
+            record(connection, e.getReason().name().toLowerCase(Locale.ROOT), sample, PURPOSE_INGESTION);
             throw e;
         }
     }
@@ -1972,14 +2045,29 @@ public class ConnectionResolver {
      * omitted.
      */
     private void countLookupFailure(ConnectionException failure) {
+        countLookupFailure(failure, PURPOSE_CALL);
+    }
+
+    private void countLookupFailure(ConnectionException failure, String purpose) {
         if (meterRegistry == null) {
             return;
         }
         meterRegistry.counter("eddi.connection.resolve.count", "authType", "unknown", "binding", "unknown", "outcome",
-                failure.getReason().name().toLowerCase(Locale.ROOT)).increment();
+                failure.getReason().name().toLowerCase(Locale.ROOT), "purpose", purpose).increment();
     }
 
+    /**
+     * Every emission carries {@code purpose}: a meter whose tag names differ
+     * between emissions is dropped by the Prometheus registry.
+     */
+    private static final String PURPOSE_CALL = "call";
+    private static final String PURPOSE_INGESTION = "ingestion";
+
     private void record(ConnectionConfiguration connection, String outcome, Timer.Sample sample) {
+        record(connection, outcome, sample, PURPOSE_CALL);
+    }
+
+    private void record(ConnectionConfiguration connection, String outcome, Timer.Sample sample, String purpose) {
         if (meterRegistry == null) {
             return;
         }
@@ -1989,7 +2077,8 @@ public class ConnectionResolver {
         // /q/metrics.
         String authType = connection.getAuthType() == null ? "unknown" : connection.getAuthType().name();
         String binding = connection.getBinding() == null ? "unknown" : connection.getBinding().name();
-        meterRegistry.counter("eddi.connection.resolve.count", "authType", authType, "binding", binding, "outcome", outcome).increment();
+        meterRegistry.counter("eddi.connection.resolve.count", "authType", authType, "binding", binding, "outcome", outcome, "purpose", purpose)
+                .increment();
         if (sample != null) {
             sample.stop(meterRegistry.timer("eddi.connection.resolve.time", "authType", authType, "binding", binding));
         }

@@ -282,6 +282,7 @@ class RestChannelIntegrationStoreEmailTest {
         assertEquals(50, q.limit());
 
         assertThrows(BadRequestException.class, () -> sut.readEmailLog(ID, "sideways", null, null, null, null, null, null, null));
+        assertThrows(BadRequestException.class, () -> sut.readEmailLog(ID, null, "unknown", null, null, null, null, null, null));
         assertThrows(BadRequestException.class, () -> sut.readEmailLog(ID, null, null, "LOST", null, null, null, null, null));
         assertThrows(BadRequestException.class, () -> sut.readEmailLog(ID, null, null, null, null, "yesterday", null, null, null));
         assertThrows(BadRequestException.class,

@@ -12,6 +12,10 @@ import { isImeComposing } from "@eddi/app-kit/lib/ime";
 import { RequestAccessPanel } from "@/components/workspaces/request-access-panel";
 import { isForbidden } from "@/lib/access";
 import { AgentTestsSection } from "@/components/agent-tests/agent-tests-section";
+import { useChangeNote } from "@/hooks/use-change-note";
+import { changeNoteProblemText } from "@eddi/app-kit/lib/change-note-state";
+import { ChangeNoteField } from "@eddi/app-kit/components/shared/change-note-field";
+import { ChangeHistoryPanel } from "@/components/changes/change-history-panel";
 import { AgentHealthPanel } from "@/components/health/agent-health-panel";
 import { useState, useEffect, useCallback, useLayoutEffect, useMemo, useId, useRef } from "react";
 import { useTranslation } from "react-i18next";
@@ -52,6 +56,7 @@ import {
 } from "lucide-react";
 import { cn, formatRelativeTime } from "@eddi/app-kit/lib/utils";
 import { accessForDetail } from "@/lib/access";
+import { OwningAgentContext } from "@/hooks/use-owning-agent";
 import { useSpaces } from "@/hooks/use-spaces";
 import { useIsAdminOrUnknown } from "@eddi/app-kit/hooks/use-auth";
 import { toast } from "sonner";
@@ -271,6 +276,7 @@ export function AgentDetailPage() {
   const deleteMutation = useDeleteAgent();
   const duplicateMutation = useDuplicateAgent();
   const updateAgentMutation = useUpdateAgent();
+  const changeNote = useChangeNote(id);
   const generateSigningKeyMutation = useGenerateAgentSigningKey();
   const revokeSigningKeyMutation = useRevokeAgentSigningKey();
   const supersedeSigningKeyMutation = useSupersedeAgentSigningKey();
@@ -485,9 +491,19 @@ export function AgentDetailPage() {
       );
       return false;
     }
+    if (!changeNote.check()) {
+      toast.error(changeNoteProblemText(t, changeNote));
+      return false;
+    }
     const sent = draft;
     try {
-      const result = await updateAgentMutation.mutateAsync({ id: id!, version: resolvedVersion, agent: sent });
+      const result = await updateAgentMutation.mutateAsync({
+        id: id!,
+        version: resolvedVersion,
+        agent: sent,
+        change: changeNote.change(),
+      });
+      changeNote.clear();
       const created = parseVersionFromLocation(result?.location);
       // Edits made while the request was in flight stay in the draft.
       setDraft((current) => (current === sent ? null : current));
@@ -522,6 +538,7 @@ export function AgentDetailPage() {
     isDirty,
     configPending,
     agent,
+    changeNote,
     updateAgentMutation,
     id,
     resolvedVersion,
@@ -568,6 +585,7 @@ export function AgentDetailPage() {
 
   function confirmDiscard() {
     setDraft(null);
+    changeNote.clear();
     setConflicts([]);
     // Section-local state (a retained unsavable draft) is not in `draft`: remount.
     setDiscardCount((n) => n + 1);
@@ -1446,7 +1464,9 @@ export function AgentDetailPage() {
       <CapabilitiesSection agent={doc} onChange={editAgent} disabled={sectionsDisabled} modified={touched("capabilities")} />
 
       {/* User Memory */}
-      <UserMemorySection key={`memory-${id}-${discardCount}`} agent={doc} onChange={editAgent} disabled={sectionsDisabled} modified={touched("enableMemoryTools", "userMemoryConfig")} onValidityChange={setMemoryInvalid} />
+      <OwningAgentContext.Provider value={id}>
+        <UserMemorySection key={`memory-${id}-${discardCount}`} agent={doc} onChange={editAgent} disabled={sectionsDisabled} modified={touched("enableMemoryTools", "userMemoryConfig")} onValidityChange={setMemoryInvalid} />
+      </OwningAgentContext.Provider>
 
       {/* Memory Policy */}
       <MemoryPolicySection agent={doc} onChange={editAgent} disabled={sectionsDisabled} modified={touched("memoryPolicy")} />
@@ -1542,6 +1562,16 @@ export function AgentDetailPage() {
       <RawConfigSection agent={doc} />
       </fieldset>
 
+      <ChangeHistoryPanel
+        key={`history-${id}`}
+        collection={{ store: "agentstore", plural: "agents" }}
+        resourceId={id!}
+        currentVersion={resolvedVersion}
+        latestVersion={latestVersion}
+        onOpenVersion={handleVersionChange}
+        openDisabled={isDirty || isSaving}
+      />
+
       <AgentHealthPanel key={`health-${id}`} agentId={id!} latestVersion={latestVersion} canEdit={access.canEdit} />
 
       {/* Golden conversations: runs the SAVED version, so it sits outside the
@@ -1594,6 +1624,9 @@ export function AgentDetailPage() {
               {isSaving ? t("editor.saving", "Saving...") : t("editor.save", "Save")}
             </button>
           </div>
+          {!readOnly && !showReviewDialog && (
+            <ChangeNoteField note={changeNote} disabled={isSaving} className="basis-full" />
+          )}
         </div>
       )}
 
@@ -1622,6 +1655,7 @@ export function AgentDetailPage() {
               source: t("agentDetail.yourChanges", "Your changes"),
             }}
           />
+          {!readOnly && <ChangeNoteField note={changeNote} disabled={isSaving} />}
           <div className="flex flex-wrap justify-end gap-2 border-t border-border pt-4">
             <button
               type="button"

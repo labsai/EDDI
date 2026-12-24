@@ -624,7 +624,10 @@ final class DriveApi {
         if (spent.isPresent()) {
             throw new SourceException(new SourceError.BudgetSpent("the source's daily Google Drive budget "
                     + "(googleDrive.maxQuotaUnitsPerDay, " + context.source().getGoogleDrive().getMaxQuotaUnitsPerDay()
-                    + " units) is spent", spent.get()));
+                    + " units) is spent" + (units == DriveQuota.DOWNLOAD_UNITS
+                            ? " but for the share kept for listing"
+                            : ""),
+                    spent.get()));
         }
     }
 

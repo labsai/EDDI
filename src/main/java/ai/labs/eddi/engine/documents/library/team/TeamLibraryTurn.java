@@ -66,9 +66,19 @@ public final class TeamLibraryTurn {
      * @param rosterUnreadable
      *            whether the roster could not be read in full; the discussion then
      *            counts as having a member outside the team, whatever the ids
+     * @param cadenceLibrarySpaceId
+     *            the team space a cadence run's creator was found to belong to when
+     *            the run was started; {@code null} for any other discussion, and
+     *            for a run whose creator belongs to none
      */
     public record GroupFacts(String starterUserId, String groupSpaceId, List<String> humanMemberIds, boolean cadenceRun,
-            boolean rosterUnreadable) {
+            boolean rosterUnreadable, String cadenceLibrarySpaceId) {
+
+        /** A discussion no cadence's creator opens a library to. */
+        public GroupFacts(String starterUserId, String groupSpaceId, List<String> humanMemberIds, boolean cadenceRun,
+                boolean rosterUnreadable) {
+            this(starterUserId, groupSpaceId, humanMemberIds, cadenceRun, rosterUnreadable, null);
+        }
 
         /** A discussion whose roster was read in full. */
         public GroupFacts(String starterUserId, String groupSpaceId, List<String> humanMemberIds, boolean cadenceRun) {
@@ -197,8 +207,15 @@ public final class TeamLibraryTurn {
                 && group.humanMemberIds().stream().anyMatch(id -> id == null || !id.equals(group.starterUserId())));
         if (group.cadenceRun()) {
             // A cadence run is started by a schedule, not by a token: only a standing
-            // team filed in the space, and membership is never consulted.
-            return Situation.tokenless(true, filed, outside);
+            // team filed in the space, and only for a creator the server knows to be in
+            // that team, since the creator owns the run's transcript. A HUMAN member
+            // is inside only when verified: the creator a cadence runs under is a stored
+            // id, not a signed-in user.
+            boolean unverified = group.humanMemberIds() != null && !group.humanMemberIds().isEmpty()
+                    && !(member && group.humanMemberIds().stream().allMatch(id -> id != null && id.equals(facts.userId())));
+            boolean creatorInTeam = group.cadenceLibrarySpaceId() != null
+                    && TeamSpace.parse(group.cadenceLibrarySpaceId()).map(s -> s.ownerKey().equals(team.ownerKey())).orElse(false);
+            return Situation.tokenless(true, creatorInTeam, filed, outside || unverified);
         }
         boolean starterIsUser = group.starterUserId() != null && group.starterUserId().equals(facts.userId());
         return Situation.groupDiscussion(facts.provenance(), starterIsUser && member, filed, outside);

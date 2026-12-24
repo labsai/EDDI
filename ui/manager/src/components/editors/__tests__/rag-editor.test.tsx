@@ -8,6 +8,8 @@ import {
   RagEditor,
   type RagConfig,
 } from "@/components/editors/rag-editor";
+import { ChangeNotePrompt } from "@eddi/app-kit/components/shared/change-note-prompt";
+import { api } from "@eddi/app-kit/lib/api-client";
 
 const emptyConfig: RagConfig = {};
 
@@ -342,6 +344,45 @@ describe("RagEditor", () => {
     );
     await openSection(user, "Document Ingestion");
     expect(screen.getByTestId("ingestion-panel")).toBeInTheDocument();
+  });
+
+  it("asks for the reason a pasted text needs, and ingests it with that reason", async () => {
+    const notes: (string | null)[] = [];
+    const tokens: (string | null)[] = [];
+    let issued = 0;
+    api.setTokenRefresher(async () => {
+      api.setAuthToken(`t${++issued}`);
+      return true;
+    });
+    server.use(
+      http.post("*/ragstore/rags/:id/ingest", ({ request }) => {
+        const note = request.headers.get("X-EDDI-Change-Note");
+        notes.push(note);
+        tokens.push(request.headers.get("Authorization"));
+        return note
+          ? HttpResponse.json({ ingestionId: "ing-1" })
+          : new HttpResponse(
+              "This deployment requires a change note: send the X-EDDI-Change-Note header (percent-encoded UTF-8, at most 280 characters)",
+              { status: 400 },
+            );
+      }),
+    );
+    const user = userEvent.setup();
+    renderWithProviders(
+      <>
+        <ChangeNotePrompt client="manager" />
+        <RagEditor data={populatedConfig} onChange={onChange} resourceId="abc123" version={1} />
+      </>,
+    );
+    await user.click(screen.getByTestId("rag-ingestion-section"));
+    await user.type(screen.getByTestId("ingest-text-input"), "handbook text");
+    await user.click(screen.getByTestId("ingest-text-btn"));
+    await user.type(await screen.findByTestId("change-note-input"), "handbook{Enter}");
+    await vi.waitFor(() => expect(notes).toEqual([null, "handbook"]));
+    // The retry waited on a person: it goes with a token renewed for it.
+    expect(tokens[1]).not.toBe(tokens[0]);
+    api.setTokenRefresher(null);
+    api.clearAuthToken();
   });
 
   it("hides ingestion panel in readOnly mode", async () => {

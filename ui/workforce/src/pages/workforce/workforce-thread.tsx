@@ -17,14 +17,12 @@ import { useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
 import {
   Paperclip,
-  X,
   ChevronLeft,
   PanelRightClose,
   PanelRightOpen,
   FileText,
   AlertTriangle,
   Loader2,
-  CheckCircle2,
   ArrowDown,
   Copy,
   Check,
@@ -59,7 +57,7 @@ import {
   type TurnFailure,
   type TurnFailureContext,
 } from "@eddi/conversation";
-import { extractOutputTexts, lastStepIndex, stepIndexes, type ContextMap, type ConversationSnapshot } from "@eddi/core";
+import { extractOutputTexts, lastStepIndex, stepIndexes, type ContextMap, type ConversationSnapshot, type ReadingDocument } from "@eddi/core";
 import { toolResultListener } from "@eddi/core/tool-events";
 import {
   GuardrailNote,
@@ -75,14 +73,14 @@ import {
 import { translateStreamError } from "@eddi/app-kit/hooks/use-chat";
 import { getErrorMessage, isApiError } from "@eddi/app-kit/lib/api-client";
 import {
-  uploadAttachment,
-  deleteAttachment,
   isImageMime,
   formatBytes,
-  MAX_ATTACHMENTS_PER_TURN,
-  MAX_ATTACHMENT_BYTES,
-  type AttachmentResult,
 } from "@eddi/app-kit/lib/api/attachments";
+import { toSentAttachment, useAttachmentStaging } from "@eddi/app-kit/hooks/use-attachment-staging";
+import { useAttachmentLimits } from "@eddi/app-kit/hooks/use-attachment-limits";
+import { AttachByLink } from "@eddi/app-kit/components/chat/attach-by-link";
+import { composerRowClasses } from "@eddi/app-kit/lib/composer-row";
+import { AttachmentReadingNote, PendingAttachmentChip } from "@eddi/app-kit/components/chat/attachment-chip";
 import { getAgentDescriptors } from "@eddi/app-kit/lib/api/agents";
 import { useWorkforceThreads } from "@/hooks/use-workforce-threads";
 import { useAuth } from "@eddi/app-kit/hooks/use-auth";
@@ -110,6 +108,8 @@ interface SentAttachment {
   sizeBytes?: number;
   forwardableInline?: boolean;
   previewUrl?: string;
+  /** A large document that is read in the background. */
+  reading?: ReadingDocument;
 }
 
 /**
@@ -167,16 +167,6 @@ interface GroupContext {
   fromGroup: boolean;
   question: string;
   response: string;
-}
-
-/** A file being uploaded or ready to send. */
-interface PendingAttachment {
-  id: string;
-  file: File;
-  previewUrl?: string;
-  status: "uploading" | "ready" | "error";
-  result?: AttachmentResult;
-  error?: string;
 }
 
 const ALLOWED_FILE_TYPES = new Set([
@@ -373,64 +363,26 @@ function ThreadInput({
 }: ThreadInputProps) {
   const { t } = useTranslation();
   const [message, setMessage] = useState("");
-  const [pending, setPending] = useState<PendingAttachment[]>([]);
+  const staging = useAttachmentStaging(conversationId);
+  const { pendingAttachments: pending, isUploading, hasReadyAttachment, stageFiles, takeForSend } = staging;
+  const { maxPerTurn } = useAttachmentLimits(Boolean(conversationId));
+  const rowClasses = composerRowClasses(staging);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  // Ref tracks latest pending so the unmount cleanup sees current state
-  const pendingRef = useRef(pending);
-  pendingRef.current = pending;
-
-  // Ref tracks conversationId for stale-upload detection
-  const convIdRef = useRef(conversationId);
-  convIdRef.current = conversationId;
-
   const trimmed = message.trim();
-  const readyCount = pending.filter((a) => a.status === "ready").length;
-  const canSend = (trimmed.length > 0 || readyCount > 0) && !disabled;
-  const hasUploading = pending.some((a) => a.status === "uploading");
-
-  // Cleanup preview URLs on unmount (uses ref to avoid stale closure)
-  useEffect(() => {
-    return () => {
-      pendingRef.current.forEach((a) => {
-        if (a.previewUrl) URL.revokeObjectURL(a.previewUrl);
-      });
-    };
-  }, []);
-
-  // Reset pending when conversation changes
-  useEffect(() => {
-    setPending((prev) => {
-      prev.forEach((a) => {
-        if (a.previewUrl) URL.revokeObjectURL(a.previewUrl);
-      });
-      return [];
-    });
-  }, [conversationId]);
+  const canSend = (trimmed.length > 0 || hasReadyAttachment) && !disabled && !isUploading;
 
   const handleSend = useCallback(() => {
-    if (!canSend || hasUploading) return;
-    const sent: SentAttachment[] = pending
-      .filter((a): a is PendingAttachment & { result: AttachmentResult } =>
-        a.status === "ready" && !!a.result,
-      )
-      .map((a) => ({
-        storageRef: a.result.storageRef,
-        fileName: a.result.fileName || a.file.name,
-        mimeType: a.result.mimeType || a.file.type || "application/octet-stream",
-        sizeBytes: a.result.sizeBytes ?? a.file.size,
-        forwardableInline: a.result.forwardableInline,
-        previewUrl: a.previewUrl,
-      }));
+    if (!canSend) return;
+    // The message bubble takes over the preview URLs.
+    const sent: SentAttachment[] = takeForSend().map(toSentAttachment);
     onSend(trimmed, sent.length ? sent : undefined);
     setMessage("");
-    // Don't revoke preview URLs — they're now owned by the message bubble
-    setPending([]);
     if (textareaRef.current) {
       textareaRef.current.style.height = "auto";
     }
-  }, [canSend, hasUploading, onSend, trimmed, pending]);
+  }, [canSend, onSend, trimmed, takeForSend]);
 
   const handleKeyDown = useCallback(
     (e: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -457,94 +409,27 @@ function ThreadInput({
   }, []);
 
   const handleFileChange = useCallback(
-    async (e: React.ChangeEvent<HTMLInputElement>) => {
+    (e: React.ChangeEvent<HTMLInputElement>) => {
       const file = e.target.files?.[0];
       if (fileInputRef.current) fileInputRef.current.value = "";
       if (!file || !conversationId) return;
-
-      // Validate
-      if (file.size > MAX_ATTACHMENT_BYTES) {
-        toast.error(
-          t("Workforce.thread.fileTooLarge", "File must be under 20MB"),
-        );
-        return;
-      }
       if (!ALLOWED_FILE_TYPES.has(file.type)) {
         toast.error(
           t("Workforce.thread.fileTypeNotAllowed", "This file type is not supported"),
         );
         return;
       }
-
-      // Enforce per-turn cap
-      const activeCount = pending.filter((a) => a.status !== "error").length;
-      if (activeCount >= MAX_ATTACHMENTS_PER_TURN) {
-        toast.error(
-          t("Workforce.thread.attachmentLimit", "Maximum {{max}} attachments per message", {
-            max: MAX_ATTACHMENTS_PER_TURN,
-          }),
-        );
-        return;
-      }
-
-      const id = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-      const previewUrl = isImageMime(file.type) ? URL.createObjectURL(file) : undefined;
-
-      const entry: PendingAttachment = { id, file, previewUrl, status: "uploading" };
-      setPending((prev) => [...prev, entry]);
-
-      const capturedConvId = conversationId;
-      try {
-        const result = await uploadAttachment(conversationId, file);
-        // Guard: discard result if conversation changed during upload
-        if (convIdRef.current !== capturedConvId) return;
-        setPending((prev) =>
-          prev.map((a) => (a.id === id ? { ...a, status: "ready" as const, result } : a)),
-        );
-        if (result.forwardableInline === false) {
-          toast.warning(
-            t("Workforce.thread.notForwarded", "File stored but too large to send to model"),
-          );
-        }
-      } catch (err) {
-        // Guard: suppress error toast if conversation changed during upload
-        if (convIdRef.current !== capturedConvId) return;
-        const msg = err instanceof Error ? err.message : "Upload failed";
-        setPending((prev) =>
-          prev.map((a) => (a.id === id ? { ...a, status: "error" as const, error: msg } : a)),
-        );
-        toast.error(
-          t("Workforce.thread.uploadFailed", "Upload failed: {{error}}", { error: msg }),
-        );
-      }
+      void stageFiles([file]);
     },
-    [conversationId, pending, t],
+    [conversationId, stageFiles, t],
   );
 
-  const removeAttachment = useCallback(
-    async (id: string) => {
-      const att = pending.find((a) => a.id === id);
-      if (!att) return;
-      if (att.previewUrl) URL.revokeObjectURL(att.previewUrl);
-      // Delete server-side if already uploaded
-      if (att.result?.storageRef && conversationId) {
-        try {
-          await deleteAttachment(conversationId, att.result.storageRef);
-        } catch {
-          // Best effort — file may already be gone
-        }
-      }
-      setPending((prev) => prev.filter((a) => a.id !== id));
-    },
-    [pending, conversationId],
-  );
-
-  const atLimit = pending.filter((a) => a.status !== "error").length >= MAX_ATTACHMENTS_PER_TURN;
+  const atLimit = pending.filter((a) => a.status !== "error").length >= maxPerTurn;
 
   return (
     <div
       className={cn(
-        "sticky bottom-0 ps-4 pe-4 py-3",
+        "@container sticky bottom-0 ps-4 pe-4 py-3",
         "border-t bg-card border-border",
         className,
       )}
@@ -553,58 +438,17 @@ function ThreadInput({
       {pending.length > 0 && (
         <div className="mb-2 flex flex-wrap items-center gap-1.5">
           {pending.map((att) => (
-            <span
+            <PendingAttachmentChip
               key={att.id}
-              className={cn(
-                "inline-flex items-center gap-1.5 rounded-full ps-2 pe-1 py-1 text-xs font-medium",
-                att.status === "error"
-                  ? "bg-destructive/10 text-destructive"
-                  : att.status === "uploading"
-                    ? "bg-muted text-muted-foreground animate-pulse"
-                    : "bg-muted text-muted-foreground",
-              )}
-            >
-              {att.status === "uploading" && <Loader2 className="h-3 w-3 animate-spin" />}
-              {att.status === "ready" && <CheckCircle2 className="h-3 w-3 text-emerald-500" />}
-              {att.status === "error" && <AlertTriangle className="h-3 w-3" />}
-
-              {/* Image preview thumbnail */}
-              {att.previewUrl && att.status !== "error" ? (
-                <img
-                  src={att.previewUrl}
-                  alt=""
-                  className="h-6 w-6 rounded object-cover shrink-0"
-                  onError={(e) => {
-                    (e.target as HTMLElement).style.display = "none";
-                  }}
-                />
-              ) : null}
-
-              <span className="max-w-32 truncate">{att.file.name}</span>
-              <span className="text-[10px] opacity-60">{formatBytes(att.file.size)}</span>
-
-              <button
-                type="button"
-                onClick={() => removeAttachment(att.id)}
-                className={cn(
-                  "ms-0.5 rounded-full p-0.5",
-                  "hover:bg-muted-foreground/20",
-                  "transition-colors",
-                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-muted",
-                )}
-                aria-label={t(
-                  "Workforce.thread.removeAttachment",
-                  "Remove attachment",
-                )}
-              >
-                <X className="h-3 w-3" />
-              </button>
-            </span>
+              att={att}
+              onRemove={() => staging.removeAttachment(att.id)}
+              onRetry={() => staging.retryAttachment(att.id)}
+            />
           ))}
         </div>
       )}
 
-      <div className="flex items-end gap-2">
+      <div className={cn("relative flex items-end gap-2", rowClasses.row)}>
         {/* Hidden file input */}
         <input
           ref={fileInputRef}
@@ -627,10 +471,11 @@ function ThreadInput({
             "text-muted-foreground hover:text-foreground",
           )}
           aria-label={t("Workforce.thread.attachFile", "Attach file")}
-          title={atLimit ? t("Workforce.thread.attachmentLimit", "Maximum {{max}} attachments per message", { max: MAX_ATTACHMENTS_PER_TURN }) : undefined}
+          title={atLimit ? t("Workforce.thread.attachmentLimit", "Maximum {{max}} attachments per message", { max: maxPerTurn }) : undefined}
         >
           <Paperclip className="h-5 w-5" />
         </Button>
+        <AttachByLink staging={staging} disabled={disabled || atLimit} className="rounded-full" />
 
         <textarea
           ref={textareaRef}
@@ -660,6 +505,7 @@ function ThreadInput({
             "border-none outline-none",
             "focus:ring-2 focus:ring-ring/30",
             "transition-shadow",
+            rowClasses.field,
           )}
         />
 
@@ -667,11 +513,12 @@ function ThreadInput({
           type="button"
           size="icon"
           onClick={handleSend}
-          disabled={!canSend || hasUploading}
+          disabled={!canSend}
           className={cn(
             "h-10 w-10 shrink-0 rounded-full",
             "bg-primary text-primary-foreground hover:bg-primary/90",
             "disabled:bg-primary/50 disabled:text-primary-foreground/60",
+            rowClasses.send,
           )}
           aria-label={t("Workforce.thread.send", "Send")}
           data-testid="thread-send"
@@ -1657,8 +1504,11 @@ function WorkforceThread() {
                               )}
                             </span>
                           )}
+                          {att.reading && (
+                            <AttachmentReadingNote document={att.reading} sent className="block text-[11px] opacity-90" />
+                          )}
                           {/* Warning when file not forwarded to model */}
-                          {att.forwardableInline === false && (
+                          {att.forwardableInline === false && !att.reading && (
                             <span
                               data-testid="attachment-not-forwarded"
                               className={cn(

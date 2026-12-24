@@ -8,6 +8,7 @@ import ai.labs.eddi.engine.hitl.tools.SelfUngatingGuard.Protection;
 
 import java.util.Optional;
 import java.util.concurrent.Callable;
+import java.util.Map;
 import java.util.function.Supplier;
 
 /**
@@ -68,9 +69,22 @@ public final class ApprovedCallScope {
      * @param amended
      *            whether the approver amended the arguments; the call then runs
      *            with the amended ones
+     * @param shownHeaders
+     *            the headers of the request preview the approver was shown, as the
+     *            pause stored them (written by the tool's resolver, never by the
+     *            model), or {@code null} when the pause holds no preview
      */
-    public record ApprovedCall(String toolName, String callId, String approvedArguments, String requestFingerprint, boolean amended) {
+    public record ApprovedCall(String toolName, String callId, String approvedArguments, String requestFingerprint, boolean amended,
+            Map<String, String> shownHeaders) {
 
+        public ApprovedCall(String toolName, String callId, String approvedArguments, String requestFingerprint, boolean amended) {
+            this(toolName, callId, approvedArguments, requestFingerprint, amended, null);
+        }
+
+        /** Whether the preview the approver was shown had the header {@code name}. */
+        public boolean showed(String name) {
+            return shownHeaders != null && shownHeaders.containsKey(name);
+        }
     }
 
     private static final ThreadLocal<Binding> ACTING_AGENT = new ThreadLocal<>();

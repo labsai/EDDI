@@ -59,6 +59,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.YearMonth;
 import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -987,6 +988,27 @@ class MultimodalIngestionPipelineTest {
     }
 
     @Test
+    @DisplayName("media switched off while the store cannot delete: the removal is queued, and applied by a run that lists nothing")
+    void aFailedMediaRemovalIsQueued() throws Exception {
+        String sourceKey = useUpload();
+        fileStore.store(sourceKey, "bike.png", "image/png", ImageSegmenterTest.image(16, 16, "png"));
+        run();
+        String document = embeddingStore.segments().getFirst().metadata().getString(IngestionPipeline.METADATA_DOCUMENT_ID);
+        embeddingStore.withFailingRemoval();
+        source.settings().setMedia(null);
+        run();
+        assertEquals(2, embeddingStore.segments().size(), "the delete failed");
+        assertEquals(1, stateStore.workCounts(sourceKey, Instant.parse("2099-01-01T00:00:00Z")).outstanding());
+        assertTrue(stateStore.lookup(sourceKey, document).orElseThrow().deletionPending(), "a deletion, not the file's own work");
+
+        embeddingStore.withWorkingRemoval();
+        pipeline.clock = () -> Instant.now().plus(Duration.ofHours(2));
+        pipeline.run(KB_RESOURCE_ID, knowledgeBase(), source, Mode.INGEST, null, IngestionRun.Trigger.CONTINUATION);
+
+        assertTrue(embeddingStore.segments().isEmpty());
+    }
+
+    @Test
     @DisplayName("an image replaced by one over a lowered maxMediaBytes: the old one leaves search")
     void uploadedImageReplacedOverTheLimit() throws Exception {
         var upload = new IngestionSource();
@@ -1380,6 +1402,59 @@ class MultimodalIngestionPipelineTest {
             assertEquals(1, run().media().companionFailed());
 
             assertEquals(10_000, spent("day"));
+        }
+
+        @Test
+        @DisplayName("a native call answered with the wrong number of vectors is charged once to the run and the day; one that broke off is not")
+        void anAnsweredNativeCallIsChargedOnce() {
+            source.settings().setMaxCostPerDayUsd(1.0);
+            source.settings().setMaxCostPerRunUsd(1.0);
+            model.mediaFailure = new IllegalStateException("connection reset");
+            run();
+            assertEquals(0, spent("day"), "the reservation is handed back");
+            assertEquals(0, spent("run"));
+
+            model.vectorsPerImage = 2;
+            pipeline.clock = () -> morning.plus(Duration.ofHours(1));
+            run();
+
+            assertEquals(1, model.mediaRequests.size());
+            assertEquals(10_000, spent("day"));
+            assertEquals(10_000, spent("run"));
+            assertEquals(0.01, MultimodalIngestionPipelineTest.this.spent(), 1e-9, "the month's counter agrees");
+        }
+
+        @Test
+        @DisplayName("a spent day: a withdrawal dropped while media is on is listed anew when media goes off again")
+        void droppedWithdrawalUnderASpentDay() {
+            // Today, not a fixed date: a cursor from long ago would be listed in full
+            // anyway.
+            Instant today = Instant.now().truncatedTo(ChronoUnit.DAYS).plus(Duration.ofHours(9));
+            pipeline.clock = () -> today;
+            source.getGoogleDrive().setChangeFeed(true);
+            source.settings().setTombstoneAfterMissedRuns(100);
+            source.settings().setMaxCostPerDayUsd(0.02);
+            run();
+            assertEquals(20_000, spent("day"));
+            var media = source.settings().getMedia();
+            source.settings().setMedia(null);
+            embeddingStore.withFailingRemoval();
+            run();
+            assertEquals(2, imageEntries().size(), "the store failed: nothing was removed");
+
+            source.settings().setMedia(media);
+            embeddingStore.withWorkingRemoval();
+            pipeline.clock = () -> today.plus(Duration.ofHours(2));
+            IngestionReport continued = pipeline.run(KB_RESOURCE_ID, knowledgeBase(), source, Mode.INGEST, null,
+                    IngestionRun.Trigger.CONTINUATION);
+            assertEquals(WebCrawler.StopReason.BUDGET_EXHAUSTED, continued.stopReason(), String.valueOf(continued));
+            assertEquals(2, imageEntries().size(), "it is wanted while media is on");
+
+            source.settings().setMedia(null);
+            run();
+
+            assertTrue(imageEntries().isEmpty(), "a removal needs no budget");
+            assertEquals(20_000, spent("day"));
         }
 
         @Test

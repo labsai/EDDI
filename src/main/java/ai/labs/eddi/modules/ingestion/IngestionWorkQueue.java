@@ -352,9 +352,10 @@ public interface IngestionWorkQueue {
     /**
      * Withdraws the pending and poisoned work of every document this run's complete
      * listing did not see: they are not in the source, or not in its scope, any
-     * more. Call it only for a listing that covered the whole source — a partial
-     * one saw an arbitrary subset. Queued deletions ({@link #DELETE_TOKEN}) are
-     * kept. Fenced on {@code runId}.
+     * more. A claim a closed run still holds is withdrawn too, as in
+     * {@link #cancelWork}. Call it only for a listing that covered the whole source
+     * — a partial one saw an arbitrary subset. Queued deletions
+     * ({@link #DELETE_TOKEN}) are kept. Fenced on {@code runId}.
      *
      * @return how many rows lost their work
      */
@@ -387,4 +388,15 @@ public interface IngestionWorkQueue {
 
     /** Re-arms every poisoned row of a source, due at once with no attempts. */
     int retryFailedWork(String sourceId, Instant now);
+
+    /**
+     * Re-arms the poisoned deletions of a source: due at {@code now}, their
+     * attempts kept, so one that fails again is tried once a day. This build never
+     * gives a deletion up; a node from before that rule, in a mixed cluster or
+     * after a rollback, can. Fenced on {@code runId}, like
+     * {@link #cancelUnlistedWork}.
+     *
+     * @return how many were re-armed
+     */
+    int rearmFailedDeletions(String sourceId, String runId, Instant now);
 }

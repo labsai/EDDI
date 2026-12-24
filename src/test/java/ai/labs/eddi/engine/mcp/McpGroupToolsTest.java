@@ -971,6 +971,18 @@ class McpGroupToolsTest {
     }
 
     @Test
+    void lostEmailGate_isReportedWithItsReason() throws Exception {
+        stubConversation("gc1");
+        when(groupConversationService.continueDiscussion(eq("gc1"), any(), any()))
+                .thenThrow(new IGroupConversationService.GroupEmailGateLostException());
+        when(groupConversationService.followUpWithMember(eq("gc1"), any(), any()))
+                .thenThrow(new IGroupConversationService.GroupEmailGateLostException());
+
+        assertTrue(tools.continue_group_discussion("gc1", "next?").contains("EMAIL_GATE_LOST"));
+        assertTrue(tools.followup_with_member("gc1", "Analyst", "why?").contains("EMAIL_GATE_LOST"));
+    }
+
+    @Test
     void continueGroupDiscussion_genericFailure_returnsCuratedErrorNotRawMessage() throws Exception {
         stubConversation("gc1");
         when(groupConversationService.continueDiscussion(eq("gc1"), any(), any()))

@@ -1656,7 +1656,7 @@ With `large.summary.llm` naming an LLM configuration, the agent also gets `summa
 
 ### The personal library (`library.enabled`)
 
-With `library.enabled: true`, the agent gets `listLibraryDocuments`, `openLibraryDocument`, `removeFromLibrary` and — unless `library.promote` is `NEVER` — `saveToLibrary`, in every conversation of a **verified** user (never for a self-asserted user id). A saved document outlives its conversation and is opened again, without re-extraction, in a later one; removal only hides it. Like the document tools, they are not governed by `enableBuiltInTools` or the whitelist. See [Document Handover → The personal library](document-handover.md#the-personal-library).
+With `library.enabled: true`, the agent gets `listLibraryDocuments`, `openLibraryDocument`, `removeFromLibrary` and — unless `library.promote` is `NEVER` — `saveToLibrary`, in every conversation of a **verified** user (never for a self-asserted user id). The tools that read files come with them, so a document is read on the turn it is opened. A saved document outlives its conversation and is opened again, without re-extraction, in a later one; removal only hides it. Like the document tools, they are not governed by `enableBuiltInTools` or the whitelist. See [Document Handover → The personal library](document-handover.md#the-personal-library).
 
 ### Handing files to a delegated agent
 
@@ -1804,7 +1804,8 @@ When `maxContextTokens` is -1 (default), the existing `conversationHistoryLimit`
 > reference.
 
 `retry` on an LLM task bounds how the engine re-attempts a failed model call. Only errors the
-engine classifies as retriable are retried — transport faults, rate limits and 5xx responses —
+engine classifies as retriable are retried — transport faults (including a connection
+closed before the response was complete), rate limits and 5xx responses —
 never a malformed request, an authentication failure or a spent quota.
 
 **An LLM task with no `retry` block still retries**: the defaults below apply, so a transient
@@ -2744,7 +2745,9 @@ tool cost. It is checked
   conversation has spent the ceiling, the model is not called; the task serves its fallback answer
   (`responseValidation.fallbackMessage`, or the default sentence) whatever its `onError`, the step
   records `llm:spend_refused:<taskId>` with `reason: conversation_ceiling`, and
-  `eddi_llm_spend_refused_total{reason="conversation_ceiling"}` counts it;
+  `eddi_llm_spend_refused_total{reason="conversation_ceiling"}` counts it. The reason is
+  `delegation_accounting_unavailable` when what
+  [earlier delegations](group-conversations.md#cost-ceilings-across-delegations) may still cost cannot be read;
 - **between the rounds of a tool loop**: the loop adds what it has spent so far (its tokens at the
   prices of the model it runs on — a cascade step's own prices, else the cascade's defaults, when a
   cascade runs it — and its tool cost) and, once that reaches the ceiling, stops issuing model calls
@@ -2778,7 +2781,8 @@ tool cost. It is checked
   | `classifier` or `judge` call | Not made; the guardrail could not decide, with the audit reason `spend_refused`, and its `failMode` applies |
 
   Each refusal is also counted by `eddi_llm_spend_refused_total{reason}` with the same reasons as the
-  primary call (`conversation_ceiling`, `tenant_budget`, `tenant_accounting_unavailable`): the
+  primary call (`conversation_ceiling`, `tenant_budget`, `tenant_accounting_unavailable`,
+  `delegation_accounting_unavailable`): the
   tenant's monthly budget is checked before these calls too.
 - **before a rolling-summary call and a tool result's `summarize` truncation**: both are paid model
   calls. A refused summary is skipped (the turns past it keep reaching the model verbatim, up to the step limit, and the next turn

@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.llm.impl;
 
+import ai.labs.eddi.engine.delegation.DelegationLedger;
 import ai.labs.eddi.engine.memory.ConversationMemory;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.memory.IConversationMemory.IConversationStep;
@@ -81,6 +82,11 @@ public class LlmSpendGate {
      * reached.
      */
     static final String REASON_CONVERSATION_CEILING = "conversation_ceiling";
+    /**
+     * {@code reason} of a refusal because a ceiling applies and what earlier
+     * delegations may still cost could not be read.
+     */
+    static final String REASON_DELEGATION_ACCOUNTING_UNAVAILABLE = "delegation_accounting_unavailable";
     /** {@code reason} of a refusal because the quota store could not answer. */
     static final String REASON_TENANT_ACCOUNTING_UNAVAILABLE = "tenant_accounting_unavailable";
     /**
@@ -186,7 +192,8 @@ public class LlmSpendGate {
         OptionalDouble ceiling = memory != null ? effectiveCeiling(memory) : OptionalDouble.empty();
         if (memory != null && ceilingApplies(ceiling)) {
             SpendReservations reservations = memory.getSpendReservations();
-            double spent = conversationCost(memory) + (reservations != null ? reservations.heldUsd() : 0.0);
+            double spent = conversationCost(memory) + DelegationLedger.outstanding(memory).totalUsd()
+                    + (reservations != null ? reservations.heldUsd() : 0.0);
             if (spent >= ceiling.getAsDouble()) {
                 return refused(memory, ceilingRefusal(ceiling.getAsDouble(), spent));
             }
@@ -233,6 +240,7 @@ public class LlmSpendGate {
         double pending = Double.isFinite(pendingUsd) && pendingUsd > 0.0 ? pendingUsd : 0.0;
         SpendReservations.Reservation reservation = null;
         SpendReservations reservations = memory != null ? memory.getSpendReservations() : null;
+        readOutstanding(memory);
         if (reservations != null) {
             // Ceiling, recorded spend and the reservation from one view: under the
             // monitor a delegation's charge-back and release take, so neither can land
@@ -244,7 +252,7 @@ public class LlmSpendGate {
             reservation = decided.reservation();
         } else if (memory != null) {
             OptionalDouble ceiling = effectiveCeiling(memory);
-            double spent = conversationCost(memory) + pending;
+            double spent = conversationCost(memory) + pending + (ceilingApplies(ceiling) ? DelegationLedger.outstanding(memory).totalUsd() : 0.0);
             if (ceilingApplies(ceiling) && spent >= ceiling.getAsDouble()) {
                 return Admission.refused(refused(memory, ceilingRefusal(ceiling.getAsDouble(), spent)));
             }
@@ -259,6 +267,29 @@ public class LlmSpendGate {
         return new Admission(null, reservation);
     }
 
+    /**
+     * Reads the outstanding delegations of a conversation under a ceiling before a
+     * caller takes the {@link SpendReservations} monitor; under it they are then
+     * only looked up.
+     */
+    static void readOutstanding(IConversationMemory memory) {
+        if (memory != null && DelegationLedger.installed() != null && ceilingApplies(effectiveCeiling(memory))) {
+            DelegationLedger.outstanding(memory);
+        }
+    }
+
+    /**
+     * What counts against the ceiling besides the caller's own unrecorded spend:
+     * the recorded spend, what delegations of this turn hold, and what those of
+     * earlier turns may still cost — infinite while that cannot be read. Ask only
+     * when a ceiling applies.
+     */
+    static double committedSpend(IConversationMemory memory) {
+        SpendReservations reservations = memory.getSpendReservations();
+        return conversationCost(memory) + DelegationLedger.outstanding(memory).totalUsd()
+                + (reservations != null ? reservations.heldForDelegationsUsd() : 0.0);
+    }
+
     /** The conversation-ceiling part of an admission, decided under the monitor. */
     private record CeilingAdmission(Refusal refusal, SpendReservations.Reservation reservation) {
     }
@@ -269,7 +300,7 @@ public class LlmSpendGate {
         if (!ceilingApplies(ceiling)) {
             return new CeilingAdmission(null, null);
         }
-        double spent = conversationCost(memory) + pending;
+        double spent = conversationCost(memory) + DelegationLedger.outstanding(memory).totalUsd() + pending;
         var held = reservations.tryReserve(spent, ceiling.getAsDouble(), expectedUsd);
         if (held.isEmpty()) {
             return new CeilingAdmission(ceilingRefusal(ceiling.getAsDouble(), spent + reservations.heldUsd()), null);
@@ -347,7 +378,15 @@ public class LlmSpendGate {
         }
     }
 
-    private static Refusal ceilingRefusal(double ceiling, double spent) {
+    /**
+     * @param spent
+     *            infinite while earlier delegations cannot be read
+     */
+    static Refusal ceilingRefusal(double ceiling, double spent) {
+        if (Double.isInfinite(spent)) {
+            return new Refusal(REASON_DELEGATION_ACCOUNTING_UNAVAILABLE,
+                    "What earlier delegations may still cost could not be read, so the conversation cost ceiling cannot be checked");
+        }
         return new Refusal(REASON_CONVERSATION_CEILING, String.format("Conversation cost ceiling ($%.4f) reached: $%.4f spent", ceiling, spent));
     }
 
@@ -438,7 +477,9 @@ public class LlmSpendGate {
         // negative — and if it were (not finite), it would mean nothing is left, not
         // that no ceiling applies: ceilingApplies() reads a negative value as "no
         // ceiling", which only a genuinely absent configuration may mean.
-        double fireCeiling = spendBeforeThisTurn(memory) + allowance;
+        // Delegations of earlier turns count as spent before this one, so they do not
+        // use up its allowance.
+        double fireCeiling = spendBeforeThisTurn(memory) + DelegationLedger.outstanding(memory).beforeThisTurnUsd() + allowance;
         if (!Double.isFinite(fireCeiling) || fireCeiling < 0.0) {
             fireCeiling = 0.0;
         }
@@ -629,9 +670,9 @@ public class LlmSpendGate {
      * registry to the global composite, so the series reaches {@code /q/metrics}
      * under the same name and tags as {@link #check}'s.
      */
-    static void countMidLoop(String conversationId, String detail) {
-        Metrics.globalRegistry.counter(METRIC, "reason", REASON_CONVERSATION_CEILING).increment();
-        LOGGER.warnf("Tool loop stopped in conversation %s (%s): %s", sanitize(conversationId), REASON_CONVERSATION_CEILING, detail);
+    static void countMidLoop(String conversationId, Refusal refusal) {
+        Metrics.globalRegistry.counter(METRIC, "reason", refusal.reason()).increment();
+        LOGGER.warnf("Tool loop stopped in conversation %s (%s): %s", sanitize(conversationId), refusal.reason(), refusal.detail());
     }
 
     private Refusal refused(IConversationMemory memory, Refusal refusal) {

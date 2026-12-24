@@ -570,6 +570,40 @@ altogether. The shipped defaults cover
 
 `eddi.updateCheck.enabled` (default `true`) becomes `EDDI_UPDATE_CHECK_ENABLED`. The check — one anonymous request a day to `api.github.com`, and a notification for the administrators when a newer release exists — is on unless you set it to `false`, which stops it entirely, even the first check after the first start, and locks the switch on the Manager's Updates page. See [Docker → Update check](docker.md#update-check).
 
+### Large uploads (Helm)
+
+PDFs above the ordinary 20 MB limit ([Large uploads](attachments-guide.md#large-uploads)) are off by default, and the chart then renders nothing for them. To accept PDFs up to 512 MiB:
+
+```yaml
+eddi:
+  attachments:
+    large:
+      maxSizeBytes: 536870912
+      maxTotalBytesPerUser: 4294967296
+      workDir:
+        volume: { emptyDir: { sizeLimit: 6Gi } }
+  resources:
+    requests: { ephemeral-storage: 4Gi }
+    limits: { ephemeral-storage: 8Gi }
+```
+
+| Value | What it does |
+| --- | --- |
+| `eddi.attachments.large.maxSizeBytes` | The switch, in bytes: `EDDI_ATTACHMENTS_LARGE_MAX_SIZE_BYTES`. Above 59 MiB it also raises `QUARKUS_HTTP_LIMITS_MAX_BODY_SIZE` to this plus 1 MiB; EDDI's 60M stands otherwise. With `ingress.className: nginx` and `ingress.nginxDefaults` the Ingress gets EDDI's body limit as `proxy-body-size` (ingress-nginx's own is 1 MB), unless you set that annotation yourself. Any other proxy or gateway in front needs the same limit. Both limits are for the whole server: EDDI itself still holds every other request that declares its length to the ordinary limit before it reads the body, except uploads to a [knowledge base](rag.md). Those, and an HTTP/2 request without a declared length, may then be this large while they are received |
+| `eddi.attachments.large.maxTotalBytesPerUser` | The per-user byte quota (1 GiB when empty), which large files count against |
+| `eddi.attachments.large.workDir.maxBytes` | The most one pod's work directory may hold (4 GiB when empty). At least `maxSizeBytes` plus 64 MiB: reading a PDF needs that besides the copy. With less, a file at the limit is stored, but its reading fails |
+| `eddi.attachments.large.workDir.volume` | A Kubernetes volume source for the work directory, mounted at `/opt/eddi/documents`. Empty: the directory is in the pod's `/tmp` |
+| `eddi.resources.requests` / `.limits` → `ephemeral-storage` | The pod's node disk. Unset by default |
+
+**Size the disk for two things.** Both use the node's disk unless you give the first a volume of its own.
+
+- **The work directory**, where EDDI copies a file while it reads it in the background or fetches it by URL: up to `workDir.maxBytes`. An `emptyDir` with a `sizeLimit` caps it but is still node disk; keep the `sizeLimit` above `workDir.maxBytes`, because Kubernetes evicts a pod that passes it. A generic ephemeral volume (`volume.ephemeral.volumeClaimTemplate`) gives every pod a disk of its own and deletes it with the pod. A shared `persistentVolumeClaim` works, but a pod only empties its own subdirectory, named after the pod, so what a killed pod left behind stays until you delete it.
+- **The upload spool.** The HTTP layer writes every multipart body to `quarkus.http.body.uploads-directory` before EDDI sees it. In the chart that is the pod's `/tmp`, always, so allow `maxSizeBytes` × the uploads you expect at once.
+
+Kubernetes counts `emptyDir` volumes, container logs and written container files as ephemeral storage, and **evicts a pod that passes its limit**. So the chart sets no limit by itself; when you set one, leave room for both items above. A request makes the scheduler pick a node with enough disk.
+
+Large uploads need EDDI 6.8.0 or newer; an older image ignores the settings. Upgrade every replica before you switch them on.
+
 ### White-labeling (Helm)
 
 `eddi.branding.*` in `values.yaml` seeds the deployment's brand: product name, tagline, colours, the Powered-by and update-check toggles, `locked` (the values become the whole brand and the Manager's Branding page turns read-only) and `assets.configMap`, an existing ConfigMap of images mounted read-only as `eddi.branding.assets-dir`. Everything is empty by default and an empty value is not rendered. The chart does not mount a login theme into its in-cluster Keycloak; the theme ZIP the Branding page offers has to reach Keycloak the way you manage it. See [White-Labeling → Helm](white-labeling.md#helm).

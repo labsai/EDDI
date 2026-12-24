@@ -4,6 +4,8 @@
  */
 package ai.labs.eddi.integrations.email;
 
+import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.params.ParameterizedTest;
 import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
 import ai.labs.eddi.configs.channels.model.ChannelTarget;
 import ai.labs.eddi.configs.channels.model.EmailChannelSettings;
@@ -411,10 +413,38 @@ class EmailInboundProcessorHeldMailTest {
         assertTrue(startUserId().startsWith(EmailUserIdentity.SENDOUT_PREFIX), startUserId());
     }
 
+    @ParameterizedTest(name = "surfaced to the owners: {0}")
+    @ValueSource(booleans = {false, true})
+    @DisplayName("the recipient's answer to a send-out still PENDING after its lease records it as SENT and runs as an answer")
+    void answerConfirmsAnUnrecordedSendOut(boolean surfaced) throws Exception {
+        // Surfaced: the sweeper cleared the row's next attempt.
+        EmailTestMail mail = answerToSendOut(State.PENDING, surfaced ? null : Instant.now().minusSeconds(1));
+        IntegrationContext ctx = context(sendOutControl(), Map.of(), EmailInboundProcessorTest.target("intake", AGENT));
+
+        processor.process(ctx, once(mail), Instant.now());
+
+        assertEquals(State.SENT, ledger.findById("row-so").orElseThrow().state());
+        assertTrue(startUserId().startsWith(EmailUserIdentity.SENDOUT_PREFIX), startUserId());
+    }
+
     @Test
-    @DisplayName("a send-out still PENDING after its send lease admits nobody")
-    void staleSendOutRowAdmitsNobody() throws Exception {
-        EmailTestMail mail = answerToSendOut(State.PENDING, Instant.now().minusSeconds(1));
+    @DisplayName("somebody else naming the Message-ID of an unconfirmed send-out confirms nothing")
+    void otherSenderDoesNotConfirm() throws Exception {
+        String reference = "<so-answer@contoso.com>";
+        answerToSendOut(State.PENDING, Instant.now().minusSeconds(1));
+        EmailTestMail mail = EmailTestMail.mail().from("other@partner.com").header("In-Reply-To: " + reference);
+        IntegrationContext ctx = context(sendOutControl(), Map.of(), EmailInboundProcessorTest.target("intake", AGENT));
+
+        processor.process(ctx, once(mail), Instant.now());
+
+        assertEquals(State.PENDING, ledger.findById("row-so").orElseThrow().state());
+        assertEquals(State.REFUSED, row(mail).state());
+    }
+
+    @Test
+    @DisplayName("a send-out recorded as FAILED admits nobody")
+    void failedSendOutRowAdmitsNobody() throws Exception {
+        EmailTestMail mail = answerToSendOut(State.FAILED, null);
         IntegrationContext ctx = context(sendOutControl(), Map.of(), EmailInboundProcessorTest.target("intake", AGENT));
 
         processor.process(ctx, once(mail), Instant.now());

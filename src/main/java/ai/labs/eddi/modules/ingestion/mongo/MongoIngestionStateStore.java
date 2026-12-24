@@ -14,6 +14,7 @@ import com.mongodb.client.MongoDatabase;
 import com.mongodb.client.model.CountOptions;
 import com.mongodb.client.model.Filters;
 import com.mongodb.client.model.FindOneAndUpdateOptions;
+import com.mongodb.client.model.PushOptions;
 import com.mongodb.client.model.ReturnDocument;
 import com.mongodb.client.model.IndexOptions;
 import com.mongodb.client.model.Indexes;
@@ -46,6 +47,7 @@ import java.util.Arrays;
 import java.util.Date;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.function.Supplier;
 
@@ -191,6 +193,19 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
     private static final String FIELD_MEDIA_CAPTIONS_PENDING = "mediaCaptionsPending";
     private static final String FIELD_MEDIA_NATIVE_EMBEDS = "mediaNativeEmbeds";
     private static final String FIELD_MEDIA_CAPTION_CALLS = "mediaCaptionCalls";
+    /** On a document row: the runs that may have written its chunks. */
+    private static final String FIELD_CHUNK_RUNS = "chunkRuns";
+    /**
+     * The {@code lastIngestedAt} the list of runs was recorded with: a node of an
+     * earlier release moves that field and not the list, which then no longer
+     * counts.
+     */
+    private static final String FIELD_CHUNK_RUNS_AT = "chunkRunsAt";
+    /** On the per-source row, so the run that owns the row fences it. */
+    private static final String FIELD_OWED_REMOVALS = "owedRemovals";
+    private static final String FIELD_KIND = "kind";
+    private static final String FIELD_ID = "id";
+
     /** On the source row: the change-feed cursor. */
     private static final String FIELD_CHANGE_CURSOR = "changeCursor";
     /** On a document row: the folder chain it was last listed under. */
@@ -357,6 +372,8 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
                 Updates.set(FIELD_MISSED_RUNS, 0),
                 Updates.set(FIELD_TOMBSTONED, false),
                 Updates.set(FIELD_CITATION_HASH, citationHash),
+                appendChunkRun(runId, KEPT_CHUNK_RUNS),
+                Updates.set(FIELD_CHUNK_RUNS_AT, Date.from(now)),
                 // setOnInsert, so re-ingesting a changed page keeps the date it first
                 // entered the knowledge base rather than resetting its history.
                 Updates.setOnInsert(FIELD_FIRST_INGESTED_AT, Date.from(now)));
@@ -453,13 +470,99 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
     }
 
     @Override
-    public void markTombstoned(String sourceId, List<String> documentIds) {
+    public void markTombstoned(String sourceId, String runId, List<String> documentIds) {
         if (documentIds == null || documentIds.isEmpty()) {
             return;
         }
         translating("tombstone documents", () -> documents.updateMany(
-                Filters.and(Filters.eq(FIELD_SOURCE_ID, sourceId), Filters.in(FIELD_DOCUMENT_ID, documentIds)),
+                Filters.and(Filters.eq(FIELD_SOURCE_ID, sourceId), Filters.in(FIELD_DOCUMENT_ID, documentIds),
+                        Filters.eq(FIELD_FENCING_RUN_ID, runId)),
                 Updates.set(FIELD_TOMBSTONED, true)));
+    }
+
+    /** One more run in {@code chunkRuns}, cut to the newest. */
+    private static Bson appendChunkRun(String runId, int kept) {
+        return Updates.pushEach(FIELD_CHUNK_RUNS, List.of(runId), new PushOptions().slice(-kept));
+    }
+
+    @Override
+    public Optional<Set<String>> chunkRuns(String sourceId, String documentId) {
+        return translating("read the runs that wrote a document", () -> {
+            // The primary: a secondary behind it would leave out the run that wrote last.
+            Document row = documents.withReadPreference(ReadPreference.primary()).find(byDocument(sourceId, documentId)).first();
+            List<String> runIds = row == null || row.get(FIELD_CHUNK_RUNS_AT) == null
+                    || !row.get(FIELD_CHUNK_RUNS_AT).equals(row.get(FIELD_LAST_INGESTED_AT))
+                            ? null
+                            : row.getList(FIELD_CHUNK_RUNS, String.class);
+            return Optional.ofNullable(runIds).map(Set::copyOf);
+        });
+    }
+
+    @Override
+    public void startPublishing(String sourceId, String documentId, String runId) {
+        translating("record that a document is being published", () -> {
+            // Full, so the next entry pushes one out: the list stops counting first.
+            documents.updateOne(Filters.and(ownedDocument(sourceId, documentId, runId),
+                    Filters.exists(FIELD_CHUNK_RUNS + "." + (MAX_CHUNK_RUNS - 1))), Updates.unset(FIELD_CHUNK_RUNS_AT));
+            return documents.updateOne(ownedDocument(sourceId, documentId, runId), Updates.combine(
+                    Updates.set(FIELD_CONTENT_HASH, null), Updates.set(FIELD_ETAG, null), Updates.set(FIELD_LAST_MODIFIED, null),
+                    appendChunkRun(runId, MAX_CHUNK_RUNS)));
+        });
+    }
+
+    @Override
+    public boolean oweRemovals(String sourceId, String runId, List<OwedRemoval> removals) {
+        IIngestionStateStore.requireFenceFor(runId, removals);
+        Bson row = runId == null
+                ? Filters.eq(FIELD_SOURCE_ID, sourceId)
+                : Filters.and(Filters.eq(FIELD_SOURCE_ID, sourceId), Filters.eq(FIELD_FENCING_RUN_ID, runId));
+        return translating("record the removals a source owes", () -> {
+            if (runId == null) {
+                // What an ended run wrote is owed even when a purge or a rename took the
+                // source's row meanwhile. Apart from the update below, whose room filter
+                // would make a full row look absent.
+                sources.updateOne(Filters.eq(FIELD_SOURCE_ID, sourceId),
+                        Updates.setOnInsert(FIELD_REVISION, newToken()), new UpdateOptions().upsert(true));
+            }
+            boolean all = true;
+            for (OwedRemoval removal : removals) {
+                // Full when the last slot is taken; one already recorded stays recorded.
+                Bson room = Filters.or(Filters.exists(FIELD_OWED_REMOVALS + "." + (MAX_OWED_REMOVALS - 1), false),
+                        Filters.eq(FIELD_OWED_REMOVALS, owedDocument(removal)));
+                all &= sources.updateOne(Filters.and(row, room), Updates.combine(
+                        Updates.addToSet(FIELD_OWED_REMOVALS, owedDocument(removal)),
+                        Updates.set(FIELD_REVISION, newToken()))).getMatchedCount() > 0;
+            }
+            return all;
+        });
+    }
+
+    private static Document owedDocument(OwedRemoval removal) {
+        return new Document(FIELD_KIND, removal.kind().name()).append(FIELD_ID, removal.id());
+    }
+
+    @Override
+    public List<OwedRemoval> owedRemovals(String sourceId) {
+        return translating("read the removals a source owes", () -> {
+            Document row = sources.withReadPreference(ReadPreference.primary()).find(Filters.eq(FIELD_SOURCE_ID, sourceId)).first();
+            List<Document> owed = row == null ? null : row.getList(FIELD_OWED_REMOVALS, Document.class);
+            return owed == null
+                    ? List.of()
+                    : owed.stream().map(entry -> new OwedRemoval(OwedRemoval.Kind.valueOf(entry.getString(FIELD_KIND)),
+                            entry.getString(FIELD_ID))).toList();
+        });
+    }
+
+    @Override
+    public void settleOwedRemovals(String sourceId, String runId, List<OwedRemoval> removals) {
+        if (removals.isEmpty()) {
+            return;
+        }
+        translating("settle the removals a source owes", () -> sources.updateOne(
+                Filters.and(Filters.eq(FIELD_SOURCE_ID, sourceId), Filters.eq(FIELD_FENCING_RUN_ID, runId)),
+                Updates.combine(
+                        Updates.pullAll(FIELD_OWED_REMOVALS, removals.stream().map(MongoIngestionStateStore::owedDocument).toList()),
+                        Updates.set(FIELD_REVISION, newToken()))));
     }
 
     @Override
@@ -485,7 +588,8 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
                 Updates.combine(
                         Updates.set(FIELD_CONTENT_HASH, null),
                         Updates.set(FIELD_ETAG, null),
-                        Updates.set(FIELD_LAST_MODIFIED, null))));
+                        Updates.set(FIELD_LAST_MODIFIED, null),
+                        Updates.unset(FIELD_CHUNK_RUNS_AT))));
     }
 
     @Override
@@ -1653,7 +1757,10 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
         return translating("withdraw the work of unlisted documents", () -> (int) documents.updateMany(
                 Filters.and(Filters.eq(FIELD_SOURCE_ID, sourceId),
                         Filters.eq(FIELD_FENCING_RUN_ID, runId),
-                        Filters.in(FIELD_WORK_STATE, WorkState.PENDING.name(), WorkState.POISON.name()),
+                        Filters.or(Filters.in(FIELD_WORK_STATE, WorkState.PENDING.name(), WorkState.POISON.name()),
+                                // Inherited from a closed run, as in cancelWork.
+                                Filters.and(Filters.eq(FIELD_WORK_STATE, WorkState.CLAIMED.name()),
+                                        Filters.ne(FIELD_CLAIMED_BY, runId))),
                         Filters.ne(FIELD_LAST_RUN_ID, runId),
                         Filters.ne(FIELD_WORK_TOKEN, DELETE_TOKEN)),
                 Updates.combine(
@@ -1736,6 +1843,18 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
         } catch (MongoException e) {
             // Absent, which is the usual case.
         }
+    }
+
+    @Override
+    public int rearmFailedDeletions(String sourceId, String runId, Instant now) {
+        return translating("re-arm failed deletions", () -> (int) documents.updateMany(
+                Filters.and(Filters.eq(FIELD_SOURCE_ID, sourceId), Filters.eq(FIELD_FENCING_RUN_ID, runId),
+                        Filters.eq(FIELD_WORK_STATE, WorkState.POISON.name()),
+                        Filters.eq(FIELD_WORK_TOKEN, DELETE_TOKEN)),
+                Updates.combine(
+                        Updates.set(FIELD_WORK_STATE, WorkState.PENDING.name()),
+                        Updates.set(FIELD_NOT_BEFORE, Date.from(now))))
+                .getModifiedCount());
     }
 
     @Override

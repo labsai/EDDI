@@ -225,3 +225,48 @@ the root credential. Hex, so it needs no URI encoding.
 {{- if or (hasPrefix " " $v) (hasPrefix "\t" $v) }}{{ "\\" }}{{ end -}}
 {{- $v -}}
 {{- end }}
+
+{{- /*
+  A size in bytes as plain digits, or nothing when it is unset or 0. Call it with
+  (dict "name" <value path> "value" <value>). A number from a values file is a
+  float64, which would print as 5.36870912e+08, or with some Helm versions a
+  json.Number: of kind string, but not the string regexMatch takes. And a string that is no whole
+  number ("512M") must fail here, because int64 turns it into 0, which means off. It
+  does the same to a leading zero and to a number too large for it, and cuts a
+  fraction off, so those fail too.
+*/}}
+{{- define "eddi.wholeBytes" -}}
+{{- $v := .value -}}
+{{- if kindIs "string" $v -}}
+{{- $v = $v | toString -}}
+{{- if not (regexMatch "^(0|[1-9][0-9]*)?$" $v) }}{{ fail (printf "%s must be a whole number of bytes (for example 536870912), not %q." .name $v) }}{{ end -}}
+{{- else if not (or (kindIs "invalid" $v) (kindIs "float64" $v) (kindIs "int64" $v) (kindIs "int" $v)) -}}
+{{- fail (printf "%s must be a whole number of bytes (for example 536870912), not %v." .name $v) }}
+{{- end -}}
+{{- $bytes := int64 ($v | default 0) -}}
+{{- if or (and (kindIs "string" $v) $v (ne $v (printf "%d" $bytes))) (and (kindIs "float64" $v) (ne $v (float64 $bytes))) -}}
+{{- fail (printf "%s must be a whole number of bytes (for example 536870912), not %v." .name $v) }}
+{{- end -}}
+{{- if lt $bytes 0 }}{{ fail (printf "%s must not be negative." .name) }}{{ end -}}
+{{- if gt $bytes 0 }}{{ $bytes }}{{ end -}}
+{{- end }}
+
+{{- /*
+  The largest PDF an upload may be, or nothing with large uploads off. A size that
+  leaves no room for the 1 MiB added below would overflow into a negative limit.
+*/}}
+{{- define "eddi.largeUploadBytes" -}}
+{{- $large := include "eddi.wholeBytes" (dict "name" "eddi.attachments.large.maxSizeBytes" "value" (dig "attachments" "large" "maxSizeBytes" "" .Values.eddi)) -}}
+{{- if gt (int64 ($large | default "0")) 9223372036853727231 }}{{ fail "eddi.attachments.large.maxSizeBytes is too large." }}{{ end -}}
+{{- $large -}}
+{{- end }}
+
+{{- /*
+  The HTTP body limit large uploads need: the large limit plus 1 MiB of multipart
+  framing. Nothing when large uploads are off or EDDI's own limit
+  (quarkus.http.limits.max-body-size, 60M) is enough.
+*/}}
+{{- define "eddi.largeUploadBodyBytes" -}}
+{{- $large := int64 (include "eddi.largeUploadBytes" . | default "0") -}}
+{{- if gt (add $large 1048576) 62914560 }}{{ add $large 1048576 }}{{ end -}}
+{{- end }}

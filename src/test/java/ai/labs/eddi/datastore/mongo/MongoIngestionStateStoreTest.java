@@ -24,6 +24,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.time.Instant;
+import java.util.Date;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -79,6 +80,13 @@ class MongoIngestionStateStoreTest extends MongoTestBase
         getDatabase().getCollection("rag_ingestion_documents").updateOne(
                 Filters.and(Filters.eq("sourceId", sourceId), Filters.eq("documentId", documentId)),
                 Updates.set("claimedBy", claimer));
+    }
+
+    @Override
+    public void ingestedByAnEarlierRelease(String sourceId, String documentId) {
+        getDatabase().getCollection("rag_ingestion_documents").updateOne(
+                Filters.and(Filters.eq("sourceId", sourceId), Filters.eq("documentId", documentId)),
+                Updates.set("lastIngestedAt", Date.from(Instant.now().plusSeconds(5))));
     }
 
     @Override

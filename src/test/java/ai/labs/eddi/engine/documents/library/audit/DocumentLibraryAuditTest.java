@@ -6,6 +6,7 @@ package ai.labs.eddi.engine.documents.library.audit;
 
 import ai.labs.eddi.engine.audit.AuditLedgerService;
 import ai.labs.eddi.engine.audit.model.AuditEntry;
+import ai.labs.eddi.engine.documents.library.audit.DocumentLibraryAudit.DeletionReason;
 import ai.labs.eddi.engine.documents.library.audit.DocumentLibraryAudit.Event;
 import ai.labs.eddi.engine.documents.library.audit.DocumentLibraryAudit.Surface;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -110,6 +111,10 @@ class DocumentLibraryAuditTest {
         check(Event.RESTORED, a -> a.restored("alice", Surface.REST, TEAM, REF));
         check(Event.MOVED, a -> a.moved("alice", Surface.REST, TEAM, "team:ops", REF));
         check(Event.EXPIRED, a -> a.expired(TEAM, REF));
+        check(Event.DELETED, a -> a.deleted(TEAM, REF, DeletionReason.CONTRIBUTOR_ERASED));
+        check(Event.CONTRIBUTOR_PSEUDONYMIZED, a -> a.contributorPseudonymized(TEAM, REF));
+        check(Event.ORPHANED, a -> a.orphaned(TEAM));
+        check(Event.RETURNED, a -> a.returned(TEAM));
         check(Event.SETTINGS_CHANGED, a -> a.settingsChanged("root-admin", Surface.REST, TEAM));
     }
 
@@ -123,6 +128,15 @@ class DocumentLibraryAuditTest {
         assertEquals(event.action(), entry.input().get("action"), event.name());
         assertFalse(String.valueOf(entry.output()).contains(REF), event.name());
         assertTrue(entry.output().containsKey("team"), event.name());
+    }
+
+    @Test
+    void aDeletionByTheSystem_saysWhy_andNamesNobody() {
+        audit.deleted(TEAM, REF, DeletionReason.ORPHANED);
+        AuditEntry entry = recorded();
+        assertConversationless(entry, "system:document-library", Event.DELETED);
+        assertEquals("orphaned", entry.output().get("reason"));
+        assertEquals("system", entry.output().get("surface"));
     }
 
     @Test

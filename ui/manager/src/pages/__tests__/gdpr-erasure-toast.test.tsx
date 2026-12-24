@@ -45,9 +45,54 @@ describe("GDPR erasure toast", () => {
     expect(toastMock.success).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["with counters", { memoriesDeleted: 1 }],
+    ["with every counter at zero", { memoriesDeleted: 0 }],
+  ])("says that kept documents still need review, %s", async (_, counters) => {
+    server.use(
+      http.delete("*/admin/gdpr/:userId", ({ params }) =>
+        HttpResponse.json({
+          userId: params.userId,
+          ...counters,
+          failedSteps: [],
+          reviewItems: ["team:engineering/handbook (document kept; contributor pseudonymized)"],
+          complete: true,
+        }),
+      ),
+    );
+    await erase();
+    await waitFor(() => expect(toastMock.warning).toHaveBeenCalledTimes(1));
+    expect(toastMock.warning.mock.calls[0]![0]).toMatch(/review/i);
+    expect(toastMock.success).not.toHaveBeenCalled();
+    expect(toastMock.info).not.toHaveBeenCalled();
+    expect(screen.getByTestId("gdpr-review-items")).toHaveTextContent("team:engineering/handbook");
+    expect(screen.queryByTestId("gdpr-no-data")).not.toBeInTheDocument();
+  });
+
+  it("counts deleted team documents as something found", async () => {
+    server.use(
+      http.delete("*/admin/gdpr/:userId", ({ params }) =>
+        HttpResponse.json({
+          userId: params.userId,
+          memoriesDeleted: 0,
+          failedSteps: [],
+          additionalDeleted: { teamDocumentsDeleted: 2 },
+          complete: true,
+        }),
+      ),
+    );
+    await erase();
+    await waitFor(() => expect(toastMock.success).toHaveBeenCalledTimes(1));
+    expect(toastMock.info).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("gdpr-no-data")).not.toBeInTheDocument();
+    expect(screen.getByTestId("gdpr-team-documents-deleted")).toHaveTextContent("2");
+  });
+
   it("still reports a complete erasure as a success", async () => {
     await erase();
     await waitFor(() => expect(toastMock.success).toHaveBeenCalledTimes(1));
     expect(toastMock.warning).not.toHaveBeenCalled();
+    // a server without team libraries does not report the counter
+    expect(screen.queryByTestId("gdpr-team-documents-deleted")).not.toBeInTheDocument();
   });
 });

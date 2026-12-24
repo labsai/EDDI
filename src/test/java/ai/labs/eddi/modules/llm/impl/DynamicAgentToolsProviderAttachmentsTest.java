@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.llm.impl;
 
+import ai.labs.eddi.engine.security.ClientContextGuard;
 import ai.labs.eddi.configs.agents.CapabilityRegistryService;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.deployment.IDeploymentStore;
@@ -144,6 +145,20 @@ class DynamicAgentToolsProviderAttachmentsTest {
         assertEquals(Map.of("converseWithAgent", "dynamic"), reflected.toolSources());
         assertEquals(Map.of("converseWithAgent", "converse_with_agent"), reflected.toolCanonicalNames());
         assertEquals("converse_with_agent", ToolNameResolver.canonicalForClass(ConverseWithAgentAndFilesTool.class.getSimpleName()));
+    }
+
+    @Test
+    @DisplayName("under a ceiling a delegate is handed the default share of what is left, not all of it")
+    void handsDownTheDefaultShare() throws Exception {
+        memory.setConversationCostCeilingUsd(1.0);
+        var tool = assertInstanceOf(ConverseWithAgentTool.class, assemble(provider(), null));
+
+        tool.converseWithAgent("agent-b", "hello", null);
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, Context>> context = ArgumentCaptor.forClass(Map.class);
+        verify(conversationService).startConversation(any(), anyString(), any(), context.capture());
+        assertEquals(0.8, Double.parseDouble(String.valueOf(context.getValue().get(ClientContextGuard.KEY_DELEGATION_MAX_COST).getValue())), 1e-9);
     }
 
     @Test

@@ -36,7 +36,7 @@ class ClientContextGuardTest {
 
     @ParameterizedTest(name = "reserved key {0} is removed")
     @ValueSource(strings = {"groupId", "groupConversationId", "groupDepth", "groupTranscript", "dynamicAgentConfig",
-            "dynamicCreatedAgentIds", "delegationDepth", "selfContinuation", "delegationMaxCostUsd", "scheduleFireId",
+            "dynamicCreatedAgentIds", "delegationDepth", "selfContinuation", "delegationMaxCostUsd", "delegationAllowanceId", "scheduleFireId",
             "scheduleMaxCostPerFire", "turnOrigin", "attachmentShareDepth", "emailIntegration", "emailApproval", "emailToolCeiling",
             "emailReplyReview", "emailSendOut"})
     void reservedKeyIsRemoved(String key) {
@@ -53,7 +53,7 @@ class ClientContextGuardTest {
     @Test
     @DisplayName("every reserved key is covered by the parameterized test above")
     void reservedSetIsExactlyTheDocumentedOnes() {
-        assertEquals(18, ClientContextGuard.RESERVED_KEYS.size());
+        assertEquals(19, ClientContextGuard.RESERVED_KEYS.size());
     }
 
     @Test

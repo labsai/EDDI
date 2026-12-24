@@ -32,9 +32,6 @@ import java.util.function.DoubleSupplier;
  */
 final class LoopSideCallSpend {
 
-    /** Refusal reason: the conversation's cost ceiling is reached. */
-    static final String CONVERSATION_CEILING = "conversation_ceiling";
-
     /** Refusal reason: the tenant budget refuses (or could not be checked). */
     static final String TENANT_BUDGET = "tenant_budget";
 
@@ -51,8 +48,11 @@ final class LoopSideCallSpend {
     static String refusal(IConversationMemory memory, TenantQuotaService tenantQuotaService, double unsettled) {
         if (memory != null) {
             OptionalDouble ceiling = LlmSpendGate.effectiveCeiling(memory);
-            if (LlmSpendGate.ceilingApplies(ceiling) && LlmSpendGate.conversationCost(memory) + unsettled >= ceiling.getAsDouble()) {
-                return CONVERSATION_CEILING;
+            if (LlmSpendGate.ceilingApplies(ceiling)) {
+                double spent = LlmSpendGate.committedSpend(memory) + unsettled;
+                if (spent >= ceiling.getAsDouble()) {
+                    return LlmSpendGate.ceilingRefusal(ceiling.getAsDouble(), spent).reason();
+                }
             }
         }
         if (tenantQuotaService == null) {

@@ -78,6 +78,7 @@ import ai.labs.eddi.engine.memory.model.Data;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
 import ai.labs.eddi.engine.model.Context;
 import ai.labs.eddi.engine.a2a.A2AConversations;
+import ai.labs.eddi.engine.memory.model.ContinuationArm;
 import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.model.Deployment;
 import ai.labs.eddi.engine.model.Deployment.Environment;
@@ -973,6 +974,10 @@ public class ConversationService implements IConversationService, UserErasurePar
             // An A2A peer is no verified user for the document library: a conversation it
             // opens recalls no library card (and is marked below, so it never gets one).
             final boolean a2aPeer = A2AConversations.isPeerContext(context);
+            // Nor is a member of a cadence run, although it starts as its creator when
+            // they approved the phase before: the run reads its team's documents, nobody's
+            // own.
+            final boolean libraryUser = !a2aPeer && !startsForCadenceRun(context);
 
             IConversation conversation;
             // Bound around the call, not merely recorded after it: a behavior rule can
@@ -988,7 +993,7 @@ public class ConversationService implements IConversationService, UserErasurePar
             // (ApprovedCallScope#approvesHere).
             try (ApprovedCallScope.TurnBinding startTurnBinding = ApprovedCallScope.enterTurn(null)) {
                 conversation = latestAgent.startConversation(userId, context, createPropertiesHandler(userId,
-                        latestAgent.getUserMemoryConfig(), latestAgent.isMemoryToolsEnabled(), a2aPeer ? null : resolutionPrincipal.provenance()),
+                        latestAgent.getUserMemoryConfig(), latestAgent.isMemoryToolsEnabled(), libraryUser ? resolutionPrincipal.provenance() : null),
                         null);
             } finally {
                 // Restore rather than clear — this can be a sub-agent conversation
@@ -1648,7 +1653,7 @@ public class ConversationService implements IConversationService, UserErasurePar
         // An ended conversation runs no more turns: withdraw a pending continuation
         // (its fire would refuse an ENDED conversation anyway; this is the prompt
         // stop).
-        disarmContinuations(conversationId);
+        disarmContinuationsOfEnded(conversationId);
         if (previousState == ConversationState.AWAITING_HUMAN) {
             // G4: an end that terminates a pending approval is an oversight decision
             // too — audit it with the actor (EU AI Act; parity with cancel) so every
@@ -1723,7 +1728,7 @@ public class ConversationService implements IConversationService, UserErasurePar
             // before
             // this end may have deferred its own timeout delete.
             conversationHitlService.deleteHitlTimeoutSchedule(conversationId);
-            disarmContinuations(conversationId);
+            disarmContinuationsOfEnded(conversationId);
             // As endConversation: once ENDED is stored, its standalone sub-agents go with
             // it. A READY conversation has no turn whose completion would do it. Never on
             // the paths above that leave the conversation open.
@@ -1986,12 +1991,35 @@ public class ConversationService implements IConversationService, UserErasurePar
     }
 
     /**
+     * Whether the continuation a queued turn runs was withdrawn. A read that fails
+     * counts as withdrawn: the turn is then skipped, and its fire, which reads the
+     * conversation again, decides whether to stop or to retry.
+     */
+    boolean continuationWithdrawn(String conversationId, ContinuationArm arm) {
+        try {
+            var withdrawal = conversationMemoryStore.readContinuationWithdrawal(conversationId);
+            return withdrawal != null && withdrawal.covers(arm);
+        } catch (ResourceStoreException | RuntimeException e) {
+            LOGGER.warnf("Could not read what was withdrawn from conversation %s; its queued continuation is not run now: %s",
+                    sanitize(conversationId), e.getMessage());
+            return true;
+        }
+    }
+
+    /**
      * Withdraws the conversation's pending continuations.
      *
      * @return how many were withdrawn
      */
     int disarmContinuations(String conversationId) {
         return conversationContinuations != null ? conversationContinuations.disarm(conversationId) : 0;
+    }
+
+    /** {@link #disarmContinuations} for a conversation that has ended. */
+    private void disarmContinuationsOfEnded(String conversationId) {
+        if (conversationContinuations != null) {
+            conversationContinuations.disarmEnded(conversationId);
+        }
     }
 
     /**
@@ -2071,6 +2099,16 @@ public class ConversationService implements IConversationService, UserErasurePar
                     @Override
                     public Consumer<String> toolCallObserver() {
                         return responseHandler instanceof ToolCallObserving observing ? observing.toolCallObserver() : null;
+                    }
+
+                    @Override
+                    public String discussionTurnOf() {
+                        return IConversationService.discussionTurnOf(responseHandler);
+                    }
+
+                    @Override
+                    public boolean cadenceTurn() {
+                        return IConversationService.isCadenceTurn(responseHandler);
                     }
 
                     @Override
@@ -2184,6 +2222,19 @@ public class ConversationService implements IConversationService, UserErasurePar
         /** Name-only tool-call observer for a plain turn; {@code null} for none. */
         default Consumer<String> toolCallObserver() {
             return null;
+        }
+
+        /**
+         * The discussion this turn is taken for, by the group engine only; {@code null}
+         * for any other turn.
+         */
+        default String discussionTurnOf() {
+            return null;
+        }
+
+        /** Whether that discussion is a standing team's scheduled run. */
+        default boolean cadenceTurn() {
+            return false;
         }
 
         /** The pipeline failed inside the turn (after admission). */
@@ -2537,6 +2588,8 @@ public class ConversationService implements IConversationService, UserErasurePar
                 memory.setOrigin(turnOrigin);
                 memory.setToolCeiling(turnCeiling);
                 memory.setA2aPeer(turnFromA2aPeer);
+                // Always assigned: only a turn the group engine started carries it.
+                memory.setDiscussionTurn(listener.discussionTurnOf(), listener.cadenceTurn());
                 adoptResolvedAgentVersion(memory, agent);
                 applyTurnDeadline(memory, agent, inputData, Clock.systemUTC(), arrivalEpochMs);
                 // A streamed turn reports its progress through the sink on memory, which
@@ -2553,6 +2606,11 @@ public class ConversationService implements IConversationService, UserErasurePar
                 // Always assigned: a memory reused across turns must not keep the
                 // previous turn's observer.
                 memory.setToolCallObserver(listener.toolCallObserver());
+                // A continuation turn asks the store again when it is about to start: the
+                // fire checked before the turn was queued, and a cancel moves no revision
+                // that would make the queued turn reload.
+                ContinuationArm continuationArm = inputData != null ? inputData.getContinuationArm() : null;
+                memory.setContinuationWithdrawnCheck(continuationArm == null ? null : () -> continuationWithdrawn(conversationId, continuationArm));
 
                 // Set the audit collector on memory (if auditing is enabled)
                 if (auditLedgerService.isEnabled()) {
@@ -3942,6 +4000,12 @@ public class ConversationService implements IConversationService, UserErasurePar
                 ConversationService.this.countLongTermWrite(outcome);
             }
         };
+    }
+
+    /** Whether a standing team's scheduled run starts this conversation. */
+    private boolean startsForCadenceRun(Map<String, Context> context) {
+        LiveDiscussionRegistry registry = liveDiscussionRegistry;
+        return registry != null && registry.get(groupConversationIdOf(context)).filter(LiveDiscussionRegistry::isCadenceRun).isPresent();
     }
 
     /**

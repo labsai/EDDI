@@ -5,12 +5,15 @@
 package ai.labs.eddi.engine.tenancy;
 
 import ai.labs.eddi.datastore.mongo.MongoTestBase;
+import ai.labs.eddi.engine.tenancy.model.CostPosting;
 import ai.labs.eddi.engine.tenancy.model.QuotaCheckResult;
 import ai.labs.eddi.engine.tenancy.model.UsageSnapshot;
 import com.mongodb.client.MongoCollection;
+import com.mongodb.client.MongoDatabase;
 import com.mongodb.client.model.Filters;
 import com.mongodb.client.model.Updates;
 import org.bson.Document;
+import org.bson.conversions.Bson;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -22,12 +25,25 @@ import java.time.Instant;
 import java.time.YearMonth;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.Date;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.AdditionalAnswers.delegatesTo;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /**
  * Regression tests for {@link MongoTenantQuotaStore} against a real MongoDB
@@ -70,7 +86,7 @@ class MongoTenantQuotaStoreContainerTest extends MongoTestBase {
 
     @BeforeEach
     void resetState() {
-        dropCollections("tenant_quotas", USAGE_COLLECTION);
+        dropCollections("tenant_quotas", USAGE_COLLECTION, MongoTenantQuotaStore.CHARGE_IDS_COLLECTION);
         // Re-created per test: the constructor is what (re)builds the unique index
         // that the dropped collection just lost.
         sut = new MongoTenantQuotaStore(getDatabase(), FIXED_CLOCK);
@@ -79,6 +95,100 @@ class MongoTenantQuotaStoreContainerTest extends MongoTestBase {
 
     private long usageDocumentCount() {
         return usage.countDocuments(Filters.eq("tenantId", TENANT_ID));
+    }
+
+    // ─── Charge ids ───────────────────────────────────────────────────────────
+
+    @Nested
+    @DisplayName("charge ids")
+    class ChargeIds {
+
+        /** Far ahead: MongoDB deletes expired ids by its own clock. */
+        private static final YearMonth MONTH = YearMonth.of(2100, 6);
+        private static final Clock IN_MONTH = Clock.fixed(Instant.parse("2100-06-15T12:30:30Z"), ZoneOffset.UTC);
+
+        private MongoCollection<Document> moved() {
+            return getDatabase().getCollection(MongoTenantQuotaStore.CHARGE_IDS_COLLECTION);
+        }
+
+        private void post(MongoTenantQuotaStore store, String prefix, int count) {
+            for (int i = 0; i < count; i++) {
+                assertEquals(CostPosting.RECORDED, store.tryAddCostOnce(TENANT_ID, prefix + i, MONTH, 0.25, -1));
+            }
+        }
+
+        @Test
+        @DisplayName("the oldest are moved out of the usage document, which stays small, and expire after their month")
+        void oldestAreMoved() {
+            var store = new MongoTenantQuotaStore(getDatabase(), IN_MONTH);
+            post(store, "c", 2_100);
+
+            List<String> kept = usage.find().first().getList("chargeIds", String.class);
+            assertTrue(kept.size() <= MongoTenantQuotaStore.MAX_IDS_IN_USAGE + 1, "kept " + kept.size());
+            Set<String> all = new HashSet<>(kept);
+            for (Document batch : moved().find()) {
+                all.addAll(batch.getList("ids", String.class));
+                assertEquals(Date.from(ITenantQuotaStore.chargeIdsExpireAt(MONTH)), batch.getDate("expiresAt"));
+            }
+            assertEquals(2_100, all.size(), "none is lost");
+            List<String> indexes = moved().listIndexes().map(index -> index.getString("name")).into(new ArrayList<>());
+            assertTrue(indexes.containsAll(List.of("idx_tenant_charge_ids", "idx_tenant_charge_ids_ttl")), indexes.toString());
+        }
+
+        @Test
+        @DisplayName("an id moved by another node between a posting's lookup and its write is still found")
+        @SuppressWarnings("unchecked")
+        void anIdMovedMeanwhile() {
+            var other = new MongoTenantQuotaStore(getDatabase(), IN_MONTH);
+            MongoCollection<Document> hooked = mock(MongoCollection.class, delegatesTo(moved()));
+            doReturn(hooked).when(hooked).withReadPreference(any());
+            AtomicBoolean ran = new AtomicBoolean();
+            doAnswer(call -> {
+                long found = moved().countDocuments((Bson) call.getArgument(0));
+                if (ran.compareAndSet(false, true)) {
+                    // The charge lands from another node, and so many others that its id is moved.
+                    assertEquals(CostPosting.RECORDED, other.tryAddCostOnce(TENANT_ID, "late", MONTH, 0.25, -1));
+                    post(other, "o", 1_001);
+                    assertEquals(0, usage.countDocuments(Filters.eq("chargeIds", "late")), "moved");
+                }
+                return found;
+            }).when(hooked).countDocuments(any(Bson.class));
+            MongoDatabase database = mock(MongoDatabase.class, delegatesTo(getDatabase()));
+            doReturn(hooked).when(database).getCollection(MongoTenantQuotaStore.CHARGE_IDS_COLLECTION);
+            var store = new MongoTenantQuotaStore(database, IN_MONTH);
+
+            assertEquals(CostPosting.ALREADY_RECORDED, store.tryAddCostOnce(TENANT_ID, "late", MONTH, 0.25, -1));
+
+            assertTrue(ran.get());
+            assertEquals(1_002 * 0.25, store.getMonthlyCost(TENANT_ID), 0.0);
+        }
+
+        @Test
+        @DisplayName("with two usage documents for a tenant no charge is taken; once they are one, it is, without a restart")
+        void waitsForTheUniqueIndex() {
+            dropCollections(USAGE_COLLECTION);
+            for (int i = 0; i < 2; i++) {
+                usage.insertOne(new Document("tenantId", TENANT_ID).append("monthlyCostUsd", 1.0).append("costMonth", MONTH.toString()));
+            }
+            AtomicReference<Instant> now = new AtomicReference<>(IN_MONTH.instant());
+            Clock clock = mock(Clock.class);
+            when(clock.instant()).thenAnswer(_ -> now.get());
+            when(clock.millis()).thenAnswer(_ -> now.get().toEpochMilli());
+            when(clock.withZone(any())).thenAnswer(call -> Clock.fixed(now.get(), call.getArgument(0)));
+            var store = new MongoTenantQuotaStore(getDatabase(), clock);
+
+            assertEquals(CostPosting.UNAVAILABLE, store.tryAddCostOnce(TENANT_ID, "a", MONTH, 0.5, -1));
+            now.updateAndGet(at -> at.plus(MongoTenantQuotaStore.INDEX_RETRY));
+            assertEquals(CostPosting.UNAVAILABLE, store.tryAddCostOnce(TENANT_ID, "a", MONTH, 0.5, -1));
+            assertEquals(2, usage.countDocuments(Filters.eq("monthlyCostUsd", 1.0)), "neither was changed");
+
+            usage.deleteOne(Filters.eq("tenantId", TENANT_ID));
+            now.updateAndGet(at -> at.plus(MongoTenantQuotaStore.INDEX_RETRY));
+
+            assertEquals(CostPosting.RECORDED, store.tryAddCostOnce(TENANT_ID, "a", MONTH, 0.5, -1));
+            assertEquals(CostPosting.ALREADY_RECORDED, store.tryAddCostOnce(TENANT_ID, "a", MONTH, 0.5, -1));
+            assertEquals(1.5, store.getMonthlyCost(TENANT_ID), 1e-9);
+        }
     }
 
     // ─── Single-document accounting ────────────────────────────────────────────
@@ -319,8 +429,8 @@ class MongoTenantQuotaStoreContainerTest extends MongoTestBase {
         }
 
         @Test
-        @DisplayName("a removed usage document is re-materialised on the next cost")
-        void usageRemovedThenRecreated() {
+        @DisplayName("after a reset the next cost starts from 0, in the same document")
+        void costAfterReset() {
             assertTrue(sut.tryAddCost(TENANT_ID, 1.0, 100.0).allowed());
             sut.resetUsage(TENANT_ID);
 

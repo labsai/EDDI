@@ -42,6 +42,11 @@ class InMemoryIngestionStateStoreTest
     }
 
     @Override
+    public void ingestedByAnEarlierRelease(String sourceId, String documentId) {
+        store.forgetChunkRuns(sourceId, documentId);
+    }
+
+    @Override
     public void forceDocumentOwner(String sourceId, String documentId, String runId) {
         store.forceDocumentOwner(sourceId, documentId, runId);
     }

@@ -390,7 +390,15 @@ export interface DocumentsConfig {
     thresholdBytes?: number;
     processOnUpload?: boolean;
     onReady?: string;
-    summary?: Record<string, unknown>;
+    summary?: {
+      llm?: string | null;
+      leafOutputTokens?: number;
+      reduceFanIn?: number;
+      maxLevels?: number;
+      maxParallelUnits?: number;
+      maxCostPerDocument?: number;
+      images?: string;
+    };
   };
   bridge?: Record<string, unknown> | null;
 }

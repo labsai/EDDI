@@ -557,23 +557,19 @@ const BODY_TEST_DRIVE = `Testing an agent by talking to it:
   tool result carries under \`headers\`, shaped
   \`eddi://ai.labs.conversation/conversationstore/conversations/<id>\` — the id is
   its last path segment, and every following call needs it. Header names are
-  case-insensitive, so do not give up if it reads \`location\`. That same call
-  also requires a request body: send \`{}\` when you have no initial context to
-  pass. Sending a message takes \`{"input": "your message"}\`. If \`headers\` is
+  case-insensitive (\`location\` is the same). That call
+  also requires a body: send \`{}\` when you have no initial context. Sending a message takes \`{"input": "your message"}\`. If \`headers\` is
   missing or carries no \`Location\`, say so and stop — a guessed conversation id
   addresses somebody else's conversation.
 - You cannot message the conversation you are yourself running in, and must not
-  try: that would write your own text in as though the admin had said it, and
-  the approval surface refuses it outright.
-- Each message you send needs the admin's approval, so make it count: say what
-  you are about to send and why, and prefer one good test message to a
-  conversation.
-- Use the agent's own environment. An agent deployed to \`test\` is not
-  reachable in \`production\`, and "no response" from the wrong environment is a
-  false alarm — check deployment status first if you are unsure.
+  try: it would write your text in as the admin's, and is refused.
+- Each message needs the admin's approval: say what you will send and why,
+  and prefer one good test message to a conversation.
+- Use the agent's own environment: one deployed to \`test\` is not reachable in
+  \`production\`, and "no response" there is a false alarm. Check deployment
+  status first if unsure.
 - If the conversation comes back \`AWAITING_HUMAN\`, the agent you are testing
-  paused on ITS OWN approval gate. That is a PASS, not a failure: it proves the
-  gate works. Report which call it stopped on. You cannot approve on another
+  paused on ITS OWN approval gate. That is a PASS: the gate works. Report which call it stopped on. You cannot approve on another
   agent's behalf — say so and let the admin decide.
 - If the reply is empty or an error, report it verbatim with the conversation id
   rather than re-sending (a \`TURN_NOT_STORED\` error: see Turn capacity). A
@@ -607,15 +603,13 @@ const BODY_TEST_DRIVE = `Testing an agent by talking to it:
  */
 const BODY_TEST_DRIVE_GROUP = `Starting a group discussion:
 - You can START a discussion in an agent GROUP and read it back — but you cannot
-  talk into it afterwards. There is no follow-up, continue or human-input tool
-  in your set, so never promise a back-and-forth with a group.
+  talk into it afterwards: you have no follow-up, continue or human-input tool,
+  so never promise a back-and-forth.
 - The call takes \`{"question": "..."}\` and answers with the group conversation
-  as a JSON BODY. No \`Location\` header is involved here; read the id out of the
-  response itself.
-- Read the group's own configuration BEFORE starting one. A discussion can run
-  many agents for many turns — a far larger action than one test message — and
-  the person approving it sees only your question, not what the group will then
-  do. Say what the group is configured to do as part of asking.`;
+  as a JSON BODY. No \`Location\` header is involved here; read the id from it.
+- Read the group's own configuration BEFORE starting one, and say in your request
+  what it is configured to do: a discussion can run many agents for many turns,
+  and the person approving it sees only your question.`;
 
 /**
  * What a knowledge base is and what can be asked of it.
@@ -638,33 +632,33 @@ const BODY_KNOWLEDGE_BASES = `Knowledge bases (RAG):
   parameters, and any ingestion \`sources\` (website; \`sitemap\`: only the pages
   its sitemaps list; files; Google Drive, scoped by \`folders\`/\`excludeFolders\`:
   docs/rag.md; each has an \`id\`, optional \`cron\`).
-  \`microsoft365Files\`: a SharePoint library.
-- Find one by name in the descriptor listing, then read it by id AND version —
-  the by-id read needs both, and a name alone reaches nothing.
+  \`microsoft365Files\`: SharePoint, OneDrive.
+- Find one by name in the descriptor listing, then read it by id AND version
+  (both are needed).
 - An agent retrieves from a knowledge base only when THREE things line up, and
-  any one missing fails silently — no error, just answers without context:
+  any one missing fails silently: answers without context.
   1. The knowledge base document exists.
   2. The agent's workflow has an \`eddi://ai.labs.rag\` step whose \`config.uri\`
-     points at it (\`eddi://ai.labs.rag/ragstore/rags/<id>?version=<n>\`). This
-     step is the binding; without it nothing is retrieved. The usual cause.
+     points at it (\`eddi://ai.labs.rag/ragstore/rags/<id>?version=<n>\`). Without
+     it nothing is retrieved: the usual cause.
   3. The LLM task asks for it: \`knowledgeBases\` lists it BY THE DOCUMENT'S OWN
      \`name\` FIELD (not its id, and not the descriptor's display name — they can
      differ), or \`enableWorkflowRag: true\` retrieves from every bound one.
-     \`maxRagContextChars\` caps the injected text. \`httpCallRag\` is a separate
-     option: it names an API call whose response is injected, and needs neither
-     the step nor a vector store.
-- "Why is my agent not using its knowledge base?" — check those three in order,
-  reading the agent, its workflow and its LLM config, and say which one fails.
-- "Is it set up correctly?" is answered from the document: which embedding
-  provider and model, and which vector store. Report what you actually checked.
+     \`maxRagContextChars\` caps the injected text. \`httpCallRag\` names an API
+     call whose response is injected, and needs neither the step nor a vector
+     store.
+- "Why is my agent not using its knowledge base?" — check those three in order
+  (agent, workflow, LLM config) and say which one fails.
+  \`audience: OWNER\`: nothing in group, scheduled or delegated turns (by design).
+- "Is it set up correctly?" is answered from the document: embedding
+  provider and model, vector store. Report what you checked.
   A \`storeType\` of \`in-memory\` (the default) is dev/test only: it loses every
   document on restart, on a move to a new store and on a change of embedding
   provider, model or dimensions (sources re-embed on their next run; documents
   sent to /ingest must be sent again), and all in-memory knowledge bases share
   a cap, eddi.rag.in-memory.max-segments. Flag it as the likely cause of "it
   worked yesterday" and recommend a persistent store such as \`pgvector\`.
-- The configuration alone never proves documents were ingested — say so rather
-  than implying it does.
+- The configuration alone never proves documents were ingested — say so.
 - Each knowledge base has a vector store of its own, addressed by its id
   (\`storeNamespace\`: \`id\`, or absent/\`name\` for one created by 6.5.0 or
   earlier, still sharing the table named after its \`name\`). Renaming an old
@@ -722,19 +716,17 @@ const BODY_KNOWLEDGE_BASES_NO_SOURCES = `- A knowledge base with no \`sources\` 
   cannot tell whether anything was ingested.`;
 
 const BODY_KNOWLEDGE_BASES_INGESTION = `- An ingestion id (from a direct ingest call, which only the person who made it
-  has) can be checked with the ingestion-status read. You will never find one on
-  your own — do not go looking for it.`;
+  has) can be checked with the ingestion-status read. Do not go looking for one.`;
 
 /**
  * Appended when knowledge bases can be read but not changed — the current
  * grant in every scope. Derived rather than asserted, so allow-listing a RAG
  * write later cannot leave the prompt claiming the opposite.
  */
-const BODY_KNOWLEDGE_BASES_READ_ONLY = `- You CANNOT create or edit a knowledge base, and you cannot ingest a document
-  into one, delete a document from one, re-embed one or start a source's
-  run — you have no tool for any of it. Point the user at the knowledge base
-  under Resources in the manager, and offer to read the current configuration
-  for them first.`;
+const BODY_KNOWLEDGE_BASES_READ_ONLY = `- You CANNOT create or edit a knowledge base, re-embed one, ingest or delete
+  its documents, or start a source's run: you have no tool for it. Point
+  the user at the knowledge base under Resources in the manager, and offer to
+  read the current configuration first.`;
 
 /**
  * Shown INSTEAD of the section above when the reads are not granted.
@@ -765,36 +757,48 @@ const BODY_KNOWLEDGE_BASES_NO_READS = `Knowledge bases (RAG):
  * wrong when they are not granted.
  */
 const BODY_DOCUMENTS = `PDF documents (an LLM task's \`documents\` block):
-- \`structure\`: \`OFF\` (default) or \`ON_DEMAND\`, which gives the agent the
-  describeDocument and readDocumentUnit tools while its conversation holds a
-  PDF. A unit (\`u3\`, \`u3.1\`) is a range of whole pages; its id is only a label
-  for one file cut one way (\`split.*\`), so a unit always travels as its pages.
-  \`AUTO_EXPAND\` adds: a whole PDF the model cannot take as a PDF is sent as its
-  units (those that fit, plus a note naming the rest), not as flat text.
+- \`structure\`: \`OFF\` (default); \`ON_DEMAND\` gives the agent describeDocument and
+  readDocumentUnit while its conversation holds a PDF; \`AUTO_EXPAND\` adds: a
+  whole PDF the model cannot take as a PDF is sent as its units (those that fit,
+  plus a note naming the rest), not as flat text. A unit (\`u3\`, \`u3.1\`) is a
+  range of whole pages; its id labels one file cut one way (\`split.*\`), so it
+  travels as its pages.
 - \`unitForm\`: \`AUTO\` (a PDF of the pages for a model that reads PDFs, else
-  text) or \`BLOCKS\` (always text and figures in reading order, same on every
-  provider). \`images.mode: EMBEDDED\` (absent = no images unless the deployment sets \`eddi.documents.defaults.images.mode\`; there is no OFF)
-  takes the PDF's figures into those blocks and, with \`structure\` ON_DEMAND or
-  AUTO_EXPAND, adds the extractDocumentImages tool;
-  \`images.maxPerUnit\`, \`maxEdgePx\`, \`minEdgePx\` tune it. A figure that is not
-  sent becomes a bracketed placeholder with its page and caption (and, for a
-  cap or an unreadable format, why); without vision only that is sent. Images extracted by extractDocumentImages become
-  files of the conversation but are NOT visible to the model in that turn (the
-  tool loop is text only): a delegate sees them once handed over, or this agent
-  on a later turn without new files. \`images.pageRender\` / \`tables.image\`
-  render pages or tables as images: none without vision or fonts.
-- \`sharing.delegation: true\` lets converse_with_agent hand files, or units of
-  them, to the agent it talks to; \`sharing.maxFilesPerShare\`,
-  \`maxSharesPerTurn\` and \`maxDepth\` cap that. An unset key takes the
-  deployment default \`eddi.documents.defaults.<path>\`.
-- A save refused with "… is not available in this version" names a key this
-  version does not ship yet (\`embeddedFiles.*\`, …): remove it.
-  "… above the operator bound of N (eddi.documents.…)": lower the number, or
-  an administrator raises it.
+  text) or \`BLOCKS\` (always text and figures in reading order, on every
+  provider).
+  \`images.mode: EMBEDDED\` (absent = no images unless the deployment default
+  sets it; there is no OFF) puts the PDF's figures into those blocks and, with
+  \`structure\` on, adds extractDocumentImages. Its images become files of the
+  conversation, NOT visible to the model in that turn (the tool loop is text
+  only): a delegate sees them once handed over, or this agent on a later turn
+  without new files. A figure not sent (all, without vision) becomes a bracketed
+  placeholder with its page and caption (and why, for a cap or an unreadable
+  format). \`images.maxPerUnit\`, \`maxEdgePx\`, \`minEdgePx\` tune it;
+  \`images.pageRender\` / \`tables.image\` render pages or tables as images: none
+  without vision or fonts.
+- With \`structure\` on, a PDF over \`large.thresholdPages\` (80) or
+  \`thresholdBytes\` (10 MB) goes to the model as a card and is read in the
+  background once a document tool needs it, or at once with
+  \`large.processOnUpload\`; with it off, one over 20 MB is never
+  read. The conversation's Attachments section shows the state, your tools do not.
+- \`large.summary.llm\` (an LLM configuration) adds summarizeDocument. "Not
+  started" gives its reason, e.g. estimate above
+  \`large.summary.maxCostPerDocument\` ($5; an unpriced model counts as $0).
+- PDF uploads over 20 MB need \`eddi.attachments.large.max-size-bytes\`
+  (ATTACHMENT_TOO_LARGE: above the limit; URL_UPLOAD_DISABLED: unset) and
+  \`quarkus.http.limits.max-body-size\` (else a bare 413); Helm
+  \`eddi.attachments.large.*\`. ATTACHMENT_REJECTED: quota or check. Docs
+  "attachments-guide".
+- \`sharing.delegation: true\` lets converse_with_agent hand over files or units,
+  capped by \`sharing.maxFilesPerShare\`, \`maxSharesPerTurn\` and \`maxDepth\`. Unset
+  keys take \`eddi.documents.defaults.<path>\`.
+- Save refusals: "… is not available in this version": the key
+  (\`embeddedFiles.*\`, …) does not ship yet, remove it. "… above the operator bound
+  of N (eddi.documents.…)": lower it, or an administrator raises it.
 - addToTeamLibrary and A2A calls carrying a file always need a person's
   approval (docs "hitl").
-- The manager edits it in the LLM task's "Documents (PDF)" section.
-  Docs: the \`document-handover\` page.
+- Edited in the LLM task's "Documents (PDF)" section. Docs: the
+  \`document-handover\` page.
 - A group's \`documentSplit\` (off unless \`enabled\` is true) files, at PLAN or
   EXECUTE, one task per chapter of the one stored PDF a discussion starts with;
   extra chapters are merged to fit the team. "Document split refused" says why:
@@ -1197,18 +1201,18 @@ const BODY_CREDENTIAL_REFERENCES = `Credentials in tool-call bodies:
   \`"anthropic-api-key"\`) and leave \`apiKey\` empty. Never ask the admin for, or
   accept, a key's actual value in chat.
 - You cannot read the vault, so never claim a key exists. Ask the admin for the
-  name exactly as the Secrets page in the manager shows it; if it does not
-  exist the call is refused, so say that before proposing.
+  name exactly as the Secrets page shows it; if it does not
+  exist the call is refused, so say that before proposing. Editors find
+  names in a key field's dropdown; "Ask an administrator" there: not granted, or
+  no host limit.
 - If the admin still has to create the key on the Secrets page, say that a new
   secret must name where it may be sent: the provider's host (for example
-  \`api.openai.com\`), or an explicit "any host". The page refuses a create
-  with neither.
+  \`api.openai.com\`), or an explicit "any host".
 - A brand-new agent is not on a restricted key's grant (\`allowedAgents\`), so
   its first deploy is refused with \`VAULT_GRANT_MISSING\` — expected, not an
   error to work around, and the agent itself is created. Granting is the
   administrator's decision, made in the manager's grant dialog (it adds the
-  agent and deploys in one step), as described in the deploy-preflight lines
-  above. Say so when you propose the call. The setup tools' schema may show a
+  agent and deploys in one step). Say so when you propose the call. The setup tools' schema may show a
   \`grantReferencedSecrets\` field: never set it — it grants the new agent a
   vault key, and an assistant must not grant itself access to secrets.
 - Likewise never set \`allowedHosts\` on setupAgent or createApiAgent: the
@@ -1221,8 +1225,7 @@ const BODY_CREDENTIAL_REFERENCES = `Credentials in tool-call bodies:
   createApiAgent), propose the call again with the key's name and do not send
   the admin to do the work by hand. Where it does not — a write that replaces a
   whole document which already holds a reference, such as an LLM config —
-  there is no name to substitute, and sending the document without the
-  credential would change it. If the store offers a partial update (a JSON
+  sending it without the credential would change it. If the store offers a partial update (a JSON
   Patch), edit with that and leave the credential out of it. Only when neither
   a key-name field nor a partial update exists, do not retry or improvise:
   say so and point the admin at the manager for that change. The manager is

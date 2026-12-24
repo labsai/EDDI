@@ -9,12 +9,15 @@ import ai.labs.eddi.configs.rag.model.EmbeddingParameters;
 import ai.labs.eddi.configs.rag.model.KnowledgeBaseSizing;
 import ai.labs.eddi.configs.rag.model.KnowledgeBaseStorage;
 import ai.labs.eddi.configs.rag.model.IngestionSource;
+import ai.labs.eddi.configs.rag.model.KnowledgeBaseAudience;
 import ai.labs.eddi.configs.rag.model.MediaModality;
 import ai.labs.eddi.configs.rag.model.MediaVectors;
 import ai.labs.eddi.configs.rag.model.MultimodalSettings;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
+import ai.labs.eddi.connections.IngestionSourceRef;
 import ai.labs.eddi.modules.ingestion.IIngestionStateStore.DocumentState;
 import ai.labs.eddi.modules.ingestion.IIngestionStateStore.IngestionRun;
+import ai.labs.eddi.modules.ingestion.IIngestionStateStore.OwedRemoval;
 import ai.labs.eddi.modules.ingestion.IIngestionStateStore.PartitionCursor;
 import ai.labs.eddi.modules.ingestion.IIngestionStateStore.PendingCleanup;
 import ai.labs.eddi.modules.ingestion.IIngestionStateStore.StateGeneration;
@@ -83,6 +86,7 @@ import dev.langchain4j.exception.UnsupportedFeatureException;
 import dev.langchain4j.model.embedding.EmbeddingModel;
 import dev.langchain4j.model.embedding.request.EmbeddingInputType;
 import dev.langchain4j.store.embedding.EmbeddingStore;
+import dev.langchain4j.store.embedding.filter.Filter;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Tags;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -102,6 +106,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -111,6 +116,7 @@ import java.util.OptionalLong;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CancellationException;
+import java.util.function.BooleanSupplier;
 import java.util.function.LongToDoubleFunction;
 import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
@@ -180,6 +186,11 @@ public class IngestionPipeline {
     static final String BUDGET_RUN = "run";
     static final String BUDGET_DAY = "day";
     static final String BUDGET_DRIVE = "driveUnits";
+    /**
+     * Not a budget: the knowledge base's store cannot take what its sources hold,
+     * so the run embeds nothing — see {@link Collector#refuseEmbedding}.
+     */
+    static final String REFUSED_SIZE = "size";
 
     /**
      * The tenant's budget, when the deployment has one: checked before each
@@ -281,6 +292,9 @@ public class IngestionPipeline {
 
     /** The longest backoff after a failed attempt. */
     static final Duration MAX_WORK_RETRY_BACKOFF = Duration.ofHours(1);
+
+    /** How often a deletion that keeps failing is tried again. */
+    static final Duration DELETION_RETRY_INTERVAL = Duration.ofDays(1);
 
     /** How soon a continuation fires when work is due at once. */
     static final Duration CONTINUATION_DELAY = Duration.ofSeconds(30);
@@ -444,6 +458,10 @@ public class IngestionPipeline {
      */
     @Inject
     SourceCredentials sourceCredentials = SourceCredentials.NONE;
+
+    /** Null for a pipeline assembled by hand, which then writes no audit entry. */
+    @Inject
+    PersonalSourceAudit personalSourceAudit;
 
     /**
      * Refuses a run into a vector space other than the one the store holds, and
@@ -633,6 +651,7 @@ public class IngestionPipeline {
 
         String sourceKey = stateKey(ragConfigId, source);
         IngestionReport early;
+        String sizing = null;
         try {
             source.validateStored();
             String name = knowledgeBase.getName();
@@ -643,7 +662,8 @@ public class IngestionPipeline {
             } else if (!source.isEnabled() && mode == Mode.INGEST) {
                 early = IngestionReport.skipped(source.effectiveId(), "Source is disabled");
             } else {
-                String refusal = mode == Mode.INGEST ? refusedAtStart(ragConfigId, knowledgeBase, source) : null;
+                String refusal = mode == Mode.INGEST ? refusedAtStart(knowledgeBase, source) : null;
+                sizing = mode == Mode.INGEST && refusal == null ? sizingProblem(ragConfigId, knowledgeBase, source) : null;
                 early = refusal == null ? null : IngestionReport.failed(reservedRunId, source.effectiveId(), refusal);
             }
         } catch (RuntimeException e) {
@@ -683,6 +703,9 @@ public class IngestionPipeline {
         Instant startedAt = Instant.now();
         Collector collector = new Collector(knowledgeBase, ragConfigId, knowledgeBaseId, source, sourceKey, runId, mode,
                 trigger);
+        if (sizing != null) {
+            collector.refuseEmbedding(sizing, trigger != IngestionRun.Trigger.CONTINUATION);
+        }
         // Written once at the start so the trigger is on the row before the first
         // document, not only after the first progress interval.
         collector.reportProgress(true);
@@ -699,6 +722,10 @@ public class IngestionPipeline {
             reconcileExtractionPolicy(mode, knowledgeBaseId, source, sourceKey, collector);
             if (mode == Mode.INGEST) {
                 markForSweepIfFresh(source, sourceKey, runId);
+                collector.applyOwedRemovals();
+                // Given up by a node from before deletions were retried for ever; its
+                // document stays retrievable until somebody takes it up again.
+                stateStore.rearmFailedDeletions(sourceKey, runId, clock.get());
             }
             SourceConnector connector = connectors.forType(source.getType());
             // Set before the access check, not after it: the check, discovery and every
@@ -713,14 +740,28 @@ public class IngestionPipeline {
                     // With the media the source reads, which a connector cannot work out: it
                     // depends on the knowledge base's multimodal block.
                     source.mediaModalities(knowledgeBase.getMultimodal(), requirePaidTierAck),
-                    currentMediaSignature(knowledgeBase.getMultimodal()));
+                    currentMediaSignature(knowledgeBase.getMultimodal()),
+                    new IngestionSourceRef(ragConfigId, source.effectiveId()));
+            if (personalSourceAudit != null) {
+                personalSourceAudit.runStarted(ragConfigId, knowledgeBase, source, runId, mode == Mode.PREVIEW);
+            }
             // A continuation drains what an earlier listing queued and lists nothing,
             // so it concludes nothing about what is gone: INCREMENTAL coverage.
             boolean drainOnly = mode == Mode.INGEST && trigger == IngestionRun.Trigger.CONTINUATION;
             SourceRun sourceRun;
+            boolean drains = true;
             if (drainOnly) {
                 sourceRun = new SourceRun(WebCrawler.StopReason.COMPLETED, Coverage.INCREMENTAL, false, null, null,
                         null);
+                if (KnowledgeBaseAudience.readsPersonalAccount(source)) {
+                    // Listing nothing, a continuation would never see that another account
+                    // was linked, and would drain what the previous one queued.
+                    SourceRun stopped = checkLinkedAccount(connector, context, source, mode, collector);
+                    if (stopped != null) {
+                        sourceRun = stopped;
+                        drains = false;
+                    }
+                }
             } else {
                 sourceRun = discover(connector, context, source, mode, collector);
                 collector.flushQueue();
@@ -739,7 +780,9 @@ public class IngestionPipeline {
                 // drain then meets — a throttle, the deadline — says nothing about which
                 // documents exist.
                 collector.retryWithdrawals();
-                drain(connector, context, ragConfigId, source, sourceKey, runId, collector);
+                if (drains) {
+                    drain(connector, context, ragConfigId, source, sourceKey, runId, collector);
+                }
                 sourceRun = afterDrain(sourceRun, collector);
                 if (!collector.claimsKept) {
                     // cancelWork leaves this run's own claims alone and reports nothing
@@ -773,7 +816,10 @@ public class IngestionPipeline {
                 collector.settleUnrecordedSpend();
                 // What the caller reads in the run history: no driver text or SQL. The
                 // log line above has the whole failure.
-                IngestionReport report = collector.toReport(null, RagFailures.clientMessage(t), startedAt, null);
+                String failure = RagFailures.clientMessage(t);
+                IngestionReport report = collector.toReport(null,
+                        collector.sizeRefusal == null ? failure : collector.sizeRefusal + " Removing what left the source failed too: " + failure,
+                        startedAt, null);
                 finish(mode, runId, sourceKey, report, IngestionRun.Status.FAILED, trigger, collector.changeFeed);
                 if (t instanceof Error error) {
                     // Recorded, then rethrown: an Error says the JVM is in trouble and
@@ -828,20 +874,24 @@ public class IngestionPipeline {
     }
 
     /**
+     * Why the knowledge base's store cannot take more, or null. Saving refuses this
+     * too; it is met here by a knowledge base stored before the rule, or one that
+     * has grown. Such a run still lists the source and removes what left it, embeds
+     * nothing and ends {@code FAILED} with this message: removing needs no room,
+     * and without it a deleted document would stay retrievable until somebody
+     * changed the store.
+     */
+    private String sizingProblem(String ragConfigId, RagConfiguration knowledgeBase, IngestionSource source) {
+        String sizing = KnowledgeBaseSizing.findProblem(knowledgeBase);
+        return sizing != null ? sizing : storedSizeProblem(ragConfigId, knowledgeBase, source);
+    }
+
+    /**
      * Why a run of {@code source} must not start, or null: a budget it cannot
      * enforce. Checked once, before the source is listed or anything is spent — a
      * run that started would fail every document the same way instead.
      */
-    String refusedAtStart(String ragConfigId, RagConfiguration knowledgeBase, IngestionSource source) {
-        // Saving refuses these too; a knowledge base stored before the rule, or a
-        // stored one the rule has since tightened for, is stopped here, once.
-        String sizing = KnowledgeBaseSizing.findProblem(knowledgeBase);
-        if (sizing == null) {
-            sizing = storedSizeProblem(ragConfigId, knowledgeBase, source);
-        }
-        if (sizing != null) {
-            return sizing;
-        }
+    String refusedAtStart(RagConfiguration knowledgeBase, IngestionSource source) {
         if (source.settings().hasDollarBudget()
                 && IngestionBudgets.pricePerMillionTokens(knowledgeBase, source) == null) {
             return IngestionBudgets.unpricedMessage(knowledgeBase, source);
@@ -861,6 +911,9 @@ public class IngestionPipeline {
      * operators to ignore the status.
      */
     private static IngestionRun.Status statusFor(Collector collector) {
+        if (collector.sizeRefusal != null) {
+            return IngestionRun.Status.FAILED;
+        }
         if (collector.storeRefused != null) {
             // Not "some documents failed": the in-memory store took nothing more. When
             // it is full, every later run says the same until an operator acts; when
@@ -1294,18 +1347,13 @@ public class IngestionPipeline {
             }
             try {
                 // Per document: the store's grant is read again before each delete.
-                EmbeddingStore<TextSegment> store = collector.store();
-                // The grant lookup can wait: a claim reaped meanwhile would let this delete
-                // match the vectors the successor published for the same document.
-                if (!collector.stillOwnsRun(true)) {
+                if (!collector.removeChunks(document.documentId())) {
                     // The row was cleared above; the removal never started.
                     collector.restoreContentVersion(document.documentId(), document);
                     allRemoved = false;
                     retryable = true;
                     break;
                 }
-                store.removeAll(metadataKey(METADATA_DOCUMENT_ID).isEqualTo(document.documentId())
-                        .and(metadataKey(METADATA_SOURCE_KEY).isEqualTo(sourceKey)));
                 removedIds.add(document.documentId());
             } catch (UnsupportedFeatureException e) {
                 // Nothing was removed: the row goes back to describing the chunks that stay.
@@ -1332,15 +1380,18 @@ public class IngestionPipeline {
                 retryable = true;
                 break;
             } catch (RuntimeException e) {
-                collector.restoreContentVersion(document.documentId(), document);
-                LOGGER.warnf(e, "Could not remove vectors for a deleted document of source '%s'; it stays live "
-                        + "and the next run tries again", LogSanitizer.sanitize(source.getName()));
+                // The row stays cleared: the store may have removed the chunks before the call
+                // failed, and a hash put back would then vouch for nothing.
+                boolean queued = collector.queueRemoval(document.documentId(), null);
+                LOGGER.warnf(e, "Could not remove vectors for a deleted document of source '%s'; it stays live and %s",
+                        LogSanitizer.sanitize(source.getName()),
+                        queued ? "its queued deletion is retried" : "the next listing tries again");
                 allRemoved = false;
                 retryable = true;
             }
         }
         try {
-            stateStore.markTombstoned(sourceKey, sweptOrphans ? withMarker(removedIds) : removedIds);
+            stateStore.markTombstoned(sourceKey, runId, sweptOrphans ? withMarker(removedIds) : removedIds);
         } finally {
             // Also when the tombstones could not be written and the run fails: the final
             // cursor is already saved, and an incremental run would not retry the removal.
@@ -1415,20 +1466,29 @@ public class IngestionPipeline {
      * A source that never recorded a signature (its state predates folder scoping,
      * or this is its first run) is not treated as changed: there is no earlier
      * scope to compare with, and fast-tracking its first reconciliation would only
-     * drop the miss grace of documents that are simply missing.
+     * drop the miss grace of documents that are simply missing. The exception is a
+     * SharePoint source with a folder scope: a library read whole never recorded a
+     * signature, and its chunks carry no folder chain for retrieval to judge, so
+     * without this the documents just scoped out would keep answering for the whole
+     * grace.
      */
     private boolean scopeChanged(IngestionSource source, String sourceKey, SourceRun sourceRun) {
         if (sourceRun.scopeSignature() == null) {
             return false;
         }
         String applied = stateStore.scopeSignature(sourceKey).orElse(null);
-        if (applied == null || applied.equals(sourceRun.scopeSignature())) {
+        if (applied == null && !firstFolderScope(source) || sourceRun.scopeSignature().equals(applied)) {
             return false;
         }
         LOGGER.infof("The scope of source '%s' changed since its last completed listing; documents this listing did "
                 + "not see are removed now, not after tombstoneAfterMissedRuns runs",
                 LogSanitizer.sanitize(source.getName()));
         return true;
+    }
+
+    private static boolean firstFolderScope(IngestionSource source) {
+        return IngestionSource.TYPE_MICROSOFT_365_FILES.equals(source.getType()) && source.getMicrosoft365Files() != null
+                && source.getMicrosoft365Files().hasFolderScope();
     }
 
     /**
@@ -1557,8 +1617,13 @@ public class IngestionPipeline {
                 return false;
             }
             history.forEach(run -> runsSinceClear.add(run.runId()));
-            collector.store().removeAll(metadataKey(METADATA_SOURCE_KEY).isEqualTo(sourceKey)
+            EmbeddingStore<TextSegment> store = collector.store();
+            if (!collector.stillOwnsRun(true)) {
+                return false;
+            }
+            store.removeAll(metadataKey(METADATA_SOURCE_KEY).isEqualTo(sourceKey)
                     .and(metadataKey(METADATA_RUN_ID).isNotIn(runsSinceClear)));
+            collector.forgetContentIfSuperseded();
             return true;
         } catch (UnsupportedFeatureException e) {
             collector.replaceUnsupported = true;
@@ -1632,12 +1697,16 @@ public class IngestionPipeline {
      * agents keep answering from it until the cron fires — which, for a source with
      * no cron, is never.
      *
+     * @param claimId
+     *            the maintenance claim the caller holds on the source; neither the
+     *            state write nor the removal reaches what a run that took over from
+     *            it has written
      * @return whether the chunks are gone, still there because the store cannot
      *         delete by metadata, or still there because the delete failed — the
      *         last of which the caller must not treat as done
      */
     public ForgetOutcome forgetDocument(String ragConfigId, RagConfiguration knowledgeBase,
-                                        IngestionSource source, String documentId) {
+                                        IngestionSource source, String documentId, String claimId) {
 
         String sourceKey = stateKey(ragConfigId, source);
         // A key the vault grant withholds from knowledge-base work is not an outage:
@@ -1661,11 +1730,12 @@ public class IngestionPipeline {
         // The state row goes first. If the removal below fails, a tombstoned row
         // means the next run re-ingests the document rather than reporting it
         // unchanged over vectors that were never deleted.
-        stateStore.markTombstoned(sourceKey, List.of(documentId));
+        stateStore.markTombstoned(sourceKey, claimId, List.of(documentId));
         try {
-            store.removeAll(metadataKey(METADATA_DOCUMENT_ID).isEqualTo(documentId)
-                    .and(metadataKey(METADATA_SOURCE_KEY).isEqualTo(sourceKey)));
-            return ForgetOutcome.REMOVED;
+            BooleanSupplier held = () -> stateStore.activeRun(sourceKey).map(run -> run.runId().equals(claimId)).orElse(false);
+            return removeDocumentChunks(store, sourceKey, documentId, claimId, held)
+                    ? ForgetOutcome.REMOVED
+                    : ForgetOutcome.FAILED;
         } catch (UnsupportedFeatureException e) {
             LOGGER.warnf("The vector store of knowledge base '%s' cannot delete by metadata, so the chunks of "
                     + "document '%s' remain retrievable", LogSanitizer.sanitize(knowledgeBase.getName()),
@@ -1682,6 +1752,42 @@ public class IngestionPipeline {
                     LogSanitizer.sanitize(documentId), LogSanitizer.sanitize(knowledgeBase.getName()));
             return ForgetOutcome.FAILED;
         }
+    }
+
+    /**
+     * Removes the chunks of one document, and only those {@code runId} may remove:
+     * the ones written by the runs the document's state lists
+     * ({@link IIngestionStateStore#chunkRuns}). A worker delayed in this call can
+     * outlive its claim, and the run that takes over may publish the document
+     * again; its chunks carry a run id the filter does not name. The list is read
+     * before the claim is checked, so it cannot hold that run.
+     *
+     * <p>
+     * A document from before the list was kept is removed by its id alone, as it
+     * always was. When the claim turns out to be lost afterwards, the source's
+     * content is forgotten, so that whatever the delete took from the other run is
+     * embedded again.
+     *
+     * @return false when the claim was lost before anything was sent
+     */
+    private boolean removeDocumentChunks(EmbeddingStore<TextSegment> store, String sourceKey, String documentId, String runId,
+                                         BooleanSupplier stillHeld) {
+        Filter document = metadataKey(METADATA_DOCUMENT_ID).isEqualTo(documentId).and(metadataKey(METADATA_SOURCE_KEY).isEqualTo(sourceKey));
+        Optional<Set<String>> writers = stateStore.chunkRuns(sourceKey, documentId);
+        if (!stillHeld.getAsBoolean()) {
+            return false;
+        }
+        if (writers.isPresent()) {
+            Set<String> runs = new LinkedHashSet<>(writers.get());
+            runs.add(runId);
+            store.removeAll(document.and(metadataKey(METADATA_RUN_ID).isIn(runs)));
+            return true;
+        }
+        store.removeAll(document);
+        if (!stillHeld.getAsBoolean()) {
+            stateStore.invalidateContent(sourceKey);
+        }
+        return true;
     }
 
     /** What became of a document's chunks. */
@@ -1718,6 +1824,16 @@ public class IngestionPipeline {
      */
     public boolean forgetSource(String ragConfigId, RagConfiguration knowledgeBase, IngestionSource source) {
         return forgetSourceChecked(ragConfigId, knowledgeBase, source);
+    }
+
+    /**
+     * Removes every vector of a knowledge base, whichever source or upload made it.
+     *
+     * @throws RuntimeException
+     *             when they could not be removed
+     */
+    public void removeAllVectors(String ragConfigId, RagConfiguration knowledgeBase) {
+        embeddingStoreFactory.removeKnowledgeBaseVectors(ragConfigId, knowledgeBase);
     }
 
     /**
@@ -1819,6 +1935,9 @@ public class IngestionPipeline {
         // Forgotten on UNSUPPORTED too, as before: nothing will ever remove those
         // chunks through this source again, and its state must not outlive it.
         stateStore.purgeSource(sourceKey);
+        if (KnowledgeBaseAudience.readsPersonalAccount(source)) {
+            stateStore.purgeSource(accountKey(sourceKey));
+        }
         return removal == VectorRemoval.REMOVED;
     }
 
@@ -1840,15 +1959,20 @@ public class IngestionPipeline {
      * variables — which a repointed {@code ${vars:...}} would send to another
      * store, deleting there and acknowledging a removal still owed here.
      *
-     * @return whether the chunks are gone — false when the store cannot delete by
-     *         metadata or failed
+     * @return whether the chunks are gone — false when the store failed
+     * @throws UnsupportedFeatureException
+     *             when the store cannot delete by metadata
      * @throws SecretResolver.SecretNotGrantedException
      *             when the vault grant withholds the store's key from
      *             knowledge-base work
      */
     public boolean removeSourceVectors(String ragConfigId, RagConfiguration knowledgeBase, PinnedDestination pinned,
                                        IngestionSource source) {
-        return removeVectors(ragConfigId, knowledgeBase, source, pinned.binding()) == VectorRemoval.REMOVED;
+        VectorRemoval removal = removeVectors(ragConfigId, knowledgeBase, source, pinned.binding());
+        if (removal == VectorRemoval.UNSUPPORTED) {
+            throw new UnsupportedFeatureException("The vector store cannot delete by metadata");
+        }
+        return removal == VectorRemoval.REMOVED;
     }
 
     private enum VectorRemoval {
@@ -2065,27 +2189,27 @@ public class IngestionPipeline {
      * that wrote it, so the filter is the fence; nothing in the ingestion state is
      * touched.
      *
-     * @return false when the vector store cannot delete by metadata, or the delete
-     *         failed, so the run's chunks may still be there
+     * @return whether the run's chunks are gone; after a
+     *         {@link ForgetOutcome#FAILED} the caller records them as owed
      */
-    public boolean forgetRun(String ragConfigId, RagConfiguration knowledgeBase, IngestionSource source, String runId) {
+    public ForgetOutcome forgetRun(String ragConfigId, RagConfiguration knowledgeBase, IngestionSource source, String runId) {
         String sourceKey = stateKey(ragConfigId, source);
         try {
             embeddingStoreFactory.requireGranted(knowledgeBase, null, RagIngestionService.KNOWLEDGE_BASE_INGESTION);
             embeddingStoreFactory.getOrCreate(ragConfigId, knowledgeBase, RagIngestionService.KNOWLEDGE_BASE_INGESTION)
                     .removeAll(metadataKey(METADATA_SOURCE_KEY).isEqualTo(sourceKey)
                             .and(metadataKey(METADATA_RUN_ID).isEqualTo(runId)));
-            return true;
+            return ForgetOutcome.REMOVED;
         } catch (UnsupportedFeatureException e) {
             LOGGER.warnf("The vector store of knowledge base '%s' cannot delete by metadata, so the chunks run %s "
                     + "wrote for source '%s' remain retrievable", LogSanitizer.sanitize(knowledgeBase.getName()),
                     LogSanitizer.sanitize(runId), LogSanitizer.sanitize(source.getName()));
-            return false;
+            return ForgetOutcome.UNSUPPORTED;
         } catch (RuntimeException e) {
             LOGGER.errorf(e, "Could not remove the chunks run %s wrote for source '%s' of knowledge base '%s'; they "
                     + "stay retrievable", LogSanitizer.sanitize(runId), LogSanitizer.sanitize(source.getName()),
                     LogSanitizer.sanitize(knowledgeBase.getName()));
-            return false;
+            return ForgetOutcome.FAILED;
         }
     }
 
@@ -2449,6 +2573,9 @@ public class IngestionPipeline {
      */
     private Map<String, PartitionCursor> storedCursors(IngestionSource source, String sourceKey,
                                                        List<Partition> partitions, Mode mode, Collector collector) {
+        if (KnowledgeBaseAudience.readsPersonalAccount(source)) {
+            startOverForAnotherAccount(source, sourceKey, partitions, mode, collector);
+        }
         // A raised dollar ceiling makes documents that never fitted eligible again:
         // their
         // version tokens are forgotten, and the source is listed in full, since a
@@ -2505,6 +2632,106 @@ public class IngestionPipeline {
             collector.cursorReset(CURSOR_RESET_RESYNC);
         }
         return Map.of();
+    }
+
+    /**
+     * The account check of a run that lists nothing.
+     *
+     * @return null to go on, or how the run ends when the account could not be
+     *         asked for now: it then drains nothing. Any other failure fails the
+     *         run, which drains nothing either.
+     */
+    private SourceRun checkLinkedAccount(SourceConnector connector, SourceContext context, IngestionSource source, Mode mode,
+                                         Collector collector) {
+        List<Partition> partitions;
+        try {
+            partitions = connector.listPartitions(context);
+        } catch (SourceException e) {
+            if (e.error() instanceof SourceError.BudgetSpent) {
+                collector.onFailure(null, e.error());
+                return new SourceRun(WebCrawler.StopReason.BUDGET_EXHAUSTED, Coverage.PARTIAL, false,
+                        "the source's own budget stopped the run: " + e.error().reason(), null, null);
+            }
+            if (e.error() instanceof SourceError.Throttled throttled) {
+                collector.listingThrottled(throttled);
+                return new SourceRun(WebCrawler.StopReason.THROTTLED, Coverage.PARTIAL, false,
+                        "the source throttled its partition lookup", null, null);
+            }
+            throw new OperatorFailureException(e.getMessage(), e);
+        }
+        if (partitions.isEmpty()) {
+            throw new IllegalStateException("Source type '" + connector.type() + "' lists no partitions");
+        }
+        startOverForAnotherAccount(source, context.sourceKey(), partitions, mode, collector);
+        return null;
+    }
+
+    /**
+     * A source that reads its owner's own drive names one drive, so another drive
+     * than the recorded one means the owner has linked a different account. What
+     * the first account held is removed before the new one is read. Waiting for a
+     * later listing to miss it, as for a drive that dropped out of a list, would
+     * keep answering from an account the owner has replaced.
+     *
+     * <p>
+     * The new drive is recorded last: until the removal succeeds, every run finds
+     * the old one, tries again and reads nothing. Recorded on its own, because a
+     * source with a folder scope keeps no cursor.
+     *
+     * <p>
+     * A run that was taken over deletes nothing: it asks again directly before the
+     * delete, which can follow a wait for the store. Nothing fences the delete
+     * itself, so a takeover between that question and the store call can still
+     * remove what the successor wrote; every document's content is then forgotten,
+     * and a later run embeds it again. A document the successor records after that
+     * forgetting, from before the delete, stays missing until it changes.
+     */
+    private void startOverForAnotherAccount(IngestionSource source, String sourceKey, List<Partition> partitions, Mode mode,
+                                            Collector collector) {
+        if (mode != Mode.INGEST) {
+            return;
+        }
+        String linked = partitions.getFirst().id();
+        String recorded = stateStore.storeFingerprint(accountKey(sourceKey)).orElse(null);
+        if (linked.equals(recorded)) {
+            return;
+        }
+        if (recorded == null) {
+            stateStore.recordStoreFingerprint(accountKey(sourceKey), linked);
+            return;
+        }
+        if (!collector.stillOwnsRun(true)) {
+            throw new IllegalStateException("Another run took over this source");
+        }
+        LOGGER.infof("Source '%s' now reads another account; everything it stored from the previous one is removed",
+                LogSanitizer.sanitize(source.getName()));
+        try {
+            EmbeddingStore<TextSegment> store = collector.store();
+            // What the previous account queued is not to be read with the new one.
+            stateStore.cancelUnlistedWork(sourceKey, collector.runId);
+            // Directly before the delete, which nothing fences.
+            if (!collector.stillOwnsRun(true)) {
+                throw new IllegalStateException("Another run took over this source");
+            }
+            store.removeAll(metadataKey(METADATA_SOURCE_KEY).isEqualTo(sourceKey));
+        } catch (UnsupportedFeatureException e) {
+            throw new OperatorFailureException("Another account was linked, and this vector store cannot delete what the previous one "
+                    + "left. Remove this source and add it to a new knowledge base", e);
+        }
+        // Whoever holds the source now, those chunks are gone: a row that still calls
+        // its document unchanged would keep it out of the store for good.
+        stateStore.invalidateContent(sourceKey);
+        if (!collector.stillOwnsRun(true)) {
+            throw new IllegalStateException("Another run took over this source");
+        }
+        stateStore.cursors(sourceKey).forEach(cursor -> stateStore.clearCursorOwnedBy(sourceKey, cursor.partitionId(), collector.runId));
+        collector.cursorReset(CURSOR_RESET_PARTITION_REMOVED);
+        stateStore.recordStoreFingerprint(accountKey(sourceKey), linked);
+    }
+
+    /** Where the drive a personal source last read is recorded. */
+    static String accountKey(String sourceKey) {
+        return "account:" + sourceKey;
     }
 
     /**
@@ -2639,7 +2866,7 @@ public class IngestionPipeline {
                     // cooldown; the queued deletions cost nothing and are applied below.
                     break;
                 }
-                if (!armed && continuations != null && collector.notWithdrawn.isEmpty()) {
+                if (!armed && continuations != null && collector.mayContinue()) {
                     // Before the first claim is worked on: should this node die now, the
                     // reaper returns the claims and this wakes the drain again, even for a
                     // source with no cron.
@@ -2696,7 +2923,12 @@ public class IngestionPipeline {
     private void drainDeletions(SourceConnector connector, SourceContext context, String ragConfigId,
                                 IngestionSource source, String sourceKey, String runId, Collector collector, Instant claimUntil,
                                 Set<String> processed) {
-        if (!collector.mayDelete() || !clock.get().isBefore(collector.deadline)) {
+        if (!collector.mayDelete()) {
+            return;
+        }
+        if (!clock.get().isBefore(collector.deadline)) {
+            // Whether a deletion is among what is queued is not looked at.
+            collector.deletionsLeft = true;
             return;
         }
         // What the stopped run still holds goes back first, so that the deletions
@@ -2716,11 +2948,14 @@ public class IngestionPipeline {
                 return;
             }
             for (WorkClaim claim : batch) {
-                if (!IngestionWorkQueue.DELETE_TOKEN.equals(claim.versionToken()) || !collector.mayDelete()
-                        || !clock.get().isBefore(collector.deadline)) {
+                if (!IngestionWorkQueue.DELETE_TOKEN.equals(claim.versionToken()) || !collector.mayDelete()) {
                     return;
                 }
-                if (!armed && continuations != null && collector.notWithdrawn.isEmpty()) {
+                if (!clock.get().isBefore(collector.deadline)) {
+                    collector.deletionsLeft = true;
+                    return;
+                }
+                if (!armed && continuations != null && collector.mayContinue()) {
                     continuations.arm(ragConfigId, source.effectiveId(),
                             claimUntil.plus(CONTINUATION_DELAY));
                     armed = true;
@@ -2789,8 +3024,15 @@ public class IngestionPipeline {
                 stateStore.cancelWork(sourceKey, claim.documentId(), runId);
             }
             case RETRY -> {
+                int attempts = Math.max(1, maxWorkAttempts);
+                // A deletion is never given up: its document stays retrievable until the store
+                // takes it. Past the attempts other work gets, it is tried once a day.
+                boolean deletion = IngestionWorkQueue.DELETE_TOKEN.equals(claim.versionToken());
+                Duration backoff = deletion && claim.attempts() + 1 >= attempts
+                        ? DELETION_RETRY_INTERVAL
+                        : retryBackoff(claim.attempts());
                 var failure = stateStore.failWork(sourceKey, claim.documentId(), runId, claim.workVersion(),
-                        outcome.error(), now.plus(retryBackoff(claim.attempts())), Math.max(1, maxWorkAttempts));
+                        outcome.error(), now.plus(backoff), deletion ? Integer.MAX_VALUE : attempts);
                 if (failure == FailOutcome.POISONED) {
                     collector.poisoned++;
                     LOGGER.warnf("Document '%s' of source '%s' failed %d times and is no longer retried until it "
@@ -2865,9 +3107,9 @@ public class IngestionPipeline {
      * a stop at the segment budget or the run's dollar ceiling: that is the
      * source's limit per run, and the next scheduled or manual run takes the rest —
      * except that a run-ceiling stop keeps a wake-up for a row waiting for a retry,
-     * so that a deletion in its backoff is applied. Nor while a deleted document's
-     * queued work could not be withdrawn, which only a listing settles. Best effort
-     * — the work stays queued either way.
+     * so that a deletion in its backoff is applied, and for a removal still owed.
+     * Nor while a deleted document's queued work could neither be withdrawn nor
+     * recorded as owed. Best effort — the work stays queued either way.
      */
     private void armContinuation(String ragConfigId, IngestionSource source, String sourceKey,
                                  Collector collector) {
@@ -2881,7 +3123,7 @@ public class IngestionPipeline {
             return;
         }
         try {
-            if (!collector.notWithdrawn.isEmpty()) {
+            if (!collector.mayContinue()) {
                 // A continuation lists nothing, so it would index the deleted documents
                 // still queued. The next listing replays their deletions first.
                 continuations.disarm(ragConfigId, source.effectiveId());
@@ -2889,6 +3131,11 @@ public class IngestionPipeline {
             }
             Instant now = clock.get();
             WorkCounts counts = stateStore.workCounts(sourceKey, now);
+            if (counts.outstanding() == 0 && !stateStore.owedRemovals(sourceKey).isEmpty()) {
+                // Nothing is queued, but the chunks of an earlier run are still to go.
+                continuations.arm(ragConfigId, source.effectiveId(), now.plus(MAX_WORK_RETRY_BACKOFF));
+                return;
+            }
             if (counts.outstanding() > 0 && collector.stoppedByMonthlyCeiling() && collector.storeRefused == null
                     && collector.providerRefused == null) {
                 // A monthly cost ceiling (the source's or the tenant's, both on UTC
@@ -2900,13 +3147,22 @@ public class IngestionPipeline {
                 // midnight must still wake at the start of the month after the stop month.
                 YearMonth stoppedIn = collector.costCeilingMonth != null ? collector.costCeilingMonth : YearMonth.from(now.atZone(ZoneOffset.UTC));
                 Instant resets = stoppedIn.plusMonths(1).atDay(1).atStartOfDay(ZoneOffset.UTC).toInstant().plus(CONTINUATION_DELAY);
-                continuations.arm(ragConfigId, source.effectiveId(), resets.isAfter(now) ? resets : now.plus(CONTINUATION_DELAY));
+                Instant wake = resets.isAfter(now) ? resets : now.plus(CONTINUATION_DELAY);
+                // A removal still owed costs nothing, and must not wait for the month.
+                Instant removals = now.plus(MAX_WORK_RETRY_BACKOFF);
+                if (removals.isBefore(wake) && !stateStore.owedRemovals(sourceKey).isEmpty()) {
+                    wake = removals;
+                }
+                continuations.arm(ragConfigId, source.effectiveId(), wake);
                 return;
             }
             boolean runBudgetStop = collector.budgetExhausted && collector.budgetResumeAfter == null;
             // Only the dollar ceiling: it is the chain's, while a continuation would get a
             // segment budget of its own.
-            if (BUDGET_RUN.equals(collector.costCeiling) && counts.nextAttemptAt() != null && collector.storeRefused == null
+            // A run refused for its size is one too: every continuation of it is refused
+            // the same way, so it can only delete.
+            if ((BUDGET_RUN.equals(collector.costCeiling) || REFUSED_SIZE.equals(collector.costCeiling))
+                    && counts.nextAttemptAt() != null && collector.storeRefused == null
                     && collector.providerRefused == null) {
                 // A budget must not hold back a deletion, and one in its retry backoff has
                 // no other wake-up. The continuation is of the same run chain, so it
@@ -2915,6 +3171,27 @@ public class IngestionPipeline {
                 Instant soonest = now.plus(CONTINUATION_DELAY);
                 continuations.arm(ragConfigId, source.effectiveId(), retry.isAfter(soonest) ? retry : soonest);
                 return;
+            }
+            // Nor a removal still owed, which has no work row to wait in. The
+            // continuation is of the same run chain, as above.
+            if (BUDGET_RUN.equals(collector.costCeiling) && collector.storeRefused == null
+                    && collector.providerRefused == null && !stateStore.owedRemovals(sourceKey).isEmpty()) {
+                continuations.arm(ragConfigId, source.effectiveId(), now.plus(MAX_WORK_RETRY_BACKOFF));
+                return;
+            }
+            // Also what a size-refused run had no time for, or still owes: no chain of
+            // its own ceiling will come back for it, and documents it may not embed can
+            // stay queued, so "nothing outstanding" never says it.
+            if (REFUSED_SIZE.equals(collector.costCeiling) && counts.outstanding() > 0 && collector.storeRefused == null
+                    && collector.providerRefused == null) {
+                if (collector.deletionsLeft) {
+                    continuations.arm(ragConfigId, source.effectiveId(), now.plus(CONTINUATION_DELAY));
+                    return;
+                }
+                if (!stateStore.owedRemovals(sourceKey).isEmpty()) {
+                    continuations.arm(ragConfigId, source.effectiveId(), now.plus(MAX_WORK_RETRY_BACKOFF));
+                    return;
+                }
             }
             if (counts.outstanding() == 0 || runBudgetStop || collector.storeRefused != null
                     || collector.providerRefused != null) {
@@ -3119,6 +3396,11 @@ public class IngestionPipeline {
             // owed, so
             // only one processed inline and left unsettled keeps the cursor from moving.
             return keepsCursor && !acceptUnsettled && store(next, false);
+        }
+
+        @Override
+        public boolean readsPastUnstoredCursor() {
+            return collector.sizeRefusal != null;
         }
 
         @Override
@@ -3495,11 +3777,25 @@ public class IngestionPipeline {
          * withdrawn: the drain leaves them alone.
          */
         private final Set<String> notWithdrawn = new HashSet<>();
+        /**
+         * Those of {@link #notWithdrawn} not reported live since: their deletion has to
+         * be queued, not only their older work withdrawn.
+         */
+        private final Set<String> removalDue = new HashSet<>();
+
+        /**
+         * Deleted documents whose removal is recorded as owed
+         * ({@link IIngestionStateStore#oweRemovals}): the source's next run queues
+         * their deletion before it processes anything, whether or not it lists them.
+         */
+        private final Set<String> owed = new HashSet<>();
 
         /**
          * The claims the drain left could not be released, so rows may still be held.
          */
         private boolean claimsKept;
+        /** The run's time ended with queued deletions possibly still due. */
+        private boolean deletionsLeft;
         private boolean replaceUnsupported;
         /**
          * Set by {@code embed} when the superseded chunks could not be removed because
@@ -4036,6 +4332,8 @@ public class IngestionPipeline {
          * none has.
          */
         private String costCeiling;
+        /** Why the store takes nothing more, or null; see {@link #refuseEmbedding}. */
+        private String sizeRefusal;
         /**
          * The UTC month in which {@link #costCeiling} stopped the run; null while none
          * has.
@@ -4447,7 +4745,7 @@ public class IngestionPipeline {
          * until {@code resumeAfter}, when the window is over.
          */
         private void deferForCost(String documentId, boolean known, String ceiling, Instant resumeAfter) {
-            boolean listed = prefetchedItem && !draining && !BUDGET_DRIVE.equals(ceiling);
+            boolean listed = (prefetchedItem || sizeRefusal != null) && !draining && !BUDGET_DRIVE.equals(ceiling);
             if (listed) {
                 listingPastBudget = true;
                 readPastBudget++;
@@ -4468,6 +4766,27 @@ public class IngestionPipeline {
             throttled++;
             workOutcome = resumeAfter != null ? WorkOutcome.deferUntil(resumeAfter) : WorkOutcome.RELEASE;
             stopForBudget(ceiling, resumeAfter);
+        }
+
+        /**
+         * Makes this a run that lists and removes and embeds nothing. It takes the path
+         * of a spent cost ceiling, met before the first document: pages are read past
+         * it, the drain applies queued deletions only, and a continuation is armed only
+         * for one that waits for its retry. Unlike a ceiling it holds for every kind of
+         * source, queues no document (the queue counts towards the size that was
+         * refused), and fails the run.
+         *
+         * @param listing
+         *            whether the run lists its source
+         */
+        void refuseEmbedding(String reason, boolean listing) {
+            sizeRefusal = reason;
+            costCeiling = REFUSED_SIZE;
+            costCeilingMonth = utcMonth();
+            budgetExhausted = true;
+            listingPastBudget = listing;
+            LOGGER.warnf("Source '%s' embeds nothing in this run and only removes what left it: %s",
+                    LogSanitizer.sanitize(source.getName()), LogSanitizer.sanitize(reason));
         }
 
         /**
@@ -4505,6 +4824,7 @@ public class IngestionPipeline {
         void process(WorkItem item, SourceConnector connector, SourceContext context) {
             if (item.action() != WorkItem.Action.DELETE) {
                 listed.add(item.documentId());
+                removalDue.remove(item.documentId());
             }
             switch (item.action()) {
                 case UNCHANGED -> {
@@ -4536,6 +4856,10 @@ public class IngestionPipeline {
         private void upsertDocument(WorkItem item, SourceConnector connector, SourceContext context) {
             SourceDocument document = item.prefetched();
             prefetchedItem = document != null;
+            if (prefetchedItem) {
+                // Read just now, so a removal still queued for it is out of date.
+                withdrawDeletion(item);
+            }
             if (document == null) {
                 // Asked before the content is fetched: an unchanged document needs
                 // neither the download nor the extraction — unless it was renamed and
@@ -4560,6 +4884,13 @@ public class IngestionPipeline {
                     }
                 }
                 if (withdrawListedMedia(item)) {
+                    return;
+                }
+                if (sizeRefusal != null) {
+                    // Live, so a deletion still queued is out of date; the new version waits
+                    // for a run that may embed, and the held cursor lists it again then.
+                    withdrawDeletion(item);
+                    deferForCost(item.documentId(), stateStore.lookup(sourceKey, item.documentId()).isPresent(), REFUSED_SIZE);
                     return;
                 }
                 // Changed, or new: queued rather than fetched here, so the listing stays
@@ -4668,7 +4999,11 @@ public class IngestionPipeline {
                 return false;
             }
             // Listed again after its deletion: this version is the one to index.
-            notWithdrawn.remove(item.documentId());
+            if (item.action() == WorkItem.Action.DELETE) {
+                notWithdrawn.remove(item.documentId());
+            } else {
+                forgetOwed(item.documentId());
+            }
             pendingWork.add(new WorkRequest(item.documentId(), queueToken(item), payload,
                     item.citation() == null ? null : item.citation().folderIds()));
             if (item.action() == WorkItem.Action.DELETE) {
@@ -4692,6 +5027,9 @@ public class IngestionPipeline {
                 return false;
             }
             String documentId = item.documentId();
+            // Still held from the drain: what is queued is older than what is processed
+            // here.
+            settleOwed(List.of(documentId));
             boolean buffered = bufferedDeletes.remove(documentId);
             if (buffered) {
                 pendingWork.removeIf(request -> request.documentId().equals(documentId)
@@ -4741,21 +5079,33 @@ public class IngestionPipeline {
             pendingWork.clear();
             bufferedDeletes.clear();
             try {
-                for (EnqueueOutcome outcome : stateStore.enqueueWork(sourceKey, runId, page, clock.get())) {
-                    if (outcome != EnqueueOutcome.FENCED) {
+                List<EnqueueOutcome> outcomes = stateStore.enqueueWork(sourceKey, runId, page, clock.get());
+                List<String> accepted = new ArrayList<>();
+                for (int i = 0; i < page.size(); i++) {
+                    if (outcomes.get(i) != EnqueueOutcome.FENCED) {
                         queued++;
+                        accepted.add(page.get(i).documentId());
                     } else {
                         fencedWork = true;
                     }
                 }
+                settleOwed(accepted);
             } catch (RuntimeException e) {
                 // The page is not one transaction: rows already re-armed stay due. Wake the
                 // drain before failing the run, or a source without a cron leaves them
                 // waiting for a manual run. A drain that finds nothing queued ends at once.
                 // Not when the page carries a deletion: one that did not land leaves the
                 // upsert it was to replace, and a continuation, which lists nothing, would
-                // index the deleted document. The next listing replays it.
-                if (page.stream().anyMatch(request -> IngestionWorkQueue.DELETE_TOKEN.equals(request.versionToken()))) {
+                // index the deleted document. Recorded as owed, it is queued again by the
+                // next run, listing or not; else the next listing has to replay it.
+                // Only what the page ends on: a deletion a later request of it replaced is
+                // out of date.
+                Map<String, String> last = new LinkedHashMap<>();
+                page.forEach(request -> last.put(request.documentId(), request.versionToken()));
+                List<String> deleted = last.entrySet().stream()
+                        .filter(entry -> IngestionWorkQueue.DELETE_TOKEN.equals(entry.getValue()))
+                        .map(Map.Entry::getKey).toList();
+                if (!oweDocuments(deleted)) {
                     disarmContinuation();
                 } else {
                     armSafetyNet();
@@ -4772,7 +5122,7 @@ public class IngestionPipeline {
         }
 
         private void armSafetyNet() {
-            if (!safetyNetArmed && continuations != null && notWithdrawn.isEmpty()) {
+            if (!safetyNetArmed && continuations != null && mayContinue()) {
                 safetyNetArmed = true;
                 continuations.arm(ragConfigId, source.effectiveId(),
                         clock.get().plus(staleRunThreshold(source)).plus(CONTINUATION_DELAY));
@@ -5197,13 +5547,152 @@ public class IngestionPipeline {
 
         /**
          * Keeps the drain away from a deleted document whose queued work could not be
-         * withdrawn. A continuation lists nothing, so it would index the document: the
-         * one armed is withdrawn at once, not at the end of a run that may fail first,
-         * and none is armed while a document is held.
+         * withdrawn, and records the deletion as owed, which a later run applies before
+         * it processes anything. Without that record a continuation, which lists
+         * nothing, would index the document: the one armed is then withdrawn at once,
+         * not at the end of a run that may fail first, and none is armed while a
+         * document is held.
          */
         private void holdBack(String documentId) {
             notWithdrawn.add(documentId);
-            disarmContinuation();
+            removalDue.add(documentId);
+            if (!oweDocuments(List.of(documentId))) {
+                disarmContinuation();
+            }
+        }
+
+        /** Whether a continuation could index no document this run holds back. */
+        boolean mayContinue() {
+            return owed.containsAll(notWithdrawn);
+        }
+
+        /** @return whether every deletion is on record */
+        private boolean oweDocuments(List<String> documentIds) {
+            if (documentIds.isEmpty()) {
+                return true;
+            }
+            try {
+                if (!stateStore.oweRemovals(sourceKey, runId, documentIds.stream().map(OwedRemoval::document).toList())) {
+                    return false;
+                }
+                owed.addAll(documentIds);
+                return true;
+            } catch (RuntimeException e) {
+                LOGGER.warnf(e, "Could not record %d deletion(s) of source '%s' as owed; the next listing has to report "
+                        + "them again", documentIds.size(), LogSanitizer.sanitize(source.getName()));
+                return false;
+            }
+        }
+
+        /**
+         * A held document was reported live: its deletion is out of date, on record
+         * too. Dropped before the new version is queued, and a failure is thrown: left
+         * on record, the next run would delete a document that is there.
+         */
+        private void forgetOwed(String documentId) {
+            notWithdrawn.remove(documentId);
+            settleOwed(List.of(documentId));
+        }
+
+        private void settleOwed(List<String> documentIds) {
+            List<String> settled = documentIds.stream().filter(owed::contains).toList();
+            if (!settled.isEmpty()) {
+                stateStore.settleOwedRemovals(sourceKey, runId, settled.stream().map(OwedRemoval::document).toList());
+                settled.forEach(owed::remove);
+            }
+        }
+
+        /**
+         * Finishes what earlier runs owe, before the listing and the drain of this one.
+         * A document's deletion is queued, which replaces the older work it was to
+         * withdraw; a listing that finds the document again replaces the deletion. A
+         * run's chunks are removed by its id, which no other run writes. What fails
+         * again stays owed.
+         *
+         * <p>
+         * A read that fails is thrown: the run could otherwise index a deleted
+         * document.
+         */
+        void applyOwedRemovals() {
+            for (OwedRemoval removal : stateStore.owedRemovals(sourceKey)) {
+                switch (removal.kind()) {
+                    case DOCUMENT -> {
+                        owed.add(removal.id());
+                        if (queueRemoval(removal.id(), null)) {
+                            settleOwed(List.of(removal.id()));
+                        } else {
+                            notWithdrawn.add(removal.id());
+                            removalDue.add(removal.id());
+                        }
+                    }
+                    case RUN -> removeRunChunks(removal);
+                }
+            }
+        }
+
+        private void removeRunChunks(OwedRemoval removal) {
+            try {
+                store().removeAll(metadataKey(METADATA_SOURCE_KEY).isEqualTo(sourceKey)
+                        .and(metadataKey(METADATA_RUN_ID).isEqualTo(removal.id())));
+            } catch (UnsupportedFeatureException e) {
+                replaceUnsupported = true;
+            } catch (RuntimeException e) {
+                LOGGER.warnf(e, "Could not remove what run %s left in source '%s'; it stays owed",
+                        LogSanitizer.sanitize(removal.id()), LogSanitizer.sanitize(source.getName()));
+                return;
+            }
+            stateStore.settleOwedRemovals(sourceKey, runId, List.of(removal));
+        }
+
+        /**
+         * Queues the removal of a document whose chunks could not be removed. The work
+         * table is the durable record: the deletion is retried with a backoff, by a
+         * continuation when the source has no schedule, until it succeeds or a listing
+         * finds the document again.
+         *
+         * @param withheld
+         *            the modality the source no longer reads, when that is why: the
+         *            deletion is dropped if it reads it again
+         * @return whether it is queued
+         */
+        private boolean queueRemoval(String documentId, MediaModality withheld) {
+            WorkItem deletion = new WorkItem(documentId, null, WorkItem.Action.DELETE, "",
+                    withheld == null ? Map.of() : Map.of(WorkItem.HINT_MEDIA, withheld.id()), null);
+            try {
+                return stateStore.enqueueWork(sourceKey, runId,
+                        new WorkRequest(documentId, IngestionWorkQueue.DELETE_TOKEN, WorkPayloads.encode(deletion)),
+                        clock.get()) != EnqueueOutcome.FENCED;
+            } catch (RuntimeException e) {
+                LOGGER.warnf(e, "Could not queue the removal of document '%s' of source '%s'",
+                        LogSanitizer.sanitize(documentId), LogSanitizer.sanitize(source.getName()));
+                return false;
+            }
+        }
+
+        /**
+         * What becomes of the claimed row, if any, when its document's chunks could not
+         * be removed: the queued deletion takes its place, or it is tried again.
+         */
+        private WorkOutcome afterFailedRemoval(String documentId, MediaModality withheld, RuntimeException failure) {
+            return queueRemoval(documentId, withheld) ? WorkOutcome.RELEASE : WorkOutcome.retry(describe(failure));
+        }
+
+        /** {@link #removeDocumentChunks}, for this run. */
+        boolean removeChunks(String documentId) {
+            // Acquiring the store can wait, so it comes before the ownership check.
+            EmbeddingStore<TextSegment> vectors = store();
+            return removeDocumentChunks(vectors, sourceKey, documentId, runId, () -> stillOwnsRun(true));
+        }
+
+        /**
+         * After a delete no run id could fence: should another run have taken over
+         * while it was under way, its content is forgotten, so that whatever the delete
+         * took from it is embedded again.
+         */
+        void forgetContentIfSuperseded() {
+            if (!stillOwnsRun(true)) {
+                stateStore.invalidateContent(sourceKey);
+            }
         }
 
         /**
@@ -5227,15 +5716,27 @@ public class IngestionPipeline {
          * deleted: before the drain could index them, and after it, so that one stuck
          * withdrawal does not cost the rest of the queue its continuation. The cursor
          * stays held either way, so the deletions are replayed.
+         *
+         * <p>
+         * A document whose chunks are not removed yet has its deletion queued in place
+         * of the withdrawn work. Unless that succeeds the deletion stays owed.
          */
         void retryWithdrawals() {
             notWithdrawn.removeIf(documentId -> {
                 try {
-                    stateStore.cancelWork(sourceKey, documentId, runId);
+                    Optional<DocumentState> row = stateStore.lookup(sourceKey, documentId);
+                    if (!row.map(DocumentState::deletionPending).orElse(false)) {
+                        stateStore.cancelWork(sourceKey, documentId, runId);
+                        if (removalDue.contains(documentId) && !row.map(DocumentState::tombstoned).orElse(false)
+                                && !queueRemoval(documentId, null)) {
+                            return false;
+                        }
+                    }
+                    settleOwed(List.of(documentId));
                     return true;
                 } catch (RuntimeException e) {
                     LOGGER.warnf(e, "Could not withdraw the queued work of deleted document '%s' of source '%s'; it is "
-                            + "not processed until a listing replays the deletion",
+                            + "not processed until its deletion is applied",
                             LogSanitizer.sanitize(documentId), LogSanitizer.sanitize(source.getName()));
                     return false;
                 }
@@ -5351,18 +5852,13 @@ public class IngestionPipeline {
                 return;
             }
             try {
-                EmbeddingStore<TextSegment> store = store();
-                // The calls above can wait: a claim reaped meanwhile would let this delete
-                // match the vectors the successor published for the same document.
-                if (!stillOwnsRun(true)) {
+                if (!removeChunks(documentId)) {
                     if (cleared != null) {
                         restoreContentVersion(documentId, cleared);
                     }
                     unsettled++;
                     return;
                 }
-                store.removeAll(metadataKey(METADATA_DOCUMENT_ID).isEqualTo(documentId)
-                        .and(metadataKey(METADATA_SOURCE_KEY).isEqualTo(sourceKey)));
             } catch (UnsupportedFeatureException e) {
                 // Nothing was removed: the row goes back to describing the chunks that stay.
                 replaceUnsupported = true;
@@ -5399,9 +5895,14 @@ public class IngestionPipeline {
                         LogSanitizer.sanitize(documentId), LogSanitizer.sanitize(source.getName()));
                 // Queued, the deletion is tried again after a backoff; never dropped.
                 workOutcome = WorkOutcome.retry(describe(e));
+                if (!draining) {
+                    // Applied where it was found, so nothing is queued yet. It also replaces
+                    // older work that could not be withdrawn.
+                    queueRemoval(documentId, null);
+                }
                 return;
             }
-            stateStore.markTombstoned(sourceKey, List.of(documentId));
+            stateStore.markTombstoned(sourceKey, runId, List.of(documentId));
             workOutcome = WorkOutcome.DONE_OUTCOME;
             tombstoned++;
             reportProgress(false);
@@ -5558,13 +6059,20 @@ public class IngestionPipeline {
                 return;
             }
             try {
-                store().removeAll(metadataKey(METADATA_DOCUMENT_ID).isEqualTo(documentId)
-                        .and(metadataKey(METADATA_SOURCE_KEY).isEqualTo(sourceKey)));
+                // Cleared first, as withdrawBlanked does: a removal that succeeds under a
+                // tombstone write that fails must not leave a hash that vouches for nothing.
+                stateStore.recordContentVersion(sourceKey, documentId, runId, null, null, null);
+                if (!removeChunks(documentId)) {
+                    restoreContentVersion(documentId, known.get());
+                    ownershipUnverified(documentId, true);
+                    return;
+                }
             } catch (UnsupportedFeatureException e) {
                 replaceUnsupported = true;
             } catch (SecretResolver.SecretNotGrantedException e) {
                 // Left as it was, as below, and the run ends with the refusal. The
                 // document's failure is already counted above.
+                restoreContentVersion(documentId, known.get());
                 inconclusive++;
                 workOutcome = WorkOutcome.RELEASE;
                 stateStore.recordUnreachable(sourceKey, documentId, runId);
@@ -5577,11 +6085,11 @@ public class IngestionPipeline {
                         LogSanitizer.sanitize(document.displayName()), LogSanitizer.sanitize(source.getName()));
                 inconclusive++;
                 unsettled++;
-                workOutcome = WorkOutcome.retry(describe(e));
                 stateStore.recordUnreachable(sourceKey, documentId, runId);
+                workOutcome = afterFailedRemoval(documentId, null, e);
                 return;
             }
-            stateStore.markTombstoned(sourceKey, List.of(documentId));
+            stateStore.markTombstoned(sourceKey, runId, List.of(documentId));
             tombstoned++;
         }
 
@@ -5930,8 +6438,11 @@ public class IngestionPipeline {
                 return;
             }
             try {
-                store().removeAll(metadataKey(METADATA_DOCUMENT_ID).isEqualTo(documentId)
-                        .and(metadataKey(METADATA_SOURCE_KEY).isEqualTo(sourceKey)));
+                if (!removeChunks(documentId)) {
+                    restoreContentVersion(documentId, known);
+                    ownershipUnverified(documentId, true);
+                    return;
+                }
             } catch (UnsupportedFeatureException e) {
                 // Reported, as for a replacement: on such a store the chunks stay, so the
                 // row goes back to describing them. Left cleared, the same text coming
@@ -5955,12 +6466,12 @@ public class IngestionPipeline {
             } catch (RuntimeException e) {
                 inconclusive++;
                 unsettled++;
-                workOutcome = WorkOutcome.retry(describe(e));
-                LOGGER.warnf(e, "Could not remove the chunks of a document of source '%s' that now has no text; the next run tries "
-                        + "again", LogSanitizer.sanitize(source.getName()));
+                workOutcome = afterFailedRemoval(documentId, null, e);
+                LOGGER.warnf(e, "Could not remove the chunks of a document of source '%s' that now has no text; it is tried again",
+                        LogSanitizer.sanitize(source.getName()));
                 return;
             }
-            stateStore.markTombstoned(sourceKey, List.of(documentId));
+            stateStore.markTombstoned(sourceKey, runId, List.of(documentId));
             tombstoned++;
         }
 
@@ -6271,7 +6782,8 @@ public class IngestionPipeline {
                     // be reported unchanged with the new chunks still answering. Cleared,
                     // the next run embeds the document again whatever it offers, and that
                     // replacement removes what this run left behind.
-                    stateStore.recordContentVersion(sourceKey, documentId, runId, null, null, null);
+                    // The run is noted with it as one whose chunks the document may have.
+                    stateStore.startPublishing(sourceKey, documentId, runId);
                 }
                 // The grant lookup and the content-version write above can outlast the
                 // claim: a file deleted meanwhile must not have its text published, and
@@ -6288,20 +6800,21 @@ public class IngestionPipeline {
                 try {
                     // And again before the delete: a large addAll takes time too.
                     embeddingStore = store();
-                    // The grant lookup can wait: a claim reaped meanwhile would let this
-                    // delete match the successor's vectors (anything not tagged with this
-                    // run), so it is skipped; the cleared row has the next run embed again.
-                    if (!stillOwnsRun(true)) {
+                    if (!removeSupersededChunks(embeddingStore, documentId)) {
                         ownershipUnverified(documentId, known);
                         // The new chunks are in and the superseded ones are not removed:
                         // the caller must not record the new hash, or the next unchanged
                         // run would skip the replacement and leave both versions retrievable.
                         replacementIncomplete = true;
+                        if (superseded) {
+                            // The run that took over has the document, or removed it: these chunks
+                            // would answer next to its own, and nothing may name them later.
+                            embeddingStore.removeAll(metadataKey(METADATA_DOCUMENT_ID).isEqualTo(documentId)
+                                    .and(metadataKey(METADATA_SOURCE_KEY).isEqualTo(sourceKey))
+                                    .and(metadataKey(METADATA_RUN_ID).isEqualTo(runId)));
+                        }
                         return textSegments.size();
                     }
-                    embeddingStore.removeAll(metadataKey(METADATA_DOCUMENT_ID).isEqualTo(documentId)
-                            .and(metadataKey(METADATA_SOURCE_KEY).isEqualTo(sourceKey))
-                            .and(metadataKey(METADATA_RUN_ID).isNotEqualTo(runId)));
                 } catch (UnsupportedFeatureException e) {
                     // Surfaced in the report rather than swallowed: on a store that cannot
                     // delete, re-ingestion accumulates, and the operator has to know.
@@ -6323,6 +6836,35 @@ public class IngestionPipeline {
                 throw e;
             }
             return textSegments.size();
+        }
+
+        /**
+         * Removes every chunk of a document that an earlier run wrote. Fenced as
+         * {@link #removeDocumentChunks} is: by the runs its state lists, or for a
+         * document without a list by excluding only this run, with the content
+         * forgotten when another run turns out to have taken over.
+         *
+         * @return false when the run no longer owns the source, or cannot tell; nothing
+         *         was removed, and the cleared row has the next run embed again
+         */
+        private boolean removeSupersededChunks(EmbeddingStore<TextSegment> vectors, String documentId) {
+            Filter document = metadataKey(METADATA_DOCUMENT_ID).isEqualTo(documentId)
+                    .and(metadataKey(METADATA_SOURCE_KEY).isEqualTo(sourceKey));
+            Optional<Set<String>> writers = stateStore.chunkRuns(sourceKey, documentId);
+            if (!stillOwnsRun(true)) {
+                return false;
+            }
+            if (writers.isPresent()) {
+                Set<String> earlier = new LinkedHashSet<>(writers.get());
+                earlier.remove(runId);
+                if (!earlier.isEmpty()) {
+                    vectors.removeAll(document.and(metadataKey(METADATA_RUN_ID).isIn(earlier)));
+                }
+                return true;
+            }
+            vectors.removeAll(document.and(metadataKey(METADATA_RUN_ID).isNotEqualTo(runId)));
+            forgetContentIfSuperseded();
+            return true;
         }
 
         /** What a document is stored as, whatever produced it. */
@@ -6686,7 +7228,7 @@ public class IngestionPipeline {
                         + "(%d bytes)", LogSanitizer.sanitize(document.displayName()),
                         LogSanitizer.sanitize(source.getName()), maxBytes);
                 // The picture indexed before is not this file any more: it leaves search.
-                withdrawMedia(document.documentId(), document.displayName());
+                withdrawMedia(document.documentId(), document.displayName(), null);
                 if (mediaSettingsChanged || file.bytes().length <= source.settings().mediaOrDefault().maxMediaBytesOrDefault()) {
                     // The limit was lowered, here or in the current version of the knowledge base,
                     // after the image was queued. A listing under this limit leaves it out; under a
@@ -6756,7 +7298,7 @@ public class IngestionPipeline {
             LOGGER.infof("Media '%s' of source '%s' was skipped: settings.media does not read %s",
                     LogSanitizer.sanitize(document.displayName()), LogSanitizer.sanitize(source.getName()),
                     modality.id());
-            withdrawMedia(document.documentId(), document.displayName());
+            withdrawMedia(document.documentId(), document.displayName(), modality);
             forgetMediaWork();
         }
 
@@ -6784,10 +7326,13 @@ public class IngestionPipeline {
         /**
          * Removes the vectors a media document had, when what is at the source now is
          * not indexed: its modality is no longer read, or it has grown past the media
-         * size limit. The row stays live, and the work is retried, unless the removal
-         * is confirmed.
+         * size limit. The row stays live, and the removal is retried, unless it is
+         * confirmed.
+         *
+         * @param off
+         *            the modality no longer read, when that is why
          */
-        private void withdrawMedia(String documentId, String displayName) {
+        private void withdrawMedia(String documentId, String displayName, MediaModality off) {
             if (mode != Mode.INGEST) {
                 return;
             }
@@ -6813,16 +7358,11 @@ public class IngestionPipeline {
                 return;
             }
             try {
-                var vectors = store();
-                // As onDeleted: acquiring the store can block, and a run that took over
-                // meanwhile may have indexed the file again.
-                if (!stillOwnsRun(true)) {
+                if (!removeChunks(documentId)) {
                     restoreContentVersion(documentId, known.get());
                     ownershipUnverified(documentId, true);
                     return;
                 }
-                vectors.removeAll(metadataKey(METADATA_DOCUMENT_ID).isEqualTo(documentId)
-                        .and(metadataKey(METADATA_SOURCE_KEY).isEqualTo(sourceKey)));
             } catch (SecretResolver.SecretNotGrantedException e) {
                 // Refused before any delete was sent: nothing was removed, so the row goes back
                 // to
@@ -6845,11 +7385,11 @@ public class IngestionPipeline {
                 LOGGER.warnf(e, "Could not remove the vectors of media '%s' of source '%s'",
                         LogSanitizer.sanitize(displayName), LogSanitizer.sanitize(source.getName()));
                 inconclusive++;
-                workOutcome = WorkOutcome.retry(describe(e));
                 stateStore.recordUnreachable(sourceKey, documentId, runId);
+                workOutcome = afterFailedRemoval(documentId, off, e);
                 return;
             }
-            stateStore.markTombstoned(sourceKey, List.of(documentId));
+            stateStore.markTombstoned(sourceKey, runId, List.of(documentId));
             tombstoned++;
         }
 
@@ -6900,7 +7440,7 @@ public class IngestionPipeline {
                     LogSanitizer.sanitize(source.getName()), read
                             ? "it is larger than settings.media.maxMediaBytes"
                             : "settings.media does not read " + modality.id());
-            withdrawMedia(documentId, name);
+            withdrawMedia(documentId, name, read ? null : modality);
             if (!stateStore.lookup(sourceKey, documentId).map(DocumentState::tombstoned).orElse(false)) {
                 return false;
             }
@@ -6976,6 +7516,9 @@ public class IngestionPipeline {
             if (error == null && superseded) {
                 error = "The run stopped: its source was purged, removed or reaped while it was running";
             }
+            if (error == null && sizeRefusal != null) {
+                error = sizeRefusal;
+            }
             if (error == null && storeRefused != null) {
                 error = storeRefused;
             }
@@ -7010,7 +7553,8 @@ public class IngestionPipeline {
                     outcome,
                     seen, ingested, unchanged, skipped, failed, tombstoned, segments, cost,
                     replaceUnsupported, tombstoningSkipped,
-                    stopReason,
+                    // The error says why; "budget exhausted" would name the wrong thing.
+                    sizeRefusal != null ? null : stopReason,
                     Duration.between(startedAt, Instant.now()),
                     message != null ? message : summary,
                     throttled,

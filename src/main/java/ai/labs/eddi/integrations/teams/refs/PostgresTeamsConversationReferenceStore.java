@@ -26,7 +26,7 @@ import java.util.Optional;
  * PostgreSQL {@link ITeamsConversationReferenceStore}: table
  * {@code teams_conversation_references}, primary key (app_id, conversation_id).
  *
- * @since 6.7.0
+ * @since 6.8.0
  */
 @ApplicationScoped
 @DefaultBean

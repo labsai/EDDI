@@ -10,6 +10,7 @@ import ai.labs.eddi.configs.hitl.model.ToolApprovalsConfig;
 import ai.labs.eddi.configs.shared.TurnDeadline;
 import ai.labs.eddi.engine.audit.IAuditEntryCollector;
 import ai.labs.eddi.engine.continuation.ContinuationPolicy;
+import ai.labs.eddi.engine.memory.model.ContinuationWithdrawal;
 import ai.labs.eddi.engine.memory.model.PendingContinuation;
 import ai.labs.eddi.engine.hitl.context.RenderedApprovalContext;
 import ai.labs.eddi.engine.lifecycle.ConversationEventSink;
@@ -108,6 +109,38 @@ public interface IConversationMemory extends Serializable {
     }
 
     /**
+     * The group discussion whose engine started the turn now running, or
+     * {@code null} for any other turn, a rerun or a message somebody sends into a
+     * member's conversation included. Unlike the {@code groupConversationId}
+     * context value it does not come from the turn's data. Transient, set per turn,
+     * never persisted.
+     *
+     * @since 6.8.0
+     */
+    default String getDiscussionTurnOf() {
+        return null;
+    }
+
+    /**
+     * Whether the engine started this turn for a standing team's scheduled run.
+     * Kept from the start of the turn, so it still holds for a turn that outlives
+     * its run. Transient like {@link #getDiscussionTurnOf()}.
+     *
+     * @since 6.8.0
+     */
+    default boolean isCadenceTurn() {
+        return false;
+    }
+
+    /**
+     * Sets (or, with {@code null} and {@code false}, clears)
+     * {@link #getDiscussionTurnOf()} and {@link #isCadenceTurn()}.
+     */
+    default void setDiscussionTurn(String groupConversationId, boolean cadenceTurn) {
+        // no-op by default
+    }
+
+    /**
      * The wall-clock deadline of the turn now running, or {@code null} when none
      * applies (the default — today's behaviour). Transient: it describes this
      * request, is set by the engine before each turn and is never persisted.
@@ -189,6 +222,38 @@ public interface IConversationMemory extends Serializable {
      */
     default PendingContinuation getPendingContinuation() {
         return null;
+    }
+
+    /**
+     * The continuations withdrawn from this conversation as the turn loaded them
+     * (see {@link ContinuationWithdrawal}); {@code null} when none ever was. A
+     * decision of this turn carries its epoch, so a cancel the turn cannot see
+     * (from another node) still outdates it.
+     */
+    default ContinuationWithdrawal getContinuationWithdrawal() {
+        return null;
+    }
+
+    /**
+     * Set by the load of the stored conversation, and once more when a queued turn
+     * starts ({@link ConversationMemoryUtilities#refreshContinuationWithdrawal}) —
+     * never while a turn runs: a cancel landing then has to outdate its decision.
+     */
+    default void setContinuationWithdrawal(ContinuationWithdrawal continuationWithdrawal) {
+        // no-op by default
+    }
+
+    /**
+     * For a continuation turn: whether its continuation was withdrawn, asked of the
+     * store when the turn is about to start. {@code false} for every other turn.
+     */
+    default boolean isContinuationWithdrawn() {
+        return false;
+    }
+
+    /** Set (or clear) the {@link #isContinuationWithdrawn} check of this turn. */
+    default void setContinuationWithdrawnCheck(BooleanSupplier continuationWithdrawnCheck) {
+        // no-op by default
     }
 
     /** Set (or clear, with {@code null}) the pending continuation. */

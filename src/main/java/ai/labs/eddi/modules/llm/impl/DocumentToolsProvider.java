@@ -49,11 +49,14 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * <p>
  * <b>Gated by absence (I8).</b> The tools are assembled only when the task's
  * effective {@code documents.structure} is not {@code OFF} <em>and</em> the
- * conversation's memory shows a stored PDF on this turn or an earlier one. The
- * gate reads configuration and memory only — a turn without a PDF never reaches
- * the attachment store or the structure service. Like {@code readAttachment},
- * the tools are part of document support, not a configurable built-in: neither
- * {@code enableBuiltInTools} nor the whitelist governs them.
+ * conversation's memory shows a stored PDF on this turn or an earlier one, or
+ * the turn can open a library document ({@link #withOpenableFiles}): a file
+ * opened while the turn runs is read on the same turn, and a run with a single
+ * turn has no other. The gate reads configuration and memory only — a turn
+ * without a PDF never reaches the attachment store or the structure service.
+ * Like {@code readAttachment}, the tools are part of document support, not a
+ * configurable built-in: neither {@code enableBuiltInTools} nor the whitelist
+ * governs them.
  * <p>
  * A per-turn provider like {@link AttachmentToolsProvider}, not an entry of
  * {@link BuiltinToolsProvider}'s catalog: that catalog holds stateless
@@ -91,6 +94,8 @@ class DocumentToolsProvider implements ToolSourceProvider {
     private DocumentIndexing indexing;
     /** The background summary; {@code null}: no {@code summarizeDocument}. */
     private DocumentSummaryService summaries;
+    /** Whether a file can arrive while the turn runs. */
+    private boolean openableFiles;
 
     /**
      * Any {@code null} collaborator means no document tools: direct construction in
@@ -138,6 +143,16 @@ class DocumentToolsProvider implements ToolSourceProvider {
         return this;
     }
 
+    /**
+     * Whether the turn is offered {@code openLibraryDocument}: the tools are then
+     * assembled before there is a PDF. They look the file up when they are called.
+     * Returns this provider.
+     */
+    DocumentToolsProvider withOpenableFiles(boolean openableFiles) {
+        this.openableFiles = openableFiles;
+        return this;
+    }
+
     @Override
     public String source() {
         return "builtin";
@@ -172,7 +187,7 @@ class DocumentToolsProvider implements ToolSourceProvider {
                     sanitize(String.valueOf(task.getId())), e.getClass().getSimpleName());
             return;
         }
-        if (effective.structure() == EffectiveDocumentsConfig.Structure.OFF || !hasPdf(memory)) {
+        if (effective.structure() == EffectiveDocumentsConfig.Structure.OFF || !openableFiles && !hasPdf(memory)) {
             return;
         }
         int maxReads = settings != null ? settings.toolsMaxReadsPerTurn() : DocumentSettings.DEFAULT_TOOLS_MAX_READS_PER_TURN;

@@ -22,9 +22,9 @@ class SendOutGrantTest {
                 Character.toString(0x0130) + "NFO@Example.com")) {
             String sender = AddressNormalizer.normalize(from);
 
-            SendOutGrant.Grant grant = SendOutGrant.parse(SendOutGrant.contextValue("int-1", sender, "row-1", "agent-1"));
+            SendOutGrant.Grant grant = SendOutGrant.parse(SendOutGrant.contextValue("int-1", sender, "row-1", "agent-1", "run-1"));
 
-            assertEquals(new SendOutGrant.Grant("int-1", sender, "row-1", "agent-1"), grant);
+            assertEquals(new SendOutGrant.Grant("int-1", sender, "row-1", "agent-1", "run-1"), grant);
         }
     }
 }

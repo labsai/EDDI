@@ -36,7 +36,8 @@ import java.util.Optional;
  * Events use the event retention instead, because a reconnecting node
  * legitimately receives events that old.</li>
  * <li>{@code eddi.cluster.signing.max-remembered-nonces} — how many unexpired
- * nonces a node remembers against a replay. A nonce is kept until its own
+ * nonces a node remembers against a replay; unset, sized from the event
+ * retention ({@link #maxRememberedNonces()}). A nonce is kept until its own
  * message expires; a node holding this many refuses further signed messages
  * (counted as {@code nonce_capacity}) rather than forget a nonce that could
  * still be replayed.</li>
@@ -65,11 +66,29 @@ public class ClusterSigningConfig {
     @ConfigProperty(name = "eddi.cluster.signing.max-age", defaultValue = "60s")
     Duration maxAge = Duration.ofSeconds(60);
 
-    /** Default of {@code eddi.cluster.signing.max-remembered-nonces}. */
+    /**
+     * The least {@code eddi.cluster.signing.max-remembered-nonces} is when it is
+     * not set; what it was for every retention before it was sized from it.
+     */
     public static final long DEFAULT_MAX_REMEMBERED_NONCES = 500_000L;
+    /**
+     * The most it is when it is not set. A remembered nonce takes some 200 bytes of
+     * heap, so a retention of days must not size the cache beyond a few hundred
+     * megabytes on its own; an operator who wants that sets the property.
+     */
+    public static final long MAX_DERIVED_NONCES = 2_000_000L;
+    /** The retention {@link #DEFAULT_MAX_REMEMBERED_NONCES} was sized for. */
+    static final Duration DEFAULT_EVENTS_MAX_AGE = Duration.ofHours(1);
 
-    @ConfigProperty(name = "eddi.cluster.signing.max-remembered-nonces", defaultValue = "500000")
-    long maxRememberedNonces = DEFAULT_MAX_REMEMBERED_NONCES;
+    @ConfigProperty(name = "eddi.cluster.signing.max-remembered-nonces")
+    Optional<Long> maxRememberedNonces = Optional.empty();
+
+    /**
+     * How long the event stream keeps an event, and so how long an event's nonce is
+     * remembered.
+     */
+    @ConfigProperty(name = "eddi.cluster.events.max-age", defaultValue = "1h")
+    Duration eventsMaxAge = DEFAULT_EVENTS_MAX_AGE;
 
     public static ClusterSigningConfig of(String key, List<String> previousKeys, boolean required, Duration maxAge) {
         ClusterSigningConfig config = new ClusterSigningConfig();
@@ -96,13 +115,29 @@ public class ClusterSigningConfig {
         return maxAge;
     }
 
+    /**
+     * The configured limit as it is, or — unset or not positive — one that lets a
+     * cluster send events at the same rate whatever its event retention:
+     * {@link #DEFAULT_MAX_REMEMBERED_NONCES} for the default hour, in proportion
+     * for a longer one up to {@link #MAX_DERIVED_NONCES}, never less for a shorter
+     * one.
+     */
     public long maxRememberedNonces() {
-        return maxRememberedNonces;
+        return maxRememberedNonces.filter(configured -> configured > 0).orElseGet(() -> {
+            double share = eventsMaxAge == null ? 1 : (double) eventsMaxAge.toMillis() / DEFAULT_EVENTS_MAX_AGE.toMillis();
+            return Math.clamp((long) (DEFAULT_MAX_REMEMBERED_NONCES * share), DEFAULT_MAX_REMEMBERED_NONCES, MAX_DERIVED_NONCES);
+        });
     }
 
     /** For tests: a small nonce capacity, so it can be reached. */
     public ClusterSigningConfig withMaxRememberedNonces(long max) {
-        this.maxRememberedNonces = max;
+        this.maxRememberedNonces = Optional.of(max);
+        return this;
+    }
+
+    /** For tests: another event retention. */
+    public ClusterSigningConfig withEventsMaxAge(Duration retention) {
+        this.eventsMaxAge = retention;
         return this;
     }
 }

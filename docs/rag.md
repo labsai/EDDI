@@ -1068,8 +1068,10 @@ scope lists — the whole source, once. Only that run's chunks go: chunks that *
 for files the new scope no longer lists stay retrievable until reconciliation removes them (see
 *Known limits* under Google Drive). The cleanup can also fail. If the content hashes cannot be
 forgotten, the run's chunks are deliberately kept, since removing them under rows that still call
-their documents unchanged would leave files the new scope lists out of the store. If the delete
-itself fails, the run's chunks stay retrievable. Either failure is logged as an error naming the run.
+their documents unchanged would leave files the new scope lists out of the store; that is logged as an
+error naming the run. If the delete itself fails, it is recorded with the source as owed, and the
+source's next run removes the chunks before it does anything else. A source without a `cron` is woken
+for it about an hour later.
 In-place title and link updates the run made to chunks of **earlier** runs are not undone either:
 those chunks keep the old scope's citation until they are embedded again or reconciled away.
 
@@ -1107,7 +1109,8 @@ version is not touched, so a cleanup that invalidates the source meanwhile still
 
 **A purge forgets what a source ingested, and later complete runs remove what it no longer has.**
 Chunks stay retrievable after a purge, so there is no gap while the next run re-embeds everything it
-finds. A document that had disappeared before the purge is never found again, and with its state gone
+finds (except for a [SharePoint source whose folder scope](#reading-only-some-folders-of-a-library) names a path or
+excludes anything, which answers nothing until that run has resolved its folders again). A document that had disappeared before the purge is never found again, and with its state gone
 nothing would reconcile it, so the first run after a purge (a run that starts from no state at all)
 leaves a marker in the state. The marker is missed by every complete run, exactly like a vanished
 page, and once it has been missed `tombstoneAfterMissedRuns` times a run removes every chunk of the
@@ -1148,7 +1151,16 @@ inside a connection string as well, is not a move and keeps the state. Documents
 `sources[]`, changing its `type`, or deleting the last version of the knowledge base removes its chunks
 from the vector store and forgets its state — for a crawl as much as for uploaded files. A crawl used
 to be skipped on the theory that its documents come back on the next run; a removed source has no next
-run, so its chunks stayed retrievable with nothing left to list or delete them. An update whose
+run, so its chunks stayed retrievable with nothing left to list or delete them. The removal is on
+record before the update is stored, so a server that stops in between does not lose it, and a source
+that takes the removed one's place cannot run until it is done. When the state store cannot take that
+record, the update is saved all the same and the removal is made right after it; a server that stops
+between the two leaves the chunks (and an upload source's files) with nothing to retry them. The record alone deletes nothing: a later
+retry first checks that the version after the one the update replaced no longer has the source, and drops
+the record if the update was refused or never stored. A retry leaves the record alone for its first
+minute. A run that was already working for the removed source is stopped. One that started just as the
+update was stored is not, and neither is a purge, a re-embed or another removal that holds the source:
+the removal then waits for a retry, as it does when the vector store fails. An update whose
 removal the vault grant on the store's credential would refuse is refused itself (`403`). If the grant
 is narrowed between that check and the cleanup, the update is saved, the source's chunks (and an
 upload source's files) stay, and the removal is recorded: it is retried on the knowledge base's next
@@ -1543,7 +1555,7 @@ base, kept current without anyone exporting anything.
 
 | Field | Default | Meaning |
 | --- | --- | --- |
-| `connection` | required | A **`SERVICE`-bound** connection, normally `OAUTH2_JWT_BEARER` with the service account's key (below). A `PER_USER` or `CALLER_SUPPLIED` connection is refused when the run starts, by name: an ingestion run has no user and no caller whose credential it could spend. Reading a person's own Drive is a later phase |
+| `connection` | required | A **`SERVICE`-bound** connection, normally `OAUTH2_JWT_BEARER` with the service account's key (below). A `PER_USER` or `CALLER_SUPPLIED` connection is refused when the run starts, by name: an ingestion run has no user and no caller whose credential it could spend. Reading a person's own Google Drive is a later phase; a person's own OneDrive [works](#a-persons-own-onedrive-drive-me) |
 | `sharedDriveId` | required | The Shared Drive's id, from its URL (`drive.google.com/drive/folders/<id>`). There is no "My Drive" option: a service account sees only what it was added to |
 | `folders` | `[]` (the whole drive) | Folders of that drive to read instead of all of it, each `{"path": "Sales/Offers"}` from the drive's root or `{"id": "…"}` — exactly one of the two — with an optional `label` for people. See [Scoping by folder](#scoping-by-folder) |
 | `excludeFolders` | `[]` | Folders, in the same two forms, whose **whole subtree** is not read. Exclusion wins over inclusion at any depth. At most 50 |
@@ -1844,8 +1856,8 @@ So a Drive source reads Drive's change feed between full listings:
    moved to another drive, moved out of the folders, into an excluded subtree, or renamed into an
    excluded pattern is queued as a **deletion** — only if the source holds anything for it; a file it
    never had is ignored. The drain removes a deletion's vectors, then tombstones it; a deletion whose
-   removal fails is retried like any failed document, never dropped, and a later complete listing does
-   not withdraw it. The one exception is an image queued for removal only because the source stopped
+   removal fails is [retried until it succeeds](#removals-that-fail-or-come-late), and a later complete
+   listing does not withdraw it. The one exception is an image queued for removal only because the source stopped
    reading images: that removal is dropped when the source reads images again. A row already gone, with nothing queued, gets no second deletion. The drain takes
    queued deletions before anything else, and applies them even when a cost ceiling, the segment budget
    or a throttle has stopped the run's embedding.
@@ -1959,16 +1971,15 @@ explanation.
 **Known limits.**
 
 - **A source changed while it ran, and run again before the old run ended.** The old run's cleanup
-  then removes only the chunks it wrote itself. If that delete fails, the failure is logged as an
-  error naming the run, and nothing records the delete as owed: those chunks stay retrievable until
-  the source's state is purged and later complete runs sweep them (*A purge forgets what a source ingested*, under [Ingestion Sources](#ingestion-sources)).
+  then removes only the chunks it wrote itself. If that delete fails, those chunks stay retrievable
+  until the source's next run, which [removes them](#removals-that-fail-or-come-late).
 - **A scope narrowed or redirected while a run is in flight.** The save does not stop the run: until
   it ends it lists the old scope, and what it publishes is retrievable. `timeBudgetMinutes` is not a
   hard stop here: the run checks its deadline between steps, so a Drive request or an embedding
   call already under way when the budget runs out finishes first, and the old scope stays active a
   little past the budget. Its cleanup then removes the chunks it wrote and the next run embeds the
   source again (*A run that loses its source stops*, under [Ingestion Sources](#ingestion-sources));
-  if that cleanup fails, they stay retrievable and the error is logged. Files that **earlier** runs
+  if that cleanup fails, they stay retrievable until the next run removes them. Files that **earlier** runs
   ingested from the part of the scope that was removed leave at the next complete listing, as for any
   scope change (see [Scoping by folder](#scoping-by-folder)), not after `tombstoneAfterMissedRuns`
   runs; until a run completes its listing they stay stored. A purge
@@ -2039,10 +2050,14 @@ resume from Graph's change feed and read only what changed.
 | Field | Default | What it does |
 | --- | --- | --- |
 | `connection` | — | Required. A `SERVICE`-bound `OAUTH2_CLIENT_CREDENTIALS` connection to Entra: token URL `https://login.microsoftonline.com/{tenant-id}/oauth2/v2.0/token`, scope `https://graph.microsoft.com/.default`, `baseUrlAllowlist` `["https://graph.microsoft.com"]`. A certificate (`private_key_jwt`, see [connections](connections.md)) is preferred over a client secret. Naming it needs USE on the connection, as for a Drive source ([who may name a connection](#google-shared-drive-type-googledrive)) |
+| `drive` | — | `"me"` reads the knowledge base owner's own OneDrive instead of a library, with a `PER_USER` connection ([below](#a-persons-own-onedrive-drive-me)). Not together with `site`, `driveName` or `driveId` |
 | `site` | — | `host:/server/relative/path` (`contoso.sharepoint.com:/sites/HR`), or a bare host for the root site. Give `site` or `driveId`, not both |
 | `driveName` | `Documents` | The library on `site`, matched case-insensitively. Looked up on every run, so a renamed library is found again and a deleted one fails the run. The default library's name is localized (`Dokumente`, `Documentos`, …), so name it in a tenant that is not in English |
 | `driveId` | — | The library's drive id (`b!…`) instead of `site`. Needed when the grant does not reach the site (below) |
-| `startFromLatest` | `false` | A source that has never ingested anything starts from Graph's `token=latest`, so only files changed from then on are ingested. Once it holds documents, a missing cursor (a reset, an expired link, a resync) always lists the library in full, so no change is skipped |
+| `folders` | — | Folders of the library to read, each by `path` from the library's root (`{"path": "Policies/HR"}`) or by `id` (its Graph item id), with an optional `label`. At most 50. Empty reads the whole library ([folder scope](#reading-only-some-folders-of-a-library)) |
+| `excludeFolders` | — | Folders, by `path` or `id`, whose whole subtree is not read. Exclusion wins over `folders` at any depth. At most 50 |
+| `includeSubfolders` | `true` | Read the subfolders of the named folders (or, with none named, of the library) |
+| `startFromLatest` | `false` | Not allowed with a folder scope. A source that has never ingested anything starts from Graph's `token=latest`, so only files changed from then on are ingested. Once it holds documents, a missing cursor (a reset, an expired link, a resync) always lists the library in full, so no change is skipped |
 | `maxFiles` | `2000` | Files one run hands over to be downloaded (queued in the [work table](#the-work-table)); files unchanged since the last run do not count. Checked at the end of each delta page, so a run finishes the page on which it reaches the limit and may read up to one page more. A larger library is read over several runs, each resuming where the last stopped |
 | `maxFileBytes` | `25 MB` | A larger file is skipped without being downloaded. At most 50 MB |
 | `captureAcl` | — | Refused when `true`: per-document access control is not built yet (below) |
@@ -2116,15 +2131,131 @@ names both grants.
     the time Graph named, and the rest stay queued for the next run.
   - A download may take 30 seconds plus one second per 256 KB of `maxFileBytes`.
 
+#### Reading only some folders of a library
+
+```json
+"microsoft365Files": {
+  "connection": "graph-app",
+  "site": "contoso.sharepoint.com:/sites/HR",
+  "folders": [{ "path": "Policies" }],
+  "excludeFolders": [{ "path": "Policies/Drafts" }]
+}
+```
+
+With `folders`, `excludeFolders` or `includeSubfolders: false`, the source lists its folders one by
+one on **every run** instead of following `delta`. Graph's change feed covers only a whole library,
+reports no folder paths, and does not return the files below a folder that was renamed.
+
+- **Cost.** One request per folder and per 200 items in it, on every run. Unchanged files are
+  recognised by their version and not downloaded. For most of a large library, the change feed of a
+  source without a folder scope is cheaper.
+- **Paths are resolved once.** The folder's id is recorded in the source's ingestion state, so a
+  renamed or moved folder stays in scope, or stays excluded.
+- **A missing folder.** A folder to read that is gone fails the run and removes nothing. An excluded
+  folder that was never found fails it too. One that was found before and is gone stays excluded.
+- **Changing the scope.** The next complete run removes the files that left it. Retrieval applies the
+  scope at once to every chunk that carries its folder, which is every chunk this mode wrote, and it
+  never widens on what it does not know yet. A folder given by a **path** no run has resolved yet has no
+  known id: a new `folders` path adds nothing until the next run, and a new `excludeFolders` path hides
+  **everything from that source** until then. The same holds after a purge, and for a scope on a source
+  that has not run since it got one: if the scope names a path or excludes anything, nothing from that
+  source is answered until a run has resolved the library's root and folders. `folders` given by `id`
+  apply at once. A source without a folder scope is not affected. Excluding the library's
+  root by its id hides everything at once. Chunks ingested while the library was read whole carry no
+  folder, so after a first narrowing by **id** they stay retrievable until that run completes.
+- **A file moved out of the scope** is removed after `tombstoneAfterMissedRuns` complete runs, like a
+  deleted one: a listing has no deletion records.
+- **`maxFiles`** counts files to download. A scope with more new files than that is read over several
+  runs, and nothing is removed until one run lists it all. Files that cannot be read count again on
+  every run, so keep `maxFiles` above their number.
+- **Removing the scope again** clears the folder from the chunks. pgvector and the in-memory store do
+  that in place; on any other vector store every file of the source is embedded once more.
+- **It is not access control.** The folders limit what EDDI indexes. The connection can still read
+  whatever its grant covers.
+
+#### A person's own OneDrive (`drive: "me"`)
+
+A person can index their own OneDrive for themselves. This takes a **personal knowledge base**, one with
+`"audience": "OWNER"`:
+
+```json
+{
+  "name": "my-files",
+  "audience": "OWNER",
+  "storeType": "pgvector",
+  "storeParameters": { "password": "${vault:pgvector-password}" },
+  "sources": [
+    {
+      "name": "my-onedrive",
+      "type": "microsoft365Files",
+      "microsoft365Files": { "connection": "my-microsoft-365", "drive": "me", "folders": [{ "path": "Projects" }] },
+      "cron": "0 3 * * *"
+    }
+  ]
+}
+```
+
+The connection is `PER_USER` with `OAUTH2_AUTHORIZATION_CODE` and the delegated scopes `Files.Read` and
+`offline_access` ([setup](microsoft-365.md#sharepoint-and-onedrive)). Link your account to it first
+([connections](connections.md)). Folder scope, limits and scheduling work as for a library. Shortcuts to
+files in somebody else's drive are not read.
+
+| `audience` | Who gets answers |
+| --- | --- |
+| `AGENT_USERS` (default) | Every conversation of an agent that uses the knowledge base |
+| `OWNER` | Only the signed-in person who created it |
+
+**Rules of a personal knowledge base.**
+
+- **The server records the owner**: the signed-in caller who creates it. A request that names one is refused.
+  Owner and audience never change. Creating one therefore needs sign-in to be enabled.
+- **Only the owner** changes it, runs or previews its sources, searches it, lists its documents or reads an
+  ingestion's status, or adds it to
+  a workflow. Administrators cannot either. Somebody with VIEW access sees neither its owner nor its sources.
+- **Retrieval answers only the owner**, sending the turn themselves, in a conversation of their own. An
+  administrator writing in the owner's conversation gets nothing, nor does a scheduled turn, a group
+  conversation, or a conversation another agent opened. The model is told that the knowledge base was not searched.
+- **It cannot be a document index**, and cannot use the `name` store layout or an explicit table or collection.
+  Its embedding, store and caption-model (`multimodal.companionText`) parameters cannot use `${vars:…}`: any
+  editor can change a variable, and with it the server the owner's documents go to. `${vault:…}` is fine.
+- **Its persistent vector store cannot be changed.** A new knowledge base starts on the in-memory store and can be
+  switched to a persistent one. After that, a save that changes where its vectors live (store type, or the server,
+  table or collection parameters) is refused with `400`: a deletion or an erasure looks only where the
+  configuration says. Create a new knowledge base for the other store, and delete this one. Credentials can
+  still be rotated. Check the store parameters before the first save: while the store cannot be reached, the
+  knowledge base can be deleted but not permanently deleted.
+- **Every run uses the owner's own grant**, never a service one, and is written to the audit ledger. After the
+  owner unlinks the account, the next run fails with `NOT_CONNECTED`; what was ingested stays until the source or
+  the knowledge base is deleted.
+- **Linking another account** removes everything read from the first one, and withdraws its queued files, before
+  the new drive is read, also in a run that only continues queued work.
+- **Deleting** follows the ordinary rules: whoever may delete the configuration, an administrator included, can
+  delete it (for a person who has left, say), without reading what it holds. Deleting removes its vectors. A
+  permanent delete fails, and can be repeated, while the vector store or the file store cannot be reached. GDPR
+  erasure of the owner removes the content and blanks every stored version; a failed one can be repeated.
+- **Older servers** know neither `audience: "OWNER"` nor the folder scope of a SharePoint source, and ignore
+  them: a 6.7 node on the same database answers **anybody** from a personal knowledge base that a workflow binds.
+  Create personal knowledge bases and folder scopes only once every server runs this release, and remove or
+  unbind them before a rollback ([upgrade notes](upgrading-from-6.5.md#personal-knowledge-bases-and-sharepoint-folder-scopes-need-every-node-on-68)).
+- **Export, copy and import.** An export carries no owner, and one made by somebody else no sources either; the
+  same goes for a copy. Whoever imports it becomes the owner. A merge, sync or upgrade by the
+  owner keeps the knowledge base's own vector store, whatever the archive names, and keeps the stored sources when it
+  arrives without any, with the `multimodal` block when one of them reads images. To remove its last source, use the Manager or REST.
+  An import can still change the embedding model, and the knowledge base then has to be re-embedded, as any other.
+
+**Known limits.** The answers become part of the conversation, which an administrator can read, as any other.
+An agent whose HTTP call opens a new conversation on EDDI with `${caller:token}` starts one that carries no
+sign of the group it came from; do not give such a tool to an agent that uses a personal knowledge base.
+A direct ingestion still running when the owner is erased removes what it wrote afterwards; if its server stops
+before that, or the removal fails, those vectors stay in the store. No knowledge base answers from them any more.
+Avoid it by letting running ingestions finish before the erasure.
+
 **Not in this version.**
 
-- **Folder scope.** The whole library is read. Graph documents `delta` on a drive's root only, and
-  it does not report item paths, so scoping needs a folder index.
 - **Absence across runs.** A full listing reconciles deletions by absence only when it finishes
   within one run. A library whose first listing spans several runs relies on the change feed's own
   deletions until a full resync fits one run; with a version on every file, a re-listing of an
   ingested library downloads nothing, so it usually does.
-- **Per-user OneDrive.** This needs per-user grants, which phase A adds.
 - **`captureAcl`.** Retrieval does not yet respect each file's sharing. Seeing sharing changes in the
   change feed needs a far broader permission than the Selected scopes (Microsoft's `delta` page lists
   `Sites.FullControl.All` for it). Before per-document access control is built, choose between
@@ -2221,7 +2352,8 @@ Existing rows read as having no work; the columns are added on startup.
   nothing is removed. A budget stop leaves the rest due for the next run. Only a real failure (a 5xx, a
   timeout, a document that would not embed) counts an attempt, with a backoff of one minute doubling up
   to an hour; after `eddi.rag.ingestion.work.max-attempts` (default 5) the document is **failed for
-  good** until its version changes or **Retry failed** queues it again. A file that has no text is a
+  good** until its version changes or **Retry failed** queues it again. A queued deletion is never
+  given up: past those attempts it is tried once a day. A file that has no text is a
   verdict, not a failure, and is not retried.
 - **Continuations drain the rest.** When a run ends with work left, it arms the source's one-shot
   **continuation** schedule, `rag-ingestion-cont:{ragConfigId}:{sourceId}`, for when the next document
@@ -2241,6 +2373,79 @@ Existing rows read as having no work; the columns are added on startup.
 `eddi.rag.ingestion.work.claim-batch` (default 20) sets how many documents a drain claims at a time.
 The Manager shows the table under the source's run controls, with **Retry failed** when something has
 failed for good.
+
+#### Removals that fail or come late
+
+A document leaves the knowledge base when it is gone from the source, has no text any more, has
+content that can no longer be read (a definitive failure of the document itself, such as content that
+cannot be parsed or exported), or is an image the source no longer indexes. A download refused for
+authorization (`401`, a generic `403`) or a transient fetch failure says nothing about the document,
+and its chunks are kept. When a document does leave, its chunks are deleted from the vector store
+first, and it is marked gone after that.
+
+- **A delete that fails is queued** in the work table as a deletion. It is retried with the usual
+  backoff, by a continuation when the source has no `cron`, until it succeeds or the source reports the
+  document again. The document stays retrievable, and is not reported as removed, until then.
+- **What cannot be queued is recorded with the source**: a deletion whose work-table row could not be
+  written, and the chunks of a run that ended after its source had changed. The next run, a
+  continuation included, takes care of these first, so a change queued before a deletion is not
+  indexed after it. A source without a `cron` is woken for them about an hour later, also when a run
+  or monthly cost ceiling stopped the run; a run stopped at its segment budget with documents still
+  queued arms nothing, and the next run takes them. A source can owe up to 1,000 of them (`rag_ingestion_owed_removals` on PostgreSQL,
+  the source's row on MongoDB). Past that, or when the record cannot be written either, the next
+  listing has to report the deletion again, and no continuation runs before it.
+- **A late delete spares a newer version.** Each document's row lists the runs that wrote its chunks,
+  and a delete names those runs. If a server hangs in a delete, loses the source to another run, and
+  the delete then goes through, the chunks the other run has published are not matched, and the
+  document is not marked gone.
+- **Rows from before that list was kept** have none until the document is embedded again, and neither
+  has a document that a node of an earlier release embeds during a rolling upgrade. Their chunks are
+  deleted by document id, as before. If another run turns out to have taken over by then, the source's
+  documents are embedded again by its next run that lists. The same holds for the sweep
+  that follows a purge, which cannot name the runs it removes, and for a document that more than 25
+  attempts in a row could store but not finish, because the vector store refused each delete.
+  **What can stay missing:** a document the other run records at the very moment its chunks are deleted
+  can end up marked as embedded without them, and a feed cursor saved then can skip the new listing. It
+  takes a server that hangs past its claim in such a delete. Purge the source's state and run it to
+  recover.
+- **A source without a `cron`** gets a continuation for queued and recorded deletions. A removal owed for a
+  source that was removed or changed type is retried on the knowledge base's next update or run, at
+  startup, and by the recurring sweep (every 15 minutes by default). When no deletion can be queued or recorded at all, nothing wakes the source: it waits for
+  **Run now**.
+- **A server that dies while it stores a new page or uploaded file** can leave some of its chunks behind. The next run
+  that embeds the document removes them. If the document disappears from the source before that, they stay
+  retrievable until the source is purged and its next complete runs have swept them.
+  The same holds when a run that lost its source stores a new document late and the vector store refuses to take
+  its chunks back.
+- **Changing a source's type together with how its pgvector table is written** (`docs` to `public.docs`, or another
+  login for a table named without a schema) leaves both the removal and the new source waiting: EDDI cannot tell
+  whether it is the same table. Restore the old spelling or login, or name a different table; to avoid it, save the
+  two changes one after the other.
+- **After restoring the database from a backup older than the vector store**, purge the state of every
+  source and run it. The restored rows do not know the chunks written since, so a later deletion would
+  not remove them.
+- **During a rolling upgrade**, nodes of an earlier release do not know the list of runs or the recorded
+  removals. One that dies after storing a document's new chunks and before recording it can leave chunks
+  the list does not name; they stay until the document is embedded again under a list that no longer
+  counts, or until the source is purged and its next complete runs have swept them. Such a node also
+  starts a source that replaced a removed one without waiting for the removal, which can then take what
+  that run wrote; purge the source's state and run it to get it back. Upgrade every node before removing
+  sources or changing their type. A node of an earlier release also still gives up on a queued deletion
+  after `eddi.rag.ingestion.work.max-attempts` attempts. The source's next run on an upgraded node takes
+  such a deletion up again by itself; a source that has no `cron` and nothing waking it needs **Run now**.
+- **A source removed and replaced while its run was still ending.** If that run ends when no source of
+  the id exists and its cleanup fails, the removal of everything under the id is recorded. A source of
+  another type that has taken the id at the same vector location, and has finished a run before the
+  removal is retried, loses its chunks to it. Its next run embeds its documents again; without a `cron`,
+  use **Run now**.
+- **After a rollback**, the deletions recorded with a source wait until the new version runs again.
+- **A store that cannot delete by metadata** keeps the chunks. The run reports it
+  (`replaceUnsupported`) and nothing is retried. The removal of a source counts as done there too: its
+  state and uploaded files are deleted, its chunks stay searchable, and a source that takes its place
+  writes beside them. Remove them in the store by hand. They carry `sourceKey` = `{ragConfigId}:{sourceId}`
+  in their metadata, which the replacing source shares: delete them before it first runs, or delete all of
+  them, then purge the source's state and run it again. Pointing the knowledge base at a different table or
+  collection leaves the old chunks behind in the old one.
 
 #### When the embedding provider throttles
 
@@ -2354,7 +2559,7 @@ monthly cost budget are described with the settings above; three more are off un
 - **Images count per call.** A native image embedding or a caption reports no tokens, so each is taken
   to cost `mediaCostPerItemUsd` (`0.01` unless set) against every dollar ceiling: two calls per image
   under `BOTH`. The ceiling is checked and reserved for all of an image's calls before the first is
-  made, and only the calls that ran are charged. An image whose calls cost more than a whole run or day
+  made, and only the calls the provider answered are charged. An image whose calls cost more than a whole run or day
   ceiling is never sent. If a call fails after others of the same image succeeded (a companion model
   refused on a later step, or a failed text embedding), the image is not stored, but the calls that were
   answered are charged; the call that failed is not.
@@ -2401,16 +2606,18 @@ monthly cost budget are described with the settings above; three more are off un
     units, so until the ceiling resets at midnight UTC a deleted file or a revoked share in the drive
     is **not discovered** and stays retrievable. After the reset the next run that *lists* finds it:
     the next `cron` fire, so discovery can be 24 hours plus one cron interval late. A source without a `cron`
-    waits for **Run now**, with no upper bound. The continuation that wakes the source at midnight
-    lists nothing and downloads what is queued first, so with a large backlog the units can be spent
-    again before the next listing, on each day the backlog lasts.
+    waits for **Run now**, with no upper bound. Downloads leave part of each day's units to listings, so
+    a backlog cannot use up the day before the next listing: the estimate for one full listing (below),
+    at most a quarter of the ceiling. A listing may spend the whole ceiling. That part is held back all
+    day, also once the day's listing has run, so downloads never get the full ceiling.
   - **Removing images a source may no longer read** needs no budget. A Google Drive source whose images
     are switched off reports it as a deletion. An uploaded image after `settings.media` is switched off
     or over a lowered `maxMediaBytes`, and a changed Drive image after the current version withdrew
     media, are removed while the source is listed, without a download or a provider call. That takes a
     listing run (a cron fire or **Run now**); a continuation lists nothing, and a spent Drive unit
-    ceiling postpones the listing. A Drive listing gives no size to compare: a Drive file that changed to
-    one over `maxMediaBytes` is removed when it is downloaded, so a spent ceiling holds that one.
+    ceiling postpones the listing. A Drive image that grew over `maxMediaBytes` is not downloaded
+    either: the change feed queues its deletion, and a full listing counts it as missing
+    (`tombstoneAfterMissedRuns`).
   - **Per-run budget:** no `resumeAfter`, and no continuation is armed for what is queued — it would drain on the same
     exhausted ceiling, since continuations count against the run that queued their work. One is armed
     only while a queued document waits for a retry (a deletion in its backoff, which costs nothing);
@@ -2559,7 +2766,7 @@ save rather than accepted and ignored.
 | `settings.media.maxMediaBytes` | 20 MB (at most 50 MB) | Larger images are skipped and counted, and entries an earlier, smaller version had are removed. On Drive the smaller of this and `googleDrive.maxFileBytes` applies. |
 | `settings.media.acknowledgeProviderProcessing` | `false` | Required. Every image leaves the deployment: it goes to the embedding provider and to the companion model. |
 | `settings.media.acknowledgePaidTier` | `false` | The second acknowledgement (§9 of the plan): required when the deployment sets `eddi.rag.multimodal.require-paid-tier-ack=true`, on save and at run time — the provider keys are on a paid tier, whose terms do not use the content to improve the model. |
-| `settings.media.acknowledgedBy`, `acknowledgedAt` | — | Stamped by the server on the save that gave the acknowledgement — the caller's principal and the time — and kept by later saves while it stands; a value in the request is replaced. Cleared when the acknowledgement is withdrawn. |
+| `settings.media.acknowledgedBy`, `acknowledgedAt` | — | Stamped by the server on the save that gave the acknowledgement — the caller's principal and the time — and kept by later saves while it stands; a value in the request is replaced. Cleared when the acknowledgement is withdrawn. Left out of exports. An import that creates the knowledge base, and a copy, record whoever makes it. |
 
 **In the Manager.** Open the knowledge base and its **Images** section: *Index images*, what is stored per
 image, the caption model with its parameters, and under *Advanced image settings* the similarity score, the
@@ -2863,7 +3070,7 @@ refuses two beans for one type at startup.
 | `SourceDocument` | `content`, which is one of three kinds: `HtmlPage` (page converter; blank text means navigation and is skipped), `FileBytes` (extracted by MIME type; no text means a definitive failure that retires older chunks) or `Text`. It also carries `versionToken` (the change key when present, otherwise the text hash), HTTP `validators`, `truncated` and `metadata` under `SourceMetadataKeys` |
 | `Coverage` | `FULL_LISTING`: an authoritative listing, where absence means deletion, even when the listing is empty. `FULL_TRAVERSAL`: a crawl; absence means deletion only if the run learned something definitive. `INCREMENTAL`: a change feed; absence means nothing, and deletions arrive as `DELETE` items. `PARTIAL`: nothing is concluded |
 | `SourceError` | `TRANSIENT`, `THROTTLED` (each with an optional retry-after), `AUTH`, `NOT_FOUND`, `PERMANENT`, `REJECTED`, `CURSOR_INVALID`. Only `NOT_FOUND` and `PERMANENT` count as evidence about a document. Use `PERMANENT` only when the answer concerns the document itself, such as a format that cannot be exported. A request the provider refuses as you made it (malformed, an unknown field) is `REJECTED`: it is a fault in the connector, and counting it would delete every document it touched. The others mean "could not look", and the document is kept. A failure reported without a document id is never evidence. Per-document failures go to `context.reportFailure` or are thrown from `fetch` as `SourceException`. A whole-source failure thrown from `discover` fails the run |
-| `SourceContext.credentials()` | A `SourceCredentials`: the header for one request to an authenticated provider, resolved for that request's exact URL through `ConnectionResolver` with no principal. Only `SERVICE`-bound connections are accepted — `PER_USER` and `CALLER_SUPPLIED` are refused before anything is resolved — and the connection's `baseUrlAllowlist` is checked on every request. The context never holds a token |
+| `SourceContext.credentials()` | A `SourceCredentials`: the header for one request to an authenticated provider, resolved for that request's exact URL through `ConnectionResolver` with no principal. Only `SERVICE`-bound connections are accepted here — `PER_USER` and `CALLER_SUPPLIED` are refused before anything is resolved — and the connection's `baseUrlAllowlist` is checked on every request. The context never holds a token |
 | `reportSkipped` / `DiscoveryResult.summary` | A document discovery chose not to hand over (unreadable type, filtered out, too large) is counted as skipped rather than failed. A connector may describe its listing in one line; a preview returns it as its `message`, a run logs it |
 | Cursor | Opaque to the framework: one string per partition, JSON by convention, versioned and read by the connector, stored per source and partition in the ingestion state. `keepsCursor()` says whether this run keeps one (a real run whose documents are queued durably — never a preview); `commitCursor(next)` writes everything accepted so far to the work table, then stores the partition's cursor, fenced on this run's claim, and answers false when it could not (a document of this run was left unsettled, or this run lost the source). Commit after a page's last document, never before. `cursor()` is empty when every document must be embedded again. `isKnown`, `folderChainOf` and `documentsUnderFolder` let a change feed decide removals |
 | Cursor | Opaque to the framework: one string per partition (at most 8 KB), JSON by convention, versioned and read by the connector. Stored per source and partition (`rag_ingestion_cursors` on PostgreSQL, the source's `rag_ingestion_sources` row on MongoDB) and handed back as `DiscoveryContext.cursor()`. Details below the table |
@@ -3136,7 +3343,12 @@ millions of chunks:
   (`host`, `port`, `database`, `user`, password) instead of a new connection for every search,
   insert and delete. A pool opens at most `eddi.rag.pgvector.pool.max-size` connections (default
   `10`, see the [configuration reference](configuration-reference.md#knowledge-bases-rag)) and closes
-  idle ones after two minutes.
+  idle ones after two minutes. Each connection is checked when it is borrowed, so after a PostgreSQL
+  restart or failover the next search opens new ones instead of failing on the old. The check waits at
+  most 2 seconds. If the server accepts logins but connections keep failing it, a search stops replacing
+  them after 30 seconds and fails, usually within a minute. The same happens to a pool of more than 15
+  connections whose server vanished without closing them: the first searches fail while dead ones are
+  discarded.
 
 | Parameter | Default | Meaning |
 |---|---|---|
@@ -3194,7 +3406,7 @@ per run (a crawl's `maxPages`, 200 when unset, a Drive or upload source's `maxFi
 up, or — checked when a run starts — the documents it already holds or has queued, a backfill under
 way or a corpus a change feed has grown past any one run's limit. Three store configurations are
 **refused** for it, with a 400 naming the cause when the knowledge base is saved, and as a failed run
-(before anything is listed or embedded) at run start, including for a knowledge base stored before the
+that embeds nothing, including for a knowledge base stored before the
 rule or arriving in an import archive, which is not refused because it cannot be edited first:
 
 - the **`in-memory`** store, which keeps every vector on the heap and loses them all on a restart.
@@ -3205,6 +3417,14 @@ rule or arriving in an import archive, which is not refused because it cannot be
 - an **embedding model whose output size differs from the pgvector `dimension`** — every write would
   fail. Gemini's default output is 3,072 dimensions and pgvector's default `dimension` is 1,536, so a
   Gemini knowledge base on pgvector with neither set is refused.
+
+A refused run still lists its source and removes what is gone from it, so a deleted or unshared document
+does not stay retrievable until the store is changed. It sends nothing to a provider, queues no new or
+changed document (they are counted as waiting), arms no continuation for them, and ends `FAILED` with
+the cause. A store that cannot delete by metadata keeps the chunks, as in any run. Such a run moves no
+change cursor, so each one reads the feed from the same place. When the feed is longer than the time
+budget or the day's Drive units allow, every run stops at about the same point, and deletions further on
+are found only once the size problem is fixed.
 
 Only sizes that are known are judged: an explicit `dimensions` (or `outputDimensionality` for Gemini),
 Gemini's default, the documented native size of a common model — `text-embedding-3-small` and
@@ -3236,7 +3456,7 @@ Config-driven knowledge bases for LLM tasks, httpCall-based RAG, six vector stor
 
 ## Future Enhancements
 
-- More ingestion source types — email, Google Drive, OneDrive (sitemap discovery already ships with web sources — see [Sitemaps](#sitemaps))
+- More ingestion source types — email, a person's own Google Drive (sitemap discovery already ships with web sources — see [Sitemaps](#sitemaps))
 - OCR for scanned PDFs and images
 - Advanced retrieval: re-ranking, hybrid search, metadata filtering
 - ONNX in-process embeddings (air-gapped / edge deployments)

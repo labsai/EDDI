@@ -55,6 +55,7 @@ import {
 import type { GroupHitlConfig, HitlTimeoutPolicy, HitlGranularity, HitlRejectionPolicy } from "@eddi/app-kit/lib/api/hitl";
 import {
   DEFAULT_GROUP_TASK_CONFIG,
+  effectiveDelegationTimeout,
   isValidCostCeiling,
   moderatorlessPhaseNames,
   uncoveredRolePhases,
@@ -63,6 +64,8 @@ import {
 import { DEFAULT_AGENT_TIMEOUT_SECONDS } from "@eddi/app-kit/lib/group-templates";
 import { AdvisorAvatar } from "@eddi/app-kit/components/workforce/advisor-avatar";
 import { AgentPicker } from "@eddi/app-kit/components/shared/agent-picker";
+import { GroupTargetPicker } from "@eddi/app-kit/components/groups/group-target-picker";
+import { withGroupTargets } from "@eddi/app-kit/lib/group-targets";
 import { AlertDialog } from "@eddi/app-kit/components/ui/alert-dialog";
 import { PermanentDeleteOption } from "@eddi/app-kit/components/shared/permanent-delete-option";
 import { Button } from "@eddi/ui";
@@ -1444,7 +1447,7 @@ function WorkforceSettings() {
           SECTION 5: Dynamic Agents
           ═══════════════════════════════════════════════════════════ */}
       <section className="mb-10" aria-labelledby="section-dynamic">
-        <button
+        <button data-testid="settings-section-dynamic"
           type="button"
           onClick={() => toggleSection("dynamic")}
           className="w-full text-start rounded-lg transition-colors hover:bg-muted/50"
@@ -1469,6 +1472,7 @@ function WorkforceSettings() {
               </div>
               <button type="button" role="switch" aria-checked={dynamicAgents.enabled}
                 aria-label={t("Workforce.settings.dynamicEnable", "Enable Dynamic Agents")}
+                data-testid="settings-dynamic-enable"
                 onClick={() => setDynamicAgents((p) => ({ ...p, enabled: !p.enabled }))}
                 className={cn("relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring", dynamicAgents.enabled ? "bg-primary" : "bg-muted")}>
                 <span className={cn("pointer-events-none block h-5 w-5 rounded-full bg-background shadow-lg ring-0 transition-transform", dynamicAgents.enabled ? "translate-x-5 rtl:-translate-x-5" : "translate-x-0")} />
@@ -1580,6 +1584,24 @@ function WorkforceSettings() {
                         {t("Workforce.settings.allowedDelegationTargetsHelp", "Comma-separated agent IDs. Leave empty to allow any deployed agent.")}
                       </p>
                     </FormField>
+                    <div className="space-y-2 border-t border-border pt-4" data-testid="settings-group-targets">
+                      <h3 className="text-sm font-medium text-foreground">
+                        {t("groups.groupTargets.title", "Start another team's discussion")}
+                      </h3>
+                      <p className="text-xs text-muted-foreground">
+                        {t(
+                          "groups.groupTargets.hint",
+                          "Members may pass a question to one of these teams. That team discusses it on its own budget and sends its answer back.",
+                        )}
+                      </p>
+                      <GroupTargetPicker
+                        value={dynamicAgents.allowedGroupTargets ?? []}
+                        onChange={(targets) => setDynamicAgents((p) => withGroupTargets(p, targets))}
+                        selfGroupId={boardId}
+                        waitSeconds={effectiveDelegationTimeout(dynamicAgents.delegationTimeoutSeconds)}
+                        turnSeconds={protocol.agentTimeoutSeconds || DEFAULT_AGENT_TIMEOUT_SECONDS}
+                      />
+                    </div>
                   </div>
                 )}
 
@@ -1806,6 +1828,7 @@ function WorkforceSettings() {
             // still re-checks and toasts — this only stops the click from looking
             // like it might work.
             disabled={!isDirty || isUpdatePending || costCeilingInvalid}
+            data-testid="settings-save"
           >
             {isUpdatePending
               ? t("Workforce.settings.saving", "Saving…")

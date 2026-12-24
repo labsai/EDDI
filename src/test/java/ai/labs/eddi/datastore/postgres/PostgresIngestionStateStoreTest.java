@@ -25,6 +25,10 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Instant;
 import java.util.List;
+import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -60,7 +64,7 @@ class PostgresIngestionStateStoreTest extends PostgresTestBase
     @BeforeEach
     void clean() throws Exception {
         truncateTables(dataSource, "rag_ingestion_documents", "rag_ingestion_runs", "rag_ingestion_sources", "rag_ingestion_pending_cleanups",
-                "rag_ingestion_cursors", "rag_ingestion_spend");
+                "rag_ingestion_cursors", "rag_ingestion_owed_removals", "rag_ingestion_spend");
     }
 
     @Override
@@ -161,7 +165,12 @@ class PostgresIngestionStateStoreTest extends PostgresTestBase
                     "the existing row is untouched");
             assertEquals(WorkCounts.NONE, migrated.workCounts("legacy", Instant.now()),
                     "and has no work: nothing pending, nothing poisoned");
+            assertEquals(Optional.empty(), migrated.chunkRuns("legacy", "doc"), "nothing vouches for who wrote it");
             String run = migrated.startRun("legacy").orElseThrow();
+            migrated.startPublishing("legacy", "doc", run);
+            assertEquals(Optional.empty(), migrated.chunkRuns("legacy", "doc"));
+            migrated.recordIngested("legacy", "doc", "hash-2", null, null, run);
+            assertEquals(Optional.of(Set.of(run)), migrated.chunkRuns("legacy", "doc"));
             assertEquals(EnqueueOutcome.QUEUED, migrated.enqueueWork("legacy", run,
                     new WorkRequest("doc", "v2", "{}"), Instant.now()), "an old row takes work");
             assertEquals(1, migrated.claimWork("legacy", run, 10, Instant.now(),
@@ -190,6 +199,19 @@ class PostgresIngestionStateStoreTest extends PostgresTestBase
     }
 
     @Override
+    public void ingestedByAnEarlierRelease(String sourceId, String documentId) {
+        String sql = "UPDATE rag_ingestion_documents SET last_ingested_at = last_ingested_at + INTERVAL '5 seconds' "
+                + "WHERE source_id = ? AND document_id = ?";
+        try (Connection connection = dataSource.getConnection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, sourceId);
+            statement.setString(2, documentId);
+            statement.executeUpdate();
+        } catch (SQLException e) {
+            throw new IllegalStateException("could not write the document", e);
+        }
+    }
+
+    @Override
     public void forceDocumentOwner(String sourceId, String documentId, String runId) {
         String sql = "UPDATE rag_ingestion_documents SET fencing_run_id = ? WHERE source_id = ? AND document_id = ?";
         try (Connection connection = dataSource.getConnection(); PreparedStatement statement = connection.prepareStatement(sql)) {
@@ -200,5 +222,28 @@ class PostgresIngestionStateStoreTest extends PostgresTestBase
         } catch (SQLException e) {
             throw new IllegalStateException("could not set the document owner", e);
         }
+    }
+
+    @Test
+    @DisplayName("a settlement that overlaps the reaping of its run leaves the owed removal in place")
+    void aSettlementOverlappingAReapSettlesNothing() throws Exception {
+        String run = store.startRun("src-settle").orElseThrow();
+        var owed = IIngestionStateStore.OwedRemoval.document("doc-1");
+        assertTrue(store.oweRemovals("src-settle", run, List.of(owed)));
+
+        try (Connection reaper = dataSource.getConnection()) {
+            reaper.setAutoCommit(false);
+            try (PreparedStatement statement = reaper.prepareStatement("UPDATE rag_ingestion_runs SET status = 'FAILED' WHERE run_id = ?")) {
+                statement.setString(1, run);
+                assertEquals(1, statement.executeUpdate());
+            }
+            var settlement = CompletableFuture.runAsync(() -> store.settleOwedRemovals("src-settle", run, List.of(owed)));
+            // Long enough to get as far as it can while the reap is not committed.
+            Thread.sleep(1_000);
+            reaper.commit();
+            settlement.get(30, TimeUnit.SECONDS);
+        }
+
+        assertEquals(List.of(owed), store.owedRemovals("src-settle"));
     }
 }

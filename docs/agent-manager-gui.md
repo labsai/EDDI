@@ -41,7 +41,7 @@ The **backend** decides what each request may do; the Manager only stops offerin
 | Role | Typical use in the Manager |
 | --- | --- |
 | `eddi-admin` | Everything, and required for the admin screens: secrets vault, connections, tenant quotas, GDPR, logs, audit trail, coordinator, orphan cleanup, and the agent setup wizard / Platform Operator activation (both call the admin-only `/administration/agents/setup` endpoints) |
-| `eddi-editor` | Authoring agents, workflows and resources; global variables, schedules, import/export |
+| `eddi-editor` | Authoring agents, workflows and resources, picking stored API keys by name; global variables, schedules, import/export |
 | `eddi-approver` | Deciding human-in-the-loop approvals across all conversations |
 | `eddi-user` | Talking to agents and handling their own conversations and approvals |
 | `eddi-viewer` | One screen of its own in the Manager: the Cluster screen (the cluster console, read-only), which is where a viewer lands. Realm accounts also hold `eddi-user`, so a viewer additionally gets what a user gets (Approvals, User Data, Workforce). The role is accepted by the MCP read tools and by only a few REST endpoints — among them its own conversations (read, rename, pin and delete, owner-checked) and the cluster status; the complete list is in [Security → Role Tiers](security.md#role-tiers) — not by the configuration stores, so every other screen shows a "not available for your role" page |
@@ -153,7 +153,7 @@ Map an intent to one or more agent deployments for managed, automatically routed
 - **Oversight** (`/manage/oversight`) — how approvals turn out, what ran without approval, and which tool categories have earned less friction. See [HITL Oversight](hitl-oversight.md).
 - **Feedback** (`/manage/feedback`) — the ratings people gave your agents' conversations, and the ones still waiting for a look. See [Conversation Ratings](conversation-ratings.md).
 - **Alerts** (`/manage/alerts`) — rules that raise an alert on low ratings or failed turns, delivered to this inbox, Slack or a webhook. See [Alerts](alerts.md).
-- **Audit Trail** (`/manage/audit`) — the audit ledger by conversation or by agent: each pipeline task with its inputs, outputs, LLM details, tool calls, cost and timing, and its integrity verification. See [Audit Ledger](audit-ledger.md).
+- **Audit Trail** (`/manage/audit`) — the audit ledger by conversation or by agent: each pipeline task with its inputs, outputs, LLM details, tool calls, cost and timing, and its integrity verification. Administrators also see whether [signed checkpoints](audit-ledger.md#checkpoints) are on, the newest one, and whether publishing them works. See [Audit Ledger](audit-ledger.md).
 
 ## Admin
 

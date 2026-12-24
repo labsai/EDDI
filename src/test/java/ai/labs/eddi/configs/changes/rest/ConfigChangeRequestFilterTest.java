@@ -152,7 +152,11 @@ class ConfigChangeRequestFilterTest {
 
         filter("required").filter(request);
 
-        verify(request).abortWith(any());
+        var response = ArgumentCaptor.forClass(Response.class);
+        verify(request).abortWith(response.capture());
+        // The UIs send a request again after "… header (": here the outer request may
+        // already have written something, so the wording must differ.
+        assertFalse(String.valueOf(response.getValue().getEntity()).contains("X-EDDI-Change-Note header ("));
         verify(context, never()).attachToRequest(any());
     }
 

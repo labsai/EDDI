@@ -244,6 +244,16 @@ public class RestGroupConversation implements IRestGroupConversation {
         return Response.status(Response.Status.CONFLICT).type(TEXT_PLAIN).entity(budgetRefusalText(e)).build();
     }
 
+    /**
+     * 409 for a discussion that lost its email approval gate, with the reason: the
+     * canned wrong-state texts would invite a retry that can never succeed.
+     */
+    private static Response emailGateLost(String gcId) {
+        LOGGER.warnf("Group conversation %s refused: it lost its email approval gate", sanitize(gcId));
+        return Response.status(Response.Status.CONFLICT).type(TEXT_PLAIN)
+                .entity(IGroupConversationService.GroupEmailGateLostException.MESSAGE).build();
+    }
+
     private static String budgetRefusalText(TeamBudgetRefusedException e) {
         String message = e.getMessage();
         return message == null || message.isBlank() ? "The team's budget does not allow new work right now." : message;
@@ -546,6 +556,8 @@ public class RestGroupConversation implements IRestGroupConversation {
         } catch (TeamBudgetRefusedException e) {
             LOGGER.infof("Follow-up on %s refused (team budget, %s)", sanitize(gcId), e.reason());
             return budgetRefused(e);
+        } catch (IGroupConversationService.GroupEmailGateLostException e) {
+            return emailGateLost(gcId);
         } catch (IGroupConversationService.GroupDiscussionException e) {
             // Base type now means only a state / concurrency conflict.
             LOGGER.infof("Follow-up on %s conflicted: %s", sanitize(gcId), sanitize(e.getMessage()));
@@ -675,6 +687,8 @@ public class RestGroupConversation implements IRestGroupConversation {
             LOGGER.infof("Approve of group conversation %s rejected (pause changed)", sanitize(gcId));
             return Response.status(Response.Status.CONFLICT).type(TEXT_PLAIN)
                     .entity(PAUSE_CHANGED_MESSAGE).build();
+        } catch (IGroupConversationService.GroupEmailGateLostException e) {
+            return emailGateLost(gcId);
         } catch (IGroupConversationService.GroupDiscussionException e) {
             // #12: wrong-state (e.g., double-approve) → 409, not 500. The current state
             // is discoverable via the approval-status endpoint.
@@ -729,6 +743,8 @@ public class RestGroupConversation implements IRestGroupConversation {
             LOGGER.infof("Human input for group conversation %s → not found: %s", sanitize(gcId), e.getMessage());
             return Response.status(Response.Status.NOT_FOUND).type(TEXT_PLAIN)
                     .entity("Group conversation not found.").build();
+        } catch (IGroupConversationService.GroupEmailGateLostException e) {
+            return emailGateLost(gcId);
         } catch (IGroupConversationService.GroupDiscussionException e) {
             LOGGER.infof("Human input for group conversation %s rejected (wrong state): %s", sanitize(gcId), e.getMessage());
             // Review finding: the blanket "not awaiting human input" body affirmatively
@@ -835,6 +851,8 @@ public class RestGroupConversation implements IRestGroupConversation {
         } catch (TeamBudgetRefusedException e) {
             LOGGER.infof("Continue on %s refused (team budget, %s)", sanitize(gcId), e.reason());
             return budgetRefused(e);
+        } catch (IGroupConversationService.GroupEmailGateLostException e) {
+            return emailGateLost(gcId);
         } catch (IGroupConversationService.GroupDiscussionException e) {
             // Base type now means only a state / concurrency conflict.
             LOGGER.infof("Continue on %s conflicted: %s", sanitize(gcId), sanitize(e.getMessage()));
@@ -909,6 +927,10 @@ public class RestGroupConversation implements IRestGroupConversation {
                 } catch (TeamBudgetRefusedException e) {
                     LOGGER.infof("Continue streaming on %s refused (team budget, %s)", sanitize(gcId), e.reason());
                     listener.onGroupError(new GroupConversationEventSink.GroupErrorEvent(budgetRefusalText(e)));
+                } catch (IGroupConversationService.GroupEmailGateLostException e) {
+                    LOGGER.warnf("Group conversation %s refused: it lost its email approval gate", sanitize(gcId));
+                    listener.onGroupError(new GroupConversationEventSink.GroupErrorEvent(
+                            IGroupConversationService.GroupEmailGateLostException.MESSAGE));
                 } catch (Exception e) {
                     // Curated event text — never forward the raw message over SSE.
                     LOGGER.errorf("Continue discussion streaming failed: %s", e.getMessage());
@@ -1020,6 +1042,10 @@ public class RestGroupConversation implements IRestGroupConversation {
         } catch (IGroupConversationService.GroupPauseMismatchException e) {
             // Still awaiting approval, but not the pause this decision was made for.
             endStream(channel, SseChannel.CloseReason.FAILED, () -> sendErrorEvent(channel, PAUSE_CHANGED_MESSAGE));
+        } catch (IGroupConversationService.GroupEmailGateLostException e) {
+            LOGGER.warnf("Group conversation %s refused: it lost its email approval gate", sanitize(gcId));
+            endStream(channel, SseChannel.CloseReason.FAILED,
+                    () -> sendErrorEvent(channel, IGroupConversationService.GroupEmailGateLostException.MESSAGE));
         } catch (IGroupConversationService.GroupDiscussionException e) {
             // wrong-state (e.g., double-approve) — the current state is discoverable
             // via the approval-status endpoint.

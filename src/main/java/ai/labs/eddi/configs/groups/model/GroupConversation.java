@@ -131,7 +131,23 @@ public class GroupConversation {
     // their calls ungated. Not folded into v10, although no release has v10 either:
     // v10 builds without the field are deployed from main, and only a higher
     // version makes them refuse. Identity hop: a v10 document has no gate.
-    public static final int CURRENT_SCHEMA_VERSION = 11;
+    // v12: no new field; only a discussion that carries emailApprovalGate claims it
+    // (requiredSchemaVersion), so v12 without a gate means the gate was lost. v11
+    // cannot say that: builds from main stamped it on every new discussion. One
+    // without a gate claims v10 again: it loses nothing on a v10 pod, so it stays
+    // usable there during a rolling update and after a rollback.
+    public static final int CURRENT_SCHEMA_VERSION = 12;
+    /**
+     * The version only a discussion with an email approval gate claims, so a
+     * document at it without one has lost its gate ({@link #hasLostEmailGate()}). A
+     * later version that ungated documents claim too needs another mark for that.
+     */
+    public static final int EMAIL_GATE_SCHEMA_VERSION = 12;
+    /**
+     * The version of a discussion without an email approval gate. A later bump that
+     * concerns every document raises this one too.
+     */
+    public static final int UNGATED_SCHEMA_VERSION = 10;
     /**
      * The version a stored document claims when its JSON carries no
      * {@code schemaVersion} key — i.e. it was written before F6 existed, which is
@@ -139,8 +155,8 @@ public class GroupConversation {
      * leaves the field initialiser standing either way, so the initialiser cannot
      * distinguish "absent" from "current": it MUST be this legacy floor, and the
      * single creation point ({@code GroupConversationService}) stamps
-     * {@link #CURRENT_SCHEMA_VERSION} explicitly. Initialising the field to CURRENT
-     * instead made key-less documents claim the current version and
+     * {@link #requiredSchemaVersion()} explicitly. Initialising the field to
+     * CURRENT instead made key-less documents claim the current version and
      * {@code prepareForResume}'s ladder run zero iterations on exactly the
      * documents it exists for.
      */
@@ -308,7 +324,8 @@ public class GroupConversation {
      * The email approval gate ({@code EmailApprovalGate}, its sticky form) every
      * member turn and nested discussion runs under, or {@code null} for none: set
      * when the team cadence that started the discussion carries one, because a turn
-     * a mail started added or edited it. Resume-consumed (schema 11).
+     * a mail started added or edited it. Resume-consumed (schema 11; schema 12
+     * marks the discussions that have it).
      */
     private Map<String, Object> emailApprovalGate;
     /**
@@ -878,6 +895,24 @@ public class GroupConversation {
      * @since 6.8.0
      */
     private boolean requiresGroupLease;
+
+    /**
+     * For a team cadence run: the team space ({@code team:<path>}) whose document
+     * library the run may read, or {@code null} for none. Engine state: set once by
+     * {@code TeamCadenceService} before the run starts, when the group is filed in
+     * that space and the cadence's creator is an administrator or in that team as
+     * far as the server knows then. The space and not a yes, so that a group filed
+     * elsewhere while the run is paused does not take the answer with it. It says
+     * nothing else about the creator's teams, since the discussion is returned to
+     * its owner by the API.
+     * <p>
+     * PERSISTED, like {@link #requiresGroupLease}: a run goes on after a phase was
+     * approved, from the stored document. No schema version of its own: a pod that
+     * drops the field makes the rest of the run go without team documents.
+     *
+     * @since 6.8.0
+     */
+    private String cadenceLibrarySpace;
 
     /**
      * The state a {@link GroupConversationState#CLOSED CLOSED} discussion was in
@@ -1500,6 +1535,24 @@ public class GroupConversation {
 
     public void setSchemaVersion(int schemaVersion) {
         this.schemaVersion = schemaVersion;
+    }
+
+    /**
+     * The lowest version this document may claim: what an older pod has to
+     * understand to touch it without losing a field a resume reads.
+     */
+    public int requiredSchemaVersion() {
+        return emailApprovalGate != null ? EMAIL_GATE_SCHEMA_VERSION : UNGATED_SCHEMA_VERSION;
+    }
+
+    /**
+     * Whether an older pod re-saved this gated discussion and dropped its gate: it
+     * keeps the version it read but not the field it does not know. Its members
+     * would run ungated, so it must not go on. One saved at version 11 cannot be
+     * told from a discussion that never had a gate, so it is not recognised.
+     */
+    public boolean hasLostEmailGate() {
+        return schemaVersion == EMAIL_GATE_SCHEMA_VERSION && emailApprovalGate == null;
     }
 
     public String getId() {
@@ -2423,6 +2476,14 @@ public class GroupConversation {
 
     public void setRequiresGroupLease(boolean requiresGroupLease) {
         this.requiresGroupLease = requiresGroupLease;
+    }
+
+    public String getCadenceLibrarySpace() {
+        return cadenceLibrarySpace;
+    }
+
+    public void setCadenceLibrarySpace(String cadenceLibrarySpace) {
+        this.cadenceLibrarySpace = cadenceLibrarySpace;
     }
 
     public GroupConversationState getClosedFromState() {

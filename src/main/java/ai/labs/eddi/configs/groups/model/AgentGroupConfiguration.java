@@ -2160,6 +2160,25 @@ public class AgentGroupConfiguration {
         }
 
         /**
+         * How much of what the caller has left under its cost ceiling one delegation is
+         * handed, from above 0 to 1. The rest stays with the caller: a delegate that
+         * times out keeps its allowance, and with 1 the caller's turn ends right there.
+         * Ignored when no ceiling applies. Values outside the range fall back to the
+         * default.
+         */
+        private double delegationBudgetShare = DEFAULT_DELEGATION_BUDGET_SHARE;
+
+        public static final double DEFAULT_DELEGATION_BUDGET_SHARE = 0.8;
+
+        public double getDelegationBudgetShare() {
+            return delegationBudgetShare > 0.0 && delegationBudgetShare <= 1.0 ? delegationBudgetShare : DEFAULT_DELEGATION_BUDGET_SHARE;
+        }
+
+        public void setDelegationBudgetShare(double delegationBudgetShare) {
+            this.delegationBudgetShare = delegationBudgetShare;
+        }
+
+        /**
          * Agent IDs this agent may delegate to via {@code converse_with_agent}.
          * {@code null} or empty means "any deployed agent" (the previous, unrestricted
          * behavior).

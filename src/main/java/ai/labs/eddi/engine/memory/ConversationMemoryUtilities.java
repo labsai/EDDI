@@ -11,6 +11,7 @@ import ai.labs.eddi.engine.memory.IConversationMemory.IConversationStep;
 import ai.labs.eddi.engine.memory.IConversationMemory.IConversationStepStack;
 import ai.labs.eddi.engine.memory.IConversationMemory.IWritableConversationStep;
 import ai.labs.eddi.utils.LogSanitizer;
+import ai.labs.eddi.engine.memory.model.ContinuationWithdrawal;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot.ConversationStepSnapshot;
 import ai.labs.eddi.engine.memory.model.ConversationMemorySnapshot.WorkflowRunSnapshot;
@@ -139,6 +140,7 @@ public class ConversationMemoryUtilities {
         // derived from the current step, never carried blindly: a later turn that did
         // not continue clears it by being written.
         snapshot.setPendingContinuation(ConversationContinuations.pendingOf(conversationMemory));
+        snapshot.setContinuationWithdrawal(conversationMemory.getContinuationWithdrawal());
         return snapshot;
     }
 
@@ -148,7 +150,13 @@ public class ConversationMemoryUtilities {
         if (!conversationStep.isEmpty()) {
             var packageRunSnapshot = new WorkflowRunSnapshot();
             conversationStepSnapshot.getWorkflows().add(packageRunSnapshot);
-            for (var data : conversationStep.getAllElements()) {
+            List<IData<?>> elements;
+            // Under the step's monitor: what is written together under it (a delegated
+            // cost and what it was charged for) is read together.
+            synchronized (conversationStep) {
+                elements = conversationStep.getAllElements();
+            }
+            for (var data : elements) {
                 var resultSnapshot = new ResultSnapshot(data.getKey(), data.getResult(), data.getPossibleResults(), data.getTimestamp(),
                         data.getOriginWorkflowId(), data.isPublic(), data.isCommitted());
                 resultSnapshot.setVerbatim(data.isVerbatim());
@@ -210,6 +218,7 @@ public class ConversationMemoryUtilities {
         conversationMemory.setHitlApprovalContext(snapshot.getHitlApprovalContext());
         conversationMemory.setHitlPlanHash(snapshot.getHitlPlanHash());
         conversationMemory.setPendingContinuation(snapshot.getPendingContinuation());
+        conversationMemory.setContinuationWithdrawal(snapshot.getContinuationWithdrawal());
         conversationMemory.getConversationProperties().putAll(snapshot.getConversationProperties());
         conversationMemory.setPendingLongTermWrites(snapshot.getPendingLongTermWrites());
         conversationMemory.setPendingLongTermWritesSince(snapshot.getPendingLongTermWritesSince());
@@ -340,6 +349,12 @@ public class ConversationMemoryUtilities {
         }
         Double total = conversationCost(snapshot.getConversationSteps(), snapshot.getRedoCache());
         return total != null && Double.isFinite(total) && total > 0.0 ? total : 0.0;
+    }
+
+    /** What one step spent, by the keys {@link #totalCost} sums. */
+    public static double stepCost(ConversationStepSnapshot step) {
+        Double cost = conversationCost(Collections.singletonList(step));
+        return cost != null && Double.isFinite(cost) ? cost : 0.0;
     }
 
     /** The live and the undone spend added up — {@code null} only when both are. */
@@ -1060,6 +1075,8 @@ public class ConversationMemoryUtilities {
         // Approver-facing card context (draft, sources, tool arguments): served by
         // approval-status to the roles that may decide, never by the raw read.
         snapshot.setHitlApprovalContext(null);
+        // Engine bookkeeping of cancels, of no use to a reader.
+        snapshot.setContinuationWithdrawal(null);
         // Where the record is stored, not part of the conversation.
         snapshot.setOrgId(null);
         redactRevisionCandidateTranscripts(snapshot.getConversationSteps());
@@ -1073,6 +1090,24 @@ public class ConversationMemoryUtilities {
      * draft, which the step's output shows anyway.
      */
     static final Set<String> REVISION_CANDIDATE_FROZEN_INPUT_FIELDS = Set.of("transcriptJson");
+
+    /**
+     * Brings a memory loaded when its turn was queued up to the withdrawal stored
+     * now that the turn starts. Without it a decision of this turn would carry the
+     * epoch from before a cancel that was meant for an earlier turn, and count as
+     * withdrawn by it. An older or missing stored value changes nothing.
+     */
+    public static void refreshContinuationWithdrawal(IConversationMemory memory, ContinuationWithdrawal stored) {
+        ContinuationWithdrawal loaded = memory.getContinuationWithdrawal();
+        if (stored == null || loaded != null && stored.version() <= loaded.version()) {
+            return;
+        }
+        memory.setContinuationWithdrawal(stored);
+        if (stored.covers(memory.getPendingContinuation())) {
+            // Loaded before the cancel removed it; the write would now pass for current.
+            memory.setPendingContinuation(null);
+        }
+    }
 
     /**
      * Second half of {@link #redactRawPendingToolCallsForRead}: replaces each kept
@@ -1229,6 +1264,8 @@ public class ConversationMemoryUtilities {
         if (snapshot != null) {
             // Served to the approver, but through the current filter like the arguments.
             snapshot.setHitlApprovalContext(ApprovalContextViews.reRedacted(snapshot.getHitlApprovalContext()));
+            // Engine bookkeeping of cancels, of no use to a reader.
+            snapshot.setContinuationWithdrawal(null);
             // Where the record is stored, not part of the conversation.
             snapshot.setOrgId(null);
         }

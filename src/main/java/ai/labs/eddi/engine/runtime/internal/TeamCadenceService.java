@@ -23,6 +23,8 @@ import ai.labs.eddi.configs.groups.model.SharedTaskList.TaskApproval;
 import ai.labs.eddi.configs.groups.model.SharedTaskList.TaskItem;
 import ai.labs.eddi.configs.groups.model.SharedTaskList.TaskStatus;
 import ai.labs.eddi.datastore.IResourceStore;
+import ai.labs.eddi.engine.documents.library.team.TeamLibraryEnvironment;
+import ai.labs.eddi.engine.documents.library.team.TeamSpace;
 import ai.labs.eddi.engine.groups.budget.TeamBudgetService;
 import ai.labs.eddi.engine.internal.GroupConversationService;
 import ai.labs.eddi.engine.internal.groups.GroupSigningGuard.RecordedFeedback;
@@ -142,6 +144,13 @@ public class TeamCadenceService {
     @Inject
     IAgentGroupStore groupStore;
 
+    /**
+     * Which team's document library a run would read. Field-injected like
+     * {@link #teamBudgetService}; without it no run reads one.
+     */
+    @Inject
+    TeamLibraryEnvironment teamLibraryEnvironment;
+
     private Counter cadenceRunsStarted;
     private Counter cadenceRunsSkipped;
     private Counter cadenceWritebacks;
@@ -218,6 +227,40 @@ public class TeamCadenceService {
      *            that schedule's metadata
      */
     public CadenceResult processScheduledFire(String scheduleId, Map<String, Object> metadata) {
+        return processScheduledFire(scheduleId, metadata, null);
+    }
+
+    /**
+     * Who created a cadence, as far as its schedule and the user directory tell at
+     * this fire.
+     *
+     * @param teams
+     *            their team subjects; {@code null} when the schedule recorded none
+     * @param admin
+     *            whether they created it as an administrator
+     * @param teamsUnconfirmed
+     *            whether the user directory could not be read, so that nobody can
+     *            say which of the recorded teams they are still in; {@code teams}
+     *            is {@code null} then
+     */
+    public record Creator(List<String> teams, boolean admin, boolean teamsUnconfirmed) {
+
+        public Creator(List<String> teams, boolean admin) {
+            this(teams, admin, false);
+        }
+
+        static Creator unconfirmed(boolean admin) {
+            return new Creator(null, admin, true);
+        }
+    }
+
+    /**
+     * As {@link #processScheduledFire(String, Map)}, with the cadence's creator:
+     * they decide whether the run may read its team's document library
+     * ({@link GroupConversation#getCadenceLibrarySpace()}), anew at every fire. A
+     * fire without one ({@code null}) runs without team documents.
+     */
+    public CadenceResult processScheduledFire(String scheduleId, Map<String, Object> metadata, Creator creator) {
         String groupId = metadata != null ? String.valueOf(metadata.get(METADATA_GROUP_ID_KEY)) : null;
         String cadenceId = metadata != null ? String.valueOf(metadata.get(METADATA_CADENCE_ID_KEY)) : null;
         if (groupId == null || "null".equals(groupId) || cadenceId == null || "null".equals(cadenceId)) {
@@ -376,6 +419,7 @@ public class TeamCadenceService {
             }
 
             // 5. Run — only now, with the claim won.
+            admitToTeamLibrary(gc, groupId, cadenceId, creator);
             prepared.launch();
 
             final String parkedId = parkedDiscussionId;
@@ -394,6 +438,33 @@ public class TeamCadenceService {
                     LogSanitizer.sanitize(groupId), LogSanitizer.sanitize(cadenceId));
             return CadenceResult.failed(groupId, cadenceId, e.getClass().getSimpleName() + ": " + e.getMessage());
         }
+    }
+
+    /**
+     * Lets the run read the library of the team its group is filed in, when the
+     * cadence's creator is an administrator or in that team. The creator owns the
+     * run's transcript and its files, so without this anybody who may edit such a
+     * group could read the team's documents through a cadence of their own.
+     */
+    private void admitToTeamLibrary(GroupConversation gc, String groupId, String cadenceId, Creator creator) {
+        TeamSpace team = teamLibraryEnvironment == null ? null : teamLibraryEnvironment.cadenceTeam(groupId).orElse(null);
+        if (team == null) {
+            return;
+        }
+        if (creator != null && (creator.admin() || TeamSpace.memberTeamFor(creator.teams(), team.ownerKey()).isPresent())) {
+            gc.setCadenceLibrarySpace(team.spaceId());
+            return;
+        }
+        String reason;
+        if (creator != null && creator.teamsUnconfirmed()) {
+            reason = "the user directory could not be read, so its creator's teams are not confirmed (the next run asks again)";
+        } else if (creator == null || creator.teams() == null) {
+            reason = "its schedule has no record of its creator's teams (delete the cadence and create it again)";
+        } else {
+            reason = "its creator is not known to be in that team";
+        }
+        LOGGER.infof("Cadence %s of group %s runs without the document library of the group's team: %s", LogSanitizer.sanitize(cadenceId),
+                LogSanitizer.sanitize(groupId), reason);
     }
 
     /**
@@ -966,9 +1037,14 @@ public class TeamCadenceService {
      * CANCELLED state it ends in — and a rejection at a TASK pause, which is a
      * decision about the undecided tasks only (an AUTO_REJECT timeout, or a
      * person's phase-level "reject" while tasks waited). A rejection at a PHASE
-     * pause is not: the person declined the phase's whole output.
+     * pause is not: the person declined the phase's whole output. Nor is a stop of
+     * a discussion that lost its email approval gate: nothing of it is kept, and
+     * its timeout cancels even where it was set to reject.
      */
     static boolean keepsFinishedTasks(GroupConversation gc) {
+        if (gc.hasLostEmailGate()) {
+            return false;
+        }
         return switch (endedAs(gc)) {
             case FAILED, CANCELLED -> true;
             case REJECTED -> gc.getHitlPauseType() == HitlPauseType.TASK;

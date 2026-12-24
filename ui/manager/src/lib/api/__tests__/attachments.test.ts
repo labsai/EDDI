@@ -1,6 +1,7 @@
 import { describe, it, expect, afterEach } from "vitest";
 import { server } from "@eddi/app-kit/test/mocks/server";
 import { http, HttpResponse } from "msw";
+import { DEFAULT_ATTACHMENT_LIMITS } from "@eddi/core";
 import { api } from "@eddi/app-kit/lib/api-client";
 import {
   uploadAttachment,
@@ -13,8 +14,6 @@ import {
   isImageMime,
   formatBytes,
   AttachmentError,
-  MAX_ATTACHMENT_BYTES,
-  MAX_ATTACHMENTS_PER_TURN,
   type AttachmentRef,
 } from "@eddi/app-kit/lib/api/attachments";
 
@@ -59,7 +58,7 @@ describe("attachments API", () => {
     });
 
     it("rejects oversized files client-side without a request", async () => {
-      const bigFile = { name: "big.bin", size: MAX_ATTACHMENT_BYTES + 1, type: "application/octet-stream" } as File;
+      const bigFile = { name: "big.bin", size: DEFAULT_ATTACHMENT_LIMITS.maxSizeBytes + 1, type: "application/octet-stream" } as File;
       await expect(uploadAttachment("conv1", bigFile)).rejects.toMatchObject({
         code: "ATTACHMENT_TOO_LARGE",
       });
@@ -222,13 +221,13 @@ describe("attachments API", () => {
     });
 
     it("caps at the per-turn limit", () => {
-      const refs: AttachmentRef[] = Array.from({ length: MAX_ATTACHMENTS_PER_TURN + 3 }, (_, i) => ({
+      const refs: AttachmentRef[] = Array.from({ length: DEFAULT_ATTACHMENT_LIMITS.maxPerTurn + 3 }, (_, i) => ({
         storageRef: `ref-${i}`,
         fileName: `f${i}.png`,
         mimeType: "image/png",
       }));
       const ctx = buildAttachmentContext(refs);
-      expect(Object.keys(ctx)).toHaveLength(MAX_ATTACHMENTS_PER_TURN);
+      expect(Object.keys(ctx)).toHaveLength(DEFAULT_ATTACHMENT_LIMITS.maxPerTurn);
     });
 
     it("omits fileName when absent", () => {

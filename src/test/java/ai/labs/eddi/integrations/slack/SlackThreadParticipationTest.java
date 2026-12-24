@@ -222,6 +222,31 @@ class SlackThreadParticipationTest {
     }
 
     @Test
+    @DisplayName("a group thread whose discussion lost its email gate says why, not \"reply again\"")
+    void unmentionedReplyToADiscussionThatLostItsEmailGate_saysWhy() throws Exception {
+        var discussion = new GroupConversation();
+        discussion.setId("gc-3");
+        when(groupService.startAndDiscussAsync(eq(GROUP), anyString(), anyString(), any())).thenReturn(discussion);
+        when(groupService.continueDiscussion(eq("gc-3"), anyString(), any()))
+                .thenThrow(new IGroupConversationService.GroupEmailGateLostException());
+        when(router.resolveTarget(eq("slack"), eq(CHANNEL), anyString()))
+                .thenReturn(new ResolvedTarget(groupTarget(), "plan the launch", integration, null, null));
+        var mention = mentionEvent("410.1", "410.1", "<@UBOT> plan the launch");
+        mention.remove("thread_ts");
+        handler.handleEventAsync(id(), mention, BOT, origin());
+        verify(groupService, timeout(2000)).startAndDiscussAsync(any(), any(), any(), any());
+        waitFor(() -> "gc-3".equals(caches.get(SlackEventHandler.THREAD_DISCUSSIONS_CACHE)
+                .get(SlackEventHandler.threadDiscussionKey("int-a", GROUP, CHANNEL, "410.1"))));
+
+        when(router.resolveThreadTarget("slack", CHANNEL, "410.1")).thenReturn(new ResolvedTarget(groupTarget(), null, integration, null, null));
+        handler.handleEventAsync(id(), threadReply("410.1", "410.5", "status?"), BOT, origin());
+
+        verify(slackApi, timeout(2000)).postMessage(anyString(), eq(CHANNEL), eq("410.1"),
+                eq("⚠️ " + IGroupConversationService.GroupEmailGateLostException.MESSAGE));
+        verify(groupService, after(300).times(1)).startAndDiscussAsync(any(), any(), any(), any());
+    }
+
+    @Test
     @DisplayName("a reply signed for another integration cannot continue a discussion the previous integration of the channel started")
     void replacedIntegration_cannotContinueThePreviousDiscussion() throws Exception {
         var first = new GroupConversation();

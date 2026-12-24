@@ -178,6 +178,15 @@ public interface DiscoveryContext {
     }
 
     /**
+     * Whether discovery should read on although its cursor is not stored: the run
+     * takes in no document and lists only to find deletions, which can be on any
+     * later page. The next run reads the same pages again.
+     */
+    default boolean readsPastUnstoredCursor() {
+        return false;
+    }
+
+    /**
      * Whether the framework holds anything for a document — vectors, or queued work
      * — so a change feed's "it is gone" or "it left the scope" has something to
      * remove. True when the framework cannot tell, which only costs a removal of

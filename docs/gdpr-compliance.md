@@ -53,7 +53,7 @@ the cascade actually finished:
 > steps that did not run. Some of the user's data is still there: re-run the
 > erasure and do not report it to the data subject as done. A cascade in which
 > every step succeeded answers **200** with an empty `failedSteps`.
-> Besides the step names above, `failedSteps` can also name `clusterStop`, `erasureTombstone`, `asyncWriteDrain`, `asyncWriteConversations`, `asyncWritePending`, `autoVaultedSecrets`, `deadLetters`, `logBuffer` and a participant by its name (`alerts`, `personalSpaceResources`, `configurationOwnership`, `conversationRatings`, `toolQuotas`, `documentSpend`, `documentJobs`, `documentIndexChunks`, `libraryDocuments`, `libraryPendingBlobDeletes`, `groupOutcomes`, ...). The dead-letter purge runs in single-node mode too, not only in a cluster.
+> Besides the step names above, `failedSteps` can also name `clusterStop`, `erasureTombstone`, `asyncWriteDrain`, `asyncWriteConversations`, `asyncWritePending`, `autoVaultedSecrets`, `deadLetters`, `logBuffer` and a participant by its name (`alerts`, `personalSpaceResources`, `configurationOwnership`, `conversationRatings`, `toolQuotas`, `documentSpend`, `documentJobs`, `documentIndexChunks`, `libraryDocuments`, `libraryPendingBlobDeletes`, `teamDocumentsRetained`, `teamDocumentsDeleted`, `groupOutcomes`, ...). `teamDocumentsRetainedReviewItems` means that the documents were pseudonymized but their review list could not be read: re-run the erasure to get it. The dead-letter purge runs in single-node mode too, not only in a cluster.
 >
 > The step names are `auditRewrite`, `inFlightConversations`, `runningGroupDiscussions`,
 > `userMemories`, `restrictionCache`, `conversationIdLookup`,
@@ -67,6 +67,14 @@ the cascade actually finished:
 > see: the id resolution the per-conversation sweeps depend on failed, so those
 > sweeps ran over nothing and their zero counts mean "not attempted", not
 > "nothing to do".
+
+> **Work through `reviewItems`.** It lists what the erasure **kept** and what can still be about the
+> person, one line per item: today the documents they added to a team's library, as
+> `team:<path>/<slug> (document kept; contributor pseudonymized)`. Nobody but a human can tell whether such a
+> document holds their data. An item changes neither `complete` nor the status code. It names no user id, but
+> a document's name can itself name a person, so treat the response as personal data. The compliance entry in
+> the audit ledger holds only the number of items (`reviewItemsCount`). See
+> [Documents added to a team's library](#documents-added-to-a-teams-library).
 
 > **Read `notices` too.** A notice is data a step deliberately did not reach,
 > with the remedy; it is not a failure, so it changes neither `complete` nor the
@@ -497,13 +505,23 @@ each of their conversations, and every node drains its asynchronous writers — 
     buckets are deleted when the store next writes a charge, after
     `eddi.documents.spend.retention-days` (35); MongoDB also has a TTL index that removes them on its
     own, PostgreSQL has none, so while no charge is written an old bucket stays and is still exported.
-    Team buckets hold a team space id
+    A charge that a counter could not take yet waits in the `spend_outbox` collection or table; erasure
+    deletes the user's waiting daily charges and removes the user id from tenant charges attributed to
+    them, which keep their amount because the tenant still owes it. The export lists both under
+    `pendingCharges`. Team buckets hold a team space id
     and amounts, no user id, and are kept. Document buckets (one per document and UTC day, counting the
     summary jobs started for it) hold the document's storage reference and a count, no user id, and
-    are kept until the retention removes them. The participant has no in-flight work of its own to stop.
+    are kept until the retention removes them.
+    Charges are written by turns that read documents and by a sweep that posts the waiting ones, on any
+    node, so they take part in [the erasure guarantee](#the-erasure-guarantee-for-asynchronously-written-data):
+    the erasure waits for charges being written, and one that a node still holds in memory is checked
+    against the erasure before it is written. For an erased user the daily charge is dropped and the
+    tenant's charge is counted without the user id. While the tombstones cannot be read, a user's charge
+    waits and is not dropped.
     Background summary jobs charge the buckets; a job still running when the user is erased could write
     a new bucket for the erased id, so those jobs have their own participant (`documentJobs`) that
-    stops them first (a stray bucket is removed by the retention: by the TTL index on MongoDB, on PostgreSQL by the next charge for the same subject or by the periodic global sweep, so one that expires just after a sweep can stay until the next). The export carries the user's
+    stops them first (a stray bucket is removed by the retention: by the TTL index on MongoDB, on PostgreSQL by the next charge for the same subject or by the periodic global sweep, so one that expires just after a sweep can stay until the next).
+    The export carries the user's
     buckets under `days` in the `documentSpend` section of `additionalData`, at most 1,000; past that the
     section says `"truncated": true`
 20. **Background document jobs** (`documentJobs`) — **cancelled, then permanently deleted** by the
@@ -550,7 +568,7 @@ each of their conversations, and every node drains its asynchronous writers — 
     reports `0` and completes
 23. **Document index chunks** (`documentIndexChunks`) — **permanently deleted**. The chunks of a
     document in a document index ([rag.md](rag.md#indexing-and-semantic-search)) go with the document:
-    when a file is deleted — by the cascade, with the user's conversations, or by `libraryDocuments` — its
+    when a file is deleted — by the cascade, with the user's conversations, by `libraryDocuments` or by `teamDocumentsDeleted` — its
     chunks are deleted from every document index by the file's reference, whatever owner they were written
     under. A delete an index refuses at that moment is retried in the background a few times and logged as
     an error if it never succeeds; it does not fail the step that deleted the file. The
@@ -562,6 +580,43 @@ each of their conversations, and every node drains its asynchronous writers — 
     documents keep their chunks. Index jobs are document jobs, which `documentJobs` stops first. The
     export carries no section: a chunk is a derived copy of a document's text, and the documents are
     exported with their own data.
+
+#### Documents added to a team's library
+
+A document a person adds to a [team's library](workspaces.md#team-document-libraries) belongs to the team. What an
+erasure does with it is the operator's decision, and it has **no default**: with
+`eddi.documents.team-library.enabled=true`, EDDI does not start until
+`eddi.documents.team-library.on-contributor-erasure` is one of
+
+| Value | What an erasure does | In the result |
+| --- | --- | --- |
+| `keep` (**recommended**) | The document and everything derived from it stay with the team. The person is replaced by their erasure pseudonym as the contributor | `additionalDeleted.teamDocumentsRetained` counts the documents, and `reviewItems` lists each one |
+| `delete` | Every document the person added to any team is permanently deleted, soft-removed ones included, with everything derived from it, its jobs and the grants on it | `additionalDeleted.teamDocumentsDeleted` counts them |
+
+**Why `keep` is recommended.** A handbook or a contract does not stop being the team's because the person who
+uploaded it is gone, and `delete` cannot be undone. The price of `keep` is work: a kept document can still be
+*about* the person — their CV, a letter to them — and its title or file name can name them. So an erasure under
+`keep` is finished only when somebody has looked at every line of `reviewItems` and removed the documents that hold
+the person's data (`DELETE /documentlibrary/documents/{ref}?team=…` as an administrator; it is purged after the
+grace period).
+
+In both cases the person also goes from documents **other people** added: as the approver, as the one a document
+was added for, and as the uploader recorded on the file and its views. These are not counted or listed.
+
+- **Repeatable.** A second erasure under `keep` counts and lists the same documents again, found by the pseudonym.
+  After the audit signing key was rotated the pseudonym is a new one, and documents of earlier erasures are no longer listed.
+  Changing the value to `delete` and erasing again also deletes what an earlier erasure kept, within the same limit.
+- **Partial failure.** Under `delete`, a document that cannot be deleted, whose bytes still wait in a blob
+  backend, or whose jobs cannot be removed makes `teamDocumentsDeleted` a failed step; the others are deleted all the
+  same. Retry the erasure. Bytes and jobs still owed are recorded as pending removals, so every retry keeps failing
+  (`teamDocumentsDeleted`, `asyncWritePending`) until they are gone; nothing is removed while the document itself
+  is still there. EDDI also retries them by itself every five
+  minutes.
+- **Background jobs** the person started or requested on a team's document are cancelled and deleted
+  (`documentJobs`); under `delete`, so are other members' jobs on the deleted document.
+- **Feature switched off.** Documents left in a library are still erased. Without the property the step
+  `teamDocuments` fails, and says so, when the person added any.
+- **Not exported.** The export does not list documents a person gave to a team.
 
 #### The erasure guarantee for asynchronously written data
 
@@ -829,10 +884,13 @@ consequence of a deployment condition the guarantee states it relies on:
    conversation is gone — and it holds only the conversation id and a time.
    **Upgrade every node before relying on the guarantee**, and re-run erasures
    made during the rollout (or after such a rollback) on an upgraded node where
-   they must complete immediately.
+   they must complete immediately. The same applies to the spend outbox: an erasure
+   coordinated by a release without it neither deletes nor exports the charges still
+   queued there, so finish the rollout before erasing, and before a rollback let the
+   outbox drain.
 
-**For a new async writer** (an `AsyncErasureWriter` bean — alerts and Agent Health
-are the two so far; Agent Health's covers its turn rows and its session outcomes), the contract is:
+**For a new async writer** (an `AsyncErasureWriter` bean — alerts, Agent Health and
+document spend so far; Agent Health's covers its turn rows and its session outcomes), the contract is:
 
 - **Queue through a `DrainBarrier`** (`barrier.execute(executor, task)`) and answer
   `awaitDrained` with `barrier.awaitDrained(timeout)`. Any executor that runs every
@@ -1283,7 +1341,7 @@ should name them and the measure that bounds each one.
 
 | Data | Why it is out of scope | What bounds it |
 | --- | --- | --- |
-| **RAG knowledge bases** (`ragstore`, pgvector, external vector stores) | Agent-level reference material an editor ingests for the agent, not records about a user. Nothing in a knowledge base is keyed by a user id, so no per-user sweep is possible — and personal data ingested as a source is a document the controller chose to publish to the agent, removed through the knowledge base's own source management | Review sources before ingestion, and delete a source that holds a data subject's record through the RAG store's source endpoints (see [rag.md](rag.md#ingestion-sources)) |
+| **RAG knowledge bases** (`ragstore`, pgvector, external vector stores) | Agent-level reference material an editor ingests for the agent, not records about a user. The exception is a **personal knowledge base**, which records its owner and is erased with them (see [rag.md](rag.md)). Nothing in any other knowledge base is keyed by a user id, so no per-user sweep of those is possible — and personal data ingested as a source is a document the controller chose to publish to the agent, removed through the knowledge base's own source management | Review sources before ingestion, and delete a source that holds a data subject's record through the RAG store's source endpoints (see [rag.md](rag.md#ingestion-sources)) |
 | **Application log files** (console, files a log shipper collects) | Written as text to destinations EDDI does not control and cannot rewrite afterwards. The persisted database logs *are* pseudonymised (step 13); the console copy is not. Credential material is redacted before any record is written, and user ids appear only where the logging context carries them | Keep file and shipper retention short, and treat the collected logs as a processor's data set in your record of processing |
 | **Telemetry exports** (OpenTelemetry spans, Micrometer metrics) | Spans carry conversation and agent ids and timings, never message content or user ids; metrics are aggregates. Once exported they are the collector's data, outside EDDI's reach | Retention is set on the collector or metrics backend |
 | **Approver identity in other users' HITL tool journals** | The journal is deleted by conversation id, so an approver's `decidedBy` entry inside another user's journal survives the approver's own erasure | Treat approver ids as pseudonymous staff data and bound them with the journal's retention |

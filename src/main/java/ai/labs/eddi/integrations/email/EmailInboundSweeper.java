@@ -112,6 +112,9 @@ public class EmailInboundSweeper {
      */
     static final int MAX_REBUILD_ATTEMPTS = 5;
 
+    /** The note on a send-out whose outcome was never recorded. */
+    static final String OUTCOME_UNKNOWN = "outcome_unknown";
+
     private final IEmailMessageLedger ledger;
     private final IConversationService conversationService;
     private final EmailIntegrationDirectory directory;
@@ -158,6 +161,11 @@ public class EmailInboundSweeper {
             expireHeld(now);
         } catch (RuntimeException e) {
             LOGGER.warnf("Email inbound sweep (held mail) failed: %s", e.getMessage());
+        }
+        try {
+            surfaceUnconfirmedSendOuts(now);
+        } catch (RuntimeException e) {
+            LOGGER.warnf("Email inbound sweep (unconfirmed send-outs) failed: %s", e.getMessage());
         }
         // One read of the directory serves both phases below: the digest phase used
         // to scan it a second time on every sweep, opted in or not. A fresh read,
@@ -252,6 +260,50 @@ public class EmailInboundSweeper {
     }
 
     /**
+     * How long an unconfirmed send-out waits for the settings of its integration.
+     */
+    static final Duration NOTICE_WAIT = Duration.ofDays(1);
+
+    /**
+     * Tells the owners about send-outs still {@code PENDING} after their lease: the
+     * node died, or the ledger failed, between the submission and the record. The
+     * mail server may have the mail or not, so the row is neither sent again nor
+     * marked {@code SENT}; it stays {@code PENDING} with the note
+     * {@value #OUTCOME_UNKNOWN} until the recipient's answer settles it or its
+     * retention ends. Each row is reported once.
+     *
+     * @return how many were reported
+     */
+    int surfaceUnconfirmedSendOuts(Instant now) {
+        int surfaced = 0;
+        for (LedgerEntry row : ledger.findDue(Kind.SENDOUT, State.PENDING, now, BATCH)) {
+            // Read before the row is noted: it is not due again afterwards, so without
+            // the settings that name the owners it is left for a later sweep. Not for
+            // ever: rows nobody can report would fill the batch and hide newer ones.
+            Optional<EmailIntegration> integration;
+            try {
+                integration = directory.find(row.integrationId());
+            } catch (RuntimeException e) {
+                integration = Optional.empty();
+                boolean wait = row.nextAttemptAt() != null && now.isBefore(row.nextAttemptAt().plus(NOTICE_WAIT));
+                if (wait) {
+                    LOGGER.debugf("Email integration %s could not be read; send-out %s without a recorded outcome is reported by a later sweep: %s",
+                            sanitize(row.integrationId()), row.id(), e.getMessage());
+                    continue;
+                }
+            }
+            // Of several sweeping nodes one reports the row.
+            if (ledger.noteSendOutUnconfirmed(row.id(), OUTCOME_UNKNOWN, now)) {
+                surfaced++;
+                LOGGER.warnf("Email integration %s: the outcome of send-out %s was never recorded; the mail may have been sent. It is not sent "
+                        + "again", sanitize(row.integrationId()), row.id());
+                notifyOwners(row, integration, EmailOwnerNotifier.Reason.SENDOUT_UNCONFIRMED, now);
+            }
+        }
+        return surfaced;
+    }
+
+    /**
      * Gives stale claims back and resolves submitted turns past their deadline.
      * Returns how many rows were changed.
      */
@@ -292,7 +344,7 @@ public class EmailInboundSweeper {
                     LOGGER.warnf("Email integration %s: inbound mail %s passed the point of no return but no conversation was recorded (the "
                             + "node stopped while starting it); it may have partly run, so it is not run again", sanitize(row.integrationId()),
                             row.id());
-                    notifyLost(row, now);
+                    notifyOwners(row, EmailOwnerNotifier.Reason.LOST, now);
                 }
                 continue;
             }
@@ -662,13 +714,20 @@ public class EmailInboundSweeper {
         }
     }
 
-    private void notifyLost(LedgerEntry row, Instant now) {
+    private void notifyOwners(LedgerEntry row, EmailOwnerNotifier.Reason reason, Instant now) {
         try {
-            var integration = directory.find(row.integrationId());
-            ownerNotifier.notifyOnce(row.integrationId(), integration.map(i -> i.configuration().getName()).orElse(null),
-                    integration.map(EmailIntegrationDirectory.EmailIntegration::settings).orElse(null), EmailOwnerNotifier.Reason.LOST, now);
+            notifyOwners(row, directory.find(row.integrationId()), reason, now);
         } catch (RuntimeException e) {
-            LOGGER.debugf("Could not notify the owners of a lost mail: %s", e.getMessage());
+            LOGGER.debugf("Could not send the owners the %s notice: %s", reason.id(), e.getMessage());
+        }
+    }
+
+    private void notifyOwners(LedgerEntry row, Optional<EmailIntegration> integration, EmailOwnerNotifier.Reason reason, Instant now) {
+        try {
+            ownerNotifier.notifyOnce(row.integrationId(), integration.map(i -> i.configuration().getName()).orElse(null),
+                    integration.map(EmailIntegrationDirectory.EmailIntegration::settings).orElse(null), reason, now);
+        } catch (RuntimeException e) {
+            LOGGER.debugf("Could not send the owners the %s notice: %s", reason.id(), e.getMessage());
         }
     }
 

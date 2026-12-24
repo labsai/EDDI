@@ -827,6 +827,7 @@ export function DiscussionTranscript({
             className="px-6"
             retroRecorded={streamState?.retroRecorded}
             artifactUpdates={streamState?.artifactUpdates}
+            teamHandoffs={streamState?.teamHandoffs}
           />
         )}
 

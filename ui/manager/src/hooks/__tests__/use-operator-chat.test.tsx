@@ -1468,6 +1468,21 @@ describe("attachments on a turn", () => {
     expect(userMessage?.attachments?.[0]?.previewUrl).toBe("blob:preview");
   });
 
+  it("keeps how far a large document is read on the sent bubble", async () => {
+    h.frames = [{ type: "done", data: JSON.stringify({ conversationState: "READY" }) }];
+    const reading = { conversationId: "conv-1", storageRef: "ref-big", state: "queued" };
+
+    const { result } = renderHook(() => useOperatorChat(config()));
+    await act(async () => {
+      await result.current.send("read it", undefined, [
+        { storageRef: "ref-big", fileName: "big.pdf", mimeType: "application/pdf", forwardableInline: false, reading },
+      ]);
+    });
+
+    const userMessage = result.current.messages.find((m) => m.role === "user");
+    expect(userMessage?.attachments?.[0]).toMatchObject({ storageRef: "ref-big", reading });
+  });
+
   it("allows an attachment-only turn (no text)", async () => {
     h.frames = [{ type: "done", data: JSON.stringify({ conversationState: "READY" }) }];
 

@@ -1633,6 +1633,31 @@ describe("host hooks (a host with its own store and its own copy)", () => {
     expect(onTurnSnapshot).toHaveBeenCalledWith(expect.objectContaining({ conversationState: "ERROR" }));
   });
 
+  it("shows a document that is read in the background as a chip even where files are text lines", async () => {
+    const c = await opened(fakeTransport());
+    const plain = { storageRef: "s1", fileName: "a.txt", mimeType: "text/plain", sizeBytes: 1 };
+    const large = {
+      storageRef: "s2",
+      fileName: "big.pdf",
+      mimeType: "application/pdf",
+      sizeBytes: 2,
+      conversationId: "c1",
+      forwardableInline: false,
+      processingState: "queued",
+    };
+    c.dispatch({ type: "ADD_ATTACHMENT", attachment: plain });
+    c.dispatch({ type: "ADD_ATTACHMENT", attachment: large });
+    await c.send("read both");
+    const user = c.getSnapshot().messages.find((m) => m.role === "user");
+    expect(user?.content).toBe("📎 a.txt\n\nread both");
+    expect(user?.attachments).toEqual([
+      expect.objectContaining({
+        fileName: "big.pdf",
+        reading: { conversationId: "c1", storageRef: "s2", state: "queued" },
+      }),
+    ]);
+  });
+
   it("shows files as chips, and never forwards one with a secret turn", async () => {
     const transport = fakeTransport();
     const c = await opened(transport, { attachmentDisplay: "chips" });

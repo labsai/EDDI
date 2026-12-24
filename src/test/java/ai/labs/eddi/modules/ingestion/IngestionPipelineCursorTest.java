@@ -131,6 +131,14 @@ class IngestionPipelineCursorTest {
         final List<Long> outstandingAtSave = new ArrayList<>();
         /** Documents whose enqueue answers FENCED, as for a row another run owns. */
         final Set<String> fencedIds = new HashSet<>();
+        /** Owed removals cannot be recorded. */
+        boolean failOwe;
+
+        @Override
+        public synchronized boolean oweRemovals(String sourceId, String runId, List<IIngestionStateStore.OwedRemoval> removals) {
+            return !failOwe && super.oweRemovals(sourceId, runId, removals);
+        }
+
         /** Fails the write that clears a deleted document's content version. */
         boolean failClearContentVersion;
         /** The release of a run's claims does not land, as when the database blips. */
@@ -200,11 +208,11 @@ class IngestionPipelineCursorTest {
         }
 
         @Override
-        public synchronized void markTombstoned(String sourceId, List<String> documentIds) {
+        public synchronized void markTombstoned(String sourceId, String runId, List<String> documentIds) {
             if (failMarkTombstoned) {
                 throw new IllegalStateException("state store unavailable");
             }
-            super.markTombstoned(sourceId, documentIds);
+            super.markTombstoned(sourceId, runId, documentIds);
         }
 
         @Override
@@ -1206,6 +1214,23 @@ class IngestionPipelineCursorTest {
     }
 
     @Test
+    @DisplayName("a deletion whose withdrawal and removal both fail is queued, though the withdrawal works later in the run")
+    void failedWithdrawalAndRemovalAreQueued() {
+        stateStore.failOwe = true;
+        var feed = new Feed().page("default", Entry.upsert("x"));
+        run(feed);
+        feed.page("default", Entry.delete("x"));
+        stateStore.cancelWorkFailures = 1;
+        embeddingStore.withFailingRemoval();
+        queueWork = false;
+
+        run(feed);
+
+        assertFalse(embeddingStore.segmentsOf("x").isEmpty());
+        assertTrue(stateStore.lookup(key(), "x").orElseThrow().deletionPending());
+    }
+
+    @Test
     @DisplayName("a document restored unchanged after a deletion whose withdrawal failed is embedded again")
     void restoredAfterAFailedWithdrawalIsEmbeddedAgain() {
         var feed = new Feed().page("default", Entry.upsert("x"));
@@ -1330,6 +1355,7 @@ class IngestionPipelineCursorTest {
     @Test
     @DisplayName("queued work that cannot be withdrawn is not indexed again, and no continuation is armed for it")
     void queuedWorkOfADeletedDocumentIsNotDrained() {
+        stateStore.failOwe = true;
         var feed = new Feed().page("default", Entry.upsert("x"));
         leaveQueued(feed, "x");
         feed.page("default", Entry.delete("x")).page("default", Entry.upsert("z"));
@@ -1348,6 +1374,7 @@ class IngestionPipelineCursorTest {
     @Test
     @DisplayName("a run that fails while a deleted document is held back leaves no continuation behind")
     void failedRunLeavesNoContinuationForAHeldDocument() {
+        stateStore.failOwe = true;
         var feed = new Feed().page("default", Entry.upsert("x"));
         leaveQueued(feed, "x");
         feed.page("default", Entry.upsert("y")).page("default", Entry.delete("x")).page("default", Entry.upsert("z"));
@@ -1383,6 +1410,7 @@ class IngestionPipelineCursorTest {
     @Test
     @DisplayName("a deleted document stays held back when the run's claims could not be released")
     void keptClaimsKeepTheHold() {
+        stateStore.failOwe = true;
         var feed = new Feed().page("default", Entry.upsert("x"));
         leaveXAndZQueued(feed);
         feed.page("default", Entry.delete("x"));
@@ -1515,6 +1543,7 @@ class IngestionPipelineCursorTest {
     @Test
     @DisplayName("a page that fails to queue a deletion leaves no continuation to index the deleted document")
     void failedDeletionEnqueueLeavesNoContinuation() {
+        stateStore.failOwe = true;
         var feed = new Feed().page("default", Entry.upsert("x"));
         leaveQueued(feed, "x");
         feed.page("default", Entry.delete("x"));

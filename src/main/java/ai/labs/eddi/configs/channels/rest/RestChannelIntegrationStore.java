@@ -1041,7 +1041,7 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
                                           String limit, String after) {
         requireEmailIntegrationForEdit(id);
         var query = new IEmailMessageLedger.LedgerQuery(enumParam("direction", direction, IEmailMessageLedger.Direction.class),
-                enumParam("kind", kind, IEmailMessageLedger.Kind.class), enumParam("state", state, IEmailMessageLedger.State.class),
+                kindParam(kind), enumParam("state", state, IEmailMessageLedger.State.class),
                 reasonParam(reason), instantParam("since", since), instantParam("until", until), limitParam(limit),
                 cursorParam(after), false);
         var page = emailSupport().mailLog(id, query);
@@ -1097,6 +1097,15 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
     }
 
     private static final Pattern REASON_CATEGORY = Pattern.compile("[A-Za-z0-9_]{1,64}");
+
+    /** UNKNOWN stands for kinds this version cannot name, so no row matches it. */
+    private static IEmailMessageLedger.Kind kindParam(String value) {
+        IEmailMessageLedger.Kind kind = enumParam("kind", value, IEmailMessageLedger.Kind.class);
+        if (kind == IEmailMessageLedger.Kind.UNKNOWN) {
+            throw new BadRequestException("Unknown kind '" + sanitize(value) + "'.");
+        }
+        return kind;
+    }
 
     /** Blank and absent are the same (Quarkus hands {@code ?x=} over as null). */
     private static <E extends Enum<E>> E enumParam(String name, String value, Class<E> type) {
@@ -2487,8 +2496,8 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
     /**
      * Creates or updates the descriptor of {@code resourceId} at {@code version}
      * (or at {@code version - 1}, where an update's descriptor still lives until
-     * the descriptor filter promotes it). Throws on failure; the caller decides
-     * whether that is fatal.
+     * the descriptor filter promotes it, or further back when an earlier save never
+     * moved it). Throws on failure; the caller decides whether that is fatal.
      */
     private void writeDescriptor(String resourceId, int version, ChannelIntegrationConfiguration config)
             throws IResourceStore.ResourceStoreException, IResourceStore.ResourceNotFoundException {
@@ -2508,6 +2517,13 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
         if (descriptor == null && version > 1) {
             descriptor = readDescriptorOrNull(resourceId, version - 1);
             descriptorVersion = version - 1;
+        }
+        if (descriptor == null && version > 2) {
+            IResourceStore.IResourceId lagging = currentDescriptorIdOrNull(resourceId);
+            if (lagging != null) {
+                descriptor = readDescriptorOrNull(resourceId, lagging.getVersion());
+                descriptorVersion = lagging.getVersion();
+            }
         }
 
         if (descriptor == null) {
@@ -2572,6 +2588,14 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
         try {
             return documentDescriptorStore.readDescriptor(resourceId, version);
         } catch (IResourceStore.ResourceNotFoundException notYet) {
+            return null;
+        }
+    }
+
+    private IResourceStore.IResourceId currentDescriptorIdOrNull(String resourceId) {
+        try {
+            return documentDescriptorStore.getCurrentResourceId(resourceId);
+        } catch (IResourceStore.ResourceNotFoundException none) {
             return null;
         }
     }

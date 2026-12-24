@@ -68,6 +68,10 @@ public class PendingToolCallBatch {
          * client-facing projection: it is a digest, not encryption, and for a
          * predictable body it would support offline guessing.
          * <p>
+         * EDDI's own default User-Agent does not participate, because it names the
+         * release. Pauses stored by releases that still hashed it are recognised by
+         * {@code ResolvedRequest#matchesApproved}.
+         * <p>
          * Distinct from the batch-level {@code fingerprint} above, which hashes tool
          * names and arguments to detect a wedged no-progress loop. This one answers a
          * different question — <em>is the request about to run the one that was
@@ -248,7 +252,9 @@ public class PendingToolCallBatch {
          * Shown even though they are mostly uninteresting, because the fingerprint
          * covers them: a header the approver never saw could otherwise be the thing
          * that later fails the pre-execution check, and "approve what you are shown"
-         * has to mean the whole of what is checked.
+         * has to mean the whole of what is checked. The reverse does not hold: EDDI's
+         * own default User-Agent is shown but not fingerprinted. It is also read back,
+         * to re-check a pause of a release that did fingerprint it.
          */
         private Map<String, String> headers;
         private String body;

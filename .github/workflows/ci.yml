@@ -3356,7 +3356,8 @@ jobs:
           # A GET, not `curl -I`: the ui-assets-immutable filter is methods=GET, so a
           # HEAD response carries no Cache-Control at all.
           entry=$(grep -m1 -E '^/assets/.+\.js$' deps.uniq)
-          curl -sf -o /dev/null -D - "$BASE$entry" | grep -qi '^cache-control:.*immutable' || { echo "::error::$entry is not served with an immutable Cache-Control"; exit 1; }
+          # Not grep -q: it leaves at the match, and curl fails when it still writes headers.
+          curl -sf -o /dev/null -D - "$BASE$entry" | grep -i '^cache-control:.*immutable' > /dev/null || { echo "::error::$entry is not served with an immutable Cache-Control"; exit 1; }
           for absent in /mockServiceWorker.js /logo_eddi.png; do
             code=$(curl -s -o /dev/null -w '%{http_code}' "$BASE$absent")
             [ "$code" = 404 ] || { echo "::error::$absent answered $code — it must not ship in the image"; exit 1; }

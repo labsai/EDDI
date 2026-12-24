@@ -419,6 +419,18 @@ class RequestBodyLimitGuardTest {
         }
 
         @Test
+        @DisplayName("the file size a client is told leaves room for the multipart framing under every body limit")
+        void reachableUploadBytes() {
+            RequestBodyLimitGuard guard = largeGuard(500 * MB);
+            assertEquals(500 * MB, guard.reachableUploadBytes(500 * MB, true));
+            assertEquals(20 * MB, guard.reachableUploadBytes(20 * MB, false));
+
+            guard.globalMaxBodySize = new MemorySize(BigInteger.valueOf(60 * MB));
+            assertEquals(59 * MB, guard.reachableUploadBytes(500 * MB, true), "the ceiling refuses anything larger");
+            assertEquals(0, guard.reachableUploadBytes(0, false));
+        }
+
+        @Test
         @DisplayName("a large limit the HTTP ceiling cannot carry is reported, naming both settings")
         void reportsACeilingConflict() {
             RequestBodyLimitGuard guard = largeGuard(500 * MB);

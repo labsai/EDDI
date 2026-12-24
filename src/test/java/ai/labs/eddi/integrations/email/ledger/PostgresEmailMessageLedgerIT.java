@@ -5,6 +5,7 @@
 package ai.labs.eddi.integrations.email.ledger;
 
 import ai.labs.eddi.integrations.email.sendout.EmailSendOutErasureContract;
+import ai.labs.eddi.integrations.email.sendout.EmailSendOutRerunContract;
 import ai.labs.eddi.datastore.postgres.PostgresTestBase;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
@@ -12,13 +13,17 @@ import org.junit.jupiter.api.Test;
 
 import javax.sql.DataSource;
 import java.sql.Connection;
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -28,17 +33,23 @@ class PostgresEmailMessageLedgerIT extends PostgresTestBase
         implements
             EmailMessageLedgerContract,
             EmailSendOutErasureContract,
+            EmailSendOutRerunContract,
             EmailLedgerLogContract {
 
     private static PostgresEmailMessageLedger store;
     private static DataSource dataSource;
 
     @BeforeAll
-    static void createStore() {
+    static void createStore() throws SQLException {
         dataSource = createDataSource();
         store = new PostgresEmailMessageLedger(createDataSourceInstance());
-        store.indexBuildLauncher = Runnable::run; // the late index build, synchronously
+        var launched = new ArrayList<Runnable>();
+        store.indexBuildLauncher = launched::add;
         store.countPending(); // creates the schema
+        assertEquals(1, launched.size(), "the schema init launches the late index build");
+        // Built here, synchronously and once: the retrying build would hold up the
+        // class for as long as an index cannot be built.
+        store.buildLateIndexes();
     }
 
     @Test
@@ -74,6 +85,34 @@ class PostgresEmailMessageLedgerIT extends PostgresTestBase
         PostgresLateIndexes.build(dataSource::getConnection, 1, PostgresEmailMessageLedger.LATE_INDEXES);
     }
 
+    @Test
+    @DisplayName("a build that keeps failing past the first retries is still retried, and completes once the database allows it")
+    void buildSucceedsAfterManyFailures() throws Exception {
+        try (Connection connection = dataSource.getConnection(); Statement statement = connection.createStatement()) {
+            statement.execute("DROP INDEX CONCURRENTLY IF EXISTS idx_email_ledger_integration_created");
+        }
+        int failures = PostgresLateIndexes.RETRY_DELAYS_MILLIS.length + 4;
+        var attempts = new AtomicInteger();
+
+        PostgresLateIndexes.buildWithRetries(() -> {
+            if (attempts.incrementAndGet() <= failures) {
+                throw new SQLException("too many connections", "53300");
+            }
+            return dataSource.getConnection();
+        }, 1, PostgresEmailMessageLedger.LATE_INDEXES, "email ledger", "scans", millis -> {
+            if (attempts.get() > failures) {
+                throw new AssertionError("the index build still failed after the simulated failures");
+            }
+            return false;
+        });
+
+        assertEquals(failures + 1, attempts.get());
+        try (Connection connection = dataSource.getConnection()) {
+            assertEquals(Boolean.TRUE,
+                    PostgresLateIndexes.isValid(connection, PostgresEmailMessageLedger.TABLE, "idx_email_ledger_integration_created"));
+        }
+    }
+
     @Override
     public IEmailMessageLedger ledger() {
         return store;
@@ -96,5 +135,16 @@ class PostgresEmailMessageLedgerIT extends PostgresTestBase
             }
         }
         return names;
+    }
+
+    @Override
+    public void storeKind(String id, String kind) throws Exception {
+        try (Connection connection = dataSource.getConnection();
+                PreparedStatement update = connection
+                        .prepareStatement("UPDATE " + PostgresEmailMessageLedger.TABLE + " SET kind = ? WHERE id = ?")) {
+            update.setString(1, kind);
+            update.setString(2, id);
+            assertEquals(1, update.executeUpdate());
+        }
     }
 }

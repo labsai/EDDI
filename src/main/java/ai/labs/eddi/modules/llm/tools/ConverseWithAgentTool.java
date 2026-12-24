@@ -468,6 +468,10 @@ public class ConverseWithAgentTool {
             // per-task counter, so a refusal burns no slot.
             hold = budget.admit();
             OptionalDouble remaining = hold.allowance();
+            if (hold.storeUnavailable()) {
+                LOGGER.warnf("[CONVERSE] Delegation to agent '%s' refused: its allowance could not be stored", sanitize(agentId));
+                return "⚠️ No other agent can be consulted right now: the delegation's budget could not be recorded. Try again later.";
+            }
             if (remaining.isPresent() && !(remaining.getAsDouble() > 0.0)) {
                 LOGGER.warnf("[CONVERSE] Delegation to agent '%s' refused: the conversation's cost ceiling is reached", sanitize(agentId));
                 return "⚠️ This conversation's cost ceiling is reached, so no other agent can be consulted. Answer directly.";
@@ -498,6 +502,13 @@ public class ConverseWithAgentTool {
                     return ownership.refusal();
                 }
                 costBefore = ownership.costBefore();
+                // Before the message: without the callee on the allowance, a turn that
+                // outlives this one would be counted at nothing when it expires.
+                if (!hold.started(conversationId)) {
+                    LOGGER.warnf("[CONVERSE] Delegation to agent '%s' refused: its callee could not be recorded", sanitize(agentId));
+                    return "⚠️ Agent '%s' was not consulted: the delegation's budget could not be recorded. Try again later."
+                            .formatted(agentId);
+                }
             }
 
             // Propagate the hop count so the callee's own converse_with_agent knows how
@@ -516,6 +527,7 @@ public class ConverseWithAgentTool {
             // The caller's remaining allowance rides the same way, on both the start and
             // the message turn: the callee's spend gate holds the turn to it.
             DelegationBudget.addCeiling(delegationContext, remaining);
+            hold.mark(delegationContext);
             boolean fromPeer = peerOrigin.getAsBoolean();
             if (fromPeer) {
                 delegationContext.put(A2AConversations.CONTEXT_PEER, new Context(Context.ContextType.string, "true"));
@@ -533,6 +545,7 @@ public class ConverseWithAgentTool {
 
             // --- Start new conversation if no conversationId provided ---
             boolean startedHere = false;
+            boolean calleeRecorded = true;
             messageAllowance = remaining;
             delegatedAllowance = remaining;
             if (conversationId == null || conversationId.isBlank()) {
@@ -541,6 +554,7 @@ public class ConverseWithAgentTool {
                             DEFAULT_ENV, agentId, scope != null ? scope.delegateUserId() : userId, delegationContext);
                     conversationId = convResult.conversationId();
                     startedHere = true;
+                    calleeRecorded = hold.started(conversationId);
                     // Recorded before anything else can fail: this conversation started
                     // it, so it — and only it — may receive this conversation's files.
                     if (shareBinding != null) {
@@ -585,14 +599,26 @@ public class ConverseWithAgentTool {
                         DelegationBudget.settlePaused(budget, hold, startCost, remaining);
                         settled = true;
                         if (scope != null && scope.newConversationsOnly()) {
-                            return refuseScopedPause(agentId, conversationId, hold);
+                            return refuseScopedPause(agentId, conversationId, startCost, hold);
                         }
                         return pausedForApprovalMessage(conversationId, null);
                     }
+                    if (!calleeRecorded) {
+                        // As for a continued conversation, the message is not sent. The start turn
+                        // ran: its spend is charged.
+                        hold.charge(budget, startCost);
+                        hold.finish(startCost);
+                        settled = true;
+                        if (scope != null && scope.newConversationsOnly()) {
+                            endQuietly(conversationId, "consult_budget_unrecorded");
+                        }
+                        return "⚠️ Agent '%s' was started but not sent the message: the delegation's budget could not be recorded. Try again later."
+                                .formatted(agentId);
+                    }
                     messageAllowance = DelegationBudget.remainderAfter(remaining, startCost);
                     if (!(messageAllowance.getAsDouble() > 0.0)) {
-                        budget.charge(startCost);
-                        hold.release();
+                        hold.charge(budget, startCost);
+                        hold.finish(startCost);
                         settled = true;
                         if (scope != null && scope.newConversationsOnly()) {
                             endQuietly(conversationId, "consult_budget_exhausted");
@@ -644,6 +670,7 @@ public class ConverseWithAgentTool {
             // treated as a fresh response — the default onSkipped→onComplete would
             // return the PREVIOUS turn's output as if it answered this message.
             // Flag the skip and discriminate below (busy vs paused vs not-active).
+            hold.messageSent();
             conversationService.say(DEFAULT_ENV, agentId, convId,
                     false, true, null, inputData, false,
                     new IConversationService.ConversationResponseHandler() {
@@ -684,8 +711,8 @@ public class ConverseWithAgentTool {
                 // paused, so it is settled as a pause would be.
                 DelegationBudget.settlePaused(budget, hold, spent, delegatedAllowance);
             } else {
-                budget.charge(spent);
-                hold.release();
+                hold.charge(budget, spent);
+                hold.finish(spent);
             }
             settled = true;
 
@@ -702,7 +729,7 @@ public class ConverseWithAgentTool {
                 // a consultation belongs on the caller's converseWithAgent.
                 boolean paused = snapshot != null && snapshot.getConversationState() == ConversationState.AWAITING_HUMAN;
                 if (paused) {
-                    return refuseScopedPause(agentId, convId, hold);
+                    return refuseScopedPause(agentId, convId, spent, hold);
                 }
                 // Only a consultation the mail asked for is ended: a group member's delegation
                 // keeps
@@ -762,7 +789,10 @@ public class ConverseWithAgentTool {
             if (scope != null && scope.newConversationsOnly() && conversationId != null) {
                 // A consultation paused while it started: nobody can continue it by id, so it
                 // is ended and refused like one that paused on its message turn.
-                return refuseScopedPause(agentId, conversationId, hold);
+                double spent = DelegationBudget.settleUnfinished(budget, hold, conversationService, delegatedConversation, costBefore, knownCost,
+                        delegatedAllowance, true);
+                settled = true;
+                return refuseScopedPause(agentId, conversationId, spent, hold);
             }
             // Already-paused at submit — no snapshot available here, so we cannot
             // determine the pause type; report the base (RULE-shaped) message.
@@ -772,8 +802,12 @@ public class ConverseWithAgentTool {
             // be running, exactly as on a timeout below.
             LOGGER.warnf("[CONVERSE] Interrupted waiting for agent '%s' response", agentId);
             try {
-                DelegationBudget.settleUnfinished(budget, hold, conversationService, delegatedConversation, costBefore, knownCost,
-                        delegatedAllowance, true);
+                // This conversation's step may be stored before a charge made here, so the
+                // stored allowance accounts for the delegation when there is one.
+                if (delegatedConversation == null || hold == null || !hold.abandon()) {
+                    DelegationBudget.settleUnfinished(budget, hold, conversationService, delegatedConversation, costBefore, knownCost,
+                            delegatedAllowance, true);
+                }
                 settled = true;
             } finally {
                 // Restored only after the settlement read: with the flag set, the store
@@ -802,7 +836,8 @@ public class ConverseWithAgentTool {
             LOGGER.errorf("[CONVERSE] Error conversing with agent '%s': %s", agentId, e.getMessage());
             return "❌ Error conversing with agent '%s': %s".formatted(agentId, e.getMessage());
         } finally {
-            if (!settled && hold != null) {
+            boolean cutOff = !settled && hold != null && delegatedConversation != null && Thread.currentThread().isInterrupted();
+            if (!settled && hold != null && !(cutOff && hold.abandon())) {
                 // Every other exit — a refusal, a failed start, say() throwing after the
                 // start spent, an approval pause: charge what the delegated conversation
                 // recorded (nothing when there is none) and stop holding.
@@ -992,13 +1027,13 @@ public class ConverseWithAgentTool {
      * its message turn — can never deliver its answer to this caller (the delegate
      * conversation is another identity's, and the asking turn is over by the time
      * anyone decides): it is ended undecided and refused. Once the end is confirmed
-     * nothing can resume it, so the allowance a pause would have kept held (its
-     * spend is already charged) is released; an end that failed keeps it held.
+     * nothing can resume it, so only {@code spent}, which is already charged,
+     * counts; an end that failed keeps the rest of the allowance held.
      */
-    private String refuseScopedPause(String agentId, String conversationId, DelegationBudget.Hold hold) {
+    private String refuseScopedPause(String agentId, String conversationId, double spent, DelegationBudget.Hold hold) {
         boolean ended = endQuietly(conversationId, "consult_needs_approval");
         if (ended && hold != null) {
-            hold.release();
+            hold.finish(spent);
         }
         LOGGER.warnf("[CONVERSE] Consultation of agent '%s' paused for approval; ended without an answer", sanitize(agentId));
         return ("⚠️ Agent '%s' needs a human approval to answer, which a consultation from this conversation cannot "

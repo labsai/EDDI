@@ -1208,7 +1208,51 @@
     "switchToLatest": "Mudar para a mais recente",
     "mcpServerUrlHint": "O endereço do servidor MCP, começando por http:// ou https://. Sem ele não é possível criar uma configuração MCP.",
     "oldVersionReadOnly": "Uma versão anterior não pode ser alterada: mude para a mais recente para editar.",
-    "newerVersionWhileEditing": "Entretanto foi guardada uma versão mais recente, por isso estas alterações não podem ser guardadas por cima dela: descarte-as para mudar para a mais recente."
+    "newerVersionWhileEditing": "Entretanto foi guardada uma versão mais recente, por isso estas alterações não podem ser guardadas por cima dela: descarte-as para mudar para a mais recente.",
+    "ragOwnerOnly": "Só eu posso obter respostas dela",
+    "ragOwnerOnlyHint": "Necessário para ler o seu próprio OneDrive. Não pode ser alterado depois."
+  },
+  "changeHistory": {
+    "title": "Histórico de alterações",
+    "subtitle": "Quem alterou isto, quando e porquê",
+    "forbidden": "Você não tem acesso ao histórico de alterações.",
+    "unavailable": "Este servidor {{productName}} não oferece um histórico de alterações.",
+    "loadError": "Não foi possível carregar o histórico de alterações.",
+    "empty": "Nenhuma alteração registrada. O {{productName}} registra alterações desde a versão 6.8 do servidor; versões gravadas antes disso não têm entrada.",
+    "redacted": "Os motivos e detalhes são mostrados a quem pode editar este item.",
+    "showOlder": "Mostrar alterações mais antigas",
+    "startsLate": "As versões anteriores à v{{version}} não têm entrada: foram gravadas antes de o {{productName}} registrar alterações.",
+    "openVersion": "Abrir a versão {{version}}",
+    "shown": "Exibida agora",
+    "noReason": "Nenhum motivo informado",
+    "client": "Feito com: {{client}}",
+    "restoredFrom": "Restaura a v{{version}}",
+    "compatible": "Marcada como compatível com as conversas existentes",
+    "actor": {
+      "system": "O próprio {{productName}}",
+      "anonymous": "Anônimo (o login estava desativado)",
+      "unknown": "Pessoa desconhecida"
+    },
+    "kind": {
+      "CREATE": "Criado",
+      "UPDATE": "Alterado",
+      "DELETE": "Excluído",
+      "DELETE_PERMANENT": "Excluído permanentemente",
+      "RENAME": "Renomeado",
+      "SHARING": "Compartilhamento alterado",
+      "IMPORT": "Importado",
+      "SYNC": "Sincronizado",
+      "ROLLBACK": "Desfeito"
+    },
+    "origin": {
+      "API": "API",
+      "MCP": "Ferramenta MCP",
+      "CASCADE": "Cascata do agente",
+      "IMPORT": "Importação",
+      "SYNC": "Sincronização",
+      "AGENT": "Agente",
+      "SYSTEM": "Sistema"
+    }
   },
   "editor": {
     "compare": "Comparar",
@@ -2049,7 +2093,36 @@
       "libraryMemoryCardHint": "Os nomes e títulos dos documentos salvos são carregados na propriedade document_library quando uma conversa começa. O prompt precisa usá-la.",
       "libraryMaxCards": "Máx. de documentos lembrados",
       "libraryRetention": "Manter um documento por (dias)",
-      "libraryRetentionHint": "Contado desde a última abertura. Só pode encurtar a retenção da implantação; 0 mantém os documentos até serem removidos, se a implantação permitir."
+      "libraryRetentionHint": "Contado desde a última abertura. Só pode encurtar a retenção da implantação; 0 mantém os documentos até serem removidos, se a implantação permitir.",
+      "largeGroup": "Documentos grandes",
+      "largeHint": "Um PDF acima de qualquer um dos dois tamanhos não é enviado inteiro. O modelo recebe um cartão com nome, tamanho e capítulos e o lê parte por parte depois que ele é lido em segundo plano. Só se aplica com o tratamento ativado.",
+      "largeThresholdPages": "Grande acima de (páginas)",
+      "largeThresholdBytes": "Grande acima de (bytes)",
+      "largeProcess": "Começar a ler",
+      "largeProcessDefault": "Padrão da implantação (no primeiro uso se não definido)",
+      "largeProcessNow": "Assim que o documento chega",
+      "largeProcessLater": "Quando o agente o usa pela primeira vez",
+      "largeOnReady": "Quando tiver sido lido",
+      "largeOnReadyDefault": "Padrão da implantação (avisar o agente se não definido)",
+      "largeOnReadyNote": "Avisar o agente no próximo turno",
+      "largeOnReadyNone": "Não dizer nada",
+      "largeBoundHint": "Para estes números, o valor da implantação também é o máximo: você só pode definir um menor. Um maior é recusado ao salvar.",
+      "summaryGroup": "Resumos de documentos grandes",
+      "summaryLlm": "Modelo para resumos",
+      "summaryLlmDefault": "Padrão da implantação (sem resumos se não definido)",
+      "summaryLlmPinned": "{{name}} (somente a versão {{version}})",
+      "summaryLlmFilter": "Filtrar configurações",
+      "summaryLlmHint": "Uma configuração LLM; o modelo da primeira tarefa dela escreve os resumos. Só com ela o agente recebe summarizeDocument.",
+      "summaryLlmLoadError": "Não foi possível carregar as configurações LLM.",
+      "summaryLeafTokens": "Tokens máx. por resumo de unidade",
+      "summaryFanIn": "Máx. de resumos combinados por vez",
+      "summaryMaxLevels": "Máx. de níveis de combinação",
+      "summaryParallel": "Máx. de chamadas simultâneas ao modelo",
+      "summaryMaxCost": "Limite de custo por documento (USD)",
+      "summaryCostHint": "Um resumo com estimativa acima do limite de custo não é iniciado, e um em andamento para ao atingi-lo. Um modelo sem preço conhecido conta como US$ 0, portanto este limite não o interrompe.",
+      "summaryImages": "Figuras no resumo",
+      "summaryImagesDefault": "Padrão da implantação (só legendas se não definido)",
+      "summaryImagesCaptions": "Somente legendas"
     }
   },
   "outputEditor": {
@@ -2509,6 +2582,23 @@
     "grantHostsConflictReload": "Recomeçar a partir dos anfitriões atuais"
   },
   "audit": {
+    "checkpoints": {
+      "title": "Pontos de verificação assinados",
+      "on": "Ativado",
+      "off": "Desativado",
+      "loadError": "Não foi possível carregar o status dos pontos de verificação.",
+      "offHint": "Nenhum novo ponto de verificação é gravado. Com eles, qualquer pessoa com a chave pública pode verificar que as entradas do registro cobertas por um ponto de verificação não foram removidas nem substituídas. Isso não comprova o que uma entrada diz, e a exclusão dos pontos de verificação mais recentes só é percebida se você guardar uma cópia deles fora desta implantação. Um operador os ativa com {{property}}.",
+      "latest": "Ponto de verificação mais recente: #{{number}}, {{time}}. Entradas cobertas: {{entries}}.",
+      "none": "Nenhum ponto de verificação foi gravado ainda.",
+      "interval": "Intervalo: {{interval}}. Um ponto de verificação é gravado quando há novas entradas.",
+      "notPublished": "Não publicados: os pontos de verificação existem apenas no banco de dados desta implantação, portanto a exclusão dos mais recentes passaria despercebida.",
+      "sinkProblem": "A publicação falhou em {{time}}: {{problem}}",
+      "sinkNothing": "Nada entregue ainda",
+      "sinkBehind": "Entregue até o #{{number}}; o mais recente é o #{{newest}}",
+      "sinkOk": "Funcionando. #{{number}} entregue em {{time}}",
+      "sinkLog": "Log",
+      "sinkWebhook": "Webhook"
+    },
     "title": "Registo de auditoria",
     "description": "Explore o registro de auditoria imutável para conformidade e depuração.",
     "byConversation": "Por conversa",
@@ -2951,7 +3041,8 @@
         "more": "Mostrar mais pastas",
         "expand": "Mostrar as subpastas de {{folder}}",
         "included": "Lida",
-        "isExcluded": "Excluída"
+        "isExcluded": "Excluída",
+        "pathHint": "O caminho é lido a partir da raiz, um nome de pasta por nível. Todo o conteúdo de uma pasta excluída é ignorado, mesmo dentro de uma pasta a ler."
       },
       "driveFormats": "Formatos",
       "driveFormatsHint": "Separados por vírgulas. Vazio lê todos: {{formats}}",
@@ -3038,7 +3129,10 @@
       "resetCursorDone": "A próxima execução lista a biblioteca novamente. Um arquivo excluído nesse meio-tempo só é removido depois que uma execução listar a biblioteca inteira de uma vez e o arquivo tiver faltado pelo número de execuções configurado.",
       "resetCursorTitle": "Listar a biblioteca inteira na próxima execução?",
       "resetCursorDescription": "As execuções normalmente leem só o que mudou. Use isto se o feed de alterações pode ter perdido algo: a próxima execução relê cada arquivo e reincorpora só o que mudou. Um arquivo excluído só é removido depois que uma execução listar a biblioteca inteira de uma vez (uma execução interrompida pelo limite de arquivos não lista) e o arquivo tiver faltado pelo número de execuções configurado.",
-      "resetCursorConfirm": "Redefinir"
+      "resetCursorConfirm": "Redefinir",
+      "ownDrive": "O meu OneDrive",
+      "ownDriveHint": "Ler o seu próprio OneDrive em vez de uma biblioteca do SharePoint",
+      "ownDriveConnectionHint": "Uma conexão por usuário com Files.Read à qual você vinculou a sua conta"
     },
     "media": {
       "title": "Mídia",
@@ -3264,7 +3358,8 @@
     "reembedProvider": "o provedor de embeddings",
     "reembedModel": "o modelo de embeddings",
     "reembedDimension": "a dimensão do vetor",
-    "reembedChunking": "as configurações de fragmentos"
+    "reembedChunking": "as configurações de fragmentos",
+    "ownerOnly": "Pessoal: só o proprietário obtém respostas dela, e nunca numa conversa de grupo."
   },
   "onboarding": {
     "welcome": {
@@ -4693,6 +4788,7 @@
     "groupConversationsDeleted": "Conversas de grupo eliminadas",
     "sharedArtifactsDeleted": "Artefactos partilhados eliminados",
     "schedulesDeleted": "Agendamentos eliminados",
+    "teamDocumentsDeleted": "Documentos de equipa eliminados",
     "conversationsTruncated_one": "As conversas foram limitadas — o utilizador tem {{count}} no total.",
     "conversationsTruncated_other": "As conversas foram limitadas — o utilizador tem {{count}} no total.",
     "failedConversations_one": "{{count}} conversa não pôde ser lida e está ausente do pacote.",
@@ -4715,6 +4811,9 @@
     "noDataFoundToast": "Nenhum dado encontrado para este ID de usuário – nada foi excluído.",
     "noDataFoundTitle": "Nenhum dado encontrado para este ID de usuário",
     "noDataFoundBody": "Nada foi excluído para \"{{userId}}\". Verifique se há erros de digitação no ID e tente novamente.",
+    "reviewTitle": "Há documentos por rever",
+    "reviewBody": "Estes documentos foram mantidos e podem ainda conter dados deste utilizador. Reveja cada um antes de comunicar a eliminação como cumprida.",
+    "reviewToast": "Eliminação concluída, mas os documentos mantidos ainda precisam de revisão.",
     "confirmTypeLabel": "Digite o ID de usuário \"{{userId}}\" para confirmar"
   },
   "mockBanner": {
@@ -5263,6 +5362,13 @@
     }
   },
   "groupWorkspace": {
+    "parkedRuns": {
+      "title": "Execuções postas de lado, à espera de uma pessoa",
+      "hint": "Entretanto começam novas execuções. Cada uma destas mantém as suas tarefas até alguém decidir.",
+      "since": "desde {{date}}",
+      "tasks": "Tarefas: {{names}}",
+      "open": "Abrir a discussão"
+    },
     "addCadence": "Adicionar cadência",
     "addTask": "Adicionar tarefa",
     "backToGroup": "Voltar ao grupo",
@@ -6675,6 +6781,7 @@
       "allowlistBroad": "Salvo, mas uma entrada da lista de permitidos admite todo um sufixo público (como *@*.co.uk) ou o próprio domínio desta integração. Prefira endereços exatos.",
       "approvalPolicyNone": "Guardado, mas um destino cujo agente pode agir não tem política de aprovação: o e-mail usa as suas ferramentas apenas sob as aprovações próprias do agente. Considere «Aprovar cada ação».",
       "ruleCallsRefused": "Guardado. Um destino com política de aprovação tem chamadas HTTP ou MCP guiadas por regras: um turno de e-mail recusa-as, a menos que Ferramentas somente leitura as nomeie.",
+      "replyWindowExceedsRetention": "Guardado, mas as respostas são aceitas por mais tempo do que o {{productName}} mantém o registro de um e-mail enviado. Uma resposta que chega depois de o registro ser excluído é tratada como um e-mail comum. Reduza o prazo de resposta ou aumente eddi.email.ledger-retention.",
       "readOnlyEverything": "Guardado, mas um padrão de Ferramentas somente leitura de um destino com política de aprovação corresponde a todas as ferramentas (como *): nenhuma chamada de ferramenta de um turno de e-mail aguarda a aprovação do portão de e-mail. Nomeie antes as ferramentas somente leitura. As aprovações de ferramentas do próprio agente continuam a valer.",
       "mailboxNotLinked": "Salvo, mas a caixa ainda não está vinculada à sua conexão de caixa dedicada, então não pode ser lida. Um administrador a vincula em Conexões → Concessões de caixa de correio.",
       "consultNotEnabled": "Guardado, mas um destino indica destinos que pode consultar enquanto o seu agente não pode delegar: ative as ferramentas integradas e adicione converse_with_agent à lista de ferramentas integradas permitidas do agente.",
@@ -7592,7 +7699,7 @@
     "maxConcurrentJobs": "Processamentos simultâneos",
     "allowExternalShare": "Permitir que arquivos saiam desta implantação",
     "shareHint": "Um agente pode então enviar um arquivo da equipe a outro sistema, por exemplo em uma chamada de API. Sem isso, o arquivo é recusado.",
-    "retentionHint": "Contado desde a última abertura. Esta versão ainda não exclui documentos de equipe automaticamente.",
+    "retentionHint": "Contado desde a última abertura. Documentos não abertos por mais tempo são excluídos definitivamente.",
     "shareOperatorOff": "O operador não permite isso, portanto não tem efeito.",
     "saved": "Limites salvos",
     "conflict": "Não salvo: outra pessoa alterou estes valores enquanto você os editava. O que você digitou continua no formulário; salve novamente para aplicar.",

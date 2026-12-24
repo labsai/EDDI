@@ -10,6 +10,7 @@ import ai.labs.eddi.configs.migration.IMigrationManager;
 import ai.labs.eddi.configs.migration.TemplateSyntaxMigrator;
 import ai.labs.eddi.configs.rag.IRagStore;
 import ai.labs.eddi.configs.rag.IRestRagStore;
+import ai.labs.eddi.configs.rag.model.IngestionSource;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.configs.rag.rest.RestRagStore;
 import ai.labs.eddi.datastore.serialization.IJsonSerialization;
@@ -28,11 +29,14 @@ import org.mockito.MockedStatic;
 
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -128,7 +132,33 @@ class RestImportServiceLegacyRagTest {
         }
 
         verify(ragStore).updateRagLenient(eq("kb-1"), eq(3), any(RagConfiguration.class));
+        verify(ragStore).keepPersonalSettings(eq("kb-1"), eq(3), any(RagConfiguration.class));
         verify(ragStore, never()).updateRag(anyString(), any(), any());
+    }
+
+    @Test
+    @DisplayName("sources whose ids an earlier export redacted get ids of their own")
+    void redactedSourceIdsAreReplaced() {
+        RagConfiguration config = old();
+        IngestionSource first = webSource("one");
+        IngestionSource second = webSource("two");
+        config.setSources(List.of(first, second));
+
+        importService.prepareImportedRag(config);
+
+        assertFalse(first.getId().contains("REDACTED"));
+        assertNotEquals(first.getId(), second.getId());
+    }
+
+    private static IngestionSource webSource(String name) {
+        var web = new IngestionSource.WebSource();
+        web.setStartUrl("https://docs.example.com");
+        var source = new IngestionSource();
+        source.setId("${vault:REDACTED}");
+        source.setName(name);
+        source.setType(IngestionSource.TYPE_WEB);
+        source.setWeb(web);
+        return source;
     }
 
     @Test

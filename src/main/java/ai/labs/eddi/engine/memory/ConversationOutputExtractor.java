@@ -64,6 +64,44 @@ public final class ConversationOutputExtractor {
     }
 
     /**
+     * As {@link #extractResponse(SimpleConversationMemorySnapshot)}, without what
+     * the model said ahead of a gated tool call
+     * ({@link MemoryKeys#HITL_NARRATION_OUTPUT_KEY}).
+     */
+    public static String extractResponseWithoutNarration(SimpleConversationMemorySnapshot snapshot) {
+        if (snapshot == null || RuntimeUtilities.isNullOrEmpty(snapshot.getConversationOutputs())) {
+            return null;
+        }
+        List<ConversationOutput> outputs = snapshot.getConversationOutputs();
+        return extractText(withoutNarration(outputs.get(outputs.size() - 1)), LINE_DELIMITER);
+    }
+
+    /**
+     * The output without the items recorded as narration of a gated tool call, or
+     * {@code output} itself (same instance) when none is recorded.
+     */
+    static ConversationOutput withoutNarration(ConversationOutput output) {
+        if (output == null || !(output.get(MemoryKeys.OUTPUT_PREFIX) instanceof List<?> items)
+                || !(output.get(MemoryKeys.HITL_NARRATION_OUTPUT_KEY) instanceof List<?> positions)) {
+            return output;
+        }
+        var kept = new ArrayList<Object>();
+        for (int i = 0; i < items.size(); i++) {
+            int position = i;
+            // Numbers may come back from the store as another type than Integer.
+            boolean narration = items.get(i) instanceof String
+                    && positions.stream().anyMatch(p -> p instanceof Number number && number.intValue() == position);
+            if (!narration) {
+                kept.add(items.get(i));
+            }
+        }
+        var copy = new ConversationOutput();
+        copy.putAll(output);
+        copy.put(MemoryKeys.OUTPUT_PREFIX, kept);
+        return copy;
+    }
+
+    /**
      * Extracts the human-readable text from a single {@link ConversationOutput},
      * joining multiple output items with a newline.
      *

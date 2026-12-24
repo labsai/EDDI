@@ -270,7 +270,8 @@ final class DriveChangeFeed {
                 }
             }
             changes += page.changes().size();
-            if (!context.commitCursor(cursor.knowing(shortcutTargets).at(next, relist).serialize())) {
+            if (!context.commitCursor(cursor.knowing(shortcutTargets).at(next, relist).serialize())
+                    && !context.readsPastUnstoredCursor()) {
                 return stopped(changes, token, relist, StopReason.CANCELLED,
                         "the change cursor could not be recorded; the next run reads on from the last one that was",
                         true);
