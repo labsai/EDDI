@@ -267,7 +267,7 @@ public record DocumentJob(String id, OwnerScope ownerScope, String ownerKey, Str
      *            the stage the time ended in
      */
     static String timeReason(long minutes, boolean progressed, Stage stage) {
-        String limit = " (" + minutes + " minutes, eddi.documents.processing.max-job-minutes)";
+        String limit = " (" + minutes + (minutes == 1 ? " minute" : " minutes") + ", eddi.documents.processing.max-job-minutes)";
         if (progressed && stage != Stage.OUTLINE && stage != Stage.STRUCTURE) {
             return REASON_TIME_LATER + " in the " + stage.name().toLowerCase(Locale.ROOT) + " stage" + limit + "; what it read is kept.";
         }

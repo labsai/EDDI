@@ -22,6 +22,7 @@ import ai.labs.eddi.engine.attachments.DerivedCaps;
 import ai.labs.eddi.engine.attachments.RecordingEvent;
 import ai.labs.eddi.engine.attachments.IAttachmentGrantMigration;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
+import ai.labs.eddi.engine.attachments.IAttachmentStore.AttachmentDamagedException;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.OwnerRef;
 import ai.labs.eddi.engine.attachments.OwnerScope;
 import ai.labs.eddi.engine.attachments.PdfLikeStream;
@@ -505,6 +506,23 @@ class PostgresAttachmentStoreIT extends PostgresTestBase
                 throw new IllegalStateException(e);
             }
         });
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"substring(data FROM 1 FOR 3)", "''::bytea", "NULL"})
+    @DisplayName("a small file that has lost its bytes, or a part of them, is reported as damaged, never handed on short")
+    void inlineBytesLost(String left) throws Exception {
+        String root = store.store("the annual report".getBytes(StandardCharsets.UTF_8), "text/plain", "r.txt", OWNER, "default", null).storageRef();
+        assertEquals("annual", new String(store.openRange(root, OWNER, 4, 6).readAllBytes(), StandardCharsets.UTF_8));
+        execute("UPDATE attachments SET data = " + left + " WHERE storage_ref = ?", root);
+
+        assertThrows(AttachmentDamagedException.class, () -> store.load(root, OWNER));
+        assertThrows(AttachmentDamagedException.class, () -> store.open(root, OWNER));
+        assertThrows(AttachmentDamagedException.class, () -> store.openRange(root, OWNER, 0, 2));
+
+        execute("UPDATE attachments SET owner_scope = 'USER', owner_key = 'space-lost', library_slug = 'lost' WHERE storage_ref = ?", root);
+        assertThrows(AttachmentDamagedException.class, () -> store.openLibraryRange("space-lost", root, 0, 2));
+        assertThrows(AttachmentDamagedException.class, () -> store.openLibraryRange("space-lost", root, 0, 1_000));
     }
 
     @Test

@@ -48,6 +48,7 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -171,13 +172,15 @@ class DocumentJobStoreFailureIT extends MongoTestBase {
             return keys;
         }
         try (Connection connection = PostgresTestBase.createDataSourceInstance().get().getConnection()) {
-            try (ResultSet table = connection.createStatement().executeQuery("SELECT to_regclass('attachment_chunks')")) {
+            try (Statement statement = connection.createStatement();
+                    ResultSet table = statement.executeQuery("SELECT to_regclass('attachment_chunks')")) {
                 table.next();
                 if (table.getString(1) == null) {
                     return keys;
                 }
             }
-            try (ResultSet rs = connection.createStatement().executeQuery("SELECT DISTINCT blob_key FROM attachment_chunks")) {
+            try (Statement statement = connection.createStatement();
+                    ResultSet rs = statement.executeQuery("SELECT DISTINCT blob_key FROM attachment_chunks")) {
                 while (rs.next()) {
                     keys.add(rs.getString(1));
                 }
