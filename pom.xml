@@ -25,14 +25,14 @@
              langchain4j-community.version were byte-identical duplicates of
              langchain4j.version and langchain4j-beta.version), which made a
              half-finished bump the likely outcome of any upgrade. -->
-        <langchain4j.version>1.24.0</langchain4j.version>
-        <langchain4j-beta.version>1.24.0-beta34</langchain4j-beta.version>
+        <langchain4j.version>1.25.0</langchain4j.version>
+        <langchain4j-beta.version>1.25.0-beta35</langchain4j-beta.version>
         <jandex-maven-plugin.version>3.6.1</jandex-maven-plugin.version>
         <maven.compiler.parameters>true</maven.compiler.parameters>
         <surefire-plugin.version>3.6.1</surefire-plugin.version>
         <failsafe-plugin.version>3.6.1</failsafe-plugin.version>
         <failsafe.useModulePath>false</failsafe.useModulePath>
-        <quarkus-mcp-server.version>3.0.0.Alpha1</quarkus-mcp-server.version>
+        <quarkus-mcp-server.version>3.0.0.Beta1</quarkus-mcp-server.version>
         <!-- One Bouncy Castle LTS line for every org.bouncycastle artifact: the
              bcprov-lts8on CVE override below and the S/MIME modules the email
              channel signs with (bcpkix-lts8on, bcutil-lts8on, bcjmail-lts8on).

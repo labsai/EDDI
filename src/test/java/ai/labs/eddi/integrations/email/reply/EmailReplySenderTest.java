@@ -371,6 +371,19 @@ class EmailReplySenderTest {
         }
 
         @Test
+        @DisplayName("a provider's Retry-After counts from the failure, not from the start of the attempt")
+        void retryAfterCountsFromTheFailure() {
+            sender.clock = () -> NOW.plusSeconds(120);
+            transport.failures.add(new MailSendException(MailSendException.Category.OTHER, false, "throttled", null)
+                    .withRetryAfter(Duration.ofSeconds(90)));
+            LedgerEntry inbound = storedInbound(State.TURN_SUBMITTED);
+
+            sender.onTurnCompleted(INTEGRATION, settings(), inbound, CONVERSATION, answered("x"), NOW);
+
+            assertEquals(NOW.plusSeconds(210), replies().get(0).nextAttemptAt());
+        }
+
+        @Test
         @DisplayName("suppressed between queueing and the attempt: still not sent")
         void suppressedBeforeAttempt() {
             LedgerEntry inbound = storedInbound(State.TURN_SUBMITTED);

@@ -105,6 +105,7 @@ public final class SmtpSubmitter {
         properties.setProperty("mail.smtp.ssl.checkserveridentity", "true");
         Session session = Session.getInstance(properties);
         Transport transport = null;
+        boolean submitting = false;
         try {
             MimeMessage message = new MimeMessage(session, new ByteArrayInputStream(mime));
             InternetAddress[] envelope = new InternetAddress[recipients.size()];
@@ -117,11 +118,12 @@ public final class SmtpSubmitter {
             } else {
                 transport.connect(endpoint.host(), endpoint.port(), null, null);
             }
+            submitting = true;
             transport.sendMessage(message, envelope);
             String response = transport instanceof SMTPTransport smtp ? smtp.getLastServerResponse() : null;
             return cleanResponse(response);
         } catch (MessagingException e) {
-            throw classify(e);
+            throw classify(e).whileSubmitting(submitting);
         } finally {
             if (transport != null) {
                 try {

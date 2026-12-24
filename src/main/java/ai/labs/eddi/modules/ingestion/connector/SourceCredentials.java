@@ -53,4 +53,17 @@ public interface SourceCredentials {
      *             a retry may succeed
      */
     ResolvedCredential resolve(String connectionName, URI targetUrl) throws SourceException;
+
+    /**
+     * The provider answered 401 to a request sent with {@code credential}: a stored
+     * token may have been revoked before it expired. Drops it, so that the next
+     * {@link #resolve} obtains a new one.
+     *
+     * @return whether one more try with a newly resolved credential is worth it;
+     *         false when nothing was dropped, such as for a token obtained only a
+     *         moment ago
+     */
+    default boolean rejected(String connectionName, ResolvedCredential credential) {
+        return false;
+    }
 }

@@ -5,14 +5,14 @@ import { Button } from "@eddi/ui";
 import { EmailApprovalFields } from "@/components/channels/email-approval-fields";
 import { emailTargetProblems } from "@/lib/email-channel";
 import { approvalConflictList, emailProblemMessage } from "@/lib/email-channel-messages";
-import { changedApprovalFields, type ApprovalConflict } from "@/lib/channel-platform-config";
+import { changedApprovalFields, type PolicyConflict } from "@/lib/channel-platform-config";
 import { changesSomething, rebaseList } from "@/lib/rebase-draft";
 import type { ChannelTarget } from "@/lib/api/channels";
 import { useIntegrationSectionSave } from "./use-integration-section-save";
 import type { MailControlContext } from "./types";
 
 /** An edit that found no stored target any more, and the targets stored when it was made. */
-interface Unmatched extends ApprovalConflict {
+interface Unmatched extends PolicyConflict {
   type: string;
   targetId: string;
   known: string[];
@@ -43,7 +43,7 @@ function stillUnmatched(unmatched: Unmatched[], applied: ChannelTarget[], stored
         target.name === entry.name || (target.type === entry.type && target.targetId === entry.targetId && !entry.known.includes(targetKey(target))) ? [i] : [],
       );
       const settled = candidates.length === 1 ? changedApprovalFields(applied[candidates[0]!]!, stored[candidates[0]!]) : [];
-      return { ...entry, fields: entry.fields.filter((field) => !settled.includes(field)) };
+      return { ...entry, fields: entry.fields.filter((field) => !settled.some((done) => done === field)) };
     })
     .filter((entry) => entry.fields.length > 0);
 }
@@ -82,8 +82,9 @@ export function ApprovalPolicySection({ ctx }: { ctx: MailControlContext }) {
   const editing = changed || unmatched.length > 0;
   const { onDirtyChange } = ctx;
   useEffect(() => {
-    onDirtyChange?.(editing);
-  }, [editing, onDirtyChange]);
+    // An edit that fits no target any more cannot be applied, so it must not hold up a save.
+    onDirtyChange?.(editing, changed);
+  }, [editing, changed, onDirtyChange]);
 
   if (stored.length === 0 && unmatched.length === 0) {
     return <p className="text-xs text-muted-foreground" data-testid="mail-control-approval-none">{t("mailControl.approval.noTargets", "No targets yet: add one in the Settings view.")}</p>;

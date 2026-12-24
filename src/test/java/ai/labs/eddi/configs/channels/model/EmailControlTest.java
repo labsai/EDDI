@@ -298,7 +298,9 @@ class EmailControlTest {
         void warnsWhenSigningIsOnWithoutACertificate() {
             var pc = trigger();
             pc.put("smtpHost", "smtp.office365.com");
-            var warnings = EmailChannelSettings.warnings(EmailChannelSettings.from(email(pc, null)));
+            var byDefault = EmailChannelSettings.warnings(EmailChannelSettings.from(email(pc, null)));
+            assertFalse(byDefault.contains(EmailChannelSettings.WARNING_SMIME_NO_CERTIFICATE), "nobody asked for signing");
+            var warnings = EmailChannelSettings.warnings(EmailChannelSettings.from(email(pc, smime(EmailControl.SignMode.TRUE, null))));
             assertTrue(warnings.contains(EmailChannelSettings.WARNING_SMIME_NO_CERTIFICATE), warnings.toString());
             var off = EmailChannelSettings.warnings(EmailChannelSettings.from(email(pc, smime(EmailControl.SignMode.FALSE, null))));
             assertFalse(off.contains(EmailChannelSettings.WARNING_SMIME_NO_CERTIFICATE));

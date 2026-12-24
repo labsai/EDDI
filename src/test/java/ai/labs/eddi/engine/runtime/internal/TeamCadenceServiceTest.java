@@ -26,6 +26,7 @@ import ai.labs.eddi.engine.internal.GroupConversationService;
 import ai.labs.eddi.engine.internal.groups.GroupSigningGuard;
 import ai.labs.eddi.engine.internal.groups.GroupSigningGuard.RecordedFeedback;
 import ai.labs.eddi.engine.security.EmailApprovalGate;
+import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.modules.templating.ITemplatingEngine;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
@@ -181,6 +182,10 @@ class TeamCadenceServiceTest {
 
     /** The gate bound while the discussion of a fire with this metadata is made. */
     private Map<String, Object> gateOfTheDiscussion(Object storedGate) throws Exception {
+        return gateOfTheDiscussion(storedGate, metadata());
+    }
+
+    private Map<String, Object> gateOfTheDiscussion(Object storedGate, Map<String, Object> scheduleMetadata) throws Exception {
         workspace(cadence(1, null), new TaskItem("Do it", "", 1));
         var gc = startedGc();
         List<Map<String, Object>> bound = new ArrayList<>();
@@ -189,7 +194,7 @@ class TeamCadenceServiceTest {
                     bound.add(EmailApprovalGate.discussionGate());
                     return prepared;
                 });
-        Map<String, Object> metadata = new HashMap<>(metadata());
+        Map<String, Object> metadata = new HashMap<>(scheduleMetadata);
         if (storedGate != null) {
             metadata.put(EmailApprovalGate.SCHEDULE_METADATA_KEY, storedGate);
         }
@@ -213,6 +218,18 @@ class TeamCadenceServiceTest {
     @DisplayName("a gate that cannot be read fails closed")
     void fire_unreadableEmailGate_failsClosed() throws Exception {
         assertEquals(EmailApprovalGate.failClosedCarried(), gateOfTheDiscussion("garbage"));
+    }
+
+    @Test
+    @DisplayName("a cadence a mail added before schedules carried a gate fails closed")
+    void fire_mailCadenceWithoutAGate_failsClosed() throws Exception {
+        assertEquals(EmailApprovalGate.failClosedCarried(), gateOfTheDiscussion(null, TurnOrigin.stampMetadata(metadata(), TurnOrigin.EMAIL)));
+    }
+
+    @Test
+    @DisplayName("a cadence a mail added under an explicit none stays ungated")
+    void fire_mailCadenceWithExplicitNone_bindsNone() throws Exception {
+        assertNull(gateOfTheDiscussion(Map.of("policy", "none"), TurnOrigin.stampMetadata(metadata(), TurnOrigin.EMAIL)));
     }
 
     @Test

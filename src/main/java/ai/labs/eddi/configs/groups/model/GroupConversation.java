@@ -130,12 +130,13 @@ public class GroupConversation {
     // gated discussion without its gate, and the member turns after the resume run
     // their calls ungated. Not folded into v10, although no release has v10 either:
     // v10 builds without the field are deployed from main, and only a higher
-    // version makes them refuse. Identity hop: a v10 document has no gate.
+    // version makes them refuse. Not an identity hop: a v10 document has no gate,
+    // and the discussion of a team cadence a mail started gets the fail-closed one.
     // v12: no new field; only a discussion that carries emailApprovalGate claims it
     // (requiredSchemaVersion), so v12 without a gate means the gate was lost. v11
     // cannot say that: builds from main stamped it on every new discussion. One
-    // without a gate claims v10 again: it loses nothing on a v10 pod, so it stays
-    // usable there during a rolling update and after a rollback.
+    // without a gate claims v11, not v10: v10 means that the hop above is still
+    // due.
     public static final int CURRENT_SCHEMA_VERSION = 12;
     /**
      * The version only a discussion with an email approval gate claims, so a
@@ -147,7 +148,7 @@ public class GroupConversation {
      * The version of a discussion without an email approval gate. A later bump that
      * concerns every document raises this one too.
      */
-    public static final int UNGATED_SCHEMA_VERSION = 10;
+    public static final int UNGATED_SCHEMA_VERSION = 11;
     /**
      * The version a stored document claims when its JSON carries no
      * {@code schemaVersion} key — i.e. it was written before F6 existed, which is

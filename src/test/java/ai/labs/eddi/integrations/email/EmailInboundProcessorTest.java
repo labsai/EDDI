@@ -2112,6 +2112,28 @@ class EmailInboundProcessorTest {
         }
 
         @Test
+        @DisplayName("an answer to a send whose outcome is unknown counts as one; to a send that certainly failed it does not")
+        void answerToAnUncertainSend() throws Exception {
+            verdict = new MailAuthentication(MailAuthentication.Verdict.ALIGNED_PASS, "customer.com");
+            Instant now = Instant.now();
+            EmailTestMail answer = EmailTestMail.mail().from(JANE).subject("Re: the offer").header("In-Reply-To: " + SENT_ID);
+            failed(now.minus(Duration.ofDays(1)), "REJECTED: no");
+            processor.process(withSendOut(Map.of(), true), answer.polled(1), now);
+            verify(conversations, never()).startConversation(any(), eq(CLERK), eq(EmailUserIdentity.sendOut(INTEGRATION, SENT_ID)), any());
+
+            failed(now.minus(Duration.ofDays(1)), "OUTCOME_UNKNOWN: CONNECT: read timed out");
+            processor.process(withSendOut(Map.of(), true), EmailTestMail.mail().from(JANE).subject("Re: the offer").messageId("<again@customer.com>")
+                    .header("In-Reply-To: " + SENT_ID).polled(2), now);
+            verify(conversations).startConversation(any(), eq(CLERK), eq(EmailUserIdentity.sendOut(INTEGRATION, SENT_ID)), any());
+        }
+
+        private void failed(Instant at, String lastError) {
+            ledger.put(new LedgerEntry("row-so", INTEGRATION, Kind.SENDOUT, Direction.OUT, SENT_ID, null, "sendout:" + CLERK + ":"
+                    + REQUESTER_CONVERSATION, "sendout:" + REQUESTER_CONVERSATION + ":c1", JANE, State.FAILED, 1, null, null, null, lastError, at, at,
+                    at.plus(Duration.ofDays(30)), "sendout").withRequester("alice@supplier.com"));
+        }
+
+        @Test
         @DisplayName("an answer never reuses the conversation an earlier attempt recorded under another identity")
         void answerNeverReusesARecordedOrdinaryConversation() throws Exception {
             verdict = new MailAuthentication(MailAuthentication.Verdict.ALIGNED_PASS, "customer.com");

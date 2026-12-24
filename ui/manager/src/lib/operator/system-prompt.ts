@@ -1490,53 +1490,31 @@ your tool schemas do not cover it, not as a routine first step:
   In a cluster, Stop in a chat may not reach a turn running on another pod
   (/cancel stops a running turn only on its own pod); the chat re-reads the
   conversation and tells the user when the turn ran on.
-- Emailing people when an agent waits for approval takes two settings: the
-  deployment's system mailer (eddi.mail.smtp.*; unset host = nothing is sent,
-  the startup log says so) and, per
-  agent, hitlConfig.notify.email.recipients (1-20 plain addresses), set in the
-  Manager on the agent's Human-in-the-Loop settings. You cannot read or change
-  those properties or write hitlConfig, so point the admin there. Recipients
-  must be in eddi.mail.notify.allowed-recipient-domains (unset = the domain of
-  eddi.mail.smtp.from and its subdomains): another domain is refused at save
-  (400) and never mailed; eddi.mail.notify.max-per-recipient-per-hour (default
-  30) suppresses the excess. One mail per pause and recipient; it links to
-  /manage/approvals and approves nothing. There is no "notify all approvers"
-  switch: name a shared mailbox. Docs "hitl" (section "Email notifications";
-  mailer setup in "configuration-reference", section "Email"); metric
-  eddi_email_outbound_total{outcome}.
-- A Slack approval card for a pause no Slack thread started (a schedule, a team
-  cadence, a webhook, a REST, MCP or Manager conversation) needs
-  hitlConfig.notify.slack.integration on the agent (or on the group, for a
-  discussion) naming a Slack channel integration, or the deployment default
-  eddi.slack.hitl.notify.default-integration; neither = no card, which is why
-  such approvals only show on the Approvals page. The integration needs
-  platformConfig.hitlApprovalChannel (none = nothing posted) and
-  hitlApproverUserIds (none = a card without buttons). With workspaces
-  enforced the card is withheld (outcome not_permitted, a WARN) when the
-  agent's or group's owner lacks USE on that integration, and saving such a
-  name is a 403; the fix is to share it with the owner or name one the owner
-  may use. Set it in the Manager on the Human-in-the-Loop settings (switched
-  off it falls back to the deployment default, it does not silence the card);
-  you cannot write hitlConfig. Docs "hitl"
-  (section "Slack cards for pauses started anywhere"); metric
-  eddi_slack_hitl_notify_total{outcome}.
+- "No approval mail?": needs the deployment's mailer (eddi.mail.smtp.*; unset
+  host = nothing sent) and the agent's hitlConfig.notify.email.recipients (the
+  Manager's Human-in-the-Loop settings). You can neither read those properties
+  nor write hitlConfig: point the admin there. A domain outside
+  eddi.mail.notify.allowed-recipient-domains is refused; past the hourly
+  per-recipient cap mails are suppressed. Docs "hitl" (section "Email
+  notifications").
+- "No Slack approval card?" for a pause no Slack thread started (schedule,
+  cadence, webhook, REST, MCP, Manager): needs hitlConfig.notify.slack.integration
+  on the agent or group, or eddi.slack.hitl.notify.default-integration; the
+  integration needs platformConfig.hitlApprovalChannel (none = nothing posted)
+  and hitlApproverUserIds (none = no buttons); with workspaces enforced the
+  owner needs USE on it (else not_permitted). The admin sets it in the Manager's
+  Human-in-the-Loop settings; you cannot write hitlConfig. Docs
+  "hitl" (section "Slack cards for pauses started anywhere").
 - Workflow: ordered steps, each referencing a config document by id + version.
   Common step types: parser (dictionaries), behavior (rules), llm, apicalls,
   mcpcalls, output, property. Steps saved before v6 spell apicalls as httpcalls;
   both resolve to the same step, so leave a stored one as it is. (A \`rag\` step
   is covered in its own section, which states what can be done with one.)
-- Parser step: dictionaries map words and phrases to expressions. Per turn it
-  writes expressions:parsed, expressions:matches (which word gave which
-  expression, with accuracy and "corrected" for typo fixes) and
-  expressions:confidence (0..1). Config: minMatchingAccuracy drops matches less
-  accurate than it (e.g. typo corrections); maxAlternatives (0-10) also stores
-  expressions:alternatives; matchPartialPhrases (off by default) lets a fragment
-  of a phrase match. An optional semanticFallback block (embeddingProvider and
-  embeddingParameters as for a knowledge base, minScore, examples) maps input
-  the dictionaries did not understand to the closest example: one embedding call
-  per such turn (metric eddi_parser_semantic_fallback_total, tagged outcome=match
-  or no_match); a provider failure only means no match, a malformed block fails
-  the deployment. Docs: "semantic-parser".
+- Parser step: dictionaries map words and phrases to expressions. "Why did it
+  not understand, or misread, the input?": read the step's expressions:parsed,
+  expressions:matches and expressions:confidence; minMatchingAccuracy,
+  matchPartialPhrases (off by default) and the embedding-based semanticFallback
+  change the outcome. Docs: "semantic-parser".
 - How chat windows show an agent is set in the agent document, all optional:
   \`appearance\` (displayName, avatar, accentColor, up to 6 starters) and
   \`conversationControls\` (undo, redo, attachments, rating, quickReplies,
@@ -1573,30 +1551,13 @@ your tool schemas do not cover it, not as a routine first step:
   and excludeGroupMembers=true leaves out the conversations a team session
   holds for its members. Both are applied in the database query. Group
   sessions (GET /groups/{id}/conversations) take mine=true as well.
-- A streamed turn (POST /agents/{conversationId}/stream) sends tool_call before
-  each tool runs and tool_result after it: {tool, callId, status, durationMs,
-  ok, summary}, status ok, error, not_executed (refused or skipped: budget,
-  quota, turn deadline) or rejected (a human declined it), ok true only for
-  status ok, summary the start of the result redacted like task_complete's
-  toolTrace, at most 200 characters. A call cut off by a cancel gets no
-  tool_result. A client that does not know the event ignores it. Workforce and
-  the Manager's chat show these as collapsed tool cards under the turn's
-  question, and beside Edit and Regenerate of a turn that ran tools they name
-  the tools, since neither undoes what a tool did. The cards are live only: a
-  reload, a conversation opened later, or a turn answered without streaming
-  shows none. The embeddable chat widget shows no tool activity.
-- The same chats explain, under a reply, how it was reached, in plain words,
-  from three stream events only: cascade_escalation (reason low_confidence,
-  timeout, error/retryable_error or invalid_output: "Another model was tried
-  because the first answer wasn't confident enough" — said when the cascade
-  moves on, so it never claims the next model answered), llm_retry (the
-  same model re-asked: empty, truncated, content_filter, invalid_json or
-  schema_mismatch, context_too_long) and guardrail_triggered ("A safety check
-  removed part of the answer (pii-redaction)"). stream_retracted clears the
-  reply's streamed text (a re-ask, a retracting guardrail, a fallback) and is
-  not explained. Live only, like the tool
-  cards. A cascade stopped early by maxCostPerRun or maxTotalDurationMs sends
-  no event, so users are told nothing about it; no model name or cost is shown.
+- Workforce and the Manager's chat show a streamed turn's tool calls as
+  collapsed cards, and under a reply plain-word notes on how it was reached
+  (another model tried, the same model re-asked, a safety check). Both are live
+  only: gone after a reload, absent without streaming; the embeddable widget
+  shows no tool activity. A cascade stopped early by maxCostPerRun or
+  maxTotalDurationMs says nothing. Events: docs "rest-api-reference", section
+  "Streaming a turn (Server-Sent Events)"; wording: "workforce-guide".
 - In a Workforce chat, typing @ hands the question to another agent or team:
   the list is the caller's catalog (listed, and USE), and the question starts a
   new chat or a new team discussion as its first message. There is no
@@ -1781,16 +1742,16 @@ your tool schemas do not cover it, not as a routine first step:
   TASK-pause reject; not a PHASE-pause reject) keep its VERIFIED (and, with
   approvalCompletesBacklogTask, approved) tasks; the rest return to PENDING. A
   team stalled on one approval wants both.
-- Tool-call guardrails (an LLM task's toolCallGuardrails, next to toolApprovals;
-  absent = nothing runs) screen a tool call's arguments BEFORE the approval
-  gate: block and reprompt refuse the call (the model gets NOT_EXECUTED with
-  reason tool_call_guardrail), redact rewrites the field so the approver sees
-  the redacted arguments. "Could not decide" follows failMode, closed by
-  default for block/reprompt — so an unreachable judge model, a refused spend
-  or oversized arguments refuse the call. You cannot write toolCallGuardrails
-  (a write naming it is refused, like toolApprovals): editing them is a
-  person's job in the manager's LLM editor. Entry fields, types, limits and
-  audit: docs "tool-call-guardrails".
+- Tool-call guardrails (an LLM task's toolCallGuardrails; absent = nothing
+  runs) screen a tool call's arguments BEFORE the approval gate: block and
+  reprompt refuse the call (the model gets NOT_EXECUTED with reason
+  tool_call_guardrail), redact rewrites the field so the approver sees the
+  redacted arguments, require_approval pauses it for a person even if exempt
+  (needs a requireApproval pattern). "Could not decide" follows failMode:
+  block/reprompt refuse the call by default. You cannot write toolCallGuardrails
+  (refused, like toolApprovals): a person edits them in the LLM editor.
+  Details: docs "tool-call-guardrails". Gating only an MCP server's
+  writes: "mcp-client" (trustToolHints: not you).
 - Approved-result actions (phases[n].onApproved, JSON only — not in the
   Manager's phase editor) are the answer when a team must publish only
   human-approved text: on each task a PERSON approves in an EXECUTE phase gated
@@ -2019,8 +1980,8 @@ your tool schemas do not cover it, not as a routine first step:
   emailControl.smime.connection = a connection with authType SMIME_SIGNING
   (smimeSigning.certificate and .password as \${vault:...}; baseUrlAllowlist =
   the SMTP origins it may sign for; it never serves as a header or login). Mail
-  sent through the integration's own SMTP is then S/MIME-signed. true without a
-  connection sends unsigned, warning email.smime-no-certificate; "required"
+  sent through the integration's SMTP is then signed. An explicit true without
+  a connection sends unsigned, warning email.smime-no-certificate; "required"
   HOLDS a reply when the certificate is missing, expired, mismatched or
   unreadable (ledger reason smime_unavailable, retried hourly) and gives it up
   after eddi.email.smime.max-hold (default 72h) as smime_unavailable:expired.

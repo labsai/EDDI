@@ -61,6 +61,19 @@ public record SourceDocument(String documentId, Content content, String versionT
         metadata = Collections.unmodifiableMap(copy);
     }
 
+    /**
+     * Metadata key ({@code true}): the document was not read, because it is over a
+     * size limit that the listing which queued it did not apply to its size. Its
+     * content is blank. The framework then forgets the queued work, so a later
+     * listing under a higher limit queues the document again.
+     */
+    public static final String OVER_LIMIT = "eddi.overLimit";
+
+    /** Whether {@link #OVER_LIMIT} is set. */
+    public boolean overLimit() {
+        return Boolean.TRUE.equals(metadata.get(OVER_LIMIT));
+    }
+
     /** The title to show and to store on every chunk; null when there is none. */
     public String title() {
         return stringOf(SourceMetadataKeys.TITLE);

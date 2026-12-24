@@ -105,9 +105,8 @@ class EmailChannelSettingsTest {
             assertNull(settings.fromName());
             assertTrue(settings.requireAuthentication());
             assertTrue(settings.correlateThreads(), "a conversation always keeps its thread");
-            // Signing is on by default; without a certificate the save says mail goes out
-            // unsigned.
-            assertEquals(List.of(EmailChannelSettings.WARNING_SMIME_NO_CERTIFICATE), EmailChannelSettings.warnings(settings));
+            // Signing is on by default, but nobody asked for it here: nothing to warn of.
+            assertEquals(List.of(), EmailChannelSettings.warnings(settings));
         }
 
         @Test
@@ -143,11 +142,11 @@ class EmailChannelSettingsTest {
         void warnings() {
             var noDisclosure = EmailChannelSettings.from(conversationWith("aiDisclosure", ""));
             assertEquals("", noDisclosure.aiDisclosure());
-            assertEquals(List.of(EmailChannelSettings.WARNING_AI_DISCLOSURE_DISABLED, EmailChannelSettings.WARNING_SMIME_NO_CERTIFICATE),
+            assertEquals(List.of(EmailChannelSettings.WARNING_AI_DISCLOSURE_DISABLED),
                     EmailChannelSettings.warnings(noDisclosure));
             var replyTo = EmailChannelSettings.from(conversationWith("honorReplyTo", "true"));
             assertTrue(replyTo.honorReplyTo());
-            assertEquals(List.of(EmailChannelSettings.WARNING_HONOR_REPLY_TO, EmailChannelSettings.WARNING_SMIME_NO_CERTIFICATE),
+            assertEquals(List.of(EmailChannelSettings.WARNING_HONOR_REPLY_TO),
                     EmailChannelSettings.warnings(replyTo));
             assertEquals(List.of(), EmailChannelSettings.warnings(EmailChannelSettings.from(with("aiDisclosure", ""))),
                     "trigger mode has nothing to disclose");

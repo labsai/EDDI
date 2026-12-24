@@ -403,8 +403,12 @@ export interface DocumentsConfig {
   bridge?: Record<string, unknown> | null;
 }
 
-/** What a guardrail finding does. Mirrors the backend `GuardrailAction`. */
-export type GuardrailActionName = "block" | "redact" | "reprompt" | "warn";
+/**
+ * What a guardrail finding does. Mirrors the backend `GuardrailAction`.
+ * `require_approval` pauses a tool call for a human, so it exists on
+ * `toolCallGuardrails` only; on input or output the engine blocks instead.
+ */
+export type GuardrailActionName = "block" | "redact" | "reprompt" | "require_approval" | "warn";
 
 /** What a `reprompt` guardrail does once its retries are spent. */
 export type GuardrailOnExhausted = "block" | "deliver-best";

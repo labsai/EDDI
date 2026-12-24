@@ -548,6 +548,19 @@ public final class EmailApprovalGate {
     }
 
     /**
+     * The gate a team cadence's fire hands to its discussion: {@link #carriedIn},
+     * except that a schedule a mail touched ({@link TurnOrigin#fromMetadata})
+     * without any gate gets {@link #failClosedCarried()}. Either a mail added or
+     * edited it before schedules carried a gate, or a person made it and a
+     * mail-started turn has fired, retried or enabled it since, which records the
+     * origin alone. The two look the same in storage, so both are gated.
+     */
+    public static Map<String, Object> carriedByCadence(Map<String, Object> metadata) {
+        Map<String, Object> carried = carriedIn(metadata);
+        return carried == null && TurnOrigin.EMAIL.equals(TurnOrigin.fromMetadata(metadata)) ? failClosedCarried() : carried;
+    }
+
+    /**
      * {@code metadata} with the gate {@code source} carries, as a new map. Only
      * ever adds or replaces a gate: a {@code source} without one leaves
      * {@code metadata} as it is, and one that says {@code none} never replaces a

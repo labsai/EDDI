@@ -150,6 +150,7 @@
   "conversation.guardrail.actionBlock": "bloqueou",
   "conversation.guardrail.actionRedact": "ocultou texto",
   "conversation.guardrail.actionReprompt": "repetiu a pergunta ao modelo",
+  "conversation.guardrail.actionRequireApproval": "enviado para aprovação",
   "conversation.guardrail.actionWarn": "emitiu um aviso",
   "conversation.stop.finished": "A parada chegou tarde: a resposta já tinha terminado no servidor e vale. Aqui está ela completa.",
   "conversation.stop.stillRunning": "A parada não alcançou este turno: ele continua em execução em outro servidor e o que ele faz ainda vale. A resposta aparece quando você reabrir a conversa.",
