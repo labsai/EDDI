@@ -37,10 +37,23 @@ class PostgresHealthEventStoreIT extends PostgresTestBase implements HealthEvent
 
     @BeforeEach
     void setUp() throws Exception {
-        store = new PostgresHealthEventStore(createDataSourceInstance()).withIndexBuildLauncher(Runnable::run);
-        // The first call creates the schema; then start from an empty table.
-        store.findByUserId("nobody", 1);
+        store = storeWithLateIndexBuiltOnce();
         truncateTables(DATA_SOURCE, TABLE);
+    }
+
+    /**
+     * A store whose schema exists, with the late index built once. The store's own
+     * launch is only recorded: running it here would retry without end if the build
+     * failed, instead of failing the test.
+     */
+    private static PostgresHealthEventStore storeWithLateIndexBuiltOnce() throws Exception {
+        List<Runnable> launched = new ArrayList<>();
+        var created = new PostgresHealthEventStore(createDataSourceInstance()).withIndexBuildLauncher(launched::add);
+        // The first call creates the schema.
+        created.findByUserId("nobody", 1);
+        assertEquals(1, launched.size(), "the late index build was launched");
+        PostgresLateIndexes.build(DATA_SOURCE::getConnection, PostgresHealthEventStore.INDEX_LOCK_CLASS, PostgresHealthEventStore.LATE_INDEXES);
+        return created;
     }
 
     @Override
@@ -50,7 +63,7 @@ class PostgresHealthEventStoreIT extends PostgresTestBase implements HealthEvent
 
     @Test
     void createsTheKeyAndQueryIndexesIdempotently() throws Exception {
-        new PostgresHealthEventStore(createDataSourceInstance()).withIndexBuildLauncher(Runnable::run).findByUserId("nobody", 1);
+        storeWithLateIndexBuiltOnce();
         List<String> indexes = new ArrayList<>();
         try (Connection conn = DATA_SOURCE.getConnection();
                 Statement stmt = conn.createStatement();
