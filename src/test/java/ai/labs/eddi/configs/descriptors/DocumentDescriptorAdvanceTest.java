@@ -13,6 +13,9 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 
 import java.net.URI;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -137,5 +140,31 @@ class DocumentDescriptorAdvanceTest {
         assertFalse(store.advanceDescriptor(ID, null, ChangeKind.UPDATE));
 
         verify(store, never()).updateDescriptor(anyString(), anyInt(), any(), any());
+    }
+
+    /**
+     * Deployment looks a descriptor up by the resource's version, so each version
+     * it missed gets one; only the version being written is recorded.
+     */
+    @Test
+    void aDescriptorThatMissedVersionsIsWalkedThroughThem() throws Exception {
+        currentDescriptorNames(4);
+        var row = new AtomicInteger(4);
+        doAnswer(inv -> {
+            IResourceStore.IResourceId current = mock(IResourceStore.IResourceId.class);
+            Mockito.when(current.getVersion()).thenReturn(row.get());
+            return current;
+        }).when(store).getCurrentResourceId(ID);
+        var written = new ArrayList<String>();
+        doAnswer(inv -> {
+            DocumentDescriptor descriptor = inv.getArgument(2);
+            written.add(inv.getArgument(1) + " -> " + descriptor.getResource().getQuery() + " " + inv.getArgument(3));
+            doReturn(descriptor).when(store).readDescriptor(ID, row.incrementAndGet());
+            return row.get();
+        }).when(store).updateDescriptor(anyString(), anyInt(), any(), any());
+
+        assertTrue(store.advanceDescriptor(ID, URI.create(TYPE + ID + "?version=7"), ChangeKind.UPDATE));
+
+        assertEquals(List.of("4 -> version=5 NONE", "5 -> version=6 NONE", "6 -> version=7 UPDATE"), written);
     }
 }

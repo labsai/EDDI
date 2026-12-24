@@ -830,7 +830,8 @@ public class ApiAgentSyncService {
     /**
      * Moves the descriptor of the version a {@code PUT} replaced to the version it
      * wrote ({@code Location}), as {@code DocumentDescriptorFilter} does for a
-     * {@code PUT} over HTTP.
+     * {@code PUT} over HTTP. A descriptor an earlier save never moved catches up
+     * from where it is ({@link IDocumentDescriptorStore#advanceDescriptor}).
      *
      * @throws IllegalStateException
      *             when the descriptor cannot be moved: the new version is written
@@ -847,7 +848,13 @@ public class ApiAgentSyncService {
         }
         int previous = written.getVersion() - 1;
         try {
-            DocumentDescriptor descriptor = descriptors.readDescriptor(written.getId(), previous);
+            DocumentDescriptor descriptor;
+            try {
+                descriptor = descriptors.readDescriptor(written.getId(), previous);
+            } catch (IResourceStore.ResourceNotFoundException lagging) {
+                descriptors.advanceDescriptor(written.getId(), URI.create(location), ChangeKind.UPDATE);
+                return;
+            }
             descriptor.setLastModifiedOn(new Date());
             descriptor.setResource(URI.create(location));
             DescriptorAccess.rebuildIndex(descriptor);

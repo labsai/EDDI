@@ -2487,8 +2487,8 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
     /**
      * Creates or updates the descriptor of {@code resourceId} at {@code version}
      * (or at {@code version - 1}, where an update's descriptor still lives until
-     * the descriptor filter promotes it). Throws on failure; the caller decides
-     * whether that is fatal.
+     * the descriptor filter promotes it, or further back when an earlier save never
+     * moved it). Throws on failure; the caller decides whether that is fatal.
      */
     private void writeDescriptor(String resourceId, int version, ChannelIntegrationConfiguration config)
             throws IResourceStore.ResourceStoreException, IResourceStore.ResourceNotFoundException {
@@ -2508,6 +2508,13 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
         if (descriptor == null && version > 1) {
             descriptor = readDescriptorOrNull(resourceId, version - 1);
             descriptorVersion = version - 1;
+        }
+        if (descriptor == null && version > 2) {
+            IResourceStore.IResourceId lagging = currentDescriptorIdOrNull(resourceId);
+            if (lagging != null) {
+                descriptor = readDescriptorOrNull(resourceId, lagging.getVersion());
+                descriptorVersion = lagging.getVersion();
+            }
         }
 
         if (descriptor == null) {
@@ -2572,6 +2579,14 @@ public class RestChannelIntegrationStore implements IRestChannelIntegrationStore
         try {
             return documentDescriptorStore.readDescriptor(resourceId, version);
         } catch (IResourceStore.ResourceNotFoundException notYet) {
+            return null;
+        }
+    }
+
+    private IResourceStore.IResourceId currentDescriptorIdOrNull(String resourceId) {
+        try {
+            return documentDescriptorStore.getCurrentResourceId(resourceId);
+        } catch (IResourceStore.ResourceNotFoundException none) {
             return null;
         }
     }

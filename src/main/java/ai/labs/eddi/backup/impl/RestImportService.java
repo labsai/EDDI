@@ -4300,6 +4300,15 @@ public class RestImportService extends AbstractBackupService implements IRestImp
                         // version.
                         try {
                             IResourceId currentDescriptorId = documentDescriptorStore.getCurrentResourceId(newResourceId.getId());
+                            if (currentDescriptorId != null && currentDescriptorId.getVersion() < newResourceId.getVersion() - 1) {
+                                // An earlier save never moved it: the update below moves it by one
+                                // version, so the ones it missed come first (NONE: only the
+                                // version this import wrote is this import's to record).
+                                URI previous = URI.create(newUri.toString().substring(0, newUri.toString().lastIndexOf('=') + 1)
+                                        + (newResourceId.getVersion() - 1));
+                                documentDescriptorStore.advanceDescriptor(newResourceId.getId(), previous, ChangeKind.NONE);
+                                currentDescriptorId = documentDescriptorStore.getCurrentResourceId(newResourceId.getId());
+                            }
                             if (currentDescriptorId != null) {
                                 DocumentDescriptor existingDescriptor = documentDescriptorStore.readDescriptor(
                                         currentDescriptorId.getId(), currentDescriptorId.getVersion());

@@ -1845,15 +1845,26 @@ public class RestAgentStore implements IRestAgentStore {
      * behind: every later save of the agent is answered 404, and a conversation on
      * the new version cannot start.
      * <p>
+     * A descriptor that is not at {@code fromVersion}, because an earlier save
+     * never moved it, catches up from where it is
+     * ({@link IDocumentDescriptorStore#advanceDescriptor}).
+     * <p>
      * Also what every other in-process save of an agent has to call, see
      * {@link IRestAgentStore#advanceDescriptor}.
      */
     @Override
     public void advanceDescriptor(String id, int fromVersion, int toVersion) {
+        URI saved = RestUtilities.createURI(resourceURI, id, versionQueryParam, toVersion);
         try {
-            DocumentDescriptor descriptor = documentDescriptorStore.readDescriptor(id, fromVersion);
+            DocumentDescriptor descriptor;
+            try {
+                descriptor = documentDescriptorStore.readDescriptor(id, fromVersion);
+            } catch (IResourceStore.ResourceNotFoundException lagging) {
+                documentDescriptorStore.advanceDescriptor(id, saved, ChangeKind.UPDATE);
+                return;
+            }
             descriptor.setLastModifiedOn(new Date());
-            descriptor.setResource(RestUtilities.createURI(resourceURI, id, versionQueryParam, toVersion));
+            descriptor.setResource(saved);
             DescriptorAccess.rebuildIndex(descriptor);
             documentDescriptorStore.updateDescriptor(id, fromVersion, descriptor, ChangeKind.UPDATE);
         } catch (Exception e) {
