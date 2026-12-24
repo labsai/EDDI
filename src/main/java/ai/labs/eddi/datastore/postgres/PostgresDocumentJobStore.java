@@ -17,6 +17,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.bson.types.ObjectId;
+import org.jboss.logging.Logger;
 
 import javax.sql.DataSource;
 import java.sql.Array;
@@ -40,6 +41,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * PostgreSQL {@link IDocumentJobStore}: one row per job in
@@ -61,6 +63,8 @@ import java.util.stream.Collectors;
 @ApplicationScoped
 @DefaultBean
 public class PostgresDocumentJobStore implements IDocumentJobStore {
+
+    private static final Logger LOGGER = Logger.getLogger(PostgresDocumentJobStore.class);
 
     static final String TABLE = "document_jobs";
 
@@ -112,6 +116,17 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
                 PRIMARY KEY (user_id, day)
             )
             """;
+
+    /**
+     * The jobs of an owner scope this release knows: the sweep neither starts nor
+     * fails the others, which a later release wrote.
+     */
+    private static final String KNOWN_SCOPE = Stream.of(OwnerScope.values()).map(scope -> "'" + scope.name() + "'")
+            .collect(Collectors.joining(", ", "owner_scope IN ('', ", ")"));
+
+    /** The jobs of a state this release knows. */
+    private static final String KNOWN_STATE = Stream.of(State.values()).map(state -> "'" + state.name() + "'")
+            .collect(Collectors.joining(", ", "state IN (", ")"));
 
     private static final String COLUMNS = "id, owner_scope, owner_key, root_ref, stages, config_hash, state, acting_user_id, acting_teams, "
             + "acting_tenant_id, requested_by, claimed_by, heartbeat_at, attempts, windows_done, failed_windows, pages_done, pages_total, "
@@ -335,14 +350,16 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
     @Override
     public int requeueStale(Instant staleBefore, int maxAttempts) {
         return update("UPDATE document_jobs SET state = 'QUEUED', claimed_by = NULL, reason = ?, updated_at = ? "
-                + "WHERE state = 'RUNNING' AND heartbeat_at < ? AND attempts < ?", DocumentJob.REASON_INTERRUPTED, now(), timestamp(staleBefore),
+                + "WHERE state = 'RUNNING' AND " + KNOWN_SCOPE + " AND heartbeat_at < ? AND attempts < ?", DocumentJob.REASON_INTERRUPTED, now(),
+                timestamp(staleBefore),
                 maxAttempts);
     }
 
     @Override
     public int failStale(Instant staleBefore, int maxAttempts) {
         return update("UPDATE document_jobs SET state = 'FAILED', reason = ?, updated_at = ? "
-                + "WHERE state = 'RUNNING' AND heartbeat_at < ? AND attempts >= ?", DocumentJob.REASON_ATTEMPTS_EXHAUSTED, now(),
+                + "WHERE state = 'RUNNING' AND " + KNOWN_SCOPE + " AND heartbeat_at < ? AND attempts >= ?", DocumentJob.REASON_ATTEMPTS_EXHAUSTED,
+                now(),
                 timestamp(staleBefore), maxAttempts);
     }
 
@@ -351,7 +368,8 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
         if (limit <= 0) {
             return List.of();
         }
-        List<DocumentJob> oldestFirst = query("SELECT " + COLUMNS + " FROM document_jobs WHERE state = 'QUEUED' ORDER BY created_at, id LIMIT ?",
+        List<DocumentJob> oldestFirst = queryReadable(
+                "SELECT " + COLUMNS + " FROM document_jobs WHERE state = 'QUEUED' AND " + KNOWN_SCOPE + " ORDER BY created_at, id LIMIT ?",
                 QUEUE_SCAN);
         return IDocumentJobStore.roundRobin(oldestFirst, limit);
     }
@@ -365,6 +383,11 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
     @Override
     public long deleteByRoot(String rootRef) {
         return update("DELETE FROM document_jobs WHERE root_ref = ?", rootRef);
+    }
+
+    @Override
+    public long deleteReadableByRoot(String rootRef) {
+        return update("DELETE FROM document_jobs WHERE root_ref = ? AND " + KNOWN_SCOPE + " AND " + KNOWN_STATE, rootRef);
     }
 
     @Override
@@ -403,26 +426,10 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
             }
             int moved = 0;
             for (Map.Entry<String, String> entry : observed.entrySet()) {
-                String id = entry.getKey();
                 // Only move the job if it still has the owner this read saw: a concurrent owner
                 // change must not be undone.
-                try (PreparedStatement ps = connection.prepareStatement(
-                        "UPDATE document_jobs SET owner_key = ?, owner_scope = ?, updated_at = ? WHERE id = ? AND owner_key = ?")) {
-                    ps.setString(1, newOwnerKey);
-                    ps.setString(2, scope.name());
-                    ps.setObject(3, now());
-                    ps.setString(4, id);
-                    ps.setString(5, entry.getValue());
-                    moved += ps.executeUpdate();
-                } catch (SQLException e) {
-                    if (!UNIQUE_VIOLATION.equals(e.getSQLState())) {
-                        throw e;
-                    }
-                    // The new owner already has this work queued or done: that job covers it.
-                    try (PreparedStatement delete = connection.prepareStatement("DELETE FROM document_jobs WHERE id = ?")) {
-                        delete.setString(1, id);
-                        delete.executeUpdate();
-                    }
+                if (rekeyJob(connection, entry.getKey(), entry.getValue(), newOwnerKey, scope)) {
+                    moved++;
                 }
             }
             return moved;
@@ -432,11 +439,76 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
     }
 
     @Override
+    public boolean rekeyJob(String jobId, String expectedOwnerKey, String newOwnerKey, OwnerScope newScope) {
+        ensureSchema();
+        try (Connection connection = dataSourceInstance.get().getConnection()) {
+            return rekeyJob(connection, jobId, expectedOwnerKey, newOwnerKey, newScope);
+        } catch (SQLException e) {
+            throw new DocumentJobStoreException("Could not move a document job to its root's owner", e);
+        }
+    }
+
+    private static boolean rekeyJob(Connection connection, String jobId, String expectedOwnerKey, String newOwnerKey, OwnerScope newScope)
+            throws SQLException {
+        try (PreparedStatement ps = connection
+                .prepareStatement("UPDATE document_jobs SET owner_key = ?, owner_scope = ?, updated_at = ? WHERE id = ? AND owner_key = ?")) {
+            ps.setString(1, newOwnerKey);
+            ps.setString(2, newScope.name());
+            ps.setObject(3, now());
+            ps.setString(4, jobId);
+            ps.setString(5, expectedOwnerKey);
+            return ps.executeUpdate() > 0;
+        } catch (SQLException e) {
+            if (!UNIQUE_VIOLATION.equals(e.getSQLState())) {
+                throw e;
+            }
+        }
+        // The new owner already has this work queued or done: that job covers it.
+        try (PreparedStatement delete = connection.prepareStatement("DELETE FROM document_jobs WHERE id = ? AND owner_key = ?")) {
+            delete.setString(1, jobId);
+            delete.setString(2, expectedOwnerKey);
+            delete.executeUpdate();
+            return false;
+        }
+    }
+
+    @Override
+    public JobPage page(String afterJobIdOrNull, int limit) {
+        if (limit <= 0) {
+            return new JobPage(List.of(), null);
+        }
+        ensureSchema();
+        List<DocumentJob> found = new ArrayList<>();
+        int rows = 0;
+        String last = null;
+        String after = afterJobIdOrNull == null ? "" : " WHERE id > ?";
+        try (Connection connection = dataSourceInstance.get().getConnection();
+                PreparedStatement ps = connection
+                        .prepareStatement("SELECT " + COLUMNS + " FROM document_jobs" + after + " ORDER BY id LIMIT ?")) {
+            if (afterJobIdOrNull == null) {
+                bind(ps, limit);
+            } else {
+                bind(ps, afterJobIdOrNull, limit);
+            }
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    rows++;
+                    last = rs.getString("id");
+                    addReadable(found, rs);
+                }
+            }
+        } catch (SQLException e) {
+            throw new DocumentJobStoreException("Could not read document jobs", e);
+        }
+        return new JobPage(found, rows < limit ? null : last);
+    }
+
+    @Override
     public List<DocumentJob> findByRoot(String rootRef, int max) {
         if (max <= 0) {
             return List.of();
         }
-        return query("SELECT " + COLUMNS + " FROM document_jobs WHERE root_ref = ? ORDER BY created_at DESC, id DESC LIMIT ?", rootRef, max);
+        return queryReadable("SELECT " + COLUMNS + " FROM document_jobs WHERE root_ref = ? ORDER BY created_at DESC, id DESC LIMIT ?", rootRef, max);
     }
 
     @Override
@@ -448,7 +520,7 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
         // a
         // name is an enum constant, never input.
         String without = excluded.stream().map(stage -> " AND stages NOT LIKE '%" + stage.name() + "%'").collect(Collectors.joining());
-        return query("SELECT " + COLUMNS + " FROM document_jobs WHERE root_ref = ?" + without + " ORDER BY created_at DESC, id DESC LIMIT ?",
+        return queryReadable("SELECT " + COLUMNS + " FROM document_jobs WHERE root_ref = ?" + without + " ORDER BY created_at DESC, id DESC LIMIT ?",
                 rootRef, max);
     }
 
@@ -625,14 +697,37 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
         return found.isEmpty() ? Optional.empty() : Optional.of(found.get(0));
     }
 
+    /** Takes one row into the result. */
+    private interface RowReader {
+        void add(List<DocumentJob> jobs, ResultSet rs) throws SQLException;
+    }
+
+    /** Adds the job, or passes over one this release cannot read. */
+    private static void addReadable(List<DocumentJob> jobs, ResultSet rs) throws SQLException {
+        try {
+            jobs.add(fromRow(rs));
+        } catch (RuntimeException e) {
+            LOGGER.debugf("Document job %s is left out: this release cannot read it (%s)", rs.getString("id"), e.getClass().getSimpleName());
+        }
+    }
+
+    /** As {@link #query}, without the jobs this release cannot read. */
+    private List<DocumentJob> queryReadable(String sql, Object... params) {
+        return query(PostgresDocumentJobStore::addReadable, sql, params);
+    }
+
     private List<DocumentJob> query(String sql, Object... params) {
+        return query((found, rs) -> found.add(fromRow(rs)), sql, params);
+    }
+
+    private List<DocumentJob> query(RowReader reader, String sql, Object... params) {
         ensureSchema();
         try (Connection connection = dataSourceInstance.get().getConnection(); PreparedStatement ps = connection.prepareStatement(sql)) {
             bind(ps, params);
             List<DocumentJob> found = new ArrayList<>();
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
-                    found.add(fromRow(rs));
+                    reader.add(found, rs);
                 }
             }
             return found;

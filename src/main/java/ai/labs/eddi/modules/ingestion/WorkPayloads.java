@@ -157,6 +157,14 @@ final class WorkPayloads {
     }
 
     /**
+     * Whether a stored token carries a compared key: the work was queued as a media
+     * file, under the settings that key stands for.
+     */
+    static boolean hasComparedKey(String stored) {
+        return stored != null && stored.chars().filter(c -> c == SEPARATOR).count() > 2;
+    }
+
+    /**
      * The item's own version token out of a stored one; rows from before the parts
      * were added hold it whole.
      */

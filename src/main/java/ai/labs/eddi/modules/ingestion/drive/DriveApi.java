@@ -84,7 +84,7 @@ final class DriveApi {
 
     /** The file exists but this file can never be read as it is. */
     private static final Set<String> UNREADABLE_REASONS = Set.of("cannotDownloadFile", "fileNotDownloadable",
-            "cannotExportFile");
+            "cannotExportFile", "fileNotExportable");
 
     /** The export exceeds Google's own export limit (10 MB of output). */
     static final String EXPORT_TOO_LARGE = "exportSizeLimitExceeded";
@@ -459,7 +459,9 @@ final class DriveApi {
                     + "API was not called"));
         }
         awaitCooldown();
-        for (int attempt = 0;; attempt++) {
+        boolean renewed = false;
+        int attempt = 0;
+        while (true) {
             pace(units);
             SourceException failure;
             try {
@@ -478,6 +480,13 @@ final class DriveApi {
                 DriveResponse response = transport.get(uri, credential, maxBytes);
                 if (response.tooLarge() || (response.status() >= 200 && response.status() < 300)) {
                     return response;
+                }
+                if (response.status() == 401 && !renewed && context.credentials().rejected(connection, credential)) {
+                    // The stored token was refused before it expired; once more with a new
+                    // one. A second 401 is the account's. It counts as no attempt: those are
+                    // for answers that may pass by waiting.
+                    renewed = true;
+                    continue;
                 }
                 failure = classify(response, clock.get());
             } catch (SourceException e) {
@@ -528,6 +537,7 @@ final class DriveApi {
                 // The sleep overran: no budget is left for another request.
                 throw givingUp(failure, arrived);
             }
+            attempt++;
         }
     }
 

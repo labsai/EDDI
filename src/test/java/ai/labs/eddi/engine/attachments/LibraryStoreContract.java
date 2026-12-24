@@ -46,6 +46,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -455,6 +456,58 @@ public interface LibraryStoreContract {
 
         store().touchAccess(forA);
         assertEquals(forA, refs(store().listByOwner(LIB_KEY, null, false, 0, 10)).get(0), "opened just now");
+    }
+
+    @Test
+    default void aWalkThroughALibrarySeesEveryDocumentOnceWhateverIsOpenedMeanwhile() throws Exception {
+        List<String> all = new ArrayList<>();
+        for (int i = 0; i < 5; i++) {
+            String ref = upload(ORIGIN, "doc " + i).storageRef();
+            promote(ref, "doc-" + i);
+            setLastAccessed(ref, Instant.now().minus(Duration.ofHours(i + 1)));
+            all.add(ref);
+        }
+        store().softRemove(LIB_KEY, all.get(3), Instant.now());
+        String others = upload(LIB_OTHER, "other").storageRef();
+        store().promote(others, LIB_OTHER, new OwnerRef(OwnerScope.USER, LIB_OTHER_KEY, LIB_USER), meta("other"));
+
+        List<String> seen = new ArrayList<>();
+        String last = null;
+        while (true) {
+            List<String> page = refs(store().pageOfLibrary(LIB_KEY, last, 2));
+            if (page.isEmpty()) {
+                break;
+            }
+            seen.addAll(page);
+            last = page.getLast();
+            // The document the access order would bring to the front.
+            for (String ref : all) {
+                if (!seen.contains(ref)) {
+                    store().touchAccess(ref);
+                    break;
+                }
+            }
+        }
+        assertEquals(all.stream().sorted().toList(), seen);
+        assertTrue(store().pageOfLibrary(null, null, 2).isEmpty());
+    }
+
+    @Test
+    default void currentOwnersNamesTheOwnerOfEachExistingRoot() throws Exception {
+        String uploaded = upload(ORIGIN, "uploaded").storageRef();
+        String saved = upload(ORIGIN, "saved").storageRef();
+        promote(saved, "saved");
+        String view = textView(uploaded, "u1", "view", ORIGIN).storageRef();
+        String deleted = upload(ORIGIN, "deleted").storageRef();
+        promote(deleted, "deleted");
+        store().deleteLibraryDocument(LIB_KEY, deleted);
+
+        Map<String, OwnerRef> owners = store().currentOwners(List.of(uploaded, saved, view, deleted, "6aba70011a25f8be7920e1ff"));
+
+        assertEquals(Set.of(uploaded, saved), owners.keySet(), "a view is no root, and what is gone is missing");
+        assertEquals(new OwnerRef(OwnerScope.CONVERSATION, ORIGIN, LIB_USER), owners.get(uploaded));
+        assertEquals(LIB_MINE, owners.get(saved));
+        assertTrue(store().currentOwners(List.of()).isEmpty());
     }
 
     @Test

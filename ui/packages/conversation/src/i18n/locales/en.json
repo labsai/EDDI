@@ -150,6 +150,7 @@
   "conversation.guardrail.actionBlock": "blocked",
   "conversation.guardrail.actionRedact": "redacted",
   "conversation.guardrail.actionReprompt": "re-asked the model",
+  "conversation.guardrail.actionRequireApproval": "sent for approval",
   "conversation.guardrail.actionWarn": "flagged",
   "conversation.stop.finished": "Stop came too late: the reply had already finished on the server, and it counts. Here it is in full.",
   "conversation.stop.stillRunning": "Stop did not reach this turn: it is still running on another server, and what it does still counts. Its reply appears when you reopen the conversation.",

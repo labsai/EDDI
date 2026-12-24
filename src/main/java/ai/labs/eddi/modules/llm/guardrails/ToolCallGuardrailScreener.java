@@ -25,7 +25,8 @@ import java.util.regex.Pattern;
  * author's fix text, never the screened text.</li>
  * <li>{@link Mode#BLOCK_ONLY} screens a call a human has already approved:
  * nothing is rewritten after approval, so any finding that would change or stop
- * the call refuses it.</li>
+ * the call refuses it. {@code require_approval} is the exception: the human it
+ * asks for has decided, so it is only recorded.</li>
  * </ul>
  * Stateless; built per {@link GuardrailService}.
  *
@@ -65,11 +66,11 @@ public final class ToolCallGuardrailScreener {
 
     /** How a text is screened. */
     public enum Mode {
-        /** The live path: block, redact, reprompt and warn as configured. */
+        /** The live path: every action as configured. */
         LIVE,
         /**
-         * After approval: a {@code warn} is recorded, every other finding refuses the
-         * call.
+         * After approval: a {@code warn} or {@code require_approval} is recorded, every
+         * other finding refuses the call.
          */
         BLOCK_ONLY
     }
@@ -83,7 +84,9 @@ public final class ToolCallGuardrailScreener {
         /** The call does not run. */
         BLOCK,
         /** The call does not run, and the model is told what to correct. */
-        REPROMPT
+        REPROMPT,
+        /** The call goes on, but only a human may let it run. */
+        REQUIRE_APPROVAL
     }
 
     /**
@@ -156,8 +159,11 @@ public final class ToolCallGuardrailScreener {
      * that could not decide: {@code failMode} decides between refusing and a
      * {@code warn}.
      */
-    public Result undecided(GuardrailConfig config, String reason, Consumer<GuardrailOutcome> onOutcome) {
-        GuardrailAction action = GuardrailAction.parse(config.getAction());
+    public Result undecided(GuardrailConfig config, String reason, Mode mode, Consumer<GuardrailOutcome> onOutcome) {
+        GuardrailAction action = GuardrailAction.parseToolCall(config.getAction());
+        if (action == GuardrailAction.REQUIRE_APPROVAL && GuardrailService.failsClosed(config, action)) {
+            return requireApproval(config, reason, List.of(), mode, 0, 0.0, true, onOutcome);
+        }
         if (GuardrailService.failsClosed(config, action)) {
             service.emit(onOutcome, new GuardrailOutcome(config.getType(), GuardrailPhase.TOOL_CALL, GuardrailAction.BLOCK, reason, 0));
             return new Result(Decision.BLOCK, null, reason, List.of(), blockMessage(config), 0.0, true);
@@ -189,7 +195,7 @@ public final class ToolCallGuardrailScreener {
         if (guardrail == null) {
             return Result.allow(0.0);
         }
-        GuardrailAction action = GuardrailAction.parse(config.getAction());
+        GuardrailAction action = GuardrailAction.parseToolCall(config.getAction());
         GuardrailService.Evaluation evaluation;
         if (guardrail.callsModel() && budget != null && !budget.tryAcquire()) {
             evaluation = new GuardrailService.Evaluation(null, REASON_MODEL_CAP, 0.0, null);
@@ -202,6 +208,9 @@ public final class ToolCallGuardrailScreener {
         if (evaluation.failed()) {
             cost += evaluation.failureCostUsd();
             String reason = safe(evaluation.failureReason(), GuardrailService.REASON_ERROR);
+            if (action == GuardrailAction.REQUIRE_APPROVAL && GuardrailService.failsClosed(config, action)) {
+                return requireApproval(config, reason, List.of(), mode, repromptsSoFar, cost, true, onOutcome);
+            }
             if (GuardrailService.failsClosed(config, action)) {
                 service.emit(onOutcome,
                         new GuardrailOutcome(config.getType(), GuardrailPhase.TOOL_CALL, GuardrailAction.BLOCK, reason, repromptsSoFar));
@@ -227,6 +236,9 @@ public final class ToolCallGuardrailScreener {
         if (action == GuardrailAction.WARN) {
             service.emit(onOutcome, new GuardrailOutcome(config.getType(), GuardrailPhase.TOOL_CALL, GuardrailAction.WARN, reason, repromptsSoFar));
             return Result.allow(cost);
+        }
+        if (action == GuardrailAction.REQUIRE_APPROVAL) {
+            return requireApproval(config, reason, issues, mode, repromptsSoFar, cost, false, onOutcome);
         }
         if (mode == Mode.BLOCK_ONLY) {
             // Approved: nothing is rewritten after approval, and there is no one to
@@ -256,6 +268,18 @@ public final class ToolCallGuardrailScreener {
                 return new Result(Decision.BLOCK, rewrite, reason, issues, blockMessage(config), cost, false);
             }
         }
+    }
+
+    /**
+     * What a {@code require_approval} finding decides: before the gate, that a
+     * human must; after it, nothing more — a human did.
+     */
+    private Result requireApproval(GuardrailConfig config, String reason, List<String> issues, Mode mode, int repromptsSoFar, double cost,
+                                   boolean undecided, Consumer<GuardrailOutcome> onOutcome) {
+        boolean live = mode == Mode.LIVE;
+        service.emit(onOutcome, new GuardrailOutcome(config.getType(), GuardrailPhase.TOOL_CALL,
+                live ? GuardrailAction.REQUIRE_APPROVAL : GuardrailAction.WARN, reason, repromptsSoFar));
+        return live ? new Result(Decision.REQUIRE_APPROVAL, null, reason, issues, null, cost, undecided) : Result.allow(cost);
     }
 
     /**

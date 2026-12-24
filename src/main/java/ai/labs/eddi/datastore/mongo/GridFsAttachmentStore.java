@@ -2572,6 +2572,26 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
     }
 
     @Override
+    public Map<String, OwnerRef> currentOwners(Collection<String> rootRefs) {
+        Map<String, OwnerRef> owners = new HashMap<>();
+        if (rootRefs.isEmpty()) {
+            return owners;
+        }
+        List<ObjectId> legacy = rootRefs.stream().filter(ObjectId::isValid).map(ObjectId::new).toList();
+        Bson named = Filters.or(Filters.in("metadata." + META_STORAGE_REF, rootRefs), Filters.in("_id", legacy));
+        for (GridFSFile root : primaryReadBucket.find(Filters.and(named, ROOTS_ONLY))) {
+            String ownerKey = meta(root, META_OWNER_KEY);
+            OwnerRef owner = new OwnerRef(OwnerScope.fromStoredOrNull(meta(root, META_OWNER_SCOPE)),
+                    ownerKey != null ? ownerKey : meta(root, META_CONVERSATION_ID), meta(root, META_USER_ID));
+            // Under both of its references: the caller may hold either.
+            owners.put(canonicalRef(root), owner);
+            owners.put(root.getObjectId().toHexString(), owner);
+        }
+        owners.keySet().retainAll(new HashSet<>(rootRefs));
+        return owners;
+    }
+
+    @Override
     public Integer pageCount(String rootRef, String requestingConversationId) throws AttachmentStoreException {
         GridFSFile root = readableRoot(rootRef, requestingConversationId);
         // From the primary, whichever ref was asked: a root ref may have been read from
@@ -2933,6 +2953,23 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
         }
         return entries(Filters.and(filters), Sorts.orderBy(Sorts.descending("metadata." + META_LAST_ACCESSED_AT),
                 Sorts.ascending("metadata." + META_STORAGE_REF)), offset, limit);
+    }
+
+    @Override
+    public List<LibraryEntry> pageOfLibrary(String ownerKey, String afterStorageRefOrNull, int limit) {
+        if (ownerKey == null) {
+            return List.of();
+        }
+        String ref = "metadata." + META_STORAGE_REF;
+        Bson filter = libraryRoots(ownerKey);
+        if (afterStorageRefOrNull != null) {
+            // A file stored before metadata.storageRef existed is named by its _id. Those
+            // sort first (a missing field), among themselves by _id.
+            filter = Filters.and(filter, ObjectId.isValid(afterStorageRefOrNull)
+                    ? Filters.or(Filters.and(Filters.eq(ref, null), Filters.gt("_id", new ObjectId(afterStorageRefOrNull))), Filters.ne(ref, null))
+                    : Filters.gt(ref, afterStorageRefOrNull));
+        }
+        return entries(filter, Sorts.ascending(ref, "_id"), 0, limit);
     }
 
     @Override

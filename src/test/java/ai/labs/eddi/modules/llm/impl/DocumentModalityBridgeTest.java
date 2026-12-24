@@ -42,14 +42,21 @@ import ai.labs.eddi.secrets.SecretAccess;
 import ai.labs.eddi.secrets.SecretResolver;
 import ai.labs.eddi.secrets.VaultHostAllowlist;
 import ai.labs.eddi.secrets.model.SecretMetadata;
+import dev.langchain4j.data.message.AiMessage;
+import dev.langchain4j.data.message.SystemMessage;
+import dev.langchain4j.data.message.TextContent;
+import dev.langchain4j.data.message.UserMessage;
 import dev.langchain4j.exception.HttpException;
 import dev.langchain4j.model.chat.ChatModel;
+import dev.langchain4j.model.chat.request.ChatRequest;
+import dev.langchain4j.model.chat.response.ChatResponse;
 import jakarta.inject.Provider;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
 import java.net.ConnectException;
 import java.net.SocketTimeoutException;
@@ -651,6 +658,84 @@ class DocumentModalityBridgeTest {
         assertEquals(DocumentModalityBridge.key(true, "img1", a), DocumentModalityBridge.key(true, "img1", aSpelled));
         assertTrue(!DocumentModalityBridge.key(true, "img1", a).equals(DocumentModalityBridge.key(true, "img1", b)));
         assertTrue(!DocumentModalityBridge.key(true, "img1", a).equals(DocumentModalityBridge.key(true, "img1", VISION)));
+    }
+
+    @Test
+    @DisplayName("with the built-in prompts the cache key is the one earlier releases wrote")
+    void builtInPromptsKeepTheKey() {
+        assertEquals("description:image:img1:f106609503ae348d", DocumentModalityBridge.key(true, "img1", VISION));
+        assertEquals(DocumentModalityBridge.key(true, "img1", VISION), DocumentModalityBridge.key(true, "img1",
+                prompted(DocumentModalityBridge.DESCRIBE_INSTRUCTIONS, DocumentModalityBridge.DESCRIBE_REQUEST)));
+        assertEquals("description:audio:a1:4f0eceeef228f0f9",
+                DocumentModalityBridge.key(false, "a1", new Bridge.Model("openai", Map.of(), null, null, 0, null)));
+    }
+
+    @Test
+    @DisplayName("a configured prompt is sent, and a figure described under another prompt is described again")
+    void configuredPrompts() throws Exception {
+        var bridge = bridge(gate);
+        for (Bridge.Model model : List.of(VISION, prompted("In German.", null), prompted("In German.", "Now."), prompted("In German.", "Now."))) {
+            part(bridge, memory(OWNER_CONV, OWNER_USER), new Bridge(model, null, 0.25), true).describe(figure("i-1"), LOADER);
+        }
+        assertEquals(3, describeCalls.get(), "the fourth found the third's text");
+        assertEquals("In German.", described.get().instructions());
+
+        ChatModel chat = mock(ChatModel.class);
+        when(chat.chat(any(ChatRequest.class))).thenReturn(ChatResponse.builder().aiMessage(AiMessage.from("ok")).build());
+        ChatModelRegistry registry = mock(ChatModelRegistry.class);
+        when(registry.getOrCreate(any(), any(), any())).thenReturn(chat);
+        DocumentModalityBridge.describeWith(registry, prompted("In German.", "Now."), PNG, "image/png", null).call();
+
+        ArgumentCaptor<ChatRequest> sent = ArgumentCaptor.forClass(ChatRequest.class);
+        verify(chat).chat(sent.capture());
+        assertEquals(SystemMessage.from("In German."), sent.getValue().messages().get(0));
+        assertEquals(TextContent.from("Now."), ((UserMessage) sent.getValue().messages().get(1)).contents().get(0));
+    }
+
+    @Test
+    @DisplayName("a longer configured prompt raises the estimate the turn budget is checked against")
+    void longPromptsAreEstimated() {
+        // 200,000 characters: about 50,000 tokens, $0.05 at $1 per million.
+        var longPrompt = new Bridge(prompted("x".repeat(200_000), null), null, 0.04);
+
+        assertNotNull(part(bridge(gate), memory(OWNER_CONV, OWNER_USER), new Bridge(VISION, null, 0.04), true).describe(figure("i-1"), LOADER)
+                .text());
+        assertNotNull(part(bridge(gate), memory(OWNER_CONV, OWNER_USER), longPrompt, true).describe(figure("i-2"), LOADER).refusal());
+        assertEquals(1, describeCalls.get());
+    }
+
+    private static Bridge.Model prompted(String instructions, String request) {
+        return new Bridge.Model(VISION.type(), VISION.parameters(), 1.0, 1.0, 300, null, instructions, request);
+    }
+
+    @Test
+    @DisplayName("the deployment's transcription model is used where the agent names none, and has its own cached text")
+    void deploymentTranscriptionModel() {
+        var unnamed = new Bridge.Model("openai", Map.of(), null, null, 0, 0.006);
+        var used = new AtomicReference<Bridge.Model>();
+        var model = new AtomicReference<>("whisper-1");
+        DocumentSettings settings = mock(DocumentSettings.class);
+        when(settings.bridgeAudioDefaultModel()).thenAnswer(inv -> model.get());
+        var bridge = new DocumentModalityBridge(store, gate, settings, new SimpleMeterRegistry(), (m, image, mime, access) -> () -> null,
+                (m, audio, mime, access) -> () -> {
+                    used.set(m);
+                    return "Transcript " + transcribeCalls.incrementAndGet();
+                });
+        AudioBlock clip = new AudioBlock(2, 50f, 1, "a-1", "audio/mpeg", CLIP.length, 30.0, "ceo.mp3");
+
+        assertEquals("Transcript 1", transcript(bridge, unnamed, clip));
+        assertEquals(Map.of(), used.get().parameters(), "the built-in default stays unnamed, so its key is unchanged");
+
+        model.set("gpt-4o-transcribe");
+        assertEquals("Transcript 2", transcript(bridge, unnamed, clip));
+        assertEquals("gpt-4o-transcribe", used.get().parameters().get("modelName"));
+
+        assertEquals("Transcript 3", transcript(bridge, WHISPER, clip));
+        assertEquals("whisper-1", used.get().parameters().get("modelName"), "a named model wins");
+    }
+
+    private String transcript(DocumentModalityBridge bridge, Bridge.Model model, AudioBlock clip) {
+        return part(bridge, memory(OWNER_CONV, OWNER_USER), new Bridge(null, model, 1.0), true).transcribe(clip, LOADER).text();
     }
 
     @Test

@@ -135,6 +135,8 @@ public class GoogleDriveSourceConnector implements SourceConnector {
     public static final String HINT_VERSION = "version";
     static final String HINT_PARENT = "parentId";
     static final String HINT_FOLDERS = "folderIds";
+    /** The size the listing gave for a stored file. */
+    static final String HINT_SIZE = "size";
 
     /**
      * A folder chain longer than this is not recorded; retrieval keeps such a
@@ -787,6 +789,12 @@ public class GoogleDriveSourceConnector implements SourceConnector {
             throw e;
         }
         if (response.tooLarge()) {
+            if (item.hints().containsKey(HINT_SIZE)) {
+                // The listing let it through by its size, so the limit was lowered, or the file
+                // grew, since. Without a listed size every listing would queue it again.
+                metadata = new LinkedHashMap<>(metadata);
+                metadata.put(SourceDocument.OVER_LIMIT, true);
+            }
             return skipped(item, context, name, "it is larger than "
                     + (mediaLimitApplies ? "settings.media.maxMediaBytes" : "googleDrive.maxFileBytes")
                     + " (" + maxBytes + " bytes)", metadata);
@@ -1743,8 +1751,14 @@ public class GoogleDriveSourceConnector implements SourceConnector {
             }
             Map<String, String> hints = hints(file, name, folder.child(name), drive.maxFileBytesOrDefault());
             hints.put(HINT_PARENT, folder.id());
+            if (!format.isNative() && file.size() != null) {
+                hints.put(HINT_SIZE, String.valueOf(file.size()));
+            }
             if (format.isMedia()) {
                 hints.put(WorkItem.HINT_MEDIA, MediaModality.IMAGE.id());
+                if (file.size() != null) {
+                    hints.put(WorkItem.HINT_MEDIA_BYTES, String.valueOf(file.size()));
+                }
             }
             if (folder.chain() != null) {
                 hints.put(HINT_FOLDERS, folder.chain());

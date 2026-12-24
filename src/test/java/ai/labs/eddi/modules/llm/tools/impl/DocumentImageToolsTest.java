@@ -228,8 +228,7 @@ class DocumentImageToolsTest {
     @DisplayName("listAttachments offers an extracted figure only what works with it: handing it on, never readDocumentUnit")
     void listedFigureIsNotOfferedToReadDocumentUnit() {
         tools().extractDocumentImages("report.pdf", "u2");
-        var read = new ReadAttachmentTool(store, new AttachmentTextExtractor(50_000), CONV, () -> new WithheldFiles(Set.of(), false),
-                withheld -> ConversationListing.of(CONV, store, withheld, AttachmentContextExtractor.recordedDerived(memory)));
+        var read = new ReadAttachmentTool(store, new AttachmentTextExtractor(50_000), memory, () -> new WithheldFiles(Set.of(), false));
 
         List<String> withHandOn = read.withFileHandOn(() -> true).listAttachments().lines().filter(l -> l.contains(" — image p.")).toList();
         List<String> without = read.withFileHandOn(() -> false).listAttachments().lines().filter(l -> l.contains(" — image p.")).toList();

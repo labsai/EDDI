@@ -131,6 +131,47 @@ class GraphClientTest {
         }
 
         @Test
+        void aRefusedStoredTokenIsReplacedOnce() throws Exception {
+            var stale = new ResolvedCredential("Authorization", "Bearer stale");
+            when(resolver.resolveService(anyString(), any(), any())).thenReturn(stale, new ResolvedCredential("Authorization", "Bearer fresh"));
+            when(resolver.discardRejectedServiceToken("${connection:graph-mail}", stale)).thenReturn(true);
+            answer(response(401, "", Map.of()), ok("{}"));
+
+            client.getJson(call(), "/me");
+
+            assertEquals(List.of("Bearer fresh"), sent(2).get(1).headers().get("Authorization"));
+        }
+
+        @Test
+        void replacingATokenTakesNoRetry() throws Exception {
+            client = client(1, Duration.ofSeconds(60), 3);
+            when(resolver.discardRejectedServiceToken(anyString(), any())).thenReturn(true);
+            answer(response(401, "", Map.of()), response(503, "", Map.of("Retry-After", List.of("1"))), ok("{}"));
+
+            client.getJson(call(), "/me");
+
+            sent(3);
+        }
+
+        @Test
+        void aSecondRefusalIsReportedAndNotTriedAgain() throws Exception {
+            when(resolver.discardRejectedServiceToken(anyString(), any())).thenReturn(true);
+            answer(response(401, "", Map.of()));
+
+            assertEquals(GraphException.Kind.UNAUTHORIZED, assertThrows(GraphException.class, () -> client.getJson(call(), "/me")).kind());
+            sent(2);
+        }
+
+        @Test
+        void aUsersRefusedTokenIsNeverDropped() throws Exception {
+            answer(response(401, "", Map.of()));
+
+            assertThrows(GraphException.class, () -> client.getJson(GraphCall.perUser("graph-onedrive", "user-1", null, "drive.list"), "/me/drive"));
+            sent(1);
+            verify(resolver, never()).discardRejectedServiceToken(anyString(), any());
+        }
+
+        @Test
         void aPerUserCallResolvesAsThePrincipal() throws Exception {
             answer(ok("{}"));
             client.getJson(GraphCall.perUser("graph-onedrive", "user-1", null, "drive.list"), "/me/drive");

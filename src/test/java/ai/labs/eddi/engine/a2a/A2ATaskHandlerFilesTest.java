@@ -193,6 +193,27 @@ class A2ATaskHandlerFilesTest {
     }
 
     @Test
+    @DisplayName("a conversation reached through its context id is marked although its first peer turn is cancelled")
+    void markedAlthoughTheTurnIsCancelled() throws Exception {
+        var own = new SimpleConversationMemorySnapshot();
+        own.setUserId(PEER);
+        own.setAgentId(AGENT);
+        own.setConversationState(ConversationState.READY);
+        stored.put("own1", own);
+        doAnswer(invocation -> {
+            var cancelled = new SimpleConversationMemorySnapshot();
+            cancelled.setConversationState(ConversationState.EXECUTION_INTERRUPTED);
+            invocation.<ConversationResponseHandler>getArgument(8).onComplete(cancelled);
+            return null;
+        }).when(conversationService).say(any(), anyString(), anyString(), any(), any(), any(), any(), anyBoolean(), any());
+
+        A2ATask task = handler(InboundFileMode.INLINE, 5).send(AGENT, withFiles("hello", "own1", null, List.of()));
+
+        assertEquals(TaskState.canceled, task.state());
+        verify(conversationService).markA2aPeer("own1");
+    }
+
+    @Test
     @DisplayName("a mark that cannot be stored refuses the message before any file is stored")
     void unmarkableConversationStoresNoFile() {
         doThrow(new IllegalStateException("store down")).when(conversationService).markA2aPeer(anyString());

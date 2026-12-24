@@ -226,9 +226,11 @@ export function GuardrailNotes({ notices }: { notices: readonly GuardrailNotice[
               ? t("conversation.guardrail.actionRedact")
               : n.action === "reprompt"
                 ? t("conversation.guardrail.actionReprompt")
-                : n.action === "warn"
-                  ? t("conversation.guardrail.actionWarn")
-                  : n.action;
+                : n.action === "require_approval"
+                  ? t("conversation.guardrail.actionRequireApproval")
+                  : n.action === "warn"
+                    ? t("conversation.guardrail.actionWarn")
+                    : n.action;
         return (
           <li key={i} className="message__guardrail" data-testid="guardrail-notice">
             <ShieldAlert size="1em" aria-hidden="true" />

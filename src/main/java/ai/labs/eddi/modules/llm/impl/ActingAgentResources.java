@@ -6,11 +6,13 @@ package ai.labs.eddi.modules.llm.impl;
 
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
+import ai.labs.eddi.configs.mcpcalls.model.McpCallsConfiguration;
 import ai.labs.eddi.configs.workflows.IWorkflowStore;
 import ai.labs.eddi.configs.workflows.model.WorkflowConfiguration;
 import ai.labs.eddi.engine.hitl.tools.SelfUngatingGuard.Protection;
 import ai.labs.eddi.engine.hitl.tools.SelfUngatingGuard.StoredGateLookup;
 import ai.labs.eddi.engine.hitl.tools.SelfUngatingGuard.StoredLlmLookup;
+import ai.labs.eddi.engine.hitl.tools.SelfUngatingGuard.StoredMcpLookup;
 import ai.labs.eddi.engine.runtime.client.configuration.IResourceClientLibrary;
 import ai.labs.eddi.modules.llm.model.LlmConfiguration;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -48,6 +50,7 @@ final class ActingAgentResources {
     private static final Logger LOGGER = Logger.getLogger(ActingAgentResources.class);
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final String LLM_URI_PREFIX = "eddi://ai.labs.llm/llmstore/llms/";
+    private static final String MCP_URI_PREFIX = "eddi://ai.labs.mcpcalls/mcpcallsstore/mcpcalls/";
 
     /**
      * The id at the end of an {@code eddi://…/{id}?version=n} URI, in either shape
@@ -71,7 +74,8 @@ final class ActingAgentResources {
      * @param resourceClientLibrary
      *            reads the stored LLM configuration an LLM-store write targets, so
      *            the guard can refuse one that drops a stored task gate by
-     *            omission; nullable
+     *            omission; also reads the stored MCP configuration a patch targets;
+     *            nullable
      */
     static Protection resolve(IAgentStore agentStore, IWorkflowStore workflowStore, IResourceClientLibrary resourceClientLibrary,
                               String agentId, Integer agentVersion) {
@@ -87,7 +91,13 @@ final class ActingAgentResources {
             return MAPPER.valueToTree(
                     resourceClientLibrary.getResource(URI.create(LLM_URI_PREFIX + llmId + "?version=" + version), LlmConfiguration.class));
         };
-        return resolve(agentStore, workflowStore, agentId, agentVersion, storedGatesLookup, storedLlms);
+        StoredMcpLookup storedMcps = resourceClientLibrary == null
+                ? null
+                : (mcpCallsId, version) -> MAPPER.valueToTree(
+                        resourceClientLibrary.getResource(URI.create(MCP_URI_PREFIX + mcpCallsId + "?version=" + version),
+                                McpCallsConfiguration.class));
+        Protection p = resolve(agentStore, workflowStore, agentId, agentVersion, storedGatesLookup, storedLlms);
+        return new Protection(p.actingAgentId(), p.ownResourceIds(), p.resourcesUnresolved(), p.storedGates(), p.storedLlms(), storedMcps);
     }
 
     private static Protection resolve(IAgentStore agentStore, IWorkflowStore workflowStore, String agentId, Integer agentVersion,

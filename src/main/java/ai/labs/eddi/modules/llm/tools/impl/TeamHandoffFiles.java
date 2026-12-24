@@ -19,6 +19,7 @@ import ai.labs.eddi.engine.documents.library.audit.DocumentLibraryAudit.Surface;
 import ai.labs.eddi.engine.documents.library.team.TeamSpace;
 import ai.labs.eddi.engine.hitl.tools.MandatoryApprovalAttribution;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
+import ai.labs.eddi.engine.memory.AttachmentListings;
 import ai.labs.eddi.engine.memory.AttachmentContextExtractor.WithheldFiles;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.runtime.internal.handoff.HandoffRequest;
@@ -248,8 +249,7 @@ public final class TeamHandoffFiles {
             // The root of a refused view is unknown, so no file is known to be clear of it.
             return new Prepared(List.of(), Map.of(), WITHHELD_UNKNOWN);
         }
-        ConversationListing listing = ConversationListing.of(memory.getConversationId(), store, withheld.refs(),
-                AttachmentContextExtractor.recordedDerived(memory));
+        ConversationListing listing = AttachmentListings.current(memory, store, withheld.refs());
         Map<String, ConversationListing.Entry> roots = new LinkedHashMap<>();
         Map<String, String> notFound = new LinkedHashMap<>();
         for (String name : distinct) {

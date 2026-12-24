@@ -187,7 +187,7 @@ When `enableWorkflowRag` is `true`, the system retrieves from every KB the workf
 
 Zero-infrastructure RAG: execute a named httpCall and inject its response as `## Search Results:` context. The user's input is available as `{userInput}` in httpCall templates. No vector store and no workflow RAG step needed. Both httpCall RAG and vector RAG can be active simultaneously.
 
-> This calls an **external** search API. It cannot be pointed at an EDDI knowledge base: `/ragstore/rags/` exposes configuration and ingestion only, with no retrieval endpoint — see [REST API](#rest-api).
+> This calls an **external** search API. It cannot be pointed at an EDDI knowledge base: the one retrieval endpoint under `/ragstore/rags/` is a test tool for editors — see [REST API](#rest-api).
 
 #### Context Injection
 
@@ -211,9 +211,9 @@ Retrieved vector-RAG context (Options 1 and 2) is **always** appended to the LLM
 | `GET` | `/ragstore/rags/{id}/currentversion` | Current version number |
 | `POST` | `/ragstore/rags/{id}/currentversion` | `303` redirect to the latest version |
 
-> **There is no retrieval endpoint.** `/ragstore/rags/` covers configuration and ingestion only —
-> there is no `/query`, `/search` or `/retrieve`, and requests to those return `404`. Retrieval is
-> reachable only from inside a conversation, through the LLM task. That also means `httpCallRag`
+> **There is no retrieval endpoint for applications.** Agents retrieve from inside a conversation, through
+> the LLM task. `POST /ragstore/rags/{id}/search` runs the same retrieval for an editor who tests a
+> knowledge base: it needs EDIT on it and costs an embedding call. That also means `httpCallRag`
 > cannot be used as a workaround to search an EDDI knowledge base; it needs an external search API.
 
 ### Document Ingestion
@@ -1963,7 +1963,7 @@ running.
 | A folder of the drive cannot be listed (`5xx` after the retries) | The rest of the drive is read; the run is partial |
 | A root that lists **nothing** | Access is checked again — `drives.get` for the drive, `files.get` for a folder — then the root is listed again, and if that is empty too, access is checked once more. A service account removed from the drive, or a folder moved out of it or into the trash, lists nothing rather than failing; believed, two such runs would empty the knowledge base. Access gone fails the run; files the second listing finds are read; a drive that really is empty is reconciled |
 | A subfolder that lists **nothing** | The same, with `files.get`: the folder must still be in the drive, listable and not trashed, before and after its second listing. If it is not, the run is partial and deletes nothing |
-| A listed file's download or export answers `403` (`insufficientPermissions`, …), `401` or `404` | A failure to read that one file, not a listing failure: the run goes on, the file keeps its chunks (it is recorded as unreachable, not missed), and a complete listing still reconciles other files that are gone. The exception is `403` with reason `cannotDownloadFile` or `cannotExportFile`: that is a permanent property of the file (the owner disabled downloading or the type cannot be exported), not an authorization failure, so the file is not marked unreachable and repeated complete runs remove its chunks once `tombstoneAfterMissedRuns` is reached Drive answers `404` both for a file deleted since the listing and for one the account can no longer read, so a deleted file goes once a later listing no longer returns it |
+| A listed file's download or export answers `403` (`insufficientPermissions`, …), `401` or `404` | A failure to read that one file, not a listing failure: the run goes on, the file keeps its chunks (it is recorded as unreachable, not missed), and a complete listing still reconciles other files that are gone. The exception is `403` with reason `cannotDownloadFile`, `fileNotDownloadable`, `cannotExportFile` or `fileNotExportable`: that is a permanent property of the file (the owner disabled downloading or the type cannot be exported), not an authorization failure, so the file is not marked unreachable and repeated complete runs remove its chunks once `tombstoneAfterMissedRuns` is reached Drive answers `404` both for a file deleted since the listing and for one the account can no longer read, so a deleted file goes once a later listing no longer returns it |
 | The connection refuses the request (missing, `PER_USER`, target off its `baseUrlAllowlist`, revoked key) | Nothing is sent to Google. The run fails naming the connection and the rule |
 
 Before every run the drive and each configured folder are checked (`drives.get`, `files.get`), so a
@@ -2285,7 +2285,7 @@ Avoid it by letting running ingestions finish before the erasure.
 | `POST` | `/ragstore/rags/{id}/sources/{sourceId}/preview?version=N` | EDIT | Crawl and report what would change, embedding nothing. Capped at 2 minutes and a small page count, and at three previews per instance — the rest get 429 with `Retry-After`. A `googleDrive` preview downloads nothing and returns a listing summary (files by format, bytes, skips) as its `message` |
 | `POST` | `/ragstore/rags/{id}/sources/{sourceId}/reset-cursor?version=N` | EDIT | Forget the source's change cursors, so its next run lists it in full (200, or 409 while a run is in flight). For a change feed suspected of having missed something; embeds nothing by itself |
 | `GET` | `/ragstore/rags/{id}/sources/{sourceId}/drive/folders?version=N&parentId=root&pageToken=` | EDIT | A `googleDrive` source's folder picker: one level of folders of its Shared Drive, at most 200 a page, through its own connection — never a file (see [Scoping by folder](#scoping-by-folder)) |
-| `GET` | `/ragstore/rags/{id}/sources/{sourceId}/runs?version=N&limit=20` | VIEW | Run history with counters, cost and errors — including the run in flight, whose counters move while it works |
+| `GET` | `/ragstore/rags/{id}/sources/{sourceId}/runs?version=N&limit=20` | VIEW | Run history with counters, cost and errors — including the run in flight, whose counters move while it works. A run whose time ended with documents still queued says `TIME_LIMIT`; a continuation is scheduled to finish them, and if that fails (a warning in the log) they wait for the source's next run |
 | `GET` | `/ragstore/rags/{id}/sources/{sourceId}/work?version=N` | VIEW | The source's [work table](#the-work-table) by state: `queued`, `deferred`, `inFlight`, `done`, `failed`, and `nextAttemptAt` — when the next deferred document is due |
 | `POST` | `/ragstore/rags/{id}/sources/{sourceId}/retry-failed?version=N` | EDIT | Queue the documents that failed `eddi.rag.ingestion.work.max-attempts` times again (answers `{requeued}`) and wake the drain |
 | `GET` | `/ragstore/rags/{id}/sources/{sourceId}/schedule?version=N` | VIEW | The source's schedule: next and last fire, failure count, the scheduler's disable reason, and the recent fires with their errors |
@@ -2813,7 +2813,9 @@ metadata — never the image. An upload source does keep the uploaded file itsel
 (EXIF and GPS included), until the file is deleted or its source is removed; turning media off does
 not delete it. When an upload is replaced by an image over `maxMediaBytes`, the new one is skipped
 and the entries of the earlier picture are removed; the same happens to an uploaded image that is
-unchanged but now over a lowered limit. Storing an image, or sending one to a provider, takes the
+unchanged but now over a lowered limit. An image that was queued while media was on, and skipped by a
+later run because media had been switched off or the limit lowered, is found again once the setting is
+back: the source is listed in full once. Storing an image, or sending one to a provider, takes the
 permission of the knowledge base's **current** version as well as of the version an upload or a run
 names, under the smaller `maxMediaBytes` of the two; when the current version cannot be read, no
 image is admitted or sent. A Drive image is read into memory and not kept. The decoding uses only

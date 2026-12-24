@@ -144,7 +144,10 @@ client authentication: the signature is the proof. The resulting access token go
 through the same grant cache and single-flight as `client_credentials` — minted on
 first use, sealed in the vault, served until shortly before it expires, then minted
 again — so httpcalls, MCP, A2A, ingestion and the mail transports gain it without
-change. A rejected assertion (`invalid_grant`, e.g. a revoked key or a skewed clock)
+change. When Google Drive or Microsoft Graph refuses a stored token earlier (`401`), it is
+dropped and the call is tried once with a new one, unless the token is less than a minute
+old. Every other caller (httpcalls, MCP, A2A, the IMAP and SMTP logins, channels) reports the
+refusal and keeps the token until it expires. A rejected assertion (`invalid_grant`, e.g. a revoked key or a skewed clock)
 marks the grant `REFRESH_FAILED`, and the next call simply mints again.
 
 `OAUTH2_JWT_BEARER` is `SERVICE`-bound only. Without domain-wide delegation the
@@ -1076,7 +1079,7 @@ Failure semantics distinguish two cases that a naive implementation conflates:
 
 | Provider says | EDDI does |
 | --- | --- |
-| `invalid_grant` / `invalid_client` / `unauthorized_client` | Marks the grant `REFRESH_FAILED`. The user must reconnect. |
+| `invalid_grant` / `invalid_client` / `unauthorized_client` | Marks the grant `REFRESH_FAILED`. The user must reconnect. A service account has no user: the error names its client id and its secret or key, and the next use tries again. |
 | Timeout, 5xx, rate limit, connection refused | **Nothing.** The grant stays usable and the next request retries. |
 
 Conflating them logs every user of a connection out during a five-minute provider

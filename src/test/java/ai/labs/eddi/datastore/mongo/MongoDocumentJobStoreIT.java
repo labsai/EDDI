@@ -6,6 +6,8 @@ package ai.labs.eddi.datastore.mongo;
 
 import ai.labs.eddi.engine.documents.job.DocumentJobStoreContract;
 import ai.labs.eddi.engine.documents.job.IDocumentJobStore;
+import com.mongodb.client.model.Filters;
+import com.mongodb.client.model.Updates;
 import org.bson.Document;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -48,5 +50,28 @@ class MongoDocumentJobStoreIT extends MongoTestBase implements DocumentJobStoreC
                 names.toString());
         Document key = indexes.stream().filter(index -> "idx_document_jobs_key".equals(index.getString("name"))).findFirst().orElseThrow();
         assertEquals(Boolean.TRUE, key.getBoolean("unique"));
+    }
+
+    @Test
+    @DisplayName("a job this release cannot read is passed over by a page, which still leads to the next one")
+    void pagesOverUnreadableJobs() throws Exception {
+        DocumentJobStoreContract.pagesOverUnreadableJobs(store, "ownerScope", MongoDocumentJobStoreIT::writeRaw);
+    }
+
+    @Test
+    @DisplayName("a sweep passes over jobs this release cannot read and leaves them as they are")
+    void sweepsPastUnreadableJobs() throws Exception {
+        DocumentJobStoreContract.sweepsPastUnreadableJobs(store, "ownerScope", MongoDocumentJobStoreIT::writeRaw);
+    }
+
+    @Test
+    @DisplayName("the cleanup of a deleted root leaves the jobs this release cannot read")
+    void deletesOnlyReadableJobs() throws Exception {
+        DocumentJobStoreContract.deletesOnlyReadableJobs(store, "ownerScope", MongoDocumentJobStoreIT::writeRaw);
+    }
+
+    private static void writeRaw(String id, String field, String value) {
+        assertEquals(1, getDatabase().getCollection(MongoDocumentJobStore.COLLECTION).updateOne(Filters.eq("_id", id), Updates.set(field, value))
+                .getModifiedCount());
     }
 }

@@ -8,6 +8,7 @@ import ai.labs.eddi.configs.properties.IUserMemoryStore;
 import ai.labs.eddi.configs.properties.UserMemoryWriteRules;
 import ai.labs.eddi.configs.properties.model.Property.Visibility;
 import ai.labs.eddi.configs.properties.model.UserMemoryEntry;
+import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.LibraryEntry;
 import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.documents.EffectiveDocumentsConfig;
@@ -26,6 +27,7 @@ import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -74,6 +76,8 @@ public class DocumentCardWriter {
 
     /** Longest card value, as JSON. */
     public static final int MAX_VALUE_CHARS = 1_000;
+
+    private static final int LIBRARY_PAGE = 100;
 
     /** Hex characters of the card id. */
     static final int CARD_ID_HEX_CHARS = 16;
@@ -338,12 +342,12 @@ public class DocumentCardWriter {
     }
 
     /**
-     * {@link #recall(IUserMemoryStore, String, String, boolean, boolean, int)} for
-     * an untainted conversation: no tainted card.
+     * {@link #recall(IUserMemoryStore, IAttachmentStore, String, String, boolean, boolean, int)}
+     * for an untainted conversation: no tainted card.
      */
     public static List<Map<String, Object>> recall(IUserMemoryStore store, String userId, String agentId, boolean verifyingReader, int max)
             throws Exception {
-        return recall(store, userId, agentId, verifyingReader, false, max);
+        return recall(store, null, userId, agentId, verifyingReader, false, max);
     }
 
     /**
@@ -355,13 +359,22 @@ public class DocumentCardWriter {
      * same rule the stores apply to a recall of memories). Each card is reduced to
      * {@link #VALUE_FIELDS}, strings and numbers only, so whatever a store holds,
      * only card metadata reaches a template.
+     * <p>
+     * The card of a removed document is hidden. An untainted one does not outlast
+     * the removal for long; a tainted one stays until the document is deleted
+     * ({@code DocumentReconciler}), so a tainted card is recalled only when
+     * {@code library} says its document is there and not removed.
      *
+     * @param library
+     *            the store of the library's documents, read only when a tainted
+     *            card would be recalled; with {@code null}, or when it cannot be
+     *            read, no tainted card is
      * @param includeTainted
      *            whether the conversation is tainted itself, and so may read
      *            tainted cards
      */
-    public static List<Map<String, Object>> recall(IUserMemoryStore store, String userId, String agentId, boolean verifyingReader,
-                                                   boolean includeTainted, int max)
+    public static List<Map<String, Object>> recall(IUserMemoryStore store, IAttachmentStore library, String userId, String agentId,
+                                                   boolean verifyingReader, boolean includeTainted, int max)
             throws Exception {
         if (store == null || userId == null || max <= 0) {
             return List.of();
@@ -370,9 +383,16 @@ public class DocumentCardWriter {
         cards.removeIf(card -> !visibleTo(card, agentId, verifyingReader) || (!includeTainted && card.isTainted()));
         cards.sort(Comparator.comparing(UserMemoryEntry::updatedAt, Comparator.nullsLast(Comparator.<Instant>reverseOrder())));
         List<Map<String, Object>> recalled = new ArrayList<>();
+        Map<String, Boolean> removed = null;
         for (UserMemoryEntry card : cards) {
             if (recalled.size() >= max) {
                 break;
+            }
+            if (card.isTainted()) {
+                removed = removed != null ? removed : removedOrNone(library, userId);
+                if (!Boolean.FALSE.equals(removed.get(card.key()))) {
+                    continue;
+                }
             }
             Map<String, Object> value = metadataOf(card.value());
             if (value != null) {
@@ -380,6 +400,35 @@ public class DocumentCardWriter {
             }
         }
         return recalled;
+    }
+
+    /** {@link #removedByCardKey}; empty when the library cannot be read. */
+    private static Map<String, Boolean> removedOrNone(IAttachmentStore library, String userId) {
+        String ownerKey = LibraryIdentity.ownerKeyOf(userId);
+        if (library == null || ownerKey == null) {
+            return Map.of();
+        }
+        try {
+            return removedByCardKey(library, ownerKey);
+        } catch (RuntimeException e) {
+            LOGGER.warnf("Leaving out the mail-tainted memory cards of user '%s': the library could not be read (%s)", sanitize(userId),
+                    e.getClass().getSimpleName());
+            return Map.of();
+        }
+    }
+
+    /** The card keys of a library's documents, and whether each is removed. */
+    public static Map<String, Boolean> removedByCardKey(IAttachmentStore library, String ownerKey) {
+        Map<String, Boolean> keys = new HashMap<>();
+        String last = null;
+        while (true) {
+            List<LibraryEntry> page = library.pageOfLibrary(ownerKey, last, LIBRARY_PAGE);
+            if (page.isEmpty()) {
+                return keys;
+            }
+            page.forEach(entry -> keys.put(cardKey(ownerKey, entry.storageRef()), entry.removed()));
+            last = page.getLast().storageRef();
+        }
     }
 
     private static boolean visibleTo(UserMemoryEntry card, String agentId, boolean verifyingReader) {

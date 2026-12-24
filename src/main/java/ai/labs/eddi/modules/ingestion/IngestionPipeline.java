@@ -2903,6 +2903,15 @@ public class IngestionPipeline {
                         + "reaper", LogSanitizer.sanitize(runId));
             }
         }
+        // Only work that was due: a document waiting out a backoff was not cut off by
+        // the deadline.
+        try {
+            collector.drainTimedOut = !clock.get().isBefore(collector.deadline)
+                    && stateStore.workCounts(sourceKey, clock.get()).queued() > 0;
+        } catch (RuntimeException e) {
+            // Only the run's stop reason depends on it.
+            LOGGER.warnf(e, "Could not count what run %s left queued", LogSanitizer.sanitize(runId));
+        }
     }
 
     /**
@@ -2975,6 +2984,10 @@ public class IngestionPipeline {
             return;
         }
         collector.workOutcome = WorkOutcome.RELEASE;
+        collector.relistIfRemovalFails = false;
+        collector.queuedForMedia = WorkPayloads.hasComparedKey(claim.versionToken());
+        collector.mediaSettingsChanged = collector.queuedForMedia
+                && !claim.versionToken().equals(collector.queueToken(item));
         try {
             collector.process(item, connector, context);
         } catch (IngestionStateStoreException e) {
@@ -3005,6 +3018,12 @@ public class IngestionPipeline {
             case DEFER -> stateStore.deferWork(sourceKey, claim.documentId(), runId, claim.workVersion(),
                     outcome.notBefore() != null ? outcome.notBefore() : now);
             case RELEASE -> stateStore.deferWork(sourceKey, claim.documentId(), runId, claim.workVersion(), now);
+            case FORGET -> {
+                // Released first: only work this run does not hold can be withdrawn. Should
+                // the withdrawal fail, the document stays queued and is looked at again.
+                stateStore.deferWork(sourceKey, claim.documentId(), runId, claim.workVersion(), now);
+                stateStore.cancelWork(sourceKey, claim.documentId(), runId);
+            }
             case RETRY -> {
                 int attempts = Math.max(1, maxWorkAttempts);
                 // A deletion is never given up: its document stays retrievable until the store
@@ -3051,6 +3070,11 @@ public class IngestionPipeline {
         }
         if (collector.providerRefused != null || collector.interrupted) {
             return new SourceRun(WebCrawler.StopReason.CANCELLED, listing.coverage(), listing.coveredWholeSource(),
+                    listing.incompleteReason(), listing.summary(), listing.scopeSignature());
+        }
+        if (collector.drainTimedOut && listing.stopReason() == WebCrawler.StopReason.COMPLETED) {
+            // Everything was listed, but queued documents are left for a continuation.
+            return new SourceRun(WebCrawler.StopReason.TIME_LIMIT, listing.coverage(), listing.coveredWholeSource(),
                     listing.incompleteReason(), listing.summary(), listing.scopeSignature());
         }
         return listing;
@@ -3231,11 +3255,17 @@ public class IngestionPipeline {
             /** A real failure: one attempt, then a backoff. */
             RETRY,
             /** Nothing learned: due again now, attempts unchanged. */
-            RELEASE
+            RELEASE,
+            /**
+             * Queued under settings that no longer hold: the work goes, with the version it
+             * was queued under, so a listing under those settings queues it again.
+             */
+            FORGET
         }
 
         static final WorkOutcome DONE_OUTCOME = new WorkOutcome(Kind.DONE, null, null);
         static final WorkOutcome RELEASE = new WorkOutcome(Kind.RELEASE, null, null);
+        static final WorkOutcome FORGET = new WorkOutcome(Kind.FORGET, null, null);
 
         static WorkOutcome pricedOut(long costMicros) {
             return new WorkOutcome(Kind.PRICED_OUT, null, Long.toString(costMicros));
@@ -3923,6 +3953,23 @@ public class IngestionPipeline {
         private boolean draining;
         /** What processing the current claimed row concluded. */
         private WorkOutcome workOutcome = WorkOutcome.RELEASE;
+        /**
+         * Whether the queued work being processed was queued as a media file to index.
+         */
+        private boolean queuedForMedia;
+        /**
+         * Whether the source must list in full should the removal of the current
+         * claimed row's vectors fail: the deletion queued in its place brings nothing
+         * back.
+         */
+        private boolean relistIfRemovalFails;
+        /**
+         * Whether that work would be queued under another version now: a media setting
+         * changed since.
+         */
+        private boolean mediaSettingsChanged;
+        /** The drain reached the run's deadline with documents still due. */
+        private boolean drainTimedOut;
         /** Documents discovery queued in the work table this run. */
         private int queued;
         /**
@@ -4918,7 +4965,16 @@ public class IngestionPipeline {
             switch (document.content()) {
                 case Content.HtmlPage page -> onPage(document, page);
                 case Content.FileBytes file -> onFile(document, file);
-                case Content.Text text -> onText(document, text);
+                case Content.Text text -> {
+                    boolean forget = document.overLimit() && (queuedForMedia || !item.hints().containsKey(WorkItem.HINT_MEDIA));
+                    relistIfRemovalFails = forget;
+                    onText(document, text);
+                    if (forget) {
+                        // Over a limit lowered since it was queued. An image queued only to have
+                        // its vectors removed is done instead.
+                        forgetWork();
+                    }
+                }
             }
         }
 
@@ -5627,6 +5683,12 @@ public class IngestionPipeline {
          * be removed: the queued deletion takes its place, or it is tried again.
          */
         private WorkOutcome afterFailedRemoval(String documentId, MediaModality withheld, RuntimeException failure) {
+            // Owed before the deletion is queued: a process that stops in between lists
+            // once too often, not never. A run that cannot owe it no longer owns the
+            // source, and leaves the work as it is.
+            if (draining && relistIfRemovalFails && !oweListing()) {
+                return WorkOutcome.RELEASE;
+            }
             return queueRemoval(documentId, withheld) ? WorkOutcome.RELEASE : WorkOutcome.retry(describe(failure));
         }
 
@@ -7180,8 +7242,17 @@ public class IngestionPipeline {
                 LOGGER.infof("Media '%s' of source '%s' was skipped: it is larger than settings.media.maxMediaBytes "
                         + "(%d bytes)", LogSanitizer.sanitize(document.displayName()),
                         LogSanitizer.sanitize(source.getName()), maxBytes);
+                boolean lowered = mediaSettingsChanged
+                        || file.bytes().length <= source.settings().mediaOrDefault().maxMediaBytesOrDefault();
+                relistIfRemovalFails = queuedForMedia && lowered;
                 // The picture indexed before is not this file any more: it leaves search.
                 withdrawMedia(document.documentId(), document.displayName(), null);
+                if (lowered) {
+                    // The limit was lowered, here or in the current version of the knowledge base,
+                    // after the image was queued. A listing under this limit leaves it out; under a
+                    // raised one it queues it again.
+                    forgetMediaWork();
+                }
                 return;
             }
             List<MediaSegment> parts;
@@ -7245,7 +7316,30 @@ public class IngestionPipeline {
             LOGGER.infof("Media '%s' of source '%s' was skipped: settings.media does not read %s",
                     LogSanitizer.sanitize(document.displayName()), LogSanitizer.sanitize(source.getName()),
                     modality.id());
+            relistIfRemovalFails = queuedForMedia;
             withdrawMedia(document.documentId(), document.displayName(), modality);
+            forgetMediaWork();
+        }
+
+        /**
+         * An image queued while its settings allowed it, and drained after they no
+         * longer did (a continuation lists nothing, so nothing replaced the work).
+         * Settled as done it would keep the version it was queued under, and once the
+         * settings allow it again the listing would find that version done and never
+         * index the image. So the work is forgotten, and the source lists in full: its
+         * change feed does not name an image that has not changed.
+         */
+        private void forgetMediaWork() {
+            if (queuedForMedia) {
+                forgetWork();
+            }
+        }
+
+        /** See {@link #forgetMediaWork}; for a document of any kind. */
+        private void forgetWork() {
+            if (draining && workOutcome == WorkOutcome.DONE_OUTCOME) {
+                workOutcome = oweListing() ? WorkOutcome.FORGET : WorkOutcome.RELEASE;
+            }
         }
 
         /**

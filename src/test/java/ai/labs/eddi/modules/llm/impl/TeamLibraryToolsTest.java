@@ -404,7 +404,7 @@ class TeamLibraryToolsTest {
         }
 
         @Test
-        @DisplayName("the approval is bound to the file it showed: an upload during the pause that changes what '1' means is refused")
+        @DisplayName("the approval is bound to the file it showed: a change during the pause of what '1' means is refused")
         void anotherFileUnderTheSameArgumentIsRefused() {
             LibraryToolsProvider provider = provider();
             ToolAssemblyContext ctx = new ToolAssemblyContext(memory, teamTask(), null, null, "alice", AGENT, null);
@@ -456,9 +456,12 @@ class TeamLibraryToolsTest {
         }
 
         /**
-         * An upload that sorts first: a file the user never confirmed is now number 1.
+         * A file the user never confirmed is now number 1. An upload alone does not do
+         * that, because the numbers of a conversation are kept; the kept numbering is
+         * dropped here, so that the pin has to hold by itself.
          */
         private void swapListing() {
+            memory.getCurrentStep().removeData(MemoryKeys.ATTACHMENTS_NUMBERING.key());
             store.put(OTHER_FILE, "accounts.pdf", "application/pdf", 900, CONV);
         }
 

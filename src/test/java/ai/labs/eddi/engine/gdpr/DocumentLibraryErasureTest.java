@@ -25,7 +25,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -134,8 +134,8 @@ class DocumentLibraryErasureTest {
     void export() {
         LibraryEntry kept = entry("ref-6aba70011a25f8be7920e1d1", "kept", "agent-6aba70011a25f8be", null);
         LibraryEntry removed = entry("ref-6aba70011a25f8be7920e1d2", "removed", null, Instant.parse("2026-12-10T00:00:00Z"));
-        when(store.listByOwner(eq(OWNER_KEY), isNull(), eq(true), eq(0), anyInt())).thenReturn(List.of(kept, removed));
-        when(store.listByOwner(eq(OWNER_KEY), isNull(), eq(true), eq(2), anyInt())).thenReturn(List.of());
+        when(store.pageOfLibrary(eq(OWNER_KEY), isNull(), anyInt())).thenReturn(List.of(kept, removed));
+        when(store.pageOfLibrary(eq(OWNER_KEY), eq(removed.storageRef()), anyInt())).thenReturn(List.of());
         when(store.libraryViews(OWNER_KEY, kept.storageRef())).thenReturn(List.of(new ViewSummary("TEXT_PART", 4, 900)));
         when(store.libraryViews(OWNER_KEY, removed.storageRef())).thenReturn(List.of());
 
@@ -160,8 +160,9 @@ class DocumentLibraryErasureTest {
     @Test
     @DisplayName("export is capped and says so")
     void exportIsCapped() {
-        when(store.listByOwner(eq(OWNER_KEY), isNull(), anyBoolean(), anyInt(), anyInt())).thenAnswer(inv -> {
-            int offset = inv.getArgument(3);
+        when(store.pageOfLibrary(eq(OWNER_KEY), any(), anyInt())).thenAnswer(inv -> {
+            String after = inv.getArgument(1);
+            int offset = after == null ? 0 : Integer.parseInt(after.substring("ref-".length())) + 1;
             List<LibraryEntry> page = new ArrayList<>();
             for (int i = 0; i < 100; i++) {
                 page.add(entry("ref-" + (offset + i), "doc-" + (offset + i), null, null));
@@ -180,7 +181,7 @@ class DocumentLibraryErasureTest {
     @Test
     @DisplayName("an empty library exports nothing")
     void emptyLibraryExportsNothing() {
-        when(store.listByOwner(eq(OWNER_KEY), isNull(), eq(true), anyInt(), anyInt())).thenReturn(List.of());
+        when(store.pageOfLibrary(eq(OWNER_KEY), any(), anyInt())).thenReturn(List.of());
         assertNull(documents.export(USER));
     }
 }

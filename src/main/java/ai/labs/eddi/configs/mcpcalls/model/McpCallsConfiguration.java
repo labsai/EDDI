@@ -92,6 +92,19 @@ public class McpCallsConfiguration {
     private Boolean exposeResources = false;
 
     /**
+     * Whether this server's own {@code readOnlyHint} may be used to address its
+     * tools in approval patterns. When true, a tool the server marks read-only also
+     * answers to {@code mcp.readonly:<name>}, so {@code "requireApproval":
+     * ["mcp:*"], "exempt": ["mcp.readonly:*"]} asks a human for the writes only.
+     * <p>
+     * Off by default, and a decision about the <em>server</em>: the hint is a claim
+     * nobody checks, so a server that is not trusted could mark a destructive tool
+     * read-only and walk past the gate. Off, or for a tool without the hint, there
+     * is no such address and the call stays gated.
+     */
+    private Boolean trustToolHints = false;
+
+    /**
      * Transport tokens this engine actually implements. Anything else used to be
      * accepted, propagated, logged, and then silently served over StreamableHTTP
      * (finding I3) — it is now rejected instead of ignored.
@@ -159,6 +172,14 @@ public class McpCallsConfiguration {
     }
 
     // --- Getters and Setters ---
+
+    public Boolean getTrustToolHints() {
+        return trustToolHints;
+    }
+
+    public void setTrustToolHints(Boolean trustToolHints) {
+        this.trustToolHints = trustToolHints;
+    }
 
     public Boolean getExposeResources() {
         return exposeResources;

@@ -85,6 +85,9 @@ class IngestionWorkTableTest {
     /** Documents the provider refuses with a throttle, by id. */
     private Predicate<String> throttles = id -> false;
     private final List<String> embedded = new ArrayList<>();
+    /** Runs after each embedding call; a test moves the clock with it. */
+    private Runnable afterEmbedding = () -> {
+    };
     private int maxAttempts = 5;
 
     @BeforeEach
@@ -110,6 +113,7 @@ class IngestionWorkTableTest {
                 throw new ProviderThrottledException("gemini", Duration.ofMinutes(10), false, null, null);
             }
             embedded.add(documentId);
+            afterEmbedding.run();
             return Response.from(segments.stream().map(s -> Embedding.from(new float[]{0.1f})).toList());
         }
     }
@@ -636,6 +640,26 @@ class IngestionWorkTableTest {
         IngestionReport second = run();
         assertEquals(3, second.documentsUnchanged());
         assertTrue(drive.fetched.isEmpty());
+    }
+
+    @Test
+    @DisplayName("a run whose time ends with documents still queued says TIME_LIMIT, and the last continuation COMPLETED")
+    void aDrainCutByTheDeadlineSaysSo() {
+        list("v1", "a", "b", "c");
+        afterEmbedding = () -> clock = clock.plus(Duration.ofDays(1));
+
+        IngestionReport cut = run();
+
+        assertEquals(IngestionReport.Outcome.COMPLETED, cut.outcome(), "what is left is a continuation's");
+        assertEquals(1, cut.documentsIngested());
+        assertEquals(2, counts().queued());
+        assertEquals(WebCrawler.StopReason.TIME_LIMIT, cut.stopReason());
+
+        run(IngestionRun.Trigger.CONTINUATION);
+        IngestionReport last = run(IngestionRun.Trigger.CONTINUATION);
+
+        assertEquals(0, counts().outstanding());
+        assertEquals(WebCrawler.StopReason.COMPLETED, last.stopReason(), "the deadline passed with nothing left to do");
     }
 
     @Test

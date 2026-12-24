@@ -12,7 +12,9 @@ import com.fasterxml.jackson.databind.json.JsonMapper;
 
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Iterator;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Pattern;
@@ -126,6 +128,41 @@ final class GuardText {
             appendReadings(percentDecoded, haystack);
         }
         return haystack.toString();
+    }
+
+    /**
+     * Whether {@code raw}, read as JSON, holds {@code key} and holds it only as
+     * {@code false} or {@code null}, inside string values that are JSON themselves
+     * included. False when it does not parse or the key is not found as a member: a
+     * caller that saw the name in the {@link #haystack} then cannot tell what it
+     * is, and must refuse.
+     */
+    static boolean onlySwitchedOff(String raw, String key) {
+        List<JsonNode> values = new ArrayList<>();
+        collectValues(raw, key, values, 0);
+        return !values.isEmpty() && values.stream().allMatch(v -> v.isNull() || v.isBoolean() && !v.booleanValue());
+    }
+
+    private static void collectValues(String text, String key, List<JsonNode> values, int depth) {
+        if (depth > MAX_NESTED_JSON_DEPTH || text == null || text.isBlank() || DOCUMENT_STARTS.indexOf(text.strip().charAt(0)) < 0) {
+            return;
+        }
+        try {
+            collectValues(LENIENT.readTree(text), key, values, depth);
+        } catch (JsonProcessingException e) {
+            // Not JSON: nothing to collect.
+        }
+    }
+
+    private static void collectValues(JsonNode node, String key, List<JsonNode> values, int depth) {
+        if (node.isTextual()) {
+            collectValues(node.textValue(), key, values, depth + 1);
+            return;
+        }
+        if (node.has(key)) {
+            values.add(node.get(key));
+        }
+        node.forEach(child -> collectValues(child, key, values, depth));
     }
 
     private static void appendReadings(String text, StringBuilder haystack) {
