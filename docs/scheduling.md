@@ -890,7 +890,10 @@ Each fire, on whichever node holds the schedule's claim:
    goes on behind the last one handled. A failure here is logged and does not fail the pass.
 
 A job record with an owner scope or state this release does not know (written by a later one) is passed
-over by the whole sweep: it is not started, requeued or failed, and the other jobs go on.
+over by the whole sweep: it is not started, requeued or failed, and the sweep goes on with the others. It
+still counts towards the limits below. One left running by a node that died therefore uses up its user's
+`.max-concurrent-per-user` (1), and that user's other jobs wait until the later release runs again or the
+job is cancelled or deleted.
 
 A request is idempotent on `(owner, document, stages, configuration hash)`: asking twice returns the
 same job, and a `FAILED` or `CANCELLED` one is queued again. Two users with the same file never share

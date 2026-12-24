@@ -13,7 +13,7 @@ to the record as it was read, a failed read changes nothing, and passes on two n
 Because a repair can wait for index deletes, a pass starts no further job after 30 seconds and the next
 one goes on from there. A job record with an owner scope or state this release does not know, as after a
 rollback, is passed over by the whole sweep: it is not started, requeued or failed, and no longer stops
-the other jobs.
+the sweep. It still counts towards the job limits of its user and the deployment.
 
 **The library export pages by storage reference** (#1739). It paged by last access, so opening a document
 during an export could skip one and repeat another. An export cut off at 1,000 documents therefore holds

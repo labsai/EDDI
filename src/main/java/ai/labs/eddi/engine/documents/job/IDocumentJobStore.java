@@ -245,7 +245,11 @@ public interface IDocumentJobStore {
      */
     List<DocumentJob> findByRootWithout(String rootRef, Set<Stage> excluded, int max);
 
-    /** The jobs a user acts as or requested, newest first, at most {@code max}. */
+    /**
+     * The jobs a user acts as or requested, newest first, at most {@code max}.
+     * Fails on a job this release cannot read, so that a data export does not leave
+     * one out silently.
+     */
     List<DocumentJob> findByUser(String userId, int max);
 
     /** Jobs in a state, deployment-wide. */
