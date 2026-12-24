@@ -9,8 +9,8 @@
   when it is resumed or continued. An explicit `none` stays `none`.
 - **An editor without USE on the mail connection can edit the integration again.** The save asked for USE
   on every edit before the check that knows what changed. Only that check remains: a new connection,
-  mailbox, address, host, folder, processed action, canary or mode, and send-out switched on or changed,
-  still needs USE, with the same answer.
+  mailbox, address, host, folder, processed action, canary or mode, send-out switched on or widened, and
+  another agent or role that may send out, still needs USE, with the same answer.
 - **`firstContact` does not ask twice.** A second mail that arrives while the sender's approved first mail
   is still being answered waits for it, up to 15 minutes. After that, or when the first one is not
   approved, it is held as before.
@@ -18,7 +18,7 @@
   mail "was not sent". It is now `UNKNOWN`, also when the same call is asked about again.
 - **Replies honour `Retry-After`** from Microsoft Graph when it is longer than the backoff, up to an hour.
 - **A long-running Graph mailbox cannot go silent at Microsoft's 5,000-message cap.** The delta is renewed after
-  2,500 listed messages. The cap's exact meaning is undocumented and was not tested against a real tenant.
+  2,500 listed messages, at most once a day, since mail that could not be moved is listed again. The cap's exact meaning is undocumented and was not tested against a real tenant.
 - **S/MIME:** a save warns `email.smime-no-certificate` only when `sign: true` was set explicitly.
 - **Log text:** a restarted Graph delta is no longer explained with IMAP's UIDVALIDITY.
 

@@ -234,11 +234,12 @@ poll schedule `email-poll:<integrationId>`; deleting the integration removes it.
 An update checks USE access on the mail `connection` again when it names another `connection`, another `address` (an
 OAuth login opens the mailbox `address` names, and replies are sent as it), or another IMAP or SMTP host or port (adding
 or removing `smtpHost` included), another `folder` or `processedAction`, when it switches from `trigger` to
-`conversation` mode, or when it switches send-out on or changes it while it is on. This holds for every auth
+`conversation` mode, or when it switches send-out on or changes it while it is on (fewer recipients or a lower
+`maxPerDay` excepted), or lets another agent (`sendOutTarget`) or another role (`sendOut`) send. This holds for every auth
 type, `BASIC` included. With `transport: graph` there are no hosts to compare: another `mailbox`, a new or another
 `canaryMailbox`, or a switch of the `transport` is checked instead. The [S/MIME signing](#smime-signing) connection is checked again when the update names another
 one, switches signing on, changes `address` or the SMTP relay, switches to `conversation` mode, or switches send-out
-on or changes it. Editing the sender
+on or changes it as above. Any other edit of the sender
 lists, the roles or the targets needs no USE on either.
 
 The **first poll** sets the cursor to the end of the folder: mail already in the mailbox when the integration is

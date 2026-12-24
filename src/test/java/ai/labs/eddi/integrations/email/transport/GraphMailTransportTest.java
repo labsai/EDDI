@@ -23,7 +23,9 @@ import org.mockito.ArgumentCaptor;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.HexFormat;
@@ -233,7 +235,29 @@ class GraphMailTransportTest {
         @Test
         void aLongChainThatCaughtUpIsReplacedFromAWeekBefore() throws Exception {
             GraphCursor end = caughtUp(chain(GraphCursor.RENEW_AFTER - 2), Map.of());
-            assertEquals(GraphCursor.start("support@example.com", FOLDER, NOW.minus(GraphMailTransport.RENEWAL_OVERLAP)), end);
+            assertEquals(chain(0).renewed(NOW.minus(GraphMailTransport.RENEWAL_OVERLAP).getEpochSecond(), NOW), end);
+        }
+
+        @Test
+        void aNewChainIsNotReplacedAgainWithinADay() throws Exception {
+            // Mail that cannot be moved is listed again by every new chain.
+            for (int listed : new int[]{GraphCursor.RENEW_AFTER, GraphCursor.CHAIN_CAP}) {
+                GraphCursor hourOld = renewedAt(NOW.minus(1, ChronoUnit.HOURS), listed);
+                assertEquals(listed + 2, caughtUp(hourOld, Map.of()).listed());
+                assertEquals(0, caughtUp(renewedAt(NOW.minus(1, ChronoUnit.DAYS), listed), Map.of()).listed());
+            }
+        }
+
+        private GraphCursor renewedAt(Instant when, int listed) {
+            return chain(0).renewed(chain(0).floor(), when).at(BASE + "/delta?$deltatoken=d1", Set.of()).counting(listed);
+        }
+
+        @Test
+        void aNewChainNeverReachesBackBeyondWhatTheLedgerKnows() throws Exception {
+            transport.ledgerRetention = Duration.ofDays(3);
+            long twoDays = NOW.minus(2, ChronoUnit.DAYS).getEpochSecond();
+            assertEquals(twoDays, caughtUp(chain(GraphCursor.RENEW_AFTER), Map.of()).floor());
+            assertEquals(twoDays, caughtUp(chain(GraphCursor.CHAIN_CAP), Map.of()).floor());
         }
 
         @Test
@@ -246,14 +270,16 @@ class GraphMailTransportTest {
 
         @Test
         void aChainAtMicrosoftsCapIsListedAgainFromItsFloor() throws Exception {
+            transport.ledgerRetention = Duration.ofDays(3650);
             GraphCursor before = chain(GraphCursor.CHAIN_CAP - 2);
-            assertEquals(before.renewed(before.floor()), caughtUp(before, Map.of()));
+            assertEquals(before.renewed(before.floor(), NOW), caughtUp(before, Map.of()));
         }
 
         @Test
         void aCursorWithoutACountIsReplacedOnceItCaughtUp() throws Exception {
             String position = chain(7).toMailboxCursor().position();
-            MailboxCursor old = new MailboxCursor(EmailChannelSettings.TRANSPORT_GRAPH, position.substring(0, position.lastIndexOf('|')));
+            MailboxCursor old = new MailboxCursor(EmailChannelSettings.TRANSPORT_GRAPH,
+                    String.join("|", List.of(position.split("\\|", -1)).subList(0, 6)));
             GraphCursor parsed = GraphCursor.parse(old).orElseThrow();
             assertEquals(GraphCursor.RENEW_AFTER, parsed.listed());
             assertEquals(NOW.minus(GraphMailTransport.RENEWAL_OVERLAP).getEpochSecond(), caughtUp(parsed, Map.of()).floor());

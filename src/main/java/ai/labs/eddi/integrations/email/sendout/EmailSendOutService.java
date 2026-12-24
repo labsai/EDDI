@@ -337,10 +337,11 @@ public class EmailSendOutService {
             }
             return result("FAILED", "The mail server did not accept the mail (" + e.getCategory() + "); it was not sent.");
         } catch (RuntimeException e) {
-            complete(grant.integrationId(), row, State.FAILED, null, "OTHER: " + e.getClass().getSimpleName());
+            complete(grant.integrationId(), row, State.FAILED, null, OUTCOME_UNKNOWN + ": OTHER: " + e.getClass().getSimpleName());
             LOGGER.warnf("Email integration %s: send-out %s failed unexpectedly: %s", sanitize(grant.integrationId()), row.id(),
                     e.getClass().getSimpleName());
-            return result("FAILED", "The mail could not be sent.");
+            // Nobody knows how far it got.
+            return result("UNKNOWN", "Sending the mail failed unexpectedly: it may have been sent. It is not sent again.");
         }
         recordSent(grant.integrationId(), row, provider);
         LOGGER.infof("Email integration %s: send-out %s sent for conversation %s", sanitize(grant.integrationId()), row.id(),

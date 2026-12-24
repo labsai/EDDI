@@ -19,6 +19,7 @@ import jakarta.mail.MessagingException;
 import jakarta.mail.internet.AddressException;
 import jakarta.mail.internet.InternetAddress;
 import jakarta.mail.internet.InternetHeaders;
+import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
 
 import java.io.ByteArrayInputStream;
@@ -87,8 +88,9 @@ public class GraphMailTransport implements MailTransport {
     /** Delta pages one listing follows at most. */
     static final int MAX_PAGES_PER_LISTING = 5;
     /**
-     * How far a new delta chain reaches back. Below the ledger's retention, or a
-     * message that could not be moved would run again.
+     * How far a new delta chain reaches back at most. Never beyond the ledger's
+     * retention ({@link #known}), or a message that could not be moved would run
+     * again.
      */
     static final Duration RENEWAL_OVERLAP = Duration.ofDays(7);
     /** {@code sendMail} takes a request of at most 4 MB. */
@@ -100,6 +102,9 @@ public class GraphMailTransport implements MailTransport {
 
     private final GraphClient graph;
     private final Supplier<Instant> clock;
+
+    @ConfigProperty(name = "eddi.email.ledger-retention", defaultValue = "30d")
+    Duration ledgerRetention = Duration.ofDays(30);
 
     /**
      * Signs outgoing mail as {@code emailControl.smime} says. Field-injected so the
@@ -425,7 +430,7 @@ public class GraphMailTransport implements MailTransport {
                 long floor = parsed.filter(p -> p.mailbox().equals(settings.graphMailbox()))
                         .map(GraphCursor::floor)
                         .orElse(clock.get().minus(1, ChronoUnit.DAYS).getEpochSecond());
-                current = new GraphCursor(settings.graphMailbox(), folderId, floor, Set.of(), null, 0);
+                current = new GraphCursor(settings.graphMailbox(), folderId, floor, Set.of(), null, 0, 0);
                 reset = true;
             }
             try {
@@ -443,7 +448,7 @@ public class GraphMailTransport implements MailTransport {
                 }
                 LOGGER.infof("Email integration %s: Graph no longer accepts the delta token (%s); restarting from the cursor's floor",
                         sanitize(integrationId), sanitize(e.graphCode() == null ? Integer.toString(e.status()) : e.graphCode()));
-                GraphCursor restart = current.renewed(current.floor());
+                GraphCursor restart = current.restarted();
                 try {
                     return list(restart, restart.toMailboxCursor(), Math.max(1, max), true);
                 } catch (GraphException again) {
@@ -483,7 +488,7 @@ public class GraphMailTransport implements MailTransport {
                 // may come back in another order, or with other messages, and none is lost.
                 Set<String> done = new LinkedHashSet<>(position.settled());
                 GraphCursor after = position.counting(body.path("value").size()).at(following, Set.of());
-                if (nextLink == null && after.listed() >= GraphCursor.RENEW_AFTER) {
+                if (nextLink == null && after.dueForRenewal(asOf)) {
                     after = renewed(after, asOf);
                 }
                 List<Listed> listed = listed(body).stream().filter(l -> !done.contains(GraphCursor.key(l.id()))).toList();
@@ -519,15 +524,24 @@ public class GraphMailTransport implements MailTransport {
          * ledger deduplicates the rest.
          * <p>
          * A chain that reached the cap before it caught up (a long outage) may have
-         * been cut short. The same floor then lists what has not been moved yet.
+         * been cut short. The same floor then lists what has not been moved yet, as far
+         * back as the ledger remembers.
          */
         private GraphCursor renewed(GraphCursor chain, Instant asOf) {
             if (chain.listed() < GraphCursor.CHAIN_CAP) {
-                return chain.renewed(Math.max(chain.floor(), asOf.minus(RENEWAL_OVERLAP).getEpochSecond()));
+                Duration overlap = known().compareTo(RENEWAL_OVERLAP) < 0 ? known() : RENEWAL_OVERLAP;
+                return chain.renewed(Math.max(chain.floor(), asOf.minus(overlap).getEpochSecond()), asOf);
             }
+            long floor = Math.max(chain.floor(), asOf.minus(known()).getEpochSecond());
             LOGGER.warnf("Email integration %s: one Graph delta returned %d messages, the most Microsoft documents; listing again from %s for "
-                    + "any it left out", sanitize(integrationId), chain.listed(), Instant.ofEpochSecond(chain.floor()));
-            return chain.renewed(chain.floor());
+                    + "any it left out", sanitize(integrationId), chain.listed(), Instant.ofEpochSecond(floor));
+            return chain.renewed(floor, asOf);
+        }
+
+        /** How long the ledger surely still knows a processed message. */
+        private Duration known() {
+            Duration known = ledgerRetention.minusDays(1);
+            return known.compareTo(Duration.ofHours(1)) < 0 ? Duration.ofHours(1) : known;
         }
 
         private String initialRequest(GraphCursor position) {

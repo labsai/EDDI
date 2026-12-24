@@ -485,6 +485,32 @@ class EmailChannelSupportTest {
             assertDoesNotThrow(() -> support.validateAgainstDeployment(stored, "int-1", one));
         }
 
+        @Test
+        @DisplayName("with send-out on, letting another agent or role send needs USE; fewer recipients or a lower limit do not")
+        void wideningSendOutNeedsUse() throws Exception {
+            denyEveryConnection();
+            var stored = sendOut(List.of("*@partner.com", "*@other.com"), 10);
+            assertDoesNotThrow(() -> support.validateAgainstDeployment(sendOut(List.of("*@other.com", "*@partner.com"), 10), "int-1", stored));
+            assertDoesNotThrow(() -> support.validateAgainstDeployment(sendOut(List.of("*@other.com"), 5), "int-1", stored));
+            assertThrows(BadRequestException.class,
+                    () -> support.validateAgainstDeployment(sendOut(List.of("*@other.com"), 11), "int-1", stored));
+
+            var target = sendOut(List.of("*@other.com"), 10);
+            target.getTargets().getFirst().setSendOutTarget(true);
+            assertThrows(BadRequestException.class, () -> support.validateAgainstDeployment(target, "int-1", stored));
+            assertDoesNotThrow(() -> support.validateAgainstDeployment(sendOut(List.of("*@other.com"), 10), "int-1", target));
+
+            var role = sendOut(List.of("*@other.com"), 10);
+            role.getEmailControl().setRolePolicies(Map.of("staff", new EmailControl.RolePolicy(null, null, null, true, null)));
+            assertThrows(BadRequestException.class, () -> support.validateAgainstDeployment(role, "int-1", stored));
+        }
+
+        private ChannelIntegrationConfiguration sendOut(List<String> recipients, int maxPerDay) {
+            var config = withSendOut("x");
+            config.getEmailControl().setSendOut(new EmailControl.SendOut(true, recipients, null, null, maxPerDay, null, null, null));
+            return config;
+        }
+
         private ChannelIntegrationConfiguration withSendOut(String recipients) {
             var config = conversation();
             var control = config.getEmailControl() == null ? new EmailControl() : config.getEmailControl();

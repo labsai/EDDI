@@ -193,6 +193,10 @@ public class EmailChannelSupport {
         // Naming a connection is using it, as for every connection-backed channel type:
         // checked first, with the one answer a missing and a forbidden connection
         // share, so no later error describes a connection this caller may not use.
+        if (before != null && sendOutWidened(configuration, previous)) {
+            // Another agent or role may send as the mailbox: a new use of its connections.
+            before = null;
+        }
         String loginRefusal = mailLoginKept(settings, before) ? null : useRefusal("platformConfig.connection", settings.connection());
         if (settings.usesGraph()) {
             validateGraph(settings, loginRefusal, errors);
@@ -410,15 +414,59 @@ public class EmailChannelSupport {
     /**
      * Whether {@code settings} sends as the same mailbox address (both are
      * normalised, so another spelling is the same one) through the same relay, with
-     * replies not newly switched on and send-out off or unchanged.
+     * replies not newly switched on and send-out off, unchanged or narrower.
      */
     private static boolean sendingKept(EmailChannelSettings settings, EmailChannelSettings before) {
         EmailSendOut.Effective sendOut = EmailSendOut.of(settings.emailControl());
-        if (sendOut.enabled() && !sendOut.equals(EmailSendOut.of(before.emailControl()))) {
+        if (sendOut.enabled() && !withinSendOut(sendOut, EmailSendOut.of(before.emailControl()))) {
             return false;
         }
         return settings.address() != null && settings.address().equals(before.address()) && (before.replies() || !settings.replies())
                 && Objects.equals(settings.smtpOrigin(), before.smtpOrigin());
+    }
+
+    /**
+     * Whether {@code now} differs from {@code was} at most by fewer recipients or a
+     * lower daily limit.
+     */
+    private static boolean withinSendOut(EmailSendOut.Effective now, EmailSendOut.Effective was) {
+        return was.enabled() && was.outboundRecipients().containsAll(now.outboundRecipients()) && now.maxPerDay() <= was.maxPerDay()
+                && now.equals(new EmailSendOut.Effective(true, now.outboundRecipients(), was.approveInternal(), now.maxPerDay(),
+                        was.copyRequester(), was.allowReplies(), was.replyWindow(), was.internalDomains()));
+    }
+
+    /**
+     * Whether, with send-out on, {@code now} lets an agent or a sender role send
+     * mail that {@code was} did not.
+     */
+    private static boolean sendOutWidened(ChannelIntegrationConfiguration now, ChannelIntegrationConfiguration was) {
+        return EmailSendOut.of(now.getEmailControl()).enabled()
+                && (!sendOutAgents(was).containsAll(sendOutAgents(now)) || !sendOutRoles(was).containsAll(sendOutRoles(now)));
+    }
+
+    private static Set<String> sendOutAgents(ChannelIntegrationConfiguration configuration) {
+        Set<String> agents = new HashSet<>();
+        if (configuration.getTargets() != null) {
+            for (ChannelTarget target : configuration.getTargets()) {
+                if (target != null && target.sendsOut()) {
+                    agents.add(target.getTargetId());
+                }
+            }
+        }
+        return agents;
+    }
+
+    private static Set<String> sendOutRoles(ChannelIntegrationConfiguration configuration) {
+        Set<String> roles = new HashSet<>();
+        EmailControl control = configuration.getEmailControl();
+        if (control != null && control.getRolePolicies() != null) {
+            control.getRolePolicies().forEach((role, policy) -> {
+                if (policy != null && Boolean.TRUE.equals(policy.sendOut())) {
+                    roles.add(role);
+                }
+            });
+        }
+        return roles;
     }
 
     /**
