@@ -22,8 +22,10 @@ import org.jboss.logging.Logger;
 
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.SortedMap;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
@@ -81,7 +83,7 @@ public class ReadAttachmentTool {
     /**
      * @param memory
      *            the conversation: its listing ({@link AttachmentListings}) has the
-     *            parts recorded on its steps, and keeps the turn's numbers
+     *            parts recorded on its steps, and keeps the conversation's numbers
      * @param withheldFiles
      *            the storage references never listed nor read — the files of turns
      *            an input guardrail refused. Asked on every call; while it is
@@ -131,7 +133,8 @@ public class ReadAttachmentTool {
         return attachments.stream().filter(a -> !withheldRefs.contains(a.storageRef())).toList();
     }
 
-    @Tool("Lists the files attached to this conversation. Returns each attachment's name, type and size. "
+    @Tool("Lists the files attached to this conversation. Returns each attachment's number, name, type and size; a file keeps "
+            + "its number for the whole conversation. "
             + "Use this to discover what is available before calling readAttachment.")
     public String listAttachments() {
         // The conversation's listing: its files (owned or granted, minus withheld
@@ -141,16 +144,16 @@ public class ReadAttachmentTool {
         if (withheld.unresolved()) {
             return WITHHELD_UNKNOWN;
         }
-        List<ConversationListing.Entry> entries = AttachmentListings.renumbered(memory, attachmentStore, withheld.refs()).entries();
+        SortedMap<Integer, ConversationListing.Entry> entries = AttachmentListings.current(memory, attachmentStore, withheld.refs()).numbered();
         if (entries.isEmpty()) {
             return "No attachments are available in this conversation.";
         }
         StringBuilder sb = new StringBuilder("Attachments in this conversation:\n");
         // Handing on is offered only when this task has converseWithAgent with files.
         boolean handOn = filesCanBeHandedOn.getAsBoolean();
-        int number = 0;
-        for (ConversationListing.Entry e : entries) {
-            sb.append(++number).append(". ").append(e.displayName());
+        for (Map.Entry<Integer, ConversationListing.Entry> numbered : entries.entrySet()) {
+            ConversationListing.Entry e = numbered.getValue();
+            sb.append(numbered.getKey()).append(". ").append(e.displayName());
             if (e.derived() && isImage(e.mimeType())) {
                 // A figure extractDocumentImages recorded: no tool reads it as text. It is
                 // shown to a model on a delegate's turn or a later turn of this one.
@@ -266,7 +269,7 @@ public class ReadAttachmentTool {
 
     /**
      * An exact storage reference, then a file name as the listing shows it (exact,
-     * then ignoring case), then a number of the turn's numbering
+     * then ignoring case), then a number of the conversation's numbering
      * ({@link AttachmentListings}). A name several files share is refused with
      * their numbers, never answered with the first of them; a number whose file is
      * gone is refused, never answered with another file.

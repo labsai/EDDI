@@ -551,10 +551,11 @@ public final class MemoryKeys {
     public static final MemoryKey<List<Map<String, String>>> ATTACHMENTS_SHARED = MemoryKey.of("attachments:shared");
 
     /**
-     * What the numbers of this turn's attachment listing stand for, in order
+     * What the numbers of the conversation's attachment list stand for, in order
      * ({@code ConversationListing.Entry#key}), as {@link AttachmentListings} keeps
-     * it. Holds storage references: non-public, never sent to a model, and left out
-     * of the {@code returnDetailed} view.
+     * it: on every step that added a number, the newest being the longest. Internal
+     * bookkeeping: non-public, never sent to a model, and left out of every
+     * conversation read.
      *
      * @since 6.8.0
      */

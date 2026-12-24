@@ -7,6 +7,7 @@ package ai.labs.eddi.engine.attachments;
 import ai.labs.eddi.engine.memory.model.Attachment;
 import org.jboss.logging.Logger;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
@@ -17,6 +18,8 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.SortedMap;
+import java.util.TreeMap;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
@@ -39,14 +42,13 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * <p>
  * An entry's {@link Entry#displayName()} is what the model sees and writes
  * back: the file name, or {@value #UNNAMED} — never the {@code storageRef},
- * which is a capability a model must not hold. Entries are numbered from 1 in
- * listing order, so a model can also name an entry by its number. The order is
- * deterministic (display name, case-insensitive, then reference), so the same
- * files list the same way on every turn; but a file granted or a part recorded
- * later shifts the positions. The numbers are therefore those of the turn's
- * {@code numbering}, which {@code AttachmentListings} keeps on the step: every
- * tool prints {@link #numberOf} and takes {@link #byNumber}, never a position
- * in {@link #entries}.
+ * which is a capability a model must not hold. Entries are numbered from 1, so
+ * a model can also name an entry by its number. The order is deterministic
+ * (display name, case-insensitive, then reference), but a file granted or a
+ * part recorded later shifts the positions. The numbers are therefore those of
+ * the conversation's {@code numbering}, which {@code AttachmentListings} keeps
+ * and only ever extends: every tool prints {@link #numberOf} and takes
+ * {@link #byNumber}, never a position in {@link #entries}.
  * <p>
  * A listing records the conversation it was built for and the roots that
  * conversation withholds, so {@link AttachmentShareService#share} can refuse a
@@ -126,12 +128,13 @@ public record ConversationListing(String conversationId, List<Entry> entries, Se
         }
 
         /**
-         * What identifies the entry in a numbering: its selector. Holds a storage
-         * reference, so it is never shown to a model.
+         * What identifies the entry in a numbering: a digest of its selector, so that a
+         * kept numbering holds no storage reference, also not of a file erased since.
          */
         public String key() {
-            return String.join("|", derived ? "part" : "file", selector.storageRef(), String.valueOf(selector.pages()),
+            String identity = String.join("|", derived ? "part" : "file", selector.storageRef(), String.valueOf(selector.pages()),
                     String.valueOf(selector.unit()), String.valueOf(selector.split()));
+            return DerivedBlobs.sha256Hex(identity.getBytes(StandardCharsets.UTF_8));
         }
 
         /** An entry whose root is its selector's own reference. */
@@ -313,12 +316,27 @@ public record ConversationListing(String conversationId, List<Entry> entries, Se
     }
 
     /**
-     * The 1-based number of an entry, or {@code null} when the turn's numbering has
-     * none for it: it was added after the model was shown the list.
+     * The 1-based number of an entry, or {@code null} when the numbering has none
+     * for it.
      */
     public Integer numberOf(Entry entry) {
         int index = numbering.indexOf(entry.key());
         return index < 0 ? null : index + 1;
+    }
+
+    /**
+     * The entries by their number, in number order; one without a number is left
+     * out.
+     */
+    public SortedMap<Integer, Entry> numbered() {
+        SortedMap<Integer, Entry> numbered = new TreeMap<>();
+        for (Entry entry : entries) {
+            Integer number = numberOf(entry);
+            if (number != null) {
+                numbered.put(number, entry);
+            }
+        }
+        return numbered;
     }
 
     /**

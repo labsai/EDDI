@@ -397,7 +397,7 @@ public class ConversationMemoryUtilities {
         return key.startsWith("audit:") || key.contains(":trace:") || key.endsWith("Error")
                 || key.equals(HitlRevisionCandidate.STEP_KEY) || key.equals(MemoryKeys.RERUN_FAILED_TASKS.key())
                 || key.equals(MemoryKeys.RESTRICTED_TASK_ERRORS.key())
-                // Storage references of files the caller may not have uploaded.
+                // Bookkeeping of the file tools.
                 || key.equals(MemoryKeys.ATTACHMENTS_NUMBERING.key());
     }
 
@@ -1066,6 +1066,7 @@ public class ConversationMemoryUtilities {
         snapshot.setOrgId(null);
         redactRevisionCandidateTranscripts(snapshot.getConversationSteps());
         redactRevisionCandidateTranscripts(snapshot.getRedoCache());
+        stripFileNumbering(snapshot);
         return snapshot;
     }
 
@@ -1228,6 +1229,7 @@ public class ConversationMemoryUtilities {
     public static ConversationMemorySnapshot sanitizePendingToolCallsForApprover(ConversationMemorySnapshot snapshot) {
         stripRequestFingerprintsForRead(snapshot);
         stripRevisionCandidates(snapshot);
+        stripFileNumbering(snapshot);
         if (snapshot != null) {
             // Served to the approver, but through the current filter like the arguments.
             snapshot.setHitlApprovalContext(ApprovalContextViews.reRedacted(snapshot.getHitlApprovalContext()));
@@ -1312,6 +1314,17 @@ public class ConversationMemoryUtilities {
         removeStepData(snapshot.getConversationSteps(), ConversationMemoryUtilities::isWithheldAuditKey);
         removeStepData(snapshot.getRedoCache(), ConversationMemoryUtilities::isWithheldAuditKey);
         return snapshot;
+    }
+
+    /**
+     * Removes {@link MemoryKeys#ATTACHMENTS_NUMBERING}, which only the file tools
+     * read, from every step of a served snapshot, the redo cache included.
+     */
+    private static void stripFileNumbering(ConversationMemorySnapshot snapshot) {
+        if (snapshot != null) {
+            removeStepData(snapshot.getConversationSteps(), MemoryKeys.ATTACHMENTS_NUMBERING.key()::equals);
+            removeStepData(snapshot.getRedoCache(), MemoryKeys.ATTACHMENTS_NUMBERING.key()::equals);
+        }
     }
 
     private static boolean isWithheldAuditKey(String key) {

@@ -449,6 +449,30 @@ class McpHitlToolsTest {
                 "the redacted arguments are the approver's contract and must still be served: " + out);
     }
 
+    /** As the REST surface: the file numbering is served to nobody. */
+    @Test
+    void getApprovalStatus_detailFull_leavesFileNumberingOut() throws Exception {
+        var snapshot = new ConversationMemorySnapshot();
+        snapshot.setConversationState(ConversationState.AWAITING_HUMAN);
+        snapshot.setAgentId("agent-1");
+        var step = new ConversationMemorySnapshot.ConversationStepSnapshot();
+        var workflow = new ConversationMemorySnapshot.WorkflowRunSnapshot();
+        workflow.getLifecycleTasks().add(new ConversationMemorySnapshot.ResultSnapshot("attachments:numbering", List.of("digest-1"), null,
+                new Date(), null, false));
+        step.getWorkflows().add(workflow);
+        snapshot.getConversationSteps().add(step);
+        when(guard.requireConversationHitlAccess("c1")).thenReturn("someone-else");
+        when(conversationService.getConversationMemorySnapshotForApprover("c1")).thenReturn(snapshot);
+        lenient().when(resourceAccessGuard.hasAccess("agent-1", AccessLevel.VIEW)).thenReturn(true);
+        json = new JsonSerialization(new ObjectMapper());
+        tools = build(true, true);
+
+        String out = tools.getApprovalStatus("c1", "full");
+
+        assertTrue(out.contains("conversationSteps"), out);
+        assertFalse(out.contains("attachments:numbering") || out.contains("digest-1"), out);
+    }
+
     /** As the REST surface: no VIEW on the agent, no compiled system prompt. */
     @Test
     void getApprovalStatus_detailFull_withholdsCompiledPromptWithoutView() throws Exception {

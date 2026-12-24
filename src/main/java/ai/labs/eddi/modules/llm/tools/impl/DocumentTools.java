@@ -1108,7 +1108,7 @@ public class DocumentTools {
 
     /**
      * The PDF {@code file} names in the conversation's listing: an exact display
-     * name, then a unique case-insensitive one, then a number of the turn's
+     * name, then a unique case-insensitive one, then a number of the conversation's
      * numbering ({@link AttachmentListings}). A recorded part names its root. A
      * part suffix ({@code report.pdf#u3}) is kept for {@code readDocumentUnit}.
      * Anything else is "not found" — the same answer whether the file exists

@@ -321,6 +321,7 @@ public class ConversationMemory implements IConversationMemory {
         applyPropertyChanges(undone, true);
         carryPendingCost(undone);
         carrySettledOccurrences(undone);
+        AttachmentListings.carryNumbering(undone, currentStep);
     }
 
     /**
@@ -392,6 +393,7 @@ public class ConversationMemory implements IConversationMemory {
         applyPropertyChanges(currentStep, false);
         forgetPersistedStepCount();
         carryPendingCost(replaced);
+        AttachmentListings.carryNumbering(replaced, currentStep);
     }
 
     /**

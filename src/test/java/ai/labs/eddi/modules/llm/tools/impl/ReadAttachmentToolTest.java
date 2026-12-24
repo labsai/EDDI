@@ -15,6 +15,7 @@ import org.apache.pdfbox.pdmodel.PDPageContentStream;
 import org.apache.pdfbox.pdmodel.font.PDType1Font;
 import org.apache.pdfbox.pdmodel.font.Standard14Fonts;
 import ai.labs.eddi.engine.memory.ConversationMemory;
+import ai.labs.eddi.engine.memory.MemoryKeys;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -87,19 +88,87 @@ class ReadAttachmentToolTest {
     }
 
     @Test
-    void aNumberMeansTheFileItStoodForInTheListingShown_whateverWasAddedSince() throws Exception {
+    void aFileKeepsItsNumber_whateverIsAddedOrListedSince() throws Exception {
         Attachment notes = att("r1", "notes.txt", "text/plain", 12);
         when(store.listAccessible(CONV)).thenReturn(List.of(notes));
         when(store.load("r1", CONV)).thenReturn("the notes".getBytes(StandardCharsets.UTF_8));
         when(store.load("r2", CONV)).thenReturn("the agenda".getBytes(StandardCharsets.UTF_8));
         assertTrue(tool.listAttachments().contains("1. notes.txt"));
 
-        // Sorts before the listed file, so a new listing would give it number 1.
+        // Sorts before the listed file.
         when(store.listAccessible(CONV)).thenReturn(List.of(notes, att("r2", "agenda.txt", "text/plain", 10)));
 
+        // In either order of one batch of calls.
         assertTrue(tool.readAttachment("1", 0).contains("the notes"));
-        assertTrue(tool.listAttachments().contains("1. agenda.txt"));
-        assertTrue(tool.readAttachment("1", 0).contains("the agenda"));
+        String out = tool.listAttachments();
+        assertTrue(out.contains("\n1. notes.txt") && out.contains("\n2. agenda.txt"), out);
+        assertTrue(tool.readAttachment("1", 0).contains("the notes"));
+        assertTrue(tool.readAttachment("2", 0).contains("the agenda"));
+    }
+
+    @Test
+    void listingFirstInABatch_doesNotChangeWhatTheNumberChosenBeforeItMeans() throws Exception {
+        Attachment notes = att("r1", "notes.txt", "text/plain", 12);
+        when(store.listAccessible(CONV)).thenReturn(List.of(notes));
+        when(store.load("r1", CONV)).thenReturn("the notes".getBytes(StandardCharsets.UTF_8));
+        tool.listAttachments();
+        when(store.listAccessible(CONV)).thenReturn(List.of(notes, att("r2", "agenda.txt", "text/plain", 10)));
+
+        tool.listAttachments();
+
+        assertTrue(tool.readAttachment("1", 0).contains("the notes"));
+    }
+
+    @Test
+    void theNumberOfAFileThatIsGone_isNotGivenToAnother() {
+        Attachment notes = att("r1", "notes.txt", "text/plain", 12);
+        when(store.listAccessible(CONV)).thenReturn(List.of(att("r2", "agenda.txt", "text/plain", 10), notes));
+        tool.listAttachments();
+        when(store.listAccessible(CONV)).thenReturn(List.of(notes, att("r3", "budget.txt", "text/plain", 10)));
+
+        String out = tool.listAttachments();
+
+        assertTrue(out.contains("\n2. notes.txt") && out.contains("\n3. budget.txt"), out);
+        assertFalse(out.contains("\n1. "), out);
+        assertTrue(tool.readAttachment("1", 0).contains("number 1 of the list is no longer available"));
+    }
+
+    @Test
+    void anUndoneTurnsNumbers_areNotGivenAgain_andARedoKeepsThem() {
+        var memory = new ConversationMemory(CONV, "agent-a", 1, "user-1");
+        var turns = new ReadAttachmentTool(store, new AttachmentTextExtractor(10_000), memory, () -> new WithheldFiles(Set.of(), false));
+        Attachment notes = att("r1", "notes.txt", "text/plain", 12);
+        when(store.listAccessible(CONV)).thenReturn(List.of(notes));
+        turns.listAttachments();
+        memory.startNextStep();
+        when(store.listAccessible(CONV)).thenReturn(List.of(notes, att("r2", "agenda.txt", "text/plain", 10)));
+        turns.listAttachments();
+
+        memory.undoLastStep();
+        when(store.listAccessible(CONV)).thenReturn(List.of(notes, att("r3", "budget.txt", "text/plain", 10)));
+        String undone = turns.listAttachments();
+        memory.redoLastStep();
+        when(store.listAccessible(CONV)).thenReturn(List.of(notes, att("r4", "clients.txt", "text/plain", 10)));
+        String redone = turns.listAttachments();
+
+        assertTrue(undone.contains("\n1. notes.txt") && undone.contains("\n3. budget.txt"), undone);
+        assertTrue(redone.contains("\n1. notes.txt") && redone.contains("\n4. clients.txt"), redone);
+    }
+
+    @Test
+    void theNumberingIsStoredOnlyOnAStepThatAddedANumber_andHoldsNoReference() {
+        var memory = new ConversationMemory(CONV, "agent-a", 1, "user-1");
+        var turns = new ReadAttachmentTool(store, new AttachmentTextExtractor(10_000), memory, () -> new WithheldFiles(Set.of(), false));
+        when(store.listAccessible(CONV)).thenReturn(List.of(att("secret-reference", "notes.txt", "text/plain", 12)));
+        turns.listAttachments();
+        List<String> kept = memory.getCurrentStep().getData(MemoryKeys.ATTACHMENTS_NUMBERING).getResult();
+        assertEquals(1, kept.size());
+        assertFalse(kept.toString().contains("secret-reference"));
+
+        memory.startNextStep();
+        turns.listAttachments();
+
+        assertNull(memory.getCurrentStep().getData(MemoryKeys.ATTACHMENTS_NUMBERING));
     }
 
     @Test

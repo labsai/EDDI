@@ -11,19 +11,23 @@ owner or outlived its document. Each document job sweep now compares the next 10
 cards with their documents, read from the primary, and repairs what differs. Every repair applies only
 to the record as it was read, a failed read changes nothing, and passes on two nodes may overlap.
 Because a repair can wait for index deletes, a pass starts no further job after 30 seconds and the next
-one goes on from there. A job record with a scope, stage or state this release does not know is passed over.
+one goes on from there. A job record with an owner scope or state this release does not know, as after a
+rollback, is passed over by the whole sweep: it is not started, requeued or failed, and no longer stops
+the other jobs.
 
 **The library export pages by storage reference** (#1739). It paged by last access, so opening a document
 during an export could skip one and repeat another. An export cut off at 1,000 documents therefore holds
 the first 1,000 by reference, no longer the most recently opened.
 
-**A file number means the file it stood for in the list the model saw** (#1739). Every tool resolved a
-number against a new listing, in which a file added or a part read since could have taken the number. Now
-a turn has one numbering, which `listAttachments` sets, or the first tool that needs a number. All tools
-that print or take a number use it: `readAttachment`, the document tools, handing files to another agent,
-group or team, and saving to a library. It is kept on the conversation step (references only, not shown to
-the model or in the conversation view), so it also holds after a pause for approval. A number whose file is
-gone or withheld is refused, and the answer asks for a new list.
+**A file keeps its number for the whole conversation** (#1739). Every tool resolved a number against a new
+listing, in which a file added or a part read since could have taken the number. Now a file or part gets
+the next free number when a tool first lists it and keeps it, also on later turns, after an undo and after
+a pause for approval. `listAttachments` lists in number order, so a new file comes last. All tools that
+print or take a number use it: `readAttachment`, the document tools, handing files to another agent, group
+or team, and saving to a library. A number whose file is gone or withheld is refused and never given to
+another file. The numbering is kept on the conversation step, as digests without storage references, and
+is left out of every conversation read and approval view. Existing conversations are numbered at the first
+use.
 
 **The document bridge's prompts and default transcription model are configurable** (#1741).
 `documents.bridge.images.instructions` and `.request` replace the built-in image prompts, and are part of

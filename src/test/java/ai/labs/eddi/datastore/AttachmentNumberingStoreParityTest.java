@@ -33,9 +33,9 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * The numbers of a turn's attachment list on both conversation stores: a tool
- * built again after the turn paused for an approval, from the stored
- * conversation, takes them as they were shown.
+ * The numbers of a conversation's attachment list on both conversation stores:
+ * a tool built again from the stored conversation, after a pause for an
+ * approval or on a later turn, takes them as they were shown.
  */
 class AttachmentNumberingStoreParityTest extends MongoTestBase {
 
@@ -80,6 +80,18 @@ class AttachmentNumberingStoreParityTest extends MongoTestBase {
         for (boolean detailed : new boolean[]{false, true}) {
             assertFalse(mapper.writeValueAsString(convertSimpleConversationMemory(stored, detailed, false)).contains(NOTES), "detailed: " + detailed);
         }
+
+        // The next turn, stored and loaded again.
+        resumed.setConversationState(ConversationState.READY);
+        assertTrue(store.storeConversationMemorySnapshotIfState(convertConversationMemory(resumed), ConversationState.AWAITING_HUMAN));
+        var next = convertConversationMemorySnapshot(store.loadConversationMemorySnapshot(id));
+        ((ConversationMemory) next).startNextStep();
+        store.storeConversationMemorySnapshot(convertConversationMemory(next));
+        next = convertConversationMemorySnapshot(store.loadConversationMemorySnapshot(id));
+        assertTrue(tool(files, next).readAttachment("1", 0).contains("the notes"));
+        String list = tool(files, next).listAttachments();
+        assertTrue(list.contains("\n2. report.txt") && list.contains("\n3. agenda.txt"), list);
+        resumed = convertConversationMemorySnapshot(stored);
 
         // report.txt came with this turn, whose input is now refused.
         resumed.getCurrentStep().storeData(new Data<>(MemoryKeys.LLM_INPUT_WITHHELD_PREFIX + "t", true));

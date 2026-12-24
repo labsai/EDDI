@@ -34,6 +34,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -394,7 +395,7 @@ class DocumentToolsTest {
     }
 
     @Nested
-    @DisplayName("one numbering per turn, for every tool")
+    @DisplayName("one numbering per conversation, for every tool")
     class Numbers {
 
         private static final String TARGET = "64b7f0c2a1d3e4f5a6b7c8dc";
@@ -427,13 +428,28 @@ class DocumentToolsTest {
             assertEquals(List.of("notes.txt"), share("2").shared().stream().map(ShareResult.Shared::fileName).toList());
 
             String renewed = read().listAttachments();
-            assertTrue(renewed.contains("3. notes.txt") && renewed.contains("4. plain.pdf"), renewed);
-            assertTrue(tools().describeDocument("4").startsWith("Structure of 'plain.pdf'"));
-            assertEquals(List.of("notes.txt"), share("3").shared().stream().map(ShareResult.Shared::fileName).toList());
+            assertTrue(renewed.contains("2. notes.txt") && renewed.contains("3. plain.pdf") && renewed.contains("\n4. book.pdf — u3"), renewed);
         }
 
         @Test
-        @DisplayName("without listAttachments, the first tool that takes a number sets the numbers of the turn")
+        @DisplayName("on a later turn a number still means the same file, after a part was recorded and a file uploaded")
+        void laterTurn() {
+            read().listAttachments();
+            tools().readDocumentUnit("book.pdf", "u3"); // sorts second in a new listing
+            memory.startNextStep();
+            store.put(LATE, "agenda.txt", "text/plain", "the agenda".getBytes(StandardCharsets.UTF_8), CONV); // sorts first
+
+            assertTrue(tools().describeDocument("3").startsWith("Structure of 'plain.pdf'"));
+            assertTrue(read().readAttachment("2", 0).startsWith("Content of 'notes.txt'"));
+            assertEquals(List.of("notes.txt"), share("2").shared().stream().map(ShareResult.Shared::fileName).toList());
+            String list = read().listAttachments();
+            assertTrue(list.indexOf("\n1. book.pdf [") < list.indexOf("\n2. notes.txt") && list.indexOf("\n3. plain.pdf") < list.indexOf("\n4. "),
+                    list);
+            assertTrue(list.contains(". agenda.txt") && list.contains("\n5. "), list);
+        }
+
+        @Test
+        @DisplayName("without listAttachments, the first tool that takes a number sets the numbers")
         void firstUse() {
             assertTrue(tools().describeDocument("3").startsWith("Structure of 'plain.pdf'"));
             tools().readDocumentUnit("book.pdf", "u3");
@@ -443,7 +459,7 @@ class DocumentToolsTest {
         }
 
         @Test
-        @DisplayName("two files of one name get the same numbers from every tool; a file the list does not have gets none")
+        @DisplayName("two files of one name get the same numbers from every tool; a file added later gets the next one")
         void ambiguousName() {
             store.put(PLAIN_2, "plain.pdf", "application/pdf", PdfFixtures.plain(3), CONV);
             read().listAttachments();
@@ -459,8 +475,8 @@ class DocumentToolsTest {
             store.put(LATE, "plain.pdf", "application/pdf", PdfFixtures.plain(4), CONV);
             for (String answer : List.of(tools().describeDocument("plain.pdf"), read().readAttachment("plain.pdf", 0),
                     share("plain.pdf").refused().getFirst().reason())) {
-                assertTrue(answer.contains("ambiguous") && answer.toLowerCase().contains("call listattachments"), answer);
-                assertFalse(answer.contains("(3"), answer);
+                // 5 is the part readDocumentUnit recorded.
+                assertTrue(answer.matches("(?s).*\\(3\\D.*\\b4\\D.*\\b6\\D.*"), answer);
             }
             assertTrue(read().readAttachment("2", 0).startsWith("Content of 'notes.txt'"), "the refusals changed no number");
         }
