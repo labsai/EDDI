@@ -1,5 +1,7 @@
 package ai.labs.eddi.modules.llm.tools.impl;
 
+import ai.labs.eddi.engine.attachments.AttachmentSelector;
+import ai.labs.eddi.engine.attachments.ConversationListing;
 import ai.labs.eddi.engine.attachments.Derivation;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.InMemoryAttachmentStore;
@@ -8,6 +10,8 @@ import ai.labs.eddi.engine.documents.DocumentParts;
 import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.documents.DocumentStructureService;
 import ai.labs.eddi.engine.documents.EffectiveDocumentsConfig;
+import ai.labs.eddi.engine.documents.ReadTime;
+import ai.labs.eddi.engine.documents.SelectorException;
 import ai.labs.eddi.engine.documents.job.DocumentJob;
 import ai.labs.eddi.engine.documents.job.DocumentJob.ActingAs;
 import ai.labs.eddi.engine.documents.job.DocumentJob.Progress;
@@ -16,6 +20,8 @@ import ai.labs.eddi.engine.documents.job.DocumentJobService;
 import ai.labs.eddi.engine.documents.job.DocumentProcessing.Phase;
 import ai.labs.eddi.engine.documents.job.DocumentProcessing.Status;
 import ai.labs.eddi.engine.documents.job.DocumentProcessing;
+import ai.labs.eddi.engine.memory.AttachmentContextExtractor.WithheldFiles;
+import ai.labs.eddi.engine.memory.AttachmentContextExtractor;
 import ai.labs.eddi.engine.memory.ConversationMemory;
 import ai.labs.eddi.engine.memory.MemoryKeys;
 import ai.labs.eddi.engine.memory.model.Attachment;
@@ -33,20 +39,24 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import java.sql.SQLException;
 import java.time.Instant;
 import java.util.List;
+import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -68,6 +78,7 @@ class UnreadableFileToolsTest {
     private static final long GUARD = 100;
     private static final Instant NOW = Instant.parse("2026-12-24T10:00:00Z");
     private static final String LOST = "the stored file is damaged: its bytes, or a part of them, are missing or unreadable.";
+    private static final String ANOTHER_TRY = "A request made 15 minutes or more after the last attempt tries again.";
     private static final String AWAY = "the file cannot be read at the moment; try again later.";
 
     private InMemoryAttachmentStore store;
@@ -167,6 +178,160 @@ class UnreadableFileToolsTest {
         assertEquals("Could not search 'book.pdf': " + AWAY, plain().searchDocument("book.pdf", "stored", 3));
     }
 
+    @Nested
+    @DisplayName("a store that does not say which files there are")
+    class ListingAway {
+
+        private static final String MISSING = "No file named";
+
+        static Stream<Arguments> readersAndOutages() {
+            return readers().flatMap(read -> Stream.of(new MongoTimeoutException("db:27017"),
+                    new RuntimeException("Failed to list attachments", new SQLException("db:5432"))).map(outage -> Arguments.of(read, outage)));
+        }
+
+        @ParameterizedTest
+        @MethodSource("readersAndOutages")
+        @DisplayName("no tool calls the file missing")
+        void everyReader(Function<UnreadableFileToolsTest, String> read, RuntimeException outage) {
+            doThrow(outage).when(store).listAccessible(any());
+            String answer = read.apply(UnreadableFileToolsTest.this);
+            assertTrue(answer.endsWith("': " + AWAY), answer);
+        }
+
+        @Test
+        @DisplayName("listAttachments does not say there are none")
+        void list() {
+            var tool = new ReadAttachmentTool(store, new AttachmentTextExtractor(50_000), CONV);
+            doThrow(new MongoTimeoutException("db:27017")).when(store).listAccessible(any());
+            assertEquals("Could not list the attachments of this conversation: " + AWAY, tool.listAttachments());
+            var library = LibrarySaveTool.lookup(null, "book.pdf", ConversationListing.of(CONV, store, Set.of(), List.of()), "Not saved");
+            assertEquals("Not saved: " + AWAY, library.refusal());
+        }
+
+        @Test
+        @DisplayName("a recorded part it cannot place: its name and every number wait, the file's own name works")
+        void recordedPart() throws Exception {
+            pageCount(12);
+            plain().readDocumentUnit("book.pdf", "p1-2");
+            Function<Set<String>, ConversationListing> listing = withheld -> ConversationListing.of(CONV, store, withheld,
+                    AttachmentContextExtractor.recordedDerived(memory));
+            var tool = new ReadAttachmentTool(store, new AttachmentTextExtractor(50_000), CONV, () -> new WithheldFiles(Set.of(), false), listing);
+            assertFalse(tool.listAttachments().contains(AWAY));
+
+            doThrow(new IAttachmentStore.AttachmentStoreException("Failed", new SQLException("db"))).when(store).rootOf(any(), any());
+
+            String listed = tool.listAttachments();
+            assertTrue(listed.contains("1. book.pdf [") && listed.contains(AWAY), listed);
+            assertEquals("Could not look up '1': " + AWAY, plain().searchDocument("1", "chapter", 3));
+            assertEquals("Could not read attachment '1': " + AWAY, tool.readAttachment("1", 0));
+            assertEquals("Not saved: " + AWAY, LibrarySaveTool.lookup(null, "1", listing.apply(Set.of()), "Not saved").refusal());
+            assertEquals(BOOK, LibrarySaveTool.lookup(null, "book.pdf", listing.apply(Set.of()), "Not saved").root().rootRef());
+            assertFalse(tool.readAttachment("book.pdf", 1).contains(AWAY));
+        }
+
+        @Test
+        @DisplayName("a name that is not there stays not found while the store answers")
+        void answered() {
+            String answer = plain().describeDocument("other.pdf");
+            assertTrue(answer.startsWith(MISSING), answer);
+        }
+    }
+
+    @Test
+    @DisplayName("a file the store does not hand out is not loaded again to count its pages")
+    void notCounted() throws Exception {
+        for (Exception failure : List.of(new MongoTimeoutException("db"), new MongoGridFSException("chunk"))) {
+            load(failure);
+            clearInvocations(store);
+            String answer = plain().readDocumentUnit("book.pdf", "p1-2");
+            assertTrue(answer.endsWith("': " + AWAY) || answer.endsWith("': " + LOST), answer);
+            verify(store).load(eq(BOOK), any());
+        }
+    }
+
+    @Test
+    @DisplayName("a failure nobody foresaw is answered, not thrown at the turn")
+    void unforeseen() throws Exception {
+        pageCount(12);
+        doThrow(new IllegalStateException("secret-host")).when(store).listDerived(any(), eq(Derivation.Kind.TEXT_PART), any());
+        assertEquals("Could not search 'book.pdf': the file is not available.", plain().searchDocument("book.pdf", "stored", 3));
+        load(new IllegalStateException("secret-host"));
+        assertEquals("Could not read 'book.pdf': the file is not available.", plain().readDocumentUnit("book.pdf", "p1-2"));
+        assertEquals("Could not read attachment 'book.pdf': it could not be read.",
+                new ReadAttachmentTool(store, new AttachmentTextExtractor(50_000), CONV).readAttachment("book.pdf", 0));
+    }
+
+    /** What the store fails with for the stored part of the first window. */
+    private void partFails(Derivation.Kind kind, Throwable failure) throws Exception {
+        String ref = store.findDerived(BOOK, kind, DocumentParts.windowUnit(1, 4), CONV).orElseThrow().storageRef();
+        doThrow(failure).when(store).load(eq(ref), any());
+    }
+
+    @Nested
+    @DisplayName("what a finished job stored cannot be read")
+    class StoredPartUnread {
+
+        @BeforeEach
+        void ready() throws Exception {
+            textStored();
+            stands(job(State.READY, null));
+        }
+
+        @Test
+        @DisplayName("the text of the pages: named, instead of \"not read yet\"")
+        void text() throws Exception {
+            assertTrue(large().readDocumentUnit("book.pdf", "p1-2").contains("Stored text"));
+            partFails(Derivation.Kind.TEXT_PART, new MongoGridFSException("chunk"));
+            assertEquals("Could not read pages 1–2 of 'book.pdf' from the text stored for them: " + LOST,
+                    large().readDocumentUnit("book.pdf", "p1-2"));
+            partFails(Derivation.Kind.TEXT_PART, new MongoTimeoutException("db"));
+            assertEquals("Could not read pages 1–2 of 'book.pdf' from the text stored for them: " + AWAY,
+                    large().readDocumentUnit("book.pdf", "p1-2"));
+        }
+
+        @Test
+        @DisplayName("a file that can be loaded is read itself instead")
+        void loadable() throws Exception {
+            partFails(Derivation.Kind.TEXT_PART, new MongoGridFSException("chunk"));
+            var tools = plain().withLargeDocuments(processing, new EffectiveDocumentsConfig.Large(1, 1, false, null, null), 50_000_000);
+            String answer = tools.readDocumentUnit("book.pdf", "p1-2");
+            assertTrue(answer.contains("<<<document text>>>") && !answer.contains("Stored text"), answer);
+        }
+
+        @Test
+        @DisplayName("the structure service names it too, when the file is too large to load")
+        void blocks() throws Exception {
+            structure.manifest(BOOK, CONV, SplitConfig.defaults());
+            partFails(Derivation.Kind.TEXT_PART, new MongoGridFSException("chunk"));
+            var pages = new AttachmentSelector(BOOK, "1-2", null, null);
+            assertFalse(structure.blocks(pages, CONV, SplitConfig.defaults(), null, null, null, null, ReadTime.NO_TURN).blocks().isEmpty());
+            load(new IAttachmentStore.AttachmentTooLargeForMemoryException(28, 20));
+            var refused = assertThrows(SelectorException.class,
+                    () -> structure.blocks(pages, CONV, SplitConfig.defaults(), null, null, null, null, ReadTime.NO_TURN));
+            assertEquals(LOST, refused.getMessage() + ".");
+        }
+
+        @Test
+        @DisplayName("the structure: named for a unit and for describeDocument, instead of \"not known yet\"")
+        void structure() throws Exception {
+            partFails(Derivation.Kind.MANIFEST_PART, new MongoGridFSException("chunk"));
+            String expected = "'book.pdf' was read in the background, but what was stored of its structure cannot be read: " + LOST;
+            assertEquals(expected, large().readDocumentUnit("book.pdf", "u1"));
+            assertEquals(expected, large().readDocumentUnit("book.pdf", "p1-2"));
+            assertEquals(expected, large().describeDocument("book.pdf"));
+            assertEquals("Could not search u1 of 'book.pdf': its structure was stored, but cannot be read: " + LOST
+                    + " Search the whole file, or pages such as \"book.pdf#p1-50\".", large().searchDocument("book.pdf#u1", "stored", 3));
+        }
+
+        @Test
+        @DisplayName("a store that is away while the structure is looked for is not \"not known yet\"")
+        void structureAway() throws Exception {
+            doThrow(new IAttachmentStore.AttachmentStoreException("Failed", new SQLException("db"))).when(store).ownerOf(any(), any());
+            assertEquals("Could not read u1 of 'book.pdf': " + AWAY, large().readDocumentUnit("book.pdf", "u1"));
+            assertEquals("Could not search u1 of 'book.pdf': " + AWAY, large().searchDocument("book.pdf#u1", "stored", 3));
+        }
+    }
+
     /** One window of four pages of twelve. */
     private void textStored() throws Exception {
         pageCount(12);
@@ -176,6 +341,11 @@ class UnreadableFileToolsTest {
                 Derivation.of(BOOK, Derivation.Kind.TEXT_PART, unit).withPage(1), CONV);
         store.storeDerived(DocumentParts.encodeScan(window), DocumentParts.MIME, DocumentParts.scanFileName(1, 4),
                 Derivation.of(BOOK, Derivation.Kind.MANIFEST_PART, unit).withPage(1), CONV);
+    }
+
+    /** The job's state in the words of a server that runs failed jobs again. */
+    private void statusPromisesAnotherTry(String reason) {
+        doReturn(new Status(Phase.FAILED, 0, null, List.of(), "failed: " + reason + " " + ANOTHER_TRY)).when(processing).status(BOOK);
     }
 
     private static DocumentJob job(State state, String reason) {
@@ -224,6 +394,16 @@ class UnreadableFileToolsTest {
         }
 
         @Test
+        @DisplayName("a tool that asks for no job does not promise another try")
+        void noPromise() {
+            pageCount(12);
+            stands(job(State.FAILED, REASON));
+            statusPromisesAnotherTry(REASON);
+            String image = images(large()).extractDocumentImages("book.pdf", "p1-2");
+            assertTrue(image.endsWith("': reading it in the background failed: " + REASON + "."), image);
+        }
+
+        @Test
         @DisplayName("while the job runs, and without one, the size is the reason")
         void running() {
             pageCount(12);
@@ -264,14 +444,32 @@ class UnreadableFileToolsTest {
         }
 
         @Test
-        @DisplayName("what is known stays when the request cannot be answered")
+        @DisplayName("when the request is refused, the job stays failed and the refusal is the last word")
         void unavailable() throws Exception {
             textStored();
             stands(job(State.FAILED, "time was up"));
-            requestAnswers(Phase.UNAVAILABLE, "processing could not be started");
+            statusPromisesAnotherTry("time was up");
+            requestAnswers(Phase.UNAVAILABLE, "the queue is full");
             String answer = large().searchDocument("book.pdf", "stored", 3);
             verify(processing).request(any(), any(), any());
-            assertTrue(answer.contains("failed: time was up") && !answer.contains("could not be started"), answer);
+            assertTrue(answer.contains("failed: time was up. A new request was not accepted: the queue is full"), answer);
+            assertFalse(answer.contains(ANOTHER_TRY), answer);
+        }
+
+        @Test
+        @DisplayName("by a search of a unit whose document has no structure yet; one nobody asked for is requested")
+        void unitSearch() {
+            requestAnswers(Phase.QUEUED, "queued again");
+            String expected = "Could not search u1 of 'book.pdf': the units of this document are not known yet. Processing: queued again. "
+                    + "Search the whole file, or pages such as \"book.pdf#p1-50\".";
+            stands(job(State.FAILED, "time was up"));
+            assertEquals(expected, large().searchDocument("book.pdf#u1", "stored", 3));
+            when(jobs.statusOfRootWithout(eq(BOOK), any())).thenReturn(List.of());
+            assertEquals(expected, large().searchDocument("book.pdf#u1", "stored", 3));
+            requestAnswers(Phase.UNAVAILABLE, "the queue is full");
+            stands(job(State.FAILED, "time was up"));
+            assertTrue(large().searchDocument("book.pdf#u1", "stored", 3)
+                    .contains("Processing: failed: time was up. A new request was not accepted: the queue is full. Search"));
         }
 
         @ParameterizedTest

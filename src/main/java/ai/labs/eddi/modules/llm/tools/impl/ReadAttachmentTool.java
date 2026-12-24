@@ -59,6 +59,8 @@ public class ReadAttachmentTool {
     static final String WITHHELD_UNKNOWN = "Which files of this conversation may be read could not be checked just now, "
             + "so none was listed or read. Try again.";
 
+    private static final String AWAY = StringUtilities.endSentence(StoredFileProblem.UNREACHABLE.sentence());
+
     private final IAttachmentStore attachmentStore;
     private final AttachmentTextExtractor textExtractor;
     private final String conversationId;
@@ -146,9 +148,12 @@ public class ReadAttachmentTool {
         if (withheld.unresolved()) {
             return WITHHELD_UNKNOWN;
         }
-        List<ConversationListing.Entry> entries = listing.apply(withheld.refs()).entries();
+        ConversationListing listed = listing.apply(withheld.refs());
+        List<ConversationListing.Entry> entries = listed.entries();
         if (entries.isEmpty()) {
-            return "No attachments are available in this conversation.";
+            return listed.incomplete()
+                    ? "Could not list the attachments of this conversation: " + AWAY
+                    : "No attachments are available in this conversation.";
         }
         StringBuilder sb = new StringBuilder("Attachments in this conversation:\n");
         // Handing on is offered only when this task has converseWithAgent with files.
@@ -174,6 +179,9 @@ public class ReadAttachmentTool {
                 sb.append(" [").append(e.mimeType()).append(", ").append(e.sizeBytes()).append(" bytes]\n");
             }
         }
+        if (listed.incomplete()) {
+            sb.append("Parts recorded earlier are missing from this list: ").append(AWAY).append(" Until then, name files by name, not by number.\n");
+        }
         return sb.toString();
     }
 
@@ -191,8 +199,8 @@ public class ReadAttachmentTool {
             return WITHHELD_UNKNOWN;
         }
         Lookup lookup = resolve(nameOrRef, withheld.refs());
-        if (lookup.ambiguity() != null) {
-            return lookup.ambiguity();
+        if (lookup.refusal() != null) {
+            return lookup.refusal();
         }
         Attachment match = lookup.match();
         if (match == null) {
@@ -247,7 +255,8 @@ public class ReadAttachmentTool {
         } catch (IAttachmentStore.AttachmentStoreException | RuntimeException e) {
             LOGGER.debugf("readAttachment load failed for '%s': %s", LogSanitizer.sanitize(nameOrRef), LogSanitizer.sanitize(e.getMessage()));
             return "Could not read attachment '" + nameOrRef + "': "
-                    + StoredFileProblem.orThrow(e).map(problem -> StringUtilities.endSentence(problem.sentence())).orElseGet(e::getMessage);
+                    + StoredFileProblem.of(e).map(problem -> StringUtilities.endSentence(problem.sentence()))
+                            .orElseGet(() -> e instanceof IAttachmentStore.AttachmentStoreException ? e.getMessage() : "it could not be read.");
         } catch (AttachmentExtractionException e) {
             LOGGER.debugf("readAttachment extraction failed for '%s': %s", LogSanitizer.sanitize(nameOrRef), LogSanitizer.sanitize(e.getMessage()));
             return "Could not extract text from '" + display(match) + "': " + e.getMessage();
@@ -265,9 +274,9 @@ public class ReadAttachmentTool {
 
     /**
      * What the model's argument names: a file, or why none was picked
-     * ({@code ambiguity}); both {@code null} when nothing matches.
+     * ({@code refusal}); both {@code null} when nothing matches.
      */
-    private record Lookup(Attachment match, String ambiguity) {
+    private record Lookup(Attachment match, String refusal) {
     }
 
     /**
@@ -279,7 +288,14 @@ public class ReadAttachmentTool {
         if (nameOrRef == null || nameOrRef.isBlank()) {
             return new Lookup(null, null);
         }
-        List<Attachment> attachments = accessible(withheldRefs);
+        List<Attachment> attachments;
+        try {
+            attachments = accessible(withheldRefs);
+        } catch (RuntimeException e) {
+            LOGGER.warnf("readAttachment could not list the attachments of conversation '%s': %s", LogSanitizer.sanitize(conversationId),
+                    LogSanitizer.sanitize(e.getMessage()));
+            return away(nameOrRef);
+        }
         for (Attachment a : attachments) {
             if (nameOrRef.equals(a.storageRef())) {
                 return new Lookup(a, null);
@@ -300,7 +316,11 @@ public class ReadAttachmentTool {
         }
         // The number listAttachments shows; a recorded part's number reads its file.
         if (wanted.length() <= 9 && wanted.chars().allMatch(Character::isDigit)) {
-            List<ConversationListing.Entry> entries = listing.apply(withheldRefs).entries();
+            ConversationListing listed = listing.apply(withheldRefs);
+            if (listed.incomplete()) {
+                return away(nameOrRef);
+            }
+            List<ConversationListing.Entry> entries = listed.entries();
             int n = Integer.parseInt(wanted);
             if (n >= 1 && n <= entries.size()) {
                 String root = entries.get(n - 1).rootRef();
@@ -312,6 +332,11 @@ public class ReadAttachmentTool {
             }
         }
         return new Lookup(null, null);
+    }
+
+    /** While the store does not say which files there are, none is "not found". */
+    private static Lookup away(String nameOrRef) {
+        return new Lookup(null, "Could not read attachment '" + nameOrRef + "': " + AWAY);
     }
 
     /**

@@ -120,8 +120,7 @@ public class DocumentProcessing {
     }
 
     /**
-     * What stands before the {@link Status#sentence} of a job that ended without a
-     * result where it is the reason for something else.
+     * What stands before {@link #ended} where it is the reason for something else.
      */
     public static final String ENDED = "reading it in the background ";
 
@@ -207,6 +206,26 @@ public class DocumentProcessing {
         } catch (AttachmentStoreException | RuntimeException e) {
             LOGGER.debugf("Processing of a document could not be requested: %s", sanitize(e.getMessage()));
             return Status.of(Phase.UNAVAILABLE, "processing could not be started.");
+        }
+    }
+
+    /**
+     * How the reading job of {@code rootRef} ended when it brought no result
+     * ({@code failed: <reason>}), else {@code null}. Unlike
+     * {@link Status#sentence()}, it says nothing about another try: for a caller
+     * that reports the job and does not ask for one. Never throws.
+     */
+    public String ended(String rootRef) {
+        Phase phase = status(rootRef).phase();
+        if (!phase.failed()) {
+            return null;
+        }
+        try {
+            String how = phase == Phase.FAILED ? "failed" : "stopped";
+            return job(jobs.get(), rootRef).map(DocumentJob::reason).map(reason -> how + ": " + reason).orElse(how + ".");
+        } catch (RuntimeException e) {
+            LOGGER.debugf("How the processing of a document ended could not be read: %s", sanitize(e.getMessage()));
+            return null;
         }
     }
 

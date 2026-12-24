@@ -8,6 +8,7 @@ import ai.labs.eddi.engine.attachments.ConversationListing;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.LibraryEntry;
 import ai.labs.eddi.engine.attachments.SelectorText;
+import ai.labs.eddi.engine.attachments.StoredFileProblem;
 import ai.labs.eddi.engine.documents.library.DocumentLibraryService;
 import ai.labs.eddi.engine.documents.library.DocumentLibraryService.Caller;
 import ai.labs.eddi.engine.documents.library.DocumentLibraryService.LibraryRefusal;
@@ -18,6 +19,7 @@ import ai.labs.eddi.engine.memory.AttachmentContextExtractor.WithheldFiles;
 import ai.labs.eddi.engine.memory.IConversationMemory;
 import ai.labs.eddi.engine.security.TurnOrigin;
 import ai.labs.eddi.modules.llm.tools.TurnCounter;
+import ai.labs.eddi.utils.StringUtilities;
 import dev.langchain4j.agent.tool.P;
 import dev.langchain4j.agent.tool.Tool;
 import jakarta.enterprise.inject.Vetoed;
@@ -203,6 +205,12 @@ public class LibrarySaveTool {
         }
         Optional<ConversationListing.Entry> root = entry
                 .flatMap(found -> found.derived() ? listing.entryForRoot(found.rootRef()) : Optional.of(found));
+        if (root.isEmpty() && listing.incomplete()) {
+            if (library != null) {
+                library.countRefusal(Reason.UNAVAILABLE);
+            }
+            return new Lookup(null, refusedPrefix + ": " + StringUtilities.endSentence(StoredFileProblem.UNREACHABLE.sentence()));
+        }
         if (root.isEmpty()) {
             if (library != null) {
                 library.countRefusal(Reason.NOT_FOUND);
@@ -214,7 +222,7 @@ public class LibrarySaveTool {
     }
 
     private static Optional<ConversationListing.Entry> number(String name, ConversationListing listing) {
-        if (name.length() > 9 || !name.chars().allMatch(Character::isDigit)) {
+        if (listing.incomplete() || name.length() > 9 || !name.chars().allMatch(Character::isDigit)) {
             return Optional.empty();
         }
         int n = Integer.parseInt(name);

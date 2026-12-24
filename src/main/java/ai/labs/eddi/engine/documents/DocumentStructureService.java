@@ -541,14 +541,26 @@ public class DocumentStructureService {
         // structure, so answering from it would say a table is not there.
         boolean audioRead = audio != null && audio.extract();
         boolean tableRead = tableOptions(tables) != null;
+        AttachmentStoreException partsUnread = null;
         if (!withImages && !audioRead && !tableRead) {
-            Optional<UnitBlocks> fromParts = blocksFromParts(store, root, conversationId, unit, manifest.pageCount(),
-                    limits != null ? limits : ExtractionLimits.defaults());
-            if (fromParts.isPresent()) {
-                return fromParts.get();
+            try {
+                Optional<UnitBlocks> fromParts = blocksFromParts(store, root, conversationId, unit, manifest.pageCount(),
+                        limits != null ? limits : ExtractionLimits.defaults());
+                if (fromParts.isPresent()) {
+                    return fromParts.get();
+                }
+            } catch (AttachmentStoreException e) {
+                partsUnread = e;
             }
         }
-        byte[] bytes = load(store, root, conversationId, "pages");
+        byte[] bytes;
+        try {
+            bytes = load(store, root, conversationId, "pages");
+        } catch (SelectorException e) {
+            // Its stored text is all there is of a file too large to load: that this text
+            // cannot be read is the reason, not the size.
+            throw partsUnread != null && e.getCause() instanceof AttachmentTooLargeForMemoryException ? unread(partsUnread) : e;
+        }
         if (withImages && !manifest.imagesCounted()) {
             manifest = countImages(store, root, conversationId, config, manifest, bytes, time);
         }
@@ -932,9 +944,13 @@ public class DocumentStructureService {
     /**
      * A unit's text from the text parts a background job stored, when they cover
      * the pages to read; empty otherwise. Never opens the PDF.
+     *
+     * @throws AttachmentStoreException
+     *             when a stored part cannot be read
      */
     private static Optional<UnitBlocks> blocksFromParts(IAttachmentStore store, String root, String conversationId, DocumentUnit unit,
-                                                        int pageCount, ExtractionLimits limits) {
+                                                        int pageCount, ExtractionLimits limits)
+            throws AttachmentStoreException {
         int last = (int) Math.min(unit.lastPage(), (long) unit.firstPage() + limits.maxParts() - 1);
         Optional<List<Block>> text = DocumentParts.text(store, root, conversationId, unit.firstPage(), last);
         if (text.isEmpty()) {

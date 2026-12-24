@@ -20,6 +20,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import com.mongodb.MongoTimeoutException;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -113,6 +114,27 @@ class AttachmentShareServiceTest {
             assertTrue(r.resolved().isEmpty());
             assertEquals(4, r.refused().size());
             r.refused().forEach(x -> assertEquals(Refusal.NOT_FOUND.text(), x.reason()));
+        }
+
+        @Test
+        void storeThatDoesNotAnswer_isNotAMissingFile() throws Exception {
+            doThrow(new MongoTimeoutException("db:27017")).when(store).listAccessible(any());
+            var r = service.resolveNames(ConversationListing.of(SOURCE, store, Set.of(), List.of()), List.of("report.pdf", "1"));
+            assertEquals(List.of(Refusal.UNREACHABLE.text(), Refusal.UNREACHABLE.text()),
+                    r.refused().stream().map(ShareResult.Refused::reason).toList());
+            assertEquals(2.0, refused(Refusal.UNREACHABLE));
+
+            doThrow(new MongoTimeoutException("db:27017")).when(store).getMetadata(any(), any());
+            var result = service.share(SOURCE, listing, List.of(AttachmentSelector.wholeFile(REF_PDF)), TARGET, ShareReason.DELEGATION, open(),
+                    ShareParties.UNKNOWN);
+            assertEquals(List.of(new ShareResult.Refused(AttachmentShareService.UNKNOWN_FILE, Refusal.UNREACHABLE.text())), result.refused());
+        }
+
+        @Test
+        void numberOfAnIncompleteListing_isNotGuessed() {
+            var incomplete = new ConversationListing(SOURCE, listing.entries(), Set.of(), true);
+            assertEquals(Refusal.UNREACHABLE.text(), service.resolveNames(incomplete, List.of("1")).refused().getFirst().reason());
+            assertEquals(1, service.resolveNames(incomplete, List.of("chart.png")).resolved().size());
         }
 
         @Test

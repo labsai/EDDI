@@ -13,8 +13,6 @@ import ai.labs.eddi.engine.documents.DocumentStructureService;
 import ai.labs.eddi.engine.documents.EffectiveDocumentsConfig;
 import ai.labs.eddi.engine.documents.ReadTime;
 import ai.labs.eddi.engine.documents.SelectorException;
-import ai.labs.eddi.engine.documents.job.DocumentProcessing.Phase;
-import ai.labs.eddi.engine.documents.job.DocumentProcessing.Status;
 import ai.labs.eddi.engine.documents.job.DocumentProcessing;
 import ai.labs.eddi.engine.httpclient.outbound.OutboundHttp;
 import ai.labs.eddi.engine.memory.ConversationMemory;
@@ -220,9 +218,20 @@ class AttachmentForwarderBlocksTest {
             assertEquals("Stored attachment 'report.pdf' could not be loaded: it is too large to be loaded whole: 28 bytes, limit 20.",
                     unfenced(send(forwarder(), true, true, null).getFirst()));
             var processing = mock(DocumentProcessing.class);
-            when(processing.status(REF)).thenReturn(new Status(Phase.FAILED, 0, null, List.of(), "failed: its bytes are missing"));
+            when(processing.ended(REF)).thenReturn("failed: its bytes are missing");
             assertEquals("Stored attachment 'report.pdf' could not be loaded: reading it in the background failed: its bytes are missing.",
                     unfenced(send(forwarder().withProcessing(processing), true, true, null).getFirst()));
+        }
+
+        @Test
+        @DisplayName("the stored text of a file too large to load cannot be read: that is the reason, not the size")
+        void storedTextLost() throws Exception {
+            structure = spy(structure);
+            doThrow(new SelectorException(SelectorException.Reason.UNREADABLE, "lost", new MongoGridFSException("chunk"))).when(structure)
+                    .blocks(any(), any(), any(), any(), any(), any(), any(), any());
+            doThrow(new IAttachmentStore.AttachmentTooLargeForMemoryException(28, 20)).when(store).load(any(), any());
+            attach(pages("3-4"));
+            assertEquals(LOST, unfenced(send(forwarder(), false, true, config(WITH_IMAGES)).getFirst()));
         }
 
         @Test

@@ -92,8 +92,9 @@ public class AttachmentShareService {
                 "this part of the file cannot be shared"), MIME_TYPE(
                         "this kind of file may not be shared"), DEPTH("files cannot be passed on any further from here"), FILES_PER_SHARE(
                                 "too many files for one share"), SHARES_PER_TURN("too many files shared this turn"), TARGET(
-                                        "files can only be shared with a conversation started for it"), GRANT_FAILED(
-                                                "the file could not be shared"), UNAVAILABLE("file sharing is not available");
+                                        "files can only be shared with a conversation started for it"), UNREACHABLE(
+                                                StoredFileProblem.UNREACHABLE.sentence()), GRANT_FAILED(
+                                                        "the file could not be shared"), UNAVAILABLE("file sharing is not available");
 
         private final String text;
 
@@ -222,6 +223,20 @@ public class AttachmentShareService {
     }
 
     /**
+     * {@link #mayRead} for a share: {@code null} when the conversation may read the
+     * blob; a store that does not answer is not a file that is missing.
+     */
+    private static Refusal refusalToRead(IAttachmentStore store, String storageRef, String conversationId) {
+        try {
+            return store.getMetadata(storageRef, conversationId) != null ? null : Refusal.NOT_FOUND;
+        } catch (Exception e) {
+            LOGGER.debugf("Conversation '%s' may not share an attachment: %s", LogSanitizer.sanitize(conversationId),
+                    LogSanitizer.sanitize(e.getMessage()));
+            return StoredFileProblem.of(e).filter(StoredFileProblem.UNREACHABLE::equals).isPresent() ? Refusal.UNREACHABLE : Refusal.NOT_FOUND;
+        }
+    }
+
+    /**
      * Resolves what a model wrote to entries of {@code listing}: an exact display
      * name first, then a 1-based entry number. A name that matches several entries
      * is refused with their numbers. A name with a part suffix ({@code #u3},
@@ -229,7 +244,8 @@ public class AttachmentShareService {
      * is turned into pages only when it is shared ({@link #share}, under the
      * policy's split) — or is refused when this service has no document structure.
      * Anything else is "not found" — the same text whether the file exists
-     * somewhere else or nowhere, so the answer is no oracle.
+     * somewhere else or nowhere, so the answer is no oracle; a listing the store
+     * did not answer for completely says that instead.
      */
     public Resolution resolveNames(ConversationListing listing, List<String> names) {
         ConversationListing list = listing != null ? listing : ConversationListing.empty();
@@ -267,9 +283,12 @@ public class AttachmentShareService {
                         + (candidates.isEmpty() ? "; rename one of them to tell them apart" : "; name one by its number (" + candidates + ")")));
                 continue;
             }
-            Integer index = matches.isEmpty() ? listingNumber(parsed.name(), displayNames.size()) : matches.get(0);
+            // A number of an incomplete listing may be another file's.
+            Integer index = !matches.isEmpty()
+                    ? matches.get(0)
+                    : list.incomplete() ? null : listingNumber(parsed.name(), displayNames.size());
             if (index == null) {
-                refuse(refused, requested, Refusal.NOT_FOUND);
+                refuse(refused, requested, list.incomplete() ? Refusal.UNREACHABLE : Refusal.NOT_FOUND);
                 continue;
             }
             ConversationListing.Entry entry = list.entries().get(index);
@@ -461,8 +480,9 @@ public class AttachmentShareService {
             }
             // A stale listing cannot widen access, and a file the source cannot read
             // keeps its name to itself.
-            if (!mayRead(listed.get().rootRef(), sourceConversationId)) {
-                refuse(refused, UNKNOWN_FILE, Refusal.NOT_FOUND);
+            Refusal unread = refusalToRead(store, listed.get().rootRef(), sourceConversationId);
+            if (unread != null) {
+                refuse(refused, UNKNOWN_FILE, unread);
                 continue;
             }
             ConversationListing.Entry e = listed.get();

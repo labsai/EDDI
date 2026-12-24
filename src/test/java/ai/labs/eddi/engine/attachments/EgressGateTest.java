@@ -28,6 +28,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Supplier;
+import com.mongodb.MongoTimeoutException;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -147,6 +148,15 @@ class EgressGateTest {
     @Nested
     @DisplayName("call-level conditions")
     class CallLevel {
+
+        @Test
+        @DisplayName("while the store does not list the files, none is \"not found\"")
+        void storeAway() {
+            IAttachmentStore spyStore = spy(store);
+            gate = new EgressGate(spyStore, (TeamExternalShare) null, ledger, true);
+            doThrow(new MongoTimeoutException("db:27017")).when(spyStore).listAccessible(any());
+            assertEquals(EgressGate.Refusal.UNREACHABLE.text(), reasonOf(clearApproved(List.of("report.pdf"), OPEN)));
+        }
 
         @Test
         @DisplayName("a cleared call hands over the stored bytes, in the order named")

@@ -21,6 +21,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Set;
 
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -81,6 +82,23 @@ class DocumentProcessingTest {
         verify(jobs, never()).request(any());
         assertEquals(Phase.FAILED, status.phase());
         assertTrue(status.sentence().contains("max-attempts"), status.sentence());
+    }
+
+    @Test
+    void howAJobEndedIsItsReasonAlone() {
+        assertNull(processing.ended(ROOT), "nobody asked for it");
+        for (State state : List.of(State.RUNNING, State.READY)) {
+            when(jobs.statusOfRootWithout(eq(ROOT), any())).thenReturn(List.of(job(state, DocumentProcessing.STAGES, "an older reason")));
+            assertNull(processing.ended(ROOT), state.name());
+        }
+        when(jobs.statusOfRootWithout(eq(ROOT), any())).thenReturn(List.of(job(State.FAILED, DocumentProcessing.STAGES, "time was up")));
+        assertEquals("failed: time was up", processing.ended(ROOT));
+        when(jobs.statusOfRootWithout(eq(ROOT), any())).thenReturn(List.of(job(State.CANCELLED, DocumentProcessing.STAGES, "erased")));
+        assertEquals("stopped: erased", processing.ended(ROOT));
+        when(jobs.statusOfRootWithout(eq(ROOT), any())).thenReturn(List.of(job(State.FAILED, DocumentProcessing.STAGES, null)));
+        assertEquals("failed.", processing.ended(ROOT));
+        when(jobs.statusOfRootWithout(eq(ROOT), any())).thenThrow(new IllegalStateException("db down"));
+        assertNull(processing.ended(ROOT));
     }
 
     @Test

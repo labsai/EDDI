@@ -8,6 +8,7 @@ import ai.labs.eddi.engine.attachments.AttachmentSelector;
 import ai.labs.eddi.engine.attachments.ConversationListing;
 import ai.labs.eddi.engine.attachments.Derivation;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
+import ai.labs.eddi.engine.attachments.StoredFileProblem;
 import ai.labs.eddi.engine.documents.DocumentCard;
 import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.documents.DocumentStructureService;
@@ -946,7 +947,11 @@ public class AttachmentForwarder {
         } catch (IAttachmentStore.AttachmentStoreException | RuntimeException e) {
             LOGGER.debugf("A stored PDF could not be loaded for conversation='%s': %s", LogSanitizer.sanitize(conversationId),
                     e.getMessage());
-            String msg = couldNotLoad(att, name, e);
+            // Of a file too large to load, the stored text is all there is: when that could
+            // not be read, it is the reason, not the size.
+            boolean textUnread = e instanceof IAttachmentStore.AttachmentTooLargeForMemoryException && failed != null
+                    && failed.storeFailure() != null;
+            String msg = couldNotLoad(att, name, textUnread ? failed.storeFailure() : e);
             errors.add(msg);
             return List.of(TextContent.from(msg));
         }
@@ -1181,8 +1186,11 @@ public class AttachmentForwarder {
      * @param pagesTooLarge
      *            whether what the pages draw is the reason: neither their text nor
      *            another copy of the file would help
+     * @param storeFailure
+     *            what the store failed with when it did not hand out the file or
+     *            its stored text ({@link StoredFileProblem}), else null
      */
-    private record BlocksRead(List<Content> contents, String unreadable, boolean pagesTooLarge) {
+    private record BlocksRead(List<Content> contents, String unreadable, boolean pagesTooLarge, RuntimeException storeFailure) {
     }
 
     /** {@link #blocksOf} with the default character allowance. */
@@ -1210,7 +1218,7 @@ public class AttachmentForwarder {
                                 String conversationId, DocumentForwardPlanner.Capabilities capabilities, List<String> extracts,
                                 List<String> errors, BlocksRequest blocks, String reason, String fellBackReason, int maxChars) {
         if (documentStructureService == null || blocks == null) {
-            return new BlocksRead(null, null, false);
+            return new BlocksRead(null, null, false, null);
         }
         EffectiveDocumentsConfig documents = blocks.documents();
         EffectiveDocumentsConfig.Images images = DocumentForwardPlanner.withImages(documents) ? documents.images() : null;
@@ -1239,7 +1247,7 @@ public class AttachmentForwarder {
                     LogSanitizer.sanitize(conversationId), LogSanitizer.sanitize(e.toString()));
             return new BlocksRead(null,
                     e instanceof SelectorException unread && unread.reason() == SelectorException.Reason.UNREADABLE ? e.getMessage() : null,
-                    e.getCause() instanceof PagesTooLargeException);
+                    e.getCause() instanceof PagesTooLargeException, StoredFileProblem.of(e).isPresent() ? e : null);
         }
         errors.addAll(read.errors());
         var assembler = new DocumentContentAssembler(blocks.record() ? meterRegistry : null, tables, read.tableRefs().keySet());
@@ -1256,7 +1264,7 @@ public class AttachmentForwarder {
         if (fellBackReason != null) {
             errors.add("Attachment '" + part + "' was sent as text and figures: " + fellBackReason + ".");
         }
-        return new BlocksRead(produced, null, false);
+        return new BlocksRead(produced, null, false, null);
     }
 
     /**
@@ -1533,9 +1541,9 @@ public class AttachmentForwarder {
     private String couldNotLoad(Attachment att, String name, Exception failure) {
         String reason;
         if (failure instanceof IAttachmentStore.AttachmentTooLargeForMemoryException tooLarge) {
-            Status status = documentProcessing != null ? documentProcessing.status(rootRefOf(att)) : null;
-            reason = status != null && status.phase().failed()
-                    ? StringUtilities.endSentence(DocumentProcessing.ENDED + status.sentence())
+            String ended = documentProcessing != null ? documentProcessing.ended(rootRefOf(att)) : null;
+            reason = ended != null
+                    ? StringUtilities.endSentence(DocumentProcessing.ENDED + ended)
                     : "it is too large to be loaded whole: " + tooLarge.getSizeBytes() + " bytes, limit " + tooLarge.getLimitBytes() + ".";
         } else {
             reason = AttachmentContextExtractor.unresolvable(failure);
