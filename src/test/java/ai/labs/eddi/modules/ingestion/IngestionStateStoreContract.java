@@ -6,6 +6,7 @@ package ai.labs.eddi.modules.ingestion;
 
 import ai.labs.eddi.modules.ingestion.IIngestionStateStore.DocumentState;
 import ai.labs.eddi.modules.ingestion.IIngestionStateStore.IngestionRun;
+import ai.labs.eddi.modules.ingestion.IIngestionStateStore.OwedRemoval;
 import ai.labs.eddi.modules.ingestion.IIngestionStateStore.PendingCleanup;
 import ai.labs.eddi.modules.ingestion.IIngestionStateStore.StateGeneration;
 import org.junit.jupiter.api.DisplayName;
@@ -15,12 +16,15 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -1627,5 +1631,176 @@ public interface IngestionStateStoreContract {
 
         assertEquals(2, store().countHeldDocuments(SOURCE, 2));
         assertEquals(2, store().countHeldDocuments(SOURCE, 10));
+    }
+
+    // === removals: what they may take, and what is still owed ===
+
+    @Test
+    @DisplayName("a run that lost the source marks nothing gone")
+    default void tombstoningIsFenced() {
+        String stale = openRun(SOURCE);
+        store().recordIngested(SOURCE, DOC, "hash-1", null, null, stale);
+        closeRun(stale, SOURCE, IngestionRun.Status.CANCELLED);
+        String current = openRun(SOURCE);
+
+        store().markTombstoned(SOURCE, stale, List.of(DOC));
+        assertFalse(store().lookup(SOURCE, DOC).orElseThrow().tombstoned());
+
+        store().markTombstoned(SOURCE, current, List.of(DOC));
+        assertTrue(store().lookup(SOURCE, DOC).orElseThrow().tombstoned());
+    }
+
+    @Test
+    @DisplayName("every run that may have written a document's chunks is listed, before it writes")
+    default void theRunsThatWroteADocumentAreListed() {
+        String first = openRun(SOURCE);
+        assertEquals(Optional.empty(), store().chunkRuns(SOURCE, DOC));
+        store().startPublishing(SOURCE, DOC, first);
+        assertEquals(Optional.empty(), store().chunkRuns(SOURCE, DOC), "no row, nothing written");
+        store().recordIngested(SOURCE, DOC, "hash-1", "etag", "lm", first);
+        assertEquals(Optional.of(Set.of(first)), store().chunkRuns(SOURCE, DOC));
+        closeRun(first, SOURCE, IngestionRun.Status.COMPLETED);
+
+        String second = openRun(SOURCE);
+        store().startPublishing(SOURCE, DOC, first);
+        assertEquals("hash-1", store().lookup(SOURCE, DOC).orElseThrow().contentHash(), "fenced");
+        store().startPublishing(SOURCE, DOC, second);
+
+        DocumentState publishing = store().lookup(SOURCE, DOC).orElseThrow();
+        assertNull(publishing.contentHash());
+        assertNull(publishing.etag());
+        assertNull(publishing.lastModified());
+        assertEquals(Optional.of(Set.of(first, second)), store().chunkRuns(SOURCE, DOC));
+
+        store().recordIngested(SOURCE, DOC, "hash-2", null, null, second);
+        assertEquals(Optional.of(Set.of(first, second)), store().chunkRuns(SOURCE, DOC));
+        store().invalidateContent(SOURCE);
+        assertEquals(Optional.empty(), store().chunkRuns(SOURCE, DOC), "its chunks may be in another store");
+        store().startPublishing(SOURCE, DOC, second);
+        assertEquals(Optional.empty(), store().chunkRuns(SOURCE, DOC), "one run is not the whole list");
+    }
+
+    @Test
+    @DisplayName("a run that starts to publish without a list that counts is in the list a later run vouches for")
+    default void aLateWriterIsInTheSuccessorsList() {
+        String recorded = openRun(SOURCE);
+        store().recordIngested(SOURCE, DOC, "hash-1", null, null, recorded);
+        closeRun(recorded, SOURCE, IngestionRun.Status.COMPLETED);
+        String late = openRun(SOURCE);
+        store().invalidateContent(SOURCE);
+        store().startPublishing(SOURCE, DOC, late);
+        assertEquals(Optional.empty(), store().chunkRuns(SOURCE, DOC));
+        closeRun(late, SOURCE, IngestionRun.Status.CANCELLED);
+
+        String second = openRun(SOURCE);
+        store().startPublishing(SOURCE, DOC, second);
+        store().recordIngested(SOURCE, DOC, "hash-2", null, null, second);
+
+        assertEquals(Optional.of(Set.of(recorded, late, second)), store().chunkRuns(SOURCE, DOC));
+    }
+
+    @Test
+    @DisplayName("a document that is queued and was never ingested has no list that counts")
+    default void aDocumentNeverIngestedHasNoList() {
+        String run = openRun(SOURCE);
+        assertEquals(IngestionWorkQueue.EnqueueOutcome.QUEUED,
+                store().enqueueWork(SOURCE, run, new IngestionWorkQueue.WorkRequest(DOC, "v1", "{}"), Instant.now()));
+
+        store().startPublishing(SOURCE, DOC, run);
+
+        assertEquals(Optional.empty(), store().chunkRuns(SOURCE, DOC));
+    }
+
+    @Test
+    @DisplayName("a list that would lose an entry stops counting until the document has been recorded again")
+    default void aFullListStopsCounting() {
+        String run = openRun(SOURCE);
+        store().recordIngested(SOURCE, DOC, "hash-1", null, null, run);
+        for (int i = 1; i < IIngestionStateStore.MAX_CHUNK_RUNS; i++) {
+            store().startPublishing(SOURCE, DOC, run);
+        }
+        assertEquals(Optional.of(Set.of(run)), store().chunkRuns(SOURCE, DOC));
+
+        store().startPublishing(SOURCE, DOC, run);
+        assertEquals(Optional.empty(), store().chunkRuns(SOURCE, DOC));
+
+        store().recordIngested(SOURCE, DOC, "hash-2", null, null, run);
+        store().startPublishing(SOURCE, DOC, run);
+        assertEquals(Optional.of(Set.of(run)), store().chunkRuns(SOURCE, DOC), "with room again");
+    }
+
+    /**
+     * Re-ingests a document as a node that does not keep {@code chunkRuns} would.
+     */
+    void ingestedByAnEarlierRelease(String sourceId, String documentId);
+
+    @Test
+    @DisplayName("the list no longer counts once a node of an earlier release has written the document")
+    default void anEarlierReleaseVoidsTheListOfRuns() {
+        String run = openRun(SOURCE);
+        store().recordIngested(SOURCE, DOC, "hash-1", null, null, run);
+
+        ingestedByAnEarlierRelease(SOURCE, DOC);
+
+        assertEquals(Optional.empty(), store().chunkRuns(SOURCE, DOC));
+    }
+
+    @Test
+    @DisplayName("owed removals are kept until settled, fenced for documents, and go with the source")
+    default void owedRemovalsAreKeptUntilSettled() {
+        String stale = openRun(SOURCE);
+        closeRun(stale, SOURCE, IngestionRun.Status.CANCELLED);
+        String run = openRun(SOURCE);
+        var document = OwedRemoval.document(DOC);
+        var ended = OwedRemoval.run(stale);
+
+        assertFalse(store().oweRemovals(SOURCE, stale, List.of(document)), "not this run's source any more");
+        assertThrows(IllegalArgumentException.class, () -> store().oweRemovals(SOURCE, null, List.of(document)));
+        assertEquals(List.of(), store().owedRemovals(SOURCE));
+
+        assertTrue(store().oweRemovals(SOURCE, run, List.of(document)));
+        assertTrue(store().oweRemovals(SOURCE, run, List.of(document)), "again is no second one");
+        assertTrue(store().oweRemovals(SOURCE, null, List.of(ended)));
+        assertEquals(Set.of(document, ended), Set.copyOf(store().owedRemovals(SOURCE)));
+        assertEquals(2, store().owedRemovals(SOURCE).size());
+        assertEquals(List.of(), store().owedRemovals(SOURCE + "-other"));
+
+        store().settleOwedRemovals(SOURCE, stale, List.of(document));
+        assertEquals(2, store().owedRemovals(SOURCE).size(), "fenced");
+        store().settleOwedRemovals(SOURCE, run, List.of(document));
+        assertEquals(List.of(ended), store().owedRemovals(SOURCE));
+
+        store().purgeSource(SOURCE);
+        assertEquals(List.of(), store().owedRemovals(SOURCE));
+    }
+
+    @Test
+    @DisplayName("a run's removal is recorded for a source that has no state left")
+    default void aRunRemovalIsOwedWithoutSourceState() {
+        var ended = OwedRemoval.run("run-of-a-purged-source");
+        store().purgeSource(SOURCE);
+
+        assertTrue(store().oweRemovals(SOURCE, null, List.of(ended)));
+        assertTrue(store().oweRemovals(SOURCE, null, List.of(ended)), "again is no second one");
+
+        assertEquals(List.of(ended), store().owedRemovals(SOURCE));
+        assertEquals(Optional.empty(), store().stateGeneration(SOURCE));
+        assertEquals(Optional.empty(), store().storeFingerprint(SOURCE));
+        openRun(SOURCE);
+        assertEquals(List.of(ended), store().owedRemovals(SOURCE), "the next run finds it");
+        store().purgeSource(SOURCE);
+    }
+
+    @Test
+    @DisplayName("a source owes a bounded number of removals, and says when it cannot take another")
+    default void owedRemovalsAreBounded() {
+        String run = openRun(SOURCE);
+        List<OwedRemoval> most = IntStream.range(0, IIngestionStateStore.MAX_OWED_REMOVALS)
+                .mapToObj(i -> OwedRemoval.document("doc-" + i)).toList();
+        assertTrue(store().oweRemovals(SOURCE, run, most));
+
+        assertFalse(store().oweRemovals(SOURCE, run, List.of(OwedRemoval.document("one-more"))));
+        assertTrue(store().oweRemovals(SOURCE, run, List.of(OwedRemoval.document("doc-0"))), "already on record");
+        assertEquals(IIngestionStateStore.MAX_OWED_REMOVALS, store().owedRemovals(SOURCE).size());
     }
 }

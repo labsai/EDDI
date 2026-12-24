@@ -9,11 +9,14 @@ import java.time.YearMonth;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -216,6 +219,78 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
 
         documents.put(documentKey, new DocumentState(sourceId, documentId, contentHash,
                 etag, lastModified, firstIngestedAt, now, runId, 0, false, citationHash));
+        appendChunkRun(documentKey, runId, KEPT_CHUNK_RUNS);
+        chunkRunsComplete.add(documentKey);
+    }
+
+    private void appendChunkRun(String documentKey, String runId, int kept) {
+        List<String> known = chunkRuns.computeIfAbsent(documentKey, any -> new ArrayList<>());
+        known.add(runId);
+        known.subList(0, Math.max(0, known.size() - kept)).clear();
+    }
+
+    /** Documents whose {@link #chunkRuns} count. */
+    private final Set<String> chunkRunsComplete = new HashSet<>();
+    /** The runs that may have written each document's chunks. */
+    private final Map<String, List<String>> chunkRuns = new HashMap<>();
+
+    @Override
+    public synchronized Optional<Set<String>> chunkRuns(String sourceId, String documentId) {
+        String documentKey = key(sourceId, documentId);
+        return Optional.ofNullable(chunkRuns.get(documentKey)).filter(any -> chunkRunsComplete.contains(documentKey)).map(Set::copyOf);
+    }
+
+    /** For a test: a document as ingested before the runs were recorded. */
+    public synchronized void forgetChunkRuns(String sourceId, String documentId) {
+        chunkRuns.remove(key(sourceId, documentId));
+        chunkRunsComplete.remove(key(sourceId, documentId));
+    }
+
+    @Override
+    public synchronized void startPublishing(String sourceId, String documentId, String runId) {
+        recordContentVersion(sourceId, documentId, runId, null, null, null);
+        String documentKey = key(sourceId, documentId);
+        if (documents.containsKey(documentKey) && owns(documentKey, runId)) {
+            if (chunkRuns.getOrDefault(documentKey, List.of()).size() >= MAX_CHUNK_RUNS) {
+                chunkRunsComplete.remove(documentKey);
+            }
+            appendChunkRun(documentKey, runId, MAX_CHUNK_RUNS);
+        }
+    }
+
+    /** What each source owes that its work queue cannot hold. */
+    private final Map<String, Set<OwedRemoval>> owedRemovals = new HashMap<>();
+
+    private boolean running(String sourceId, String runId) {
+        IngestionRun run = runId == null ? null : runs.get(runId);
+        return run != null && run.sourceId().equals(sourceId) && run.status() == IngestionRun.Status.RUNNING;
+    }
+
+    @Override
+    public synchronized boolean oweRemovals(String sourceId, String runId, List<OwedRemoval> removals) {
+        IIngestionStateStore.requireFenceFor(runId, removals);
+        if (runId != null && !running(sourceId, runId)) {
+            return false;
+        }
+        Set<OwedRemoval> owed = owedRemovals.computeIfAbsent(sourceId, any -> new LinkedHashSet<>());
+        for (OwedRemoval removal : removals) {
+            if (owed.size() < MAX_OWED_REMOVALS) {
+                owed.add(removal);
+            }
+        }
+        return owed.containsAll(removals);
+    }
+
+    @Override
+    public synchronized List<OwedRemoval> owedRemovals(String sourceId) {
+        return List.copyOf(owedRemovals.getOrDefault(sourceId, Set.of()));
+    }
+
+    @Override
+    public synchronized void settleOwedRemovals(String sourceId, String runId, List<OwedRemoval> removals) {
+        if (running(sourceId, runId) && owedRemovals.containsKey(sourceId)) {
+            removals.forEach(owedRemovals.get(sourceId)::remove);
+        }
     }
 
     @Override
@@ -308,10 +383,10 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
     }
 
     @Override
-    public synchronized void markTombstoned(String sourceId, List<String> documentIds) {
+    public synchronized void markTombstoned(String sourceId, String runId, List<String> documentIds) {
         for (String documentId : documentIds) {
             DocumentState state = documents.get(key(sourceId, documentId));
-            if (state == null) {
+            if (state == null || !owns(key(sourceId, documentId), runId)) {
                 continue;
             }
             documents.put(key(sourceId, documentId), new DocumentState(state.sourceId(), state.documentId(),
@@ -335,6 +410,7 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
     @Override
     public synchronized void invalidateContent(String sourceId) {
         clearCursors(sourceId);
+        chunkRunsComplete.removeIf(documentKey -> documentKey.startsWith(sourceId + KEY_SEPARATOR));
         for (Map.Entry<String, DocumentState> entry : documents.entrySet()) {
             DocumentState state = entry.getValue();
             if (state.sourceId().equals(sourceId)) {
@@ -520,7 +596,10 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
             fencingRunIds.remove(documentKey);
             fencingGenerations.remove(documentKey);
             folderChains.remove(documentKey);
+            chunkRuns.remove(documentKey);
+            chunkRunsComplete.remove(documentKey);
         }
+        owedRemovals.remove(sourceId);
         long claimGeneration = runGenerations.getOrDefault(claimId, 0L);
         runs.values().removeIf(run -> run.sourceId().equals(sourceId)
                 && runGenerations.getOrDefault(run.runId(), 0L) < claimGeneration);
@@ -666,6 +745,9 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
         fencingRunIds.keySet().removeIf(documentKey -> documentKey.startsWith(prefix));
         fencingGenerations.keySet().removeIf(documentKey -> documentKey.startsWith(prefix));
         work.keySet().removeIf(documentKey -> documentKey.startsWith(prefix));
+        chunkRuns.keySet().removeIf(documentKey -> documentKey.startsWith(prefix));
+        chunkRunsComplete.removeIf(documentKey -> documentKey.startsWith(prefix));
+        owedRemovals.remove(sourceId);
     }
 
     @Override
@@ -1201,6 +1283,21 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
             }
         }
         return forgotten;
+    }
+
+    @Override
+    public synchronized int rearmFailedDeletions(String sourceId, String runId, Instant now) {
+        int rearmed = 0;
+        for (var entry : work.entrySet()) {
+            Work row = entry.getValue();
+            if (row.sourceId.equals(sourceId) && row.state == WorkState.POISON && owns(entry.getKey(), runId)
+                    && IngestionWorkQueue.DELETE_TOKEN.equals(row.token)) {
+                row.state = WorkState.PENDING;
+                row.notBefore = now;
+                rearmed++;
+            }
+        }
+        return rearmed;
     }
 
     @Override

@@ -388,4 +388,15 @@ public interface IngestionWorkQueue {
 
     /** Re-arms every poisoned row of a source, due at once with no attempts. */
     int retryFailedWork(String sourceId, Instant now);
+
+    /**
+     * Re-arms the poisoned deletions of a source: due at {@code now}, their
+     * attempts kept, so one that fails again is tried once a day. This build never
+     * gives a deletion up; a node from before that rule, in a mixed cluster or
+     * after a rollback, can. Fenced on {@code runId}, like
+     * {@link #cancelUnlistedWork}.
+     *
+     * @return how many were re-armed
+     */
+    int rearmFailedDeletions(String sourceId, String runId, Instant now);
 }

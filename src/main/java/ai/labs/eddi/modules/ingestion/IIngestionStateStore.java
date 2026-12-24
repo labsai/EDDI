@@ -9,6 +9,7 @@ import java.time.YearMonth;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * Per-source record of what has been ingested, and the history of the runs that
@@ -223,7 +224,7 @@ public interface IIngestionStateStore extends IngestionWorkQueue {
      */
     default List<DocumentState> tombstoneMissing(String sourceId, String runId, int missedRunsThreshold) {
         List<DocumentState> missing = bumpAndFindMissing(sourceId, runId, missedRunsThreshold);
-        markTombstoned(sourceId, missing.stream().map(DocumentState::documentId).toList());
+        markTombstoned(sourceId, runId, missing.stream().map(DocumentState::documentId).toList());
         // Restamped, because bumpAndFindMissing reports its candidates BEFORE they
         // are marked and DocumentState is immutable -- so the list still says
         // tombstoned=false although marking has just succeeded. A caller that
@@ -247,8 +248,120 @@ public interface IIngestionStateStore extends IngestionWorkQueue {
     /**
      * Marks documents gone, after their vectors have actually been removed. Safe to
      * call with an empty list, and safe to repeat.
+     *
+     * <p>
+     * Fenced on {@code runId}, the run or maintenance claim that removed the
+     * vectors: a document a later run has taken over is left alone, or a worker
+     * delayed between the removal and this write would retire a document that run
+     * has published again.
      */
-    void markTombstoned(String sourceId, List<String> documentIds);
+    void markTombstoned(String sourceId, String runId, List<String> documentIds);
+
+    /** How many entries {@link #chunkRuns} can hold per document. */
+    int MAX_CHUNK_RUNS = 50;
+
+    /**
+     * What {@link #recordIngested} keeps of the list, the newest entries. The rest
+     * of {@link #MAX_CHUNK_RUNS} is for runs that publish the document but cannot
+     * finish it, because the store does not delete what they replace.
+     */
+    int KEPT_CHUNK_RUNS = MAX_CHUNK_RUNS / 2;
+
+    /**
+     * The runs that may have written chunks of one document, for a delete that must
+     * not match the chunks of a run that takes over while it is under way.
+     *
+     * <p>
+     * Complete when it is present: {@link #recordIngested} vouches for the list,
+     * once every other run's chunks have been removed, and {@link #startPublishing}
+     * adds a run before it writes. Empty when nothing vouches for the list: the
+     * document was last ingested before the list was kept (or by a node of such a
+     * release), was never ingested, its content was {@linkplain #invalidateContent
+     * forgotten}, which can mean another store, or more than
+     * {@link #MAX_CHUNK_RUNS} entries were needed.
+     */
+    Optional<Set<String>> chunkRuns(String sourceId, String documentId);
+
+    /**
+     * Forgets what a document was last embedded as, like
+     * {@link #recordContentVersion} with {@code null}s, and adds {@code runId} to
+     * its {@link #chunkRuns}. Written right before the run publishes the document's
+     * new chunks. Fenced on {@code runId}, and ignored for a document with no row.
+     *
+     * <p>
+     * Added to a list nothing vouches for too: this run may write its chunks after
+     * a later one has recorded the document, and is then in the list that run
+     * vouches for. A full list stops counting.
+     */
+    void startPublishing(String sourceId, String documentId, String runId);
+
+    /**
+     * One removal a source still owes; see {@link #oweRemovals}.
+     */
+    record OwedRemoval(Kind kind, String id) {
+
+        /** What {@code id} names. */
+        public enum Kind {
+            /**
+             * A document reported deleted whose older queued work could not be withdrawn:
+             * that work must not run, and the document is still to be removed.
+             */
+            DOCUMENT,
+            /** A run that is over, whose chunks could not be removed. */
+            RUN
+        }
+
+        public static OwedRemoval document(String documentId) {
+            return new OwedRemoval(Kind.DOCUMENT, documentId);
+        }
+
+        public static OwedRemoval run(String runId) {
+            return new OwedRemoval(Kind.RUN, runId);
+        }
+    }
+
+    /** The most removals one source can owe at a time. */
+    int MAX_OWED_REMOVALS = 1_000;
+
+    /**
+     * Records removals the source's next run has to finish before it processes any
+     * queued work.
+     *
+     * <p>
+     * Most removals that fail need no record of their own: a queued deletion
+     * ({@link IngestionWorkQueue#DELETE_TOKEN}) is one, and is retried. This is for
+     * what cannot be queued: a document whose row could not be written, which is
+     * the row its queued work lives on, and the chunks of a run, which belong to no
+     * document. So it is kept apart from the document rows, with the source, and
+     * goes with {@link #purgeSource} and {@link #purgeSourceGeneration}.
+     *
+     * @param runId
+     *            the fence: nothing is recorded unless this run owns the source;
+     *            {@code null} records without one, for a
+     *            {@link OwedRemoval.Kind#RUN} only, whose chunks nobody else writes
+     * @return whether everything is recorded; false when the run no longer owns the
+     *         source, or the source would owe more than {@link #MAX_OWED_REMOVALS}
+     */
+    boolean oweRemovals(String sourceId, String runId, List<OwedRemoval> removals);
+
+    /**
+     * A document's removal is only as current as the run that reported it, so it is
+     * never recorded without that run's fence.
+     */
+    static void requireFenceFor(String runId, List<OwedRemoval> removals) {
+        if (runId == null && removals.stream().anyMatch(removal -> removal.kind() != OwedRemoval.Kind.RUN)) {
+            throw new IllegalArgumentException("A document's owed removal needs the run that reported it");
+        }
+    }
+
+    /** What {@link #oweRemovals} recorded and nothing has settled yet. */
+    List<OwedRemoval> owedRemovals(String sourceId);
+
+    /**
+     * Drops owed removals that are done, or that a newer report of the document
+     * overtook. Fenced on {@code runId}; safe to repeat.
+     */
+    void settleOwedRemovals(String sourceId, String runId, List<OwedRemoval> removals);
 
     /**
      * Replaces what one document was last embedded as — its content hash and its
@@ -892,7 +1005,8 @@ public interface IIngestionStateStore extends IngestionWorkQueue {
      *            this record's identity within its key: a removal recorded again
      *            under the key is a new record with a new id, and every write a
      *            retry makes is scoped to the id it read. {@code null} for a record
-     *            written before ids were
+     *            written before ids were. Opaque to the store: a removal announced
+     *            before its update is stored names the version it replaces here
      * @param stateGeneration
      *            the generation of the source's state ({@link #stateGeneration})
      *            when the removal was owed — the state the owed vectors belong to,

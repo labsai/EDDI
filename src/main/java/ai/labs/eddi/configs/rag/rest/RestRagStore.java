@@ -27,6 +27,7 @@ import ai.labs.eddi.datastore.IResourceStore.IResourceId;
 import ai.labs.eddi.modules.ingestion.IngestionBudgets;
 import ai.labs.eddi.modules.ingestion.RagIngestionSchedules;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService;
+import ai.labs.eddi.modules.ingestion.RagSourceIngestionService.Announced;
 import ai.labs.eddi.modules.ingestion.SourceConnectionAccess;
 import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.documents.index.DocumentIndexEligibility;
@@ -371,7 +372,20 @@ public class RestRagStore implements IRestRagStore {
         // Before the write: a removal whose cleanup the vault grant would refuse is
         // refused here (403), rather than saved with its content left retrievable.
         sourceIngestionService.requireRemovalAuthorized(previous, ragConfiguration);
-        Response response = restVersionInfo.update(id, version, ragConfiguration);
+        // On record before the write, so that no run of a source that takes a removed
+        // one's place can write what the removal is about to take.
+        List<Announced> announced = sourceIngestionService.announceRemovals(id, version, previous, ragConfiguration);
+        Response response;
+        try {
+            response = restVersionInfo.update(id, version, ragConfiguration);
+        } catch (Exception e) {
+            // Only when the store refused the update. After any other failure it may have
+            // been stored all the same; a retry then decides by the version it finds.
+            if (e instanceof IResourceStore.ResourceModifiedException || e instanceof IResourceStore.ResourceNotFoundException) {
+                sourceIngestionService.withdrawAnnounced(announced);
+            }
+            throw e;
+        }
         releaseSupersededInMemoryStore(id, previous, ragConfiguration);
         // It takes a running source run's claim, so the run writes nothing more, and
         // takes back what it still wrote once it has stopped
@@ -379,7 +393,7 @@ public class RestRagStore implements IRestRagStore {
         forgetIngestionStateOnMove(id, previous, ragConfiguration);
         // Before the schedules, and only once the write succeeded: a source that is
         // gone from the document must not leave its documents answering questions.
-        discardRemovedSources(id, previous, ragConfiguration);
+        discardRemovedSources(id, previous, ragConfiguration, announced);
         syncIngestionSchedules(response, id, ragConfiguration, previousSourceIds);
         return withEmbeddingSpaceWarning(response, id, previous, ragConfiguration);
     }
@@ -576,9 +590,9 @@ public class RestRagStore implements IRestRagStore {
      * has to be visible — what is left behind is content the operator believes is
      * gone.
      */
-    private void discardRemovedSources(String id, RagConfiguration previous, RagConfiguration updated) {
+    private void discardRemovedSources(String id, RagConfiguration previous, RagConfiguration updated, List<Announced> announced) {
         try {
-            sourceIngestionService.discardRemovedSources(id, previous, updated);
+            sourceIngestionService.discardRemovedSources(id, previous, updated, announced);
         } catch (RuntimeException e) {
             LOGGER.errorf(e, "Could not remove what the sources dropped from knowledge base %s had ingested; "
                     + "their chunks stay retrievable and nothing lists them", LogSanitizer.sanitize(id));

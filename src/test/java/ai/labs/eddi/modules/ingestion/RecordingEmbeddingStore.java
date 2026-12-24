@@ -110,6 +110,25 @@ public final class RecordingEmbeddingStore implements EmbeddingStore<TextSegment
         return this;
     }
 
+    private Runnable beforeNextRemoval;
+
+    /**
+     * Runs {@code action} once the next removal has been sent and before it takes
+     * effect, as when the store answers slowly and somebody else goes on meanwhile.
+     */
+    public RecordingEmbeddingStore beforeNextRemoval(Runnable action) {
+        this.beforeNextRemoval = action;
+        return this;
+    }
+
+    private Runnable beforeNextAdd;
+
+    /** Runs {@code action} before the next document's chunks reach the store. */
+    public RecordingEmbeddingStore beforeNextAdd(Runnable action) {
+        this.beforeNextAdd = action;
+        return this;
+    }
+
     private Runnable afterNextAdd;
 
     /** Runs {@code action} once the next document's chunks are in the store. */
@@ -226,6 +245,11 @@ public final class RecordingEmbeddingStore implements EmbeddingStore<TextSegment
 
     @Override
     public List<String> addAll(List<Embedding> embeddings, List<TextSegment> textSegments) {
+        if (beforeNextAdd != null) {
+            Runnable action = beforeNextAdd;
+            beforeNextAdd = null;
+            action.run();
+        }
         segments.addAll(textSegments);
         if (afterNextAdd != null) {
             Runnable action = afterNextAdd;
@@ -237,6 +261,11 @@ public final class RecordingEmbeddingStore implements EmbeddingStore<TextSegment
 
     @Override
     public void removeAll(Filter filter) {
+        if (beforeNextRemoval != null) {
+            Runnable action = beforeNextRemoval;
+            beforeNextRemoval = null;
+            action.run();
+        }
         if (!removalSupported) {
             throw new UnsupportedFeatureException("Not supported yet.");
         }
