@@ -3235,7 +3235,7 @@
       "stopPageLimit": "Stopped at the page limit — nothing was treated as deleted",
       "stopFetchLimit": "Stopped at the fetch limit — nothing was treated as deleted",
       "stopByteLimit": "Stopped at the size limit — nothing was treated as deleted",
-      "stopTimeLimit": "Stopped at its time budget — nothing was treated as deleted",
+      "stopTimeLimit": "Stopped at its time budget — the rest is picked up later. Documents are treated as deleted only after a complete listing",
       "stopCancelled": "Stopped early — cancelled, superseded, or its chunk budget was reached",
       "throttled": "Waiting (rate limit)",
       "waitingBudget": "Waiting (budget)",

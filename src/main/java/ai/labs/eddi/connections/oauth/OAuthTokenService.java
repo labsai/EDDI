@@ -597,7 +597,10 @@ public class OAuthTokenService implements AccessTokenSupplier {
             ConnectionGrant current = reread.get();
             if (current.getStatus() == ConnectionGrant.Status.REFRESH_FAILED || current.getStatus() == ConnectionGrant.Status.REVOKED) {
                 throw new ConnectionException(ConnectionException.Reason.GRANT_UNUSABLE, "The grant for connection '" + connection.getName()
-                        + "' became unusable during a refresh. The user must reconnect the account.");
+                        + "' became unusable during a refresh. "
+                        + (connection.getAuthType() != null && connection.getAuthType().isServiceAccount()
+                                ? "The provider refused the connection's own credentials; the next use tries again."
+                                : "The user must reconnect the account."));
             }
             if (current.getRefreshInProgress() == null) {
                 if (servable(connection, current)) {
@@ -1293,6 +1296,50 @@ public class OAuthTokenService implements AccessTokenSupplier {
         // After the tokens are sealed: the binding is tied to this access token's IV.
         grant.bindTo(credentialBinding);
         return grant;
+    }
+
+    /**
+     * Youngest age at which a refused service token is dropped. A new token that is
+     * refused at once is not stale: the provider refuses the account, and dropping
+     * it on every request would call the token endpoint on every request.
+     */
+    static final Duration MIN_REJECTED_AGE = Duration.ofSeconds(60);
+
+    @Override
+    public boolean discardRejected(ConnectionConfiguration connection, String principal, String rejectedToken) {
+        if (rejectedToken == null || connection.getAuthType() == null || !connection.getAuthType().isServiceAccount()) {
+            return false;
+        }
+        String tenantId = tenantOf(connection);
+        ConnectionGrant grant = grantStore.find(tenantId, connection.getName(), principal).orElse(null);
+        if (grant == null) {
+            // Dropped by another request already.
+            return true;
+        }
+        if (grant.getStatus() != ConnectionGrant.Status.ACTIVE) {
+            return false;
+        }
+        if (!rejectedToken.equals(unsealAccessToken(tenantId, grant, connection))) {
+            // Replaced since the refused request was sent.
+            return true;
+        }
+        Instant obtained = grant.getLastRefreshAt();
+        if (obtained != null && obtained.plus(MIN_REJECTED_AGE).isAfter(Instant.now())) {
+            return false;
+        }
+        Instant lease = grant.getRefreshLeaseExpiresAt();
+        if (grant.getRefreshInProgress() != null && lease != null && lease.isAfter(Instant.now())) {
+            // Being replaced already, and the refresh needs the row. A claim whose lease
+            // ran
+            // out belongs to a node that died.
+            return true;
+        }
+        // Only this token: one stored meanwhile stays.
+        grantStore.deleteIfSealedWith(tenantId, connection.getName(), principal, grant.getAccessTokenIv());
+        increment("eddi.connection.token.refresh.count", "outcome", "rejected_early");
+        LOGGER.infof("The provider refused the stored access token of connection '%s' before it expired; a new one is requested",
+                sanitize(connection.getName()));
+        return true;
     }
 
     @Override

@@ -3180,7 +3180,7 @@
       "stopPageLimit": "Se detuvo en el límite de páginas: nada se consideró eliminado",
       "stopFetchLimit": "Se detuvo en el límite de descargas: nada se consideró eliminado",
       "stopByteLimit": "Se detuvo en el límite de tamaño: nada se consideró eliminado",
-      "stopTimeLimit": "Se detuvo en su presupuesto de tiempo: nada se consideró eliminado",
+      "stopTimeLimit": "Se detuvo en su presupuesto de tiempo: el resto se procesará más tarde. Los documentos solo se consideran eliminados tras un listado completo",
       "stopCancelled": "Se detuvo antes: cancelada, reemplazada o alcanzó su presupuesto de fragmentos",
       "throttled": "En espera (límite de frecuencia)",
       "waitingBudget": "En espera (presupuesto)",

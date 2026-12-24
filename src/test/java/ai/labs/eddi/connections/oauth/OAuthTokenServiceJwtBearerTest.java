@@ -33,6 +33,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -119,6 +120,35 @@ class OAuthTokenServiceJwtBearerTest {
         verify(secretResolver).resolveWithBinding(eq("${vault:google-sa-key}"), any(), any());
         verify(secretResolver, never()).resolveValue(anyString(), any());
         verify(tokenClient, never()).clientCredentials(any(), anyString());
+    }
+
+    @Test
+    @DisplayName("a token the provider refuses before it expires is replaced once; one refused at once is not")
+    void refusedTokenIsReplaced() throws Exception {
+        when(tokenClient.jwtBearer(any(), anyString())).thenReturn(new TokenResponse("ya29.first", null, Duration.ofHours(1), List.of()),
+                new TokenResponse("ya29.second", null, Duration.ofHours(1), List.of()));
+        var connection = connection();
+        String principal = ConnectionResolver.SERVICE_PRINCIPAL;
+        service.accessToken(connection, principal);
+
+        assertFalse(service.discardRejected(connection, principal, "ya29.first"), "just obtained: the account is refused, not a stale token");
+        assertEquals("ya29.first", service.accessToken(connection, principal));
+
+        ConnectionGrant aged = grantStore.find("default", connection.getName(), principal).orElseThrow();
+        aged.setLastRefreshAt(Instant.now().minus(OAuthTokenService.MIN_REJECTED_AGE).minusSeconds(1));
+        grantStore.upsert(aged);
+        assertTrue(grantStore.claimRefresh("default", connection.getName(), principal, "another-node", Duration.ofMinutes(1)));
+        assertTrue(service.discardRejected(connection, principal, "ya29.first"));
+        assertTrue(grantStore.find("default", connection.getName(), principal).isPresent(), "a refresh in progress keeps its row");
+        grantStore.upsert(aged);
+        assertTrue(grantStore.claimRefresh("default", connection.getName(), principal, "dead-node", Duration.ofMillis(1)));
+        Thread.sleep(20);
+        assertTrue(service.discardRejected(connection, principal, "ya29.first"));
+        assertEquals("ya29.second", service.accessToken(connection, principal));
+
+        assertTrue(service.discardRejected(connection, principal, "ya29.first"), "an older request: its token was replaced already");
+        assertEquals("ya29.second", service.accessToken(connection, principal), "and the new one stays");
+        verify(tokenClient, times(2)).jwtBearer(any(), anyString());
     }
 
     @Test

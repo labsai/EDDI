@@ -16,6 +16,7 @@ import ai.labs.eddi.engine.security.CallerTokenChainPolicy;
 import ai.labs.eddi.engine.security.ResolutionPrincipal;
 import ai.labs.eddi.engine.security.ResolutionPrincipalContext;
 import ai.labs.eddi.secrets.SecretAccess;
+import ai.labs.eddi.utils.LogSanitizer;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -695,6 +696,37 @@ public class ConnectionResolver {
         }
         return resolveLoaded(connection, targetUrl, null, CHANNEL_CREDENTIALS);
     }
+
+    /**
+     * A provider answered 401 to a request sent with {@code rejected}, which this
+     * resolver handed out for {@code reference}. Drops the stored token of a
+     * service account, which would otherwise be sent until it expires, up to an
+     * hour later. Only a {@link Binding#SERVICE} service account's: a user's grant
+     * is never touched, since a refused token there can mean that the user must
+     * link the account again.
+     *
+     * @return whether resolving again may yield another token, so that one more try
+     *         is worth it. False for a token obtained only a moment ago: then the
+     *         provider refuses the account, not a stale token
+     */
+    public boolean discardRejectedServiceToken(String reference, ResolvedCredential rejected) {
+        if (rejected == null || rejected.headerValue() == null || !rejected.headerValue().startsWith(BEARER)) {
+            return false;
+        }
+        try {
+            ConnectionConfiguration connection = connectionRegistry.require(ConnectionReference.parse(reference));
+            if (connection.getBinding() != Binding.SERVICE || connection.getAuthType() == null || !connection.getAuthType().isServiceAccount()) {
+                return false;
+            }
+            return accessTokenSupplier.discardRejected(connection, SERVICE_PRINCIPAL, rejected.headerValue().substring(BEARER.length()));
+        } catch (RuntimeException e) {
+            // The caller reports the 401 it has; the token stays until it expires.
+            LOGGER.warnf(e, "Could not drop the refused access token of %s", LogSanitizer.sanitize(reference));
+            return false;
+        }
+    }
+
+    private static final String BEARER = "Bearer ";
 
     /**
      * A channel integration's credential is used by the channel adapter, not by the
@@ -1757,7 +1789,7 @@ public class ConnectionResolver {
                                                boolean pinned) {
         String principal = resolvePrincipal(connection, principalOverride);
         String accessToken = acquireToken(connection, principal, access, pinned);
-        return new ResolvedCredential("Authorization", "Bearer " + accessToken);
+        return new ResolvedCredential("Authorization", BEARER + accessToken);
     }
 
     /**

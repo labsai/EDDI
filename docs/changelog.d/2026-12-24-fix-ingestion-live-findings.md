@@ -1,0 +1,34 @@
+## fix(ingestion,connections): images queued under changed media settings are not lost, and a refused service token is replaced (2026-12-24)
+
+**Repo:** EDDI (`fix/ingestion-live-findings`), findings of a live run of `main` on MongoDB and PostgreSQL
+
+### What changed
+
+- **An image queued with media on and drained with media off is indexed once media is on again.** The
+  drain settled its queued work as done, so the next listing took the image for handled. It now forgets
+  that work and owes the source one full listing. The same holds for an image drained under a lowered
+  `maxMediaBytes`, also when only the current version of the knowledge base has the lower one, and for any
+  Google Drive file drained under a lowered `googleDrive.maxFileBytes`.
+- **A drain stopped by the run's deadline says so.** With documents still queued, the run ends with
+  `TIME_LIMIT` instead of `COMPLETED`. Coverage, and so removals, are unchanged; the Manager's text for it no
+  longer says that nothing was treated as deleted, and it shows a pause instead of a green tick.
+- **A service token refused before it expires is replaced.** Google Drive and Microsoft Graph calls
+  (files and mail) that get a `401` drop the stored token and try once more. A token less than a minute
+  old is kept, so an account the provider refuses does not cost a token request per call. A key that no
+  longer works at the token endpoint is tried on every use, as it was once its token had expired. Tokens of
+  users and mailboxes are never dropped.
+- **A refused service account names its credential.** The error said "The user must reconnect".
+- **Google Drive's `fileNotExportable` is a property of the file**, like `cannotExportFile`. It was read as a
+  credential problem.
+- **Docs.** `docs/rag.md` denied the `/search` endpoint it documents further down.
+
+### Design decisions
+
+- The queued row is withdrawn only after the cursors are cleared, and the clearing is bound to the run.
+  When it cannot be done, the row stays queued.
+- Images already lost this way by an earlier build from `main` are not found by themselves. No release
+  is affected. Change the file, or run the source once with media off and once with it on.
+- Other callers with a refused OAuth token (httpcalls, MCP, A2A, IMAP and SMTP logins) do not retry; they fail
+  until the token expires.
+- Running a knowledge base version that still has images on, while the current one has them off, lists the source
+  in full each time.

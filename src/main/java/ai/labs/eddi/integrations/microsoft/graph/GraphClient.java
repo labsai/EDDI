@@ -434,8 +434,10 @@ public class GraphClient {
                                                     boolean redirectIsAnswer, Duration timeout)
             throws GraphException {
         Duration waited = Duration.ZERO;
+        boolean renewed = false;
         for (int attempt = 0;; attempt++) {
-            OutboundResponse<T> response = sendOnce(call, method, target, body, contentType, mode, timeout);
+            ResolvedCredential credential = credential(call, target);
+            OutboundResponse<T> response = sendOnce(call, credential, method, target, body, contentType, mode, timeout);
             int status = response.status();
             if (status >= 200 && status < 300) {
                 count(call, "success");
@@ -463,14 +465,21 @@ public class GraphClient {
                 throw new GraphException(GraphException.Kind.THROTTLED, status, error.code(), wait,
                         "Graph throttled " + call.operation() + " (" + status + "); retry after " + wait.toSeconds() + "s.", null);
             }
+            if (status == 401 && !renewed && !call.perUser()
+                    && connectionResolver.get().discardRejectedServiceToken(call.reference(), credential)) {
+                // The stored token was refused before it expired; once more with a new one.
+                // Graph checks the token first, so nothing was sent or changed yet.
+                renewed = true;
+                continue;
+            }
             throw failure(call, response);
         }
     }
 
-    private <T> OutboundResponse<T> sendOnce(GraphCall call, String method, URI target, RequestBody body, String contentType, BodyMode<T> mode,
-                                             Duration timeout)
+    private <T> OutboundResponse<T> sendOnce(GraphCall call, ResolvedCredential credential, String method, URI target, RequestBody body,
+                                             String contentType,
+                                             BodyMode<T> mode, Duration timeout)
             throws GraphException {
-        ResolvedCredential credential = credential(call, target);
         OutboundRequest.Builder request = OutboundRequest.builder(Profile.DEFAULT, target)
                 .method(method, body)
                 .timeout(timeout)

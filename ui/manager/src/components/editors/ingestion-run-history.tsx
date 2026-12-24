@@ -329,8 +329,11 @@ function StatusIcon({ run }: { run: IngestionRun }) {
   if (run.status === "CANCELLED") {
     return <Ban className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />;
   }
-  if (run.status === "COMPLETED" && (run.stopReason === "THROTTLED" || run.stopReason === "BUDGET_EXHAUSTED")) {
-    // Paused by the provider or by the source's budget, not failed: the rest waits.
+  if (
+    run.status === "COMPLETED" &&
+    (run.stopReason === "THROTTLED" || run.stopReason === "BUDGET_EXHAUSTED" || run.stopReason === "TIME_LIMIT")
+  ) {
+    // Paused by the provider, the source's budget or the time limit, not failed: the rest waits.
     return <PauseCircle className="h-3.5 w-3.5 shrink-0 text-warn-600 dark:text-warn-400" />;
   }
   if (run.status === "COMPLETED") {
@@ -488,7 +491,7 @@ function stopReasonText(t: TFunction, reason: string, resumeAfter?: string | nul
     case "BYTE_LIMIT":
       return t("ragEditor.runs.stopByteLimit", "Stopped at the size limit — nothing was treated as deleted");
     case "TIME_LIMIT":
-      return t("ragEditor.runs.stopTimeLimit", "Stopped at its time budget — nothing was treated as deleted");
+      return t("ragEditor.runs.stopTimeLimit", "Stopped at its time budget — the rest is picked up later. Documents are treated as deleted only after a complete listing");
     case "CANCELLED":
       return t(
         "ragEditor.runs.stopCancelled",

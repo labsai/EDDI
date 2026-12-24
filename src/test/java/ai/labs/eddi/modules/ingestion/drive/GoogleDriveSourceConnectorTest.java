@@ -33,6 +33,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.charset.StandardCharsets;
+import java.net.URI;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -42,6 +43,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -1151,6 +1153,8 @@ class GoogleDriveSourceConnectorTest {
                     DriveApi.classify(FakeDrive.error(403, "insufficientPermissions", "x")).error().kind());
             assertEquals(SourceError.Kind.PERMANENT,
                     DriveApi.classify(FakeDrive.error(403, "cannotDownloadFile", "x")).error().kind());
+            assertEquals(SourceError.Kind.PERMANENT,
+                    DriveApi.classify(FakeDrive.error(403, "fileNotExportable", "x")).error().kind());
             assertEquals(SourceError.Kind.THROTTLED, DriveApi.classify(FakeDrive.error(429, null, "x")).error().kind());
             assertEquals(SourceError.Kind.NOT_FOUND,
                     DriveApi.classify(FakeDrive.error(404, "notFound", "x")).error().kind());
@@ -1159,6 +1163,35 @@ class GoogleDriveSourceConnectorTest {
             assertEquals(SourceError.Kind.REJECTED,
                     DriveApi.classify(FakeDrive.error(400, "invalid", "x")).error().kind());
             assertEquals(SourceError.Kind.AUTH, DriveApi.classify(FakeDrive.error(401, "authError", "x")).error().kind());
+        }
+
+        @Test
+        @DisplayName("a 401 replaces the stored token once: the listing goes on, and a second 401 is the account's")
+        void aRefusedTokenIsReplacedOnce() throws SourceException {
+            var dropped = new AtomicInteger();
+            credentials = new SourceCredentials() {
+                @Override
+                public ResolvedCredential resolve(String connectionName, URI targetUrl) {
+                    return TOKEN;
+                }
+
+                @Override
+                public boolean rejected(String connectionName, ResolvedCredential credential) {
+                    dropped.incrementAndGet();
+                    return true;
+                }
+            };
+            fake.folder("fa", "A", DRIVE).file("a", "a.txt", "text/plain", "fa", "a");
+            var refused = FakeDrive.error(401, "authError", "Invalid Credentials");
+            fake.script("%27fa%27", refused);
+
+            assertEquals(List.of("a"), discover().acceptedIds());
+            assertEquals(1, dropped.get());
+
+            fake.script("%27fa%27", refused, refused);
+            var refusal = assertThrows(SourceException.class, () -> discover());
+            assertEquals(SourceError.Kind.AUTH, refusal.error().kind());
+            assertEquals(2, dropped.get(), "asked once per request");
         }
 
         @Test
