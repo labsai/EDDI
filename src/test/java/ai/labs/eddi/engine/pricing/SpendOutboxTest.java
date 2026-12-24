@@ -439,6 +439,25 @@ class SpendOutboxTest {
     }
 
     @Test
+    @DisplayName("a removal recorded because the check failed does not undo the charge a later replay settles")
+    void replayCancelsThePendingRemoval() {
+        failReadsAfterPost = true;
+        removalsDown = true;
+        chargeOneDollar();
+        assertEquals(1L, guard().pendingRemovalBacklog(), "neither checked nor removed");
+
+        failReadsAfterPost = false;
+        tombstones.failReads = false;
+        removalsDown = false;
+        outbox.sweep();
+        assertTrue(rows.rows().isEmpty(), "settled");
+
+        guard(writer(outbox)).retryPending(SpendErasureWriter.NAME, null, null);
+        assertEquals(1.0, days.spent(SubjectKind.USER, USER, day(DECEMBER)));
+        assertEquals(0L, guard().pendingRemovalBacklog());
+    }
+
+    @Test
     @DisplayName("a row id names one charge, in the outbox or in its day's bucket")
     void removesOneRow() {
         SpendErasureWriter writer = writer(outbox);

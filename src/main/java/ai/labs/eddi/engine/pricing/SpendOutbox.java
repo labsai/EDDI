@@ -248,6 +248,24 @@ public class SpendOutbox {
                 && erasureGuard.afterWrite(SpendErasureWriter.NAME, rowId, check.admission(), remover);
     }
 
+    /**
+     * Before a checked user's daily charge is written or settled: forgets a removal
+     * an earlier attempt recorded for {@code rowId} because the check failed then,
+     * whose retry would undo the charge. False when that could not be done.
+     */
+    private boolean cancelStaleRemoval(Check check, String rowId) {
+        if (check.admission() == null) {
+            return true;
+        }
+        try {
+            erasureGuard.cancelPendingRemoval(SpendErasureWriter.NAME, rowId);
+            return true;
+        } catch (RuntimeException e) {
+            LOGGER.debugf("A pending removal could not be cancelled; the charge waits: %s", sanitize(e.getMessage()));
+            return false;
+        }
+    }
+
     @Scheduled(every = "1m", delayed = "1m", identity = "spend-outbox-sweep", concurrentExecution = Scheduled.ConcurrentExecution.SKIP)
     void scheduledSweep() {
         OrgJobs.run("job:SpendOutbox.scheduledSweep", this::sweep);
@@ -296,6 +314,9 @@ public class SpendOutbox {
                 return Replay.DONE;
             }
         }
+        if (check != null && !cancelStaleRemoval(check, SpendErasureWriter.dayRowId(charge))) {
+            return Replay.LATER;
+        }
         Applied applied = apply(charge, check);
         if (!applied.settled()) {
             return applied == Applied.FAILED ? Replay.FAILED : Replay.LATER;
@@ -342,6 +363,10 @@ public class SpendOutbox {
         }
         if (check.erased()) {
             return flushErased(charge);
+        }
+        if (store == null && charge.target() == SpendCharge.Target.USER_DAY
+                && !cancelStaleRemoval(check, SpendErasureWriter.dayRowId(charge))) {
+            return true;
         }
         Applied applied = store == null ? apply(charge, check) : Applied.FAILED;
         boolean posted = applied.settled();
@@ -442,6 +467,9 @@ public class SpendOutbox {
         if (check.erased()) {
             // A daily charge never gets here: post and flush drop it.
             return keep(charge.withoutUser(), Check.UNGUARDED);
+        }
+        if (charge.target() == SpendCharge.Target.USER_DAY && !cancelStaleRemoval(check, SpendErasureWriter.outboxRowId(charge))) {
+            return false;
         }
         try {
             store.add(charge);

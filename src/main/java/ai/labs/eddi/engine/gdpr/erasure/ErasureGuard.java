@@ -327,6 +327,21 @@ public class ErasureGuard {
         }
     }
 
+    /**
+     * Forgets the pending removal of a row, if one is recorded, for a writer that
+     * has since checked the row's user and found it not erased: an
+     * {@link #afterWrite} that could not read the tombstones records such a
+     * removal, and its retry would delete what is written again.
+     *
+     * @throws RuntimeException
+     *             when the store failed; the row must not be relied on yet
+     */
+    public void cancelPendingRemoval(String writer, String rowId) {
+        if (store.removePendingRemoval(writer, rowId)) {
+            metrics.pendingRemoval(ErasureMetrics.PENDING_CLEARED);
+        }
+    }
+
     private void recordPending(String writer, String rowId, String userKey, String conversationId) {
         try {
             store.addPendingRemoval(new PendingRemoval(writer, rowId, userKey, conversationId, clock.instant()));
