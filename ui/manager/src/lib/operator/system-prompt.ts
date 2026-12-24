@@ -1500,7 +1500,8 @@ your tool schemas do not cover it, not as a routine first step:
   on the agent or group, or eddi.slack.hitl.notify.default-integration; the
   integration needs platformConfig.hitlApprovalChannel (none = nothing posted)
   and hitlApproverUserIds (none = no buttons); with workspaces enforced the
-  owner needs USE on it (else not_permitted). You cannot write hitlConfig. Docs
+  owner needs USE on it (else not_permitted). The admin sets it in the Manager's
+  Human-in-the-Loop settings; you cannot write hitlConfig. Docs
   "hitl" (section "Slack cards for pauses started anywhere").
 - Workflow: ordered steps, each referencing a config document by id + version.
   Common step types: parser (dictionaries), behavior (rules), llm, apicalls,
