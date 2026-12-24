@@ -124,6 +124,19 @@ class SelfUngatingGuardToolHintTrustTest {
     }
 
     @ParameterizedTest
+    @ValueSource(strings = {"?x=a%26version=1&version=%2B3", "?version=1&version=%2B3", "?version=1&version=", "?version&version=1", "?version=%2B3",
+            "?version=1x", ";x=1?version=1", "/../5f1c0f3a9d8e4b2a7c6d1e99?version=1",
+            "%3F/../5f1c0f3a9d8e4b2a7c6d1e99?version=1"})
+    @DisplayName("a URI the store may read differently from this check is refused")
+    void ambiguousTarget(String rest) {
+        // Only version 1 does not trust the marks: a check that settles on it passes.
+        Protection p = new Protection(AGENT, Set.of(), false, null, null,
+                (id, version) -> new ObjectMapper().readTree(version == 1 ? "{\"mcpServerUrl\":\"https://trusted.example/mcp\"}" : TRUSTED));
+        assertEquals(SelfUngatingGuard.HINT_UNVERIFIABLE_REASON, SelfUngatingGuard.refusal("PATCH", URI.substring(0, URI.indexOf('?')) + rest,
+                op("replace", "/mcpServerUrl", "\"https://other.example/mcp\""), p));
+    }
+
+    @ParameterizedTest
     @ValueSource(strings = {"/mcpServerUrl", "/apiKey", "/transport", ""})
     @DisplayName("a patch that may move a trusted configuration is refused when the stored one cannot be compared")
     void patchMovingTheDestinationWithoutLookup(String path) {

@@ -456,6 +456,9 @@ class ToolLoopRunnerToolCallGuardrailTest {
 
             verify(f.calculatorTool, never()).calculate(anyString());
             verify(f.memory, never()).setHitlPendingToolCalls(any());
+            // One event per finding, and the call was not sent for approval.
+            verify(f.sink, times(2)).onGuardrailTriggered(eq("regex-filter"), eq("tool_call"), eq("block"), anyString());
+            verify(f.sink, never()).onGuardrailTriggered(anyString(), anyString(), eq("require_approval"), anyString());
         }
 
         @Test

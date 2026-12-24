@@ -177,7 +177,7 @@ public class ToolCallGuardrails {
      *            the admitted calls a {@code require_approval} entry sends to a
      *            human, by call id
      * @param unannounced
-     *            the {@code require_approval} findings of those calls, by call id,
+     *            the {@code require_approval} findings of every call, by call id,
      *            not yet sent to the client: see {@link #announceApprovals}
      */
     record BatchResult(AiMessage message, List<ToolExecutionRequest> admitted, List<Refusal> refused, Map<String, MandatoryApproval> approvals,
@@ -247,8 +247,10 @@ public class ToolCallGuardrails {
                 stillAdmitted.add(effective);
                 if (outcome.approval() != null) {
                     approvals.put(effective.id(), outcome.approval());
-                    unannounced.put(effective.id(), outcome.unannounced());
                 }
+            }
+            if (!outcome.unannounced().isEmpty()) {
+                unannounced.put(effective.id(), outcome.unannounced());
             }
         }
         AiMessage message = aiMessage;
@@ -267,9 +269,9 @@ public class ToolCallGuardrails {
      * Tells the client what became of the calls a {@code require_approval} finding
      * flagged, once the gate has decided: {@code require_approval} for a call in
      * {@code paused}, which now waits for a human, and {@code block} for one that
-     * was refused instead (no active gate, a group member's turn, the pause limit)
-     * and that no approver will ever see. Sent at screening time, the notice
-     * claimed "sent for approval" for both.
+     * was refused instead (a later entry, no active gate, a group member's turn,
+     * the pause limit) and that no approver will ever see. Sent at screening time,
+     * the notice claimed "sent for approval" for both.
      */
     void announceApprovals(LlmConfiguration.Task task, IConversationMemory memory, BatchResult result, Set<String> paused) {
         var sink = memory.getEventSink();
@@ -343,7 +345,7 @@ public class ToolCallGuardrails {
                 var result = screener.undecided(entry, ToolCallGuardrailScreener.REASON_UNPARSEABLE, mode,
                         recorder(task, memory, trace, shownTool, fieldLabel(entry, null), index, stage, unannounced));
                 if (result.refuses()) {
-                    return refused(arguments, false, entry, result, null, stage);
+                    return refused(arguments, false, entry, result, null, stage, unannounced);
                 }
                 approval = firstApproval(approval, entry, result, null);
             }
@@ -362,7 +364,7 @@ public class ToolCallGuardrails {
                 var result = screener.undecided(entry, ToolCallGuardrailScreener.REASON_TOO_LARGE, mode,
                         recorder(task, memory, trace, shownTool, fieldLabel(entry, null), index, stage, unannounced));
                 if (result.refuses()) {
-                    return refused(document.arguments(), document.changed(), entry, result, null, stage);
+                    return refused(document.arguments(), document.changed(), entry, result, null, stage, unannounced);
                 }
                 approval = firstApproval(approval, entry, result, null);
                 continue;
@@ -375,7 +377,7 @@ public class ToolCallGuardrails {
                 if (result.decision() == Decision.REWRITE) {
                     if (!field.replace(result.text())) {
                         var refusal = screener.refuse(entry, ToolCallGuardrailScreener.REASON_REWRITE_NOT_APPLICABLE, record);
-                        return refused(document.arguments(), document.changed(), entry, refusal, label, stage);
+                        return refused(document.arguments(), document.changed(), entry, refusal, label, stage, unannounced);
                     }
                 } else if (result.refuses()) {
                     if (result.text() != null) {
@@ -383,7 +385,7 @@ public class ToolCallGuardrails {
                         // call that does not run.
                         field.replace(result.text());
                     }
-                    return refused(document.arguments(), document.changed(), entry, result, label, stage);
+                    return refused(document.arguments(), document.changed(), entry, result, label, stage, unannounced);
                 } else {
                     approval = firstApproval(approval, entry, result, label);
                 }
@@ -415,9 +417,9 @@ public class ToolCallGuardrails {
     }
 
     private CallOutcome refused(String arguments, boolean changed, ToolCallGuardrailConfig entry, ToolCallGuardrailScreener.Result result,
-                                String field, String stage) {
+                                String field, String stage, List<GuardrailOutcome> unannounced) {
         count(stage, result.undecided() ? "undecided" : result.decision() == Decision.REPROMPT ? "reprompted" : "blocked");
-        return new CallOutcome(arguments, changed, envelope(entry, result, field != null ? field : fieldLabel(entry, null)), null, List.of());
+        return new CallOutcome(arguments, changed, envelope(entry, result, field != null ? field : fieldLabel(entry, null)), null, unannounced);
     }
 
     /**

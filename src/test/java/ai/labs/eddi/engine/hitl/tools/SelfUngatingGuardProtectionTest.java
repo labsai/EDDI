@@ -353,9 +353,14 @@ class SelfUngatingGuardProtectionTest {
             Protection p = new Protection(AGENT, Set.of(WORKFLOW, LLM), false, null,
                     (id, version) -> MAPPER.readTree(version == 1 ? "{\"tasks\":[{\"id\":\"t\"}]}" : storedWithGate));
             String base = "https://eddi/llmstore/llms/" + UNRELATED;
-            for (String uri : new String[]{base + "?version=1&version=3", base + "?x=a%26version=1&version=3"}) {
+            for (String uri : new String[]{base + "?version=1&version=3", base + "?x=a%26version=1&version=3",
+                    base + "?x=a%26version=1&version=%2B3", base + "?version=%2B3", base + ";x=1?version=1",
+                    base + "/../5f1c0f3a9d8e4b2a7c6d1e99?version=1",
+                    base + "%3F/../5f1c0f3a9d8e4b2a7c6d1e99?version=1", base.replace("/llms/", "/llms//") + "?version=1"}) {
                 assertEquals(SelfUngatingGuard.UNVERIFIABLE_REASON, SelfUngatingGuard.refusal("PUT", uri, "{\"tasks\":[]}", p), uri);
             }
+            // A double slash after the host is only how a base URL and a path were joined.
+            assertNull(SelfUngatingGuard.refusal("PUT", base.replace("eddi/", "eddi//") + "?version=1", "{\"tasks\":[]}", p));
         }
 
         @Test

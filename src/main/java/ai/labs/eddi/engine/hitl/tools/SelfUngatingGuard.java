@@ -101,7 +101,12 @@ public final class SelfUngatingGuard {
             .compile("/(?:agentstore/agents|botstore/bots)/([0-9a-f]{24}|" + UUID_ID + ")(?:[/?#]|$)");
     private static final Pattern LLM_STORE_TARGET = Pattern
             .compile("/(?:llmstore/llms|langchainstore/langchains)/([0-9a-f]{24}|" + UUID_ID + ")(?:[/?#]|$)");
-    private static final Pattern VERSION_PARAM = Pattern.compile("[?&]version=([0-9]+)");
+    private static final Pattern VERSION_KEY = Pattern.compile("[?&]version(?=[=&#]|$)");
+    private static final Pattern VERSION_PARAM = Pattern.compile("[?&]version=([0-9]+)(?=[&#]|$)");
+    /**
+     * Path syntax a server may resolve to another resource than the one it names.
+     */
+    private static final Pattern INDIRECT_PATH = Pattern.compile("/\\.{1,2}(?:[/?#;]|$)|;|store/[a-z]+//");
     /** Every configuration store answers under {@code /<name>store/}. */
     private static final Pattern CONFIG_STORE_PATH = Pattern.compile("/[a-z]+store/");
     private static final String TOOL_APPROVALS_KEY = "toolApprovals";
@@ -325,20 +330,16 @@ public final class SelfUngatingGuard {
             return null;
         }
         Matcher target = MCP_STORE_TARGET.matcher(decodedUri);
-        Matcher version = VERSION_PARAM.matcher(decodedUri);
-        if (storedMcps == null || !target.find() || !version.find()) {
-            return HINT_UNVERIFIABLE_REASON;
-        }
-        String versionDigits = version.group(1);
-        // Exactly one: the URI is decoded here, so an encoded "&version=1" inside
-        // another parameter would otherwise name a different version from the one
-        // the store patches.
-        if (version.find()) {
+        if (storedMcps == null || !target.find()) {
             return HINT_UNVERIFIABLE_REASON;
         }
         JsonNode stored;
         try {
-            stored = storedMcps.mcpConfigOf(target.group(1), Integer.valueOf(versionDigits));
+            Integer version = versionOf(decodedUri);
+            if (version == null) {
+                return HINT_UNVERIFIABLE_REASON;
+            }
+            stored = storedMcps.mcpConfigOf(target.group(1), version);
         } catch (Exception e) {
             return HINT_UNVERIFIABLE_REASON;
         }
@@ -357,6 +358,33 @@ public final class SelfUngatingGuard {
             }
         }
         return null;
+    }
+
+    /**
+     * The one version a store URI names, or {@code null} when it names none. The
+     * stored document is looked up by it, so it has to be the version the store
+     * will write.
+     *
+     * @throws IllegalArgumentException
+     *             when the store may read the URI differently: it has a second
+     *             {@code version} key (the URI is decoded here, so one inside
+     *             another parameter counts), a value that is not plain digits
+     *             ({@code +3} is a number to the store), one too long for an int,
+     *             or path syntax that leads to another resource
+     */
+    private static Integer versionOf(String decodedUri) {
+        if (INDIRECT_PATH.matcher(decodedUri).find()) {
+            throw new IllegalArgumentException("indirect path");
+        }
+        long keys = VERSION_KEY.matcher(decodedUri).results().count();
+        if (keys == 0) {
+            return null;
+        }
+        Matcher version = VERSION_PARAM.matcher(decodedUri);
+        if (keys > 1 || !version.find()) {
+            throw new IllegalArgumentException("not one plain version");
+        }
+        return Integer.valueOf(version.group(1));
     }
 
     /** The first segment of an operation's path, lower-cased; empty for none. */
@@ -418,22 +446,15 @@ public final class SelfUngatingGuard {
             return null;
         }
         Matcher target = LLM_STORE_TARGET.matcher(decodedUri);
-        if (!target.find()) {
-            return null;
-        }
-        Matcher version = VERSION_PARAM.matcher(decodedUri);
         Integer versionNumber;
         try {
-            versionNumber = version.find() ? Integer.valueOf(version.group(1)) : null;
-        } catch (NumberFormatException e) {
-            // A digit run too long for an int names no version we could look up; the
-            // stored gate cannot be compared, so the write is refused like any other
-            // unverifiable one.
+            versionNumber = versionOf(decodedUri);
+        } catch (IllegalArgumentException e) {
+            // The stored gate cannot be compared for certain.
             return UNVERIFIABLE_REASON;
         }
-        if (versionNumber != null && version.find()) {
-            // Two versions: the store may write another one than the one looked up.
-            return UNVERIFIABLE_REASON;
+        if (!target.find()) {
+            return null;
         }
         List<String> gatePaths = new ArrayList<>();
         List<String> guardrailPaths = new ArrayList<>();

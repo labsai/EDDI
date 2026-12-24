@@ -10,7 +10,7 @@ Available since EDDI 6.7. Absent or empty, nothing runs: the tool loop is exactl
 
 | Field | Required | Meaning |
 | --- | --- | --- |
-| `tools` | yes | The calls the entry applies to, in the [tool-approval pattern language](hitl.md#pattern-language): `mcp:add_issue_comment`, `http.post:/issues/*`, `builtin:*`, a bare tool name. The same matcher as `toolApprovals`, so a pattern means the same thing in both places. |
+| `tools` | yes | The calls the entry applies to, in the [tool-approval pattern language](hitl.md#pattern-language): `mcp:add_issue_comment`, `http.post:/issues/*`, `builtin:*`, a bare tool name. The same matcher as `toolApprovals`, so a pattern means the same thing in both places. While EDDI versions are mixed (rolling upgrade or rollback), do not rely on `mcp.readonly:` here: a version without that selector never applies the entry, so the arguments go unscreened there. Name the tools as `mcp:<tool>`. |
 | `fields` | no | JSON pointers (RFC 6901) into the arguments: `/body`, `/items/0/text`. A segment that is exactly `*` means every element of an array or member of an object (`/items/*/text`). `""` is the whole arguments document as JSON — for `expression` and `json-object`. **Absent: every string in the arguments.** |
 
 **A pointer that matches nothing screens nothing.** A pointer the arguments do not contain selects no field, so the entry has nothing to run on for that call: it does not run, and `failMode` does not apply (it only covers a check that ran and could not decide). A pointer that does not fit a tool's argument shape therefore leaves that call unscreened by the entry. Check each pointer against the tool's argument schema, and for a tool whose shape you are unsure of, leave `fields` out so every string is screened.
@@ -155,7 +155,7 @@ An agent cannot remove its own guardrails: an approved call that writes an LLM c
 Every finding is recorded like any other guardrail outcome, with phase `tool_call`:
 
 - an audit record under `audit:guardrail:tool_call:<type>`, with `tool`, `field` and `stage` (`live` or `resume`) next to the usual `phase`, `type`, `action`, `reason`;
-- a `guardrail_triggered` event on the conversation's event stream. For a `require_approval` finding it is sent once the gate has decided: `require_approval` when the call waits for a human, `block` when it is refused instead (no active gate, a group member's turn, the pause limit);
+- a `guardrail_triggered` event on the conversation's event stream. For a `require_approval` finding it is sent once the gate has decided: `require_approval` when the call waits for a human, `block` when it is refused instead (a later entry blocks it, no active gate, a group member's turn, the pause limit);
 - `eddi_guardrail_triggered_total{phase="tool_call"}`;
 - a `tool_call_guardrail` step in the tool trace.
 
