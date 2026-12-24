@@ -76,9 +76,9 @@ public class RestSecretKeys implements IRestSecretKeys {
             List<SecretKeyView> keys = stored.stream()
                     .filter(metadata -> !isInternal(metadata))
                     .filter(metadata -> !confined || !SETUP_GENERATED.matcher(metadata.keyName()).matches())
-                    // The usage is the caller's word: naming another one must not
-                    // reveal a key that is reserved for someone else's agent.
-                    .filter(metadata -> !confined || granted(metadata, Usage.AGENT, forAgent))
+                    // A key reserved for someone else's agent stays hidden whatever
+                    // usage the caller names, and whether or not grants are enforced.
+                    .filter(metadata -> !confined || Usage.AGENT.access(forAgent).permits(metadata.allowedAgents()))
                     .map(metadata -> view(metadata, usage, forAgent))
                     .filter(key -> !confined || key.state() == State.AVAILABLE)
                     .sorted(Comparator.comparing(SecretKeyView::keyName))

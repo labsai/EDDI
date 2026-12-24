@@ -204,6 +204,11 @@ class RestSecretKeysTest {
         for (String usage : List.of("agent", "knowledge-base", "channel")) {
             assertEquals(List.of(), list(null, usage).keys(), usage);
         }
+        for (String mode : List.of("warn", "off")) {
+            var response = new RestSecretKeys(provider, guard, mode).listKeys(null, "signing");
+            assertEquals(List.of("webhook-secret"),
+                    ((SecretKeyView.Listing) response.getEntity()).keys().stream().map(SecretKeyView::keyName).toList(), mode);
+        }
         assertEquals(List.of("webhook-secret"), list(null, "signing").keys().stream().map(SecretKeyView::keyName).toList());
         assertTrue(list(null).workspacesEnforced());
     }

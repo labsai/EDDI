@@ -87,6 +87,22 @@ describe("SecretKeyPicker — for an editor", () => {
     expect(await screen.findByTestId("vault-popup-locked")).toHaveTextContent(/every agent may use/i);
   });
 
+  it("warns about a knowledge base's stored key that not every agent may use", async () => {
+    renderPicker({ value: "${vault:locked-key}", usage: "knowledge-base" });
+    expect(await screen.findByTestId("secret-key-picker-knowledge-base-locked")).toHaveTextContent(/locked-key.*every agent may use/);
+  });
+
+  it("writes the reason into a live region that was there before", async () => {
+    renderPicker();
+    const user = await open();
+    await screen.findByTestId("vault-key-locked-key");
+    const region = screen.getByTestId("vault-popup").querySelector('[role="status"]');
+    expect(region).toBeEmptyDOMElement();
+    await user.click(screen.getByTestId("vault-key-locked-key"));
+    await waitFor(() => expect(region).toHaveTextContent(/reserved for certain agents/i));
+    expect(region).toBeInTheDocument();
+  });
+
   it("copies over plain http, where the fallback moves the focus, without closing the popup", async () => {
     renderPicker({ value: "vault:half" });
     const user = await open();

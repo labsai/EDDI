@@ -489,7 +489,14 @@ function LockedKeyNote({
   const { t } = useTranslation();
   /** The request that could not be copied, shown so it can be selected by hand. */
   const [failedRequest, setFailedRequest] = useState<string | null>(null);
-  if (!secret?.lock) return <div role="status" />;
+  if (!secret?.lock) {
+    // The same elements as below, so that React keeps the live region.
+    return (
+      <div>
+        <div role="status" />
+      </div>
+    );
+  }
 
   const key = secret.keyName;
   let reason: string;
@@ -1415,6 +1422,14 @@ export function SecretKeyPicker({
             </button>
           )}
         </div>
+        {authorView && usage === "knowledge-base" && currentSecret?.lock === "AGENT_NOT_GRANTED" && (
+          <p className="mt-1 text-[11px] text-warning" data-testid={`${testId}-knowledge-base-locked`}>
+            {t("secretPicker.lockedKnowledgeBase", {
+              key: currentSecret.keyName,
+              defaultValue: '"{{key}}" is reserved for certain agents. A knowledge base needs a key that every agent may use.',
+            })}
+          </p>
+        )}
         {agentNotGranted && (
           <p
             className="mt-1 flex items-start gap-1 text-[11px] text-warning"
