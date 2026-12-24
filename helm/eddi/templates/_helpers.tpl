@@ -242,7 +242,7 @@ the root credential. Hex, so it needs no URI encoding.
 {{- fail (printf "%s must be a whole number of bytes (for example 536870912), not %v." .name $v) }}
 {{- end -}}
 {{- $bytes := int64 ($v | default 0) -}}
-{{- if or (and (kindIs "string" $v) $v (ne $v (toString $bytes))) (and (kindIs "float64" $v) (ne $v (float64 $bytes))) -}}
+{{- if or (and (kindIs "string" $v) $v (ne $v (printf "%d" $bytes))) (and (kindIs "float64" $v) (ne $v (float64 $bytes))) -}}
 {{- fail (printf "%s must be a whole number of bytes (for example 536870912), not %v." .name $v) }}
 {{- end -}}
 {{- if lt $bytes 0 }}{{ fail (printf "%s must not be negative." .name) }}{{ end -}}

@@ -3649,7 +3649,7 @@ class DeploymentManifestsTest {
             }
             String helpers = read(HELM_TEMPLATES.resolve("_helpers.tpl"));
             assertTrue(helpers.contains("regexMatch \"^(0|[1-9][0-9]*)?$\" $v"), "a leading zero must fail: int64 reads it as 0, which means off");
-            assertTrue(helpers.contains("(ne $v (toString $bytes))") && helpers.contains("(ne $v (float64 $bytes))"),
+            assertTrue(helpers.contains("(ne $v (printf \"%d\" $bytes))") && helpers.contains("(ne $v (float64 $bytes))"),
                     "a number int64 cannot hold, or a fraction, must fail instead of rendering another size");
             assertGuarded(stripGoComments(read(HELM_TEMPLATES.resolve("ingress.yaml"))), "{{- if include \"eddi.largeUploadBytes\" . }}",
                     "\\{\\{- \\$_ := set \\$annotations \"nginx\\.ingress\\.kubernetes\\.io/proxy-body-size\" "
