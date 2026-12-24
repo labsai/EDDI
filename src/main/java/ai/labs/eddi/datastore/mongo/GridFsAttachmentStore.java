@@ -59,6 +59,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Event;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
+import org.bson.BsonNull;
 import org.bson.Document;
 import org.bson.conversions.Bson;
 import org.bson.types.ObjectId;
@@ -2335,8 +2336,11 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
                     .append(META_PAGE, derivation.page())
                     .append(META_SHA256, sha256)
                     .append(META_LAST_ACCESSED_AT, new Date());
-            if (userId != null) {
-                metadata.append(META_USER_ID, userId);
+            // As the root records it now, under the lock: an erasure may have cleared it
+            // since the root was first read.
+            String uploader = meta(current, META_USER_ID);
+            if (uploader != null) {
+                metadata.append(META_USER_ID, uploader);
             }
             uploaded = gridFSBucket.uploadFromStream(filename != null ? filename : "unnamed", new ByteArrayInputStream(bytes),
                     new GridFSUploadOptions().metadata(metadata));
@@ -2970,6 +2974,14 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
     }
 
     @Override
+    public boolean deleteLibraryDocumentSavedBy(String ownerKey, String storageRef, Instant savedNotAfter) {
+        if (savedNotAfter == null) {
+            throw new IllegalArgumentException("The purge needs the start of the grace period");
+        }
+        return storageRef != null && deleteLibraryRoots(ownerKey, storageRef, Filters.lte("metadata." + META_SAVED_AT, Date.from(savedNotAfter))) > 0;
+    }
+
+    @Override
     public boolean deleteLibraryDocument(String ownerKey, String storageRef) {
         return storageRef != null && deleteLibraryRoots(ownerKey, storageRef) > 0;
     }
@@ -2982,6 +2994,11 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
      * writer, which checks its root after the upload.
      */
     private long deleteLibraryRoots(String ownerKey, String storageRef) {
+        return deleteLibraryRoots(ownerKey, storageRef, Filters.empty());
+    }
+
+    /** With {@code only}, which each root must still match when it is deleted. */
+    private long deleteLibraryRoots(String ownerKey, String storageRef, Bson only) {
         if (ownerKey == null) {
             return 0;
         }
@@ -3003,11 +3020,14 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
                 List<String[]> held = new ArrayList<>();
                 try {
                     lockAll(List.of(new Lock(AttachmentLockOrder.Scope.SOURCE, canonicalRef(candidate))), held);
-                    GridFSFile root = primaryReadBucket.find(Filters.and(Filters.eq("_id", candidate.getObjectId()), libraryRoots(ownerKey)))
-                            .first();
+                    GridFSFile root = primaryReadBucket
+                            .find(Filters.and(Filters.eq("_id", candidate.getObjectId()), libraryRoots(ownerKey), only)).first();
                     if (root == null) {
                         continue;
                     }
+                    // As a move does before its write: a lapsed lease lets one move this
+                    // document while it is deleted here.
+                    requireHolding(held);
                     String ref = canonicalRef(root);
                     // The views first, the root last: a view that fails to delete leaves the
                     // root, which this sweep and the reaper still find, instead of views
@@ -3064,11 +3084,144 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
                 new Document("$lte", List.of(expiresAt, Date.from(now))))));
         // A soft-removed document is the purge's (removedBefore): its grace period
         // keeps it restorable whatever its retention. A team's document is not expired
-        // here: its retention is the team's, which the store does not know.
+        // here: its retention is the team's (expiredOfTeam).
         Bson userOwned = Filters.eq("metadata." + META_OWNER_SCOPE, OwnerScope.USER.name());
         return entries(Filters.and(userOwned, ROOTS_ONLY, Filters.exists("metadata." + META_SAVED_AT),
                 Filters.eq("metadata." + META_REMOVED_AT, null), due),
                 Sorts.orderBy(Sorts.ascending("metadata." + META_LAST_ACCESSED_AT), Sorts.ascending("metadata." + META_STORAGE_REF)), offset, limit);
+    }
+
+    private static final Bson TEAM_OWNED = Filters.eq("metadata." + META_OWNER_SCOPE, OwnerScope.TEAM.name());
+
+    @Override
+    public List<LibraryEntry> expiredOfTeam(String ownerKey, int teamRetentionDays, Instant now, int offset, int limit) {
+        if (now == null) {
+            throw new IllegalArgumentException("Expiry is decided at a given time");
+        }
+        if (ownerKey == null) {
+            return List.of();
+        }
+        // The shorter of the two bounds that are set; null when neither is. $min
+        // ignores null.
+        Document own = new Document("$cond", List.of(new Document("$gt", List.of("$metadata." + META_RETENTION_DAYS, 0)),
+                "$metadata." + META_RETENTION_DAYS, new BsonNull()));
+        Document retention = new Document("$min", Arrays.asList(own, teamRetentionDays > 0 ? teamRetentionDays : new BsonNull()));
+        Document expiresAt = new Document("$add",
+                List.of("$metadata." + META_LAST_ACCESSED_AT, new Document("$multiply", List.of(retention, 86_400_000L))));
+        Bson due = Filters.expr(new Document("$and", List.of(new Document("$gt", List.of(retention, 0)),
+                new Document("$lte", List.of(expiresAt, Date.from(now))))));
+        return entries(Filters.and(libraryRoots(ownerKey), TEAM_OWNED, Filters.eq("metadata." + META_REMOVED_AT, null), due),
+                Sorts.orderBy(Sorts.ascending("metadata." + META_LAST_ACCESSED_AT), Sorts.ascending("metadata." + META_STORAGE_REF)), offset, limit);
+    }
+
+    @Override
+    public List<LibraryEntry> teamDocumentsContributedBy(String contributor, int offset, int limit) {
+        if (contributor == null) {
+            return List.of();
+        }
+        return entries(Filters.and(TEAM_OWNED, ROOTS_ONLY, Filters.eq("metadata." + META_CONTRIBUTED_BY, contributor)),
+                Sorts.ascending("_id"), offset, limit);
+    }
+
+    @Override
+    public long pseudonymizeTeamReferences(String userId, String pseudonym, boolean contributions) {
+        LibraryStoreSupport.requirePseudonym(userId, pseudonym);
+        replaceTeamReference(META_APPROVED_BY, userId, pseudonym);
+        replaceTeamReference(META_ON_BEHALF_OF, userId, pseudonym);
+        clearTeamUploader(userId);
+        // Last: it is what a retry finds the documents by.
+        return contributions
+                ? filesCollection.updateMany(Filters.and(TEAM_OWNED, Filters.eq("metadata." + META_CONTRIBUTED_BY, userId)),
+                        Updates.combine(Updates.set("metadata." + META_CONTRIBUTED_BY, pseudonym),
+                                Updates.unset("metadata." + META_UNFINISHED_ADD_FROM)))
+                        .getModifiedCount()
+                : 0;
+    }
+
+    /**
+     * Removes the uploader from the person's files in team libraries, one lineage
+     * at a time under its source lock: {@code storeDerived} holds it while it
+     * copies the root's uploader onto a view.
+     */
+    private void clearTeamUploader(String userId) {
+        Bson uploadedByThem = Filters.and(TEAM_OWNED, Filters.eq("metadata." + META_USER_ID, userId));
+        Set<String> lineages = new LinkedHashSet<>();
+        for (GridFSFile file : primaryReadBucket.find(uploadedByThem)) {
+            lineages.add(meta(file, META_ROOT_REF) != null ? meta(file, META_ROOT_REF) : canonicalRef(file));
+        }
+        for (String rootRef : lineages) {
+            List<String[]> held = new ArrayList<>();
+            try {
+                lockAll(List.of(new Lock(AttachmentLockOrder.Scope.SOURCE, rootRef)), held);
+                filesCollection.updateMany(
+                        Filters.and(uploadedByThem, Filters.or(Filters.eq("metadata." + META_ROOT_REF, rootRef), refFilter(rootRef))),
+                        Updates.unset("metadata." + META_USER_ID));
+            } catch (AttachmentStoreException e) {
+                throw new IllegalStateException("Could not remove the uploader from team documents; retry", e);
+            } finally {
+                releaseAll(held);
+            }
+        }
+    }
+
+    private void replaceTeamReference(String field, String userId, String pseudonym) {
+        filesCollection.updateMany(Filters.and(TEAM_OWNED, Filters.eq("metadata." + field, userId)), Updates.set("metadata." + field, pseudonym));
+    }
+
+    @Override
+    public long revokeTeamGrants(String conversationId, Collection<String> keptOwnerKeys) {
+        if (conversationId == null) {
+            return 0;
+        }
+        Set<String> held = new LinkedHashSet<>();
+        for (Document grant : grantsCollection.find(Filters.eq(GRANT_CONVERSATION_ID, conversationId))
+                .projection(Projections.include(GRANT_STORAGE_REF))) {
+            if (grant.getString(GRANT_STORAGE_REF) != null) {
+                held.add(grant.getString(GRANT_STORAGE_REF));
+            }
+        }
+        List<ObjectId> heldIds = held.stream().filter(ObjectId::isValid).map(ObjectId::new).toList();
+        Bson notKept = Filters.nin("metadata." + META_OWNER_KEY, keptOwnerKeys == null ? List.of() : keptOwnerKeys);
+        Bson teamRoots = Filters.and(TEAM_OWNED, ROOTS_ONLY, notKept,
+                Filters.or(Filters.eq("metadata." + META_GRANTS, conversationId), Filters.in("metadata." + META_STORAGE_REF, held),
+                        Filters.in("_id", heldIds)));
+        long withdrawn = 0;
+        for (GridFSFile root : primaryReadBucket.find(teamRoots)) {
+            // With the owner condition: moved to a kept team since it was listed, it
+            // keeps its grant.
+            if (filesCollection.updateOne(Filters.and(Filters.eq("_id", root.getObjectId()), notKept),
+                    Updates.pull("metadata." + META_GRANTS, conversationId)).getMatchedCount() == 0) {
+                continue;
+            }
+            removeGrant(canonicalRef(root), conversationId);
+            withdrawn++;
+        }
+        return withdrawn;
+    }
+
+    @Override
+    public long revokeGrantsOfTeam(String ownerKey) {
+        if (ownerKey == null) {
+            return 0;
+        }
+        long withdrawn = 0;
+        for (GridFSFile root : primaryReadBucket.find(Filters.and(libraryRoots(ownerKey), TEAM_OWNED))) {
+            // Moved to another team since it was listed: that team's grants now.
+            if (primaryReadBucket.find(Filters.and(Filters.eq("_id", root.getObjectId()), libraryRoots(ownerKey))).first() == null) {
+                continue;
+            }
+            // An empty array, as a file is born with.
+            long legacy = filesCollection
+                    .updateOne(Filters.and(Filters.eq("_id", root.getObjectId()), libraryRoots(ownerKey),
+                            Filters.exists("metadata." + META_GRANTS + ".0")),
+                            Updates.set("metadata." + META_GRANTS, List.of()))
+                    .getModifiedCount();
+            long rows = grantsCollection.deleteMany(Filters.eq(GRANT_STORAGE_REF, canonicalRef(root))).getDeletedCount();
+            if (legacy + rows > 0) {
+                withdrawn++;
+            }
+        }
+        return withdrawn;
     }
 
     @Override
@@ -3457,5 +3610,13 @@ public class GridFsAttachmentStore implements IAttachmentStore, IAttachmentGrant
         String ref = canonicalRef(root);
         return requester != null && ref != null && grantsCollection.countDocuments(
                 Filters.and(Filters.eq(GRANT_STORAGE_REF, ref), Filters.eq(GRANT_CONVERSATION_ID, requester))) > 0;
+    }
+
+    @Override
+    public Optional<LibraryEntry> teamDocument(String storageRef) {
+        if (storageRef == null) {
+            return Optional.empty();
+        }
+        return entries(Filters.and(TEAM_OWNED, ROOTS_ONLY, refFilter(storageRef)), Sorts.ascending("_id"), 0, 1).stream().findFirst();
     }
 }

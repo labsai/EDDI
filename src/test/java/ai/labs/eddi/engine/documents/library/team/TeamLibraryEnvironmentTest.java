@@ -100,6 +100,13 @@ class TeamLibraryEnvironmentTest {
     }
 
     @Test
+    void withoutSettingsATeamCountsAsOrphaned_andNoTeamAsNone() {
+        assertTrue(env.orphaned("team:engineering"), "nobody can tell: closed");
+        assertFalse(env.orphaned("user:alice"));
+        assertFalse(env.orphaned(null));
+    }
+
+    @Test
     void anUnreadableDiscussion_isEmpty() throws Exception {
         when(discussions.read(GC)).thenThrow(new IResourceStore.ResourceStoreException("down"));
         assertTrue(env.group(GC).isEmpty());

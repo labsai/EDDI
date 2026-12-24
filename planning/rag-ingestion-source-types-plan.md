@@ -247,8 +247,9 @@ discovery request does. This covers a Google service account on a Shared Drive,
 Microsoft Graph with application permissions (`Sites.Selected`), a shared
 support mailbox, and IMAP with an app password. It needs no new security model.
 
-**`PER_USER` connections (a later phase, and only for personal knowledge
-bases).** "Index my own Drive" needs a stored grant spent without the user
+**`PER_USER` connections (built for OneDrive on 2026-12-22, and only for personal
+knowledge bases; the knowledge base records one `owner` in place of a
+`runAsPrincipal` per source, see `docs/rag.md`).** "Index my own Drive" needs a stored grant spent without the user
 present. Design:
 
 1. The source records `runAsPrincipal`, **set by the server** from the verified
@@ -1175,10 +1176,9 @@ checked by removing it and confirming the test fails. Keep that bar.
 4. ~~Cost ceilings~~ — **decided 2026-09-19:** no lifetime cap. A per-run
    segment cap, a per-source monthly dollar cap, and the tenant monthly budget,
    with a cost estimate and a confirmation before large backfills (§3.13).
-5. **Group conversations.** Inherited from `docs/connections.md`: when a group
-   member agent retrieves from an `OWNER` knowledge base, whose identity counts?
-   Proposed: the verified user of the group conversation, and nothing if none —
-   but it needs a decision alongside the connections question.
+5. ~~Group conversations~~ — **decided 2026-12-22:** nothing from an `OWNER`
+   knowledge base is retrieved in a group conversation, whoever takes part. An
+   answer there is read by the other members and kept in the transcript.
 6. **Multi-tenancy.** Sources, cursors and grants must carry `orgId` when
    `multi-tenancy-plan.md` Phase 1 lands. Register the new cursor store in that
    plan's Appendix B rather than inventing scoping here.

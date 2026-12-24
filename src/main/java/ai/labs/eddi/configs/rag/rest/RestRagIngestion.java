@@ -103,6 +103,17 @@ public class RestRagIngestion implements IRestRagIngestion {
     SourceConnectionAccess sourceConnectionAccess;
 
     /**
+     * Only its owner runs, fills or searches a knowledge base with audience
+     * {@code OWNER}. Without the container it refuses every one of them.
+     */
+    private KnowledgeBaseOwnerGuard ownerGuard = new KnowledgeBaseOwnerGuard();
+
+    @Inject
+    void useOwnerGuard(KnowledgeBaseOwnerGuard guard) {
+        this.ownerGuard = guard;
+    }
+
+    /**
      * A run or preview of a source that names a connection reads with that
      * connection's account, on behalf of whoever asked: they need USE on it, for
      * the version they asked to run — which need not be the one last saved. See
@@ -223,6 +234,7 @@ public class RestRagIngestion implements IRestRagIngestion {
         // names this knowledge base (its id, or the name it defaulted to), so
         // existing clients keep working, and refused otherwise rather than ignored:
         // a client that meant another knowledge base must not be told 202.
+        ownerGuard.requireOwner(ragConfig);
         requireMayUseReferences(ragConfig);
 
         // A document index holds document chunks only (rag.md, Document index): the
@@ -346,6 +358,26 @@ public class RestRagIngestion implements IRestRagIngestion {
         // The service answers only for an ingestion of *this* RAG config: an ingestion
         // id is global, so an id of another knowledge base is unknown here.
         resourceAccessGuard.requireAccess(ragConfigId, AccessLevel.VIEW, "RAG configuration");
+        // VIEW is not enough for a personal knowledge base, whose statuses and
+        // warnings are its owner's: it is resolved as for any other request, which
+        // refuses everybody else. A deleted one has no version to judge, and is not
+        // answered about.
+        IResourceStore.IResourceId current;
+        try {
+            current = restRagStore.getCurrentResourceId(ragConfigId);
+        } catch (IResourceStore.ResourceNotFoundException e) {
+            current = null;
+        }
+        if (current == null || current.getVersion() == null) {
+            return Response.status(Response.Status.NOT_FOUND)
+                    .entity(Map.of("error", "RAG configuration not found: " + ragConfigId)).build();
+        }
+        // Only the owner rule: a status resolves no secret or connection, so it needs
+        // no right to use the ones the configuration names.
+        ResolvedSource knowledgeBase = resolveKnowledgeBase(ragConfigId, current.getVersion(), false);
+        if (knowledgeBase.error() != null) {
+            return knowledgeBase.error();
+        }
         String status = ragIngestionService.getStatus(ragConfigId, ingestionId);
         if (RagIngestionService.STATUS_UNKNOWN.equals(status)) {
             // Never started for this knowledge base, or its status has already expired. A
@@ -1497,6 +1529,10 @@ public class RestRagIngestion implements IRestRagIngestion {
 
     /** As {@link #resolveSource}, for a request about the whole knowledge base. */
     private ResolvedSource resolveKnowledgeBase(String ragConfigId, Integer version) {
+        return resolveKnowledgeBase(ragConfigId, version, true);
+    }
+
+    private ResolvedSource resolveKnowledgeBase(String ragConfigId, Integer version, boolean usesReferences) {
         if (version == null) {
             // An omitted ?version binds as null, which RestVersionInfo.read rejects
             // with an IllegalArgumentException — caught below and answered as a 404,
@@ -1524,7 +1560,10 @@ public class RestRagIngestion implements IRestRagIngestion {
             return new ResolvedSource(null, null, Response.status(Response.Status.NOT_FOUND)
                     .entity(Map.of("error", "RAG configuration not found: " + ragConfigId + " v" + version)).build());
         }
-        requireMayUseReferences(ragConfig);
+        ownerGuard.requireOwner(ragConfig);
+        if (usesReferences) {
+            requireMayUseReferences(ragConfig);
+        }
         return new ResolvedSource(ragConfig, null, null);
     }
 

@@ -277,7 +277,7 @@ Applies only if you run more than one node.
   refuses to start without a key. Without a key only a WARN is logged. During a rolling upgrade
   keep `required=false` until every node carries the key. With a key, a node never forgets a nonce
   before its message expires; one that already remembers `eddi.cluster.signing.max-remembered-nonces`
-  (500,000) refuses further signed messages instead (`reason="nonce_capacity"`).
+  (500,000 unless the event retention is longer than an hour) refuses further signed messages instead (`reason="nonce_capacity"`).
 - **Webhook de-duplication fails closed** (`503`) while NATS is unreachable, under
   `eddi.cluster.degraded.nonces=reject` (the default).
 - **Duplicate node ids are detected.** A twin stops announcing, and the new `cluster-node-identity`
@@ -802,6 +802,18 @@ does not support.
   this section still apply). Once a later release has enabled organizations, rolling back below 6.8 is not
   supported: an older binary has no check, and on
   MongoDB it would read every organization's data without org filters.
+
+### Personal knowledge bases and SharePoint folder scopes need every node on 6.8
+
+A 6.7 (or earlier) server does not know a knowledge base's `audience` or `owner`, nor the `folders` and
+`excludeFolders` of a SharePoint source, and it ignores fields it does not know instead of refusing them. On a
+shared database it therefore retrieves from a personal knowledge base **for anybody** who talks to an agent bound
+to it, and applies no folder scope. Saving such a configuration through an older server may also drop these
+fields.
+
+- Create knowledge bases with `audience: "OWNER"`, and add folder scopes, only once **every** server runs 6.8.
+- **Before a rollback**, delete them or unbind them from every workflow, and purge the sources with a folder scope
+  if what lies outside it must not be answered.
 
 ### Export again: backups made with 6.7.1 or earlier can carry `${vault:REDACTED}`
 

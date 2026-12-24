@@ -97,11 +97,9 @@
       "artifactsHint": "The team's members write these with their tools. You can read every version the server still keeps."
     },
     "thread": {
-      "fileTooLarge": "File must be under 20MB",
       "fileTypeNotAllowed": "This file type is not supported",
       "attachmentLimit": "Maximum {{max}} attachments per message",
       "notForwarded": "File stored but too large to send to model",
-      "uploadFailed": "Upload failed: {{error}}",
       "noResponse": "No response",
       "attachFile": "Attach file",
       "emptySubtitle": "Send a message to begin chatting with {{name}}.",
@@ -110,7 +108,6 @@
       "fromSession": "From {{boardName}} session",
       "placeholder": "Type a message...",
       "questionLabel": "Question",
-      "removeAttachment": "Remove attachment",
       "responseLabel": "Response",
       "send": "Send",
       "sendError": "Sorry, I encountered an error. Please try again.",

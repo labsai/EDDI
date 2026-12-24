@@ -128,6 +128,12 @@ class TeamLibraryToolsTest {
         GroupFacts group;
         CallerIdentity identity;
         boolean approverBound;
+        boolean orphaned;
+
+        @Override
+        public boolean orphaned(String spaceId) {
+            return orphaned;
+        }
 
         @Override
         public boolean enabled() {
@@ -884,6 +890,20 @@ class TeamLibraryToolsTest {
             assertTrue(run(contribution, call("openLibraryDocument", "{\"name\":\"team:engineering/handbook\"}"))
                     .startsWith("No document"));
             assertFalse(store.isGranted(FILE, CONV_2));
+        }
+
+        @Test
+        @DisplayName("WP-5b.3: a cadence run reads the documents of its space only while the space exists")
+        void cadenceRunOfAnOrphanedTeam() {
+            addAsAlice();
+            env.identity = null;
+            env.group = new GroupFacts(null, TEAM, List.of(), true);
+            ConversationMemory unattended = memory(CONV_2, "system:standing-team");
+            var readTask = task(List.of(TEAM), List.of("self"), "NEVER");
+            assertTrue(run(contribute(provider(), unattended, readTask, "g-1"), call("listLibraryDocuments", "{}"))
+                    .contains("team:engineering/handbook"), "the space exists");
+            env.orphaned = true;
+            assertNoTeamLibrary(contribute(provider(), unattended, readTask, "g-1"));
         }
 
         @Test

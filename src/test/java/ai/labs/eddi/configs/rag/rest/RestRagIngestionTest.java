@@ -8,6 +8,7 @@ import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
 import ai.labs.eddi.engine.security.spaces.SpaceReferenceGuard;
 import ai.labs.eddi.configs.rag.IRestRagStore;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
+import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.modules.rag.RagIngestionService;
 import ai.labs.eddi.modules.ingestion.KnowledgeBaseInspector;
 import ai.labs.eddi.modules.ingestion.RagSourceIngestionService;
@@ -157,8 +158,16 @@ class RestRagIngestionTest {
         verify(restRagStore, never()).readRag(any(), any());
     }
 
+    private void knowledgeBaseExists() throws Exception {
+        IResourceStore.IResourceId current = mock(IResourceStore.IResourceId.class);
+        when(current.getVersion()).thenReturn(1);
+        when(restRagStore.getCurrentResourceId("rag-123")).thenReturn(current);
+        when(restRagStore.readRag("rag-123", 1)).thenReturn(new RagConfiguration());
+    }
+
     @Test
-    void getIngestionStatus_carriesTheWarningWhenThereIsOne() {
+    void getIngestionStatus_carriesTheWarningWhenThereIsOne() throws Exception {
+        knowledgeBaseExists();
         when(ragIngestionService.getStatus("rag-123", "ing-1")).thenReturn("completed");
         when(ragIngestionService.getWarning("rag-123", "ing-1")).thenReturn("previous version still retrievable");
 
@@ -172,7 +181,8 @@ class RestRagIngestionTest {
     }
 
     @Test
-    void getIngestionStatus_unknownIdIs404() {
+    void getIngestionStatus_unknownIdIs404() throws Exception {
+        knowledgeBaseExists();
         when(ragIngestionService.getStatus("rag-123", "never-started")).thenReturn(RagIngestionService.STATUS_UNKNOWN);
 
         Response response = restRagIngestion.getIngestionStatus("rag-123", "never-started");
@@ -185,7 +195,8 @@ class RestRagIngestionTest {
     }
 
     @Test
-    void getIngestionStatus_shouldReturnStatus() {
+    void getIngestionStatus_shouldReturnStatus() throws Exception {
+        knowledgeBaseExists();
         when(ragIngestionService.getStatus("rag-123", "ing-123")).thenReturn("completed");
 
         Response response = restRagIngestion.getIngestionStatus("rag-123", "ing-123");

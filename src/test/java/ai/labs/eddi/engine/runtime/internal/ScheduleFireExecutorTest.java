@@ -238,16 +238,16 @@ class ScheduleFireExecutorTest {
         schedule.setName(DocumentLibrarySchedules.SCHEDULE_NAME);
         schedule.setMetadata(DocumentLibrarySchedules.reaperMetadata());
 
-        when(reaper.reap()).thenReturn(new DocumentLibraryReaper.Result(0, 0, 0, 0));
+        when(reaper.reap()).thenReturn(new DocumentLibraryReaper.Result(0, 0, 0, 0, 0));
         ScheduleFireLog idle = executor.fire(schedule, "node-1", 1);
         assertEquals(FireStatus.COMPLETED.name(), idle.status());
         verify(scheduleStore, never()).logFire(any());
 
-        when(reaper.reap()).thenReturn(new DocumentLibraryReaper.Result(2, 1, 0, 0));
+        when(reaper.reap()).thenReturn(new DocumentLibraryReaper.Result(2, 1, 0, 0, 0));
         assertEquals(FireStatus.COMPLETED.name(), executor.fire(schedule, "node-1", 1).status());
         verify(scheduleStore).logFire(any());
 
-        when(reaper.reap()).thenReturn(new DocumentLibraryReaper.Result(1, 0, 0, 1));
+        when(reaper.reap()).thenReturn(new DocumentLibraryReaper.Result(1, 0, 0, 0, 1));
         assertEquals(FireStatus.FAILED.name(), executor.fire(schedule, "node-1", 1).status(), "a failed deletion or step");
 
         when(reaper.reap()).thenThrow(new IllegalStateException("db down"));
@@ -2989,7 +2989,8 @@ class ScheduleFireExecutorTest {
         schedule.setFireStatus(FireStatus.CLAIMED);
         schedule.setNextFire(Instant.now().minusSeconds(1));
         schedule.setMetadata(ConversationContinuations.metadata("conv-9", 4, 10));
-        when(handler.fire(any(), any(), eq("next phase"), any())).thenReturn(new ContinuationFireHandler.Result(FireStatus.FAILED.name(), "busy"));
+        when(handler.fire(any(), any(), any(), eq("next phase"), any()))
+                .thenReturn(new ContinuationFireHandler.Result(FireStatus.FAILED.name(), "busy"));
 
         var log = executor.fire(schedule, "instance-1", 2);
 
@@ -3014,7 +3015,7 @@ class ScheduleFireExecutorTest {
         schedule.setUserId("somebody-else");
         schedule.setName(ConversationContinuations.scheduleName("conv-9"));
         schedule.setMetadata(ConversationContinuations.metadata("conv-9", 2, 10));
-        when(handler.fire(any(), any(), any(), any())).thenReturn(new ContinuationFireHandler.Result(FireStatus.FAILED.name(), "busy"));
+        when(handler.fire(any(), any(), any(), any(), any())).thenReturn(new ContinuationFireHandler.Result(FireStatus.FAILED.name(), "busy"));
 
         executor.fire(schedule, "instance-1", 1);
 
@@ -3038,7 +3039,7 @@ class ScheduleFireExecutorTest {
         schedule.setId("cont-4");
         schedule.setName(ConversationContinuations.scheduleName("conv-9"));
         schedule.setMetadata(ConversationContinuations.metadata("conv-9", 2, 10));
-        when(handler.fire(any(), any(), any(), any())).thenReturn(new ContinuationFireHandler.Result(FireStatus.COMPLETED.name(), null));
+        when(handler.fire(any(), any(), any(), any(), any())).thenReturn(new ContinuationFireHandler.Result(FireStatus.COMPLETED.name(), null));
 
         executor.fire(schedule, "instance-1", 1);
 
@@ -3084,7 +3085,7 @@ class ScheduleFireExecutorTest {
         schedule.setNextFire(Instant.now().minusSeconds(1));
         schedule.setMetadata(ConversationContinuations.metadata("conv-9", 1, 10));
         // The handler caught an InterruptedException and re-asserted the flag.
-        when(handler.fire(any(), any(), any(), any())).thenAnswer(inv -> {
+        when(handler.fire(any(), any(), any(), any(), any())).thenAnswer(inv -> {
             Thread.currentThread().interrupt();
             return new ContinuationFireHandler.Result(FireStatus.FAILED.name(), "interrupted");
         });

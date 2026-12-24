@@ -344,6 +344,25 @@ public interface IGroupConversationService {
     }
 
     /**
+     * The stored discussion was started by a team schedule that a mail added or
+     * changed, but no longer carries its email approval gate: an EDDI version that
+     * does not know the gate saved it without one. It never goes on, whoever asks
+     * and however often, because its members' tool calls would run without
+     * approval. The message is written for the caller and names no id.
+     *
+     * @since 6.8.0
+     */
+    class GroupEmailGateLostException extends GroupDiscussionException {
+        public static final String MESSAGE = "This discussion comes from a team schedule that an email added or changed, and it "
+                + "has lost its approval gate: an older EDDI version saved it without one. It cannot go on, because its agents' tool calls would run without "
+                + "approval. Its transcript is kept. Cancel it if it is still paused, and start a new discussion.";
+
+        public GroupEmailGateLostException() {
+            super(MESSAGE);
+        }
+    }
+
+    /**
      * A group HITL decision named a pause ({@code HitlDecision.pauseId}) that is no
      * longer the discussion's current one: it was resumed and has paused again on
      * something the reviewer never saw. A {@link GroupDiscussionException} so every

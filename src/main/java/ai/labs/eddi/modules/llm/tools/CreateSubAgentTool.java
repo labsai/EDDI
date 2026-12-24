@@ -33,7 +33,6 @@ import dev.langchain4j.agent.tool.Tool;
 import jakarta.enterprise.inject.Vetoed;
 import org.jboss.logging.Logger;
 
-import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -66,6 +65,13 @@ import ai.labs.eddi.engine.memory.model.PendingToolCallBatch;
 @Vetoed // Instantiated per-invocation by DynamicAgentToolsProvider — must NOT be a CDI
         // bean
 public class CreateSubAgentTool {
+
+    /**
+     * Marks the conversation this tool opens as another agent's, whose answer goes
+     * back into that agent's conversation. Only ever read to withhold: a knowledge
+     * base with audience {@code OWNER} does not answer in it.
+     */
+    public static final String CONTEXT_OPENED_BY_AGENT = "openedByAgent";
 
     private static final Logger LOGGER = Logger.getLogger(CreateSubAgentTool.class);
     private static final Environment DEFAULT_ENV = Environment.production;
@@ -732,6 +738,7 @@ public class CreateSubAgentTool {
                     Map<String, Context> ceilingContext = new HashMap<>();
                     DelegationBudget.addCeiling(ceilingContext, remaining);
                     hold.mark(ceilingContext);
+                    ceilingContext.put(CONTEXT_OPENED_BY_AGENT, new Context(Context.ContextType.string, "true"));
                     if (peerOrigin.getAsBoolean()) {
                         // As converse_with_agent: a peer's sub-agent gets no document library.
                         ceilingContext.put(A2AConversations.CONTEXT_PEER, new Context(Context.ContextType.string, "true"));
@@ -739,7 +746,7 @@ public class CreateSubAgentTool {
                     ConversationResult convResult;
                     try {
                         convResult = conversationService.startConversation(
-                                DEFAULT_ENV, agentId, userId, ceilingContext.isEmpty() ? Collections.emptyMap() : ceilingContext);
+                                DEFAULT_ENV, agentId, userId, ceilingContext);
                     } catch (Exception startFailure) {
                         // No conversation id to read the start turn's spend from: a failure
                         // after the start turn ran keeps the allowance held for this turn.

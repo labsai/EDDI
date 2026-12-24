@@ -710,6 +710,10 @@ public class SlackInteractivityHandler {
             LOGGER.warnf("Slack HITL decision for group %s refused: the card's plan is not the pending one",
                     sanitize(groupConversationId));
             finalizePlanChanged(auth, approvalChannelId, messageTs);
+        } catch (IGroupConversationService.GroupEmailGateLostException e) {
+            // Not resolved either, and no decision ever can: the card says why.
+            LOGGER.warnf("Slack HITL decision for group %s refused: it lost its email approval gate", sanitize(groupConversationId));
+            finalizeRefused(auth, approvalChannelId, messageTs, "⚠️ " + IGroupConversationService.GroupEmailGateLostException.MESSAGE);
         } catch (IGroupConversationService.GroupPauseMismatchException
                 | IResourceStore.ResourceNotFoundException
                 | GroupConversationGoneException e) {
@@ -983,13 +987,17 @@ public class SlackInteractivityHandler {
      * as it is, still awaiting a decision.
      */
     private void finalizePlanChanged(String auth, String channelId, String messageTs) {
+        finalizeRefused(auth, channelId, messageTs, PLAN_CHANGED_TEXT);
+    }
+
+    private void finalizeRefused(String auth, String channelId, String messageTs, String text) {
         if (auth == null || messageTs == null) {
             return;
         }
         try {
-            slackApi.updateMessage(auth, channelId, messageTs, PLAN_CHANGED_TEXT, SlackHitlSupport.buildResolvedBlocks(PLAN_CHANGED_TEXT));
+            slackApi.updateMessage(auth, channelId, messageTs, text, SlackHitlSupport.buildResolvedBlocks(text));
         } catch (SlackDeliveryException e) {
-            LOGGER.warnf("Failed to update plan-changed HITL message %s: %s", sanitize(messageTs), e.getMessage());
+            LOGGER.warnf("Failed to update refused HITL message %s: %s", sanitize(messageTs), e.getMessage());
         }
     }
 

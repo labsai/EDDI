@@ -7,6 +7,7 @@ package ai.labs.eddi.modules.llm.impl;
 import ai.labs.eddi.engine.lifecycle.ResourceUris;
 import ai.labs.eddi.engine.documents.DocumentSettings;
 import ai.labs.eddi.engine.documents.EffectiveDocumentsConfig;
+import ai.labs.eddi.engine.documents.library.team.TeamGrantPruner;
 import ai.labs.eddi.configs.agents.IAgentStore;
 import ai.labs.eddi.configs.apicalls.model.ApiCall;
 import ai.labs.eddi.configs.apicalls.model.ApiCallsConfiguration;
@@ -223,6 +224,13 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
     DocumentSettings documentSettings;
 
     /**
+     * Withdraws the conversation's grants on documents of teams its user has left
+     * (WP-5b.3); {@code null} under direct construction: nothing is withdrawn.
+     */
+    @Inject
+    TeamGrantPruner teamGrantPruner;
+
+    /**
      * Input/output guardrails (WS4). Field-injected for the same reason as
      * {@link #attachmentForwarder}; null-guarded, and only touched by a task that
      * configures {@code inputGuardrails} or {@code outputGuardrails} — a task
@@ -388,6 +396,11 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
             var actions = latestData.getResult();
             if (actions == null) {
                 return;
+            }
+
+            // Before anything of this task reads a file.
+            if (teamGrantPruner != null && !teamGrantPruner.beforeTurn(memory.getConversationId(), memory.getUserId())) {
+                throw new LifecycleException("Access to team documents could not be checked. Please try again.");
             }
 
             // === HITL tool-pause resume detection ===
@@ -3211,6 +3224,13 @@ public class LlmTask implements ILifecycleTask, IAnswerRevisingTask, IAnswerEdit
             LOGGER.warnf("hitl.revision.config_drift: the answer of task '%s' (index %d) cannot be revised in conversation '%s' — "
                     + "the LLM configuration changed since the pause; the rejection applies as is",
                     sanitize(candidate.getLlmTaskId()), index, sanitize(memory.getConversationId()));
+            return false;
+        }
+        // As before an LLM task of a turn: before the revision or a later task reads a
+        // file.
+        if (teamGrantPruner != null && !teamGrantPruner.beforeTurn(memory.getConversationId(), memory.getUserId())) {
+            LOGGER.warnf("hitl.revision.failed: access to team documents could not be checked in conversation '%s' — the rejection applies as is",
+                    sanitize(memory.getConversationId()));
             return false;
         }
         IWritableConversationStep currentStep = memory.getCurrentStep();

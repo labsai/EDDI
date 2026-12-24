@@ -11,6 +11,7 @@ import {
 } from "./workflows";
 import { getAgent, getAgentCurrentVersion, updateAgent, type Agent } from "./agents";
 import { parseVersionFromLocation, requireVersionFromLocation } from "./location-version";
+import type { ChangeInfo } from "./change-note";
 
 export interface CascadeContext {
   workflowId: string;
@@ -57,6 +58,8 @@ export interface CascadeOptions {
    * replaces — see `UpdateAgentOptions.compatible`. Absent means breaking.
    */
   compatible?: boolean;
+  /** The reason and changeset every write of this cascade carries. */
+  change?: ChangeInfo;
 }
 
 /**
@@ -167,7 +170,7 @@ export async function cascadeSaveResource(
       // Resource was already saved — use the passed version directly
       return { newResourceVersion: resourceVersion };
     }
-    const saveResult = await updateResource(rt, resourceId, resourceVersion, body);
+    const saveResult = await updateResource(rt, resourceId, resourceVersion, body, options?.change);
     const warnings = saveWarningsOf(saveResult);
     return {
       newResourceVersion: requireVersionFromLocation(saveResult.location, "resource"),
@@ -185,7 +188,7 @@ export async function cascadeSaveResource(
   if (options?.skipResourceSave) {
     newResourceVersion = resourceVersion;
   } else {
-    const saveResult = await updateResource(rt, resourceId, resourceVersion, body);
+    const saveResult = await updateResource(rt, resourceId, resourceVersion, body, options?.change);
     newResourceVersion = requireVersionFromLocation(saveResult.location, "resource");
     partial.newResourceVersion = newResourceVersion;
     warnings = saveWarningsOf(saveResult);
@@ -200,7 +203,7 @@ export async function cascadeSaveResource(
     context,
     parents,
     partial,
-    options?.compatible === true,
+    options,
   );
   return {
     newResourceVersion,
@@ -228,10 +231,10 @@ export async function cascadeVersionUpdate(
   _previousVersion: number,
   newVersion: number,
   context: CascadeContext,
-  options?: Pick<CascadeOptions, "compatible">
+  options?: Pick<CascadeOptions, "compatible" | "change">
 ): Promise<CascadeVersionResult> {
   const parents = await loadParents(rt, resourceId, context);
-  return writeParents(rt, resourceId, newVersion, context, parents, {}, options?.compatible === true);
+  return writeParents(rt, resourceId, newVersion, context, parents, {}, options);
 }
 
 interface LoadedParents {
@@ -321,7 +324,7 @@ async function writeParents(
   context: CascadeContext,
   { workflow, agent }: LoadedParents,
   partial: CascadePartialResult,
-  compatible: boolean,
+  options: Pick<CascadeOptions, "compatible" | "change"> | undefined,
 ): Promise<CascadeVersionResult> {
   const newResourceUri = buildResourceUri(rt, resourceId, newResourceVersion);
 
@@ -331,6 +334,7 @@ async function writeParents(
       context.workflowId,
       context.workflowVersion,
       replaceResourceUri(workflow, rt, resourceId, newResourceUri),
+      options?.change,
     );
     newWorkflowVersion = requireVersionFromLocation(wfResult.location, "workflow");
   } catch (err) {
@@ -352,9 +356,10 @@ async function writeParents(
 
   try {
     // Only an explicit choice is sent; without it the new version is breaking.
-    const agentResult = compatible
-      ? await updateAgent(context.agentId, context.agentVersion, updatedAgent, { compatible: true })
-      : await updateAgent(context.agentId, context.agentVersion, updatedAgent);
+    const agentResult = await updateAgent(context.agentId, context.agentVersion, updatedAgent, {
+      ...(options?.compatible === true ? { compatible: true } : {}),
+      change: options?.change,
+    });
     const newAgentVersion = requireVersionFromLocation(agentResult.location, "agent");
     return { newWorkflowVersion, newAgentVersion };
   } catch (err) {

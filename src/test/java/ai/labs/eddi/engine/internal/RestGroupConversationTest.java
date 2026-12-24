@@ -826,6 +826,21 @@ class RestGroupConversationTest {
         }
 
         @Test
+        @DisplayName("follow-up and continue — a lost email gate is a 409 that says why")
+        void lostEmailGate_returns409WithTheReason() throws Exception {
+            when(groupService.readGroupConversation("gc-1")).thenReturn(gcInGroup("group-1"));
+            when(groupService.followUpWithMember("gc-1", "agentA", "q")).thenThrow(new IGroupConversationService.GroupEmailGateLostException());
+            when(groupService.continueDiscussion("gc-1", "q", null)).thenThrow(new IGroupConversationService.GroupEmailGateLostException());
+
+            for (Response response : List.of(
+                    restGroupConversation.followUpWithMember("group-1", "gc-1", new FollowUpRequest("q", "agentA", "user-1")),
+                    restGroupConversation.continueDiscussion("group-1", "gc-1", new DiscussRequest("q", "user-1")))) {
+                assertEquals(409, response.getStatus());
+                assertEquals(IGroupConversationService.GroupEmailGateLostException.MESSAGE, response.getEntity());
+            }
+        }
+
+        @Test
         @DisplayName("close — 404 when conversation belongs to a different group")
         void close_groupMismatch_returns404() throws Exception {
             when(groupService.readGroupConversation("gc-1")).thenReturn(gcInGroup("other-group"));

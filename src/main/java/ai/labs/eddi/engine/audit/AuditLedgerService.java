@@ -449,7 +449,7 @@ public class AuditLedgerService implements UserErasureParticipant {
     @PostConstruct
     void init() {
         if (clusterSupport != null) {
-            clusterSupport.onUserErased(this::markUserErasedHash);
+            clusterSupport.onUserErased(this::markUserErasedByEvent);
         }
         if (!enabled) {
             LOGGER.info("Audit Ledger is DISABLED (eddi.audit.enabled=false)");
@@ -1814,6 +1814,15 @@ public class AuditLedgerService implements UserErasureParticipant {
     private final ConcurrentHashMap<String, Instant> recentlyErasedUsers = new ConcurrentHashMap<>();
 
     /**
+     * {@code gdpr.user-erased} event id -> end of the window its first delivery
+     * here opened. See {@link #markUserErasedByEvent}. Kept far longer than the bus
+     * redelivers an event, so that the bound is reached only by 10,000 erasures in
+     * that time.
+     */
+    private final Cache<String, Instant> erasureEventWindows = Caffeine.newBuilder().maximumSize(10_000)
+            .expireAfterAccess(Duration.ofDays(30)).build();
+
+    /**
      * Per erased user, how many of their queued entries were redacted on their way
      * out of the queue, split by whether they verified and were re-signed — so
      * {@link #eraseUser} can report them exactly as it reports stored rows. Cleared
@@ -1990,12 +1999,27 @@ public class AuditLedgerService implements UserErasureParticipant {
 
     /** An erasure started on another node; see {@link #markUserErased}. */
     public void markUserErasedHash(String userIdHash) {
-        if (userIdHash == null) {
-            return;
+        if (userIdHash != null) {
+            markUserErasedHashUntil(userIdHash, Instant.now().plus(ERASED_USER_REWRITE_WINDOW));
         }
+    }
+
+    /**
+     * A {@code gdpr.user-erased} event. The bus hands the same event over again
+     * when it could not remember its nonce, so the window ends where the first
+     * delivery put it: a redelivery must not open it again. Counted from that
+     * delivery, not from the event's timestamp, so that a peer's slow clock or an
+     * event replayed after a disconnect does not leave the user without a window.
+     */
+    private void markUserErasedByEvent(String userIdHash, String eventId) {
+        markUserErasedHashUntil(userIdHash, erasureEventWindows.get(eventId, id -> Instant.now().plus(ERASED_USER_REWRITE_WINDOW)));
+    }
+
+    /** Never shortens a window that is already open. */
+    private void markUserErasedHashUntil(String userIdHash, Instant until) {
         Instant now = Instant.now();
-        recentlyErasedUserHashes.values().removeIf(until -> until.isBefore(now));
-        recentlyErasedUserHashes.put(userIdHash, now.plus(ERASED_USER_REWRITE_WINDOW));
+        recentlyErasedUserHashes.values().removeIf(end -> end.isBefore(now));
+        recentlyErasedUserHashes.merge(userIdHash, until, (open, other) -> open.isAfter(other) ? open : other);
     }
 
     /**

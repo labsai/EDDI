@@ -521,6 +521,10 @@ single deterministic skip condition) ⑤ *Synthesis*.
 "negotiationConfig": { "maxConcessionsPerMove": 5, "maxLedgerConcessions": 50, "maxRenderedConcessions": 20 }
 ```
 
+In the Manager the limits are under the team's collaboration settings, for a team that negotiates: "Custom
+negotiation limits". Unticked, the form names the defaults that apply. It refuses a number above its ceiling;
+the API accepts one and lowers it to the ceiling.
+
 ## Retro → group memory
 
 A `RETRO` phase stops discussions from evaporating: the group reviews how it
@@ -699,7 +703,9 @@ is legitimate for a team whose approver really is always available.
 **A paused run need not hold the team.** By the rule above, one run waiting on a
 person blocks every later fire of that team until somebody decides or the claim
 TTL reclaims it — and the reclaim then returns all its work to `PENDING`. Two
-group switches change that, both off by default:
+group switches change that, both off by default. In the Manager they are on the group page under **Human
+Approval**, **Edit**, "Standing team: scheduled runs"; they need no approval phase, because a run can also wait
+for a human member, fail or be cancelled:
 
 ```json
 "hitlConfig": {
@@ -739,7 +745,8 @@ group switches change that, both off by default:
   waiting for a decision, return to `PENDING`, untouched and without retry
   feedback. A reject at a `PHASE` pause keeps today's rule — that person declined
   the phase's whole output — and so does a discussion that was deleted, which has
-  no task list to keep anything from. A discussion that fails to read for any
+  no task list to keep anything from. A stopped discussion that
+  [lost its email approval gate](email-integration.md) keeps nothing. A discussion that fails to read for any
   other reason is not treated as deleted: its run keeps its claim and its tasks
   stay `IN_PROGRESS` while each fire retries the read; past the claim TTL it is
   also cancelled, and it is written back once it reads as ended. Deleting such a
@@ -1210,12 +1217,15 @@ verifies nothing: every task of that pass is failed with the note *"Not verified
 cannot honour — which would be skipped again, so the tasks are failed once and no rework starts). A missing
 verdict is never a pass.
 
-**An unparseable verdict** (the verifier answered, but with no JSON array of verdict objects, or with two of
-them) auto-verifies every task of that pass by default, as before. The verdict is the one balanced JSON array in the
-reply that parses and holds an object naming a `subject`, so prose around it — including bracketed asides such as
-`Checked [details]: [...]` and unrelated arrays such as a list of sources — does not make it unparseable. A second
-such array does: the engine cannot tell which of the two the verifier meant, so the reply is unparseable and the
-policy below applies. It is no longer silent: it is logged as a warning naming the group and counted by
+**An unparseable verdict** (the verifier answered, but the reply holds no one JSON array of verdict objects to read)
+auto-verifies every task of that pass by default, as before. The verdict is the one balanced JSON array in the reply
+that parses and holds an object naming a `subject`, so prose around it — including bracketed asides such as
+`Checked [details]: [...]` and unrelated arrays such as a list of sources — does not make it unparseable. Lists that
+only refer to tasks do not compete with a list that carries `passed` (see below). Without such a list, a second array
+naming a `subject` does: the engine cannot tell which of the two the verifier meant, so the reply is unparseable and
+the policy below applies. Two or more lists that each carry a `passed` on a task are unreadable under `FAIL` only;
+under `PASS` their rejections and unrejected passes are applied, and unnamed tasks stay `COMPLETED`. An unparseable
+verdict is no longer silent: it is logged as a warning naming the group and counted by
 `eddi_group_verify_unparseable_total`. A steady rate means the moderator's model ignores the verdict format.
 
 That default fails open: a verifier that a reviewed result talks out of the format approves everything. Set
@@ -1225,8 +1235,22 @@ entry with no `passed` field also counts as not passed, where the default reads 
 readable verdict does not name is failed too (the default leaves it `COMPLETED`, unchecked). The VERIFICATION
 transcript entry renders the verdict as applied, with a line for every task the policy failed.
 
+**A verdict is matched by task id.** The built-in VERIFY prompt shows each task's `TASK ID` and asks for it back as
+`"id"`; an entry with the id of a task under review settles that task. When the reply holds a list with a `passed` on a
+task, lists that only refer to tasks (by id, or repeating their labels) are ignored; a list of labels without any
+`passed` is read as the verdict only when no other list decides. Should its `subject`
+be the label of a different task, the entry contradicts itself: a pass then approves none of the tasks it points at, and
+a `"passed": false` fails all of them. When several entries name one task and at least one does so by id, a rejection
+wins over a pass, in whatever order they stand. A reply with two or more lists that each carry a `passed` on a task is
+not read as one verdict: under `PASS` every `"passed": false` in any of them is applied, a pass is applied only where
+none of them rejects the task, and tasks none of them names stay `COMPLETED`; under `FAIL` the reply counts as
+unreadable and every task fails. A custom VERIFY
+`inputTemplate` can show it as `{task.id}` (inside `{#for task in completedTasks}`). An entry without an id, or with
+one that names no task under review, is matched by its `subject`, so custom prompts and models that return only the
+label keep working.
+
 **Two tasks shown with the same label** (`Review\nlogs` and `Review logs` both show as "Review logs") cannot be
-told apart by the verifier, so a verdict naming that label settles neither by name. Under either policy, a
+told apart by that label, so a verdict naming only the label settles neither. Under either policy, a
 `"passed": false` on it fails every task shown that way (each goes back for rework), and a `"passed": true` on it
 approves none of them — the VERIFICATION transcript entry says so (*"Not applied — 2 tasks are shown with this
 label"*) instead of reporting a pass. Such a reply is still a readable verdict, so the `PASS` default never
@@ -1239,7 +1263,7 @@ they are failed).
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `taskListConfig.onUnparseableVerdict` | `PASS` \| `FAIL` | `PASS` | What VERIFY does with the tasks a verdict left unsettled. After an **unreadable** verdict, `PASS` auto-verifies every task of the pass (the behaviour before 6.7) and `FAIL` fails them. After a **readable** one, a task it did not name, or named only by a label it shares with another task, stays `COMPLETED` and unchecked under `PASS` and is failed under `FAIL`; `FAIL` also reads an entry without `passed` as not passed |
+| `taskListConfig.onUnparseableVerdict` | `PASS` \| `FAIL` | `PASS` | What VERIFY does with the tasks a verdict left unsettled. After an **unreadable** verdict, `PASS` auto-verifies every task of the pass (the behaviour before 6.7) and `FAIL` fails them. Two rival lists that decide on tasks are the exception under `PASS`: every rejection and each pass no list rejects is applied, and unnamed tasks stay `COMPLETED`. After a **readable** one, a task it did not name, or named only by a label it shares with another task, stays `COMPLETED` and unchecked under `PASS` and is failed under `FAIL`; `FAIL` also reads an entry without `passed` as not passed |
 
 Task results reach the verifier, and a dependency's result reaches the task that depends on it, inside a
 ` ``` ` fence (a fence inside the result is broken), under the line that tells the model fenced text is quoted
@@ -1417,9 +1441,9 @@ The model accepts the keys, so a client may send the full shape.
 
 **In the Manager.** A TASK_FORCE or CUSTOM group's collaboration settings (the group page, **Edit**) hold the panel
 "Split a document across the team": the switch, the instruction with its three placeholders as buttons, assignment,
-merge, chapters per member, parallel chapters, the cost ceiling per chapter and the failure policy, plus the
-capacity rule for the group's members. A field left empty is not written, so the default applies; `split.*`,
-`waitForStructure` and `retryOnOtherMember` have no control and are kept as stored. Turning the switch off removes
+merge, chapters per member, parallel chapters, the cost ceiling per chapter, the failure policy and the retry on
+another member, plus the capacity rule for the group's members. A field left empty is not written, so the default
+applies; `split.*` and `waitForStructure` have no control and are kept as stored. Turning the switch off removes
 the block. Two blocks stay, because their split still decides how configured tasks' file parts resolve: one that sets
 `split` is saved with `enabled: false`, and one that was already off when loaded is kept as stored. The estimate is not shown there: there is no endpoint for it, and a run above the ceiling is refused when
 it starts.
@@ -2711,6 +2735,12 @@ A standalone conversation (no group policy) never gets the tool: it has no
 |---|---|---|
 | `allowedGroupTargets` | `null` (none: the tool is absent) | Group ids this group's members may start a discussion with. At most 50 entries and no blank ids, checked at save. A group stored before the field existed keeps working unchanged: no tool |
 
+**In the UI.** Two places edit the list, both by picking teams by name: the team's settings in Workforce
+(**Dynamic Agents**, below the delegation limits, where the two switches are as well) and the collaboration
+settings of the group page in the Manager. A stored team that no longer exists, or that you cannot see, stays
+in the list, marked, until you remove it. The form warns when `delegationTimeoutSeconds` is not shorter than
+the member's own turn.
+
 When the model calls it, the tool checks, in this order: dynamic agents and delegation enabled;
 the group is on `allowedGroupTargets`; it is not the group of the discussion the
 turn belongs to; the conversation's user may **use** the group (the same USE check
@@ -2738,6 +2768,9 @@ with its status, never as an answer. The wait also runs inside the calling membe
 own turn, which the calling group bounds with `protocol.agentTimeoutSeconds` (180 s by
 default): keep `delegationTimeoutSeconds` below it, or the member's turn ends before
 the tool can answer.
+
+The discussion views of the Manager and Workforce mark such a discussion as started by a member of another team
+(`delegated: true`); the record does not say which team.
 
 A delegated discussion runs one level deep, so it is a nested discussion for user events: a pause for approval or human input emits no event to the user and cannot be continued or followed up as a nested child; the tool's PAUSED answer is the only signal, and a person must act on it through the group conversation itself.
 

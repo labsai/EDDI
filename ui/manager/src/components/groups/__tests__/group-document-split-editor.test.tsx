@@ -132,6 +132,22 @@ describe("GroupDocumentSplitSection", () => {
     expect(JSON.stringify(savedConfig().documentSplit)).toBe(JSON.stringify({ enabled: true }));
   });
 
+  it("writes the retry switch only when it is off, because the backend default is on", () => {
+    render(makeConfig({ documentSplit: { enabled: true } }));
+    const retry = screen.getByTestId("split-retryOnOtherMember");
+    expect(retry).toBeChecked();
+    fireEvent.click(retry);
+    save();
+    expect(savedConfig().documentSplit).toEqual({ enabled: true, retryOnOtherMember: false });
+  });
+
+  it("switching the retry back on removes the key", () => {
+    render(makeConfig({ documentSplit: { enabled: true, retryOnOtherMember: false } }));
+    fireEvent.click(screen.getByTestId("split-retryOnOtherMember"));
+    save();
+    expect(savedConfig().documentSplit).toEqual({ enabled: true });
+  });
+
   it("keeps the keys it does not render when another field is edited", () => {
     render(
       makeConfig({

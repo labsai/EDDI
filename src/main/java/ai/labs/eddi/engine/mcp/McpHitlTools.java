@@ -746,6 +746,8 @@ public class McpHitlTools {
         } catch (HitlPlanBinding.PlanHashRequired e) {
             return errorJson("This approval requires planHash (from get_group_approval_status); nothing was changed",
                     "PLAN_HASH_REQUIRED", null);
+        } catch (IGroupConversationService.GroupEmailGateLostException e) {
+            return errorJson(IGroupConversationService.GroupEmailGateLostException.MESSAGE, "EMAIL_GATE_LOST", null);
         } catch (IGroupConversationService.GroupDiscussionException e) {
             return errorJson("Group conversation is not awaiting approval — it may have been resolved, cancelled, "
                     + "or already approved", "WRONG_STATE", null);
@@ -812,6 +814,8 @@ public class McpHitlTools {
         } catch (ResourceNotFoundException
                 | IGroupConversationStore.GroupConversationGoneException e) {
             return errorJson("Group conversation not found", "NOT_FOUND", null);
+        } catch (IGroupConversationService.GroupEmailGateLostException e) {
+            return errorJson(IGroupConversationService.GroupEmailGateLostException.MESSAGE, "EMAIL_GATE_LOST", null);
         } catch (IGroupConversationService.GroupDiscussionException e) {
             return errorJson("Group conversation is not awaiting human input — the turn may have been resolved, "
                     + "timed out, or cancelled", "WRONG_STATE", null);

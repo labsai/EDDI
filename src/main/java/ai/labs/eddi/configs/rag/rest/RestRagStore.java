@@ -12,6 +12,7 @@ import ai.labs.eddi.configs.rag.IRagStore;
 import ai.labs.eddi.configs.rag.IRestRagStore;
 import ai.labs.eddi.configs.rag.model.EmbeddingParameters;
 import ai.labs.eddi.configs.rag.model.IngestionSource;
+import ai.labs.eddi.configs.rag.model.KnowledgeBaseAudience;
 import ai.labs.eddi.configs.rag.model.KnowledgeBaseStorage;
 import ai.labs.eddi.configs.rag.model.KnowledgeBaseSizing;
 import ai.labs.eddi.configs.rag.model.MediaSourceSettings;
@@ -37,10 +38,12 @@ import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.secrets.sanitize.ConfigSecretRedactor;
 import ai.labs.eddi.configs.rest.RedactionMarkerGuard;
 import ai.labs.eddi.engine.security.LlmProviderAuthorPolicy;
+import ai.labs.eddi.secrets.sanitize.SecretScrubber;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.inject.Provider;
 import jakarta.ws.rs.BadRequestException;
+import jakarta.ws.rs.ServiceUnavailableException;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
@@ -88,6 +91,17 @@ public class RestRagStore implements IRestRagStore {
     @Inject
     void useSourceConnectionAccess(SourceConnectionAccess access) {
         this.sourceConnectionAccess = access;
+    }
+
+    /**
+     * The rules of a knowledge base with audience {@code OWNER}. Without the
+     * container it knows no caller and refuses every one of them.
+     */
+    private KnowledgeBaseOwnerGuard ownerGuard = new KnowledgeBaseOwnerGuard();
+
+    @Inject
+    void useOwnerGuard(KnowledgeBaseOwnerGuard guard) {
+        this.ownerGuard = guard;
     }
 
     /**
@@ -151,7 +165,11 @@ public class RestRagStore implements IRestRagStore {
         // be found and moved into the vault; everyone else admitted here reads a copy
         // with literals redacted (M1 of the 2026-10-17 review) - see
         // ConfigSecretRedactor. ?version= reads go through the same path.
-        return resourceAccessGuard != null && resourceAccessGuard.isAdmin() ? stored : ConfigSecretRedactor.redact(stored, RagConfiguration.class);
+        RagConfiguration answer = resourceAccessGuard != null && resourceAccessGuard.isAdmin()
+                ? stored
+                : ConfigSecretRedactor.redact(stored, RagConfiguration.class);
+        ownerGuard.hideFromOthers(answer);
+        return answer;
     }
 
     /**
@@ -179,6 +197,76 @@ public class RestRagStore implements IRestRagStore {
      */
     public Response updateRagLenient(String id, Integer version, RagConfiguration ragConfiguration) {
         return update(id, version, ragConfiguration, false);
+    }
+
+    /**
+     * Keeps what an archive, a sync or an upgrade must not change in its owner's
+     * personal knowledge base, before the update is written.
+     * <p>
+     * Where its vectors are stored: a fact about this deployment, like
+     * {@code storeNamespace}, which an archive from elsewhere does not know. And
+     * its sources, when the archive has none: an export made by somebody else
+     * leaves them out and does not say so, and read as "all sources removed" the
+     * update deleted everything they had ingested.
+     * <p>
+     * For the incoming document only, not for the undo of a failed import, which
+     * has to put back what was stored. And only for the owner: anybody else's
+     * update is refused, and with the sources in the document an earlier check
+     * would name them and their connection.
+     */
+    public void keepPersonalSettings(String id, Integer version, RagConfiguration incoming) {
+        if (incoming == null) {
+            return;
+        }
+        RagConfiguration stored = readUnredacted(id, version);
+        if (!KnowledgeBaseAudience.isOwnerOnly(stored) || !ownerGuard.isOwner(stored)) {
+            return;
+        }
+        if (!Objects.equals(incoming.getStoreType(), stored.getStoreType())
+                || !Objects.equals(incoming.getStoreParameters(), stored.getStoreParameters())) {
+            LOGGER.warnf("Knowledge base %s belongs to one person; an import does not move it, so it keeps its vector store",
+                    LogSanitizer.sanitize(id));
+            incoming.setStoreType(stored.getStoreType());
+            incoming.setStoreParameters(stored.getStoreParameters());
+        }
+        if ((incoming.getSources() == null || incoming.getSources().isEmpty()) && stored.getSources() != null
+                && !stored.getSources().isEmpty()) {
+            LOGGER.warnf("Knowledge base %s belongs to one person and arrives without sources; its stored sources are kept",
+                    LogSanitizer.sanitize(id));
+            incoming.setSources(stored.getSources());
+            if (stored.getSources().stream().anyMatch(RestRagStore::readsMedia)) {
+                // What such a source reads, and which models see it, is set there.
+                incoming.setMultimodal(stored.getMultimodal());
+            }
+        }
+    }
+
+    private static boolean readsMedia(IngestionSource source) {
+        return source != null && source.getSettings() != null && source.getSettings().getMedia() != null
+                && source.getSettings().getMedia().isEnabled();
+    }
+
+    /**
+     * Gives a source of an archive an id of its own when it has none, or when the
+     * scrubber of an earlier release put its placeholder there: two such sources
+     * would share the id, and with it their ingestion state.
+     */
+    public static void replaceUnusableSourceIds(RagConfiguration config) {
+        if (config == null || config.getSources() == null) {
+            return;
+        }
+        for (var source : config.getSources()) {
+            if (source != null && (source.getId() == null || source.getId().isBlank() || source.getId().contains(SecretScrubber.REDACTED))) {
+                source.setId(UUID.randomUUID().toString());
+            }
+        }
+    }
+
+    private static long redactedSourceIds(RagConfiguration config) {
+        return config == null || config.getSources() == null
+                ? 0
+                : config.getSources().stream()
+                        .filter(source -> source != null && source.getId() != null && source.getId().contains(SecretScrubber.REDACTED)).count();
     }
 
     private static final Set<RagConfiguration> TOLERATED = Collections.newSetFromMap(new WeakHashMap<>());
@@ -248,12 +336,19 @@ public class RestRagStore implements IRestRagStore {
             throw new IllegalStateException("Could not read knowledge base " + id + " to check the update against it");
         }
         requireMayAuthorProvider(ragConfiguration, previous);
+        ownerGuard.prepareUpdate(previous, ragConfiguration, interactive);
         storageGuard.prepareUpdate(id, previous, ragConfiguration);
+        requireSameLocation(id, previous, ragConfiguration);
         // A source that arrives without the id it is stored under - the documented
         // body carries none, an archive carries another instance's - is still that
         // source. Read as a new one, the stored one counts as removed, and the
         // cleanup below deletes everything it ingested and its uploaded files.
         IngestionSourceIdentity.keep(id, previous, ragConfiguration);
+        if (!interactive && redactedSourceIds(previous) == 0) {
+            // A redacted id that matched nothing. Where a stored source has the
+            // placeholder itself, the two are one source, whatever it is called now.
+            replaceUnusableSourceIds(ragConfiguration);
+        }
         // After the identity is restored: a source that arrives without its stored id
         // is
         // found under it, so its recorded acknowledgement is kept, not stamped anew.
@@ -278,12 +373,40 @@ public class RestRagStore implements IRestRagStore {
         sourceIngestionService.requireRemovalAuthorized(previous, ragConfiguration);
         Response response = restVersionInfo.update(id, version, ragConfiguration);
         releaseSupersededInMemoryStore(id, previous, ragConfiguration);
+        // It takes a running source run's claim, so the run writes nothing more, and
+        // takes back what it still wrote once it has stopped
+        // (RagSourceIngestionService.cleanUpAfterRun).
         forgetIngestionStateOnMove(id, previous, ragConfiguration);
         // Before the schedules, and only once the write succeeded: a source that is
         // gone from the document must not leave its documents answering questions.
         discardRemovedSources(id, previous, ragConfiguration);
         syncIngestionSchedules(response, id, ragConfiguration, previousSourceIds);
         return withEmbeddingSpaceWarning(response, id, previous, ragConfiguration);
+    }
+
+    /**
+     * One person's knowledge base keeps its persistent vector store: a deletion or
+     * an erasure must find every document, and looks only where the configuration
+     * says. A move would need the old place emptied and remembered across failures
+     * and runs in flight, so it is refused. The in-memory store, which a new
+     * knowledge base starts with, can be left: nothing there outlives the node.
+     */
+    private static void requireSameLocation(String id, RagConfiguration previous, RagConfiguration updated) {
+        if (KnowledgeBaseAudience.isOwnerOnly(previous) && previous.getStoreType() != null && !"in-memory".equals(previous.getStoreType())
+                && !Objects.equals(KnowledgeBaseStorage.locationKey(id, previous), KnowledgeBaseStorage.locationKey(id, updated))) {
+            throw new BadRequestException("The vector store of a personal knowledge base cannot be changed once it is a persistent "
+                    + "one: deleting or erasing it must find every document, and only this store is looked in. Create a new knowledge "
+                    + "base for the other store and delete this one.");
+        }
+    }
+
+    private void removeVectorsQuietly(String id, RagConfiguration knowledgeBase) {
+        try {
+            embeddingStoreFactory.removeKnowledgeBaseVectors(id, knowledgeBase);
+        } catch (RuntimeException e) {
+            LOGGER.errorf("Could not remove the vectors of personal knowledge base %s: %s", LogSanitizer.sanitize(id),
+                    e.getClass().getSimpleName());
+        }
     }
 
     /**
@@ -409,9 +532,11 @@ public class RestRagStore implements IRestRagStore {
      * per-id layout does not move it, and keeps its state.
      *
      * <p>
-     * The chunks in the old location are left where they are: they are no longer
-     * reachable through this configuration, and deleting data on a save is worse
-     * than leaving it. Drop the old table or collection if it is not wanted.
+     * The chunks in the old location are left there: they are no longer reachable
+     * through this configuration, and deleting data on a save is worse than leaving
+     * it. Drop the old table or collection if it is not wanted. One person's
+     * knowledge base only leaves the in-memory store, see
+     * {@link #requireSameLocation}.
      */
     private void forgetIngestionStateOnMove(String id, RagConfiguration previous, RagConfiguration updated) {
         if (previous == null || updated == null) {
@@ -465,6 +590,7 @@ public class RestRagStore implements IRestRagStore {
         prepareForWrite(ragConfiguration);
         requireMayUseSourceConnections(ragConfiguration);
         requireMayAuthorProvider(ragConfiguration, null);
+        ownerGuard.prepareCreate(ragConfiguration);
         acknowledgeMediaOrRefuse(ragConfiguration, null);
         storageGuard.prepareNew(ragConfiguration, true);
         Response response = restVersionInfo.create(ragConfiguration);
@@ -538,7 +664,13 @@ public class RestRagStore implements IRestRagStore {
     private RagConfiguration readQuietly(String id, Integer version) {
         try {
             return restVersionInfo.read(id, version);
-        } catch (RuntimeException e) {
+        } catch (Exception e) {
+            // Exception: a missing version arrives as an undeclared checked one, and it is
+            // the ordinary case of a permanent delete that follows a soft one. A store that
+            // could not be read is not: deleting on regardless would skip the cleanup.
+            if (e instanceof IResourceStore.ResourceStoreException) {
+                throw sneakyThrow(e);
+            }
             return null;
         }
     }
@@ -630,6 +762,11 @@ public class RestRagStore implements IRestRagStore {
             // Before assignSourceIds, which would dereference a null entry and answer
             // a bad request with a 500.
             requireNoNullSources(ragConfiguration);
+            if (!interactive && redactedSourceIds(ragConfiguration) > 1) {
+                // Several would be refused as duplicates. A single one is looked at once the
+                // stored sources are known, see update().
+                replaceUnusableSourceIds(ragConfiguration);
+            }
             assignSourceIds(ragConfiguration);
             if (interactive) {
                 ragConfiguration.validate();
@@ -898,6 +1035,9 @@ public class RestRagStore implements IRestRagStore {
         // schedules belonged to this knowledge base, and an orphaned schedule keeps
         // crawling a third-party site on behalf of a config that no longer exists.
         RagConfiguration deleted = readQuietly(id, version);
+        if (Boolean.TRUE.equals(permanent)) {
+            removePersonalContentFirst(id, version, Boolean.TRUE.equals(force));
+        }
         Response response = restVersionInfo.delete(id, version, permanent, Boolean.TRUE.equals(force));
 
         // Only once no readable version is left. Deleting an OLD version of a
@@ -910,6 +1050,11 @@ public class RestRagStore implements IRestRagStore {
                 LOGGER.errorf(e, "Could not remove ingestion schedules for knowledge base %s",
                         LogSanitizer.sanitize(id));
             }
+            if (KnowledgeBaseAudience.isOwnerOnly(deleted)) {
+                // Its sources' content went with the schedules; this is what was ingested
+                // directly. One person's documents must not outlive the knowledge base.
+                removeVectorsQuietly(id, deleted);
+            }
             // Same rule as the schedules: deleting an old version of a knowledge base
             // that is still live at a newer one must not empty its in-memory store.
             try {
@@ -920,6 +1065,40 @@ public class RestRagStore implements IRestRagStore {
             }
         }
         return response;
+    }
+
+    /**
+     * A permanent delete removes the only record of where one person's documents
+     * are stored, so it waits until they are gone. The knowledge base is deleted
+     * the ordinary way first, which stops its sources; when the removal then fails,
+     * the request fails and can be repeated.
+     */
+    private void removePersonalContentFirst(String id, Integer version, boolean force) {
+        RagConfiguration newest;
+        try {
+            newest = ragStore.readNewestIncludingDeleted(id);
+        } catch (IResourceStore.ResourceStoreException e) {
+            throw new IllegalStateException("Could not read knowledge base " + id + " to remove its content", e);
+        }
+        if (!KnowledgeBaseAudience.isOwnerOnly(newest)) {
+            return;
+        }
+        if (!force) {
+            // Before anything goes: the permanent delete below refuses one that any
+            // version of is in use, and its documents must still be there then.
+            restVersionInfo.requireUnusedByAnyVersion(id, version);
+        }
+        if (hasCurrentVersion(id)) {
+            restVersionInfo.delete(id, version, false, force);
+        }
+        try {
+            sourceIngestionService.eraseContent(id, newest);
+        } catch (RuntimeException e) {
+            LOGGER.errorf("Could not remove the content of personal knowledge base %s: %s", LogSanitizer.sanitize(id),
+                    e.getClass().getSimpleName());
+            throw new ServiceUnavailableException("The knowledge base is deleted, but its documents could not be removed from the vector "
+                    + "store or the file store. Repeat the permanent delete when they are reachable.");
+        }
     }
 
     /**
@@ -985,9 +1164,14 @@ public class RestRagStore implements IRestRagStore {
         // and cron would run against the original's documents — replacing and
         // tombstoning them while the original's state still says "unchanged".
         detachIngestionSources(config);
+        // The copy of an OWNER knowledge base belongs to whoever makes it, who would
+        // read in it what the original does not show them. Before the check below,
+        // whose refusal names a source and its connection.
+        ownerGuard.hideFromOthers(config);
         // The copy names the original's connections, and its owner may run them: the
         // rule create applies. VIEW on a published original is no USE on its Drive.
         requireMayUseSourceConnections(config);
+        ownerGuard.adopt(config);
         // A copy is a new knowledge base, so it gets a store of its own. A copy of a
         // 6.5.0 name-layout knowledge base used to share the original's store
         // through the name it inherits — and so read, and overwrite, its documents.

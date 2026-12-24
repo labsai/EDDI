@@ -29,9 +29,12 @@ import {
   filesFromClipboard,
   useAttachmentStaging,
   useFileDrop,
+  toSentAttachment,
+  type AttachmentStaging,
   type PendingAttachment,
-  type ReadyAttachment,
 } from "../../hooks/use-attachment-staging";
+import { AttachByLink } from "./attach-by-link";
+import { composerRowClasses } from "../../lib/composer-row";
 import { FileDropOverlay, PendingAttachmentChip } from "./attachment-chip";
 import { ChatMessage } from "./chat-message";
 import { ChatRatingCard } from "./chat-rating";
@@ -544,6 +547,7 @@ export function ChatPanel({
 
   // ── Attachment upload (shared staging hook — also used by the operator) ──
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const staging = useAttachmentStaging(conversationId);
   const {
     pendingAttachments,
     isUploading,
@@ -554,7 +558,7 @@ export function ChatPanel({
     discardAll,
     retryAttachment,
     takeForSend,
-  } = useAttachmentStaging(conversationId);
+  } = staging;
 
   // Secret mode and attachments are mutually exclusive — a masked turn must not
   // carry a file. Discard anything staged the moment secret mode switches on.
@@ -586,14 +590,7 @@ export function ChatPanel({
       if (!message.trim() && !hasReadyAttachment) return false;
 
       // Forward only successfully-uploaded attachments as context this turn.
-      const sent: SentAttachment[] = takeForSend().map((a: ReadyAttachment) => ({
-        storageRef: a.result.storageRef,
-        fileName: a.result.fileName || a.file.name,
-        mimeType: a.result.mimeType || a.file.type || "application/octet-stream",
-        sizeBytes: a.result.sizeBytes ?? a.file.size,
-        forwardableInline: a.result.forwardableInline,
-        previewUrl: a.previewUrl,
-      }));
+      const sent: SentAttachment[] = takeForSend().map(toSentAttachment);
 
       sendMessage.mutate({
         message,
@@ -1415,6 +1412,7 @@ export function ChatPanel({
             pendingAttachments={pendingAttachments}
             onRemoveAttachment={removeAttachment}
             onRetryAttachment={retryAttachment}
+            attachByLink={staging}
             hasReadyAttachment={hasReadyAttachment}
             // Disabled while either move (or a rerun) is pending: the flags
             // only change after the re-read, so a double click would otherwise
@@ -1465,6 +1463,7 @@ function ChatInputWithSecretToggle({
   pendingAttachments = [],
   onRemoveAttachment,
   onRetryAttachment,
+  attachByLink,
   hasReadyAttachment = false,
   onUndo,
   onRedo,
@@ -1491,6 +1490,8 @@ function ChatInputWithSecretToggle({
   pendingAttachments?: PendingAttachment[];
   onRemoveAttachment?: (id: string) => void;
   onRetryAttachment?: (id: string) => void;
+  /** Lets the server fetch a file from a link, where it offers that. */
+  attachByLink?: Pick<AttachmentStaging, "canAddByLink" | "stageUrl">;
   hasReadyAttachment?: boolean;
   onUndo?: () => void;
   onRedo?: () => void;
@@ -1505,6 +1506,7 @@ function ChatInputWithSecretToggle({
   mention?: ChatMentionConfig;
 }) {
   const { t } = useTranslation();
+  const rowClasses = composerRowClasses({ canAddByLink: allowAttachments && !!attachByLink?.canAddByLink });
   /** The text draft. It survives a trip into secret mode and back. */
   const [value, setValue] = useState("");
   /**
@@ -1657,7 +1659,7 @@ ${unsent}` : draft.text));
       !isUploading;
 
   return (
-    <div className="border-t border-border bg-background p-4 min-w-0" data-tour="chat-input-area">
+    <div className="@container border-t border-border bg-background p-4 min-w-0" data-tour="chat-input-area">
       {/* Hidden file input for attachments */}
       {allowAttachments && (
       <input
@@ -1690,7 +1692,7 @@ ${unsent}` : draft.text));
           {mentionStatus}
         </span>
       )}
-      <div className="relative flex items-end gap-2 min-w-0">
+      <div className={cn("relative flex items-end gap-2 min-w-0", rowClasses.row)}>
         {mentionOpen && (
           <MentionListbox
             id={mentionListId}
@@ -1725,6 +1727,13 @@ ${unsent}` : draft.text));
             <Paperclip className="h-4 w-4" />
           )}
         </button>
+        )}
+        {allowAttachments && attachByLink && (
+          <AttachByLink
+            staging={attachByLink}
+            disabled={disabled || !hasConversation || isUploading || isSecretMode}
+            className="h-11 w-11"
+          />
         )}
         {/* 🔒 Secret mode toggle */}
         <button
@@ -1777,7 +1786,7 @@ ${unsent}` : draft.text));
 
         {isSecretMode ? (
           /* Secret mode: password input with eye toggle */
-          <div className="relative flex-1">
+          <div className={cn("relative flex-1", rowClasses.field)}>
             <input
               type={secretVisible ? "text" : "password"}
               value={secretValue}
@@ -1908,7 +1917,8 @@ ${unsent}` : draft.text));
               "placeholder:text-muted-foreground",
               "focus:outline-none focus:ring-2 focus:ring-ring",
               "disabled:cursor-not-allowed disabled:opacity-50",
-              "max-h-40 min-h-[44px]"
+              "max-h-40 min-h-[44px]",
+              rowClasses.field,
             )}
           />
         )}
@@ -1918,7 +1928,10 @@ ${unsent}` : draft.text));
           <button
             type="button"
             onClick={onStop}
-            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-border bg-card text-foreground transition-colors hover:bg-muted"
+            className={cn(
+              "flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-border bg-card text-foreground transition-colors hover:bg-muted",
+              rowClasses.send,
+            )}
             title={t("chat.stopWithKey", "Stop (Esc)")}
             aria-label={t("chat.stop", "Stop")}
             data-testid="chat-stop"
@@ -1933,7 +1946,8 @@ ${unsent}` : draft.text));
             "flex h-11 w-11 shrink-0 items-center justify-center rounded-xl transition-colors",
             canSend
               ? "bg-primary text-primary-foreground hover:bg-primary/90 cursor-pointer"
-              : "bg-muted text-muted-foreground cursor-not-allowed"
+              : "bg-muted text-muted-foreground cursor-not-allowed",
+            rowClasses.send,
           )}
           aria-label={t("chat.send")}
           data-testid="chat-send"

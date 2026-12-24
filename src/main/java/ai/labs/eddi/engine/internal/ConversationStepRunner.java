@@ -65,6 +65,7 @@ import java.util.function.UnaryOperator;
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 import static ai.labs.eddi.engine.memory.ConversationMemoryUtilities.convertConversationMemory;
 import static ai.labs.eddi.engine.memory.ConversationMemoryUtilities.convertConversationMemorySnapshot;
+import static ai.labs.eddi.engine.memory.ConversationMemoryUtilities.refreshContinuationWithdrawal;
 
 /**
  * Running one conversation turn (R3 step 2): dispatch the step onto the
@@ -642,6 +643,12 @@ class ConversationStepRunner {
             }
         }
 
+        if (reloaded == null && persisted != null) {
+            // A cancel moves no revision, so this turn was not reloaded over one that
+            // landed while it was queued; what it decides must count as decided after it.
+            refreshContinuationWithdrawal(conversationMemory, persisted.withdrawal());
+        }
+
         // Zombie-pause guard: the state loaded WITH the snapshot at request
         // time — on a backend whose snapshot state diverged from the CAS'd
         // state column, this can still claim AWAITING_HUMAN even though the
@@ -661,6 +668,20 @@ class ConversationStepRunner {
         // is unregistered straight away.
         boolean abandoned = true;
         try {
+            // A continuation withdrawn (cancel, end) while its turn was queued: its fire
+            // checked before that, and the withdrawal moves no revision, so nothing above
+            // sees it. Asked only now that the turn is registered: a cancel writes the
+            // withdrawal and then looks for a registered turn once more, so one of the two
+            // always sees the other.
+            if (conversationMemory.isContinuationWithdrawn()) {
+                abandoned = false;
+                conversationService.contextLogger.setLoggingContext(loggingContext);
+                LOGGER.infof("Skipping queued continuation of conversation %s: it was withdrawn", sanitize(conversationId));
+                if (skipNotifier != null) {
+                    skipNotifier.accept(conversationMemory);
+                }
+                return null;
+            }
             if (lease != null && lease.fence() != null) {
                 // Cluster mode (inside the try for the reason given below): every write of
                 // this turn carries the lease's fencing token, so the store refuses it if

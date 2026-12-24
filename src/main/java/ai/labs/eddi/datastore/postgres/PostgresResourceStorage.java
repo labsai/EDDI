@@ -1037,6 +1037,23 @@ public class PostgresResourceStorage<T> implements IResourceStorage<T>, ISubstri
         }
     }
 
+    @Override
+    public void removeHistory(String id) {
+        if (!PostgresIds.isStorableId(id)) {
+            return;
+        }
+        OrgSql.Predicate org = OrgSql.predicate();
+        String sql = "DELETE FROM resources_history WHERE id = ?::uuid AND collection_name = ?" + org.sql();
+        try (Connection conn = dataSource.getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, id);
+            ps.setString(2, collectionName);
+            org.bind(ps, 3);
+            ps.executeUpdate();
+        } catch (SQLException e) {
+            throw new RuntimeException("Failed to remove the resource's history", e);
+        }
+    }
+
     /**
      * One statement: the history rows go only when no current row exists, and the
      * same statement answers whether one existed. Its CTEs share one snapshot, so

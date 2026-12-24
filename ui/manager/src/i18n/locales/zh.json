@@ -1196,7 +1196,51 @@
     "switchToLatest": "切换到最新版本",
     "mcpServerUrlHint": "MCP 服务器的地址，以 http:// 或 https:// 开头。没有它就无法创建 MCP 配置。",
     "oldVersionReadOnly": "旧版本无法更改：请切换到最新版本后再编辑。",
-    "newerVersionWhileEditing": "在此期间已保存了更新的版本，因此这些修改无法覆盖保存：请放弃修改以切换到最新版本。"
+    "newerVersionWhileEditing": "在此期间已保存了更新的版本，因此这些修改无法覆盖保存：请放弃修改以切换到最新版本。",
+    "ragOwnerOnly": "只有我能从中获得回答",
+    "ragOwnerOnlyHint": "读取您自己的 OneDrive 时需要。之后无法更改。"
+  },
+  "changeHistory": {
+    "title": "更改历史",
+    "subtitle": "谁在何时、为何进行了更改",
+    "forbidden": "您无权访问更改历史。",
+    "unavailable": "此 {{productName}} 服务器不提供更改历史。",
+    "loadError": "无法加载更改历史。",
+    "empty": "没有更改记录。{{productName}} 从服务器 6.8 版开始记录更改；此前写入的版本没有条目。",
+    "redacted": "原因和详细信息仅向可编辑此项的人员显示。",
+    "showOlder": "显示更早的更改",
+    "startsLate": "v{{version}} 之前的版本没有条目：它们写入时 {{productName}} 尚未记录更改。",
+    "openVersion": "打开版本 {{version}}",
+    "shown": "当前显示",
+    "noReason": "未提供原因",
+    "client": "使用工具：{{client}}",
+    "restoredFrom": "恢复 v{{version}}",
+    "compatible": "已标记为与现有对话兼容",
+    "actor": {
+      "system": "{{productName}} 自身",
+      "anonymous": "匿名（当时未启用登录）",
+      "unknown": "未知人员"
+    },
+    "kind": {
+      "CREATE": "已创建",
+      "UPDATE": "已更改",
+      "DELETE": "已删除",
+      "DELETE_PERMANENT": "已永久删除",
+      "RENAME": "已重命名",
+      "SHARING": "共享已更改",
+      "IMPORT": "已导入",
+      "SYNC": "已同步",
+      "ROLLBACK": "已撤销"
+    },
+    "origin": {
+      "API": "API",
+      "MCP": "MCP 工具",
+      "CASCADE": "智能体级联",
+      "IMPORT": "导入",
+      "SYNC": "同步",
+      "AGENT": "智能体",
+      "SYSTEM": "系统"
+    }
   },
   "editor": {
     "compare": "比较",
@@ -2481,6 +2525,23 @@
     "grantHostsConflictReload": "从当前主机重新开始"
   },
   "audit": {
+    "checkpoints": {
+      "title": "已签名的检查点",
+      "on": "已开启",
+      "off": "已关闭",
+      "loadError": "无法加载检查点状态。",
+      "offHint": "不会写入新的检查点。启用后，任何持有公钥的人都可以核实检查点所覆盖的账本条目未被删除或替换。但这并不能证明条目的内容，而且只有在本部署之外保存检查点副本时，才能发现最新的检查点被删除。运维人员通过 {{property}} 启用。",
+      "latest": "最新检查点：#{{number}}，{{time}}。覆盖的条目数：{{entries}}。",
+      "none": "尚未写入任何检查点。",
+      "interval": "间隔：{{interval}}。有新条目时会写入一个检查点。",
+      "notPublished": "未发布：检查点仅存在于此部署的数据库中，因此删除最新的检查点不会被察觉。",
+      "sinkProblem": "{{time}} 发布失败：{{problem}}",
+      "sinkNothing": "尚未送达任何内容",
+      "sinkBehind": "已送达至 #{{number}}；最新为 #{{newest}}",
+      "sinkOk": "运行正常。#{{number}} 已于 {{time}} 送达",
+      "sinkLog": "日志",
+      "sinkWebhook": "Webhook"
+    },
     "title": "审计日志",
     "description": "浏览不可变审计账本，用于合规和调试。",
     "byConversation": "按会话",
@@ -2923,7 +2984,8 @@
         "more": "显示更多文件夹",
         "expand": "显示 {{folder}} 的子文件夹",
         "included": "读取",
-        "isExcluded": "已排除"
+        "isExcluded": "已排除",
+        "pathHint": "路径从根目录开始，每级一个文件夹名。被排除的文件夹会跳过其全部内容，即使它位于要读取的文件夹内。"
       },
       "driveFormats": "格式",
       "driveFormatsHint": "以逗号分隔。留空则读取全部:{{formats}}",
@@ -3010,7 +3072,10 @@
       "resetCursorDone": "下次运行会重新列出文档库。期间删除的文件，只有在某次运行一次性列完整个文档库、且该文件已连续缺失达到配置的运行次数后才会移除。",
       "resetCursorTitle": "下次运行时列出整个文档库？",
       "resetCursorDescription": "运行通常只读取变化的内容。当变更源可能遗漏了内容时使用：下次运行会重新读取每个文件，只重新嵌入变化的内容。已删除的文件，只有在某次运行一次性列完整个文档库（因文件数上限而停止的运行不算）、且该文件已连续缺失达到配置的运行次数后才会移除。",
-      "resetCursorConfirm": "重置"
+      "resetCursorConfirm": "重置",
+      "ownDrive": "我的 OneDrive",
+      "ownDriveHint": "读取您自己的 OneDrive，而不是 SharePoint 库",
+      "ownDriveConnectionHint": "您已关联帐户的、具有 Files.Read 权限的按用户连接"
     },
     "media": {
       "title": "媒体",
@@ -3236,7 +3301,8 @@
     "reembedProvider": "嵌入提供商",
     "reembedModel": "嵌入模型",
     "reembedDimension": "向量维度",
-    "reembedChunking": "分块设置"
+    "reembedChunking": "分块设置",
+    "ownerOnly": "个人：只有所有者能从中获得回答，且不会用于群组对话。"
   },
   "onboarding": {
     "welcome": {
@@ -4656,6 +4722,7 @@
     "groupConversationsDeleted": "已删除群组会话",
     "sharedArtifactsDeleted": "已删除共享工件",
     "schedulesDeleted": "已删除计划任务",
+    "teamDocumentsDeleted": "已删除团队文档",
     "conversationsTruncated_other": "会话已被截断 — 该用户共有 {{count}} 个。",
     "failedConversations_other": "有 {{count}} 个会话无法读取，未包含在数据包中。",
     "conversationsTruncated_one": "会话已被截断 — 该用户共有 {{count}} 个。",
@@ -4676,6 +4743,9 @@
     "noDataFoundToast": "未找到该用户 ID 的数据，未删除任何内容。",
     "noDataFoundTitle": "未找到该用户 ID 的数据",
     "noDataFoundBody": "未删除“{{userId}}”的任何内容。请检查 ID 是否有拼写错误，然后重试。",
+    "reviewTitle": "仍有文档需要复核",
+    "reviewBody": "这些文档已保留，可能仍包含该用户的数据。在报告删除已完成之前，请逐一复核。",
+    "reviewToast": "删除已结束，但保留的文档仍需复核。",
     "confirmTypeLabel": "请输入用户 ID“{{userId}}”以确认"
   },
   "mockBanner": {
@@ -5218,6 +5288,13 @@
     }
   },
   "groupWorkspace": {
+    "parkedRuns": {
+      "title": "被搁置、等待人工处理的运行",
+      "hint": "在此期间会启动新的运行。这些运行会保留各自的任务，直到有人做出决定。",
+      "since": "自 {{date}} 起",
+      "tasks": "任务：{{names}}",
+      "open": "打开讨论"
+    },
     "addCadence": "添加节奏",
     "addTask": "添加任务",
     "backToGroup": "返回群组",
@@ -7536,7 +7613,7 @@
     "maxConcurrentJobs": "同时处理的任务数",
     "allowExternalShare": "允许文件离开此部署",
     "shareHint": "开启后，代理可以将团队文件发送到其他系统，例如通过 API 调用。未开启时，文件会被拒绝。",
-    "retentionHint": "从最后一次打开时算起。此版本尚不会自动删除团队文档。",
+    "retentionHint": "从最后一次打开时算起。超过该期限未打开的文档将被永久删除。",
     "shareOperatorOff": "运维人员不允许，因此不会生效。",
     "saved": "限制已保存",
     "conflict": "未保存：在您编辑期间，其他人更改了这些值。您的输入仍保留在表单中；再次保存即可应用。",

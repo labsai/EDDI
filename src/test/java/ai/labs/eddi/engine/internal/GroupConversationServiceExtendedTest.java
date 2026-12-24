@@ -245,6 +245,7 @@ class GroupConversationServiceExtendedTest {
                     () -> service.discuss(GROUP_ID, "Release?", USER_ID, 0, mock(GroupDiscussionEventListener.class)));
 
             assertEquals(gate, gc.getEmailApprovalGate());
+            assertEquals(GroupConversation.CURRENT_SCHEMA_VERSION, gc.getSchemaVersion(), "an older pod must refuse a gated discussion");
             assertEquals(List.of(gate, TurnOrigin.EMAIL), created, "in the document from its first write");
             Object expected = EmailApprovalGate.startContextValue(gate).getValue();
             verify(conversationService, times(3)).startConversation(any(), any(), any(),
@@ -879,7 +880,7 @@ class GroupConversationServiceExtendedTest {
          * every NEW document would persist claiming legacy shape.
          */
         @Test
-        void discuss_stampsCurrentSchemaVersionOnTheCreatedDocument() throws Exception {
+        void discuss_stampsTheSchemaVersionOnTheCreatedDocument() throws Exception {
             var cfg = config(DiscussionStyle.ROUND_TABLE, 1,
                     new GroupMember("a1", "Alice", 1, null));
             cfg.setModeratorAgentId("mod");
@@ -891,8 +892,8 @@ class GroupConversationServiceExtendedTest {
 
             var created = ArgumentCaptor.forClass(GroupConversation.class);
             verify(conversationStore).create(created.capture());
-            assertEquals(GroupConversation.CURRENT_SCHEMA_VERSION, created.getValue().getSchemaVersion(),
-                    "a new document must be stamped current at creation — the initialiser deliberately is not");
+            assertEquals(GroupConversation.UNGATED_SCHEMA_VERSION, created.getValue().getSchemaVersion(),
+                    "a new document must be stamped at creation — the initialiser deliberately is not");
         }
 
         @Test
