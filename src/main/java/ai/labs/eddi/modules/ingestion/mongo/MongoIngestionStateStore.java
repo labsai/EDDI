@@ -1653,7 +1653,10 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
         return translating("withdraw the work of unlisted documents", () -> (int) documents.updateMany(
                 Filters.and(Filters.eq(FIELD_SOURCE_ID, sourceId),
                         Filters.eq(FIELD_FENCING_RUN_ID, runId),
-                        Filters.in(FIELD_WORK_STATE, WorkState.PENDING.name(), WorkState.POISON.name()),
+                        Filters.or(Filters.in(FIELD_WORK_STATE, WorkState.PENDING.name(), WorkState.POISON.name()),
+                                // Inherited from a closed run, as in cancelWork.
+                                Filters.and(Filters.eq(FIELD_WORK_STATE, WorkState.CLAIMED.name()),
+                                        Filters.ne(FIELD_CLAIMED_BY, runId))),
                         Filters.ne(FIELD_LAST_RUN_ID, runId),
                         Filters.ne(FIELD_WORK_TOKEN, DELETE_TOKEN)),
                 Updates.combine(

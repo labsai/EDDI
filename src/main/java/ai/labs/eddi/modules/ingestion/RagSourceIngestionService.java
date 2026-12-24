@@ -529,7 +529,7 @@ public class RagSourceIngestionService {
         try {
             History history = claim.map(claimId -> historySince(sourceKey, runId, claimId)).orElse(History.ANOTHER_RUN);
             if (history == History.THIS_RUN_NEWEST) {
-                purged = discardSourceContent(ragConfigId, ranWith, source);
+                purged = discardSourceContent(ragConfigId, ranWith, source).vectors();
                 return;
             }
             // Another run owns the state: its rows are forgotten before this run's
@@ -1715,6 +1715,30 @@ public class RagSourceIngestionService {
     }
 
     /**
+     * Removes everything a knowledge base holds: its sources' schedules, state,
+     * files and vectors, and what was ingested directly. For an erasure, so unlike
+     * {@link #removeSchedules} it throws when something could not be removed.
+     */
+    public void eraseContent(String ragConfigId, RagConfiguration knowledgeBase) {
+        // What earlier removals still owe is part of what has to be gone.
+        retryPendingCleanups(ragConfigId);
+        boolean complete = true;
+        if (knowledgeBase.getSources() != null) {
+            for (IngestionSource source : knowledgeBase.getSources()) {
+                deleteScheduleQuietly(ragConfigId, sourceIdOf(source));
+                Discarded discarded = discardSourceContent(ragConfigId, knowledgeBase, source);
+                complete &= discarded.vectors() && discarded.files();
+            }
+        }
+        pipeline.removeAllVectors(ragConfigId, knowledgeBase);
+        // Settles what only the removal above was needed for.
+        retryPendingCleanups(ragConfigId);
+        if (!complete || !stateStore.pendingCleanups(ragConfigId).isEmpty()) {
+            throw new IllegalStateException("Not everything knowledge base " + ragConfigId + " ingested could be removed");
+        }
+    }
+
+    /**
      * Refuses an update whose removed sources could not be cleaned up: when the
      * vault grant withholds the store key from knowledge-base work, the update
      * would save, the cleanup would fail, and the removed sources' content would
@@ -1792,10 +1816,17 @@ public class RagSourceIngestionService {
     }
 
     /**
+     * What a removal got rid of: the source's vectors, and its uploaded files (true
+     * when it has none).
+     */
+    private record Discarded(boolean vectors, boolean files) {
+    }
+
+    /**
      * Vectors and ingestion state first, then — for a file source — the files that
      * produced them.
      */
-    private boolean discardSourceContent(String ragConfigId, RagConfiguration knowledgeBase, IngestionSource source) {
+    private Discarded discardSourceContent(String ragConfigId, RagConfiguration knowledgeBase, IngestionSource source) {
         boolean removed = false;
         // The store failed (or the removal could not be confirmed): owed whatever the
         // files
@@ -1840,7 +1871,7 @@ public class RagSourceIngestionService {
                             ? "until the removal succeeds: it is retried on the knowledge base's next update or ingestion "
                                     + "run, and at startup, once the grant allows it."
                             : "— and the removal could not be recorded for a retry, so it has to be repeated by hand.");
-            return false;
+            return new Discarded(false, false);
         } catch (RuntimeException e) {
             removalFailed = true;
             // Where the failed removal addressed, not a fresh expansion: a variable
@@ -1849,7 +1880,8 @@ public class RagSourceIngestionService {
             LOGGER.errorf(e, "Could not remove what source %s put into knowledge base %s; its chunks stay "
                     + "retrievable", LogSanitizer.sanitize(source.getName()), LogSanitizer.sanitize(ragConfigId));
         }
-        if (listingFailed || !deleteFiles(ragConfigId, source, listed, null)) {
+        boolean filesRemoved = !listingFailed && deleteFiles(ragConfigId, source, listed, null);
+        if (!filesRemoved) {
             if (removed) {
                 // The vectors are gone and the files are not. Recorded with the vectors
                 // acknowledged, so a retry deletes the files — the file store used to fail
@@ -1869,7 +1901,7 @@ public class RagSourceIngestionService {
             // nothing would ever ask for them again once the store recovers.
             recordPendingCleanup(ragConfigId, knowledgeBase, source, false, failedAt);
         }
-        return removed;
+        return new Discarded(removed, filesRemoved);
     }
 
     /**

@@ -1196,7 +1196,9 @@
     "switchToLatest": "切换到最新版本",
     "mcpServerUrlHint": "MCP 服务器的地址，以 http:// 或 https:// 开头。没有它就无法创建 MCP 配置。",
     "oldVersionReadOnly": "旧版本无法更改：请切换到最新版本后再编辑。",
-    "newerVersionWhileEditing": "在此期间已保存了更新的版本，因此这些修改无法覆盖保存：请放弃修改以切换到最新版本。"
+    "newerVersionWhileEditing": "在此期间已保存了更新的版本，因此这些修改无法覆盖保存：请放弃修改以切换到最新版本。",
+    "ragOwnerOnly": "只有我能从中获得回答",
+    "ragOwnerOnlyHint": "读取您自己的 OneDrive 时需要。之后无法更改。"
   },
   "changeHistory": {
     "title": "更改历史",
@@ -2982,7 +2984,8 @@
         "more": "显示更多文件夹",
         "expand": "显示 {{folder}} 的子文件夹",
         "included": "读取",
-        "isExcluded": "已排除"
+        "isExcluded": "已排除",
+        "pathHint": "路径从根目录开始，每级一个文件夹名。被排除的文件夹会跳过其全部内容，即使它位于要读取的文件夹内。"
       },
       "driveFormats": "格式",
       "driveFormatsHint": "以逗号分隔。留空则读取全部:{{formats}}",
@@ -3069,7 +3072,10 @@
       "resetCursorDone": "下次运行会重新列出文档库。期间删除的文件，只有在某次运行一次性列完整个文档库、且该文件已连续缺失达到配置的运行次数后才会移除。",
       "resetCursorTitle": "下次运行时列出整个文档库？",
       "resetCursorDescription": "运行通常只读取变化的内容。当变更源可能遗漏了内容时使用：下次运行会重新读取每个文件，只重新嵌入变化的内容。已删除的文件，只有在某次运行一次性列完整个文档库（因文件数上限而停止的运行不算）、且该文件已连续缺失达到配置的运行次数后才会移除。",
-      "resetCursorConfirm": "重置"
+      "resetCursorConfirm": "重置",
+      "ownDrive": "我的 OneDrive",
+      "ownDriveHint": "读取您自己的 OneDrive，而不是 SharePoint 库",
+      "ownDriveConnectionHint": "您已关联帐户的、具有 Files.Read 权限的按用户连接"
     },
     "media": {
       "title": "媒体",
@@ -3295,7 +3301,8 @@
     "reembedProvider": "嵌入提供商",
     "reembedModel": "嵌入模型",
     "reembedDimension": "向量维度",
-    "reembedChunking": "分块设置"
+    "reembedChunking": "分块设置",
+    "ownerOnly": "个人：只有所有者能从中获得回答，且不会用于群组对话。"
   },
   "onboarding": {
     "welcome": {

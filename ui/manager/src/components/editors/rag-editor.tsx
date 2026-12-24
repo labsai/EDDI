@@ -53,6 +53,8 @@ export interface RagConfig {
    * except through the explicit "move to its own store" action.
    */
   storeNamespace?: string;
+  /** `OWNER`: only its owner gets answers from it. Fixed at creation. */
+  audience?: string;
   chunkStrategy?: string;
   chunkSize?: number;
   chunkOverlap?: number;
@@ -1203,6 +1205,14 @@ export function RagEditor({
             <p className="mt-0.5 text-[10px] text-muted-foreground">
               {t("ragEditor.kbNameHint", "Used to reference this KB from LLM tasks")}
             </p>
+            {data.audience === "OWNER" && (
+              <p className="mt-1 text-xs text-foreground/80" data-testid="rag-owner-only">
+                {t(
+                  "ragEditor.ownerOnly",
+                  "Personal: only its owner gets answers from it, and never in a group conversation.",
+                )}
+              </p>
+            )}
           </div>
         </div>
       </Section>
@@ -1649,6 +1659,7 @@ export function RagEditor({
           version={version}
           readOnly={readOnly}
           hasUnsavedChanges={isDirty}
+          ownerOnly={data.audience === "OWNER"}
           knowledgeBase={{
             multimodal: data.multimodal,
             embeddingProvider: data.embeddingProvider,
