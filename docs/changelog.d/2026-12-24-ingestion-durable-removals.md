@@ -39,6 +39,22 @@
   stored, which would otherwise keep the erasure from completing, and an announced removal forgets the
   account the source read, as an immediate one does.
 
+### Second review round
+
+- A removal announced before its update now forgets the content of any state at its destination, not only of
+  the generation it recorded. A source purged and rebuilt before the update was stored lost its chunks to
+  the removal but kept rows that called the documents unchanged.
+- A SharePoint folder scope is listed past `maxFiles` in a run refused for its size, as a whole library
+  already was, so it reaches what was removed.
+- A removal owed for what a run wrote is recorded on MongoDB also when the source has no state row left
+  (a purge or a rename while the run was in flight), as PostgreSQL already did.
+- A run or monthly cost ceiling no longer takes the wake-up of a removal the source still owes. A stop at
+  the segment budget still arms nothing.
+- A queued deletion that a node of an earlier release gave up on is re-armed by the source's next run on an
+  upgraded node (`rearmFailedDeletions`).
+- `docs/rag.md`: which failures remove a document, and what stays searchable on a store that cannot delete
+  by metadata.
+
 ### Storage
 
 `rag_ingestion_documents` has two new fields, `chunk_runs` and `chunk_runs_at` (`chunkRuns` and

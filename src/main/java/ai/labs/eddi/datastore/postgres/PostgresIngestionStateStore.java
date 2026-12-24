@@ -2305,6 +2305,24 @@ public class PostgresIngestionStateStore implements IIngestionStateStore {
     }
 
     @Override
+    public int rearmFailedDeletions(String sourceId, String runId, Instant now) {
+        String sql = """
+                UPDATE rag_ingestion_documents
+                   SET work_state = 'PENDING', not_before = ?
+                 WHERE source_id = ? AND fencing_run_id = ? AND work_state = 'POISON' AND work_token = ?
+                """;
+        try (Connection connection = connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setTimestamp(1, Timestamp.from(now));
+            statement.setString(2, sourceId);
+            statement.setString(3, runId);
+            statement.setString(4, DELETE_TOKEN);
+            return statement.executeUpdate();
+        } catch (SQLException e) {
+            throw new IngestionStateStoreException("Failed to re-arm failed deletions", e);
+        }
+    }
+
+    @Override
     public int retryFailedWork(String sourceId, Instant now) {
         String sql = """
                 UPDATE rag_ingestion_documents

@@ -2376,9 +2376,12 @@ failed for good.
 
 #### Removals that fail or come late
 
-A document leaves the knowledge base when it is gone from the source, has no text any more, can no
-longer be read, or is an image the source no longer indexes. In each case its chunks are deleted from
-the vector store first, and it is marked gone after that.
+A document leaves the knowledge base when it is gone from the source, has no text any more, has
+content that can no longer be read (a definitive failure of the document itself, such as content that
+cannot be parsed or exported), or is an image the source no longer indexes. A download refused for
+authorization (`401`, a generic `403`) or a transient fetch failure says nothing about the document,
+and its chunks are kept. When a document does leave, its chunks are deleted from the vector store
+first, and it is marked gone after that.
 
 - **A delete that fails is queued** in the work table as a deletion. It is retried with the usual
   backoff, by a continuation when the source has no `cron`, until it succeeds or the source reports the
@@ -2386,7 +2389,9 @@ the vector store first, and it is marked gone after that.
 - **What cannot be queued is recorded with the source**: a deletion whose work-table row could not be
   written, and the chunks of a run that ended after its source had changed. The next run, a
   continuation included, takes care of these first, so a change queued before a deletion is not
-  indexed after it. A source can owe up to 1,000 of them (`rag_ingestion_owed_removals` on PostgreSQL,
+  indexed after it. A source without a `cron` is woken for them about an hour later, also when a run
+  or monthly cost ceiling stopped the run; a run stopped at its segment budget arms nothing, and the
+  next run takes them. A source can owe up to 1,000 of them (`rag_ingestion_owed_removals` on PostgreSQL,
   the source's row on MongoDB). Past that, or when the record cannot be written either, the next
   listing has to report the deletion again, and no continuation runs before it.
 - **A late delete spares a newer version.** Each document's row lists the runs that wrote its chunks,
@@ -2426,13 +2431,16 @@ the vector store first, and it is marked gone after that.
   starts a source that replaced a removed one without waiting for the removal, which can then take what
   that run wrote; purge the source's state and run it to get it back. Upgrade every node before removing
   sources or changing their type. A node of an earlier release also still gives up on a queued deletion
-  after `eddi.rag.ingestion.work.max-attempts` attempts; if the source shows documents that failed, use
-  **Retry failed**.
+  after `eddi.rag.ingestion.work.max-attempts` attempts. The source's next run on an upgraded node takes
+  such a deletion up again by itself; a source that has no `cron` and nothing waking it needs **Run now**.
 - **After a rollback**, the deletions recorded with a source wait until the new version runs again.
 - **A store that cannot delete by metadata** keeps the chunks. The run reports it
-  (`replaceUnsupported`) and nothing is retried. The removal of a source counts as done there too, so a
-  source that takes its place writes beside the old chunks: remove them in the store by hand, or name a
-  different table or collection.
+  (`replaceUnsupported`) and nothing is retried. The removal of a source counts as done there too: its
+  state and uploaded files are deleted, its chunks stay searchable, and a source that takes its place
+  writes beside them. Remove them in the store by hand. They carry `sourceKey` = `{ragConfigId}:{sourceId}`
+  in their metadata, which the replacing source shares: delete them before it first runs, or delete all of
+  them, then purge the source's state and run it again. Pointing the knowledge base at a different table or
+  collection leaves the old chunks behind in the old one.
 
 #### When the embedding provider throttles
 

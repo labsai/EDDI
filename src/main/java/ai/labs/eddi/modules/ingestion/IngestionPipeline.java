@@ -723,6 +723,9 @@ public class IngestionPipeline {
             if (mode == Mode.INGEST) {
                 markForSweepIfFresh(source, sourceKey, runId);
                 collector.applyOwedRemovals();
+                // Given up by a node from before deletions were retried for ever; its
+                // document stays retrievable until somebody takes it up again.
+                stateStore.rearmFailedDeletions(sourceKey, runId, clock.get());
             }
             SourceConnector connector = connectors.forType(source.getType());
             // Set before the access check, not after it: the check, discovery and every
@@ -3081,9 +3084,9 @@ public class IngestionPipeline {
      * a stop at the segment budget or the run's dollar ceiling: that is the
      * source's limit per run, and the next scheduled or manual run takes the rest —
      * except that a run-ceiling stop keeps a wake-up for a row waiting for a retry,
-     * so that a deletion in its backoff is applied. Nor while a deleted document's
-     * queued work could neither be withdrawn nor recorded as owed. Best effort —
-     * the work stays queued either way.
+     * so that a deletion in its backoff is applied, and for a removal still owed.
+     * Nor while a deleted document's queued work could neither be withdrawn nor
+     * recorded as owed. Best effort — the work stays queued either way.
      */
     private void armContinuation(String ragConfigId, IngestionSource source, String sourceKey,
                                  Collector collector) {
@@ -3121,7 +3124,13 @@ public class IngestionPipeline {
                 // midnight must still wake at the start of the month after the stop month.
                 YearMonth stoppedIn = collector.costCeilingMonth != null ? collector.costCeilingMonth : YearMonth.from(now.atZone(ZoneOffset.UTC));
                 Instant resets = stoppedIn.plusMonths(1).atDay(1).atStartOfDay(ZoneOffset.UTC).toInstant().plus(CONTINUATION_DELAY);
-                continuations.arm(ragConfigId, source.effectiveId(), resets.isAfter(now) ? resets : now.plus(CONTINUATION_DELAY));
+                Instant wake = resets.isAfter(now) ? resets : now.plus(CONTINUATION_DELAY);
+                // A removal still owed costs nothing, and must not wait for the month.
+                Instant removals = now.plus(MAX_WORK_RETRY_BACKOFF);
+                if (removals.isBefore(wake) && !stateStore.owedRemovals(sourceKey).isEmpty()) {
+                    wake = removals;
+                }
+                continuations.arm(ragConfigId, source.effectiveId(), wake);
                 return;
             }
             boolean runBudgetStop = collector.budgetExhausted && collector.budgetResumeAfter == null;
@@ -3138,6 +3147,13 @@ public class IngestionPipeline {
                 Instant retry = counts.nextAttemptAt();
                 Instant soonest = now.plus(CONTINUATION_DELAY);
                 continuations.arm(ragConfigId, source.effectiveId(), retry.isAfter(soonest) ? retry : soonest);
+                return;
+            }
+            // Nor a removal still owed, which has no work row to wait in. The
+            // continuation is of the same run chain, as above.
+            if (BUDGET_RUN.equals(collector.costCeiling) && collector.storeRefused == null
+                    && collector.providerRefused == null && !stateStore.owedRemovals(sourceKey).isEmpty()) {
+                continuations.arm(ragConfigId, source.effectiveId(), now.plus(MAX_WORK_RETRY_BACKOFF));
                 return;
             }
             // Also what a size-refused run had no time for, or still owes: no chain of

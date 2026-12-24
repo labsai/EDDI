@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.modules.ingestion;
 
+import ai.labs.eddi.configs.rag.model.KnowledgeBaseSizing;
 import ai.labs.eddi.configs.rag.model.IngestionSource;
 import ai.labs.eddi.configs.rag.model.IngestionSource.DriveFolder;
 import ai.labs.eddi.configs.rag.model.RagConfiguration;
@@ -467,6 +468,41 @@ class Microsoft365FolderScopePipelineTest {
         completed();
         assertEquals(Set.of("pol", "salary"), Set.copyOf(held()));
         assertTrue(embeddingStore.segmentsOf("leave").isEmpty());
+    }
+
+    @Test
+    @DisplayName("a source refused for its size lists its folders past maxFiles, and removes what is gone")
+    void aRefusedSizeListsFoldersPastMaxFiles() {
+        pageSize = 1;
+        files().setFolders(paths("Policies"));
+        completed();
+        assertEquals(Set.of("pol", "leave", "salary"), held());
+
+        library.remove("leave");
+        // A changed file on the first page, which the refused run never settles.
+        library.put("pol", new Entry("pol", "POL", "policy.txt", false, "h-pol-2"));
+        files().setMaxFiles(1);
+        // A second source too large for the in-memory store refuses the whole knowledge
+        // base.
+        var large = new IngestionSource();
+        large.setId("large");
+        large.setName("large");
+        large.setWeb(new IngestionSource.WebSource());
+        large.getWeb().setStartUrl("https://example.com/");
+        large.getWeb().setMaxPages(KnowledgeBaseSizing.LARGE_SOURCE_DOCUMENTS + 1);
+        var refused = new RagConfiguration();
+        refused.setName("kb");
+        refused.setChunkSize(400);
+        refused.setChunkOverlap(0);
+        refused.setSources(List.of(large));
+
+        for (int i = 0; i < 2; i++) {
+            IngestionReport report = pipeline.run(KB, refused, source, Mode.INGEST);
+            assertEquals(IngestionReport.Outcome.FAILED, report.outcome(), report.message());
+        }
+
+        assertTrue(embeddingStore.segmentsOf("leave").isEmpty());
+        assertEquals(Set.of("pol", "salary"), held());
     }
 
     @Test

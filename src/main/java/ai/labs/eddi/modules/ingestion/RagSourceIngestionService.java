@@ -2696,6 +2696,18 @@ public class RagSourceIngestionService {
         }
     }
 
+    /**
+     * Whether the source's state was written for a destination that is certainly
+     * another than {@code pinned}, so that a delete there takes none of the chunks
+     * it describes.
+     */
+    private boolean stateIsElsewhere(String sourceKey, IngestionPipeline.PinnedDestination pinned) {
+        return stateStore.stateGeneration(sourceKey)
+                .map(state -> IngestionPipeline.compareDestinations(state.destination(),
+                        pinned.destination()) == IngestionPipeline.DestinationMatch.DIFFERENT)
+                .orElse(false);
+    }
+
     /** The generation the source's state is written under now, or {@code null}. */
     private String currentGeneration(String sourceKey) {
         return stateStore.stateGeneration(sourceKey).map(IIngestionStateStore.StateGeneration::generation).orElse(null);
@@ -2737,7 +2749,11 @@ public class RagSourceIngestionService {
         // vouches for the vectors about to go, so its content is forgotten too. The
         // cost
         // is a re-embed, never a document reported "unchanged" over deleted chunks.
-        if (cleanup.stateGeneration() == null || Objects.equals(currentGeneration(sourceKey), cleanup.stateGeneration())) {
+        // So is a newer generation at this destination: the source purged and rebuilt
+        // after an announced removal read the generation and before its update was
+        // stored. The delete matches by source key and takes its chunks too.
+        if (cleanup.stateGeneration() == null || Objects.equals(currentGeneration(sourceKey), cleanup.stateGeneration())
+                || !stateIsElsewhere(sourceKey, pinned)) {
             stateStore.invalidateContent(sourceKey);
         }
         boolean removed;
@@ -2829,11 +2845,7 @@ public class RagSourceIngestionService {
      */
     private PendingCleanup claimLost(PendingCleanup cleanup, IngestionPipeline.PinnedDestination pinned, IngestionSource source,
                                      String sourceKey) {
-        boolean elsewhere = stateStore.stateGeneration(sourceKey)
-                .map(state -> IngestionPipeline.compareDestinations(state.destination(),
-                        pinned.destination()) == IngestionPipeline.DestinationMatch.DIFFERENT)
-                .orElse(false);
-        if (!elsewhere) {
+        if (!stateIsElsewhere(sourceKey, pinned)) {
             stateStore.invalidateContent(sourceKey);
         }
         LOGGER.warnf("The claim on source %s of knowledge base %s was lost while its owed removal ran; it stays owed",

@@ -16,6 +16,7 @@ import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.engine.security.spaces.ResourceAccessGuard;
+import ai.labs.eddi.modules.ingestion.IIngestionStateStore.StateGeneration;
 import ai.labs.eddi.modules.ingestion.IIngestionStateStore.IngestionRun;
 import ai.labs.eddi.modules.ingestion.IIngestionStateStore.OwedRemoval;
 import ai.labs.eddi.modules.ingestion.IIngestionStateStore.PendingCleanup;
@@ -515,7 +516,11 @@ class RagSourceTypeChangeCleanupTest {
         assertEquals(List.of(OwedRemoval.run(oldRun)), stateStore.owedRemovals(key()));
         embeddingStore.beforeRemove = () -> {
         };
-        retry();
+        // A run of the replacement, not a retry: only a run does what a run left owed.
+        runNewType(context -> context.accept(WorkItem.prefetched(document("file-1"), context.partition())));
+
+        assertTrue(chunks.segmentsOf("https://example.com/late").isEmpty());
+        assertEquals(List.of(), stateStore.owedRemovals(key()));
         assertEquals(1, chunks.segmentsOf("file-1").size(), "the replacement's");
     }
 
@@ -558,7 +563,9 @@ class RagSourceTypeChangeCleanupTest {
         return announced;
     }
 
-    /** What every update, run and startup does with the removals on record. */
+    /**
+     * What every update, run and startup does with the removals of whole sources.
+     */
     private void retry() {
         service.discardRemovedSources(KB_ID, emptyKnowledgeBase(), emptyKnowledgeBase(), List.of());
     }
@@ -578,6 +585,36 @@ class RagSourceTypeChangeCleanupTest {
 
     private List<String> recordIds() {
         return stateStore.pendingCleanups(KB_ID).stream().map(PendingCleanup::recordId).toList();
+    }
+
+    @Test
+    @DisplayName("what was rebuilt after the announcement is embedded again, once the removal has taken its chunks")
+    void aStateRebuiltAfterTheAnnouncementStopsVouching() throws Exception {
+        Consumer<DiscoveryContext> oneDocument = context -> context
+                .accept(WorkItem.prefetched(document("file-1"), context.partition()));
+        runNewType(oneDocument);
+        String hash = stateStore.lookup(key(), "file-1").orElseThrow().contentHash();
+        stored(1, knowledgeBase(oldTypeSource()));
+        List<Announced> announced = service.announceRemovals(KB_ID, 1, knowledgeBase(oldTypeSource()),
+                emptyKnowledgeBase());
+        // Before the update is stored: purged, and rebuilt by a run of the source that
+        // is still configured, under a new generation at the same store.
+        assertTrue(service.purge(KB_ID, oldTypeSource()));
+        String rebuilt = stateStore.startRun(key()).orElseThrow();
+        assertTrue(stateStore.recordStateGeneration(key(),
+                new StateGeneration("rebuilt", announced.getFirst().cleanup().destination()), rebuilt));
+        chunkWrittenBy(rebuilt, "file-1");
+        stateStore.recordIngested(key(), "file-1", hash, null, null, rebuilt);
+        stateStore.finishRun(new IngestionRun(rebuilt, key(), IngestionRun.Status.COMPLETED, null, null,
+                0, 0, 0, 0, 0, 0, 0.0, null));
+        stored(2, emptyKnowledgeBase());
+
+        service.discardRemovedSources(KB_ID, knowledgeBase(oldTypeSource()), emptyKnowledgeBase(), announced);
+
+        assertTrue(chunks.segmentsOf("file-1").isEmpty(), "the removal took the rebuilt chunks too");
+        assertTrue(stateStore.pendingCleanups(KB_ID).isEmpty());
+        assertEquals(IngestionReport.Outcome.COMPLETED, runNewType(oneDocument).outcome());
+        assertEquals(1, chunks.segmentsOf("file-1").size(), "not reported unchanged over nothing");
     }
 
     @Test

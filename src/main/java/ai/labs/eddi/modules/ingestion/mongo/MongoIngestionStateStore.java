@@ -517,6 +517,13 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
                 ? Filters.eq(FIELD_SOURCE_ID, sourceId)
                 : Filters.and(Filters.eq(FIELD_SOURCE_ID, sourceId), Filters.eq(FIELD_FENCING_RUN_ID, runId));
         return translating("record the removals a source owes", () -> {
+            if (runId == null) {
+                // What an ended run wrote is owed even when a purge or a rename took the
+                // source's row meanwhile. Apart from the update below, whose room filter
+                // would make a full row look absent.
+                sources.updateOne(Filters.eq(FIELD_SOURCE_ID, sourceId),
+                        Updates.setOnInsert(FIELD_REVISION, newToken()), new UpdateOptions().upsert(true));
+            }
             boolean all = true;
             for (OwedRemoval removal : removals) {
                 // Full when the last slot is taken; one already recorded stays recorded.
@@ -1836,6 +1843,18 @@ public class MongoIngestionStateStore implements IIngestionStateStore {
         } catch (MongoException e) {
             // Absent, which is the usual case.
         }
+    }
+
+    @Override
+    public int rearmFailedDeletions(String sourceId, String runId, Instant now) {
+        return translating("re-arm failed deletions", () -> (int) documents.updateMany(
+                Filters.and(Filters.eq(FIELD_SOURCE_ID, sourceId), Filters.eq(FIELD_FENCING_RUN_ID, runId),
+                        Filters.eq(FIELD_WORK_STATE, WorkState.POISON.name()),
+                        Filters.eq(FIELD_WORK_TOKEN, DELETE_TOKEN)),
+                Updates.combine(
+                        Updates.set(FIELD_WORK_STATE, WorkState.PENDING.name()),
+                        Updates.set(FIELD_NOT_BEFORE, Date.from(now))))
+                .getModifiedCount());
     }
 
     @Override

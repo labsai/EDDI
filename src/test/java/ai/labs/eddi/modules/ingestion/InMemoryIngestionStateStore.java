@@ -1286,6 +1286,21 @@ public class InMemoryIngestionStateStore implements IIngestionStateStore {
     }
 
     @Override
+    public synchronized int rearmFailedDeletions(String sourceId, String runId, Instant now) {
+        int rearmed = 0;
+        for (var entry : work.entrySet()) {
+            Work row = entry.getValue();
+            if (row.sourceId.equals(sourceId) && row.state == WorkState.POISON && owns(entry.getKey(), runId)
+                    && IngestionWorkQueue.DELETE_TOKEN.equals(row.token)) {
+                row.state = WorkState.PENDING;
+                row.notBefore = now;
+                rearmed++;
+            }
+        }
+        return rearmed;
+    }
+
+    @Override
     public synchronized int retryFailedWork(String sourceId, Instant now) {
         int rearmed = 0;
         for (Work row : work.values()) {

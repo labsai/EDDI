@@ -405,7 +405,10 @@ public class Microsoft365FilesSourceConnector implements SourceConnector {
                 }
                 String next = page.path("@odata.nextLink").asText(null);
                 link = next == null || next.isBlank() ? null : next;
-                if (toRead >= config.maxFilesOrDefault() && (link != null || !queue.isEmpty())) {
+                // As for delta: a run that takes in nothing gets no further next time, so
+                // stopping here would leave what was removed unfound in every run.
+                if (toRead >= config.maxFilesOrDefault() && (link != null || !queue.isEmpty())
+                        && !context.readsPastUnstoredCursor()) {
                     return new DiscoveryResult(StopReason.PAGE_LIMIT, Coverage.PARTIAL,
                             "maxFiles (" + config.maxFilesOrDefault() + ") reached", null);
                 }

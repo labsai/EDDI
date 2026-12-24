@@ -1066,6 +1066,59 @@ class IngestionBudgetPipelineTest {
         assertEquals(clock.plus(IngestionPipeline.MAX_WORK_RETRY_BACKOFF), armed.getLast());
     }
 
+    @Test
+    @DisplayName("a run ceiling does not take the wake-up of a removal still owed, and the woken run embeds nothing")
+    void aRunCeilingStopStillWakesForAnOwedRemoval() {
+        assertAnOwedRemovalWakesTheSource(source(0.0025, null));
+    }
+
+    @Test
+    @DisplayName("a removal still owed does not wait for the month a monthly ceiling waits for")
+    void aMonthlyCeilingStopStillWakesForAnOwedRemoval() {
+        IngestionSource source = source(null, null);
+        source.settings().setMaxCostPerMonthUsd(0.0025);
+        assertAnOwedRemovalWakesTheSource(source);
+    }
+
+    private void assertAnOwedRemovalWakesTheSource(IngestionSource source) {
+        list("a", "b", "c", "d");
+        run(source);
+        assertEquals(List.of("a", "b"), embedded);
+        assertEquals(2, counts().outstanding(), "what did not fit waits");
+        stateStore.oweRemovals(sourceKey(), null,
+                List.of(IIngestionStateStore.OwedRemoval.run(lastRun().runId())));
+        embeddingStore.withFailingRemoval();
+        embedded.clear();
+        armed.clear();
+
+        pipeline().run(KB, knowledgeBase(), source, Mode.INGEST, null, IngestionRun.Trigger.CONTINUATION);
+
+        assertEquals(1, stateStore.owedRemovals(sourceKey()).size(), "the store still refuses");
+        assertTrue(embedded.isEmpty(), "the ceiling still holds");
+        assertEquals(clock.plus(IngestionPipeline.MAX_WORK_RETRY_BACKOFF), armed.getLast());
+    }
+
+    @Test
+    @DisplayName("a deletion an older node gave up on is taken up again by the source's next run")
+    void aDeletionGivenUpByAnOlderNodeIsTakenUpAgain() {
+        list("a", "b");
+        run(source(null, null));
+        String run = stateStore.startRun(sourceKey()).orElseThrow();
+        stateStore.enqueueWork(sourceKey(), run, new IngestionWorkQueue.WorkRequest("a", IngestionWorkQueue.DELETE_TOKEN,
+                WorkPayloads.encode(WorkItem.delete("a", Partition.IMPLICIT))), clock);
+        var claim = stateStore.claimWork(sourceKey(), run, 1, clock, clock.plus(Duration.ofMinutes(30))).getFirst();
+        // As a node from before deletions were retried for ever leaves it.
+        stateStore.failWork(sourceKey(), "a", run, claim.workVersion(), "vector store down", clock, 1);
+        stateStore.finishRun(new IngestionRun(run, sourceKey(), IngestionRun.Status.COMPLETED, null, Instant.now(),
+                0, 0, 0, 0, 0, 0, 0.0, null));
+        assertEquals(1, counts().failed());
+
+        pipeline().run(KB, knowledgeBase(), source(null, null), Mode.INGEST, null, IngestionRun.Trigger.CONTINUATION);
+
+        assertTrue(embeddingStore.segmentsOf("a").isEmpty());
+        assertEquals(0, counts().failed());
+    }
+
     // === the tenant's spend event, and the turn of the day ===
 
     @Test

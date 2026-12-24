@@ -1775,6 +1775,23 @@ public interface IngestionStateStoreContract {
     }
 
     @Test
+    @DisplayName("a run's removal is recorded for a source that has no state left")
+    default void aRunRemovalIsOwedWithoutSourceState() {
+        var ended = OwedRemoval.run("run-of-a-purged-source");
+        store().purgeSource(SOURCE);
+
+        assertTrue(store().oweRemovals(SOURCE, null, List.of(ended)));
+        assertTrue(store().oweRemovals(SOURCE, null, List.of(ended)), "again is no second one");
+
+        assertEquals(List.of(ended), store().owedRemovals(SOURCE));
+        assertEquals(Optional.empty(), store().stateGeneration(SOURCE));
+        assertEquals(Optional.empty(), store().storeFingerprint(SOURCE));
+        openRun(SOURCE);
+        assertEquals(List.of(ended), store().owedRemovals(SOURCE), "the next run finds it");
+        store().purgeSource(SOURCE);
+    }
+
+    @Test
     @DisplayName("a source owes a bounded number of removals, and says when it cannot take another")
     default void owedRemovalsAreBounded() {
         String run = openRun(SOURCE);
