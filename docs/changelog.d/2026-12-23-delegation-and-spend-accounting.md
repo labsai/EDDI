@@ -99,3 +99,5 @@ While the stored allowances cannot be read, a conversation under a ceiling makes
 - **Test only:** the weather agent of `AgentUseCaseIT` and `PostgresAgentUseCaseIT` called api.openweathermap.org, whose
   outage threw an unrelated pull request out of the merge queue. Its API call now goes to the tested server's own health
   endpoint; no assertion ever read the answer.
+- **Docs only:** `docs/hitl.md` says what to do with waiting approvals before a rollback to 6.7.1 or earlier (review
+  finding of #1806).

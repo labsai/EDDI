@@ -629,6 +629,7 @@ The gate is guarded by a feature flag: `eddi.hitl.tool.enabled` (default `true`;
 
 - **Enabling on a cluster:** complete the rollout of the new version to **all** pods *before* enabling gates in agent configs. A pod running the previous version cannot read a `TOOL_CALL`-paused conversation (it does not understand the `AWAITING_HUMAN`/`TOOL_CALL` state), so mixed-version pods should not be producing tool pauses.
 - **Downgrading:** set `eddi.hitl.tool.enabled=false` and **drain existing tool pauses** (resolve or cancel them) before rolling back to a version without this feature — otherwise those paused conversations are unreadable by the old code.
+- **Rolling back to 6.7.1 or earlier:** settle or cancel the waiting approvals of `http` calls that carry EDDI's default User-Agent before you remove the last upgraded pod. An older release cannot recognise such an approval: it refuses the call, and the pause is used up all the same, so bringing an upgraded pod back afterwards does not restore it.
 
 ## Plan Binding (`planHash`)
 
