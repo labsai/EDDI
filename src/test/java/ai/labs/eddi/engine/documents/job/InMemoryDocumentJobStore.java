@@ -300,9 +300,10 @@ public class InMemoryDocumentJobStore implements IDocumentJobStore {
     }
 
     @Override
-    public synchronized List<DocumentJob> page(String afterJobIdOrNull, int limit) {
-        return jobs.values().stream().filter(j -> afterJobIdOrNull == null || j.id().compareTo(afterJobIdOrNull) > 0)
+    public synchronized JobPage page(String afterJobIdOrNull, int limit) {
+        List<DocumentJob> found = jobs.values().stream().filter(j -> afterJobIdOrNull == null || j.id().compareTo(afterJobIdOrNull) > 0)
                 .sorted(Comparator.comparing(DocumentJob::id)).limit(Math.max(0, limit)).toList();
+        return new JobPage(found, found.isEmpty() || found.size() < limit ? null : found.getLast().id());
     }
 
     private List<DocumentJob> newestFirst(Predicate<DocumentJob> filter, int max) {

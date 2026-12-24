@@ -9,6 +9,7 @@ import ai.labs.eddi.engine.documents.job.DocumentJob.ActingAs;
 import ai.labs.eddi.engine.documents.job.DocumentJob.Progress;
 import ai.labs.eddi.engine.documents.job.DocumentJob.Stage;
 import ai.labs.eddi.engine.documents.job.DocumentJob.State;
+import ai.labs.eddi.engine.documents.job.IDocumentJobStore.JobPage;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -388,17 +389,50 @@ public interface DocumentJobStoreContract {
         List<String> seen = new ArrayList<>();
         String last = null;
         while (true) {
-            List<DocumentJob> page = store().page(last, 2);
-            if (page.isEmpty()) {
+            JobPage page = store().page(last, 2);
+            assertTrue(page.jobs().size() <= 2);
+            page.jobs().forEach(job -> seen.add(job.id()));
+            last = page.next();
+            if (last == null) {
                 break;
             }
-            assertTrue(page.size() <= 2);
-            page.forEach(job -> seen.add(job.id()));
-            last = page.getLast().id();
         }
         assertEquals(seen.size(), new HashSet<>(seen).size(), "no job twice");
         assertTrue(seen.containsAll(mine));
-        assertTrue(store().page(null, 0).isEmpty());
+        assertTrue(store().page(null, 0).jobs().isEmpty());
+    }
+
+    /** Writes a raw value into a job's record, as a later release could. */
+    interface RawWrite {
+        void set(String jobId, String column, String value) throws Exception;
+    }
+
+    /**
+     * Paging over records with a scope or state this release does not know; run by
+     * the tests of the real stores, which can write such a record.
+     */
+    static void pagesOverUnreadableJobs(IDocumentJobStore store, String scopeColumn, RawWrite raw) throws Exception {
+        String root = fresh("root-");
+        List<String> ids = new ArrayList<>();
+        for (int i = 0; i < 5; i++) {
+            ids.add(store.create(queued(fresh("conv-"), root, "u")).id());
+        }
+        assertEquals(ids.stream().sorted().toList(), ids, "ids grow, so these are the last pages");
+        try {
+            raw.set(ids.get(1), scopeColumn, "GALAXY");
+            raw.set(ids.get(2), "state", "PAUSED_LATER");
+
+            JobPage unreadable = store.page(ids.get(0), 2);
+            assertEquals(List.of(), unreadable.jobs());
+            assertEquals(ids.get(2), unreadable.next(), "not the end: jobs follow");
+            assertEquals(List.of(ids.get(3), ids.get(4)), store.page(unreadable.next(), 2).jobs().stream().map(DocumentJob::id).toList());
+
+            JobPage mixed = store.page(ids.get(1), 2);
+            assertEquals(List.of(ids.get(3)), mixed.jobs().stream().map(DocumentJob::id).toList());
+            assertEquals(ids.get(3), mixed.next());
+        } finally {
+            store.deleteByRoot(root);
+        }
     }
 
     @Test

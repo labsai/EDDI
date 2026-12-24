@@ -13,11 +13,13 @@ import org.junit.jupiter.api.Test;
 
 import javax.sql.DataSource;
 import java.sql.Connection;
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -57,5 +59,18 @@ class PostgresDocumentJobStoreIT extends PostgresTestBase implements DocumentJob
         assertTrue(indexes.containsAll(List.of("document_jobs_pkey", "uq_document_jobs_key", "idx_document_jobs_state_created",
                 "idx_document_jobs_running", "idx_document_jobs_claimed", "idx_document_jobs_root", "idx_document_jobs_user",
                 "idx_document_jobs_requester")), indexes.toString());
+    }
+
+    @Test
+    @DisplayName("a job this release cannot read is passed over by a page, which still leads to the next one")
+    void pagesOverUnreadableJobs() throws Exception {
+        DocumentJobStoreContract.pagesOverUnreadableJobs(store, "owner_scope", (id, column, value) -> {
+            try (Connection conn = DATA_SOURCE.getConnection();
+                    PreparedStatement ps = conn.prepareStatement("UPDATE document_jobs SET " + column + " = ? WHERE id = ?")) {
+                ps.setString(1, value);
+                ps.setString(2, id);
+                assertEquals(1, ps.executeUpdate());
+            }
+        });
     }
 }

@@ -14,6 +14,7 @@ import ai.labs.eddi.engine.attachments.LibraryEntry;
 import ai.labs.eddi.engine.attachments.OwnerScope;
 import ai.labs.eddi.engine.documents.job.DocumentJob.ActingAs;
 import ai.labs.eddi.engine.documents.job.DocumentJob.Stage;
+import ai.labs.eddi.engine.documents.job.IDocumentJobStore.JobPage;
 import ai.labs.eddi.engine.documents.library.DocumentCardWriter;
 import ai.labs.eddi.engine.documents.library.LibraryIdentity;
 import jakarta.enterprise.inject.Instance;
@@ -23,9 +24,11 @@ import org.junit.jupiter.api.Test;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -50,6 +53,9 @@ class DocumentReconcilerTest {
     private final Map<String, OwnerRef> owners = new HashMap<>();
     private final List<AttachmentRootDeleted> deleted = new ArrayList<>();
     private final List<AttachmentOwnerChanged> chunksRemoved = new ArrayList<>();
+    private final AtomicLong clock = new AtomicLong();
+    private long chunkDeleteTime;
+    private String failingRoot;
     private InMemoryDocumentJobStore jobs;
     private IAttachmentStore attachments;
     private IUserMemoryStore memories;
@@ -65,7 +71,13 @@ class DocumentReconcilerTest {
         reconciler = new DocumentReconciler(jobs, instance(attachments), instance(memories), event -> {
             deleted.add(event);
             jobs.deleteByRoot(event.rootRef());
-        }, chunksRemoved::add);
+        }, event -> {
+            if (event.rootRef().equals(failingRoot)) {
+                throw new IllegalStateException("index unreachable");
+            }
+            chunksRemoved.add(event);
+            clock.addAndGet(chunkDeleteTime);
+        }, clock::get);
     }
 
     @SuppressWarnings("unchecked")
@@ -191,5 +203,71 @@ class DocumentReconcilerTest {
         assertEquals(0, reconciler.reconcile());
 
         verify(memories, never()).deleteEntryIfUnchanged(anyString(), any());
+    }
+
+    @Test
+    @DisplayName("no job is started once the time is up, and the next pass goes on behind the last one handled")
+    void timeBudget() {
+        chunkDeleteTime = DocumentReconciler.JOBS_BUDGET.dividedBy(2).plusSeconds(1).toNanos();
+        List<DocumentJob> all = new ArrayList<>();
+        // More than one page: the pass that stops must not go on behind its page.
+        for (int i = 0; i < DocumentReconciler.JOBS_PER_PASS + 1; i++) {
+            all.add(job("conv-1", "root-" + i, "a"));
+            owners.put("root-" + i, new OwnerRef(OwnerScope.USER, LIBRARY, USER));
+        }
+        List<String> roots = all.stream().sorted(Comparator.comparing(DocumentJob::id)).map(DocumentJob::rootRef).toList();
+
+        assertEquals(2, reconciler.reconcile());
+        assertEquals(roots.subList(0, 2), chunksRemoved.stream().map(AttachmentOwnerChanged::rootRef).toList());
+
+        assertEquals(2, reconciler.reconcile());
+        assertEquals(roots.subList(0, 4), chunksRemoved.stream().map(AttachmentOwnerChanged::rootRef).toList());
+
+        chunkDeleteTime = 0;
+        reconciler.reconcile();
+        reconciler.reconcile();
+        assertEquals(roots, chunksRemoved.stream().map(AttachmentOwnerChanged::rootRef).toList());
+    }
+
+    @Test
+    @DisplayName("one job that takes all the time is still handled, so every pass gets further")
+    void timeBudgetHandlesAtLeastOne() {
+        chunkDeleteTime = DocumentReconciler.JOBS_BUDGET.multipliedBy(2).toNanos();
+        for (int i = 0; i < 2; i++) {
+            job("conv-1", "root-" + i, "a");
+            owners.put("root-" + i, new OwnerRef(OwnerScope.USER, LIBRARY, USER));
+        }
+
+        assertEquals(1, reconciler.reconcile());
+        assertEquals(1, reconciler.reconcile());
+    }
+
+    @Test
+    @DisplayName("a repair that fails does not keep the other jobs from theirs")
+    void failedRepair() {
+        failingRoot = "root-0";
+        for (int i = 0; i < 3; i++) {
+            job("conv-1", "root-" + i, "a");
+            owners.put("root-" + i, new OwnerRef(OwnerScope.USER, LIBRARY, USER));
+        }
+
+        assertEquals(2, reconciler.reconcile());
+
+        failingRoot = null;
+        assertEquals(1, reconciler.reconcile());
+    }
+
+    @Test
+    @DisplayName("a page of jobs this release cannot read is not the end")
+    void unreadablePage() {
+        IDocumentJobStore store = mock(IDocumentJobStore.class);
+        when(store.page(any(), anyInt())).thenReturn(new JobPage(List.of(), "job-100"));
+        var over = new DocumentReconciler(store, instance(attachments), instance(memories), deleted::add, chunksRemoved::add, clock::get);
+
+        over.reconcile();
+        over.reconcile();
+
+        verify(store).page(isNull(), anyInt());
+        verify(store).page(eq("job-100"), anyInt());
     }
 }

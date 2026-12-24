@@ -17,6 +17,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.bson.types.ObjectId;
+import org.jboss.logging.Logger;
 
 import javax.sql.DataSource;
 import java.sql.Array;
@@ -61,6 +62,8 @@ import java.util.stream.Collectors;
 @ApplicationScoped
 @DefaultBean
 public class PostgresDocumentJobStore implements IDocumentJobStore {
+
+    private static final Logger LOGGER = Logger.getLogger(PostgresDocumentJobStore.class);
 
     static final String TABLE = "document_jobs";
 
@@ -442,13 +445,38 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
     }
 
     @Override
-    public List<DocumentJob> page(String afterJobIdOrNull, int limit) {
+    public JobPage page(String afterJobIdOrNull, int limit) {
         if (limit <= 0) {
-            return List.of();
+            return new JobPage(List.of(), null);
         }
-        return afterJobIdOrNull == null
-                ? query("SELECT " + COLUMNS + " FROM document_jobs ORDER BY id LIMIT ?", limit)
-                : query("SELECT " + COLUMNS + " FROM document_jobs WHERE id > ? ORDER BY id LIMIT ?", afterJobIdOrNull, limit);
+        ensureSchema();
+        List<DocumentJob> found = new ArrayList<>();
+        int rows = 0;
+        String last = null;
+        String after = afterJobIdOrNull == null ? "" : " WHERE id > ?";
+        try (Connection connection = dataSourceInstance.get().getConnection();
+                PreparedStatement ps = connection
+                        .prepareStatement("SELECT " + COLUMNS + " FROM document_jobs" + after + " ORDER BY id LIMIT ?")) {
+            if (afterJobIdOrNull == null) {
+                bind(ps, limit);
+            } else {
+                bind(ps, afterJobIdOrNull, limit);
+            }
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    rows++;
+                    last = rs.getString("id");
+                    try {
+                        found.add(fromRow(rs));
+                    } catch (RuntimeException e) {
+                        LOGGER.debugf("Document job %s is left out: this release cannot read it (%s)", last, e.getClass().getSimpleName());
+                    }
+                }
+            }
+        } catch (SQLException e) {
+            throw new DocumentJobStoreException("Could not read document jobs", e);
+        }
+        return new JobPage(found, rows < limit ? null : last);
     }
 
     @Override

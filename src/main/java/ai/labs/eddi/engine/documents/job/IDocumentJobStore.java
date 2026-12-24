@@ -213,9 +213,23 @@ public interface IDocumentJobStore {
      * A page of all jobs, in the order of their ids.
      *
      * @param afterJobIdOrNull
-     *            the last id of the page before; {@code null} for the first page
+     *            {@link JobPage#next} of the page before; {@code null} for the
+     *            first page
      */
-    List<DocumentJob> page(String afterJobIdOrNull, int limit);
+    JobPage page(String afterJobIdOrNull, int limit);
+
+    /**
+     * A page of jobs.
+     *
+     * @param jobs
+     *            the jobs this release can read. A record with a scope, stage or
+     *            state it does not know (written by a later release) is left out,
+     *            so a page can be empty although others follow
+     * @param next
+     *            where the next page starts; {@code null} after the last page
+     */
+    record JobPage(List<DocumentJob> jobs, String next) {
+    }
 
     /** The jobs of a root, newest first, at most {@code max}. */
     List<DocumentJob> findByRoot(String rootRef, int max);

@@ -10,19 +10,26 @@ between, the job store failed, or two moves were announced out of order, a job s
 owner or outlived its document. Each document job sweep now compares the next 100 jobs and 25 memory
 cards with their documents, read from the primary, and repairs what differs. Every repair applies only
 to the record as it was read, a failed read changes nothing, and passes on two nodes may overlap.
+Because a repair can wait for index deletes, a pass starts no further job after 30 seconds and the next
+one goes on from there. A job record with a scope, stage or state this release does not know is passed over.
 
 **The library export pages by storage reference** (#1739). It paged by last access, so opening a document
 during an export could skip one and repeat another. An export cut off at 1,000 documents therefore holds
 the first 1,000 by reference, no longer the most recently opened.
 
-**A number given to `readAttachment` means the file it stood for in the listing the model saw** (#1739).
-It was resolved against a new listing, in which a file added since could have taken the number. When the
-file is gone, the answer says so and asks for a new listing.
+**A file number means the file it stood for in the list the model saw** (#1739). Every tool resolved a
+number against a new listing, in which a file added or a part read since could have taken the number. Now
+a turn has one numbering, which `listAttachments` sets, or the first tool that needs a number. All tools
+that print or take a number use it: `readAttachment`, the document tools, handing files to another agent,
+group or team, and saving to a library. It is kept on the conversation step (references only, not shown to
+the model or in the conversation view), so it also holds after a pause for approval. A number whose file is
+gone or withheld is refused, and the answer asks for a new list.
 
 **The document bridge's prompts and default transcription model are configurable** (#1741).
 `documents.bridge.images.instructions` and `.request` replace the built-in image prompts, and are part of
 the cache key: a changed prompt describes the images again. `eddi.documents.bridge.audio.default-model-name`
-(`whisper-1`) names the transcription model used when a configuration names none. With the defaults the
+(`whisper-1`) names the transcription model used when a configuration names none; it takes a `${vars:…}`
+reference or a `${PROPERTY}` expression, not both in one value. With the defaults the
 cache keys are unchanged, so nothing is described or transcribed again.
 
 **An image bridge type no provider registers is refused when a configuration is saved** (#1741). Import, sync
@@ -39,6 +46,8 @@ and already stored configurations are not refused; the problem is logged.
 [`DocumentJobSweeper.java`](../../src/main/java/ai/labs/eddi/engine/documents/job/DocumentJobSweeper.java),
 [`IAttachmentStore.java`](../../src/main/java/ai/labs/eddi/engine/attachments/IAttachmentStore.java),
 [`IDocumentJobStore.java`](../../src/main/java/ai/labs/eddi/engine/documents/job/IDocumentJobStore.java),
-[`ReadAttachmentTool.java`](../../src/main/java/ai/labs/eddi/modules/llm/tools/impl/ReadAttachmentTool.java),
+[`AttachmentListings.java`](../../src/main/java/ai/labs/eddi/engine/memory/AttachmentListings.java),
+[`ConversationListing.java`](../../src/main/java/ai/labs/eddi/engine/attachments/ConversationListing.java),
+[`DocumentSettings.java`](../../src/main/java/ai/labs/eddi/engine/documents/DocumentSettings.java),
 [`DocumentModalityBridge.java`](../../src/main/java/ai/labs/eddi/modules/llm/impl/DocumentModalityBridge.java),
 [`LlmConfigSaveValidator.java`](../../src/main/java/ai/labs/eddi/modules/llm/impl/LlmConfigSaveValidator.java)

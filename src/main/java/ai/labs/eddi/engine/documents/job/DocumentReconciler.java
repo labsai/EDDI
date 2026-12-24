@@ -13,6 +13,7 @@ import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.OwnerRef;
 import ai.labs.eddi.engine.attachments.LibraryEntry;
 import ai.labs.eddi.engine.documents.index.DocumentIndexLifecycleListener;
+import ai.labs.eddi.engine.documents.job.IDocumentJobStore.JobPage;
 import ai.labs.eddi.engine.documents.library.DocumentCardWriter;
 import ai.labs.eddi.engine.documents.library.LibraryIdentity;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -21,12 +22,14 @@ import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
+import java.time.Duration;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
+import java.util.function.LongSupplier;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
@@ -40,7 +43,9 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * <p>
  * Each {@link DocumentJobSweeper} pass looks at the next
  * {@value #JOBS_PER_PASS} jobs and {@value #CARDS_PER_PASS} cards, starting
- * over after the last. The position is this node's own, in memory.
+ * over after the last. Repairing jobs can wait for index deletes, so no further
+ * job is started after {@link #JOBS_BUDGET}; the next pass goes on behind the
+ * last one handled. The position is this node's own, in memory.
  * <ul>
  * <li>A job whose root is gone: the deletion is announced again, so its jobs
  * and index chunks go.</li>
@@ -52,8 +57,9 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * </ul>
  * A record is always read <b>before</b> its document, and the document from the
  * primary, so a record written for a new document is never taken for a stale
- * one. A failed read changes nothing; every write is conditional or safe to
- * repeat, so passes on several nodes may overlap.
+ * one. A job this release cannot read is passed over. A failed read changes
+ * nothing; every write is conditional or safe to repeat, so passes on several
+ * nodes may overlap.
  *
  * @since 6.8.0
  */
@@ -64,6 +70,7 @@ public class DocumentReconciler {
 
     static final int JOBS_PER_PASS = 100;
     static final int CARDS_PER_PASS = 25;
+    static final Duration JOBS_BUDGET = Duration.ofSeconds(30);
     private static final int LIBRARY_PAGE = 100;
 
     private final IDocumentJobStore jobs;
@@ -71,6 +78,7 @@ public class DocumentReconciler {
     private final Instance<IUserMemoryStore> memories;
     private final Consumer<AttachmentRootDeleted> rootDeleted;
     private final Consumer<AttachmentOwnerChanged> chunksOfMovedRoot;
+    private final LongSupplier nanoTime;
 
     private String lastJob;
     private String lastCard;
@@ -80,17 +88,19 @@ public class DocumentReconciler {
             Event<AttachmentRootDeleted> rootDeleted, DocumentIndexLifecycleListener index) {
         // Not the owner-change event: its job observer moves the jobs whatever owner
         // they have by then.
-        this(jobs, attachments, memories, rootDeleted::fire, index::onOwnerChanged);
+        this(jobs, attachments, memories, rootDeleted::fire, index::onOwnerChanged, System::nanoTime);
     }
 
     /** Explicit collaborators (tests). */
     DocumentReconciler(IDocumentJobStore jobs, Instance<IAttachmentStore> attachments, Instance<IUserMemoryStore> memories,
-            Consumer<AttachmentRootDeleted> rootDeleted, Consumer<AttachmentOwnerChanged> chunksOfMovedRoot) {
+            Consumer<AttachmentRootDeleted> rootDeleted, Consumer<AttachmentOwnerChanged> chunksOfMovedRoot,
+            LongSupplier nanoTime) {
         this.jobs = jobs;
         this.attachments = attachments;
         this.memories = memories;
         this.rootDeleted = rootDeleted;
         this.chunksOfMovedRoot = chunksOfMovedRoot;
+        this.nanoTime = nanoTime;
     }
 
     /**
@@ -119,35 +129,57 @@ public class DocumentReconciler {
     }
 
     private int reconcileJobs(IAttachmentStore store) {
-        List<DocumentJob> page = jobs.page(lastJob, JOBS_PER_PASS);
+        long start = nanoTime.getAsLong();
+        JobPage page = jobs.page(lastJob, JOBS_PER_PASS);
         // Moved on first, so that a page that fails does not hold up the ones behind
         // it.
-        lastJob = page.size() < JOBS_PER_PASS ? null : page.getLast().id();
-        if (page.isEmpty()) {
+        lastJob = page.next();
+        if (page.jobs().isEmpty()) {
             return 0;
         }
-        Map<String, OwnerRef> owners = store.currentOwners(page.stream().map(DocumentJob::rootRef).distinct().toList());
+        Map<String, OwnerRef> owners = store.currentOwners(page.jobs().stream().map(DocumentJob::rootRef).distinct().toList());
         int repaired = 0;
         Set<String> done = new HashSet<>();
-        for (DocumentJob job : page) {
-            String root = job.rootRef();
-            OwnerRef owner = owners.get(root);
-            if (owner == null) {
-                if (done.add(root)) {
-                    LOGGER.infof("The document of job %s is gone; removing its jobs", sanitize(job.id()));
-                    rootDeleted.accept(new AttachmentRootDeleted(root, job.ownerScope(), job.ownerKey(), null));
-                    repaired++;
-                }
-            } else if (owner.scope() != null && owner.ownerKey() != null && !owner.ownerKey().equals(job.ownerKey())) {
-                if (done.add(root)) {
-                    chunksOfMovedRoot.accept(new AttachmentOwnerChanged(root, job.ownerKey(), owner.ownerKey(), owner.scope()));
-                }
-                if (jobs.rekeyJob(job.id(), job.ownerKey(), owner.ownerKey(), owner.scope())) {
-                    repaired++;
-                }
+        String handled = null;
+        for (DocumentJob job : page.jobs()) {
+            if (handled != null && nanoTime.getAsLong() - start >= JOBS_BUDGET.toNanos()) {
+                lastJob = handled;
+                LOGGER.debugf("Comparing document jobs with their documents stopped after %d s; the next pass goes on", JOBS_BUDGET.toSeconds());
+                break;
             }
+            try {
+                if (repair(job, owners.get(job.rootRef()), done)) {
+                    repaired++;
+                }
+            } catch (RuntimeException e) {
+                LOGGER.warnf("Document job %s could not be repaired; a later pass tries again: %s", sanitize(job.id()), sanitize(e.getMessage()));
+            }
+            handled = job.id();
         }
         return repaired;
+    }
+
+    /**
+     * @param done
+     *            the roots this pass already announced
+     */
+    private boolean repair(DocumentJob job, OwnerRef owner, Set<String> done) {
+        String root = job.rootRef();
+        if (owner == null) {
+            if (!done.add(root)) {
+                return false;
+            }
+            LOGGER.infof("The document of job %s is gone; removing its jobs", sanitize(job.id()));
+            rootDeleted.accept(new AttachmentRootDeleted(root, job.ownerScope(), job.ownerKey(), null));
+            return true;
+        }
+        if (owner.scope() == null || owner.ownerKey() == null || owner.ownerKey().equals(job.ownerKey())) {
+            return false;
+        }
+        if (done.add(root)) {
+            chunksOfMovedRoot.accept(new AttachmentOwnerChanged(root, job.ownerKey(), owner.ownerKey(), owner.scope()));
+        }
+        return jobs.rekeyJob(job.id(), job.ownerKey(), owner.ownerKey(), owner.scope());
     }
 
     private int reconcileCards(IAttachmentStore store, IUserMemoryStore memory) throws Exception {

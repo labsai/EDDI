@@ -886,7 +886,9 @@ Each fire, on whichever node holds the schedule's claim:
    job whose document is gone is removed, with the document's index chunks; a job still under an earlier
    owner is moved to the document's current one; a card whose document is no longer in the user's library
    is deleted. The document is read from the primary, a failed read changes nothing, and a record that
-   changed since it was read is left alone. A failure here is logged and does not fail the pass.
+   changed since it was read is left alone. After 30 seconds no further job is started, and the next pass
+   goes on behind the last one handled. A job record with a scope, stage or state this release does not
+   know (written by a later one) is passed over. A failure here is logged and does not fail the pass.
 
 A request is idempotent on `(owner, document, stages, configuration hash)`: asking twice returns the
 same job, and a `FAILED` or `CANCELLED` one is queued again. Two users with the same file never share

@@ -359,8 +359,28 @@ public class MongoDocumentJobStore implements IDocumentJobStore {
     }
 
     @Override
-    public List<DocumentJob> page(String afterJobIdOrNull, int limit) {
-        return find(afterJobIdOrNull == null ? new Document() : gt(F_ID, afterJobIdOrNull), Sorts.ascending(F_ID), limit);
+    public JobPage page(String afterJobIdOrNull, int limit) {
+        if (limit <= 0) {
+            return new JobPage(List.of(), null);
+        }
+        List<DocumentJob> found = new ArrayList<>();
+        int rows = 0;
+        String last = null;
+        try {
+            Bson filter = afterJobIdOrNull == null ? new Document() : gt(F_ID, afterJobIdOrNull);
+            for (Document document : jobs.find(filter).sort(Sorts.ascending(F_ID)).limit(limit)) {
+                rows++;
+                last = document.getString(F_ID);
+                try {
+                    found.add(fromDocument(document));
+                } catch (RuntimeException e) {
+                    LOGGER.debugf("Document job %s is left out: this release cannot read it (%s)", last, e.getClass().getSimpleName());
+                }
+            }
+        } catch (MongoException e) {
+            throw new DocumentJobStoreException("Could not read document jobs", e);
+        }
+        return new JobPage(found, rows < limit ? null : last);
     }
 
     @Override
