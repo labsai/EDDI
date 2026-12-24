@@ -241,7 +241,7 @@ class KnowledgeBaseOwnerGuardTest {
     @Test
     @DisplayName("another vector store is refused, and nothing is written or removed")
     void moveIsRefused() throws Exception {
-        for (String from : new String[]{"qdrant", "in-memory"}) {
+        for (String from : new String[]{"qdrant", "chroma"}) {
             when(ragStore.read(KB, 1)).thenAnswer(invocation -> storedIn(from));
             var refused = assertThrows(BadRequestException.class, () -> rest.updateRag(KB, 1, storedIn("pgvector")), from);
             assertTrue(refused.getMessage().contains("Create a new knowledge base"), refused.getMessage());
@@ -253,6 +253,21 @@ class KnowledgeBaseOwnerGuardTest {
 
         verify(ragStore, never()).update(anyString(), anyInt(), any());
         verify(stores, never()).removeKnowledgeBaseVectors(any(), any());
+    }
+
+    @Test
+    @DisplayName("the in-memory store a new one starts with can be left: nothing there outlives the node")
+    void leavesTheInMemoryStore() throws Exception {
+        when(ragStore.read(KB, 1)).thenAnswer(invocation -> storedIn("in-memory"));
+        RagConfiguration moved = storedIn("pgvector");
+
+        rest.updateRag(KB, 1, moved);
+
+        verify(ragStore).update(KB, 1, moved);
+        assertThrows(BadRequestException.class, () -> {
+            when(ragStore.read(KB, 1)).thenAnswer(invocation -> storedIn("pgvector"));
+            rest.updateRag(KB, 1, storedIn("in-memory"));
+        });
     }
 
     @Test

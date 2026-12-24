@@ -373,8 +373,8 @@ public class RestRagStore implements IRestRagStore {
         sourceIngestionService.requireRemovalAuthorized(previous, ragConfiguration);
         Response response = restVersionInfo.update(id, version, ragConfiguration);
         releaseSupersededInMemoryStore(id, previous, ragConfiguration);
-        // Before the removal below: it takes a running source run's claim, so the run
-        // writes nothing more, and takes back what it still wrote once it has stopped
+        // It takes a running source run's claim, so the run writes nothing more, and
+        // takes back what it still wrote once it has stopped
         // (RagSourceIngestionService.cleanUpAfterRun).
         forgetIngestionStateOnMove(id, previous, ragConfiguration);
         // Before the schedules, and only once the write succeeded: a source that is
@@ -385,18 +385,18 @@ public class RestRagStore implements IRestRagStore {
     }
 
     /**
-     * One person's knowledge base keeps its vector store: a deletion or an erasure
-     * must find every document, and looks only where the configuration says. A move
-     * would need the old place emptied and remembered across failures and runs in
-     * flight, so it is refused; the owner creates another knowledge base instead.
-     * Every version of one therefore names the same place.
+     * One person's knowledge base keeps its persistent vector store: a deletion or
+     * an erasure must find every document, and looks only where the configuration
+     * says. A move would need the old place emptied and remembered across failures
+     * and runs in flight, so it is refused. The in-memory store, which a new
+     * knowledge base starts with, can be left: nothing there outlives the node.
      */
     private static void requireSameLocation(String id, RagConfiguration previous, RagConfiguration updated) {
-        if (KnowledgeBaseAudience.isOwnerOnly(previous)
+        if (KnowledgeBaseAudience.isOwnerOnly(previous) && previous.getStoreType() != null && !"in-memory".equals(previous.getStoreType())
                 && !Objects.equals(KnowledgeBaseStorage.locationKey(id, previous), KnowledgeBaseStorage.locationKey(id, updated))) {
-            throw new BadRequestException("The vector store of a personal knowledge base cannot be changed: deleting or erasing it "
-                    + "must find every document, and only this store is looked in. Create a new knowledge base for the other store "
-                    + "and delete this one.");
+            throw new BadRequestException("The vector store of a personal knowledge base cannot be changed once it is a persistent "
+                    + "one: deleting or erasing it must find every document, and only this store is looked in. Create a new knowledge "
+                    + "base for the other store and delete this one.");
         }
     }
 
@@ -535,7 +535,8 @@ public class RestRagStore implements IRestRagStore {
      * The chunks in the old location are left there: they are no longer reachable
      * through this configuration, and deleting data on a save is worse than leaving
      * it. Drop the old table or collection if it is not wanted. One person's
-     * knowledge base never moves, see {@link #requireSameLocation}.
+     * knowledge base only leaves the in-memory store, see
+     * {@link #requireSameLocation}.
      */
     private void forgetIngestionStateOnMove(String id, RagConfiguration previous, RagConfiguration updated) {
         if (previous == null || updated == null) {
