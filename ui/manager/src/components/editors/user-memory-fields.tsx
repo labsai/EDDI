@@ -2,6 +2,7 @@ import { useId } from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router-dom";
 import type { DreamConfig, MemoryGuardrails } from "@eddi/app-kit/lib/api/agents";
+import { useOwningAgentId } from "@/hooks/use-owning-agent";
 import { SecretKeyPicker } from "@eddi/app-kit/components/shared/secret-key-picker";
 import { dreamMinEntriesInvalid, dreamTargetInvalid } from "@/lib/user-memory-config";
 import {
@@ -312,6 +313,7 @@ export function DreamDetailFields({
 function DreamModelAccess({ dream, onChange, disabled }: { dream: DreamConfig; onChange: (next: Partial<DreamConfig>) => void; disabled?: boolean }) {
   const { t } = useTranslation();
   const id = useId();
+  const owningAgentId = useOwningAgentId();
   const parameters = dream.parameters ?? {};
   const others = Object.entries(parameters).filter(([name]) => name !== "apiKey");
   function set(name: string, value: string | undefined) {
@@ -328,6 +330,7 @@ function DreamModelAccess({ dream, onChange, disabled }: { dream: DreamConfig; o
         </label>
         <SecretKeyPicker
           id={`${id}-key`}
+          agentId={owningAgentId}
           value={parameters.apiKey ?? ""}
           onChange={(v) => set("apiKey", v === "" ? undefined : v)}
           readOnly={disabled}

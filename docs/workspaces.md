@@ -143,8 +143,8 @@ team is the space — EDDI keeps no membership list of its own.
 | Add | A verified member, **with their own confirmation**: in a conversation, a [mandatory approval](hitl.md#mandatory-approvals) the conversation's user gives signed in themselves, through an agent whose `library.teams` names the team — their membership is checked again when the approved call runs; in Workforce, over REST or [over MCP](mcp-server.md#document-library-tools-5), the member's own request — never one an agent's tool call made with the member's token (an httpcall to this deployment, or one carrying a released caller token): that answers `403 AGENT_ORIGINATED`, as do its removals, restores and moves of team documents. An administrator who is not a member does not add |
 
 - **Membership** is the current token's groups claim — the same rule as
-  everywhere in workspaces. A contributor who leaves the team loses the document
-  with their next token. A self-asserted identity (authorization off, or a
+  everywhere in workspaces. Whoever leaves the team, contributors included, loses
+  its documents with their next token. A self-asserted identity (authorization off, or a
   user id from a client header) never reaches a team library, whatever
   `eddi.documents.library.allow-self-asserted` says.
 - **Not a member and not there look the same:** every refusal is the same 404.
@@ -153,19 +153,23 @@ team is the space — EDDI keeps no membership list of its own.
   document then counts against the new team's quota.
 - **Contributed by** is shown to members as a display name from the user
   directory, never as a user id, and not at all when the directory has no name.
-- **A file already opened stays readable.** Opening a team document gives the
-  conversation its own read grant on the file, and that grant is **not withdrawn**
-  when the member leaves the team or the document is moved to another owner. A
-  removed document cannot be read while it is removed (restoring it restores the
+- **A file already opened** stays readable in that conversation while its user is a
+  member: opening a team document gives the conversation its own read grant. When
+  the user has left the team, the grant is withdrawn the next time their own token
+  reaches the conversation — before an LLM task of their next turn reads a file, and
+  before the conversation serves a file for download. If that check itself fails, no file is read: the LLM
+  task fails, and a download or structure request answers `503`. A turn that is not the user's own (an
+  approver's, a schedule) withdraws nothing. A document moved to another team
+  counts as that team's from then on. A removed document cannot be read while it is removed (restoring it restores the
   earlier grants), and a purge deletes it for good. Past the per-document grant
   cap (`eddi.documents.library.max-grants-per-document`, 1000) the oldest grant
   is dropped. A new open always checks the current membership and owner.
-  Withdrawing grants when membership ends is planned, not built.
 - **Per-team settings** (`maxDocuments`, `maxTotalBytes`, `retentionDays`,
   `allowExternalShare`, `maxConcurrentJobs`) only ever tighten the
-  operator's values. Team documents are not expired by schedule yet, whatever
-  the team's or the operator's `retentionDays`: an active team document
-  shows no `expiresAt`, and a removed one shows its purge date — see the [configuration reference](configuration-reference.md). A team's files leave the deployment
+  operator's values. An active document is deleted once nobody has opened it for
+  the shorter of the operator's `eddi.documents.library.retention-days` and the
+  team's `retentionDays`; its `expiresAt` says when. A removed one shows its purge
+  date — see the [configuration reference](configuration-reference.md). A team's files leave the deployment
   only when the operator allows it and the team does.
 
 - **Which conversations a team's documents reach.** A 1:1 conversation of a
@@ -177,12 +181,35 @@ team is the space — EDDI keeps no membership list of its own.
   `library.teams` names the team or it is filed in the team space; it adds only
   when `library.teams` names it. See [Document Handover → Team libraries in a
   conversation](document-handover.md#team-libraries-in-a-conversation).
+- **When a team is gone.** EDDI has no register of teams: a team exists while
+  somebody in the [user directory](#finding-people-the-user-directory) is in it. When a
+  working directory that knows other teams knows nobody in this one, the library
+  is **orphaned**: every conversation loses its access, a standing team's cadence run
+  reads nothing, and only administrators reach the documents, for example to move them to another team.
+  After `eddi.documents.team-library.orphan-grace-days` (90) they are deleted. The team's `retentionDays`
+  rests during that time: no document runs out while nobody can open it, and none shows an `expiresAt`. Once the team is back it applies
+  again, counted from the last opening as before.
+  The team coming back in that time ends the grace period, and a later loss
+  starts a new one; so does putting another document into the library (an add or move that fails changes
+  nothing). The purge deletes only what was in the library when the period started. An add or move does not
+  reopen a closed library: once the team is back, the next hourly check does. A directory that is off, cannot be read or knows no team at
+  all says nothing: no grace period starts, ends or completes. A person who
+  never signs in again keeps their last teams in the directory until they are
+  erased or removed there, so a team with only such members stays. The check is
+  hourly.
+- **When a contributor is erased** (GDPR), the operator's
+  `eddi.documents.team-library.on-contributor-erasure` decides whether the documents they
+  added stay with the team (`keep`, recommended, with a list to review) or are
+  deleted (`delete`). It has no default, and EDDI does not start with the team
+  library on and without it: see
+  [GDPR → Documents added to a team's library](gdpr-compliance.md#documents-added-to-a-teams-library).
 - **Discovery** is the team listing. Adding a document notifies nobody, and no
   team document gets a memory card, on upload or on open: cards are recalled into
   every later conversation of a user without a team check.
 - **Audit.** Adds, opens, searches (never the query), downloads, removals,
-  restores, moves and settings changes are written to the [audit
-  ledger](audit-ledger.md#team-library-records), each with the acting user and
+  restores, moves, settings changes, deletions by the system and a team going or
+  coming back are written to the [audit
+  ledger](audit-ledger.md#team-library-records), each with who acted and
   the team, never a title or the document's reference. The record is best effort:
   see the ledger page.
 

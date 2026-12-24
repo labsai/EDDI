@@ -4751,6 +4751,7 @@
     "groupConversationsDeleted": "グループ会話削除数",
     "sharedArtifactsDeleted": "共有成果物削除数",
     "schedulesDeleted": "スケジュール削除数",
+    "teamDocumentsDeleted": "チームドキュメント削除数",
     "conversationsTruncated_other": "会話は上限で打ち切られました — このユーザーの総数は {{count}} 件です。",
     "failedConversations_other": "{{count}} 件の会話を読み取れず、バンドルに含まれていません。",
     "conversationsTruncated_one": "会話は上限で打ち切られました — このユーザーの総数は {{count}} 件です。",
@@ -4771,6 +4772,9 @@
     "noDataFoundToast": "このユーザー ID のデータは見つかりませんでした。何も削除されていません。",
     "noDataFoundTitle": "このユーザー ID のデータは見つかりませんでした",
     "noDataFoundBody": "「{{userId}}」に対して削除されたものはありません。ID に誤りがないか確認してから、もう一度お試しください。",
+    "reviewTitle": "確認が必要な文書があります",
+    "reviewBody": "これらの文書は保持されており、このユーザーのデータがまだ含まれている可能性があります。消去を完了として報告する前に、それぞれを確認してください。",
+    "reviewToast": "消去は終了しましたが、保持された文書の確認が必要です。",
     "confirmTypeLabel": "確認のため、ユーザー ID「{{userId}}」を入力してください"
   },
   "mockBanner": {
@@ -7638,7 +7642,7 @@
     "maxConcurrentJobs": "同時に処理する件数",
     "allowExternalShare": "ファイルをこのデプロイの外に出すことを許可",
     "shareHint": "有効にすると、エージェントは API 呼び出しなどでチームのファイルを別のシステムに送れます。無効の場合、ファイルは拒否されます。",
-    "retentionHint": "最後に開いた日から数えます。このバージョンはまだチームの文書を自動削除しません。",
+    "retentionHint": "最後に開いた日から数えます。それより長く開かれていない文書は完全に削除されます。",
     "shareOperatorOff": "運用者が許可していないため、効果はありません。",
     "saved": "上限を保存しました",
     "conflict": "保存されませんでした。編集中にほかの人がこれらの値を変更しました。入力内容はフォームに残っています。適用するにはもう一度保存してください。",

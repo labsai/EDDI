@@ -2376,6 +2376,7 @@ function SlackChannelCard({
             onChange={(v) => handleSecretChange("botToken", v)}
             readOnly={disabled}
             placeholder={t("agentDetail.botTokenPlaceholder", "xoxb-… or ${vault:slack-bot-token}")}
+            usage="channel"
             testId={`bot-token-${index}`}
           />
           <p className="mt-0.5 text-[10px] text-muted-foreground/70">
@@ -2393,6 +2394,7 @@ function SlackChannelCard({
             onChange={(v) => handleSecretChange("signingSecret", v)}
             readOnly={disabled}
             placeholder={t("agentDetail.signingSecretPlaceholder", "Hex string or ${vault:slack-signing-secret}")}
+            usage="signing"
             testId={`signing-secret-${index}`}
           />
           <p className="mt-0.5 text-[10px] text-muted-foreground/70">

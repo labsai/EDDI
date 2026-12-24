@@ -99,7 +99,9 @@ public class McpGdprTools {
             + "status='partially_completed' with a non-empty 'failedSteps' means "
             + "some of the user's data still exists and the erasure must NOT be "
             + "reported to the data subject as fulfilled. A non-empty 'notices' names data "
-            + "a step deliberately did not erase and the remedy; act on it before reporting.")
+            + "a step deliberately did not erase and the remedy; act on it before reporting. A non-empty "
+            + "'reviewItems' lists what was kept and can still contain the person's data (documents they added to a "
+            + "team's library): a human has to look at each one.")
     public String deleteUserData(
                                  @ToolArg(description = "User ID to erase (required)") String userId,
                                  @ToolArg(description = "Must be 'CONFIRM' to proceed") String confirmation) {
@@ -154,6 +156,7 @@ public class McpGdprTools {
                 // Same field as the REST body: data a step deliberately left (an unverified
                 // e-mail address) and what the operator does about it.
                 map.put("notices", result.notices());
+                map.put("reviewItems", result.reviewItems());
                 map.put("completedAt", result.completedAt().toString());
                 if (!result.complete()) {
                     LOGGER.warnf("MCP delete_user_data: erasure cascade incomplete — failed steps: %s",

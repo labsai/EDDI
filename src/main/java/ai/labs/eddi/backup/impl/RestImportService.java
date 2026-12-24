@@ -4606,9 +4606,9 @@ public class RestImportService extends AbstractBackupService implements IRestImp
     /**
      * The vault references of an imported LLM config this instance cannot resolve —
      * told only to a caller who may read secret metadata (an administrator, as for
-     * {@code GET /secretstore}). Anyone else importing would otherwise learn,
-     * reference by reference, whether a secret exists, in any tenant the archive
-     * names.
+     * {@code GET /secretstore/secrets}). Anyone else importing would otherwise
+     * learn, reference by reference, whether a secret exists, in any tenant the
+     * archive names.
      */
     private List<String> missingVaultReferences(LlmConfiguration config) {
         if (resourceAccessGuard == null || !resourceAccessGuard.isAdmin()) {

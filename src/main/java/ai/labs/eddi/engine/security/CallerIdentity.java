@@ -59,11 +59,15 @@ import java.util.Map;
  *            a failure names that cause, and nothing falls back to another
  *            source for the credential, instead of blaming the calling system
  *            for not sending one.
+ * @param tokenWithheld
+ *            whether {@link #withoutCredentials()} took a token away. The team
+ *            snapshot was then read from a real token, so an empty one still
+ *            means "no team".
  *
  * @author ginccc
  */
 public record CallerIdentity(String token, String userId, String origin, Map<String, String> connectionCredentials, boolean admin,
-        List<String> teamSubjects, boolean credentialsWithheld) {
+        List<String> teamSubjects, boolean credentialsWithheld, boolean tokenWithheld) {
 
     /**
      * Defensive copies, and {@code null} normalised to empty.
@@ -87,7 +91,7 @@ public record CallerIdentity(String token, String userId, String origin, Map<Str
     /** An identity whose credentials, if any, are its own to use. */
     public CallerIdentity(String token, String userId, String origin, Map<String, String> connectionCredentials, boolean admin,
             List<String> teamSubjects) {
-        this(token, userId, origin, connectionCredentials, admin, teamSubjects, false);
+        this(token, userId, origin, connectionCredentials, admin, teamSubjects, false, false);
     }
 
     /** An identity that belongs to no team. */
@@ -125,7 +129,7 @@ public record CallerIdentity(String token, String userId, String origin, Map<Str
     public CallerIdentity withoutTeamSubjects() {
         return teamSubjects.isEmpty()
                 ? this
-                : new CallerIdentity(token, userId, origin, connectionCredentials, admin, List.of(), credentialsWithheld);
+                : new CallerIdentity(token, userId, origin, connectionCredentials, admin, List.of(), credentialsWithheld, tokenWithheld);
     }
 
     /**
@@ -142,7 +146,7 @@ public record CallerIdentity(String token, String userId, String origin, Map<Str
         if (credentialsWithheld && token == null && connectionCredentials.isEmpty()) {
             return this;
         }
-        return new CallerIdentity(null, userId, origin, Map.of(), admin, teamSubjects, true);
+        return new CallerIdentity(null, userId, origin, Map.of(), admin, teamSubjects, true, tokenWithheld || hasToken());
     }
 
     /**

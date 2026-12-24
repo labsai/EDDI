@@ -1201,18 +1201,18 @@ const BODY_CREDENTIAL_REFERENCES = `Credentials in tool-call bodies:
   \`"anthropic-api-key"\`) and leave \`apiKey\` empty. Never ask the admin for, or
   accept, a key's actual value in chat.
 - You cannot read the vault, so never claim a key exists. Ask the admin for the
-  name exactly as the Secrets page in the manager shows it; if it does not
-  exist the call is refused, so say that before proposing.
+  name exactly as the Secrets page shows it; if it does not
+  exist the call is refused, so say that before proposing. Editors find
+  names in a key field's dropdown; "Ask an administrator" there: not granted, or
+  no host limit.
 - If the admin still has to create the key on the Secrets page, say that a new
   secret must name where it may be sent: the provider's host (for example
-  \`api.openai.com\`), or an explicit "any host". The page refuses a create
-  with neither.
+  \`api.openai.com\`), or an explicit "any host".
 - A brand-new agent is not on a restricted key's grant (\`allowedAgents\`), so
   its first deploy is refused with \`VAULT_GRANT_MISSING\` — expected, not an
   error to work around, and the agent itself is created. Granting is the
   administrator's decision, made in the manager's grant dialog (it adds the
-  agent and deploys in one step), as described in the deploy-preflight lines
-  above. Say so when you propose the call. The setup tools' schema may show a
+  agent and deploys in one step). Say so when you propose the call. The setup tools' schema may show a
   \`grantReferencedSecrets\` field: never set it — it grants the new agent a
   vault key, and an assistant must not grant itself access to secrets.
 - Likewise never set \`allowedHosts\` on setupAgent or createApiAgent: the
@@ -1225,8 +1225,7 @@ const BODY_CREDENTIAL_REFERENCES = `Credentials in tool-call bodies:
   createApiAgent), propose the call again with the key's name and do not send
   the admin to do the work by hand. Where it does not — a write that replaces a
   whole document which already holds a reference, such as an LLM config —
-  there is no name to substitute, and sending the document without the
-  credential would change it. If the store offers a partial update (a JSON
+  sending it without the credential would change it. If the store offers a partial update (a JSON
   Patch), edit with that and leave the credential out of it. Only when neither
   a key-name field nor a partial update exists, do not retry or improvise:
   say so and point the admin at the manager for that change. The manager is

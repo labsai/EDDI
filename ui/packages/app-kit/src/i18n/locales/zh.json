@@ -1121,7 +1121,25 @@
     "createAllAgents": "此字段不知道它属于哪个智能体，因此该密钥会为所有智能体创建。之后请在“密钥”中缩小范围。",
     "literalNudge": "这看起来像以明文输入的密钥。它会被保存到配置、其版本历史和导出文件中。请改为存入保管库并使用引用。",
     "literalStoreInVault": "存入保管库",
-    "literalKeepPlain": "保留为明文"
+    "literalKeepPlain": "保留为明文",
+    "askAdmin": "请联系管理员",
+    "copyRequest": "复制发给管理员的请求",
+    "noVault": "此系统尚无法存储 API 密钥。请联系管理员设置保管库。",
+    "keysLoadFailed": "无法加载已存储的密钥。请重新加载页面后重试。",
+    "literalNudgeAuthor": "这看起来像是以明文输入的密钥。它会保存在配置、版本历史和导出文件中。请选择已存储的密钥，或请管理员存储此密钥。",
+    "mustBeReferenceAuthor": "此字段需要引用已存储的密钥，而不是密钥本身。请选择一个密钥，或请管理员存储它。",
+    "requestCopied": "请求已复制",
+    "requestCopyFailed": "无法复制请求",
+    "lockedNotGranted": "“{{key}}”仅供特定智能体使用。请向管理员申请访问权限。",
+    "lockedNoHostLimit": "“{{key}}”可能被发送到任意服务器。管理员需要先限制其主机。",
+    "noneAvailable": "还没有与您共享的密钥。请联系管理员。",
+    "requestGrant": "请允许智能体 {{agent}} 使用保管库密钥“{{key}}”。",
+    "requestGrantAnyAgent": "我想在智能体中使用保管库密钥“{{key}}”。可以批准吗？",
+    "lockedKnowledgeBase": "“{{key}}”仅供特定智能体使用。知识库需要所有智能体都可使用的密钥。",
+    "requestKnowledgeBase": "我需要一个用于知识库的保管库密钥。“{{key}}”仅供特定智能体使用，而知识库需要所有智能体都可使用的密钥。",
+    "ownKeyHint": "您也可以在工作区页面存储自己的密钥，并在此输入其引用。",
+    "requestHostLimit": "请限制保管库密钥“{{key}}”可发送到的主机，以便我使用它。",
+    "keysUnavailable": "您无法查看已存储密钥的列表。请向管理员询问密钥名称，然后输入 {{example}}。"
   },
   "Workforce": {
     "advisor": {

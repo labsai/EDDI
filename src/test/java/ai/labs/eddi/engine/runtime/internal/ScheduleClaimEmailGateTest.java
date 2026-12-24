@@ -107,6 +107,11 @@ class ScheduleClaimEmailGateTest extends MongoTestBase {
     @DisplayName("scheduled fire: an edit between the poll's read and its claim reaches the fire")
     void scheduledFire(String backend, Supplier<IScheduleStore> factory) throws Exception {
         IScheduleStore store = spy(factory.get());
+        // The poll claims whatever is due, and the PostgreSQL container is shared: a
+        // test class that ran before in this JVM may have left schedules behind.
+        for (ScheduleConfiguration leftover : store.readAllSchedules(1000)) {
+            store.deleteSchedule(leftover.getId());
+        }
         String id = dueCadence(store);
         doAnswer(inv -> {
             @SuppressWarnings("unchecked")

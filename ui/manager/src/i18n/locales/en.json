@@ -4792,6 +4792,7 @@
     "groupConversationsDeleted": "Group Conversations Deleted",
     "sharedArtifactsDeleted": "Shared Artifacts Deleted",
     "schedulesDeleted": "Schedules Deleted",
+    "teamDocumentsDeleted": "Team Documents Deleted",
     "conversationsTruncated_one": "Conversations were capped — the user has {{count}} in total.",
     "conversationsTruncated_other": "Conversations were capped — the user has {{count}} in total.",
     "failedConversations_one": "{{count}} conversation could not be read and is absent from the bundle.",
@@ -4812,6 +4813,9 @@
     "noDataFoundToast": "No data found for this user id — nothing was deleted.",
     "noDataFoundTitle": "No data found for this user id",
     "noDataFoundBody": "Nothing was deleted for \"{{userId}}\". Check the id for typos, then try again.",
+    "reviewTitle": "Documents still need review",
+    "reviewBody": "These documents were kept and can still contain this user's data. Review each one before you report the erasure as fulfilled.",
+    "reviewToast": "Erasure finished, but kept documents still need review.",
     "confirmTypeLabel": "Type the user id \"{{userId}}\" to confirm"
   },
   "mockBanner": {
@@ -7638,7 +7642,7 @@
     "maxConcurrentJobs": "Processing jobs at the same time",
     "allowExternalShare": "Let files leave this deployment",
     "shareHint": "An agent may then send a team file to another system, for example in an API call. Without this, the file is refused.",
-    "retentionHint": "Counted from the last opening. This version does not delete team documents by schedule yet.",
+    "retentionHint": "Counted from the last opening. Documents not opened for longer are deleted for good.",
     "shareOperatorOff": "The operator does not allow this, so it has no effect.",
     "saved": "Limits saved",
     "conflict": "Not saved: someone else changed these values while you were editing. Your entries are still in the form; save again to apply them.",

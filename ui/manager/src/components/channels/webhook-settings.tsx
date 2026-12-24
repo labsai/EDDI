@@ -57,7 +57,7 @@ export function WebhookPlatformFields({
     <div className="space-y-3" data-testid="webhook-platform-fields">
       <div className="space-y-1">
         <label htmlFor={`${uid}-signing`} className="text-xs font-medium">{t("channelDetail.signingSecret", "Signing Secret")}</label>
-        <SecretKeyPicker id={`${uid}-signing`} referenceOnly testId="webhook-signing-secret" value={pc.signingSecret ?? ""} onChange={(v) => set("signingSecret", v)} placeholder="${vault:webhook-signing-secret}" />
+        <SecretKeyPicker id={`${uid}-signing`} referenceOnly usage="signing" testId="webhook-signing-secret" value={pc.signingSecret ?? ""} onChange={(v) => set("signingSecret", v)} placeholder="${vault:webhook-signing-secret}" />
         <p className="text-[10px] text-muted-foreground">{t("webhook.signingSecretHint", "Required. The shared HMAC secret, stored in the secrets vault and referenced as ${vault:…}.")}</p>
       </div>
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">

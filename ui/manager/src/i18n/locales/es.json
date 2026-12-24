@@ -4788,6 +4788,7 @@
     "groupConversationsDeleted": "Conversaciones de grupo eliminadas",
     "sharedArtifactsDeleted": "Artefactos compartidos eliminados",
     "schedulesDeleted": "Programaciones eliminadas",
+    "teamDocumentsDeleted": "Documentos de equipo eliminados",
     "conversationsTruncated_one": "Las conversaciones se limitaron — el usuario tiene {{count}} en total.",
     "conversationsTruncated_other": "Las conversaciones se limitaron — el usuario tiene {{count}} en total.",
     "failedConversations_one": "No se pudo leer {{count}} conversación y falta en el paquete.",
@@ -4810,6 +4811,9 @@
     "noDataFoundToast": "No se encontraron datos para este ID de usuario; no se eliminó nada.",
     "noDataFoundTitle": "No se encontraron datos para este ID de usuario",
     "noDataFoundBody": "No se eliminó nada para «{{userId}}». Revisa el ID por si hay errores tipográficos e inténtalo de nuevo.",
+    "reviewTitle": "Hay documentos pendientes de revisión",
+    "reviewBody": "Estos documentos se han conservado y aún pueden contener datos de este usuario. Revisa cada uno antes de dar el borrado por cumplido.",
+    "reviewToast": "Borrado terminado, pero los documentos conservados aún requieren revisión.",
     "confirmTypeLabel": "Escribe el ID de usuario «{{userId}}» para confirmar"
   },
   "mockBanner": {
@@ -7694,7 +7698,7 @@
     "maxConcurrentJobs": "Procesamientos simultáneos",
     "allowExternalShare": "Permitir que los archivos salgan de este despliegue",
     "shareHint": "Un agente puede entonces enviar un archivo del equipo a otro sistema, por ejemplo en una llamada a una API. Sin esto, el archivo se rechaza.",
-    "retentionHint": "Se cuenta desde la última apertura. Esta versión aún no elimina automáticamente los documentos de equipo.",
+    "retentionHint": "Se cuenta desde la última apertura. Los documentos que no se abran durante más tiempo se eliminan definitivamente.",
     "shareOperatorOff": "El operador no lo permite, así que no tiene efecto.",
     "saved": "Límites guardados",
     "conflict": "No se ha guardado: otra persona cambió estos valores mientras los editaba. Sus datos siguen en el formulario; guarde de nuevo para aplicarlos.",

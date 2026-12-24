@@ -14,7 +14,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
-import java.util.HashMap;
+import java.time.Instant;
 import java.util.Map;
 import java.util.Optional;
 
@@ -30,9 +30,8 @@ class TeamLibrarySettingsServiceTest {
     private static final TeamSpace ENG = TeamSpace.parse("engineering").orElseThrow();
     private static final LibraryStoreSupport.Limits STORE_OPERATOR = new LibraryStoreSupport.Limits(500, 1_000_000, 365, 1000);
 
-    /** A map-backed store; {@link #failing} makes every call throw. */
-    private final Map<String, TeamLibrarySettings> rows = new HashMap<>();
-    private boolean failing;
+    private final InMemoryTeamLibrarySettingsStore store = new InMemoryTeamLibrarySettingsStore();
+    private final Map<String, TeamLibrarySettings> rows = store.rows;
     private boolean enabled;
     private TeamLibraryLimits operator;
     private TeamLibrarySettingsService service;
@@ -41,23 +40,6 @@ class TeamLibrarySettingsServiceTest {
     void setUp() {
         enabled = true;
         operator = new TeamLibraryLimits(500, 1_000_000, 365, true, 2);
-        ITeamLibrarySettingsStore store = new ITeamLibrarySettingsStore() {
-            @Override
-            public Optional<TeamLibrarySettings> read(String ownerKey) {
-                if (failing) {
-                    throw new IllegalStateException("down");
-                }
-                return Optional.ofNullable(rows.get(ownerKey));
-            }
-
-            @Override
-            public void write(String ownerKey, TeamLibrarySettings settings) {
-                if (failing) {
-                    throw new IllegalStateException("down");
-                }
-                rows.put(ownerKey, settings);
-            }
-        };
         service = new TeamLibrarySettingsService(() -> store, () -> enabled, () -> operator);
     }
 
@@ -93,7 +75,7 @@ class TeamLibrarySettingsServiceTest {
         assertFalse(service.allowsExternalShare(ENG.ownerKey()), "no team library");
 
         enabled = true;
-        failing = true;
+        store.failing = true;
         assertFalse(service.allowsExternalShare(ENG.ownerKey()), "unreadable settings: fail closed");
         assertFalse(service.allowsExternalShare(null));
     }
@@ -105,7 +87,7 @@ class TeamLibrarySettingsServiceTest {
         service.write(ENG, new TeamLibrarySettings(null, 3, 900L, 7, false, null));
         assertEquals(new LibraryStoreSupport.Limits(3, 900, 7, 1000), service.libraryLimits(ENG.ownerKey(), STORE_OPERATOR));
 
-        failing = true;
+        store.failing = true;
         assertEquals(STORE_OPERATOR, service.libraryLimits(ENG.ownerKey(), STORE_OPERATOR));
     }
 
@@ -134,5 +116,19 @@ class TeamLibrarySettingsServiceTest {
         } finally {
             System.clearProperty(TeamLibraryLimits.ENABLED);
         }
+    }
+
+    @Test
+    @DisplayName("a team whose space is gone, or cannot be read, is closed to runs without a user")
+    void orphaned() {
+        assertFalse(service.orphaned(ENG), "never noted");
+        service.noteTeam(ENG);
+        assertFalse(service.orphaned(ENG));
+        store.markOrphaned(ENG.ownerKey(), Instant.now());
+        assertTrue(service.orphaned(ENG));
+        store.clearOrphaned(ENG.ownerKey());
+        assertFalse(service.orphaned(ENG));
+        store.failing = true;
+        assertTrue(service.orphaned(ENG), "unreadable: closed");
     }
 }
