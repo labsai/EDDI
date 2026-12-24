@@ -87,6 +87,7 @@ review below).
   and the erasure's hold writes only over the row it read.
 - A permanent delete removed the content and was then refused because an older version was still in use.
 - Erasure left the name and description in earlier descriptor versions.
+- Descriptors are now blanked after the content is removed, so a save still writing one is caught too.
 - Linking another account left claims a closed run still held. A complete listing withdraws those too now.
 - A run taken over while it removed the old account's chunks left their documents counted as unchanged, so they
   were never embedded again. Every content hash is forgotten after the removal, whoever owns the source. What

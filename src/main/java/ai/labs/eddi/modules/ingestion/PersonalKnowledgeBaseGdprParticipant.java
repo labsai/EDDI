@@ -66,11 +66,13 @@ public class PersonalKnowledgeBaseGdprParticipant implements IGdprParticipant {
                 // Nobody's from here on, so a run in flight keeps nothing more and no
                 // save adds a source or renames it.
                 ragStore.holdForErasure(owned.getKey(), userId);
-                blankDescriptor(owned.getKey());
                 // Again, and of what is stored now: a run could still write, and a save
                 // add a source, between the first sweep and the hold.
                 RagConfiguration held = ragStore.readNewestIncludingDeleted(owned.getKey());
                 sources.eraseContent(owned.getKey(), held != null ? held : owned.getValue());
+                // After the slow part: a save finished just before the hold may still be
+                // writing its descriptor, with the name it read before.
+                blankDescriptor(owned.getKey());
                 // Last, once everything is gone: afterwards nothing names the person.
                 ragStore.blankForErasure(owned.getKey());
                 erased++;

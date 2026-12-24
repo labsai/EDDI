@@ -25,6 +25,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
@@ -130,6 +131,26 @@ class PersonalKnowledgeBaseGdprParticipantTest {
         var order = inOrder(store, sources);
         order.verify(store).holdForErasure(ALICES, "alice");
         order.verify(sources).eraseContent(eq(ALICES), same(later));
+    }
+
+    @Test
+    @DisplayName("a descriptor version a save writes while the content is removed loses the name too")
+    void blanksADescriptorWrittenDuringTheSweep() throws Exception {
+        var late = new DocumentDescriptor();
+        late.setName("Alice's private notes");
+        var fifth = mock(IResourceStore.IResourceId.class);
+        when(fifth.getVersion()).thenReturn(5);
+        RagConfiguration held = PersonalKnowledgeBases.ownedBy("alice");
+        when(store.readNewestIncludingDeleted(ALICES)).thenReturn(alices, held);
+        doAnswer(inv -> {
+            when(descriptors.getCurrentResourceId(ALICES)).thenReturn(fifth);
+            when(descriptors.readDescriptor(ALICES, 5)).thenReturn(late);
+            return null;
+        }).when(sources).eraseContent(eq(ALICES), same(held));
+
+        participant.erase("alice");
+
+        assertEquals("Erased personal knowledge base", late.getName());
     }
 
     @Test

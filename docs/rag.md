@@ -1099,8 +1099,8 @@ version is not touched, so a cleanup that invalidates the source meanwhile still
 
 **A purge forgets what a source ingested, and later complete runs remove what it no longer has.**
 Chunks stay retrievable after a purge, so there is no gap while the next run re-embeds everything it
-finds (except for a [SharePoint source with a folder scope](#reading-only-some-folders-of-a-library),
-which answers nothing until that run has resolved its folders again). A document that had disappeared before the purge is never found again, and with its state gone
+finds (except for a [SharePoint source whose folder scope](#reading-only-some-folders-of-a-library) names a path or
+excludes anything, which answers nothing until that run has resolved its folders again). A document that had disappeared before the purge is never found again, and with its state gone
 nothing would reconcile it, so the first run after a purge (a run that starts from no state at all)
 leaves a marker in the state. The marker is missed by every complete run, exactly like a vanished
 page, and once it has been missed `tombstoneAfterMissedRuns` times a run removes every chunk of the
@@ -2228,6 +2228,9 @@ files in somebody else's drive are not read.
 **Known limits.** The answers become part of the conversation, which an administrator can read, as any other.
 An agent whose HTTP call opens a new conversation on EDDI with `${caller:token}` starts one that carries no
 sign of the group it came from; do not give such a tool to an agent that uses a personal knowledge base.
+A direct ingestion still running when the owner is erased removes what it wrote afterwards; if its server stops
+before that, or the removal fails, those vectors stay in the store. No knowledge base answers from them any more.
+Avoid it by letting running ingestions finish before the erasure.
 
 **Not in this version.**
 
