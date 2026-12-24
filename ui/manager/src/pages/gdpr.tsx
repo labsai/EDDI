@@ -612,6 +612,8 @@ function isNothingFound(r: GdprDeletionResult): boolean {
     r.groupConversationsDeleted,
     r.sharedArtifactsDeleted,
     r.schedulesDeleted,
+    // Counted by cascade participants, such as teamDocumentsDeleted.
+    ...Object.values(r.additionalDeleted ?? {}),
   ].filter((v): v is number => typeof v === "number");
   return counters.length > 0 && counters.every((v) => v === 0);
 }

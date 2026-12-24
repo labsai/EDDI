@@ -31,6 +31,8 @@ export interface GdprDeletionResult {
   groupConversationsDeleted: number;
   sharedArtifactsDeleted: number;
   schedulesDeleted: number;
+  /** Further counters by step name, such as `teamDocumentsDeleted`. */
+  additionalDeleted?: Record<string, number>;
   /**
    * Cascade steps that failed. Non-empty means some of the user's data may
    * still exist, and the erasure must NOT be reported to the data subject as
