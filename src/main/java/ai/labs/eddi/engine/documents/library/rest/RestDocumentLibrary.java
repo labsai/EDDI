@@ -49,6 +49,7 @@ import ai.labs.eddi.engine.security.ResolutionPrincipal.Provenance;
 import ai.labs.eddi.utils.PageBounds;
 import ai.labs.eddi.utils.UnicodeText;
 import io.quarkus.security.ForbiddenException;
+import io.quarkus.resteasy.reactive.server.Closer;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
@@ -143,6 +144,10 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
      * without it): no request counts as an agent's.
      */
     private final AgentOriginatedRequests agentOriginatedRequests;
+
+    /** Closes what it is given when the request ends; {@code null} in tests. */
+    @Inject
+    Closer closer;
 
     @Inject
     public RestDocumentLibrary(Instance<IAttachmentStore> attachmentStore, DocumentLibraryService library, ConversationAccessGuard guard,
@@ -576,7 +581,8 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
         long length = requested == null ? size : requested.last() - requested.first() + 1;
         // Opened before the status is chosen, so a document purged since the lookup
         // is the uniform 404 and not a failure after a 200 was promised. The owner key
-        // is checked again by that read; the body closes the stream.
+        // is checked again by that read; the body closes the stream, and the end of the
+        // request does when the body is never written: a HEAD request.
         InputStream opened;
         try {
             opened = startedStream(store.openLibraryRange(ownerKey, storageRef, offset, length));
@@ -585,6 +591,9 @@ public class RestDocumentLibrary implements IRestDocumentLibrary {
         } catch (IAttachmentStore.AttachmentStoreException | IOException | RuntimeException e) {
             LOGGER.warnf("Opening a library document failed: %s", e.getClass().getSimpleName());
             throw unavailable("The document could not be read right now.");
+        }
+        if (closer != null) {
+            closer.add(opened);
         }
         // Recorded once there is something to send: an unsatisfiable range and a
         // failed read deliver nothing.

@@ -43,7 +43,9 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.Closeable;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -769,6 +771,33 @@ class RestDocumentLibraryTest {
                 assertEquals(503, status(() -> brokenRest.downloadDocument(PDF, null, null)));
                 assertTrue(closed.get(), "the stream is closed");
             }
+        }
+
+        @Test
+        @DisplayName("the end of the request closes the stored stream when the body is never written, as for a HEAD request")
+        void bodyNeverWritten() throws Exception {
+            var closed = new AtomicBoolean();
+            IAttachmentStore watched = spy(store);
+            doReturn(new ByteArrayInputStream(PDF_BYTES) {
+                @Override
+                public void close() {
+                    closed.set(true);
+                }
+            }).when(watched).openLibraryRange(any(), any(), anyLong(), anyLong());
+            @SuppressWarnings("unchecked")
+            Instance<IAttachmentStore> stores = mock(Instance.class);
+            when(stores.isResolvable()).thenReturn(true);
+            when(stores.get()).thenReturn(watched);
+            var watchedRest = new RestDocumentLibrary(stores, new DocumentLibraryService(store, null), guard, memoryStore,
+                    DocumentSettings.of(Map.of(), null), jobs);
+            List<Closeable> atTheEnd = new ArrayList<>();
+            watchedRest.closer = atTheEnd::add;
+
+            assertEquals(200, watchedRest.downloadDocument(PDF, null, null).getStatus());
+            assertFalse(closed.get(), "still to be sent");
+            assertEquals(1, atTheEnd.size());
+            atTheEnd.getFirst().close();
+            assertTrue(closed.get());
         }
 
         @Test
