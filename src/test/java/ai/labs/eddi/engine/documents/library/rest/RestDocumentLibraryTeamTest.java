@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.documents.library.rest;
 
+import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.OwnerRef;
 import ai.labs.eddi.engine.attachments.OwnerScope;
 import ai.labs.eddi.datastore.serialization.SerializationCustomizer;
@@ -21,6 +22,8 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
+import java.io.IOException;
+import java.io.InputStream;
 import java.time.Instant;
 import java.time.Duration;
 import java.util.Iterator;
@@ -47,10 +50,12 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.atLeast;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.verify;
 
 /**
@@ -142,6 +147,24 @@ class RestDocumentLibraryTeamTest {
             verify(f.ledger, never()).submit(any());
             assertEquals(206, f.rest.downloadDocument(ENG_DOC, "bytes=0-1", "engineering").getStatus());
             verify(f.ledger).submit(any());
+        }
+
+        @Test
+        @DisplayName("a document whose bytes are gone records no download")
+        void lostBytesAreNotADownload() throws Exception {
+            f.as("dave", "engineering");
+            IAttachmentStore broken = spy(f.store);
+            doReturn(new InputStream() {
+                @Override
+                public int read() throws IOException {
+                    throw new IOException("no chunk");
+                }
+            }).when(broken).openLibraryRange(any(), any(), anyLong(), anyLong());
+            f.storeInUse = broken;
+
+            assertEquals(503, status(() -> f.rest.downloadDocument(ENG_DOC, null, "engineering")));
+
+            verify(f.ledger, never()).submit(any());
         }
 
         @Test

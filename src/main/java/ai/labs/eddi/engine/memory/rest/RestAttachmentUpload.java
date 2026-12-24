@@ -51,6 +51,7 @@ import org.jboss.resteasy.reactive.multipart.FileUpload;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.PushbackInputStream;
 import java.net.URI;
 import java.nio.file.Files;
 import java.util.Arrays;
@@ -814,6 +815,21 @@ public class RestAttachmentUpload {
         }, managedExecutor);
     }
 
+    /**
+     * Reads one byte ahead: a store may notice only then that the bytes are gone,
+     * and once the response has started, no error can be answered any more.
+     */
+    private static void requireFirstByte(PushbackInputStream in) throws IAttachmentStore.AttachmentStoreException {
+        try {
+            int first = in.read();
+            if (first >= 0) {
+                in.unread(first);
+            }
+        } catch (IOException | RuntimeException e) {
+            throw new IAttachmentStore.AttachmentStoreException("The attachment's bytes could not be read", e);
+        }
+    }
+
     @GET
     @Path("/{conversationId}/attachments/{storageRef}")
     @Operation(
@@ -847,8 +863,9 @@ public class RestAttachmentUpload {
                     body = attachmentStore.load(storageRef, conversationId);
                 } catch (IAttachmentStore.AttachmentTooLargeForMemoryException aboveTheGuard) {
                     // Readable still: a guard lowered after the file was stored streams it.
-                    InputStream in = attachmentStore.open(storageRef, conversationId);
+                    PushbackInputStream in = new PushbackInputStream(attachmentStore.open(storageRef, conversationId));
                     streamed = in;
+                    requireFirstByte(in);
                     body = (StreamingOutput) out -> {
                         try (in) {
                             in.transferTo(out);

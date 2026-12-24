@@ -187,6 +187,13 @@ class DocumentJobServiceTest {
     }
 
     @Test
+    @DisplayName("the time limit is written in words that fit its number")
+    void minutesInWords() {
+        assertTrue(DocumentJob.timeReason(1, true, Stage.STRUCTURE).contains(" (1 minute, "));
+        assertTrue(DocumentJob.timeReason(120, true, Stage.STRUCTURE).contains(" (120 minutes, "));
+    }
+
+    @Test
     @DisplayName("nothing promises that a job is run again which is not")
     void finalJobPromisesNothing() {
         DocumentJob job = service.request(request(ROOT, USER)).job();

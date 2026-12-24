@@ -1147,7 +1147,8 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
     private Located locate(String storageRef, String requestingConversationId) throws AttachmentStoreException {
         ensureSchema();
         String sql = "SELECT CASE WHEN a.blob_key IS NULL AND a.size_bytes <= ? THEN a.data END AS data, "
-                + "(a.data IS NOT NULL) AS has_inline, a.blob_backend, a.blob_key, " + LINEAGE_COLUMNS + LINEAGE_FROM;
+                + "(a.blob_key IS NULL AND (a.data IS NULL OR octet_length(a.data) < a.size_bytes)) AS damaged, a.blob_backend, a.blob_key, "
+                + LINEAGE_COLUMNS + LINEAGE_FROM;
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setLong(1, maxSizeBytes);
             ps.setString(2, requestingConversationId);
@@ -1163,8 +1164,10 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
                 String key = rs.getString("blob_key");
                 BlobLocator locator = key != null ? new BlobLocator(rs.getString("blob_backend"), key) : null;
                 byte[] data = rs.getBytes("data");
-                if (locator == null && data == null && !rs.getBoolean("has_inline")) {
-                    throw new AttachmentDamagedException("Attachment " + storageRef + " has no bytes");
+                // Decided by the database, which knows the length without reading the
+                // value: a row above the memory guard comes back without its bytes.
+                if (rs.getBoolean("damaged")) {
+                    throw new AttachmentDamagedException("Attachment " + storageRef + " has lost its bytes or a part of them");
                 }
                 located = new Located(size, data, locator);
                 slice = Kind.PDF_SLICE.name().equals(rs.getString("kind"));
@@ -3097,7 +3100,8 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
         // An inline row above the memory guard (lowered since it was stored) comes back
         // without its bytes and is streamed in bounded slices, as open() does.
         String sql = "SELECT blob_backend, blob_key, size_bytes, "
-                + "CASE WHEN blob_key IS NULL AND size_bytes <= ? THEN substring(data FROM ? FOR ?) END AS part "
+                + "CASE WHEN blob_key IS NULL AND size_bytes <= ? THEN substring(data FROM ? FOR ?) END AS part, "
+                + "(blob_key IS NULL AND (data IS NULL OR octet_length(data) < size_bytes)) AS damaged "
                 + "FROM attachments WHERE storage_ref = ? AND owner_key = ? AND " + LIBRARY_ROOT;
         try (Connection conn = dataSourceInstance.get().getConnection(); PreparedStatement ps = conn.prepareStatement(sql)) {
             // An inline row is far below 2 GiB (bytea), so the int arithmetic is exact
@@ -3114,6 +3118,9 @@ public class PostgresAttachmentStore implements IAttachmentStore, IAttachmentGra
                 size = rs.getLong("size_bytes");
                 String key = rs.getString("blob_key");
                 locator = key != null ? new BlobLocator(rs.getString("blob_backend"), key) : null;
+                if (rs.getBoolean("damaged")) {
+                    throw new AttachmentDamagedException("Attachment " + storageRef + " has lost its bytes or a part of them");
+                }
                 if (locator == null) {
                     inline = rs.getBytes("part");
                 }

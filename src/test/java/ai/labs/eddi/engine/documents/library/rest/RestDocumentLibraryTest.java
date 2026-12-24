@@ -44,6 +44,9 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
@@ -68,6 +71,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.mock;
@@ -721,6 +725,38 @@ class RestDocumentLibraryTest {
                     DocumentSettings.of(Map.of(), null), jobs);
 
             assertEquals(404, status(() -> goneRest.downloadDocument(PDF, null, null)));
+        }
+
+        @Test
+        @DisplayName("a document whose bytes are gone is an error, not a 200 that breaks off")
+        void bytesGone() throws Exception {
+            for (Exception lost : List.of(new IOException("no chunk"), new IllegalStateException("no chunk"))) {
+                var closed = new AtomicBoolean();
+                IAttachmentStore broken = spy(store);
+                doReturn(new InputStream() {
+                    @Override
+                    public int read() throws IOException {
+                        if (lost instanceof IOException io) {
+                            throw io;
+                        }
+                        throw (RuntimeException) lost;
+                    }
+
+                    @Override
+                    public void close() {
+                        closed.set(true);
+                    }
+                }).when(broken).openLibraryRange(any(), any(), anyLong(), anyLong());
+                @SuppressWarnings("unchecked")
+                Instance<IAttachmentStore> stores = mock(Instance.class);
+                when(stores.isResolvable()).thenReturn(true);
+                when(stores.get()).thenReturn(broken);
+                var brokenRest = new RestDocumentLibrary(stores, new DocumentLibraryService(store, null), guard, memoryStore,
+                        DocumentSettings.of(Map.of(), null), jobs);
+
+                assertEquals(503, status(() -> brokenRest.downloadDocument(PDF, null, null)));
+                assertTrue(closed.get(), "the stream is closed");
+            }
         }
 
         @Test

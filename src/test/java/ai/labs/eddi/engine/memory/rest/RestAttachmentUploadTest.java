@@ -35,6 +35,8 @@ import org.mockito.ArgumentCaptor;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -548,6 +550,36 @@ class RestAttachmentUploadTest {
             var body = new ByteArrayOutputStream();
             ((StreamingOutput) response.getEntity()).write(body);
             assertArrayEquals(new byte[]{1, 2, 3, 4}, body.toByteArray());
+        }
+
+        @Test
+        void shouldNameAStoreErrorWhenAStreamedFileHasLostItsBytes() throws Exception {
+            var meta = new Attachment("ref-1", "doc.pdf", "application/pdf", 4, "conv-1");
+            when(attachmentStore.getMetadata("ref-1", "conv-1")).thenReturn(meta);
+            when(attachmentStore.load("ref-1", "conv-1")).thenThrow(new AttachmentTooLargeForMemoryException(4, 2));
+            for (Exception lost : List.of(new IllegalStateException("no chunk"), new IOException("no chunk"))) {
+                var closed = new CountDownLatch(1);
+                when(attachmentStore.open("ref-1", "conv-1")).thenReturn(new InputStream() {
+                    @Override
+                    public int read() throws IOException {
+                        if (lost instanceof IOException io) {
+                            throw io;
+                        }
+                        throw (RuntimeException) lost;
+                    }
+
+                    @Override
+                    public void close() {
+                        closed.countDown();
+                    }
+                });
+
+                Response response = captureAsync(ar -> endpoint.downloadAttachment("conv-1", "ref-1", ar));
+
+                assertEquals(500, response.getStatus());
+                assertEquals("ATTACHMENT_STORE_ERROR", ((Map<?, ?>) response.getEntity()).get("code"));
+                assertTrue(closed.await(5, TimeUnit.SECONDS), "the stream is closed");
+            }
         }
 
         @Test
