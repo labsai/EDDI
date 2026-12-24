@@ -84,21 +84,27 @@ class TeamAdmissionTest {
         }
 
         @Test
-        @DisplayName("row 4: a token-less run of a standing team filed in the space is admitted")
+        @DisplayName("row 4: a token-less run of a standing team filed in the space, whose cadence a member created, is admitted")
         void row4_tokenlessStandingTeamFiled_admitted() {
-            assertAdmitted(TeamAdmission.admit(Situation.tokenless(true, true, false)));
+            assertAdmitted(TeamAdmission.admit(Situation.tokenless(true, true, true, false)));
+        }
+
+        @Test
+        @DisplayName("row 4: the same run of a creator who is not in the team is refused")
+        void row4_tokenlessCreatorNotInTeam_refused() {
+            assertRefused(TeamAdmission.admit(Situation.tokenless(true, false, true, false)), Outcome.CREATOR_NOT_A_MEMBER);
         }
 
         @Test
         @DisplayName("row 4: a token-less run that is no standing team's is refused, whatever its group")
         void row4_tokenlessNotStandingTeam_refused() {
-            assertRefused(TeamAdmission.admit(Situation.tokenless(false, true, false)), Outcome.NOT_A_STANDING_TEAM);
+            assertRefused(TeamAdmission.admit(Situation.tokenless(false, true, true, false)), Outcome.NOT_A_STANDING_TEAM);
         }
 
         @Test
         @DisplayName("row 4: a standing team whose group is filed elsewhere is refused")
         void row4_tokenlessStandingTeamNotFiled_refused() {
-            assertRefused(TeamAdmission.admit(Situation.tokenless(true, false, false)), Outcome.GROUP_NOT_FILED);
+            assertRefused(TeamAdmission.admit(Situation.tokenless(true, true, false, false)), Outcome.GROUP_NOT_FILED);
         }
 
         @Test
@@ -111,14 +117,14 @@ class TeamAdmissionTest {
         @Test
         @DisplayName("row 5: a standing team run with a HUMAN member outside the team is refused too")
         void row5_outsideHumanMemberTokenless_refused() {
-            assertRefused(TeamAdmission.admit(Situation.tokenless(true, true, true)), Outcome.OUTSIDE_HUMAN_MEMBER);
+            assertRefused(TeamAdmission.admit(Situation.tokenless(true, true, true, true)), Outcome.OUTSIDE_HUMAN_MEMBER);
         }
     }
 
     @Test
     void nullSituation_refused() {
         assertFalse(TeamAdmission.admit(null).admitted());
-        assertFalse(TeamAdmission.admit(new Situation(null, Provenance.VERIFIED, true, true, true, false)).admitted());
+        assertFalse(TeamAdmission.admit(new Situation(null, Provenance.VERIFIED, true, true, true, true, false)).admitted());
     }
 
     @Nested

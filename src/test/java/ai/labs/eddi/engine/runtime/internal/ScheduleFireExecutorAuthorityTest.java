@@ -82,7 +82,7 @@ class ScheduleFireExecutorAuthorityTest {
 
     private void lastSignIn(Instant at, String... teams) {
         var user = new DirectoryUser("alice", "sub-1", "alice", null, false, "Alice", List.of(teams), CREATED.minusSeconds(3600), at);
-        when(directory.lookup(List.of("alice"))).thenReturn(Map.of("alice", user));
+        when(directory.findForAccessCheck("alice")).thenReturn(Optional.of(user));
     }
 
     /**
@@ -173,7 +173,7 @@ class ScheduleFireExecutorAuthorityTest {
 
         @Test
         void noDirectoryEntryLeavesTheSnapshotStanding() {
-            when(directory.lookup(List.of("alice"))).thenReturn(Map.of());
+            when(directory.findForAccessCheck("alice")).thenReturn(Optional.empty());
 
             assertEquals(List.of("team:support"), executor.currentCreatorTeams(schedule(List.of("team:support"))));
         }
@@ -188,7 +188,7 @@ class ScheduleFireExecutorAuthorityTest {
 
         @Test
         void aDirectoryFailureLeavesTheSnapshotStanding() {
-            when(directory.lookup(List.of("alice"))).thenThrow(new IllegalStateException("db down"));
+            when(directory.findForAccessCheck("alice")).thenThrow(new IllegalStateException("db down"));
 
             assertEquals(List.of("team:support"), executor.currentCreatorTeams(schedule(List.of("team:support"))));
         }

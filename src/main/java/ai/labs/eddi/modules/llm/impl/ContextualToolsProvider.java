@@ -422,7 +422,16 @@ class ContextualToolsProvider implements ToolSourceProvider {
      * {@code listAttachments} offers handing a file on ({@code FileHandOn}).
      */
     void addReadAttachmentToolIfEnabled(List<Object> tools, IConversationMemory memory, LlmConfiguration.Task task) {
-        addReadAttachmentToolIfEnabled(tools, memory, task, task != null ? task.getId() : null);
+        addReadAttachmentToolIfEnabled(tools, memory, task, false);
+    }
+
+    /**
+     * As above; with {@code openableFiles} — the turn is offered
+     * {@code openLibraryDocument} — the tool is there although the conversation has
+     * no file yet, so that a document opened on this turn is read on it.
+     */
+    void addReadAttachmentToolIfEnabled(List<Object> tools, IConversationMemory memory, LlmConfiguration.Task task, boolean openableFiles) {
+        addReadAttachmentToolIfEnabled(tools, memory, task, task != null ? task.getId() : null, openableFiles);
     }
 
     /**
@@ -431,10 +440,11 @@ class ContextualToolsProvider implements ToolSourceProvider {
      * ({@code FileHandOn}).
      */
     void addReadAttachmentToolIfEnabled(List<Object> tools, IConversationMemory memory, String taskId) {
-        addReadAttachmentToolIfEnabled(tools, memory, null, taskId);
+        addReadAttachmentToolIfEnabled(tools, memory, null, taskId, false);
     }
 
-    private void addReadAttachmentToolIfEnabled(List<Object> tools, IConversationMemory memory, LlmConfiguration.Task task, String taskId) {
+    private void addReadAttachmentToolIfEnabled(List<Object> tools, IConversationMemory memory, LlmConfiguration.Task task, String taskId,
+                                                boolean openableFiles) {
         if (attachmentStore == null || attachmentTextExtractor == null) {
             return;
         }
@@ -460,7 +470,7 @@ class ContextualToolsProvider implements ToolSourceProvider {
                         .count();
         // Memory-only scan — no attachment-store round trip on turns without files.
         int earlierTurns = AttachmentContextExtractor.attachmentsFromPreviousTurns(memory).size();
-        if (thisTurn == 0 && earlierTurns == 0) {
+        if (thisTurn == 0 && earlierTurns == 0 && !openableFiles) {
             return;
         }
         String conversationId = memory.getConversationId();

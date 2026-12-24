@@ -287,13 +287,68 @@ public interface IConversationService {
         Consumer<String> toolCallObserver();
     }
 
+    /**
+     * Optional capability of a {@link ConversationResponseHandler}: this turn is
+     * one a running group discussion takes for a member. Only the group engine
+     * hands in such a handler, so the turn's memory
+     * ({@code IConversationMemory#getDiscussionTurnOf()}) can tell it from a turn
+     * somebody else starts in the same conversation: a message, a rerun, a resume.
+     *
+     * @since 6.8.0
+     */
+    interface DiscussionTurn {
+        /** The discussion's id. */
+        String discussionTurnOf();
+
+        /**
+         * Whether the discussion was a standing team's scheduled run when the engine
+         * started the turn. A turn can outlive its run, so this is not asked again.
+         */
+        boolean cadenceTurn();
+    }
+
+    /**
+     * Whether {@code handler}'s turn is taken for a standing team's scheduled run.
+     */
+    static boolean isCadenceTurn(ConversationResponseHandler handler) {
+        return handler instanceof DiscussionTurn turn && turn.cadenceTurn();
+    }
+
+    /**
+     * The discussion {@code handler}'s turn is taken for, or {@code null}.
+     */
+    static String discussionTurnOf(ConversationResponseHandler handler) {
+        return handler instanceof DiscussionTurn turn ? turn.discussionTurnOf() : null;
+    }
+
+    /** A handler of a member's turn in the discussion {@code discussionId}. */
+    abstract class DiscussionTurnHandler implements ConversationResponseHandler, DiscussionTurn {
+        private final String discussionId;
+        private final boolean cadenceTurn;
+
+        protected DiscussionTurnHandler(String discussionId, boolean cadenceTurn) {
+            this.discussionId = discussionId;
+            this.cadenceTurn = cadenceTurn;
+        }
+
+        @Override
+        public final boolean cadenceTurn() {
+            return cadenceTurn;
+        }
+
+        @Override
+        public final String discussionTurnOf() {
+            return discussionId;
+        }
+    }
+
     /** The handler {@code delegate} with a tool-call observer attached. */
     static ConversationResponseHandler observing(Consumer<String> observer, ConversationResponseHandler delegate) {
         return new ObservingHandler(observer, delegate);
     }
 
     /** See {@link #observing}. */
-    final class ObservingHandler implements ConversationResponseHandler, ToolCallObserving {
+    final class ObservingHandler implements ConversationResponseHandler, ToolCallObserving, DiscussionTurn {
         private final Consumer<String> observer;
         private final ConversationResponseHandler delegate;
 
@@ -315,6 +370,16 @@ public interface IConversationService {
         @Override
         public Consumer<String> toolCallObserver() {
             return observer;
+        }
+
+        @Override
+        public String discussionTurnOf() {
+            return IConversationService.discussionTurnOf(delegate);
+        }
+
+        @Override
+        public boolean cadenceTurn() {
+            return IConversationService.isCadenceTurn(delegate);
         }
     }
 
