@@ -554,8 +554,9 @@ each of their conversations, and every node drains its asynchronous writers — 
     document in a document index ([rag.md](rag.md#indexing-and-semantic-search)) go with the document:
     when a file is deleted — by the cascade, with the user's conversations, or by `libraryDocuments` — its
     chunks are deleted from every document index by the file's reference, whatever owner they were written
-    under. A delete an index refuses at that moment is retried in the background a few times and logged as
-    an error if it never succeeds; it does not fail the step that deleted the file. The
+    under. A delete an index refuses at that moment is retried in the background a few times and then
+    logged as an error; the [document job sweeper](scheduling.md#document-job-sweeper) goes on trying as long
+    as a job record of the file exists (erasing the user deletes the records). It does not fail the step that deleted the file. The
     `documentIndexChunks` participant runs after `libraryDocuments` and is the safety net for the personal
     library: in every RAG configuration flagged `documentIndex` it deletes every chunk whose `sourceKey` is
     the user's personal `doclib|<ownerKey>`, whatever a missed delete left there, and returns the

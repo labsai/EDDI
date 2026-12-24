@@ -189,6 +189,12 @@ public class InMemoryDocumentJobStore implements IDocumentJobStore {
         return removeWhere(j -> Objects.equals(j.rootRef(), rootRef));
     }
 
+    /** Every record held here is readable. */
+    @Override
+    public synchronized long deleteReadableByRoot(String rootRef) {
+        return deleteByRoot(rootRef);
+    }
+
     private static boolean ofUser(DocumentJob j, String userId) {
         return userId != null && (userId.equals(j.actingAs().userId()) || userId.equals(j.requestedBy()));
     }

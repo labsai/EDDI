@@ -74,6 +74,12 @@ class PostgresDocumentJobStoreIT extends PostgresTestBase implements DocumentJob
         DocumentJobStoreContract.sweepsPastUnreadableJobs(store, "owner_scope", PostgresDocumentJobStoreIT::writeRaw);
     }
 
+    @Test
+    @DisplayName("the cleanup of a deleted root leaves the jobs this release cannot read")
+    void deletesOnlyReadableJobs() throws Exception {
+        DocumentJobStoreContract.deletesOnlyReadableJobs(store, "owner_scope", PostgresDocumentJobStoreIT::writeRaw);
+    }
+
     private static void writeRaw(String id, String column, String value) throws SQLException {
         try (Connection conn = DATA_SOURCE.getConnection();
                 PreparedStatement ps = conn.prepareStatement("UPDATE document_jobs SET " + column + " = ? WHERE id = ?")) {

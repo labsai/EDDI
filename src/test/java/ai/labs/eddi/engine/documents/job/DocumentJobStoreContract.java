@@ -446,6 +446,33 @@ public interface DocumentJobStoreContract {
     }
 
     /**
+     * The sweep's cleanup of a deleted root that has a job of a later release too;
+     * on a real store.
+     */
+    static void deletesOnlyReadableJobs(IDocumentJobStore store, String scopeColumn, RawWrite raw) throws Exception {
+        String root = fresh("root-");
+        try {
+            DocumentJob ours = store.create(queued(fresh("conv-"), root, "u"));
+            DocumentJob laterScope = store.create(queued(fresh("conv-"), root, "u"));
+            DocumentJob laterState = store.create(queued(fresh("conv-"), root, "u"));
+            DocumentJob elsewhere = store.create(queued(fresh("conv-"), fresh("root-"), "u"));
+            raw.set(laterScope.id(), scopeColumn, "GALAXY");
+            raw.set(laterState.id(), "state", "PAUSED_LATER");
+
+            assertEquals(1L, store.deleteReadableByRoot(root));
+
+            assertTrue(store.read(ours.id()).isEmpty());
+            assertTrue(store.read(elsewhere.id()).isPresent());
+            raw.set(laterScope.id(), scopeColumn, OwnerScope.CONVERSATION.name());
+            raw.set(laterState.id(), "state", State.QUEUED.name());
+            assertEquals(laterScope, store.read(laterScope.id()).orElseThrow(), "as it was, for the release that wrote it");
+            assertEquals(laterState, store.read(laterState.id()).orElseThrow());
+        } finally {
+            store.deleteByRoot(root);
+        }
+    }
+
+    /**
      * A sweep over a queued and a stale running job with a scope this release does
      * not know, on a real store: neither changes, and the pass goes on.
      */

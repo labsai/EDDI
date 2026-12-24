@@ -38,11 +38,13 @@ import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -162,6 +164,55 @@ class DocumentIndexLifecycleListenerTest {
             listener.onRootDeleted(new AttachmentRootDeleted(ROOT, OwnerScope.USER, "tenant-x", "user-1"));
 
             verify(ingestion).deleteByDocumentId(INDEX_A, a, ROOT);
+        }
+
+        @Test
+        @DisplayName("a deleted root's job records go only once every index confirmed the delete")
+        void recordsGoLast() {
+            RagConfiguration a = config();
+            when(directory.cached()).thenReturn(List.of(new Index(INDEX_A, a)));
+            when(ingestion.deleteByDocumentId(INDEX_A, a, ROOT)).thenReturn(DeleteOutcome.BUSY, DeleteOutcome.DELETED);
+            List<Runnable> waiting = new ArrayList<>();
+            var stoppable = new DocumentIndexLifecycleListener(directory, ingestion, jobs, indexing, waiting::add, Duration.ZERO);
+
+            stoppable.onRootDeleted(new AttachmentRootDeleted(ROOT, OwnerScope.CONVERSATION, CONV, "user-1"));
+            verify(jobs, never()).deleteByRoot(any());
+            assertEquals(1, waiting.size(), "the retry a stopping node loses");
+
+            waiting.getFirst().run();
+            verify(jobs).deleteByRoot(ROOT);
+        }
+
+        @Test
+        @DisplayName("the sweep's cleanup keeps the job records while an index is busy or unreachable, or the jobs cannot be read")
+        void sweepKeepsTheRecords() {
+            RagConfiguration a = config();
+            when(directory.cached()).thenReturn(List.of(new Index(INDEX_A, a)));
+            when(ingestion.deleteByDocumentId(INDEX_A, a, ROOT)).thenReturn(DeleteOutcome.BUSY).thenThrow(new IllegalStateException("down"))
+                    .thenReturn(DeleteOutcome.DELETED);
+
+            assertFalse(listener.removeDeletedRoot(ROOT));
+            assertFalse(listener.removeDeletedRoot(ROOT));
+            when(jobs.findByRootWithout(eq(ROOT), any(), anyInt())).thenThrow(new IllegalStateException("store down")).thenReturn(List.of());
+            assertFalse(listener.removeDeletedRoot(ROOT), "an index only its jobs name would be missed");
+            verify(jobs, never()).deleteReadableByRoot(any());
+
+            assertTrue(listener.removeDeletedRoot(ROOT));
+            verify(jobs).deleteReadableByRoot(ROOT);
+            verify(jobs, never()).deleteByRoot(any());
+        }
+
+        @Test
+        @DisplayName("a retry still cleans the index a job named after the job's record was erased with its user")
+        void namedIndexSurvivesAnErasure() {
+            RagConfiguration b = config();
+            when(directory.read(INDEX_B)).thenReturn(new Index(INDEX_B, b));
+            when(jobs.findByRootWithout(eq(ROOT), any(), anyInt())).thenReturn(List.of(indexJob(INDEX_B, CONV))).thenReturn(List.of());
+            when(ingestion.deleteByDocumentId(INDEX_B, b, ROOT)).thenReturn(DeleteOutcome.BUSY, DeleteOutcome.DELETED);
+
+            listener.onRootDeleted(new AttachmentRootDeleted(ROOT, OwnerScope.CONVERSATION, CONV, "user-1"));
+
+            verify(ingestion, times(2)).deleteByDocumentId(INDEX_B, b, ROOT);
         }
 
         @Test

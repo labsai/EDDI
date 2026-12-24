@@ -180,6 +180,13 @@ public interface IDocumentJobStore {
     long deleteByRoot(String rootRef);
 
     /**
+     * As {@link #deleteByRoot}, but leaves the jobs this release cannot read (see
+     * {@link JobPage}): the sweep's cleanup of a root found gone, which must not
+     * take what a later release needs for its own.
+     */
+    long deleteReadableByRoot(String rootRef);
+
+    /**
      * Cancels every {@code QUEUED} or {@code RUNNING} job a user acts as or
      * requested; returns how many.
      */

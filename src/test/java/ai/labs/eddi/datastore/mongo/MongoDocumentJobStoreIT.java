@@ -64,6 +64,12 @@ class MongoDocumentJobStoreIT extends MongoTestBase implements DocumentJobStoreC
         DocumentJobStoreContract.sweepsPastUnreadableJobs(store, "ownerScope", MongoDocumentJobStoreIT::writeRaw);
     }
 
+    @Test
+    @DisplayName("the cleanup of a deleted root leaves the jobs this release cannot read")
+    void deletesOnlyReadableJobs() throws Exception {
+        DocumentJobStoreContract.deletesOnlyReadableJobs(store, "ownerScope", MongoDocumentJobStoreIT::writeRaw);
+    }
+
     private static void writeRaw(String id, String field, String value) {
         assertEquals(1, getDatabase().getCollection(MongoDocumentJobStore.COLLECTION).updateOne(Filters.eq("_id", id), Updates.set(field, value))
                 .getModifiedCount());

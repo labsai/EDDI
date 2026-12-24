@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.documents.job;
 
+import ai.labs.eddi.configs.rag.model.RagConfiguration;
 import ai.labs.eddi.datastore.mongo.MongoDocumentJobStore;
 import ai.labs.eddi.datastore.mongo.MongoTestBase;
 import ai.labs.eddi.datastore.postgres.PostgresDocumentJobStore;
@@ -15,7 +16,13 @@ import ai.labs.eddi.engine.documents.job.DocumentJob.ActingAs;
 import ai.labs.eddi.engine.documents.job.DocumentJob.Progress;
 import ai.labs.eddi.engine.documents.job.DocumentJob.Stage;
 import ai.labs.eddi.engine.documents.job.DocumentJob.State;
+import ai.labs.eddi.engine.documents.index.DocumentIndexDirectory;
+import ai.labs.eddi.engine.documents.index.DocumentIndexDirectory.Index;
+import ai.labs.eddi.engine.documents.index.DocumentIndexLifecycleListener;
+import ai.labs.eddi.engine.documents.index.DocumentIndexing;
 import ai.labs.eddi.engine.gdpr.GdprComplianceService;
+import ai.labs.eddi.modules.rag.RagIngestionService;
+import ai.labs.eddi.modules.rag.RagIngestionService.DeleteOutcome;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.DisplayName;
@@ -24,6 +31,7 @@ import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -103,7 +111,7 @@ class DocumentJobErasureIT extends MongoTestBase {
 
     @ParameterizedTest(name = "{0}")
     @MethodSource("stores")
-    @DisplayName("deleting a root removes its jobs, running ones included")
+    @DisplayName("deleting a root removes its jobs, running ones included, once its index chunks are gone")
     void rootDeletionRemovesJobs(String name, Supplier<IDocumentJobStore> factory) {
         IDocumentJobStore store = factory.get();
         String root = fresh("root-");
@@ -111,7 +119,23 @@ class DocumentJobErasureIT extends MongoTestBase {
         DocumentJob claimed = store.claim(running.id(), "node-a/boot", Instant.now()).orElseThrow();
         queued(store, root, new ActingAs(fresh("user-"), List.of(), null), null);
 
-        new DocumentJobLifecycleListener(store).onRootDeleted(new AttachmentRootDeleted(root, OwnerScope.CONVERSATION, running.ownerKey(), null));
+        Index index = new Index("65f0aa11bb22cc33dd44ee77", new RagConfiguration());
+        DocumentIndexDirectory directory = mock(DocumentIndexDirectory.class);
+        when(directory.cached()).thenReturn(List.of(index));
+        RagIngestionService ingestion = mock(RagIngestionService.class);
+        when(ingestion.deleteByDocumentId(index.id(), index.config(), root)).thenReturn(DeleteOutcome.BUSY);
+        // Retries are dropped, as when the node stops.
+        DocumentIndexLifecycleListener chunks = new DocumentIndexLifecycleListener(directory, ingestion, store, mock(DocumentIndexing.class),
+                retry -> {
+                }, Duration.ZERO);
+
+        AttachmentRootDeleted event = new AttachmentRootDeleted(root, OwnerScope.CONVERSATION, running.ownerKey(), null);
+        new DocumentJobLifecycleListener(store).onRootDeleted(event);
+        chunks.onRootDeleted(event);
+        assertEquals(List.of(State.CANCELLED, State.CANCELLED), store.findByRoot(root, 10).stream().map(DocumentJob::state).toList(), name);
+
+        when(ingestion.deleteByDocumentId(index.id(), index.config(), root)).thenReturn(DeleteOutcome.DELETED);
+        assertTrue(chunks.removeDeletedRoot(root), "the sweep");
         assertTrue(store.findByRoot(root, 10).isEmpty(), name);
         assertFalse(store.heartbeat(running.id(), "node-a/boot", claimed.claims(), Progress.NONE, Instant.now()));
     }

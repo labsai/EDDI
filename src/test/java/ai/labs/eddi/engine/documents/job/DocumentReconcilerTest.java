@@ -7,16 +7,18 @@ package ai.labs.eddi.engine.documents.job;
 import ai.labs.eddi.configs.properties.IUserMemoryStore;
 import ai.labs.eddi.configs.properties.model.UserMemoryEntry;
 import ai.labs.eddi.engine.attachments.AttachmentOwnerChanged;
-import ai.labs.eddi.engine.attachments.AttachmentRootDeleted;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
 import ai.labs.eddi.engine.attachments.IAttachmentStore.OwnerRef;
 import ai.labs.eddi.engine.attachments.LibraryEntry;
 import ai.labs.eddi.engine.attachments.OwnerScope;
 import ai.labs.eddi.engine.documents.job.DocumentJob.ActingAs;
+import ai.labs.eddi.engine.documents.job.DocumentJob.Progress;
 import ai.labs.eddi.engine.documents.job.DocumentJob.Stage;
+import ai.labs.eddi.engine.documents.job.DocumentJob.State;
 import ai.labs.eddi.engine.documents.job.IDocumentJobStore.JobPage;
 import ai.labs.eddi.engine.documents.library.DocumentCardWriter;
 import ai.labs.eddi.engine.documents.library.LibraryIdentity;
+import ai.labs.eddi.engine.security.TurnOrigin;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -31,6 +33,7 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -51,7 +54,8 @@ class DocumentReconcilerTest {
     private static final Instant WRITTEN = Instant.parse("2026-12-20T10:00:00Z");
 
     private final Map<String, OwnerRef> owners = new HashMap<>();
-    private final List<AttachmentRootDeleted> deleted = new ArrayList<>();
+    private final List<String> deleted = new ArrayList<>();
+    private boolean indexBusy;
     private final List<AttachmentOwnerChanged> chunksRemoved = new ArrayList<>();
     private final AtomicLong clock = new AtomicLong();
     private long chunkDeleteTime;
@@ -68,9 +72,13 @@ class DocumentReconcilerTest {
         when(attachments.currentOwners(any())).thenAnswer(call -> new HashMap<>(owners));
         memories = mock(IUserMemoryStore.class);
         when(memories.deleteEntryIfUnchanged(anyString(), any())).thenReturn(true);
-        reconciler = new DocumentReconciler(jobs, instance(attachments), instance(memories), event -> {
-            deleted.add(event);
-            jobs.deleteByRoot(event.rootRef());
+        reconciler = new DocumentReconciler(jobs, instance(attachments), instance(memories), root -> {
+            deleted.add(root);
+            if (indexBusy) {
+                return false;
+            }
+            jobs.deleteReadableByRoot(root);
+            return true;
         }, event -> {
             if (event.rootRef().equals(failingRoot)) {
                 throw new IllegalStateException("index unreachable");
@@ -141,14 +149,32 @@ class DocumentReconcilerTest {
     }
 
     @Test
-    @DisplayName("a root that is gone is announced as deleted again, once")
+    @DisplayName("a root that is gone is cleaned up, once per pass")
     void lostDeletion() {
         job("conv-1", "root-1", "a");
         job("conv-1", "root-1", "b");
 
         assertEquals(1, reconciler.reconcile());
 
-        assertEquals(List.of(new AttachmentRootDeleted("root-1", OwnerScope.CONVERSATION, "conv-1", null)), deleted);
+        assertEquals(List.of("root-1"), deleted);
+        assertTrue(jobs.findByRoot("root-1", 10).isEmpty());
+    }
+
+    @Test
+    @DisplayName("a gone root whose chunks could not be removed keeps its jobs, cancelled, and the next pass finds it again")
+    void unfinishedDeletionIsFoundAgain() {
+        DocumentJob running = job("conv-1", "root-1", "a");
+        DocumentJob claimed = jobs.claim(running.id(), "node", WRITTEN).orElseThrow();
+        indexBusy = true;
+
+        assertEquals(0, reconciler.reconcile(), "nothing is put right yet");
+
+        assertEquals(State.CANCELLED, jobs.read(running.id()).orElseThrow().state());
+        assertFalse(jobs.heartbeat(running.id(), "node", claimed.claims(), Progress.NONE, WRITTEN), "its runner stops");
+
+        indexBusy = false;
+        assertEquals(1, reconciler.reconcile());
+        assertEquals(List.of("root-1", "root-1"), deleted);
         assertTrue(jobs.findByRoot("root-1", 10).isEmpty());
     }
 
@@ -191,6 +217,19 @@ class DocumentReconcilerTest {
 
         verify(memories).deleteEntryIfUnchanged("m1", WRITTEN);
         verify(memories).deleteEntryIfUnchanged("m3", WRITTEN);
+        verify(memories, never()).deleteEntryIfUnchanged(eq("m2"), any());
+    }
+
+    @Test
+    @DisplayName("a card with a mail's taint outlives a removal, which can be undone, but not its document")
+    void taintedCardOfARemovedDocument() throws Exception {
+        when(memories.pageOfDocumentCards(isNull(), anyInt()))
+                .thenReturn(List.of(card("m1", "gone").withOrigin(TurnOrigin.EMAIL), card("m2", "removed").withOrigin(TurnOrigin.EMAIL)));
+        when(attachments.pageOfLibrary(eq(LIBRARY), isNull(), anyInt())).thenReturn(List.of(entry("removed", WRITTEN)));
+
+        assertEquals(1, reconciler.reconcile());
+
+        verify(memories).deleteEntryIfUnchanged("m1", WRITTEN);
         verify(memories, never()).deleteEntryIfUnchanged(eq("m2"), any());
     }
 
@@ -262,7 +301,7 @@ class DocumentReconcilerTest {
     void unreadablePage() {
         IDocumentJobStore store = mock(IDocumentJobStore.class);
         when(store.page(any(), anyInt())).thenReturn(new JobPage(List.of(), "job-100"));
-        var over = new DocumentReconciler(store, instance(attachments), instance(memories), deleted::add, chunksRemoved::add, clock::get);
+        var over = new DocumentReconciler(store, instance(attachments), instance(memories), root -> false, chunksRemoved::add, clock::get);
 
         over.reconcile();
         over.reconcile();

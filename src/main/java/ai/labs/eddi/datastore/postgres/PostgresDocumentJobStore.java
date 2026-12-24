@@ -123,6 +123,10 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
     private static final String KNOWN_SCOPE = Stream.of(OwnerScope.values()).map(scope -> "'" + scope.name() + "'")
             .collect(Collectors.joining(", ", "owner_scope IN ('', ", ")"));
 
+    /** The jobs of a state this release knows. */
+    private static final String KNOWN_STATE = Stream.of(State.values()).map(state -> "'" + state.name() + "'")
+            .collect(Collectors.joining(", ", "state IN (", ")"));
+
     private static final String COLUMNS = "id, owner_scope, owner_key, root_ref, stages, config_hash, state, acting_user_id, acting_teams, "
             + "acting_tenant_id, requested_by, claimed_by, heartbeat_at, attempts, windows_done, failed_windows, pages_done, pages_total, "
             + "cost_usd, reason, created_at, updated_at, claims";
@@ -371,6 +375,11 @@ public class PostgresDocumentJobStore implements IDocumentJobStore {
     @Override
     public long deleteByRoot(String rootRef) {
         return update("DELETE FROM document_jobs WHERE root_ref = ?", rootRef);
+    }
+
+    @Override
+    public long deleteReadableByRoot(String rootRef) {
+        return update("DELETE FROM document_jobs WHERE root_ref = ? AND " + KNOWN_SCOPE + " AND " + KNOWN_STATE, rootRef);
     }
 
     @Override

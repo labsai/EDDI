@@ -124,6 +124,8 @@ public class MongoDocumentJobStore implements IDocumentJobStore {
      */
     private static final Bson KNOWN_SCOPE = in(F_OWNER_SCOPE,
             Stream.concat(Stream.of(OwnerScope.values()).map(OwnerScope::name), Stream.of("", null)).toList());
+    /** The jobs of a state this release knows. */
+    private static final Bson KNOWN_STATE = in(F_STATE, DocumentJob.names(State.values()));
     private static final List<String> REOPENABLE = DocumentJob.names(State.FAILED, State.CANCELLED);
 
     private final MongoCollection<Document> jobs;
@@ -304,8 +306,17 @@ public class MongoDocumentJobStore implements IDocumentJobStore {
 
     @Override
     public long deleteByRoot(String rootRef) {
+        return deleteOfRoot(eq(F_ROOT, rootRef));
+    }
+
+    @Override
+    public long deleteReadableByRoot(String rootRef) {
+        return deleteOfRoot(and(eq(F_ROOT, rootRef), KNOWN_SCOPE, KNOWN_STATE));
+    }
+
+    private long deleteOfRoot(Bson filter) {
         try {
-            return jobs.deleteMany(eq(F_ROOT, rootRef)).getDeletedCount();
+            return jobs.deleteMany(filter).getDeletedCount();
         } catch (MongoException e) {
             throw new DocumentJobStoreException("Could not delete the document jobs of a root", e);
         }

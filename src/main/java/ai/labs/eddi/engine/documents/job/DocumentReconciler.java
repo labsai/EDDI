@@ -17,7 +17,6 @@ import ai.labs.eddi.engine.documents.job.IDocumentJobStore.JobPage;
 import ai.labs.eddi.engine.documents.library.DocumentCardWriter;
 import ai.labs.eddi.engine.documents.library.LibraryIdentity;
 import jakarta.enterprise.context.ApplicationScoped;
-import jakarta.enterprise.event.Event;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -30,6 +29,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.LongSupplier;
+import java.util.function.Predicate;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
@@ -47,13 +47,18 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * job is started after {@link #JOBS_BUDGET}; the next pass goes on behind the
  * last one handled. The position is this node's own, in memory.
  * <ul>
- * <li>A job whose root is gone: the deletion is announced again, so its jobs
- * and index chunks go.</li>
+ * <li>A job whose root is gone: the root's index chunks are removed and, only
+ * once every index confirmed that, its job records
+ * ({@link DocumentIndexLifecycleListener#removeDeletedRoot}). Until then the
+ * job is cancelled and its record stays, so that the next pass over it tries
+ * again.</li>
  * <li>A job under another owner than its root's: its index chunks are removed
  * as after any move, and the job is moved, unless its owner changed since it
  * was read.</li>
  * <li>A card whose document is not in its user's library, or is removed there:
- * the card is deleted, unless it was written since it was read.</li>
+ * the card is deleted, unless it was written since it was read. The card of a
+ * removed document that carries a mail's taint stays: nothing else records the
+ * taint, and the document can still be restored.</li>
  * </ul>
  * A record is always read <b>before</b> its document, and the document from the
  * primary, so a record written for a new document is never taken for a stale
@@ -76,7 +81,7 @@ public class DocumentReconciler {
     private final IDocumentJobStore jobs;
     private final Instance<IAttachmentStore> attachments;
     private final Instance<IUserMemoryStore> memories;
-    private final Consumer<AttachmentRootDeleted> rootDeleted;
+    private final Predicate<String> removeDeletedRoot;
     private final Consumer<AttachmentOwnerChanged> chunksOfMovedRoot;
     private final LongSupplier nanoTime;
 
@@ -85,20 +90,20 @@ public class DocumentReconciler {
 
     @Inject
     public DocumentReconciler(IDocumentJobStore jobs, Instance<IAttachmentStore> attachments, Instance<IUserMemoryStore> memories,
-            Event<AttachmentRootDeleted> rootDeleted, DocumentIndexLifecycleListener index) {
-        // Not the owner-change event: its job observer moves the jobs whatever owner
-        // they have by then.
-        this(jobs, attachments, memories, rootDeleted::fire, index::onOwnerChanged, System::nanoTime);
+            DocumentIndexLifecycleListener index) {
+        // Not the events: their job observers act on every job of the root, readable or
+        // not, whatever owner it has by then.
+        this(jobs, attachments, memories, index::removeDeletedRoot, index::onOwnerChanged, System::nanoTime);
     }
 
     /** Explicit collaborators (tests). */
     DocumentReconciler(IDocumentJobStore jobs, Instance<IAttachmentStore> attachments, Instance<IUserMemoryStore> memories,
-            Consumer<AttachmentRootDeleted> rootDeleted, Consumer<AttachmentOwnerChanged> chunksOfMovedRoot,
+            Predicate<String> removeDeletedRoot, Consumer<AttachmentOwnerChanged> chunksOfMovedRoot,
             LongSupplier nanoTime) {
         this.jobs = jobs;
         this.attachments = attachments;
         this.memories = memories;
-        this.rootDeleted = rootDeleted;
+        this.removeDeletedRoot = removeDeletedRoot;
         this.chunksOfMovedRoot = chunksOfMovedRoot;
         this.nanoTime = nanoTime;
     }
@@ -161,16 +166,17 @@ public class DocumentReconciler {
 
     /**
      * @param done
-     *            the roots this pass already announced
+     *            the roots this pass already handled
      */
     private boolean repair(DocumentJob job, OwnerRef owner, Set<String> done) {
         String root = job.rootRef();
         if (owner == null) {
-            if (!done.add(root)) {
+            // A running one stops at its next heartbeat and lets go of the index.
+            jobs.cancel(job.id(), DocumentJob.REASON_ROOT_DELETED);
+            if (!done.add(root) || !removeDeletedRoot.test(root)) {
                 return false;
             }
-            LOGGER.infof("The document of job %s is gone; removing its jobs", sanitize(job.id()));
-            rootDeleted.accept(new AttachmentRootDeleted(root, job.ownerScope(), job.ownerKey(), null));
+            LOGGER.infof("The document of job %s was gone; its index chunks and jobs were removed", sanitize(job.id()));
             return true;
         }
         if (owner.scope() == null || owner.ownerKey() == null || owner.ownerKey().equals(job.ownerKey())) {
@@ -185,31 +191,32 @@ public class DocumentReconciler {
     private int reconcileCards(IAttachmentStore store, IUserMemoryStore memory) throws Exception {
         List<UserMemoryEntry> page = memory.pageOfDocumentCards(lastCard, CARDS_PER_PASS);
         lastCard = page.size() < CARDS_PER_PASS ? null : page.getLast().id();
-        Map<String, Set<String>> keysOfUser = new HashMap<>();
+        Map<String, Map<String, Boolean>> documentsOfUser = new HashMap<>();
         int removed = 0;
         for (UserMemoryEntry card : page) {
             String ownerKey = LibraryIdentity.ownerKeyOf(card.userId());
             if (ownerKey == null || !UserMemoryWriteRules.isDocumentCardKey(card.key())) {
                 continue;
             }
-            if (!keysOfUser.computeIfAbsent(card.userId(), user -> cardKeys(store, ownerKey)).contains(card.key())
-                    && memory.deleteEntryIfUnchanged(card.id(), card.updatedAt())) {
+            Boolean documentRemoved = documentsOfUser.computeIfAbsent(card.userId(), user -> removedByCardKey(store, ownerKey)).get(card.key());
+            boolean stale = documentRemoved == null || (documentRemoved && !card.isTainted());
+            if (stale && memory.deleteEntryIfUnchanged(card.id(), card.updatedAt())) {
                 removed++;
             }
         }
         return removed;
     }
 
-    /** The keys of the cards a library's documents have. */
-    private static Set<String> cardKeys(IAttachmentStore store, String ownerKey) {
-        Set<String> keys = new HashSet<>();
+    /** The card keys of a library's documents, and whether each is removed. */
+    private static Map<String, Boolean> removedByCardKey(IAttachmentStore store, String ownerKey) {
+        Map<String, Boolean> keys = new HashMap<>();
         String last = null;
         while (true) {
             List<LibraryEntry> page = store.pageOfLibrary(ownerKey, last, LIBRARY_PAGE);
             if (page.isEmpty()) {
                 return keys;
             }
-            page.stream().filter(entry -> !entry.removed()).forEach(entry -> keys.add(DocumentCardWriter.cardKey(ownerKey, entry.storageRef())));
+            page.forEach(entry -> keys.put(DocumentCardWriter.cardKey(ownerKey, entry.storageRef()), entry.removed()));
             last = page.getLast().storageRef();
         }
     }

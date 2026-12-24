@@ -12,8 +12,18 @@ cards with their documents, read from the primary, and repairs what differs. Eve
 to the record as it was read, a failed read changes nothing, and passes on two nodes may overlap.
 Because a repair can wait for index deletes, a pass starts no further job after 30 seconds and the next
 one goes on from there. A job record with an owner scope or state this release does not know, as after a
-rollback, is passed over by the whole sweep: it is not started, requeued or failed, and no longer stops
-the sweep. It still counts towards the job limits of its user and the deployment.
+rollback, is passed over by the whole sweep: it is not started, requeued, failed or deleted with a readable
+job of the same document, and no longer stops the sweep. It still counts towards the job limits of its user and the deployment.
+
+**The job records of a deleted document go last** (#1739). They were deleted at once, although an index that
+was busy or unreachable had only been scheduled for a retry in memory. A node stopping then lost the only
+record that a cleanup was owed, and the document's chunks stayed in the index. Now the jobs are cancelled at
+once and their records deleted only when every index confirmed the delete, for a deletion as it happens and
+for the sweep, which tries again on each pass until then.
+
+**A memory card keeps its mail taint through a removal** (#1739). The sweep deletes the card of a removed
+document, except one written from a mail-started conversation: it is the only record of the taint, and a
+document restored meanwhile would have got an untainted card. It goes when the document is deleted.
 
 **The library export pages by storage reference** (#1739). It paged by last access, so opening a document
 during an export could skip one and repeat another. An export cut off at 1,000 documents therefore holds
@@ -27,7 +37,8 @@ print or take a number use it: `readAttachment`, the document tools, handing fil
 or team, and saving to a library. A number whose file is gone or withheld is refused and never given to
 another file. The numbering is kept on the conversation step, as digests without storage references, and
 is left out of every conversation read and approval view. Existing conversations are numbered at the first
-use.
+use. Two turns that ran at once on nodes cut off from each other can have given one number to two files; once
+both are stored, that number is refused and both files get new ones.
 
 **The document bridge's prompts and default transcription model are configurable** (#1741).
 `documents.bridge.images.instructions` and `.request` replace the built-in image prompts, and are part of
@@ -42,12 +53,17 @@ and already stored configurations are not refused; the problem is logged.
 ### Design decisions
 
 - The repair runs in the existing sweeper, under its schedule claim, rather than in a job of its own.
+- The index listener deletes the job records of a deleted document, because it alone knows when the chunks are
+  gone; the job listener only cancels. Erasing a user still deletes the user's records at once, so a chunk
+  delete still owed then is retried in memory only.
 - The structure cache is not reconciled: it is per node, expires after 30 minutes, and each read checks
   access against the store.
 - The other two points of #1741 and the A2A peer marker of #1739 were already fixed.
 
 **Files:** [`DocumentReconciler.java`](../../src/main/java/ai/labs/eddi/engine/documents/job/DocumentReconciler.java),
 [`DocumentJobSweeper.java`](../../src/main/java/ai/labs/eddi/engine/documents/job/DocumentJobSweeper.java),
+[`DocumentIndexLifecycleListener.java`](../../src/main/java/ai/labs/eddi/engine/documents/index/DocumentIndexLifecycleListener.java),
+[`DocumentJobLifecycleListener.java`](../../src/main/java/ai/labs/eddi/engine/documents/job/DocumentJobLifecycleListener.java),
 [`IAttachmentStore.java`](../../src/main/java/ai/labs/eddi/engine/attachments/IAttachmentStore.java),
 [`IDocumentJobStore.java`](../../src/main/java/ai/labs/eddi/engine/documents/job/IDocumentJobStore.java),
 [`AttachmentListings.java`](../../src/main/java/ai/labs/eddi/engine/memory/AttachmentListings.java),

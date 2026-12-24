@@ -30,6 +30,8 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.Executor;
+import java.util.function.BooleanSupplier;
+import java.util.function.ToLongFunction;
 
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 
@@ -42,10 +44,11 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * <ul>
  * <li>{@link AttachmentRootDeleted}: the root's chunks are deleted from every
  * document index — every configuration listed as one
- * ({@link DocumentIndexDirectory#cached()}) and every index the root's own
- * index jobs name. The observer runs before
- * {@code DocumentJobLifecycleListener} deletes those jobs
- * ({@link Priority}).</li>
+ * ({@link DocumentIndexDirectory#cached()}) and every index the root's own jobs
+ * name. Only when every one confirmed the delete are the root's job records
+ * deleted: until then they say that a cleanup is owed, so that one a stopped
+ * node or an unreachable index left undone is found and finished by the
+ * document job sweep ({@link #removeDeletedRoot}).</li>
  * <li>{@link AttachmentOwnerChanged}: the root's chunks are deleted the same
  * way, and every index the root was indexed in is asked for again for the new
  * owner — re-keying by re-indexing, which is correct for every vector store.
@@ -61,7 +64,8 @@ import static ai.labs.eddi.utils.LogSanitizer.sanitize;
  * Observers must not throw. A delete that could not be made — the root's lease
  * held past the wait, typically by an index job that stops at its next
  * heartbeat, or an index that could not be listed, read or reached — is retried
- * in the background, a few times.
+ * in the background, a few times; after that, only a deleted root's is tried
+ * again, by the sweep.
  *
  * @since 6.8.0
  */
@@ -76,7 +80,10 @@ public class DocumentIndexLifecycleListener {
     /** The wait before each retry. */
     static final Duration RETRY_DELAY = Duration.ofSeconds(30);
 
-    /** The most jobs of a root read for the indexes it was indexed in. */
+    /**
+     * The most jobs of a moved root read for the indexes it was indexed in. A
+     * deleted root's are read whole, because their records go afterwards.
+     */
     static final int MAX_JOBS = 50;
 
     private final DocumentIndexDirectory directory;
@@ -109,10 +116,53 @@ public class DocumentIndexLifecycleListener {
         if (event == null || event.rootRef() == null) {
             return;
         }
+        String rootRef = event.rootRef();
+        Set<String> named = new LinkedHashSet<>();
+        Set<String> done = new HashSet<>();
+        BooleanSupplier pass = () -> removeRoot(rootRef, named, done, jobs::deleteByRoot);
+        if (!pass.getAsBoolean()) {
+            retry(rootRef, pass, 1, "the document job sweep tries again");
+        }
+    }
+
+    /**
+     * Removes what a deleted root left behind, for the sweep that found it gone:
+     * its chunks in every document index and then its job records, except those
+     * this release cannot read. Tried once; never throws.
+     *
+     * @return whether all of it is gone; when not, the job records stay, for the
+     *         next sweep
+     */
+    public boolean removeDeletedRoot(String rootRef) {
+        return removeRoot(rootRef, new LinkedHashSet<>(), new HashSet<>(), jobs::deleteReadableByRoot);
+    }
+
+    /**
+     * One attempt at a deleted root's chunks and, once they are gone, its job
+     * records.
+     *
+     * @param named
+     *            the indexes its jobs named so far; kept across attempts, because
+     *            an erasure of the user may delete the records in between
+     */
+    private boolean removeRoot(String rootRef, Set<String> named, Set<String> done, ToLongFunction<String> deleteRecords) {
         try {
-            deleteEverywhere(event.rootRef(), indexJobs(event.rootRef()));
+            boolean read = true;
+            try {
+                jobs.findByRootWithout(rootRef, Set.of(Stage.SUMMARY), Integer.MAX_VALUE).stream()
+                        .flatMap(job -> DocumentIndexJobs.indexOf(job.configHash()).stream()).map(Reference::id).forEach(named::add);
+            } catch (RuntimeException e) {
+                read = false;
+                LOGGER.warnf("The jobs of deleted root %s could not be read: %s", sanitize(rootRef), sanitize(e.getMessage()));
+            }
+            if (!deletePass(rootRef, named, done) || !read) {
+                return false;
+            }
+            deleteRecords.applyAsLong(rootRef);
+            return true;
         } catch (RuntimeException e) {
-            LOGGER.warnf("Could not remove the index chunks of a deleted root %s: %s", sanitize(event.rootRef()), sanitize(e.getMessage()));
+            LOGGER.warnf("Could not remove the index chunks and jobs of deleted root %s: %s", sanitize(rootRef), sanitize(e.getMessage()));
+            return false;
         }
     }
 
@@ -161,9 +211,9 @@ public class DocumentIndexLifecycleListener {
     }
 
     /**
-     * Deletes the root's chunks in every document index. What could not be deleted
-     * now — a busy index, a failing store, indexes that could not be listed or read
-     * — is tried again in the background.
+     * Deletes a moved root's chunks in every document index. What could not be
+     * deleted now — a busy index, a failing store, indexes that could not be listed
+     * or read — is tried again in the background.
      */
     void deleteEverywhere(String rootRef, List<DocumentJob> indexJobs) {
         Set<String> named = new LinkedHashSet<>();
@@ -171,8 +221,9 @@ public class DocumentIndexLifecycleListener {
             DocumentIndexJobs.indexOf(job.configHash()).map(Reference::id).ifPresent(named::add);
         }
         Set<String> done = new HashSet<>();
-        if (!deletePass(rootRef, named, done)) {
-            retry(rootRef, named, done, 1);
+        BooleanSupplier pass = () -> deletePass(rootRef, named, done);
+        if (!pass.getAsBoolean()) {
+            retry(rootRef, pass, 1, "what is left stays in the index, where no search for the root as it is now can return it");
         }
     }
 
@@ -234,10 +285,10 @@ public class DocumentIndexLifecycleListener {
         }
     }
 
-    private void retry(String rootRef, Set<String> named, Set<String> done, int attempt) {
+    private void retry(String rootRef, BooleanSupplier pass, int attempt, String afterTheLast) {
         if (attempt > RETRIES) {
-            LOGGER.errorf("The chunks of root %s could not be deleted from every document index after %d retries; what is left stays in the "
-                    + "index, where no search for the root as it is now can return it", sanitize(rootRef), RETRIES);
+            LOGGER.errorf("The chunks of root %s could not be deleted from every document index after %d retries; %s", sanitize(rootRef), RETRIES,
+                    afterTheLast);
             return;
         }
         try {
@@ -248,8 +299,8 @@ public class DocumentIndexLifecycleListener {
                     Thread.currentThread().interrupt();
                     return;
                 }
-                if (!deletePass(rootRef, named, done)) {
-                    retry(rootRef, named, done, attempt + 1);
+                if (!pass.getAsBoolean()) {
+                    retry(rootRef, pass, attempt + 1, afterTheLast);
                 }
             });
         } catch (RuntimeException e) {

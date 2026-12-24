@@ -883,15 +883,20 @@ Each fire, on whichever node holds the schedule's claim:
    and the runner stops.
 4. **Reconciles.** The next 100 job records and the next 25 document memory cards are compared with their
    documents, and the walk starts over after the last (each node keeps its own position, in memory). A
-   job whose document is gone is removed, with the document's index chunks; a job still under an earlier
-   owner is moved to the document's current one; a card whose document is no longer in the user's library
-   is deleted. The document is read from the primary, a failed read changes nothing, and a record that
+   job whose document is gone is cancelled, the document's chunks are deleted from every document index,
+   and only when every index confirmed that are its job records deleted: with an index busy or
+   unreachable the records stay, and the next pass over them tries again. A job still under an earlier
+   owner is moved to the document's current one. A card whose document is no longer in the user's library
+   is deleted, and so is the card of a removed document that can still be restored, unless the card carries
+   the taint of a [mail-started conversation](email-integration.md#a-mail-cannot-change-its-own-rules):
+   that one stays until the document is deleted, because nothing else records the taint. The document is read from the primary, a failed read changes nothing, and a record that
    changed since it was read is left alone. After 30 seconds no further job is started, and the next pass
    goes on behind the last one handled. A failure here is logged and does not fail the pass.
 
 A job record with an owner scope or state this release does not know (written by a later one) is passed
-over by the whole sweep: it is not started, requeued or failed, and the sweep goes on with the others. It
-still counts towards the limits below. One left running by a node that died therefore uses up its user's
+over by the whole sweep: it is not started, requeued or failed, step 4 does not delete it with the readable
+jobs of the same document, and the sweep goes on with the others. (Deleting the document itself, or erasing
+the user, deletes such a record too.) It still counts towards the limits below. One left running by a node that died therefore uses up its user's
 `.max-concurrent-per-user` (1), and that user's other jobs wait until the later release runs again or the
 job is cancelled or deleted.
 
@@ -899,7 +904,7 @@ A request is idempotent on `(owner, document, stages, configuration hash)`: aski
 same job, and a `FAILED` or `CANCELLED` one is queued again. Two users with the same file never share
 a job. A request is refused, with the limit named, beyond `.max-queued-per-user` (3) or `.max-queued`
 (50) waiting jobs; the document stays readable page by page. When a document moves to a library, its
-jobs move with it; when it is deleted, its jobs are deleted. Both follow the change at once; when the node
+jobs move with it; when it is deleted, its jobs are cancelled at once and deleted as soon as its index chunks are gone. Both follow the change at once; when the node
 stops in between, the job store fails or two moves are announced out of order, step 4 puts the job
 records right on a later pass. A user's jobs are cancelled and deleted
 when the user is erased ([gdpr-compliance.md](gdpr-compliance.md)). Settings:
