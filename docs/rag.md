@@ -2433,9 +2433,9 @@ monthly cost budget are described with the settings above; three more are off un
     units, so until the ceiling resets at midnight UTC a deleted file or a revoked share in the drive
     is **not discovered** and stays retrievable. After the reset the next run that *lists* finds it:
     the next `cron` fire, so discovery can be 24 hours plus one cron interval late. A source without a `cron`
-    waits for **Run now**, with no upper bound. The continuation that wakes the source at midnight
-    lists nothing and downloads what is queued first, so with a large backlog the units can be spent
-    again before the next listing, on each day the backlog lasts.
+    waits for **Run now**, with no upper bound. Downloads leave part of each day's units to listings, so
+    a backlog cannot use up the day before the next listing: the estimate for one full listing (below),
+    at most a quarter of the ceiling. A listing may spend the whole ceiling.
   - **Removing images a source may no longer read** needs no budget. A Google Drive source whose images
     are switched off reports it as a deletion. An uploaded image after `settings.media` is switched off
     or over a lowered `maxMediaBytes`, and a changed Drive image after the current version withdrew
@@ -3224,7 +3224,7 @@ per run (a crawl's `maxPages`, 200 when unset, a Drive or upload source's `maxFi
 up, or — checked when a run starts — the documents it already holds or has queued, a backfill under
 way or a corpus a change feed has grown past any one run's limit. Three store configurations are
 **refused** for it, with a 400 naming the cause when the knowledge base is saved, and as a failed run
-(before anything is listed or embedded) at run start, including for a knowledge base stored before the
+that embeds nothing, including for a knowledge base stored before the
 rule or arriving in an import archive, which is not refused because it cannot be edited first:
 
 - the **`in-memory`** store, which keeps every vector on the heap and loses them all on a restart.
@@ -3235,6 +3235,11 @@ rule or arriving in an import archive, which is not refused because it cannot be
 - an **embedding model whose output size differs from the pgvector `dimension`** — every write would
   fail. Gemini's default output is 3,072 dimensions and pgvector's default `dimension` is 1,536, so a
   Gemini knowledge base on pgvector with neither set is refused.
+
+A refused run still lists its source and removes what is gone from it, so a deleted or unshared document
+does not stay retrievable until the store is changed. It sends nothing to a provider, queues no new or
+changed document (they are counted as waiting), arms no continuation for them, and ends `FAILED` with
+the cause. A store that cannot delete by metadata keeps the chunks, as in any run.
 
 Only sizes that are known are judged: an explicit `dimensions` (or `outputDimensionality` for Gemini),
 Gemini's default, the documented native size of a common model — `text-embedding-3-small` and

@@ -1,6 +1,6 @@
 ## fix(ingestion): removals are retried until done and never take a newer version (2026-12-24)
 
-**Repo:** EDDI (`fix/ingestion-durable-removals`) · issues #1573, #1745
+**Repo:** EDDI (`fix/ingestion-durable-removals`) · issues #1573, #1745, #1764
 
 ### What changed
 
@@ -17,6 +17,10 @@
 - **Removing or changing the type of a source (#1573).** The removal is recorded before the update is stored. A run of
   the replacing source waits for it, and it is decided under the source's claim. What a run left behind
   for a source that changed under it is now recorded and retried when the delete fails.
+- **Google Drive downloads leave units for listings (#1764).** With `maxQuotaUnitsPerDay` set, downloads
+  stop short of the ceiling by the estimate for one listing, at most a quarter of it.
+- **A source refused for its size still removes (#1764).** Its run lists the source, removes what is gone,
+  embeds and queues nothing, and ends `FAILED` with the same message as before.
 
 ### Storage
 
@@ -38,5 +42,5 @@ as before until their document is embedded again.
 **Files:** [`IngestionPipeline.java`](../../src/main/java/ai/labs/eddi/modules/ingestion/IngestionPipeline.java),
 [`RagSourceIngestionService.java`](../../src/main/java/ai/labs/eddi/modules/ingestion/RagSourceIngestionService.java),
 [`IIngestionStateStore.java`](../../src/main/java/ai/labs/eddi/modules/ingestion/IIngestionStateStore.java) and its
-MongoDB and PostgreSQL stores,
+MongoDB and PostgreSQL stores, [`DriveQuota.java`](../../src/main/java/ai/labs/eddi/modules/ingestion/drive/DriveQuota.java),
 [`rag.md`](../rag.md)

@@ -183,6 +183,11 @@ public class IngestionPipeline {
     static final String BUDGET_RUN = "run";
     static final String BUDGET_DAY = "day";
     static final String BUDGET_DRIVE = "driveUnits";
+    /**
+     * Not a budget: the knowledge base's store cannot take what its sources hold,
+     * so the run embeds nothing — see {@link Collector#refuseEmbedding}.
+     */
+    static final String REFUSED_SIZE = "size";
 
     /**
      * The tenant's budget, when the deployment has one: checked before each
@@ -639,6 +644,7 @@ public class IngestionPipeline {
 
         String sourceKey = stateKey(ragConfigId, source);
         IngestionReport early;
+        String sizing = null;
         try {
             source.validateStored();
             String name = knowledgeBase.getName();
@@ -649,7 +655,8 @@ public class IngestionPipeline {
             } else if (!source.isEnabled() && mode == Mode.INGEST) {
                 early = IngestionReport.skipped(source.effectiveId(), "Source is disabled");
             } else {
-                String refusal = mode == Mode.INGEST ? refusedAtStart(ragConfigId, knowledgeBase, source) : null;
+                String refusal = mode == Mode.INGEST ? refusedAtStart(knowledgeBase, source) : null;
+                sizing = mode == Mode.INGEST && refusal == null ? sizingProblem(ragConfigId, knowledgeBase, source) : null;
                 early = refusal == null ? null : IngestionReport.failed(reservedRunId, source.effectiveId(), refusal);
             }
         } catch (RuntimeException e) {
@@ -689,6 +696,9 @@ public class IngestionPipeline {
         Instant startedAt = Instant.now();
         Collector collector = new Collector(knowledgeBase, ragConfigId, knowledgeBaseId, source, sourceKey, runId, mode,
                 trigger);
+        if (sizing != null) {
+            collector.refuseEmbedding(sizing, trigger != IngestionRun.Trigger.CONTINUATION);
+        }
         // Written once at the start so the trigger is on the row before the first
         // document, not only after the first progress interval.
         collector.reportProgress(true);
@@ -780,7 +790,10 @@ public class IngestionPipeline {
                 collector.settleUnrecordedSpend();
                 // What the caller reads in the run history: no driver text or SQL. The
                 // log line above has the whole failure.
-                IngestionReport report = collector.toReport(null, RagFailures.clientMessage(t), startedAt, null);
+                String failure = RagFailures.clientMessage(t);
+                IngestionReport report = collector.toReport(null,
+                        collector.sizeRefusal == null ? failure : collector.sizeRefusal + " Removing what left the source failed too: " + failure,
+                        startedAt, null);
                 finish(mode, runId, sourceKey, report, IngestionRun.Status.FAILED, trigger, collector.changeFeed);
                 if (t instanceof Error error) {
                     // Recorded, then rethrown: an Error says the JVM is in trouble and
@@ -835,20 +848,24 @@ public class IngestionPipeline {
     }
 
     /**
+     * Why the knowledge base's store cannot take more, or null. Saving refuses this
+     * too; it is met here by a knowledge base stored before the rule, or one that
+     * has grown. Such a run still lists the source and removes what left it, embeds
+     * nothing and ends {@code FAILED} with this message: removing needs no room,
+     * and without it a deleted document would stay retrievable until somebody
+     * changed the store.
+     */
+    private String sizingProblem(String ragConfigId, RagConfiguration knowledgeBase, IngestionSource source) {
+        String sizing = KnowledgeBaseSizing.findProblem(knowledgeBase);
+        return sizing != null ? sizing : storedSizeProblem(ragConfigId, knowledgeBase, source);
+    }
+
+    /**
      * Why a run of {@code source} must not start, or null: a budget it cannot
      * enforce. Checked once, before the source is listed or anything is spent — a
      * run that started would fail every document the same way instead.
      */
-    String refusedAtStart(String ragConfigId, RagConfiguration knowledgeBase, IngestionSource source) {
-        // Saving refuses these too; a knowledge base stored before the rule, or a
-        // stored one the rule has since tightened for, is stopped here, once.
-        String sizing = KnowledgeBaseSizing.findProblem(knowledgeBase);
-        if (sizing == null) {
-            sizing = storedSizeProblem(ragConfigId, knowledgeBase, source);
-        }
-        if (sizing != null) {
-            return sizing;
-        }
+    String refusedAtStart(RagConfiguration knowledgeBase, IngestionSource source) {
         if (source.settings().hasDollarBudget()
                 && IngestionBudgets.pricePerMillionTokens(knowledgeBase, source) == null) {
             return IngestionBudgets.unpricedMessage(knowledgeBase, source);
@@ -868,6 +885,9 @@ public class IngestionPipeline {
      * operators to ignore the status.
      */
     private static IngestionRun.Status statusFor(Collector collector) {
+        if (collector.sizeRefusal != null) {
+            return IngestionRun.Status.FAILED;
+        }
         if (collector.storeRefused != null) {
             // Not "some documents failed": the in-memory store took nothing more. When
             // it is full, every later run says the same until an operator acts; when
@@ -4066,6 +4086,8 @@ public class IngestionPipeline {
          * none has.
          */
         private String costCeiling;
+        /** Why the store takes nothing more, or null; see {@link #refuseEmbedding}. */
+        private String sizeRefusal;
         /**
          * The UTC month in which {@link #costCeiling} stopped the run; null while none
          * has.
@@ -4477,7 +4499,7 @@ public class IngestionPipeline {
          * until {@code resumeAfter}, when the window is over.
          */
         private void deferForCost(String documentId, boolean known, String ceiling, Instant resumeAfter) {
-            boolean listed = prefetchedItem && !draining && !BUDGET_DRIVE.equals(ceiling);
+            boolean listed = (prefetchedItem || sizeRefusal != null) && !draining && !BUDGET_DRIVE.equals(ceiling);
             if (listed) {
                 listingPastBudget = true;
                 readPastBudget++;
@@ -4498,6 +4520,26 @@ public class IngestionPipeline {
             throttled++;
             workOutcome = resumeAfter != null ? WorkOutcome.deferUntil(resumeAfter) : WorkOutcome.RELEASE;
             stopForBudget(ceiling, resumeAfter);
+        }
+
+        /**
+         * Makes this a run that lists and removes and embeds nothing. It takes the path
+         * of a spent cost ceiling, met before the first document: pages are read past
+         * it, the drain applies queued deletions only, and no continuation is armed.
+         * Unlike a ceiling it holds for every kind of source, queues no document (the
+         * queue counts towards the size that was refused), and fails the run.
+         *
+         * @param listing
+         *            whether the run lists its source
+         */
+        void refuseEmbedding(String reason, boolean listing) {
+            sizeRefusal = reason;
+            costCeiling = REFUSED_SIZE;
+            costCeilingMonth = utcMonth();
+            budgetExhausted = true;
+            listingPastBudget = listing;
+            LOGGER.warnf("Source '%s' embeds nothing in this run and only removes what left it: %s",
+                    LogSanitizer.sanitize(source.getName()), LogSanitizer.sanitize(reason));
         }
 
         /**
@@ -4594,6 +4636,13 @@ public class IngestionPipeline {
                     }
                 }
                 if (withdrawListedMedia(item)) {
+                    return;
+                }
+                if (sizeRefusal != null) {
+                    // Live, so a deletion still queued is out of date; the new version waits
+                    // for a run that may embed, and the held cursor lists it again then.
+                    withdrawDeletion(item);
+                    deferForCost(item.documentId(), stateStore.lookup(sourceKey, item.documentId()).isPresent(), REFUSED_SIZE);
                     return;
                 }
                 // Changed, or new: queued rather than fetched here, so the listing stays
@@ -7156,6 +7205,9 @@ public class IngestionPipeline {
             if (error == null && superseded) {
                 error = "The run stopped: its source was purged, removed or reaped while it was running";
             }
+            if (error == null && sizeRefusal != null) {
+                error = sizeRefusal;
+            }
             if (error == null && storeRefused != null) {
                 error = storeRefused;
             }
@@ -7190,7 +7242,8 @@ public class IngestionPipeline {
                     outcome,
                     seen, ingested, unchanged, skipped, failed, tombstoned, segments, cost,
                     replaceUnsupported, tombstoningSkipped,
-                    stopReason,
+                    // The error says why; "budget exhausted" would name the wrong thing.
+                    sizeRefusal != null ? null : stopReason,
                     Duration.between(startedAt, Instant.now()),
                     message != null ? message : summary,
                     throttled,

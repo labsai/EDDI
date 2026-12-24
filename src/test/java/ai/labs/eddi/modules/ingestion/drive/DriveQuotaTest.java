@@ -65,8 +65,10 @@ class DriveQuotaTest {
         nodeB.budgets = IngestionBudgets.local(ledger);
         SourceContext context = context(500L, false);
 
-        assertTrue(nodeA.chargeDaily(context, DriveQuota.DOWNLOAD_UNITS, start).isEmpty());
-        assertTrue(nodeB.chargeDaily(context, DriveQuota.DOWNLOAD_UNITS, start).isEmpty());
+        assertTrue(nodeA.chargeDaily(context, DriveQuota.LIST_UNITS, start).isEmpty());
+        assertTrue(nodeB.chargeDaily(context, DriveQuota.LIST_UNITS, start).isEmpty());
+        assertTrue(nodeA.chargeDaily(context, DriveQuota.LIST_UNITS, start).isEmpty());
+        assertTrue(nodeB.chargeDaily(context, DriveQuota.LIST_UNITS, start).isEmpty());
         assertTrue(nodeA.chargeDaily(context, DriveQuota.LIST_UNITS, start).isEmpty(), "exactly 500");
         assertEquals(Optional.of(Duration.ofHours(14)), nodeB.chargeDaily(context, DriveQuota.LIST_UNITS, start),
                 "spent by the two nodes together: refused until midnight UTC");
@@ -74,6 +76,36 @@ class DriveQuotaTest {
                 "a new day");
         assertTrue(nodeA.chargeDaily(context(500L, true), 100_000, start).isEmpty(), "a preview charges nothing");
         assertTrue(nodeA.chargeDaily(context(null, false), 100_000, start).isEmpty(), "no ceiling, no charge");
+    }
+
+    @Test
+    @DisplayName("downloads leave a share of the day's units that a listing can still spend")
+    void downloadsLeaveUnitsForTheListing() {
+        DriveQuota quota = DriveQuota.local(0);
+        quota.budgets = IngestionBudgets.local(new InMemoryIngestionBudgetStore());
+        SourceContext context = context(10_000L, false);
+        long reserve = context.source().getGoogleDrive().estimatedListingUnits();
+
+        int downloads = 0;
+        while (quota.chargeDaily(context, DriveQuota.DOWNLOAD_UNITS, start).isEmpty()) {
+            downloads++;
+        }
+        int listings = 0;
+        while (quota.chargeDaily(context, DriveQuota.LIST_UNITS, start).isEmpty()) {
+            listings++;
+        }
+
+        assertTrue(listings * DriveQuota.LIST_UNITS >= reserve, "one listing fits: " + listings);
+        assertEquals(10_000, downloads * DriveQuota.DOWNLOAD_UNITS + listings * DriveQuota.LIST_UNITS, "the ceiling is still the whole day");
+    }
+
+    @Test
+    @DisplayName("the share for listings is at most a quarter, and always leaves room for a download")
+    void theListingShareIsBounded() {
+        assertEquals(300, DriveQuota.listingReserve(2_000_000, 300));
+        assertEquals(250, DriveQuota.listingReserve(1_000, 900));
+        assertEquals(40, DriveQuota.listingReserve(240, 200));
+        assertEquals(0, DriveQuota.listingReserve(200, 200));
     }
 
     @Test
