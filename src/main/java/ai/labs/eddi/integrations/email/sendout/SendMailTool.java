@@ -103,7 +103,7 @@ public final class SendMailTool implements ApprovalBoundToolExecutor {
             headers.put("Subject", decision.subject());
             headers.put("Recipient is", decision.internal() ? "internal" : "external");
             if (decision.repeated()) {
-                headers.put(HEADER_REPEAT, "this request was interrupted and runs again; its first run already attempted a mail to this "
+                headers.put(HEADER_REPEAT, "this request ran more than once, and another run of it already attempted a mail to this "
                         + "address");
             }
             // The body as the approver reads it: bidirectional overrides written out.
@@ -134,6 +134,12 @@ public final class SendMailTool implements ApprovalBoundToolExecutor {
             if (refusal != null) {
                 return service.result("NOT_APPROVED", refusal);
             }
+        }
+        // A person who approves is told of a possible repeat. One that arose while the
+        // approval waited was not in the preview, so a new call has to ask again.
+        if (decision.repeated() && !approved.showed(HEADER_REPEAT)) {
+            return service.result("NOT_APPROVED", "Since this mail was approved, another run of this request attempted a mail to this "
+                    + "address, which the approver was not shown; it was not sent. Call sendMail again to ask for a new approval.");
         }
         // Only a copy the approver was shown leaves; without a preview that is not
         // known, so none does. One switched off since is not in the decision.

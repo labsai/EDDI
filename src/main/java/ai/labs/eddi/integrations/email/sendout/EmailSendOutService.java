@@ -261,9 +261,9 @@ public class EmailSendOutService {
     }
 
     /**
-     * Whether this run, whose reservation is already written, may send without a
-     * person: only when no other run holds a reservation or an attempt for
-     * {@code recipient}.
+     * Whether this run, whose reservation is already written, may send although
+     * nobody approved a repeat: only when no other run holds a reservation or an
+     * attempt for {@code recipient}.
      * <p>
      * That alone keeps two runs from both sending: each writes its row before it
      * looks, and a run that may send never becomes {@code SUPPRESSED}, so the one
@@ -384,7 +384,8 @@ public class EmailSendOutService {
         }
         Instant now = clock.instant();
         String messageId = MessageIds.generate(IEmailSuppressionStore.domainOf(settings.address()));
-        String copy = decision.copyRequester() ? grant.requester() : null;
+        // The decision says what may be copied; a copy switched off since is not sent.
+        String copy = decision.copyRequester() && sendOut.copyRequester() ? grant.requester() : null;
         PlainTextMailRenderer.RenderedMail mail;
         try {
             mail = PlainTextMailRenderer.render(new OutboundMail(new MailAddress(settings.address(), settings.fromName()),
@@ -408,8 +409,8 @@ public class EmailSendOutService {
             return result("REFUSED", "This integration's send-out limit for today (" + sendOut.maxPerDay() + ") is reached; nothing was sent.");
         }
         // Asked again now that this run's row is visible: of two runs of one mail that
-        // both passed the check at most one sends without a person.
-        if (decision.need() == Need.DIRECT && !approvedRepeat && !mayStillSend(grant, decision.recipient())) {
+        // both passed the check at most one sends, unless a person approved the repeat.
+        if (!approvedRepeat && !mayStillSend(grant, decision.recipient())) {
             complete(grant.integrationId(), row, State.SUPPRESSED, null, OTHER_RUN);
             return result("NOT_SENT", "Another run of this request is mailing this recipient or already tried to; this mail was not sent.");
         }

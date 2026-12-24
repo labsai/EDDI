@@ -260,6 +260,11 @@ public class EmailInboundSweeper {
     }
 
     /**
+     * How long an unconfirmed send-out waits for the settings of its integration.
+     */
+    static final Duration NOTICE_WAIT = Duration.ofDays(1);
+
+    /**
      * Tells the owners about send-outs still {@code PENDING} after their lease: the
      * node died, or the ledger failed, between the submission and the record. The
      * mail server may have the mail or not, so the row is neither sent again nor
@@ -272,12 +277,27 @@ public class EmailInboundSweeper {
     int surfaceUnconfirmedSendOuts(Instant now) {
         int surfaced = 0;
         for (LedgerEntry row : ledger.findDue(Kind.SENDOUT, State.PENDING, now, BATCH)) {
+            // Read before the row is noted: it is not due again afterwards, so without
+            // the settings that name the owners it is left for a later sweep. Not for
+            // ever: rows nobody can report would fill the batch and hide newer ones.
+            Optional<EmailIntegration> integration;
+            try {
+                integration = directory.find(row.integrationId());
+            } catch (RuntimeException e) {
+                integration = Optional.empty();
+                boolean wait = row.nextAttemptAt() != null && now.isBefore(row.nextAttemptAt().plus(NOTICE_WAIT));
+                if (wait) {
+                    LOGGER.debugf("Email integration %s could not be read; send-out %s without a recorded outcome is reported by a later sweep: %s",
+                            sanitize(row.integrationId()), row.id(), e.getMessage());
+                    continue;
+                }
+            }
             // Of several sweeping nodes one reports the row.
             if (ledger.noteSendOutUnconfirmed(row.id(), OUTCOME_UNKNOWN, now)) {
                 surfaced++;
                 LOGGER.warnf("Email integration %s: the outcome of send-out %s was never recorded; the mail may have been sent. It is not sent "
                         + "again", sanitize(row.integrationId()), row.id());
-                notifyOwners(row, EmailOwnerNotifier.Reason.SENDOUT_UNCONFIRMED, now);
+                notifyOwners(row, integration, EmailOwnerNotifier.Reason.SENDOUT_UNCONFIRMED, now);
             }
         }
         return surfaced;
@@ -696,7 +716,14 @@ public class EmailInboundSweeper {
 
     private void notifyOwners(LedgerEntry row, EmailOwnerNotifier.Reason reason, Instant now) {
         try {
-            var integration = directory.find(row.integrationId());
+            notifyOwners(row, directory.find(row.integrationId()), reason, now);
+        } catch (RuntimeException e) {
+            LOGGER.debugf("Could not send the owners the %s notice: %s", reason.id(), e.getMessage());
+        }
+    }
+
+    private void notifyOwners(LedgerEntry row, Optional<EmailIntegration> integration, EmailOwnerNotifier.Reason reason, Instant now) {
+        try {
             ownerNotifier.notifyOnce(row.integrationId(), integration.map(i -> i.configuration().getName()).orElse(null),
                     integration.map(EmailIntegrationDirectory.EmailIntegration::settings).orElse(null), reason, now);
         } catch (RuntimeException e) {

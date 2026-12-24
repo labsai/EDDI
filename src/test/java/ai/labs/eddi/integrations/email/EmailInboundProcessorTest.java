@@ -2017,8 +2017,12 @@ class EmailInboundProcessorTest {
             processor.process(withSendOut(Map.of(), true), mail.polled(1), now.plus(Duration.ofMinutes(6)));
 
             assertEquals(2, grants.size());
-            assertNotNull(grants.get(0).get("run"));
-            assertEquals(grants.get(0).get("mailRowId"), grants.get(1).get("mailRowId"));
+            String mailRowId = row(mail).id();
+            assertNotNull(mailRowId);
+            for (Map<?, ?> grant : grants) {
+                assertEquals(mailRowId, grant.get("mailRowId"));
+                assertNotNull(grant.get("run"));
+            }
             assertNotEquals(grants.get(0).get("run"), grants.get(1).get("run"));
         }
 

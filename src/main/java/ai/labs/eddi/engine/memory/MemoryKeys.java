@@ -418,7 +418,8 @@ public final class MemoryKeys {
      * Conversation-output key: the positions in the step's {@code output} list that
      * hold what the model said ahead of a gated tool call. It can name the tool and
      * its arguments, so a channel that writes to outsiders leaves it out
-     * ({@code EmailReplyThread#textOf}); chat clients show it.
+     * ({@code EmailReplyThread#textOf}), and so does a group discussion a mail
+     * started, whose answer can be mailed; chat clients show it.
      */
     public static final String HITL_NARRATION_OUTPUT_KEY = "hitl:narration";
 

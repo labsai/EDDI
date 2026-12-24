@@ -486,6 +486,22 @@ class SendMailToolTest {
         }
 
         @Test
+        @DisplayName("copyRequester switched off between the check and the submission: the mail goes out without the copy")
+        void copySwitchedOffAfterTheCheck() throws Exception {
+            var decision = support.service.check(grant(), SendOutTestSupport.AGENT, args(JANE, "Offer", "Body"));
+            assertTrue(decision.copyRequester());
+            support.sendOut(new EmailControl.SendOut(true, List.of("*@customer.com"), null, null, null, false, null, null), List.of());
+
+            String result = support.service.send(grant(), SendOutTestSupport.AGENT, CONVERSATION, "c1", decision);
+
+            assertTrue(result.contains("\"SENT\""), result);
+            ArgumentCaptor<byte[]> mime = ArgumentCaptor.forClass(byte[].class);
+            verify(support.transport).send(eq(INTEGRATION), any(), mime.capture(), eq(JANE));
+            verify(support.transport, never()).send(eq(INTEGRATION), any(), any(), eq(REQUESTER));
+            assertFalse(new String(mime.getValue(), StandardCharsets.UTF_8).contains(REQUESTER));
+        }
+
+        @Test
         @DisplayName("an amendment never changes the recipient, even of a send that needs no approval of its own")
         void amendmentOnDirectSend() {
             support.sendOut(new EmailControl.SendOut(true, List.of("*@company.com"), null, "never", null, null, null, null),

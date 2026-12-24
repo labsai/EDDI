@@ -338,7 +338,7 @@ export function channelWarningMessage(code: string, t: TFunction): string {
     case "email.reply-window-exceeds-retention":
       return t(
         "emailChannel.warning.replyWindowExceedsRetention",
-        "Saved, but answers are accepted for longer than EDDI keeps the record of a sent mail. An answer that arrives after the record is deleted is treated as an ordinary mail. Shorten the reply window, or raise eddi.email.ledger-retention.",
+        "Saved, but answers are accepted for longer than {{productName}} keeps the record of a sent mail. An answer that arrives after the record is deleted is treated as an ordinary mail. Shorten the reply window, or raise eddi.email.ledger-retention.",
       );
     case "email.mailbox-not-linked":
       return t(

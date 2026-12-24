@@ -1387,7 +1387,7 @@ is refused before an approval is asked for, with a reason for the model that nam
 neither the agent's `exempt`, nor `task-approvals.mode=replace`, nor a missing `toolApprovals` block, nor a target
 gate of `none` lets it through. The approver sees the recipient, the requester's copy, the subject and the body, and
 the pause pins a SHA-256 over recipient, subject and body. The requester's copy leaves only when the stored preview
-showed it and `copyRequester` is still on, so a change while the approval waits can drop the copy but never add one, and
+showed it and `copyRequester` is still on when the mail is submitted, so a change while the approval waits can drop the copy but never add one, and
 never stops the mail. A call that paused before an upgrade follows the preview it stored. If a pause has no stored
 preview, the mail goes out without a copy. For a send that needs approval,
 the tool itself refuses unless it runs as that approved call and what it would send hashes as approved — so a path
@@ -1401,9 +1401,10 @@ whatever the agent's timeout policy. Each call sends at most once.
 [submitted again](#how-a-mail-is-processed) and the model runs again, possibly with new tool-call ids and other
 wording. A send of that second run to a recipient the first run already mailed (or tried to mail) therefore needs a
 person's approval, also for an internal recipient whose sends normally go out directly; the approval says "Possible
-repeat". Once approved, the mail is sent once, even with the same call id and text as the first run's. Other recipients,
+repeat". An approval whose preview did not say so (the other run mailed the recipient while it waited) does not send: the
+model is told to ask again. Once approved as a repeat, the mail is sent once, even with the same call id and text as the first run's. Other recipients,
 and several mails to one recipient within one run, are not affected. If two runs reach the same recipient at the same
-moment, at most one sends directly: one gives up, and the other waits up to two seconds for that before it sends. If the
+moment, at most one sends, unless a person approved the repeat: one gives up, and the other waits up to two seconds for that before it sends. If the
 wait is not enough, neither sends, and the model is told so. A row written by a release that did not record the run is
 not recognised: a crash during the upgrade itself, after such a send, can still repeat an internal mail.
 

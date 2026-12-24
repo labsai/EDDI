@@ -6619,7 +6619,7 @@
       "allowlistBroad": "已保存，但某个允许列表条目接纳了整个公共后缀（如 *@*.co.uk）或此集成自己的域名。请优先使用精确地址。",
       "approvalPolicyNone": "已保存，但一个智能体可执行操作的目标没有审批策略：邮件仅在智能体自身的工具审批范围内使用其工具。建议使用“审批每个操作”。",
       "ruleCallsRefused": "已保存。一个带审批策略的目标包含规则驱动的 HTTP 或 MCP 调用：除非只读工具中列出，否则邮件轮次会拒绝它们。",
-      "replyWindowExceedsRetention": "已保存，但接受回复的时间长于 EDDI 保留已发送邮件记录的时间。记录删除后到达的回复将按普通邮件处理。请缩短回复期限，或调大 eddi.email.ledger-retention。",
+      "replyWindowExceedsRetention": "已保存，但接受回复的时间长于 {{productName}} 保留已发送邮件记录的时间。记录删除后到达的回复将按普通邮件处理。请缩短回复期限，或调大 eddi.email.ledger-retention。",
       "readOnlyEverything": "已保存，但一个带审批策略的目标的只读工具模式匹配所有工具（如 *）：邮件轮次的任何工具调用都不会等待邮件关卡的审批。请改为列出只读工具。智能体自身的工具审批仍然有效。",
       "mailboxNotLinked": "已保存，但该邮箱尚未关联到其专用邮箱连接，因此无法读取。管理员可在\"连接 → 邮箱授权\"中关联它。",
       "consultNotEnabled": "已保存，但某个目标列出了可咨询的目标，而它的代理无法委派：请开启内置工具，并将 converse_with_agent 加入该代理的内置工具白名单。",

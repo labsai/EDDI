@@ -241,6 +241,45 @@ public interface EmailSendOutRerunContract {
     }
 
     @Test
+    @DisplayName("another run mailed the recipient while the approval waited: the approver was not told, so nothing is sent until a new approval")
+    default void repeatArisesWhileTheApprovalWaits() throws Exception {
+        SendOutTestSupport support = internalSends("every");
+        ToolExecutionRequest first = call("call-a", BOB, "Report");
+        ToolExecutionRequest second = call("call-b", BOB, "The report");
+        SendMailTool firstRun = toolOf(support, "run-1");
+        SendMailTool secondRun = toolOf(support, "run-2");
+        ResolvedRequest shownFirst = firstRun.resolver().resolve(first);
+        ResolvedRequest shownSecond = secondRun.resolver().resolve(second);
+        assertFalse(shownSecond.headers().containsKey("Possible repeat"));
+        assertTrue(approved(firstRun, first, shownFirst).contains("\"SENT\""));
+
+        String result = approved(secondRun, second, shownSecond);
+
+        assertTrue(result.contains("\"NOT_APPROVED\""), result);
+        submissions(support, BOB, 1);
+
+        ToolExecutionRequest askedAgain = call("call-c", BOB, "The report");
+        ResolvedRequest shownAgain = secondRun.resolver().resolve(askedAgain);
+        assertTrue(shownAgain.headers().containsKey("Possible repeat"));
+        assertTrue(approved(secondRun, askedAgain, shownAgain).contains("\"SENT\""));
+        submissions(support, BOB, 2);
+    }
+
+    @Test
+    @DisplayName("two approved runs that both passed the check: the later one is dropped before it is submitted")
+    default void approvedRunsRacing() throws Exception {
+        SendOutTestSupport support = internalSends("every");
+        var second = support.service.check(grant("run-2"), AGENT, args(BOB, "Report", "Hello"));
+        assertEquals(EmailSendOutService.Need.APPROVAL, second.need());
+        ToolExecutionRequest first = call("call-a", BOB, "Report");
+        SendMailTool firstRun = toolOf(support, "run-1");
+        assertTrue(approved(firstRun, first, firstRun.resolver().resolve(first)).contains("\"SENT\""));
+
+        assertTrue(support.service.send(grant("run-2"), AGENT, CONVERSATION, "call-b", second).contains("\"NOT_SENT\""));
+        submissions(support, BOB, 1);
+    }
+
+    @Test
     @DisplayName("the node dies while an approved repeat is sent: a second resume of that call does not send it again")
     default void approvedRepeatInterrupted() throws Exception {
         SendOutTestSupport support = internalSends("never");
