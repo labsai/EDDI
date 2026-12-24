@@ -16,6 +16,7 @@ import ai.labs.eddi.configs.properties.IUserMemoryStore;
 import ai.labs.eddi.configs.properties.UserMemoryWriteRules;
 import ai.labs.eddi.configs.properties.model.Property.Visibility;
 import ai.labs.eddi.configs.properties.model.UserMemoryEntry;
+import ai.labs.eddi.configs.shared.LlmFailureClassifier;
 import ai.labs.eddi.engine.gdpr.GdprComplianceService;
 import ai.labs.eddi.engine.tenancy.TenantQuotaService;
 import ai.labs.eddi.engine.tenancy.model.QuotaCheckResult;
@@ -766,6 +767,8 @@ public class DreamService {
                 break;
             }
             SummarizationService.SummarizationResult llmResult;
+            // Counted before the call: one that fails may have been billed all the same.
+            llmCallsMade++;
             try {
                 llmResult = summarizationService.summarizeWithUsage(
                         content, instructions,
@@ -792,7 +795,6 @@ public class DreamService {
                         "Memory consolidation LLM call failed (" + config.getLlmProvider() + "/" + config.getLlmModel() + "): "
                                 + e.getMessage());
             }
-            llmCallsMade++;
             estimatedCostAccumulated += estimateCost(llmResult, content.length(), config.getInputPricePer1M(), config.getOutputPricePer1M());
             meterTenantCost(llmResult, content.length(), config);
 
@@ -836,10 +838,10 @@ public class DreamService {
                     if (policy == SummaryCitations.OnValidationFailure.retry_once && estimatedCostAccumulated < config.getMaxCostPerRun()
                             && !(config.isMaxSummarizationCallsSet() && llmCallsMade >= config.getMaxSummarizationCalls())
                             && !tenantBudgetSpent(userId)) {
+                        llmCallsMade++;
                         try {
                             var second = summarizationService.summarizeWithUsage(content, instructions + citationRetryFeedback(check),
                                     config.getLlmProvider(), config.getLlmModel(), config.getParameters(), SecretAccess.agent(agentId));
-                            llmCallsMade++;
                             estimatedCostAccumulated += estimateCost(second, content.length(), config.getInputPricePer1M(),
                                     config.getOutputPricePer1M());
                             meterTenantCost(second, content.length(), config);
@@ -1197,6 +1199,9 @@ public class DreamService {
         // Bounded walk — a self-referential cause chain must not spin forever.
         for (int depth = 0; current != null && depth < 10; depth++, current = current.getCause()) {
             if (current instanceof SocketTimeoutException || current instanceof TimeoutException || current instanceof ConnectException) {
+                return true;
+            }
+            if (LlmFailureClassifier.isDroppedConnection(current)) {
                 return true;
             }
             String message = current.getMessage();

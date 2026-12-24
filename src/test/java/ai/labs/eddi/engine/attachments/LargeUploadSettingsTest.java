@@ -74,6 +74,11 @@ class LargeUploadSettingsTest {
         String conflict = settings(512 * MB, 20 * MB).workDirConflict(256 * MB);
         assertTrue(conflict != null && conflict.contains("eddi.attachments.large.work-dir-max-bytes"), conflict);
         assertEquals(null, settings(512 * MB, 20 * MB).workDirConflict(4096 * MB));
+
+        // Reading reserves 64 MiB besides the copy.
+        String noScratch = settings(512 * MB, 20 * MB).workDirConflict(575 * MB);
+        assertTrue(noScratch != null && noScratch.contains("its reading fails"), noScratch);
+        assertEquals(null, settings(512 * MB, 20 * MB).workDirConflict(576 * MB));
         assertEquals(null, LargeUploadSettings.off().workDirConflict(1));
     }
 

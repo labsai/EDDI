@@ -33,7 +33,7 @@ import org.eclipse.microprofile.config.inject.ConfigProperty;
  * mechanisms. Under a {@code quarkus.http.root-path} the path compared is the
  * root-prefixed one, which is what the security layer sees.
  *
- * @since 6.7.0
+ * @since 6.8.0
  */
 @ApplicationScoped
 @OrgNeutral("lets the Teams webhook path through by path alone; reads no org data")

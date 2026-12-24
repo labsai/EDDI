@@ -4,6 +4,12 @@
  */
 package ai.labs.eddi.integration;
 
+import java.util.Set;
+import java.util.List;
+import java.util.HashSet;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.params.ParameterizedTest;
+import io.restassured.RestAssured;
 import ai.labs.eddi.engine.security.TurnOrigin;
 import com.github.tomakehurst.wiremock.WireMockServer;
 import io.quarkus.test.junit.QuarkusTest;
@@ -144,6 +150,61 @@ class EmailOriginTaintHttpIT extends BaseIntegrationIT {
         assertEquals(before, senderEdits(), "the tainted conversation must never send the sender edit");
     }
 
+    @ParameterizedTest(name = "parent started by a mail: {0}")
+    @ValueSource(booleans = {true, false})
+    @DisplayName("REST self-call: a conversation an httpcall of the turn starts through EDDI's own API inherits the taint")
+    void childStartedByOwnApiCallInheritsTheTaint(boolean tainted) throws Exception {
+        String parent = startConversation(tainted ? "email" : null);
+        waitForConversationReady(agent.id(), parent);
+
+        String child = startChildFrom(parent);
+        waitForConversationReady(agent.id(), child);
+        int before = senderEdits();
+
+        // The test's own request carries no origin: whatever the child knows, it
+        // learned from the httpcall that started it.
+        if (tainted) {
+            sendRefusedSendersTurn(child);
+            assertEquals(before, senderEdits(), "the child of a mail-started conversation must never send the sender edit");
+        } else {
+            sendSendersTurn(child);
+            assertEquals(before + 1, senderEdits(), "the control child must reach the endpoint");
+        }
+    }
+
+    /**
+     * Sends the {@code spawn} turn, whose httpcall POSTs to
+     * {@code /agents/{agentId}/start} of this server, and answers the conversation
+     * that call created.
+     */
+    private String startChildFrom(String parent) throws Exception {
+        Set<String> before = conversationsOfAgent();
+        Response response = sendUserInput(agent.id(), parent, "spawn", false, false);
+        assertEquals(200, response.statusCode(), response.asString());
+        assertTrue(response.asString().contains("\"start_child\""), "the turn must reach the start action: " + response.asString());
+        for (int i = 0; i < 50; i++) {
+            Set<String> started = conversationsOfAgent();
+            started.removeAll(before);
+            if (!started.isEmpty()) {
+                assertEquals(1, started.size(), started.toString());
+                return started.iterator().next();
+            }
+            Thread.sleep(200);
+        }
+        throw new AssertionError("the httpcall started no conversation: " + response.asString());
+    }
+
+    private Set<String> conversationsOfAgent() {
+        Response response = given().get("/conversationstore/conversations?limit=100&agentId=" + agent.id());
+        assertEquals(200, response.statusCode(), response.asString());
+        List<String> resources = response.jsonPath().getList("resource");
+        Set<String> ids = new HashSet<>();
+        for (String resource : resources) {
+            ids.add(extractResourceId(resource).id());
+        }
+        return ids;
+    }
+
     @Test
     @DisplayName("MCP: a conversation create_conversation starts from a tainted request refuses the sender edit")
     void mcpStartTaints() throws Exception {
@@ -264,14 +325,17 @@ class EmailOriginTaintHttpIT extends BaseIntegrationIT {
 
     private ResourceId setupSenderEditingAgent() throws Exception {
         String dictionary = """
-                {"words": [{"word": "senders", "expressions": "edit_senders(senders)", "frequency": 0}], "phrases": []}
+                {"words": [{"word": "senders", "expressions": "edit_senders(senders)", "frequency": 0},
+                           {"word": "spawn", "expressions": "start_child(spawn)", "frequency": 0}], "phrases": []}
                 """;
         String rules = """
                 {"behaviorGroups": [{"name": "Senders", "behaviorRules": [
                   {"name": "Welcome", "actions": ["welcome"],
                    "conditions": [{"type": "occurrence", "configs": {"maxTimesOccurred": "0", "behaviorRuleName": "Welcome"}}]},
                   {"name": "EditSenders", "actions": ["edit_senders"],
-                   "conditions": [{"type": "inputmatcher", "configs": {"expressions": "edit_senders(*)", "occurrence": "currentStep"}}]}
+                   "conditions": [{"type": "inputmatcher", "configs": {"expressions": "edit_senders(*)", "occurrence": "currentStep"}}]},
+                  {"name": "StartChild", "actions": ["start_child"],
+                   "conditions": [{"type": "inputmatcher", "configs": {"expressions": "start_child(*)", "occurrence": "currentStep"}}]}
                 ]}]}
                 """;
         String output = """
@@ -289,19 +353,29 @@ class EmailOriginTaintHttpIT extends BaseIntegrationIT {
                 """
                 .formatted(wireMock.port(), SENDERS_PATH);
 
+        String startCalls = """
+                {"targetServerUrl": "http://localhost:%d", "httpCalls": [{
+                  "name": "startChild", "actions": ["start_child"], "saveResponse": false,
+                  "request": {"path": "/agents/{conversationInfo.agentId}/start", "method": "post", "headers": {},
+                              "queryParams": {"environment": "production", "userId": "taint-it-child"}, "contentType": "application/json", "body": ""}
+                }]}
+                """.formatted(RestAssured.port);
+
         String locationDictionary = createResource(dictionary, "/dictionarystore/dictionaries");
         String locationRules = createResource(rules, "/rulestore/rulesets");
         String locationOutput = createResource(output, "/outputstore/outputsets");
         String locationHttpCalls = createResource(httpCalls, "/apicallstore/apicalls");
+        String locationStartCalls = createResource(startCalls, "/apicallstore/apicalls");
         String workflow = """
                 {"workflowSteps": [
                   {"type": "eddi://ai.labs.parser", "config": {}, "extensions": {
                     "dictionaries": [{"type": "eddi://ai.labs.parser.dictionaries.regular", "config": {"uri": "%s"}}], "corrections": []}},
                   {"type": "eddi://ai.labs.rules", "config": {"uri": "%s"}},
                   {"type": "eddi://ai.labs.apicalls", "config": {"uri": "%s"}},
+                  {"type": "eddi://ai.labs.apicalls", "config": {"uri": "%s"}},
                   {"type": "eddi://ai.labs.output", "config": {"uri": "%s"}}
                 ]}
-                """.formatted(locationDictionary, locationRules, locationHttpCalls, locationOutput);
+                """.formatted(locationDictionary, locationRules, locationHttpCalls, locationStartCalls, locationOutput);
         String locationWorkflow = createResource(workflow, "/workflowstore/workflows");
         String agentLocation = createResource("{\"packages\": [\"%s\"]}".formatted(locationWorkflow), "/agentstore/agents");
         ResourceId agentId = extractResourceId(agentLocation);

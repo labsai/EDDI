@@ -5,6 +5,7 @@
 package ai.labs.eddi.engine.tenancy;
 
 import ai.labs.eddi.engine.caching.CacheFactory;
+import ai.labs.eddi.engine.tenancy.model.CostPosting;
 import ai.labs.eddi.engine.tenancy.model.QuotaCheckResult;
 import ai.labs.eddi.engine.tenancy.model.TenantQuota;
 import ai.labs.eddi.engine.tenancy.model.UsageSnapshot;
@@ -16,6 +17,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
+import java.time.YearMonth;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -652,6 +654,11 @@ class TenantQuotaServiceTest {
             @Override
             public QuotaCheckResult tryAddCost(String tenantId, double cost, double limit) {
                 return QuotaCheckResult.OK;
+            }
+
+            @Override
+            public CostPosting tryAddCostOnce(String tenantId, String chargeId, YearMonth month, double cost, double limit) {
+                return CostPosting.RECORDED;
             }
 
             @Override

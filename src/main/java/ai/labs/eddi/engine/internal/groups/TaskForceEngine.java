@@ -56,7 +56,9 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
 /**
@@ -1698,6 +1700,7 @@ public class TaskForceEngine {
             Map<String, Object> td = new LinkedHashMap<>();
             // Planner-written subject and description are quoted like the result; the
             // subject on one line, the form verdictTarget matches a verdict against.
+            td.put("id", t.id());
             td.put("subject", PeerContentGuard.fenced(TaskBidEngine.subjectLine(t.subject())));
             td.put("description", PeerContentGuard.fenced(t.description()));
             td.put("assignedDisplayName", PeerContentGuard.speaker(t.assignedDisplayName()));
@@ -1906,7 +1909,11 @@ public class TaskForceEngine {
 
     /**
      * Attempts to parse verification results from JSON. The expected schema is:
-     * {@code [{"subject": "...", "passed": true, "feedback": "..."}]}
+     * {@code [{"id": "...", "subject": "...", "passed": true, "feedback": "..."}]}.
+     * An entry settles the task its {@code id} names; without a known id, the one
+     * its {@code subject} names ({@link #verdictTarget}). See {@link Verdict} for
+     * an entry whose id and subject disagree, and {@link #overruled} for several
+     * entries on one task.
      *
      * @return true if parsing succeeded and at least one task was verified
      */
@@ -1998,7 +2005,16 @@ public class TaskForceEngine {
             // a markdown fence or prose). Not first '[' to last ']': a bracketed
             // aside such as "Checked [details]: [...]" made that slice unparseable,
             // which sent the whole phase down the fail-open auto-verify path.
-            List<?> items = EmbeddedJson.soleArray(content, this::readVerdictList);
+            var verdictArray = verdictArray(content, completedTasks);
+            List<?> items = verdictArray != null ? verdictArray.value() : null;
+            // Several verdicts in one reply: none is chosen, but a rejection in any of
+            // them must not be lost to the PASS auto-verify fallback. Under FAIL the
+            // reply stays unreadable, which fails every task.
+            boolean rivals = false;
+            if (items == null && !missingPassedFails) {
+                items = rivalVerdictEntries(content, completedTasks);
+                rivals = true;
+            }
             if (items == null || items.isEmpty()) {
                 return false;
             }
@@ -2008,63 +2024,43 @@ public class TaskForceEngine {
             // but it is still a verdict: it must not send the pass down the PASS
             // auto-verify fallback, which would approve a task the verifier rejected.
             boolean anyAmbiguous = false;
-            for (Object item : items) {
-                if (item instanceof Map<?, ?> map) {
-                    // Test the value, not the key: a JSON "subject": null satisfies
-                    // containsKey, and String.valueOf then yields the literal "null" —
-                    // which is not null, so the guard below waves it through to a task
-                    // match that can never succeed, silently dropping the verification.
-                    String subject = stringOrNull(map.get("subject"));
-                    // Read 'passed' boolean directly from JSON
-                    boolean passed = !missingPassedFails; // absent: passed unless onUnparseableVerdict=FAIL
-                    if (map.containsKey("passed")) {
-                        Object passedVal = map.get("passed");
-                        passed = Boolean.TRUE.equals(passedVal) || "true".equalsIgnoreCase(String.valueOf(passedVal));
-                    }
-                    String feedback = stringOrNull(map.get("feedback"));
-
-                    if (subject != null) {
-                        TaskItem target = verdictTarget(completedTasks, subject);
-                        if (target == null) {
-                            List<TaskItem> sharing = tasksShownAs(completedTasks, subject);
-                            if (sharing.size() > 1) {
-                                anyAmbiguous = true;
-                                if (!passed) {
-                                    // The verifier rejected what this label shows; it
-                                    // cannot have meant only one of the tasks shown so,
-                                    // so every one of them goes back for rework rather
-                                    // than one of them passing unchecked.
-                                    anyVerified |= failAmbiguous(gc, sharing, feedback, listener);
-                                }
-                                // A pass on a shared label approves none of them: they
-                                // stay unverified, as tasks the verdict did not name do.
-                            }
-                            continue;
+            // Every entry is resolved before any is applied: one that rejects a task
+            // must count whatever stands before it.
+            List<Verdict> verdicts = resolveVerdicts(items, completedTasks, missingPassedFails);
+            for (Verdict verdict : verdicts) {
+                if (verdict.target() == null) {
+                    if (!verdict.affected().isEmpty()) {
+                        anyAmbiguous = true;
+                        if (!verdict.passed()) {
+                            // The verifier rejected what this entry points at; it cannot
+                            // have meant only one of those tasks, so every one of them
+                            // goes back for rework rather than one passing unchecked.
+                            anyVerified |= failAmbiguous(gc, verdict, listener);
                         }
-                        for (TaskItem task : completedTasks) {
-                            if (task != target) {
-                                continue;
-                            }
-                            // Live status, not the snapshot's: `completedTasks` was
-                            // captured before this phase, TaskItem is immutable, and a
-                            // verifier repeating the same subject twice would otherwise
-                            // re-verify an already-VERIFIED task and trip verifyTask's
-                            // requireStatus guard — aborting the whole parse mid-way and
-                            // dropping every verdict after it.
-                            TaskItem live = gc.getTaskList().findById(task.id());
-                            if (live == null || live.status() != TaskStatus.COMPLETED) {
-                                break;
-                            }
-                            gc.getTaskList().verifyTask(live.id(), passed, feedback);
-                            if (listener != null) {
-                                listener.onTaskVerified(new GroupConversationEventSink.TaskVerifiedEvent(
-                                        live.id(), live.subject(), passed, feedback));
-                            }
-                            anyVerified = true;
-                            break;
-                        }
+                        // A pass approves none of them: they stay unverified, as tasks
+                        // the verdict did not name do.
                     }
+                    continue;
                 }
+                if (overruled(verdict, verdicts, rivals)) {
+                    continue;
+                }
+                // Live status, not the snapshot's: `completedTasks` was
+                // captured before this phase, TaskItem is immutable, and a
+                // verifier repeating the same subject twice would otherwise
+                // re-verify an already-VERIFIED task and trip verifyTask's
+                // requireStatus guard — aborting the whole parse mid-way and
+                // dropping every verdict after it.
+                TaskItem live = gc.getTaskList().findById(verdict.target().id());
+                if (live == null || live.status() != TaskStatus.COMPLETED) {
+                    continue;
+                }
+                gc.getTaskList().verifyTask(live.id(), verdict.passed(), verdict.feedback());
+                if (listener != null) {
+                    listener.onTaskVerified(new GroupConversationEventSink.TaskVerifiedEvent(
+                            live.id(), live.subject(), verdict.passed(), verdict.feedback()));
+                }
+                anyVerified = true;
             }
             return anyVerified || anyAmbiguous;
         } catch (Exception e) {
@@ -2074,14 +2070,63 @@ public class TaskForceEngine {
     }
 
     /**
-     * Whether a decoded array element looks like a verification verdict: an object
-     * that names the task ({@code subject}); {@code passed} and {@code feedback}
-     * are optional ({@code passed} defaults to true). Decoding succeeding says
-     * nothing about shape - a {@code Sources: [{"title": ...}]} list in the same
-     * reply is a map too, and counting it made the reply ambiguous, which
-     * auto-verified every task instead of applying the failed verdict.
+     * The one array of {@code content} that is the verdict on {@code tasks}, or
+     * {@code null} when there is none or more than one. Arrays that decide on a
+     * task ({@link #decidesOnTask}) are looked for first, so that a list which only
+     * refers to tasks - by id, or echoing their subjects - does not compete with
+     * the verdict and make the reply ambiguous. Without such an array, one that
+     * names a task by its {@code subject} is read: {@code passed} is optional in a
+     * verdict.
      */
-    private static boolean isVerdictShaped(Object item) {
+    private EmbeddedJson.Match<List<?>> verdictArray(String content, List<TaskItem> tasks) {
+        var anyDecides = new AtomicBoolean();
+        EmbeddedJson.Match<List<?>> decided = EmbeddedJson.soleArrayMatch(content, json -> {
+            List<?> list = readVerdictList(json, item -> decidesOnTask(item, tasks));
+            if (list != null) {
+                anyDecides.set(true);
+            }
+            return list;
+        });
+        if (anyDecides.get()) {
+            return decided; // null when two arrays decide: neither is picked
+        }
+        return EmbeddedJson.soleArrayMatch(content, json -> readVerdictList(json, TaskForceEngine::namesSubject));
+    }
+
+    /**
+     * The entries of every array that decides on a task, for a reply in which
+     * {@link #verdictArray} chose none. When the search could not reach the end of
+     * the reply, only the rejections: what was not read could reject a task that
+     * was passed.
+     */
+    private List<?> rivalVerdictEntries(String content, List<TaskItem> tasks) {
+        var arrays = EmbeddedJson.<List<?>>allArrays(content, json -> readVerdictList(json, item -> decidesOnTask(item, tasks)));
+        List<Object> entries = new ArrayList<>();
+        arrays.values().forEach(entries::addAll);
+        if (!arrays.complete()) {
+            entries.removeIf(item -> !(item instanceof Map<?, ?> map && map.containsKey("passed") && !saysPassed(map.get("passed"))));
+        }
+        return entries;
+    }
+
+    private static boolean saysPassed(Object passed) {
+        return Boolean.TRUE.equals(passed) || "true".equalsIgnoreCase(String.valueOf(passed));
+    }
+
+    /**
+     * Whether a decoded array element carries a decision ({@code passed}) on a task
+     * it names, by {@code subject} or by the {@code id} of one of {@code tasks}.
+     * Decoding succeeding says nothing about shape - a {@code Sources: [{"title":
+     * ...}]} list in the same reply is a map too, and counting it made the reply
+     * ambiguous, which auto-verified every task instead of applying the failed
+     * verdict.
+     */
+    private static boolean decidesOnTask(Object item, List<TaskItem> tasks) {
+        return item instanceof Map<?, ?> map && map.containsKey("passed")
+                && (map.get("subject") != null || taskById(tasks, map.get("id")) != null);
+    }
+
+    private static boolean namesSubject(Object item) {
         return item instanceof Map<?, ?> map && map.get("subject") != null;
     }
 
@@ -2092,9 +2137,9 @@ public class TaskForceEngine {
      * first and falls back to the lenient reader, so it renders the verdicts that
      * were applied, or else whatever the verifier wrote.)
      */
-    private List<?> readVerdictList(String json) {
+    private List<?> readVerdictList(String json, Predicate<Object> isVerdict) {
         List<?> list = readJsonList(json);
-        return list != null && list.stream().anyMatch(TaskForceEngine::isVerdictShaped) ? list : null;
+        return list != null && list.stream().anyMatch(isVerdict) ? list : null;
     }
 
     /**
@@ -2173,20 +2218,114 @@ public class TaskForceEngine {
         return sharing;
     }
 
+    /**
+     * The task a verdict entry's {@code id} names, which no other task can share,
+     * or {@code null}: no id in the reply (a custom verifier prompt, a model that
+     * returns labels only) or one that names no task the verifier was shown (a copy
+     * error, a number of the model's own). The entry's subject then decides.
+     */
+    static TaskItem taskById(List<TaskItem> tasks, Object id) {
+        if (tasks == null || id == null) {
+            return null;
+        }
+        String given = String.valueOf(id).trim();
+        return tasks.stream().filter(task -> given.equalsIgnoreCase(task.id())).findFirst().orElse(null);
+    }
+
+    /**
+     * One entry of a verifier's reply, resolved against the tasks it was shown.
+     *
+     * @param target
+     *            the one task the entry settles; {@code null} when it names none,
+     *            or several it cannot tell apart ({@code affected})
+     * @param affected
+     *            every task the entry is about: the target, the tasks that share
+     *            its label or, when {@code id} and {@code subject} name different
+     *            tasks, all of those. A rejection fails them all, a pass without a
+     *            target approves none
+     * @param named
+     *            the task of its {@code id}, or {@code null} without a known one
+     */
+    private record Verdict(String subject, boolean passed, String feedback, TaskItem target, List<TaskItem> affected, TaskItem named) {
+
+        /** Whether the id names one task and the subject another. */
+        boolean conflicting() {
+            return named != null && target == null;
+        }
+    }
+
+    /**
+     * The objects among {@code items} as verdicts on {@code tasks}, in the order
+     * given.
+     */
+    private static List<Verdict> resolveVerdicts(List<?> items, List<TaskItem> tasks, boolean missingPassedFails) {
+        List<Verdict> verdicts = new ArrayList<>();
+        for (Object item : items) {
+            if (!(item instanceof Map<?, ?> map)) {
+                continue;
+            }
+            // Test the value, not the key: a JSON "subject": null satisfies
+            // containsKey, and String.valueOf then yields the literal "null" — which
+            // names no task and reads as one in the display.
+            String subject = stringOrNull(map.get("subject"));
+            boolean passed = !missingPassedFails; // absent: passed unless onUnparseableVerdict=FAIL
+            if (map.containsKey("passed")) {
+                passed = saysPassed(map.get("passed"));
+            }
+            TaskItem named = taskById(tasks, map.get("id"));
+            List<TaskItem> shown = subject != null ? tasksShownAs(tasks, subject) : List.of();
+            TaskItem target;
+            List<TaskItem> affected;
+            if (named == null) {
+                target = subject != null ? verdictTarget(tasks, subject) : null;
+                affected = target != null ? List.of(target) : shown;
+            } else if (shown.isEmpty() || shown.contains(named)) {
+                target = named;
+                affected = List.of(named);
+            } else {
+                target = null;
+                affected = new ArrayList<>(shown);
+                affected.addFirst(named);
+            }
+            verdicts.add(new Verdict(subject, passed, stringOrNull(map.get("feedback")), target, affected, named));
+        }
+        return verdicts;
+    }
+
+    /**
+     * Whether a pass must not be applied because another entry rejects the same
+     * task. Within one array only when one of the entries on that task carries its
+     * id: among entries with labels alone the first one counts, as it did before
+     * ids existed. Entries of rival arrays ({@code rivals}) have no such order, so
+     * any rejection counts.
+     */
+    private static boolean overruled(Verdict pass, List<Verdict> verdicts, boolean rivals) {
+        if (!pass.passed() || pass.target() == null) {
+            return false;
+        }
+        List<Verdict> same = verdicts.stream().filter(other -> other.affected().contains(pass.target())).toList();
+        return (rivals || same.stream().anyMatch(other -> other.named() != null)) && same.stream().anyMatch(other -> !other.passed());
+    }
+
+    /**
+     * The verification note of a task failed by a rejection whose id and subject
+     * name different tasks.
+     */
+    static final String NOTE_CONFLICTING_REJECTION = "Not verified: the verifier rejected an entry whose id and subject name different tasks";
+
     /** The verification note of a task failed by a rejection of a shared label. */
     static final String NOTE_AMBIGUOUS_REJECTION = "Not verified: the verifier rejected a label this task shares with another";
 
     /**
-     * Fails every still-completed task of {@code sharing}: an explicit rejection of
-     * a label several tasks show as.
+     * Fails every still-completed task an explicit rejection is about: the tasks
+     * that show as its label, or the ones its id and subject name.
      *
      * @return whether any task was failed
      */
-    private boolean failAmbiguous(GroupConversation gc, List<TaskItem> sharing, String feedback,
-                                  GroupDiscussionEventListener listener) {
-        String note = feedback == null || feedback.isBlank() ? NOTE_AMBIGUOUS_REJECTION : NOTE_AMBIGUOUS_REJECTION + ": " + feedback;
+    private boolean failAmbiguous(GroupConversation gc, Verdict rejection, GroupDiscussionEventListener listener) {
+        String note = rejectionNote(rejection);
         boolean failed = false;
-        for (TaskItem task : sharing) {
+        for (TaskItem task : rejection.affected()) {
             TaskItem live = gc.getTaskList().findById(task.id());
             if (live == null || live.status() != TaskStatus.COMPLETED) {
                 continue;
@@ -2201,19 +2340,29 @@ public class TaskForceEngine {
     }
 
     /**
-     * How many of {@code tasks} a verdict naming {@code subject} cannot tell apart:
-     * 0 when the label settles one task (or the tasks or subject are unknown).
+     * The verification note {@link #failAmbiguous} stores. The transcript renders
+     * the same text, since a note is traced to its verifier's entry by it
+     * ({@link TaskRecordView}).
      */
-    private static int sharedLabelCount(List<TaskItem> tasks, String subject) {
-        if (tasks == null || subject == null || verdictTarget(tasks, subject) != null) {
-            return 0;
-        }
-        int sharing = tasksShownAs(tasks, subject).size();
-        return sharing > 1 ? sharing : 0;
+    private static String rejectionNote(Verdict rejection) {
+        String reason = rejection.conflicting() ? NOTE_CONFLICTING_REJECTION : NOTE_AMBIGUOUS_REJECTION;
+        String feedback = rejection.feedback();
+        return feedback == null || feedback.isBlank() ? reason : reason + ": " + feedback;
     }
 
     private static String stringOrNull(Object value) {
         return value != null ? String.valueOf(value) : null;
+    }
+
+    /** Why a pass approved nothing, or {@code null} when it was applied. */
+    private static String notAppliedReason(Verdict pass, List<Verdict> verdicts, boolean rivals) {
+        if (pass.conflicting()) {
+            return "its id and its subject name different tasks, so this pass approved none of them";
+        }
+        if (pass.affected().size() > 1) {
+            return pass.affected().size() + " tasks are shown with this label, so this pass approved none of them";
+        }
+        return overruled(pass, verdicts, rivals) ? "another entry of this verdict rejects this task" : null;
     }
 
     /**
@@ -2237,8 +2386,8 @@ public class TaskForceEngine {
     /**
      * As {@link #formatVerificationForDisplay(String, boolean)}, rendering each
      * verdict as it was applied to {@code tasks} (the tasks the verifier was
-     * shown): a pass on a label several of them share approves none of them, so it
-     * is not shown as passed. {@code null} renders the verdicts as written.
+     * shown): a pass that approved nothing is not shown as passed. {@code null}
+     * renders the verdicts as written.
      */
     @SuppressWarnings("unchecked")
     public String formatVerificationForDisplay(String rawContent, boolean missingPassedFails, List<TaskItem> tasks) {
@@ -2249,53 +2398,57 @@ public class TaskForceEngine {
         try {
             // The verdicts the engine applied first, so a reply with a second array still
             // shows them, with their feedback decoded: a task's verification note is
-            // traced to the verifier's entry by that text (TaskRecordView).
-            var match = EmbeddedJson.soleArrayMatch(rawContent, this::readVerdictList);
-            if (match == null) {
-                match = EmbeddedJson.soleArrayMatch(rawContent, this::readJsonList);
-            }
+            // traced to the verifier's entry by that text (TaskRecordView). That holds
+            // for rival verdict arrays too, which tryParseVerificationJson applies
+            // unless missingPassedFails.
+            var match = verdictArray(rawContent, tasks);
             List<?> items = match != null ? match.value() : null;
+            boolean rivals = false;
+            if (match == null && !missingPassedFails) {
+                items = rivalVerdictEntries(rawContent, tasks);
+                rivals = !items.isEmpty();
+            }
+            if (match == null && !rivals) {
+                match = EmbeddedJson.soleArrayMatch(rawContent, this::readJsonList);
+                items = match != null ? match.value() : null;
+            }
             if (items == null || items.isEmpty()) {
                 return rawContent;
             }
 
             var sb = new StringBuilder("## Task Verification Results\n\n");
-            for (Object item : items) {
-                if (item instanceof Map<?, ?> map) {
-                    // Test the value, not the key — otherwise a JSON "subject": null
-                    // renders to the user as the literal word "null" instead of
-                    // falling back to "Unknown Task".
-                    String subject = Objects.requireNonNullElse(stringOrNull(map.get("subject")), "Unknown Task");
-                    boolean passed = !missingPassedFails;
-                    if (map.containsKey("passed")) {
-                        Object passedVal = map.get("passed");
-                        passed = Boolean.TRUE.equals(passedVal) || "true".equalsIgnoreCase(String.valueOf(passedVal));
-                    }
-                    String feedback = Objects.requireNonNullElse(stringOrNull(map.get("feedback")), "");
-
-                    int sharing = passed ? sharedLabelCount(tasks, stringOrNull(map.get("subject"))) : 0;
-                    if (sharing > 1) {
-                        // tryParseVerificationJson approved none of these tasks: say so,
-                        // rather than "Passed" over tasks that stay unverified.
-                        sb.append("⚠️ **").append(subject).append("**: Not applied — ").append(sharing)
-                                .append(" tasks are shown with this label, so this pass approved none of them\n");
-                        if (!feedback.isBlank()) {
-                            sb.append(feedback).append("\n");
-                        }
-                        sb.append("\n");
-                        continue;
-                    }
-                    sb.append(passed ? "✅" : "❌").append(" **").append(subject).append("**: ");
-                    sb.append(passed ? "Passed" : "Failed").append("\n");
-                    if (!feedback.isBlank()) {
-                        sb.append(feedback).append("\n");
-                    }
-                    sb.append("\n");
+            List<Verdict> verdicts = resolveVerdicts(items, tasks != null ? tasks : List.of(), missingPassedFails);
+            for (Verdict verdict : verdicts) {
+                // A JSON "subject": null must fall back to "Unknown Task", not render as
+                // the word "null".
+                String subject = Objects.requireNonNullElse(verdict.named() != null
+                        ? TaskBidEngine.subjectLine(verdict.named().subject())
+                        : verdict.subject(), "Unknown Task");
+                String notApplied = verdict.passed() ? notAppliedReason(verdict, verdicts, rivals) : null;
+                if (verdict.conflicting()) {
+                    subject += "** / **" + TaskBidEngine.subjectLine(verdict.subject());
                 }
+                if (notApplied != null) {
+                    // tryParseVerificationJson approved nothing by this entry: say so, rather
+                    // than "Passed" over a task that failed or stays unverified.
+                    sb.append("⚠️ **").append(subject).append("**: Not applied — ").append(notApplied).append("\n");
+                } else {
+                    sb.append(verdict.passed() ? "✅" : "❌").append(" **").append(subject).append("**: ");
+                    sb.append(verdict.passed() ? "Passed" : "Failed").append("\n");
+                }
+                if (verdict.feedback() != null && !verdict.feedback().isBlank()) {
+                    // A rejection without a target is stored with its reason in front
+                    // (failAmbiguous), so it is shown that way. Without feedback the note
+                    // is the engine's own and stays out of the verifier's entry.
+                    boolean untargeted = !verdict.passed() && verdict.target() == null && !verdict.affected().isEmpty();
+                    sb.append(untargeted ? rejectionNote(verdict) : verdict.feedback()).append("\n");
+                }
+                sb.append("\n");
             }
 
-            // Append any text outside the JSON (e.g. "Overall Assessment: ...")
-            String afterJson = rawContent.substring(match.end()).trim();
+            // Append any text outside the JSON (e.g. "Overall Assessment: ..."); rival
+            // arrays have no one end to take it from.
+            String afterJson = match != null ? rawContent.substring(match.end()).trim() : "";
             // Strip markdown code fence closing if present
             if (afterJson.startsWith("```")) {
                 afterJson = afterJson.substring(3).trim();

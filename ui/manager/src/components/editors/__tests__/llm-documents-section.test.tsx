@@ -44,7 +44,7 @@ const base: LlmTask = { id: "t", type: "openai", actions: ["chat"], parameters: 
 
 /** The section is collapsed for a task without a documents block. */
 async function open(user: ReturnType<typeof userEvent.setup>) {
-  await user.click(screen.getByRole("button", { name: /Documents \(PDF\)/ }));
+  await user.click(screen.getByTestId("documents-toggle"));
 }
 
 describe("LlmDocumentsSection — minimal JSON", () => {
@@ -338,9 +338,10 @@ describe("LlmDocumentsSection — live keys only", () => {
       expect(testIds.includes(testId), key).toBe(isLiveDocumentsKey(key));
     }
     // Never a control for a key no package has made live.
-    expect(testIds.some((id) => /audio|library|embedded|large|derived|tables\.format/.test(id ?? ""))).toBe(false);
+    expect(testIds.some((id) => /audio|library|embedded|derived|tables\.format/.test(id ?? ""))).toBe(false);
     const livePending = Object.keys(pending).filter((k) => isLiveDocumentsKey(k)).length;
-    expect(testIds).toHaveLength(15 + livePending);
+    // 15, and WP-4.6's 11 large-document and summary controls.
+    expect(testIds).toHaveLength(26 + livePending);
   });
 });
 

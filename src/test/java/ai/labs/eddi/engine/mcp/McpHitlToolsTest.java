@@ -337,6 +337,14 @@ class McpHitlToolsTest {
     }
 
     @Test
+    void approveGroup_lostEmailGate_saysWhy() throws Exception {
+        doThrow(new IGroupConversationService.GroupEmailGateLostException())
+                .when(groupConversationService).resumeDiscussion(eq("gc1"), any(), isNull());
+        String out = tools.approveGroupPhase("g1", "gc1", "APPROVED", null, null, "1000");
+        assertTrue(out.contains("\"errorCode\":\"EMAIL_GATE_LOST\""), out);
+    }
+
+    @Test
     void approveGroup_notAwaiting_stillReturnsWrongState() throws Exception {
         doThrow(new IGroupConversationService.GroupDiscussionException("not awaiting"))
                 .when(groupConversationService).resumeDiscussion(eq("gc1"), any(), isNull());
@@ -574,6 +582,17 @@ class McpHitlToolsTest {
      * discussion (get_group_approval_status refuses them the full view), so the
      * submission's response is an acknowledgement, not the conversation.
      */
+    @Test
+    void submitGroupHumanInput_lostEmailGate_saysWhy() throws Exception {
+        ownedBy("owner");
+        when(groupConversationService.submitHumanInput(eq("gc1"), eq("m1"), eq("hello"), any()))
+                .thenThrow(new IGroupConversationService.GroupEmailGateLostException());
+
+        String out = tools.submitGroupHumanInput("g1", "gc1", "m1", "hello", null);
+
+        assertTrue(out.contains("\"errorCode\":\"EMAIL_GATE_LOST\""), out);
+    }
+
     @Test
     void submitGroupHumanInput_memberWithoutReadAccess_getsAnAcknowledgementOnly() throws Exception {
         var gc = ownedBy("owner");

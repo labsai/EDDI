@@ -18,7 +18,7 @@ import java.time.Duration;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalLong;
-import java.util.function.Consumer;
+import java.util.function.BiConsumer;
 import java.util.function.LongSupplier;
 
 /**
@@ -207,12 +207,13 @@ public class AuditClusterSupport implements IAuditClusterSupport {
     }
 
     @Override
-    public void onUserErased(Consumer<String> userIdHashHandler) {
+    public void onUserErased(BiConsumer<String, String> userIdHashAndEventIdHandler) {
         if (isClustered()) {
-            events.get().subscribe(ClusterEvent.GDPR_USER_ERASED, event -> {
+            // Idempotent: it marks the user as erased, and no resync would do that later.
+            events.get().subscribeIdempotent(ClusterEvent.GDPR_USER_ERASED, event -> {
                 String hash = userIdHashOf(event);
                 if (hash != null) {
-                    userIdHashHandler.accept(hash);
+                    userIdHashAndEventIdHandler.accept(hash, event.id());
                 }
             });
         }

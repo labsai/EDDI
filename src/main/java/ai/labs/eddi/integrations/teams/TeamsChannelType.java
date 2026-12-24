@@ -46,7 +46,7 @@ import java.util.regex.Pattern;
  * and at save time it must obtain a token there. Only someone holding the app's
  * secret or certificate can therefore claim the app's traffic.
  *
- * @since 6.7.0
+ * @since 6.8.0
  */
 @ApplicationScoped
 public class TeamsChannelType implements ChannelTypeDescriptor {

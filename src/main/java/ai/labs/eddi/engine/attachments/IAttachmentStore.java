@@ -782,6 +782,12 @@ public interface IAttachmentStore {
     Optional<LibraryEntry> getLibraryEntry(String ownerKey, String storageRef);
 
     /**
+     * The team library document {@code storageRef}, whichever team holds it now,
+     * soft-removed or not. Not authorized: for the system's own bookkeeping only.
+     */
+    Optional<LibraryEntry> teamDocument(String storageRef);
+
+    /**
      * Records that a library document was opened: its retention counts from now.
      * Anything that is not a library document is ignored.
      */
@@ -824,16 +830,81 @@ public interface IAttachmentStore {
     boolean deleteLibraryDocument(String ownerKey, String storageRef);
 
     /**
+     * {@link #deleteLibraryDocument}, but only a document that entered this library
+     * ({@link LibraryEntry#savedAt}, set by {@link #promote} and
+     * {@link #moveOwner}) no later than {@code savedNotAfter}. The condition is
+     * part of the delete itself, so a document put in since — also one moved in
+     * since it was listed — is kept. For the purge of a team that is gone.
+     *
+     * @return whether it was deleted
+     */
+    boolean deleteLibraryDocumentSavedBy(String ownerKey, String storageRef, Instant savedNotAfter);
+
+    /**
      * <b>User-owned</b> library documents whose retention has run out by
      * {@code now}: their own {@code retentionDays} (or the deployment default when
      * they have none) after their last access. A retention of zero never runs out.
      * Oldest access first. A soft-removed document is never listed: it is purged by
      * {@link #removedBefore} after its grace period, so it stays restorable for all
      * of it. A team's document is never listed, whatever its own or the
-     * deployment's retention: until a team's {@code retentionDays} is enforced,
-     * only its removal deletes it. The first {@code offset} are left out.
+     * deployment's retention: {@link #expiredOfTeam} lists those, with the team's
+     * retention, which the store does not know. The first {@code offset} are left
+     * out.
      */
     List<LibraryEntry> expired(Instant now, int offset, int limit);
+
+    /**
+     * The active documents of one <b>team</b> library whose retention has run out
+     * by {@code now}: the shorter of the document's own {@code retentionDays} and
+     * {@code teamRetentionDays} after their last access, where zero (or less, or
+     * none) on either side sets no bound. Otherwise as {@link #expired}: oldest
+     * access first, never a soft-removed one, the first {@code offset} left out. An
+     * owner key that is not a team's lists nothing.
+     */
+    List<LibraryEntry> expiredOfTeam(String ownerKey, int teamRetentionDays, Instant now, int offset, int limit);
+
+    /**
+     * Every document {@code contributor} added to <b>any</b> team's library,
+     * soft-removed ones included, in a stable order; the first {@code offset} are
+     * left out. For erasure (WP-5b.3): the contributor is a user id, or the
+     * pseudonym {@link #pseudonymizeTeamReferences} left in its place.
+     */
+    List<LibraryEntry> teamDocumentsContributedBy(String contributor, int offset, int limit);
+
+    /**
+     * Replaces {@code userId} by {@code pseudonym} wherever a team's document names
+     * the person — who approved it, on whose behalf it was added, and with
+     * {@code contributions} who contributed it — on documents of anyone,
+     * soft-removed ones included. The uploader recorded on the file and on its
+     * views is cleared rather than replaced: it decides whose quota and model spend
+     * a reading counts against, which no pseudonym should.
+     *
+     * @param contributions
+     *            {@code false} leaves the contributor (and only that) as it is, so
+     *            that documents still to be deleted are found again
+     * @return how many documents had {@code userId} as their contributor and no
+     *         longer do
+     */
+    long pseudonymizeTeamReferences(String userId, String pseudonym, boolean contributions);
+
+    /**
+     * Withdraws the grants {@code conversationId} holds on team documents, except
+     * on those of the teams in {@code keptOwnerKeys} — the teams its user is still
+     * a member of. Grants on personal documents and on other conversations' files
+     * are left alone.
+     *
+     * @return on how many documents a grant was withdrawn
+     */
+    long revokeTeamGrants(String conversationId, Collection<String> keptOwnerKeys);
+
+    /**
+     * Withdraws every conversation's grant on every document of the team library
+     * {@code ownerKey}; the documents stay. An owner key that is not a team's
+     * changes nothing.
+     *
+     * @return the number of documents a grant was withdrawn from
+     */
+    long revokeGrantsOfTeam(String ownerKey);
 
     /**
      * Soft-removed library documents removed before {@code cutoff}, longest removed

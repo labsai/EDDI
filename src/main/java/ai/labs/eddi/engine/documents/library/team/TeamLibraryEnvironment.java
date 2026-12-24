@@ -163,6 +163,16 @@ public class TeamLibraryEnvironment {
         }
     }
 
+    /**
+     * Whether the space {@code spaceId} is known to be gone, or nobody can tell
+     * ({@link TeamLibrarySettingsService#orphaned}): its documents are then for
+     * administrators only.
+     */
+    public boolean orphaned(String spaceId) {
+        Optional<TeamSpace> team = TeamSpace.parse(spaceId);
+        return team.isPresent() && (settings == null || !settings.isResolvable() || settings.get().orphaned(team.get()));
+    }
+
     /** The identity bound to this thread, or {@code null}. */
     public CallerIdentity identity() {
         return identities != null && identities.isResolvable() ? identities.get().current() : null;

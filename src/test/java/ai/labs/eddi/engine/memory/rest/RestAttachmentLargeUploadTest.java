@@ -23,6 +23,7 @@ import ai.labs.eddi.engine.memory.descriptor.IConversationDescriptorStore;
 import ai.labs.eddi.engine.memory.descriptor.model.ConversationDescriptor;
 import ai.labs.eddi.engine.memory.rest.RestAttachmentUpload.UrlUploadRequest;
 import ai.labs.eddi.engine.security.ConversationAccessGuard;
+import ai.labs.eddi.engine.security.RequestBodyLimitGuard;
 import ai.labs.eddi.modules.llm.impl.DocumentUploadPolicy;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import jakarta.ws.rs.container.AsyncResponse;
@@ -31,6 +32,7 @@ import org.eclipse.microprofile.context.ManagedExecutor;
 import org.jboss.resteasy.reactive.multipart.FileUpload;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -579,6 +581,60 @@ class RestAttachmentLargeUploadTest {
             assertEquals("report.pdf", RestAttachmentUpload.fileNameFor(null, URI.create("https://h/a/report.pdf?sig=abc")));
             assertEquals("document", RestAttachmentUpload.fileNameFor(" ", URI.create("https://h/")));
             assertEquals("a_b.pdf", RestAttachmentUpload.fileNameFor("a/b.pdf", URI.create("https://h/")));
+        }
+    }
+
+    /** {@code GET /conversations/attachment-limits}: what a file picker checks. */
+    @Nested
+    @DisplayName("the attachment limits")
+    class Limits {
+
+        @Test
+        @DisplayName("on: both sizes, the types and uploads by URL")
+        void on() {
+            assertEquals(new RestAttachmentUpload.AttachmentLimits(MAX_UPLOAD_BYTES, 5, LARGE_MAX, List.of("application/pdf"), true, 0),
+                    endpoint.getAttachmentLimits());
+        }
+
+        @Test
+        @DisplayName("off: the ordinary limit only")
+        void off() {
+            RestAttachmentLargeUploadTest.this.on(0);
+
+            assertEquals(new RestAttachmentUpload.AttachmentLimits(MAX_UPLOAD_BYTES, 5, 0, List.of(), false, 0),
+                    endpoint.getAttachmentLimits());
+        }
+
+        @Test
+        @DisplayName("a large size the HTTP layer cannot carry is reported as none; uploads by URL stay available")
+        void cappedByTheHttpLayer() {
+            endpoint.bodyLimitGuard = mock(RequestBodyLimitGuard.class);
+            when(endpoint.bodyLimitGuard.reachableUploadBytes(MAX_UPLOAD_BYTES, false)).thenReturn((long) MAX_UPLOAD_BYTES);
+            when(endpoint.bodyLimitGuard.reachableUploadBytes(LARGE_MAX, true)).thenReturn((long) MAX_UPLOAD_BYTES);
+
+            var limits = endpoint.getAttachmentLimits();
+
+            assertEquals(0, limits.largeMaxSizeBytes());
+            assertEquals(MAX_UPLOAD_BYTES, limits.maxSizeBytes());
+            assertTrue(limits.urlUploads());
+        }
+
+        @Test
+        @DisplayName("the body an endpoint taking files inline accepts, as the guard enforces it")
+        void inlineBodyLimit() {
+            endpoint.bodyLimitGuard = mock(RequestBodyLimitGuard.class);
+            when(endpoint.bodyLimitGuard.effectiveLimit()).thenReturn(29_010_604L);
+
+            assertEquals(29_010_604L, endpoint.getAttachmentLimits().maxJsonBodyBytes());
+        }
+
+        @Test
+        @DisplayName("the operator's cap per message; a non-positive one means no cap")
+        void maxPerTurn() {
+            endpoint.maxPerTurn = 12;
+            assertEquals(12, endpoint.getAttachmentLimits().maxPerTurn());
+            endpoint.maxPerTurn = -1;
+            assertEquals(0, endpoint.getAttachmentLimits().maxPerTurn());
         }
     }
 }

@@ -16,6 +16,7 @@ import ai.labs.eddi.configs.properties.model.UserMemoryEntry;
 import ai.labs.eddi.engine.audit.AuditLedgerService;
 import ai.labs.eddi.engine.audit.IAuditStore;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
+import ai.labs.eddi.engine.delegation.DelegationLedger;
 import ai.labs.eddi.engine.documents.library.LibraryIdentity;
 import ai.labs.eddi.engine.documents.library.gdpr.LibraryDocumentsGdprParticipant;
 import ai.labs.eddi.engine.documents.library.gdpr.LibraryPendingDeletesGdprParticipant;
@@ -464,6 +465,25 @@ class GdprComplianceServiceTest {
         verify(conversationMemoryStore, never()).deleteConversationsByUserId(USER_ID);
         assertTrue(result.failedSteps().contains("conversationCheckpoints"), result.failedSteps().toString());
         assertTrue(result.failedSteps().contains("conversations"), result.failedSteps().toString());
+        assertFalse(result.complete());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void deleteUserData_deletesDelegationAllowances_andKeepsSnapshotsWhenThatFails() throws Exception {
+        when(conversationMemoryStore.getConversationIdsByUserId(USER_ID)).thenReturn(List.of("conv-1", "conv-2"));
+        DelegationLedger ledger = mock(DelegationLedger.class);
+        Instance<DelegationLedger> ledgers = mock(Instance.class);
+        when(ledgers.isResolvable()).thenReturn(true);
+        when(ledgers.get()).thenReturn(ledger);
+        service.delegationLedger = ledgers;
+        doThrow(new IllegalStateException("store down")).when(ledger).conversationDeleted("conv-1");
+
+        GdprDeletionResult result = service.deleteUserData(USER_ID);
+
+        verify(ledger).conversationDeleted("conv-2");
+        verify(conversationMemoryStore, never()).deleteConversationsByUserId(USER_ID);
+        assertTrue(result.failedSteps().contains("delegationAllowances"), result.failedSteps().toString());
         assertFalse(result.complete());
     }
 
@@ -2355,6 +2375,47 @@ class GdprComplianceServiceTest {
             ArgumentCaptor<AuditEntry> entries = ArgumentCaptor.forClass(AuditEntry.class);
             verify(auditLedgerService, atLeast(2)).submit(entries.capture());
             assertTrue(entries.getAllValues().stream().anyMatch(e -> List.of("emailLedger: skipped: not erased").equals(e.output().get("notices"))));
+        }
+
+        @Test
+        @DisplayName("WP-5b.3: what a participant kept for review reaches the caller; the ledger gets the number only")
+        void reviewItemsReachTheCaller() throws Exception {
+            var teams = participant("teamDocumentsRetained", 2, null);
+            List<String> kept = List.of("team:eng/a (document kept; contributor pseudonymized)",
+                    "team:eng/b (document kept; contributor pseudonymized)");
+            when(teams.reviewItems("alice")).thenReturn(kept);
+            register(teams, participant("userDirectory", 1, null));
+
+            GdprDeletionResult result = service.deleteUserData("alice");
+
+            assertEquals(kept, result.reviewItems());
+            assertTrue(result.complete(), result.failedSteps().toString());
+            ArgumentCaptor<AuditEntry> entries = ArgumentCaptor.forClass(AuditEntry.class);
+            verify(auditLedgerService, atLeast(1)).submit(entries.capture());
+            Map<String, Object> output = entries.getAllValues().stream().map(AuditEntry::output).filter(o -> o.containsKey("reviewItemsCount"))
+                    .findFirst().orElseThrow();
+            assertEquals(2, output.get("reviewItemsCount"));
+            assertEquals(2L, output.get("teamDocumentsRetained"), "not a deletion, so not called one");
+            assertEquals(1L, output.get("userDirectoryDeleted"));
+            assertFalse(output.toString().contains("team:eng/a"), "a document's name can name the person");
+        }
+
+        @Test
+        @DisplayName("WP-5b.3: review items that cannot be read fail their own step and lose nothing of the result")
+        void unreadableReviewItemsAreReported() throws Exception {
+            var teams = participant("teamDocumentsRetained", 2, null);
+            when(teams.reviewItems("alice")).thenThrow(new IllegalStateException("down"));
+            var failing = participant("userDirectory", 1, null);
+            when(failing.erase("alice")).thenThrow(new IllegalStateException("down"));
+            register(teams, failing);
+
+            GdprDeletionResult result = service.deleteUserData("alice");
+
+            assertEquals(2L, result.additionalDeleted().get("teamDocumentsRetained"), "the count stands");
+            assertEquals(List.of("teamDocumentsRetainedReviewItems", "userDirectory"), result.failedSteps().stream().sorted().toList());
+            assertFalse(result.complete());
+            assertTrue(result.reviewItems().isEmpty());
+            verify(failing, never()).reviewItems(anyString());
         }
 
         @Test

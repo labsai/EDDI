@@ -387,6 +387,9 @@ public class InMemoryAttachmentStore implements IAttachmentStore {
         return entry;
     }
 
+    /** Every move is then refused, as into a full library. */
+    public boolean refuseMoves;
+
     @Override
     public synchronized LibraryEntry moveOwner(String storageRef, String oldOwnerKey, OwnerRef newOwner) throws AttachmentStoreException {
         LibraryStoreSupport.requireLibraryOwner(newOwner);
@@ -398,7 +401,7 @@ public class InMemoryAttachmentStore implements IAttachmentStore {
             throw new AttachmentNotFoundException("Library document not found");
         }
         long count = library.values().stream().filter(x -> x.ownerKey().equals(newOwner.ownerKey())).count();
-        if (libraryMaxDocuments > 0 && count >= libraryMaxDocuments) {
+        if (refuseMoves || libraryMaxDocuments > 0 && count >= libraryMaxDocuments) {
             throw new AttachmentQuotaExceededException(AttachmentQuotaExceededException.SCOPE_LIBRARY,
                     "The library is full: %d of %d documents. Remove a document first.".formatted(count, libraryMaxDocuments));
         }
@@ -490,6 +493,11 @@ public class InMemoryAttachmentStore implements IAttachmentStore {
     }
 
     @Override
+    public synchronized boolean deleteLibraryDocumentSavedBy(String ownerKey, String storageRef, Instant savedNotAfter) {
+        throw new UnsupportedOperationException();
+    }
+
+    @Override
     public synchronized boolean deleteLibraryDocument(String ownerKey, String storageRef) {
         throw new UnsupportedOperationException();
     }
@@ -503,6 +511,32 @@ public class InMemoryAttachmentStore implements IAttachmentStore {
                         && !e.lastAccessedAt().plus(Duration.ofDays(e.retentionDays())).isAfter(now))
                 .sorted(Comparator.comparing(LibraryEntry::lastAccessedAt).thenComparing(LibraryEntry::storageRef))
                 .skip(offset).limit(limit).toList();
+    }
+
+    @Override
+    public List<LibraryEntry> expiredOfTeam(String ownerKey, int teamRetentionDays, Instant now, int offset, int limit) {
+        throw new UnsupportedOperationException();
+    }
+
+    @Override
+    public List<LibraryEntry> teamDocumentsContributedBy(String contributor, int offset, int limit) {
+        throw new UnsupportedOperationException();
+    }
+
+    @Override
+    public long pseudonymizeTeamReferences(String userId, String pseudonym, boolean contributions) {
+        throw new UnsupportedOperationException();
+    }
+
+    @Override
+    public synchronized long revokeTeamGrants(String conversationId, Collection<String> keptOwnerKeys) {
+        return library.values().stream().filter(e -> e.scope() == OwnerScope.TEAM && !keptOwnerKeys.contains(e.ownerKey()))
+                .filter(e -> grants.getOrDefault(e.storageRef(), Set.of()).remove(conversationId)).count();
+    }
+
+    @Override
+    public long revokeGrantsOfTeam(String ownerKey) {
+        throw new UnsupportedOperationException();
     }
 
     @Override
@@ -528,5 +562,10 @@ public class InMemoryAttachmentStore implements IAttachmentStore {
         int from = (int) Math.min(offset, content.length);
         int count = (int) Math.min(length, content.length - from);
         return new ByteArrayInputStream(content, from, count);
+    }
+
+    @Override
+    public Optional<LibraryEntry> teamDocument(String storageRef) {
+        throw new UnsupportedOperationException();
     }
 }

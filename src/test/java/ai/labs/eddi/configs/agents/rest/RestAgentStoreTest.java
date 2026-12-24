@@ -47,6 +47,7 @@ import ai.labs.eddi.engine.schedule.IScheduleStore;
 import ai.labs.eddi.configs.agents.AgentCascadeService;
 import ai.labs.eddi.configs.schema.IJsonSchemaCreator;
 import ai.labs.eddi.configs.agents.AgentCascadeService;
+import ai.labs.eddi.configs.changes.ChangeKind;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.configs.agents.AgentCascadeService;
 import ai.labs.eddi.configs.descriptors.model.AccessLevel;
@@ -1399,6 +1400,21 @@ class RestAgentStoreTest {
          * key, and answered 500 — with the agent already at the new version and its
          * descriptor left behind, so every later save of it answered 404.
          */
+        /**
+         * A later save's catch-up moved the descriptor between the read and the write.
+         */
+        @Test
+        @DisplayName("hands an overtaken descriptor move to advanceDescriptor, which records it")
+        void anOvertakenDescriptorMoveIsNotAnError() throws Exception {
+            doThrow(new IResourceStore.ResourceModifiedException("moved")).when(documentDescriptorStore).updateDescriptor(eq(AGENT_ID), eq(1),
+                    any(), any());
+
+            assertEquals(200, store.createSigningKey(AGENT_ID, 1, null).getStatus());
+
+            verify(documentDescriptorStore).advanceDescriptor(AGENT_ID, URI.create(IRestAgentStore.resourceURI + AGENT_ID + "?version=2"),
+                    ChangeKind.UPDATE);
+        }
+
         @Test
         @DisplayName("moves the agent's descriptor to the new version and answers 200, not 201")
         void advancesTheDescriptorAndAnswers200() throws Exception {

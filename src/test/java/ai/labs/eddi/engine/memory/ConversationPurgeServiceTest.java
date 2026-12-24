@@ -9,6 +9,7 @@ import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.engine.agenttests.AgentTestConversations;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.attachments.IAttachmentStore;
+import ai.labs.eddi.engine.delegation.DelegationLedger;
 import ai.labs.eddi.engine.gdpr.erasure.ErasureGuard;
 import ai.labs.eddi.engine.hitl.tools.IHitlToolJournalStore;
 import ai.labs.eddi.engine.memory.descriptor.IConversationDescriptorStore;
@@ -71,6 +72,29 @@ class ConversationPurgeServiceTest {
 
         verify(memoryStore).deleteConversationMemorySnapshot(CONVERSATION_ID);
         verify(descriptorStore).deleteAllDescriptor(CONVERSATION_ID);
+    }
+
+    @Test
+    @DisplayName("delegation allowances are settled before the snapshot goes, and a failure keeps the snapshot")
+    @SuppressWarnings("unchecked")
+    void settlesDelegationAllowances() throws Exception {
+        storedAs(AgentTestConversations.userIdFor(RUN_ID, 0, 1));
+        DelegationLedger ledger = mock(DelegationLedger.class);
+        Instance<DelegationLedger> ledgers = mock(Instance.class);
+        when(ledgers.isResolvable()).thenReturn(true);
+        when(ledgers.get()).thenReturn(ledger);
+        service.delegationLedger = ledgers;
+
+        doThrow(new IllegalStateException("store down")).when(ledger).conversationDeleted(CONVERSATION_ID);
+        assertThrows(IResourceStore.ResourceStoreException.class, () -> service.purgeAgentTestConversation(CONVERSATION_ID, RUN_ID));
+        verify(memoryStore, never()).deleteConversationMemorySnapshot(anyString());
+
+        doNothing().when(ledger).conversationDeleted(CONVERSATION_ID);
+        service.purgeAgentTestConversation(CONVERSATION_ID, RUN_ID);
+
+        InOrder order = inOrder(ledger, memoryStore);
+        order.verify(ledger, times(2)).conversationDeleted(CONVERSATION_ID);
+        order.verify(memoryStore).deleteConversationMemorySnapshot(CONVERSATION_ID);
     }
 
     @Test

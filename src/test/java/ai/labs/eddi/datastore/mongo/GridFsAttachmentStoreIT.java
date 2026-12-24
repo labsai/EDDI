@@ -177,6 +177,12 @@ class GridFsAttachmentStoreIT extends MongoTestBase
     }
 
     @Override
+    public String storedUploader(String storageRef) {
+        return getDatabase().getCollection("attachments.files").find(Filters.eq("metadata.storageRef", storageRef)).first()
+                .get("metadata", Document.class).getString("userId");
+    }
+
+    @Override
     public void setLastAccessed(String storageRef, Instant when) {
         assertEquals(1, getDatabase().getCollection("attachments.files")
                 .updateOne(Filters.eq("metadata.storageRef", storageRef), Updates.set("metadata.lastAccessedAt", Date.from(when))).getMatchedCount(),

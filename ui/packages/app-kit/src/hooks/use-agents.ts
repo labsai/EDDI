@@ -17,6 +17,7 @@ import {
   getAgent,
   createAgent,
   updateAgent,
+  type UpdateAgentOptions,
   deleteAgent,
   duplicateAgent,
   generateAgentSigningKey,
@@ -232,13 +233,13 @@ export function useUpdateAgent() {
       version,
       agent,
       compatible,
+      change,
     }: {
       id: string;
       version: number;
       agent: Agent;
-      /** See `UpdateAgentOptions.compatible` — omitted means breaking. */
-      compatible?: boolean;
-    }) => updateAgent(id, version, agent, compatible ? { compatible } : undefined),
+    } & UpdateAgentOptions) =>
+      updateAgent(id, version, agent, compatible || change ? { ...(compatible ? { compatible } : {}), change } : undefined),
     onSuccess: (result, { id, agent }) => {
       // Seed the version the save created with the document just written, so
       // a page that moves onto it renders the edit at once rather than the

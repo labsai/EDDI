@@ -81,10 +81,49 @@ Bedrock cache tokens and Gemini thinking tokens are counted — see
 Group transcript window summaries, stance summaries and the
 [SERVICE convergence judge](group-service-judge.md) are charged to the tenant too. Once the budget is
 spent the summaries are skipped (plain truncation, an extracted stance) and the judge is not run — that
-check counts as "not converged" and the discussion goes on. If the quota store is
-unreadable when one is charged, the amount is carried to the next group system charge on that node
-and its spend event is withheld until the tenant counter takes it; a carried amount is held in memory,
-so a node that restarts before the store recovers loses it.
+check counts as "not converged" and the discussion goes on.
+
+### Charges the store could not take
+
+A system charge (the calls above, and [document work](langchain.md)) that the tenant counter cannot
+take is written to the `spend_outbox` collection (MongoDB) or table (PostgreSQL) with the time it was
+incurred. The daily user and team counters of document spend use the same outbox. Any node posts the
+waiting charges, once a minute:
+
+- **Into its own period.** A charge is added to the UTC month (tenant) or UTC day (user, team) it was
+  incurred in, not to the one in which the store recovers. The tenant counter holds one month only:
+  if it has already moved on, the charge is not added to any month — it would use up a budget it does
+  not belong to — but its spend event is still delivered, dated when the spend happened. A daily
+  charge older than `eddi.documents.spend.retention-days` is dropped with the day it belonged to.
+- **Once.** Each charge has an id that the counter stores together with the amount, so a charge whose
+  answer was lost, or that two nodes post, counts once however long it waited. A counter keeps an id
+  for as long as it would still take that charge. A month takes charges until 30 days after it ended
+  and keeps their ids 10 days longer; a later one is treated like one for a month the counter has
+  already left. A day's counter keeps its ids until the retention deletes it. Resetting a tenant's
+  usage does not forget ids: a waiting charge that was already counted is not added to the new total.
+  Where the ids are: MongoDB in the `tenant_usage` document (the latest) and the `tenant_charge_ids`
+  collection (the others), and in the `document_spend_days` document; PostgreSQL in
+  `tenant_cost_charges` and `document_spend_charges`.
+- **Only into a unique counter.** On MongoDB, `tenant_usage` can hold two documents for one tenant,
+  written by an early release; its unique `tenantId` index then cannot be built. Until the duplicates
+  are removed, charges stay in the outbox (an ERROR names the collection, and
+  `eddi_tenant_quota_unavailable_total{type="cost"}` rises). The index is tried again every minute, so
+  no restart is needed. A charge still waiting 30 days after its month ended is no longer added.
+- **Spend events** (attribution for analytics; per-team budgets do not use them) are withheld until
+  the counter has taken the charge. They carry no such id, so one can be delivered twice when the answer
+  to storing a charge was lost and another node had posted it by the time it was stored again.
+
+**What can still be lost.** The outbox is in the same database as the counters, so in a full outage it
+cannot be written either. Such charges wait in the node's memory and are stored by the next sweep or
+an orderly shutdown. A node that is killed during the outage loses them, and past 256 waiting charges
+the oldest are dropped; each of these is logged with its amount. A spend event is lost, though the
+amount is counted, when a node dies between posting a waiting charge and delivering its event, or when
+the answer to removing the posted charge from the outbox is lost. A user's daily charge (never a tenant
+charge) is lost when, right after it was written, both the check whether that user was
+[erased](gdpr-compliance.md) and the removal that follows a failed check fail.
+
+Conversation turns do not use the outbox: an unposted turn charge is stored with the conversation and
+charged at its next turn, in the month of that turn.
 
 These calls are **not** metered today, priced or not:
 

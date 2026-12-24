@@ -22,6 +22,7 @@ import ai.labs.eddi.engine.memory.model.Data;
 import ai.labs.eddi.engine.pricing.SpendSinks;
 import ai.labs.eddi.engine.pricing.SystemSpendMeter;
 import ai.labs.eddi.engine.tenancy.TenantQuotaService;
+import ai.labs.eddi.engine.tenancy.model.CostPosting;
 import ai.labs.eddi.engine.tenancy.model.QuotaCheckResult;
 import ai.labs.eddi.modules.ingestion.extract.EmbeddedFileFixtures;
 import ai.labs.eddi.modules.ingestion.extract.EmbeddedFileFixtures.Attached;
@@ -99,7 +100,7 @@ class AttachmentForwarderBridgeTest {
         spend = new InMemoryDocumentSpendStore();
         TenantQuotaService quota = mock(TenantQuotaService.class);
         when(quota.getDefaultTenantId()).thenReturn("default");
-        when(quota.recordCost(anyString(), anyDouble())).thenReturn(QuotaCheckResult.OK);
+        when(quota.recordCostOnce(anyString(), anyString(), any(), anyDouble())).thenReturn(CostPosting.RECORDED);
         when(quota.checkCostBudget(anyString(), anyDouble())).thenReturn(QuotaCheckResult.OK);
         gate = new DocumentSpendGate(quota, spend, DocumentSpendLimits::defaults, Clock.fixed(Instant.parse("2026-12-17T08:00:00Z"), ZoneOffset.UTC));
         SystemSpendMeter.install(new SystemSpendMeter(quota, new SpendSinks(List.of()), gate));

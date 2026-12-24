@@ -6,6 +6,7 @@ package ai.labs.eddi.engine.internal.groups;
 
 import ai.labs.eddi.configs.groups.model.GroupConversation;
 import ai.labs.eddi.engine.api.IGroupConversationService.GroupDiscussionException;
+import ai.labs.eddi.engine.api.IGroupConversationService.GroupEmailGateLostException;
 
 import java.util.Map;
 import java.util.function.UnaryOperator;
@@ -28,10 +29,10 @@ public final class GroupConversationSchemaMigrations {
     /**
      * Migration functions, keyed by the version they upgrade <em>from</em> (so
      * entry {@code N} takes a version-{@code N} document to version {@code N+1}).
-     * Empty today: every bump so far ({@code 1→2→3→4→5→6→7→8→9→10→11}) was additive
-     * — the new fields default correctly via Jackson, so those hops ride the
-     * identity fallback below rather than a registered entry. That fallback path
-     * has therefore already been exercised; do not read the empty map as "no
+     * Empty today: every bump so far ({@code 1→2→3→4→5→6→7→8→9→10→11→12}) was
+     * additive — the new fields default correctly via Jackson, so those hops ride
+     * the identity fallback below rather than a registered entry. That fallback
+     * path has therefore already been exercised; do not read the empty map as "no
      * version has ever changed". Every future Wave item that adds a resume-relevant
      * field bumps {@link GroupConversation#CURRENT_SCHEMA_VERSION} and registers an
      * entry here only when the hop actually needs a transformation. Documents
@@ -46,7 +47,8 @@ public final class GroupConversationSchemaMigrations {
      *             if {@code gc}'s {@code schemaVersion} is newer than
      *             {@link GroupConversation#CURRENT_SCHEMA_VERSION} — this
      *             deployment predates the document and must not guess at a shape it
-     *             does not understand
+     *             does not understand; a {@link GroupEmailGateLostException} if an
+     *             older version dropped its email approval gate
      */
     public static GroupConversation prepareForResume(GroupConversation gc) throws GroupDiscussionException {
         if (gc.getSchemaVersion() > GroupConversation.CURRENT_SCHEMA_VERSION) {
@@ -54,10 +56,16 @@ public final class GroupConversationSchemaMigrations {
                     "Cannot resume group conversation %s: document written by a newer version (schema %d, this deployment understands up to %d)"
                             .formatted(gc.getId(), gc.getSchemaVersion(), GroupConversation.CURRENT_SCHEMA_VERSION));
         }
-        for (int v = gc.getSchemaVersion(); v < GroupConversation.CURRENT_SCHEMA_VERSION; v++) {
+        if (gc.hasLostEmailGate()) {
+            throw new GroupEmailGateLostException();
+        }
+        // Up to what this document needs, not always to the newest version: raising an
+        // ungated discussion to it would lock out older pods for nothing.
+        int target = Math.max(gc.getSchemaVersion(), gc.requiredSchemaVersion());
+        for (int v = gc.getSchemaVersion(); v < target; v++) {
             gc = MIGRATIONS.getOrDefault(v, UnaryOperator.identity()).apply(gc);
         }
-        gc.setSchemaVersion(GroupConversation.CURRENT_SCHEMA_VERSION);
+        gc.setSchemaVersion(target);
         return gc;
     }
 }

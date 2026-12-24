@@ -5,6 +5,7 @@
 package ai.labs.eddi.integrations.email.ledger;
 
 import ai.labs.eddi.integrations.email.sendout.EmailSendOutErasureContract;
+import ai.labs.eddi.integrations.email.sendout.EmailSendOutRerunContract;
 import ai.labs.eddi.datastore.mongo.MongoTestBase;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.Direction;
 import ai.labs.eddi.integrations.email.ledger.IEmailMessageLedger.Kind;
@@ -34,7 +35,12 @@ import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 
 /** {@link EmailMessageLedgerContract} against MongoDB (Testcontainers). */
-class MongoEmailMessageLedgerIT extends MongoTestBase implements EmailMessageLedgerContract, EmailSendOutErasureContract, EmailLedgerLogContract {
+class MongoEmailMessageLedgerIT extends MongoTestBase
+        implements
+            EmailMessageLedgerContract,
+            EmailSendOutErasureContract,
+            EmailSendOutRerunContract,
+            EmailLedgerLogContract {
 
     private static MongoEmailMessageLedger store;
 
@@ -106,5 +112,11 @@ class MongoEmailMessageLedgerIT extends MongoTestBase implements EmailMessageLed
             }
         }
         return names;
+    }
+
+    @Override
+    public void storeKind(String id, String kind) {
+        getDatabase().getCollection(MongoEmailMessageLedger.COLLECTION).updateOne(new Document(MongoEmailMessageLedger.F_ID, id),
+                new Document("$set", new Document(MongoEmailMessageLedger.F_KIND, kind)));
     }
 }

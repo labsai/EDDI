@@ -8,6 +8,7 @@ import ai.labs.eddi.configs.channels.model.ChannelIntegrationConfiguration;
 import ai.labs.eddi.configs.channels.model.ChannelTarget;
 import ai.labs.eddi.configs.channels.model.EmailChannelSettings;
 import ai.labs.eddi.configs.channels.model.EmailControl;
+import ai.labs.eddi.configs.channels.model.EmailSendOut;
 import ai.labs.eddi.configs.channels.model.EmailSelfTestResult;
 import ai.labs.eddi.configs.connections.model.AuthType;
 import ai.labs.eddi.connections.ConnectionException;
@@ -722,6 +723,13 @@ public class EmailChannelSupport {
             warnings.add(EmailChannelSettings.WARNING_MAILBOX_NOT_LINKED);
             LOGGER.warnf("Email integration '%s' uses a MAILBOX connection, and its mailbox is not linked yet: polling fails as not "
                     + "connected until an administrator links it under Connections → Mailbox grants.", sanitize(configuration.getName()));
+        }
+        EmailSendOut.Effective sendOut = EmailSendOut.of(configuration.getEmailControl());
+        if (sendOut.enabled() && sendOut.allowReplies() && ledgerRetention != null && ledgerRetention.isPositive()
+                && sendOut.replyWindow().compareTo(ledgerRetention) > 0) {
+            warnings.add(EmailChannelSettings.WARNING_REPLY_WINDOW_EXCEEDS_RETENTION);
+            LOGGER.warnf("Email integration '%s': sendOut.replyWindow (%s) is longer than eddi.email.ledger-retention (%s); a later answer is "
+                    + "treated as an ordinary mail.", sanitize(configuration.getName()), sendOut.replyWindow(), ledgerRetention);
         }
         List<String> ungated = toolsInspector.targetsWithUngatedTools(configuration.getTargets());
         if (!ungated.isEmpty()) {

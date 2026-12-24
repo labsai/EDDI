@@ -6,13 +6,15 @@ import { Button } from "@eddi/ui";
 import { ChatActivity } from "@eddi/app-kit/components/chat/chat-activity";
 import { InputHint } from "@eddi/app-kit/components/chat/input-hint";
 import { ApprovalCard } from "@/components/hitl/approval-card";
+import { AttachByLink } from "@eddi/app-kit/components/chat/attach-by-link";
+import { composerRowClasses } from "@eddi/app-kit/lib/composer-row";
 import { FileDropOverlay, PendingAttachmentChip } from "@eddi/app-kit/components/chat/attachment-chip";
 import { MessageAttachments } from "@eddi/app-kit/components/chat/chat-message";
 import {
   filesFromClipboard,
   useAttachmentStaging,
   useFileDrop,
-  type ReadyAttachment,
+  toSentAttachment,
 } from "@eddi/app-kit/hooks/use-attachment-staging";
 import { useSmartAutoScroll } from "@eddi/app-kit/hooks/use-smart-auto-scroll";
 import { OPERATOR_STARTER_PROMPTS } from "@/lib/operator/system-prompt";
@@ -232,6 +234,7 @@ export function OperatorChat({
   }, [isVisible, scrollToBottom, scrollRef]);
 
   // Same staging as the main chat panel — picker, paste, chips, per-turn cap.
+  const staging = useAttachmentStaging(conversationId ?? null, onEnsureConversation);
   const {
     pendingAttachments,
     isUploading,
@@ -239,9 +242,11 @@ export function OperatorChat({
     stageFiles,
     handleFileInput,
     removeAttachment,
+    retryAttachment,
     takeForSend,
-  } = useAttachmentStaging(conversationId ?? null, onEnsureConversation);
+  } = staging;
   const attachEnabled = Boolean(onEnsureConversation || conversationId);
+  const rowClasses = composerRowClasses({ canAddByLink: attachEnabled && staging.canAddByLink });
   // One predicate for "the composer is closed", so the textarea, the send
   // button, the attach button and the drop target cannot drift apart.
   const composerClosed = isPaused || isReadOnly;
@@ -272,14 +277,7 @@ export function OperatorChat({
     // Attachment-only turns are allowed once an upload is ready, matching the
     // main chat panel; nothing sends while an upload is still in flight.
     if ((!value && !hasReadyAttachment) || isStreaming || composerClosed || isUploading) return;
-    const sent: SentAttachment[] = takeForSend().map((a: ReadyAttachment) => ({
-      storageRef: a.result.storageRef,
-      fileName: a.result.fileName || a.file.name,
-      mimeType: a.result.mimeType || a.file.type || "application/octet-stream",
-      sizeBytes: a.result.sizeBytes ?? a.file.size,
-      forwardableInline: a.result.forwardableInline,
-      previewUrl: a.previewUrl,
-    }));
+    const sent: SentAttachment[] = takeForSend().map(toSentAttachment);
     onSend(value, sent.length ? sent : undefined);
     setInput("");
     // The height was sized to the multi-line draft just sent — snap it back.
@@ -575,11 +573,17 @@ export function OperatorChat({
       {pendingAttachments.length > 0 && (
         <div className="flex flex-wrap gap-2 border-t border-border px-3 pt-2" data-testid="operator-pending-attachments">
           {pendingAttachments.map((att) => (
-            <PendingAttachmentChip key={att.id} att={att} onRemove={() => removeAttachment(att.id)} />
+            <PendingAttachmentChip
+              key={att.id}
+              att={att}
+              onRemove={() => removeAttachment(att.id)}
+              onRetry={() => retryAttachment(att.id)}
+            />
           ))}
         </div>
       )}
-      <div className={cn("flex items-end gap-2 p-3", pendingAttachments.length === 0 && "border-t border-border")}>
+      <div className="@container">
+      <div className={cn("relative flex items-end gap-2 p-3", rowClasses.row, pendingAttachments.length === 0 && "border-t border-border")}>
         {attachEnabled && (
           <>
             <input
@@ -601,6 +605,7 @@ export function OperatorChat({
             >
               {isUploading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Paperclip className="h-4 w-4" />}
             </Button>
+            <AttachByLink staging={staging} disabled={composerClosed || isUploading} />
           </>
         )}
         {/* A textarea, not an input: the old input's own keydown handler already
@@ -647,16 +652,20 @@ export function OperatorChat({
           // in the drawer, so this is where its full text lives — and while the
           // composer is closed it is also the only thing that says WHY.
           aria-label={composerPlaceholder}
-          className="max-h-[120px] min-h-[40px] flex-1 resize-none rounded-md border border-input bg-background px-3 py-2.5 text-sm placeholder:truncate disabled:opacity-50"
+          className={cn(
+            "max-h-[120px] min-h-[40px] flex-1 resize-none rounded-md border border-input bg-background px-3 py-2.5 text-sm placeholder:truncate disabled:opacity-50",
+            rowClasses.field,
+          )}
           data-testid="operator-input"
         />
         {isStreaming ? (
-          <Button variant="outline" size="icon" onClick={onStop} title={t("operator.chat.stop", "Stop")} aria-label={t("operator.chat.stop", "Stop")}>
+          <Button variant="outline" size="icon" className={rowClasses.send} onClick={onStop} title={t("operator.chat.stop", "Stop")} aria-label={t("operator.chat.stop", "Stop")}>
             <Square className="h-4 w-4" />
           </Button>
         ) : (
           <Button
             size="icon"
+            className={rowClasses.send}
             onClick={() => submit(input)}
             disabled={(!input.trim() && !hasReadyAttachment) || composerClosed || isUploading}
             title={t("operator.chat.send", "Send")}
@@ -675,6 +684,7 @@ export function OperatorChat({
         >
           <RotateCcw className="h-4 w-4" />
         </Button>
+      </div>
       </div>
       <InputHint className="px-3 pb-2 -mt-1" />
     </div>

@@ -1238,7 +1238,51 @@
     "switchToLatest": "Switch to latest",
     "mcpServerUrlHint": "The MCP server's address, starting with http:// or https://. An MCP configuration cannot be created without it.",
     "oldVersionReadOnly": "An older version cannot be changed: switch to the latest to edit.",
-    "newerVersionWhileEditing": "A newer version was saved meanwhile, so these edits cannot be saved over it: discard them to switch to the latest."
+    "newerVersionWhileEditing": "A newer version was saved meanwhile, so these edits cannot be saved over it: discard them to switch to the latest.",
+    "ragOwnerOnly": "Only I can get answers from it",
+    "ragOwnerOnlyHint": "Needed to read your own OneDrive. This cannot be changed later."
+  },
+  "changeHistory": {
+    "title": "Change history",
+    "subtitle": "Who changed this, when and why",
+    "forbidden": "You do not have access to the change history.",
+    "unavailable": "This {{productName}} server does not offer a change history.",
+    "loadError": "The change history could not be loaded.",
+    "empty": "No changes recorded. {{productName}} records changes since server version 6.8; versions written before that have no entry.",
+    "redacted": "Reasons and details are shown to people who can edit this.",
+    "showOlder": "Show older changes",
+    "startsLate": "Versions before v{{version}} have no entry: they were written before {{productName}} recorded changes.",
+    "openVersion": "Open version {{version}}",
+    "shown": "Shown now",
+    "noReason": "No reason given",
+    "client": "Made with: {{client}}",
+    "restoredFrom": "Restores v{{version}}",
+    "compatible": "Marked compatible with existing conversations",
+    "actor": {
+      "system": "{{productName}} itself",
+      "anonymous": "Anonymous (sign-in was off)",
+      "unknown": "Unknown person"
+    },
+    "kind": {
+      "CREATE": "Created",
+      "UPDATE": "Changed",
+      "DELETE": "Deleted",
+      "DELETE_PERMANENT": "Permanently deleted",
+      "RENAME": "Renamed",
+      "SHARING": "Sharing changed",
+      "IMPORT": "Imported",
+      "SYNC": "Synced",
+      "ROLLBACK": "Undone"
+    },
+    "origin": {
+      "API": "API",
+      "MCP": "MCP tool",
+      "CASCADE": "Agent cascade",
+      "IMPORT": "Import",
+      "SYNC": "Sync",
+      "AGENT": "Agent",
+      "SYSTEM": "System"
+    }
   },
   "editor": {
     "compare": "Compare",
@@ -2073,7 +2117,36 @@
       "libraryMemoryCardHint": "Names and titles of saved documents are loaded into the property document_library when a conversation starts. The prompt has to use it.",
       "libraryMaxCards": "Max documents it is reminded of",
       "libraryRetention": "Keep a document for (days)",
-      "libraryRetentionHint": "Counted from the last time it was opened. It can only shorten the deployment's own retention; 0 keeps documents until they are removed, where the deployment allows it."
+      "libraryRetentionHint": "Counted from the last time it was opened. It can only shorten the deployment's own retention; 0 keeps documents until they are removed, where the deployment allows it.",
+      "largeGroup": "Large documents",
+      "largeHint": "A PDF above either size is not sent whole. The model gets a card with its name, size and chapters, and reads it part by part once it has been read in the background. Applies only when Handling is on.",
+      "largeThresholdPages": "Large above (pages)",
+      "largeThresholdBytes": "Large above (bytes)",
+      "largeProcess": "Start reading",
+      "largeProcessDefault": "Deployment default (on first use unless set)",
+      "largeProcessNow": "As soon as the document arrives",
+      "largeProcessLater": "When the agent first uses it",
+      "largeOnReady": "When it has been read",
+      "largeOnReadyDefault": "Deployment default (tell the agent unless set)",
+      "largeOnReadyNote": "Tell the agent on the next turn",
+      "largeOnReadyNone": "Say nothing",
+      "largeBoundHint": "For these numbers the deployment's value is also the maximum: you can only set a lower one. A higher one is refused when you save.",
+      "summaryGroup": "Summaries of large documents",
+      "summaryLlm": "Summary model",
+      "summaryLlmDefault": "Deployment default (no summaries unless set)",
+      "summaryLlmPinned": "{{name}} (version {{version}} only)",
+      "summaryLlmFilter": "Filter configurations",
+      "summaryLlmHint": "An LLM configuration; its first task's model writes the summaries. Only with one does the agent get summarizeDocument.",
+      "summaryLlmLoadError": "The LLM configurations could not be loaded.",
+      "summaryLeafTokens": "Max tokens per unit summary",
+      "summaryFanIn": "Max summaries combined at once",
+      "summaryMaxLevels": "Max levels of combining",
+      "summaryParallel": "Max model calls at the same time",
+      "summaryMaxCost": "Cost limit per document (USD)",
+      "summaryCostHint": "A summary estimated above the cost limit is not started, and a running one stops at it. A model without a known price counts as $0, so this limit does not stop it.",
+      "summaryImages": "Figures in the summary",
+      "summaryImagesDefault": "Deployment default (captions only unless set)",
+      "summaryImagesCaptions": "Captions only"
     }
   },
   "outputEditor": {
@@ -2564,6 +2637,23 @@
     "keyExists": "A variable named \"{{key}}\" already exists. Edit it from the list instead."
   },
   "audit": {
+    "checkpoints": {
+      "title": "Signed checkpoints",
+      "on": "On",
+      "off": "Off",
+      "loadError": "The checkpoint status could not be loaded.",
+      "offHint": "No new checkpoints are written. With them, anyone holding the public key can check that the ledger entries a checkpoint covers were not removed or replaced. This does not prove what an entry says, and deleting the newest checkpoints is only noticed if you keep a copy of them outside this deployment. An operator switches them on with {{property}}.",
+      "latest": "Newest checkpoint: #{{number}}, {{time}}. Entries covered: {{entries}}.",
+      "none": "No checkpoint has been written yet.",
+      "interval": "Interval: {{interval}}. A checkpoint is written when there are new entries.",
+      "notPublished": "Not published: the checkpoints exist only in this deployment's database, so deleting the newest ones would go unnoticed.",
+      "sinkProblem": "Publishing failed on {{time}}: {{problem}}",
+      "sinkNothing": "Nothing delivered yet",
+      "sinkBehind": "Delivered up to #{{number}}; the newest is #{{newest}}",
+      "sinkOk": "Working. #{{number}} delivered {{time}}",
+      "sinkLog": "Log",
+      "sinkWebhook": "Webhook"
+    },
     "title": "Audit Trail",
     "description": "Browse the immutable audit ledger for compliance and debugging.",
     "byConversation": "By Conversation",
@@ -3006,7 +3096,8 @@
         "more": "Show more folders",
         "expand": "Show the subfolders of {{folder}}",
         "included": "Read",
-        "isExcluded": "Left out"
+        "isExcluded": "Left out",
+        "pathHint": "A path is read from the root, one folder name per level. A left-out folder's whole subtree is skipped, even inside a folder to read."
       },
       "driveFormats": "Formats",
       "driveFormatsHint": "Comma separated. Empty reads all of: {{formats}}",
@@ -3093,7 +3184,10 @@
       "resetCursorDone": "The next run lists the library again. A file deleted meanwhile is removed only once a run has listed the whole library in one go and the file has been missing for the configured number of runs.",
       "resetCursorTitle": "List the whole library on the next run?",
       "resetCursorDescription": "Runs normally read only what changed. Use this when the change feed may have missed something: the next run reads every file again and re-embeds only what changed. A deleted file is removed only once a run has listed the whole library in one go (a run stopped by its file limit has not) and the file has been missing for the configured number of runs.",
-      "resetCursorConfirm": "Reset"
+      "resetCursorConfirm": "Reset",
+      "ownDrive": "My OneDrive",
+      "ownDriveHint": "Read your own OneDrive instead of a SharePoint library",
+      "ownDriveConnectionHint": "A per-user connection with Files.Read that you have linked your account to"
     },
     "media": {
       "title": "Media",
@@ -3319,7 +3413,8 @@
     "reembedProvider": "the embedding provider",
     "reembedModel": "the embedding model",
     "reembedDimension": "the vector dimension",
-    "reembedChunking": "the chunk settings"
+    "reembedChunking": "the chunk settings",
+    "ownerOnly": "Personal: only its owner gets answers from it, and never in a group conversation."
   },
   "onboarding": {
     "welcome": {
@@ -4697,6 +4792,7 @@
     "groupConversationsDeleted": "Group Conversations Deleted",
     "sharedArtifactsDeleted": "Shared Artifacts Deleted",
     "schedulesDeleted": "Schedules Deleted",
+    "teamDocumentsDeleted": "Team Documents Deleted",
     "conversationsTruncated_one": "Conversations were capped — the user has {{count}} in total.",
     "conversationsTruncated_other": "Conversations were capped — the user has {{count}} in total.",
     "failedConversations_one": "{{count}} conversation could not be read and is absent from the bundle.",
@@ -4717,6 +4813,9 @@
     "noDataFoundToast": "No data found for this user id — nothing was deleted.",
     "noDataFoundTitle": "No data found for this user id",
     "noDataFoundBody": "Nothing was deleted for \"{{userId}}\". Check the id for typos, then try again.",
+    "reviewTitle": "Documents still need review",
+    "reviewBody": "These documents were kept and can still contain this user's data. Review each one before you report the erasure as fulfilled.",
+    "reviewToast": "Erasure finished, but kept documents still need review.",
     "confirmTypeLabel": "Type the user id \"{{userId}}\" to confirm"
   },
   "mockBanner": {
@@ -5218,6 +5317,13 @@
     }
   },
   "groupWorkspace": {
+    "parkedRuns": {
+      "title": "Runs set aside, waiting for a person",
+      "hint": "New runs start in the meantime. Each of these keeps its tasks until somebody decides.",
+      "since": "since {{date}}",
+      "tasks": "Tasks: {{names}}",
+      "open": "Open discussion"
+    },
     "taskAdded": "Task added to the backlog",
     "cadenceAdded": "Cadence added",
     "backToGroup": "Back to group",
@@ -6619,6 +6725,7 @@
       "allowlistBroad": "Saved, but an allowlist entry admits a whole public suffix (such as *@*.co.uk) or this integration's own domain. Prefer exact addresses.",
       "approvalPolicyNone": "Saved, but a target whose agent can act has no approval policy: mail runs its tools under the agent's own tool approvals only. Consider \"Approve every action\".",
       "ruleCallsRefused": "Saved. A target with an approval policy has rule-driven HTTP or MCP calls: a mail turn refuses them unless Read-only tools names them.",
+      "replyWindowExceedsRetention": "Saved, but answers are accepted for longer than {{productName}} keeps the record of a sent mail. An answer that arrives after the record is deleted is treated as an ordinary mail. Shorten the reply window, or raise eddi.email.ledger-retention.",
       "readOnlyEverything": "Saved, but a Read-only tools pattern of a target with an approval policy matches every tool (such as *): no tool call of a mail turn waits for the email gate's approval. Name the read-only tools instead. The agent's own tool approvals still apply.",
       "mailboxNotLinked": "Saved, but the mailbox is not linked to its dedicated-mailbox connection yet, so it cannot be read. An administrator links it under Connections → Mailbox grants.",
       "consultNotEnabled": "Saved, but a target lists targets it can consult while its agent cannot delegate: turn on built-in tools and add converse_with_agent to the agent's built-in tools whitelist.",
@@ -7536,7 +7643,7 @@
     "maxConcurrentJobs": "Processing jobs at the same time",
     "allowExternalShare": "Let files leave this deployment",
     "shareHint": "An agent may then send a team file to another system, for example in an API call. Without this, the file is refused.",
-    "retentionHint": "Counted from the last opening. This version does not delete team documents by schedule yet.",
+    "retentionHint": "Counted from the last opening. Documents not opened for longer are deleted for good.",
     "shareOperatorOff": "The operator does not allow this, so it has no effect.",
     "saved": "Limits saved",
     "conflict": "Not saved: someone else changed these values while you were editing. Your entries are still in the form; save again to apply them.",

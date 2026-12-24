@@ -10,6 +10,7 @@ import ai.labs.eddi.configs.hitl.model.ToolApprovalsConfig;
 import ai.labs.eddi.configs.shared.TurnDeadline;
 import ai.labs.eddi.engine.audit.IAuditEntryCollector;
 import ai.labs.eddi.engine.continuation.ContinuationPolicy;
+import ai.labs.eddi.engine.memory.model.ContinuationWithdrawal;
 import ai.labs.eddi.engine.memory.model.PendingContinuation;
 import ai.labs.eddi.engine.hitl.context.RenderedApprovalContext;
 import ai.labs.eddi.engine.lifecycle.ConversationEventSink;
@@ -189,6 +190,38 @@ public interface IConversationMemory extends Serializable {
      */
     default PendingContinuation getPendingContinuation() {
         return null;
+    }
+
+    /**
+     * The continuations withdrawn from this conversation as the turn loaded them
+     * (see {@link ContinuationWithdrawal}); {@code null} when none ever was. A
+     * decision of this turn carries its epoch, so a cancel the turn cannot see
+     * (from another node) still outdates it.
+     */
+    default ContinuationWithdrawal getContinuationWithdrawal() {
+        return null;
+    }
+
+    /**
+     * Set by the load of the stored conversation, and once more when a queued turn
+     * starts ({@link ConversationMemoryUtilities#refreshContinuationWithdrawal}) —
+     * never while a turn runs: a cancel landing then has to outdate its decision.
+     */
+    default void setContinuationWithdrawal(ContinuationWithdrawal continuationWithdrawal) {
+        // no-op by default
+    }
+
+    /**
+     * For a continuation turn: whether its continuation was withdrawn, asked of the
+     * store when the turn is about to start. {@code false} for every other turn.
+     */
+    default boolean isContinuationWithdrawn() {
+        return false;
+    }
+
+    /** Set (or clear) the {@link #isContinuationWithdrawn} check of this turn. */
+    default void setContinuationWithdrawnCheck(BooleanSupplier continuationWithdrawnCheck) {
+        // no-op by default
     }
 
     /** Set (or clear, with {@code null}) the pending continuation. */

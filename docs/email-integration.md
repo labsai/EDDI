@@ -286,7 +286,7 @@ conversation integration, which always keeps a thread in one conversation.
 | `inputTemplate` | see below | The turn's input, a Qute template over `mail` (at most 4000 characters) |
 | `maxTurnsPerSenderPerDay` | `50` | Turns one sender address may start per UTC day; over it, the sender's further mail waits for the next day. `0` = no limit |
 | `dailyCostBudgetUsd` | *(none)* | The integration's spend per UTC day (priced LLM and tool cost of its turns, on top of the tenant's `maxMonthlyCostUsd`). When reached, polling pauses until the next UTC day |
-| `ownerNotifyAddresses` | *(empty)* | Up to 5 addresses told once a day when the integration stops on a limit ([Budgets](#budgets-and-quotas)) or a mail was lost to a crash |
+| `ownerNotifyAddresses` | *(empty)* | Up to 5 addresses told once a day when the integration stops on a limit ([Budgets](#budgets-and-quotas)), a mail was lost to a crash, or a send-out has no recorded outcome |
 | `ownerDigest` | `off` | `daily`: the `ownerNotifyAddresses` also get one mail per UTC day with the previous day's mail counts by outcome ([Troubleshooting](#troubleshooting-why-didnt-eddi-act-on-a-mail)) |
 | `actWhen` | `always` | `always`: every mail that passes the guards runs a turn. `addressed`: only a mail that [addresses EDDI](#addressing-eddi) does; anything else is refused `not_addressed`. It depends on your senders' providers signing `To` (rule 3 there), so nothing preselects it: the Manager starts a new integration at `always` too, and saving `addressed` answers with the warning `email.addressed-needs-signed-to` |
 | `aliases` | *(empty)* | Up to 20 more addresses that deliver to this mailbox, comma-separated. They count as the integration's own: mail **from** them is refused like mail from `address`, mail **to** them [addresses EDDI](#addressing-eddi), a target's `addresses` may name them, and a reply never goes to one (or to a plus-address of one) even when `honorReplyTo` points there. Each address belongs to one integration. Only aliases that forward mail unchanged work, and distribution lists that add no list headers (an Exchange distribution group, for example). A mailing list such as Google Groups or Mailman adds `List-Id`, `List-Unsubscribe` or `Precedence: list`, and that mail is refused as a loop (`loop:*`) before addressing is looked at |
@@ -983,14 +983,29 @@ everything the one before it does.
   it fails); rule-driven calls are refused as anywhere else. A cadence added by mail
   therefore runs as a discussion without tools. To let it work with tools, delete it and have a person add it again. An
   action a phase runs on a result a person approved (`onApproved`) still runs.
+  **Cadences and discussions from before this rule have no gate.** The upgrade does not add one: a cadence a mail added
+  on an older version keeps running with tools and without approval, and so does a follow-up to, or a continuation of, a
+  discussion it started. Version 6.7.1 and earlier do not record that a mail was involved, so EDDI cannot find them for you.
+  After the upgrade, go through the cadences of every team that mail can reach. Delete each one that a mail added, or
+  whose author you cannot establish, and have a person add it again if it is still wanted. Close the discussions those
+  cadences started; cancel a paused one first.
   **While servers are updated one by one,** a server from before this rule still fires such a cadence without the gate:
   the stored gate is unknown to it. Switch cadences added by mail off until every server runs the new version, and before
-  going back to an older one. An older server also refuses to resume, continue or follow up a discussion the new version
-  has saved, gated or not, because it would drop what it does not know. Nothing is lost: a server on the new version
-  still serves it, so finish the upgrade, or keep one new server for those discussions.
-  **Cost of a follow-up that runs out of time:** the group waits a few seconds for the rejected call's turn to end. What
-  that turn spends after the wait is in the member conversation, but not in the discussion's cost or the team budget; the
-  server logs that the turn did not finish in time.
+  going back to an older one. A server on 6.3.0 or later refuses to resume a paused discussion that carries the gate: finish
+  it on an updated server. Releases 6.3.0 to 6.7.1 also refuse to resume one without the gate that this version saved. **Do not continue such a discussion or follow up with a member on version 6.7.1 or
+  earlier, or on a build of `main` from before the version check (#1704):** those do not check, run the members without
+  the gate and store the discussion without it. A server with this rule recognises a discussion that 6.3.0 or later
+  stored that way and refuses it for good: approving, rejecting, answering a human turn, continuing and following up all fail and say why.
+  Its transcript stays readable. Cancel it if it is still paused, and start a new discussion. A pause with a timeout is cancelled when the
+  timeout fires, whatever its policy; one whose timeout an older server armed without naming the pause waits for the
+  timeout to be armed again. **Never go back to 6.2 or earlier while such discussions exist:** those versions also resume
+  them ungated and drop the version, so a later upgrade cannot recognise them. Delete them first. **If you ran a build of
+  `main` from between #1773 and the version that refuses these discussions:** it stored every discussion alike, gated or
+  not. One that lost its gate after that cannot be recognised and goes on without it, unless an updated server had
+  resumed, continued or followed it up while it still had the gate.
+  **Cost of a follow-up that runs out of time:** the group waits a few seconds for the rejected call's turn to end. If
+  it has not ended by then, nothing that turn spent reaches the discussion's stored cost or the team budget, only the
+  member conversation; the server logs that the turn did not finish in time.
 
 ### Waiting before the agent runs
 
@@ -1386,8 +1401,10 @@ is refused before an approval is asked for, with a reason for the model that nam
 **The approval binds the mail.** A send that needs approval pauses like any [tool approval](hitl.md), on its own:
 neither the agent's `exempt`, nor `task-approvals.mode=replace`, nor a missing `toolApprovals` block, nor a target
 gate of `none` lets it through. The approver sees the recipient, the requester's copy, the subject and the body, and
-the pause pins a SHA-256 over recipient, subject and body. `copyRequester` is **not** pinned: it is read when the mail
-leaves, so a change after the preview adds or drops a copy the approver did not see. For a send that needs approval,
+the pause pins a SHA-256 over recipient, subject and body. The requester's copy leaves only when the stored preview
+showed it and `copyRequester` is still on when the mail is submitted, so a change while the approval waits can drop the copy but never add one, and
+never stops the mail. A call that paused before an upgrade follows the preview it stored. If a pause has no stored
+preview, the mail goes out without a copy. For a send that needs approval,
 the tool itself refuses unless it runs as that approved call and what it would send hashes as approved — so a path
 that never paused cannot send it either. (An internal send that needs no approval under `approveInternal` runs
 directly.) The
@@ -1395,10 +1412,16 @@ approver may edit subject and body, **never the recipient**: an amended call run
 and every check runs again. An unanswered send expires as a rejection after `eddi.email.approval-gate.expiry`,
 whatever the agent's timeout policy. Each call sends at most once.
 
-**Limit: a crash can send an unapproved mail twice.** If the node dies after an internal send that needed no approval
-was submitted, but before the turn was stored, the inbound mail is [submitted again](#how-a-mail-is-processed) and the model runs
-again. A provider that issues a new tool-call id then produces a send the ledger does not recognise, within the daily
-cap. Sends that need approval are not affected. Tracked in [#1758](https://github.com/labsai/EDDI/issues/1758).
+**A repeated run asks first.** If the node dies after a send but before the turn was stored, the inbound mail is
+[submitted again](#how-a-mail-is-processed) and the model runs again, possibly with new tool-call ids and other
+wording. A send of that second run to a recipient the first run already mailed (or tried to mail) therefore needs a
+person's approval, also for an internal recipient whose sends normally go out directly; the approval says "Possible
+repeat". An approval whose preview did not say so (the other run mailed the recipient while it waited) does not send: the
+model is told to ask again. Once approved as a repeat, the mail is sent once, even with the same call id and text as the first run's. Other recipients,
+and several mails to one recipient within one run, are not affected. If two runs reach the same recipient at the same
+moment, at most one sends, unless a person approved the repeat: one gives up, and the other waits up to two seconds for that before it sends. If the
+wait is not enough, neither sends, and the model is told so. A row written by a release that did not record the run is
+not recognised: a crash during the upgrade itself, after such a send, can still repeat an internal mail.
 
 **What leaves.** One mail from the integration's address, to the recipient, the requester in `Cc` — the same message
 submitted to both. Over SMTP the copy is a submission of its own, and its failure does not undo the send; over Graph
@@ -1412,7 +1435,9 @@ context and `sendMail`. A mail is an answer only when its `In-Reply-To` (or, fai
 row's recipient, and it arrives within `replyWindow`. That replaces the allowlist check, and the agent's target
 [`allowedSenders`](#per-target-senders) do not apply either; loop, blocklist, authentication and replay checks still
 run. An answer that arrives before the send is recorded as sent waits (`sendout_pending`) while the send's
-five-minute lease runs. Anyone else carrying the Message-ID — the requester answering all
+five-minute lease runs. If the outcome was never recorded (the node died in between), the row stays `PENDING` with the
+note `outcome_unknown`, `ownerNotifyAddresses` get a notice (at most one a day), and nothing is sent again; an authenticated answer of the recipient
+then shows that the mail arrived, so EDDI records it as `SENT` and handles the answer as one. Anyone else carrying the Message-ID — the requester answering all
 included — is an ordinary mail. The answer:
 
 - runs as `email-sendout:<integrationId>:<sha256(Message-ID of the sent mail)>` — a reserved identity with **no
@@ -1541,7 +1566,7 @@ roles.
   exists, so a retried erasure finds it again. Export lists the address's own mails of it, nothing anyone else wrote.
 - **Reply window and retention.** A recipient's answer qualifies only while the `SENDOUT` row exists: set `replyWindow`
   no longer than `eddi.email.ledger-retention` (default 30 days), or an answer after the row is cleaned up is an
-  ordinary mail again.
+  ordinary mail again. Saving a longer window works, with the warning `email.reply-window-exceeds-retention`.
 - **No raw mail is stored.** The rendered input enters conversation memory like any user input; attachments are
   stored only with `attachments: store`, under the attachment store's retention.
 - The ledger row of a mail holds its Message-ID, the sender's address, its state and conversation — no body or
@@ -1681,7 +1706,8 @@ the ledger is used, whether or not send-out is enabled: `idx_email_ledger_thread
 requester). One that an earlier version already built is left as it is. The build itself does not block mail
 processing on a large ledger, and nodes of this version issue no other DDL while it runs (they create only what is
 missing). Until an index exists, the query it serves scans. A failed build is retried after 30 seconds, 2 minutes and
-10 minutes, then logged as a WARN and tried again on the next restart; an index an interrupted build left invalid is
+10 minutes, then logged as a WARN and retried after 30 minutes and ever more slowly, at least every 6 hours, until it
+succeeds or the node stops; an index an interrupted build left invalid is
 dropped and rebuilt. To build them ahead of an upgrade instead, first add the columns they need, while no index build is
 running (each statement takes a brief table lock, even for a column that exists):
 
@@ -1743,7 +1769,9 @@ Or build the indexes ahead of the upgrade with the statements above, which leave
 once that check passes.
 
 **Rolling back after a send-out.** A release without send-out cannot read a ledger row of kind `SENDOUT`, so enable
-send-out only once every node is upgraded. After a rollback, and until those rows leave by
+send-out only once every node is upgraded. (From this release on, a kind a release does not know is read as `UNKNOWN`:
+it is listed and exported, and never sent, retried or matched to an answer. Releases before it fail as described
+here.) After a rollback, and until those rows leave by
 `eddi.email.ledger-retention`, the old release fails wherever it reads one: a mail-log page that contains it (filter
 the log by another `kind` to page past them), a Message-ID lookup of a send-out, the processing of an inbound mail that
 looks up a send-out it references, and GDPR export and erasure for an address a send-out went to. To clear this at once, remove the rows:
@@ -2164,7 +2192,8 @@ the gated message ("I'll call refund_order for order 4711"). If EDDI cannot tell
 it leaves out the paused step's output; earlier output of that turn can still be included. The resume notice of an approval whose continuation pauses again on another
 tool call is built the same way.
 When the pause is decided, the sender gets the
-continuation after an approval, or a plain notice after a rejection, a cancellation or a timeout; the approver is
+continuation after an approval (also without the model's text in the gated message, and that includes a real answer the
+model wrote ahead of the call; the Manager and the chat still show it), or a plain notice after a rejection, a cancellation or a timeout; the approver is
 never named. Both go through the ledger like any reply, so a second observer or a node failover writes no second row (a crash between the relay's acceptance and the row's completion can still deliver one twice, as for any reply). A
 pause in a new conversation's `CONVERSATION_START` turn, before the mail's own turn, sends no notice; the mail waits
 in the mailbox until the conversation continues. The exception is the email approval gate's own wait before the

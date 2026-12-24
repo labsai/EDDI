@@ -70,7 +70,7 @@ class TeamsTokenVerifierTest {
     void setUp() {
         clock = Clock.fixed(NOW, ZoneOffset.UTC);
         endorsements = List.of("msteams", "webchat");
-        TeamsSigningKeys keys = new TeamsSigningKeys(this::fetch, MAPPER, clock);
+        TeamsSigningKeys keys = new TeamsSigningKeys(this::fetch, MAPPER, clock, Runnable::run);
         verifier = new TeamsTokenVerifier(keys, MAPPER, clock);
     }
 
@@ -326,10 +326,10 @@ class TeamsTokenVerifierTest {
                 return "{\"jwks_uri\":\"https://attacker.example/keys\"}";
             }
             throw new AssertionError("followed a jwks_uri off login.botframework.com: " + uri);
-        }, MAPPER, clock);
+        }, MAPPER, clock, Runnable::run);
         var result = new TeamsTokenVerifier(keys, MAPPER, clock).verify("Bearer " + rs256(header(), claims(), signingKey), SERVICE_URL,
                 "msteams", APP_ID::equals);
-        assertEquals(Outcome.UNKNOWN_KEY, result.outcome());
+        assertEquals(Outcome.KEYS_UNAVAILABLE, result.outcome());
     }
 
     @Test
@@ -341,7 +341,7 @@ class TeamsTokenVerifierTest {
                 throw new IOException("down");
             }
             return fetch(uri);
-        }, MAPPER, mutable);
+        }, MAPPER, mutable, Runnable::run);
         assertNotNull(keys.find(KID));
         assertEquals(2, calls.get());
         // A day later the scheduled refresh fails: the known key is still used.
@@ -353,10 +353,10 @@ class TeamsTokenVerifierTest {
     @Test
     void scheduledRefreshPicksUpRotatedKeys() throws Exception {
         MutableClock mutable = new MutableClock(NOW);
-        TeamsSigningKeys keys = new TeamsSigningKeys(this::fetch, MAPPER, mutable);
+        TeamsSigningKeys keys = new TeamsSigningKeys(this::fetch, MAPPER, mutable, Runnable::run);
         assertNotNull(keys.find(KID));
         assertEquals(1, fetches.get());
-        mutable.now = NOW.plus(Duration.ofHours(23));
+        mutable.now = NOW.plus(Duration.ofHours(11));
         keys.find(KID);
         assertEquals(1, fetches.get());
         mutable.now = NOW.plus(Duration.ofHours(25));
@@ -383,7 +383,7 @@ class TeamsTokenVerifierTest {
         MutableClock mutable = new MutableClock(NOW);
         String[] publishedKid = {KID};
         TeamsSigningKeys keys = new TeamsSigningKeys(uri -> fetch(uri).replace("\"" + KID + "\"", "\"" + publishedKid[0] + "\""), MAPPER,
-                mutable);
+                mutable, Runnable::run);
         TeamsTokenVerifier rotating = new TeamsTokenVerifier(keys, MAPPER, mutable);
         var header = header();
         header.put("kid", "key-2");
@@ -391,9 +391,9 @@ class TeamsTokenVerifierTest {
         assertEquals(Outcome.VALID, rotating.verify("Bearer " + rs256(header(), claims(), signingKey), SERVICE_URL, "msteams",
                 APP_ID::equals).outcome());
         publishedKid[0] = "key-2";
-        // Inside the minute the unknown kid is not refetched.
+        // Inside five minutes the unknown kid is not refetched.
         assertEquals(Outcome.UNKNOWN_KEY, rotating.verify("Bearer " + token, SERVICE_URL, "msteams", APP_ID::equals).outcome());
-        mutable.now = NOW.plusSeconds(61);
+        mutable.now = NOW.plusSeconds(301);
         assertEquals(Outcome.VALID, rotating.verify("Bearer " + token, SERVICE_URL, "msteams", APP_ID::equals).outcome());
     }
 

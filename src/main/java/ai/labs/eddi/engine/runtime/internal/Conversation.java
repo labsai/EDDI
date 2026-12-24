@@ -1113,6 +1113,10 @@ public class Conversation implements IConversation {
                 currentStep.removeData(type);
                 currentStep.resetConversationOutput(type);
             });
+            if (taskTypeResultsToBeRemoved.contains(MemoryKeys.OUTPUT_PREFIX)) {
+                // Positions in the list just dropped.
+                currentStep.removeConversationOutput(MemoryKeys.HITL_NARRATION_OUTPUT_KEY);
+            }
         }
     }
 
@@ -1660,7 +1664,8 @@ public class Conversation implements IConversation {
 
     /** Spend and usage records the secret-context scrub leaves alone. */
     private static final Set<String> ACCOUNTING_KEYS = Set.of(MemoryKeys.AUDIT_COST, MemoryKeys.AUDIT_METERED_COST,
-            MemoryKeys.AUDIT_PENDING_COST, MemoryKeys.AUDIT_DISCARDED_COST, MemoryKeys.AUDIT_DELEGATED_COST, MemoryKeys.AUDIT_TOKEN_USAGE);
+            MemoryKeys.AUDIT_PENDING_COST, MemoryKeys.AUDIT_DISCARDED_COST, MemoryKeys.AUDIT_DELEGATED_COST, MemoryKeys.AUDIT_DELEGATION_CHARGES,
+            MemoryKeys.AUDIT_DISCARDED_DELEGATION_SPEND, MemoryKeys.AUDIT_TOKEN_USAGE);
 
     private boolean isSecretContextKey(String dataKey) {
         return dataKey.startsWith(KEY_CONTEXT + ":") && secretContextKeys.contains(dataKey.substring(KEY_CONTEXT.length() + 1));
@@ -2170,6 +2175,8 @@ public class Conversation implements IConversation {
                     step.removeConversationOutput(key);
                 }
             }
+            // Positions in the list just dropped.
+            step.removeConversationOutput(MemoryKeys.HITL_NARRATION_OUTPUT_KEY);
         }
         for (String key : new ArrayList<>(step.getAllKeys())) {
             if (key != null && (key.equals(MemoryKeys.OUTPUT_PREFIX) || key.startsWith(MemoryKeys.OUTPUT_PREFIX + ":text:"))) {
@@ -2306,6 +2313,12 @@ public class Conversation implements IConversation {
             }
             outputs.add(pending);
             var step = conversationMemory.getCurrentStep();
+            if (outputs.size() > 1) {
+                // Which item of the output list is narration. Only the placeholder behind it
+                // is ever removed, so the position stays right.
+                var written = step.getConversationOutput() == null ? null : step.getConversationOutput().get(MemoryKeys.OUTPUT_PREFIX);
+                step.addConversationOutputList(MemoryKeys.HITL_NARRATION_OUTPUT_KEY, List.of(written instanceof List<?> items ? items.size() : 0));
+            }
             // The Data twin must ACCUMULATE, exactly as the output list does: a turn
             // may pause several times, and each pause's explanation is a permanent
             // part of the record — retrospectively, the admin must be able to see

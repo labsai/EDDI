@@ -13,6 +13,9 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 
 import java.net.URI;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -67,14 +70,19 @@ class DocumentDescriptorAdvanceTest {
         assertEquals("support inbox", written.getValue().getName(), "the rest of the descriptor is carried forward");
     }
 
+    /**
+     * The claim is repeated on purpose: a later save's catch-up can have put the
+     * descriptor on this version without recording it. The change log keeps one row
+     * per version.
+     */
     @Test
-    void aDescriptorAlreadyNamingTheVersionIsLeftAlone() throws Exception {
+    void aDescriptorAlreadyNamingTheVersionIsNotMovedButTheVersionIsClaimed() throws Exception {
         currentDescriptorNames(3);
 
         assertFalse(store.advanceDescriptor(ID, URI.create(TYPE + ID + "?version=3"), ChangeKind.UPDATE));
 
         verify(store, never()).updateDescriptor(anyString(), anyInt(), any(), any());
-        verify(store, never()).recordChange(any(), any());
+        verify(store).recordChange(URI.create(TYPE + ID + "?version=3"), ChangeKind.UPDATE);
     }
 
     /**
@@ -128,7 +136,19 @@ class DocumentDescriptorAdvanceTest {
                 () -> store.advanceDescriptor(ID, URI.create(TYPE + ID + "?version=3"), ChangeKind.UPDATE));
 
         verify(store, times(IDocumentDescriptorStore.ADVANCE_ATTEMPTS)).updateDescriptor(anyString(), anyInt(), any(), any());
-        verify(store, never()).recordChange(any(), any());
+        // The version is stored all the same, and no later caller knows who wrote it.
+        verify(store).recordChange(URI.create(TYPE + ID + "?version=3"), ChangeKind.UPDATE);
+    }
+
+    /** In-process callers have no response filter to claim the version for them. */
+    @Test
+    void aVersionWithoutADescriptorIsClaimedAndTheMissIsReported() throws Exception {
+        doThrow(new IResourceStore.ResourceNotFoundException("no descriptor")).when(store).getCurrentResourceId(ID);
+        URI written = URI.create(TYPE + ID + "?version=3");
+
+        assertThrows(IResourceStore.ResourceNotFoundException.class, () -> store.advanceDescriptor(ID, written, ChangeKind.UPDATE));
+
+        verify(store).recordChange(written, ChangeKind.UPDATE);
     }
 
     @Test
@@ -137,5 +157,31 @@ class DocumentDescriptorAdvanceTest {
         assertFalse(store.advanceDescriptor(ID, null, ChangeKind.UPDATE));
 
         verify(store, never()).updateDescriptor(anyString(), anyInt(), any(), any());
+    }
+
+    /**
+     * Deployment looks a descriptor up by the resource's version, so each version
+     * it missed gets one; only the version being written is recorded.
+     */
+    @Test
+    void aDescriptorThatMissedVersionsIsWalkedThroughThem() throws Exception {
+        currentDescriptorNames(4);
+        var row = new AtomicInteger(4);
+        doAnswer(inv -> {
+            IResourceStore.IResourceId current = mock(IResourceStore.IResourceId.class);
+            Mockito.when(current.getVersion()).thenReturn(row.get());
+            return current;
+        }).when(store).getCurrentResourceId(ID);
+        var written = new ArrayList<String>();
+        doAnswer(inv -> {
+            DocumentDescriptor descriptor = inv.getArgument(2);
+            written.add(inv.getArgument(1) + " -> " + descriptor.getResource().getQuery() + " " + inv.getArgument(3));
+            doReturn(descriptor).when(store).readDescriptor(ID, row.incrementAndGet());
+            return row.get();
+        }).when(store).updateDescriptor(anyString(), anyInt(), any(), any());
+
+        assertTrue(store.advanceDescriptor(ID, URI.create(TYPE + ID + "?version=7"), ChangeKind.UPDATE));
+
+        assertEquals(List.of("4 -> version=5 NONE", "5 -> version=6 NONE", "6 -> version=7 UPDATE"), written);
     }
 }

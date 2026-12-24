@@ -180,7 +180,23 @@ public interface IEmailMessageLedger {
          * A mail a send-out agent sent to a third party (email plan v3 §10), with the
          * requester who asked for it; its own approval, never a reply.
          */
-        SENDOUT
+        SENDOUT,
+        /**
+         * Read only: a kind this version does not know, written by a newer one. No
+         * worker picks such a row up and nothing is decided from it. It is never
+         * written.
+         */
+        UNKNOWN;
+
+        /** The stored kind {@code name}, {@link #UNKNOWN} when there is none. */
+        static Kind of(String name) {
+            for (Kind kind : values()) {
+                if (kind.name().equals(name)) {
+                    return kind;
+                }
+            }
+            return UNKNOWN;
+        }
     }
 
     /** Where a message is in its life. */
@@ -337,6 +353,14 @@ public interface IEmailMessageLedger {
             this(id, integrationId, kind, direction, messageId, conversationId, sourceRef, idempotencyKey, recipient, state, attempts, nextAttemptAt,
                     claimToken, providerId, lastError, createdAt, updatedAt, expiresAt, threadKey, approvalState, contentHash, signed, authVerdict,
                     review, heldAt, (String) null);
+        }
+
+        /** The kind to store; refuses {@link Kind#UNKNOWN}. */
+        String storedKind() {
+            if (kind == Kind.UNKNOWN) {
+                throw new IllegalArgumentException("A row of an unknown kind is never written");
+            }
+            return kind.name();
         }
 
         /** This row with {@code requester} ({@link Kind#SENDOUT}). */
@@ -836,6 +860,48 @@ public interface IEmailMessageLedger {
      * call {@code callDigest}: that call was handled and is not sent again.
      */
     boolean hasErasedSendOut(String integrationId, String callDigest);
+
+    /**
+     * The {@code sourceRef} of a send-out row: the agent and, when known, the
+     * inbound mail's row and the run of that mail that sent. Ids only, so an
+     * erasure keeps it. The agent stays first: readers of older rows stop at the
+     * colon after it.
+     */
+    static String sendOutSource(String agentId, String mailRowId, String run) {
+        return "sendout:" + agentId + (mailRowId == null || run == null ? "" : sendOutMail(mailRowId) + run);
+    }
+
+    /** The part of {@link #sendOutSource} that names the inbound mail. */
+    static String sendOutMail(String mailRowId) {
+        return ":" + mailRowId + ":";
+    }
+
+    /**
+     * The runs of the inbound mail {@code mailRowId} other than {@code run} that
+     * attempted a send-out to {@code recipient} (normalised). A mail is run again
+     * when its node died before the turn was stored; the second run has new
+     * tool-call ids, so {@link #sendOutKey} does not recognise what the first one
+     * sent. A row whose recipient was erased counts for every recipient, and a
+     * failed one counts too, because a connection can break after the server took
+     * the mail. Only {@link State#SUPPRESSED} rows, which were never submitted, do
+     * not. Rows an older release wrote name no run and are not found.
+     */
+    Set<String> sendOutRunsOtherThan(String integrationId, String mailRowId, String run, String recipient);
+
+    /** The run a send-out row's {@code sourceRef} names. */
+    static String sendOutRunOf(String sourceRef) {
+        return sourceRef.substring(sourceRef.lastIndexOf(':') + 1);
+    }
+
+    /**
+     * Notes on the {@link Kind#SENDOUT} row {@code id} that its outcome was never
+     * recorded: still {@link State#PENDING}, with {@code note} and no next attempt,
+     * so it is not due again. The claim stays, so a slow sender can still record
+     * its outcome.
+     *
+     * @return whether this call did it; of several nodes only one gets true
+     */
+    boolean noteSendOutUnconfirmed(String id, String note, Instant now);
 
     /**
      * Removes rows addressed to {@code recipient} (normalised), with their reply

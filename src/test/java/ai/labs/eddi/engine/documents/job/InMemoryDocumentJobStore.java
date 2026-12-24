@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.documents.job;
 
+import ai.labs.eddi.engine.attachments.AttachmentRootDeleted;
 import ai.labs.eddi.engine.attachments.OwnerScope;
 import ai.labs.eddi.engine.documents.job.DocumentJob.ActingAs;
 import ai.labs.eddi.engine.documents.job.DocumentJob.Progress;
@@ -357,5 +358,14 @@ public class InMemoryDocumentJobStore implements IDocumentJobStore {
     /** Test hook: replaces a stored job (e.g. to age its heartbeat). */
     public synchronized void put(DocumentJob job) {
         jobs.put(job.id(), job);
+    }
+
+    /**
+     * Hands store announcements to the real lifecycle listener, as CDI would: for
+     * tests outside this package.
+     */
+    public void deliverDeletions(List<AttachmentRootDeleted> deletions) {
+        DocumentJobLifecycleListener listener = new DocumentJobLifecycleListener(this);
+        deletions.forEach(listener::onRootDeleted);
     }
 }

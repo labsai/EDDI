@@ -19,6 +19,7 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
@@ -32,6 +33,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -119,6 +121,29 @@ interface EmailMessageLedgerContract {
         assertNull(stored.recipient());
         assertEquals(State.DONE, stored.state());
         assertEquals(0, ledger().countPending(), "a slot is not pending");
+    }
+
+    /** Overwrites the stored kind of one row, as another version would write it. */
+    void storeKind(String id, String kind) throws Exception;
+
+    @Test
+    @DisplayName("a row of a kind this version does not know reads as UNKNOWN; no worker picks it up and none is written")
+    default void unknownKind() throws Exception {
+        LedgerEntry row = entry("key-future", NOW.minusSeconds(5), "a@example.com");
+        assertTrue(ledger().insertIfAbsent(row));
+        storeKind(row.id(), "FUTURE_KIND");
+
+        assertEquals(Kind.UNKNOWN, ledger().findById(row.id()).orElseThrow().kind());
+        assertEquals(Kind.UNKNOWN, ledger().findOutboundByMessageId(row.messageId()).orElseThrow().kind());
+        assertEquals(1, ledger().findByRecipient("a@example.com").size(), "a GDPR export reads it");
+        assertEquals(1, ledger().findByIntegration(row.integrationId(), IEmailMessageLedger.LedgerQuery.all(10)).rows().size(), "the mail log");
+        for (Kind kind : EnumSet.complementOf(EnumSet.of(Kind.UNKNOWN))) {
+            assertTrue(ledger().findDue(kind, State.PENDING, NOW, 10).isEmpty(), kind.name());
+            assertTrue(ledger().claimDue(kind, NOW, NOW.plusSeconds(60), 10).isEmpty(), kind.name());
+        }
+        LedgerEntry read = ledger().findById(row.id()).orElseThrow();
+        assertEquals(1, ledger().deleteByRecipient("a@example.com"), "an erasure removes it");
+        assertThrows(IllegalArgumentException.class, () -> ledger().insertIfAbsent(read));
     }
 
     @Test

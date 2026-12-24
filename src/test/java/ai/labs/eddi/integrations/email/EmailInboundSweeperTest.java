@@ -35,6 +35,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -102,6 +104,56 @@ class EmailInboundSweeperTest {
         assertEquals(State.REFUSED, ledger.findById("nostate").orElseThrow().state(), "a conversation with no state is a lost one");
         assertEquals(State.TURN_SUBMITTED, ledger.findById("fresh").orElseThrow().state(), "not past its deadline");
         verify(ownerNotifier, times(3)).notifyOnce(eq("int-1"), any(), any(), eq(EmailOwnerNotifier.Reason.LOST), any());
+    }
+
+    private void sendOut(String id, State state, Instant nextAttempt) {
+        ledger.put(new LedgerEntry(id, "int-1", Kind.SENDOUT, Direction.OUT, "<" + id + "@x.com>", null, "sendout:agent", "sendout:" + id + ":m",
+                "jane@customer.com", state, 1, nextAttempt, "claim-" + id, null, null, now, now, now.plus(Duration.ofDays(30)), "sendout"));
+    }
+
+    @Test
+    @DisplayName("a send-out PENDING past its lease is reported to the owners once, never marked SENT; a slow worker can still record it")
+    void surfacesUnconfirmedSendOuts() {
+        sendOut("lost", State.PENDING, now.minusSeconds(1));
+        sendOut("running", State.PENDING, now.plusSeconds(60));
+        sendOut("sent", State.SENT, null);
+
+        assertEquals(1, sweeper.surfaceUnconfirmedSendOuts(now));
+        assertEquals(0, sweeper.surfaceUnconfirmedSendOuts(now.plusSeconds(30)), "once per row");
+
+        var row = ledger.findById("lost").orElseThrow();
+        assertEquals(State.PENDING, row.state());
+        assertEquals(EmailInboundSweeper.OUTCOME_UNKNOWN, row.lastError());
+        verify(ownerNotifier, times(1)).notifyOnce(eq("int-1"), any(), any(), eq(EmailOwnerNotifier.Reason.SENDOUT_UNCONFIRMED), any());
+        assertTrue(ledger.complete("lost", "claim-lost", State.SENT, "250 OK", null, now));
+        assertEquals(null, ledger.findById("lost").orElseThrow().lastError());
+    }
+
+    @Test
+    @DisplayName("an unconfirmed send-out whose integration cannot be read stays due and is reported by a later sweep")
+    void unconfirmedSendOutWaitsForTheSettings() {
+        sendOut("lost", State.PENDING, now.minusSeconds(1));
+        var readable = directory.find("int-1");
+        doThrow(new IllegalStateException("the store is down")).when(directory).find("int-1");
+
+        assertEquals(0, sweeper.surfaceUnconfirmedSendOuts(now));
+        assertNull(ledger.findById("lost").orElseThrow().lastError());
+        verify(ownerNotifier, never()).notifyOnce(any(), any(), any(), any(), any());
+
+        doReturn(readable).when(directory).find("int-1");
+        assertEquals(1, sweeper.surfaceUnconfirmedSendOuts(now.plusSeconds(60)));
+        verify(ownerNotifier, times(1)).notifyOnce(eq("int-1"), any(), any(), eq(EmailOwnerNotifier.Reason.SENDOUT_UNCONFIRMED), any());
+    }
+
+    @Test
+    @DisplayName("an integration that stays unreadable for a day does not keep its row due for ever")
+    void unconfirmedSendOutStopsWaiting() {
+        sendOut("lost", State.PENDING, now.minus(EmailInboundSweeper.NOTICE_WAIT).minusSeconds(1));
+        doThrow(new IllegalStateException("the document is broken")).when(directory).find("int-1");
+
+        assertEquals(1, sweeper.surfaceUnconfirmedSendOuts(now));
+        assertEquals(EmailInboundSweeper.OUTCOME_UNKNOWN, ledger.findById("lost").orElseThrow().lastError());
+        assertEquals(0, sweeper.surfaceUnconfirmedSendOuts(now.plusSeconds(60)));
     }
 
     @Test

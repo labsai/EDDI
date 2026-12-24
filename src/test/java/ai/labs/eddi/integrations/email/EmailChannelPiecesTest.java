@@ -297,6 +297,27 @@ class EmailChannelPiecesTest {
         }
 
         @Test
+        @DisplayName("an unconfirmed send-out: the notice says the mail may have gone out and that mail keeps being processed")
+        void unconfirmedSendOut() throws Exception {
+            SystemMailer mailer = mock(SystemMailer.class);
+            when(mailer.isEnabled()).thenReturn(true);
+            when(mailer.from()).thenReturn(Optional.of(new MailAddress("eddi@contoso.com", "EDDI")));
+            when(mailer.send(any(), anyList())).thenReturn(new SystemMailer.SendResult("250 OK"));
+            var notifier = new EmailOwnerNotifier(mailer, new InMemoryEmailMailboxStateStore(), new InMemoryEmailMessageLedger(),
+                    new SimpleMeterRegistry(), Optional.empty(), Duration.ofDays(30));
+            var settings = EmailChannelSettings.from(Map.of("mode", "trigger", "transport", "imap", "connection", "c", "host", "imap.x.com",
+                    "address", "invoices@contoso.com", "ownerNotifyAddresses", "ops@contoso.com"));
+
+            assertTrue(notifier.notifyOnce("int1", "Invoices", settings, EmailOwnerNotifier.Reason.SENDOUT_UNCONFIRMED, Instant.now()));
+
+            ArgumentCaptor<PlainTextMailRenderer.RenderedMail> sent = ArgumentCaptor.forClass(PlainTextMailRenderer.RenderedMail.class);
+            verify(mailer, times(1)).send(sent.capture(), anyList());
+            String text = new String(sent.getValue().mime(), StandardCharsets.UTF_8).replaceAll("=?\\R", " ");
+            assertTrue(text.contains("send-out unconfirmed"), text);
+            assertTrue(text.contains("Mail keeps being processed"), text);
+        }
+
+        @Test
         @DisplayName("without a system mailer the notice is a log line only")
         void noMailer() throws Exception {
             SystemMailer mailer = mock(SystemMailer.class);

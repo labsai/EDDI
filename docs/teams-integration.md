@@ -117,11 +117,14 @@ most three digits each, without leading zeros.
 
 1. **Authentication.** Every request carries a Bot Connector JWT, and it is validated as the Bot Connector
    authentication documentation requires: `RS256` only (`none` and `HS256` are refused before any key is looked up),
-   a signature by a key from `https://login.botframework.com/v1/.well-known/openidconfiguration` (refreshed every
-   24 hours and once, rate-limited, for an unknown key id), `iss` `https://api.botframework.com`, `aud` the app id of a
+   a signature by a key from `https://login.botframework.com/v1/.well-known/openidconfiguration` (renewed in the
+   background after 12 hours; past 24 hours the first message waits up to 5 seconds for the renewal; an unknown key id
+   causes a fetch at most every five minutes, or every minute while the last fetch failed), `iss` `https://api.botframework.com`, `aud` the app id of a
    configured integration, `exp` / `nbf` with five minutes of skew, a `serviceurl` claim equal to the activity's
    `serviceUrl`, and the signing key endorsed for the activity's channel (`msteams`). There is no setting to switch
-   any check off. A refused request gets 401 (403 for a missing endorsement).
+   any check off. A refused request gets 401 (403 for a missing endorsement). When the key is not known and the last
+   fetch of the keys failed or is still running, the answer is 503 (`eddi_teams_requests_refused_total{reason="keys_unavailable"}`):
+   the message was not judged, and whether Microsoft sends it again is up to Microsoft.
 2. **Acknowledgement.** A verified activity is de-duplicated by app id, conversation and activity id (shared across
    nodes in cluster mode, cache `teams-activity-dedup`), answered 200 at once, and processed in the background. Two
    outcomes matter for whether Teams sends it again:

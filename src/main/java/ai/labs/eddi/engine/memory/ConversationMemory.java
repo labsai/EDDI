@@ -10,6 +10,7 @@ import ai.labs.eddi.configs.hitl.HitlTimeoutPolicy;
 import ai.labs.eddi.configs.hitl.model.ToolApprovalsConfig;
 import ai.labs.eddi.engine.audit.IAuditEntryCollector;
 import ai.labs.eddi.engine.continuation.ContinuationPolicy;
+import ai.labs.eddi.engine.memory.model.ContinuationWithdrawal;
 import ai.labs.eddi.engine.memory.model.PendingContinuation;
 import ai.labs.eddi.engine.hitl.context.RenderedApprovalContext;
 import ai.labs.eddi.configs.shared.TurnDeadline;
@@ -154,6 +155,8 @@ public class ConversationMemory implements IConversationMemory {
     private transient ContinuationPolicy continuationPolicy = ContinuationPolicy.OFF;
     /** The outbox record of the continuation the current step decided on. */
     private PendingContinuation pendingContinuation;
+    private ContinuationWithdrawal continuationWithdrawal;
+    private transient volatile BooleanSupplier continuationWithdrawnCheck;
     /** See {@link #continuationCommitLock()}; never persisted. */
     private final transient ReentrantLock continuationCommitLock = new ReentrantLock();
 
@@ -233,10 +236,20 @@ public class ConversationMemory implements IConversationMemory {
         for (IConversationStep abandoned : redoCache) {
             discardedSpend += recordedSpend(abandoned);
         }
+        Map<String, Double> discardedCharges = DelegationCharges.ofSteps(redoCache);
+        Map<String, Double> discardedDelegationSpend = DelegationCharges.discardedSpendOf(redoCache);
         redoCache.clear();
         IConversationStep step = startNextStep(null);
         if (discardedSpend > 0.0) {
             currentStep.storeData(new Data<>(MemoryKeys.AUDIT_DISCARDED_COST, discardedSpend));
+        }
+        if (!discardedCharges.isEmpty()) {
+            // The delegations they were charged for stay charged, too.
+            currentStep.storeData(new Data<>(MemoryKeys.AUDIT_DELEGATION_CHARGES, discardedCharges));
+        }
+        if (!discardedDelegationSpend.isEmpty()) {
+            // Nor does this turn take over their context: only whose spend it was.
+            currentStep.storeData(new Data<>(MemoryKeys.AUDIT_DISCARDED_DELEGATION_SPEND, discardedDelegationSpend));
         }
         return step;
     }
@@ -758,6 +771,27 @@ public class ConversationMemory implements IConversationMemory {
     @Override
     public ReentrantLock continuationCommitLock() {
         return continuationCommitLock;
+    }
+
+    @Override
+    public ContinuationWithdrawal getContinuationWithdrawal() {
+        return continuationWithdrawal;
+    }
+
+    @Override
+    public void setContinuationWithdrawal(ContinuationWithdrawal continuationWithdrawal) {
+        this.continuationWithdrawal = continuationWithdrawal;
+    }
+
+    @Override
+    public boolean isContinuationWithdrawn() {
+        BooleanSupplier check = continuationWithdrawnCheck;
+        return check != null && check.getAsBoolean();
+    }
+
+    @Override
+    public void setContinuationWithdrawnCheck(BooleanSupplier continuationWithdrawnCheck) {
+        this.continuationWithdrawnCheck = continuationWithdrawnCheck;
     }
 
     @Override

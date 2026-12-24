@@ -1,5 +1,5 @@
 {
-  "targetServerUrl" : "https://api.openweathermap.org/data/2.5/weather",
+  "targetServerUrl" : "http://localhost:7070/q/health/live",
   "httpCalls" : [ {
     "name" : "currentWeather",
     "actions" : [ "current_weather_in_city" ],

@@ -60,6 +60,7 @@ public final class SendOutGrant {
     static final String FIELD_REQUESTER = "requester";
     static final String FIELD_MAIL_ROW = "mailRowId";
     static final String FIELD_AGENT = "agentId";
+    static final String FIELD_RUN = "run";
 
     private SendOutGrant() {
     }
@@ -77,17 +78,22 @@ public final class SendOutGrant {
      * @param agentId
      *            the send-out target's agent the grant is for: no other agent's
      *            turn may use it
+     * @param run
+     *            names this submission of the mail: a mail submitted again after a
+     *            crash gets another one, a HITL resume of the turn keeps it. Null
+     *            for a turn that paused before the field existed
      */
-    public record Grant(String integrationId, String requester, String mailRowId, String agentId) {
+    public record Grant(String integrationId, String requester, String mailRowId, String agentId, String run) {
     }
 
     /** The context value for {@link #CONTEXT_KEY}. */
-    public static Context contextValue(String integrationId, String requester, String mailRowId, String agentId) {
+    public static Context contextValue(String integrationId, String requester, String mailRowId, String agentId, String run) {
         Map<String, Object> value = new LinkedHashMap<>();
         value.put(FIELD_INTEGRATION, integrationId);
         value.put(FIELD_REQUESTER, requester);
         value.put(FIELD_MAIL_ROW, mailRowId);
         value.put(FIELD_AGENT, agentId);
+        value.put(FIELD_RUN, run);
         return new Context(Context.ContextType.object, value);
     }
 
@@ -163,7 +169,7 @@ public final class SendOutGrant {
         if (integrationId == null || requester == null || requester.indexOf('@') <= 0 || agentId == null) {
             return null;
         }
-        return new Grant(integrationId, requester, text(map.get(FIELD_MAIL_ROW)), agentId);
+        return new Grant(integrationId, requester, text(map.get(FIELD_MAIL_ROW)), agentId, text(map.get(FIELD_RUN)));
     }
 
     private static String stepTaint(IData<?> datum) {

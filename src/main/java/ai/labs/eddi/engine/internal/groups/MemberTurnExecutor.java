@@ -32,6 +32,7 @@ import ai.labs.eddi.engine.lifecycle.model.DiscussionControlToken;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision;
 import ai.labs.eddi.engine.lifecycle.model.HitlDecision.HitlVerdict;
 import ai.labs.eddi.engine.groups.budget.TeamBudgetCeilings;
+import ai.labs.eddi.engine.memory.ConversationOutputExtractor;
 import ai.labs.eddi.engine.memory.model.Attachment;
 import ai.labs.eddi.engine.memory.model.ConversationState;
 import ai.labs.eddi.engine.memory.model.SimpleConversationMemorySnapshot;
@@ -129,6 +130,8 @@ public class MemberTurnExecutor {
     public static final String REASON_SUB_GROUP_CANCELLED = "Sub-group discussion was cancelled";
     /** A turn released by the discussion's immediate cancel. */
     public static final String REASON_CANCELLED = "Cancelled";
+    /** A discussion a mail started: only what preceded the rejected call. */
+    public static final String REASON_ONLY_NARRATION = "Agent wrote nothing after its tool call was rejected";
     /** A nested GROUP member could not start: the parent's turn budget is spent. */
     public static final String REASON_TURN_BUDGET = "Turn budget exhausted";
     /**
@@ -1163,6 +1166,17 @@ public class MemberTurnExecutor {
         }
 
         String response = contextBuilder.extractResponse(resumed);
+        // The answer of a discussion a mail started can be mailed: what the member said
+        // ahead of the rejected call can name the tool and its arguments.
+        if (TurnOrigin.EMAIL.equals(gc.getOrigin()) && !response.isBlank()) {
+            response = ConversationOutputExtractor.extractResponseWithoutNarration(resumed);
+            if (response == null || response.isBlank()) {
+                LOGGER.warnf("Member '%s' wrote nothing after the group's tool rejection (conv %s)", LogSanitizer.sanitize(member.agentId()),
+                        LogSanitizer.sanitize(convId));
+                return TranscriptEntry.notAnswered(member.agentId(), member.displayName(), phaseIdx, phase.name(), TranscriptEntryType.SKIPPED,
+                        TurnOutcome.FAILED, REASON_ONLY_NARRATION, targetAgentId);
+            }
+        }
         if (endedInErrorWithoutAnswer(resumed, response)) {
             // The resumed run failed: a FAILED turn, not text standing in for an
             // answer. No retry here — the gated call was already rejected once.

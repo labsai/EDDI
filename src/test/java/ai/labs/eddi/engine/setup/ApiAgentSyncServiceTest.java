@@ -4,6 +4,7 @@
  */
 package ai.labs.eddi.engine.setup;
 
+import ai.labs.eddi.configs.changes.ChangeKind;
 import ai.labs.eddi.datastore.IResourceStore;
 import ai.labs.eddi.configs.agents.IRestAgentStore;
 import ai.labs.eddi.configs.agents.model.AgentConfiguration;
@@ -192,6 +193,28 @@ class ApiAgentSyncServiceTest {
         verify(llmStore, never()).updateLlm(anyString(), anyInt(), any());
         verify(workflowStore, never()).updateWorkflow(anyString(), anyInt(), any());
         verify(agentStore, never()).updateAgent(anyString(), anyInt(), any(), anyBoolean());
+    }
+
+    /**
+     * The descriptor can have been moved between this read and write, by the store
+     * or by a concurrent save: not an error, and the version is still claimed.
+     */
+    @Test
+    void anOvertakenDescriptorMoveIsHandedToAdvanceDescriptor() throws Exception {
+        var descriptors = mock(IDocumentDescriptorStore.class);
+        var descriptor = new DocumentDescriptor();
+        descriptor.setResource(URI.create(LLM_LOC));
+        when(descriptors.readDescriptor(LLM_ID, 1)).thenReturn(descriptor);
+        when(descriptors.updateDescriptor(eq(LLM_ID), eq(1), any(), any()))
+                .thenThrow(new IResourceStore.ResourceModifiedException("moved"));
+        String location = "eddi://ai.labs.llm/llmstore/llms/" + LLM_ID + "?version=2";
+        var response = mock(Response.class);
+        when(response.getHeaderString("Location")).thenReturn(location);
+        when(response.getStatus()).thenReturn(200);
+
+        ApiAgentSyncService.advanceDescriptor(descriptors, response);
+
+        verify(descriptors).advanceDescriptor(LLM_ID, URI.create(location), ChangeKind.UPDATE);
     }
 
     /**

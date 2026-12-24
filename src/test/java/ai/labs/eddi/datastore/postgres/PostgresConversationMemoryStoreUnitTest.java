@@ -210,7 +210,7 @@ class PostgresConversationMemoryStoreUnitTest {
         String id = store.storeConversationMemorySnapshot(snapshot);
 
         assertEquals("00000000-0000-4000-8000-000000000001", id);
-        verify(preparedStatement).setString(5, "00000000-0000-4000-8000-000000000001");
+        verify(preparedStatement).setString(8, "00000000-0000-4000-8000-000000000001");
     }
 
     /**
@@ -231,7 +231,7 @@ class PostgresConversationMemoryStoreUnitTest {
         String update = sql.getAllValues().stream().filter(s -> s.contains("UPDATE conversation_memories")).findFirst().orElseThrow();
         assertTrue(update.contains("conversation_state IS DISTINCT FROM 'ENDED' OR ? = 'ENDED'"),
                 "the full-row update must not replace a stored ENDED, got: " + update);
-        verify(preparedStatement).setString(7, snapshot.getConversationState().name());
+        verify(preparedStatement).setString(10, snapshot.getConversationState().name());
     }
 
     @Test
@@ -294,7 +294,7 @@ class PostgresConversationMemoryStoreUnitTest {
         assertEquals(4L, snapshot.getRevision(),
                 "a refused write must leave the snapshot on the revision it was derived from");
         // The guard has to reach the SQL, not just the exception mapping.
-        verify(preparedStatement).setLong(6, 4L);
+        verify(preparedStatement).setLong(9, 4L);
         verify(probe.probeResult()).close();
         verify(probe.probeStatement()).close();
     }

@@ -138,6 +138,7 @@ function streamOf(count: number): GroupStreamState {
     humanInputRequest: null,
     retroRecorded: [],
     artifactUpdates: [],
+    teamHandoffs: [],
     memberCosts: new Map(),
     stances: new Map(),
     memberToolCalls: new Map(),

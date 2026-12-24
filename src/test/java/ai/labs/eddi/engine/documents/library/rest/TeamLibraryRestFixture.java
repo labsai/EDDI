@@ -20,7 +20,7 @@ import ai.labs.eddi.engine.memory.model.Data;
 import ai.labs.eddi.engine.documents.job.DocumentJobService;
 import ai.labs.eddi.engine.documents.library.DocumentLibraryService;
 import ai.labs.eddi.engine.documents.library.LibraryIdentity;
-import ai.labs.eddi.engine.documents.library.team.ITeamLibrarySettingsStore;
+import ai.labs.eddi.engine.documents.library.team.InMemoryTeamLibrarySettingsStore;
 import ai.labs.eddi.engine.documents.library.team.TeamLibraryLimits;
 import ai.labs.eddi.engine.documents.library.team.TeamLibraryRequests;
 import ai.labs.eddi.engine.documents.library.team.TeamLibrarySettings;
@@ -75,7 +75,8 @@ public final class TeamLibraryRestFixture {
     public static final byte[] BYTES = "%PDF-1.7 the team handbook".getBytes(StandardCharsets.US_ASCII);
 
     public final InMemoryAttachmentStore store = new InMemoryAttachmentStore();
-    public final Map<String, TeamLibrarySettings> settingsRows = new HashMap<>();
+    public final InMemoryTeamLibrarySettingsStore settingsStore = new InMemoryTeamLibrarySettingsStore();
+    public final Map<String, TeamLibrarySettings> settingsRows = settingsStore.rows;
     public final RestDocumentLibrary rest;
     /** What the REST surface reads from, when a test wraps {@link #store}. */
     public IAttachmentStore storeInUse;
@@ -91,17 +92,6 @@ public final class TeamLibraryRestFixture {
     public TeamLibraryLimits operator = new TeamLibraryLimits(500, 1_000_000, 365, true, 2);
 
     public TeamLibraryRestFixture() throws Exception {
-        ITeamLibrarySettingsStore settingsStore = new ITeamLibrarySettingsStore() {
-            @Override
-            public Optional<TeamLibrarySettings> read(String ownerKey) {
-                return Optional.ofNullable(settingsRows.get(ownerKey));
-            }
-
-            @Override
-            public void write(String ownerKey, TeamLibrarySettings value) {
-                settingsRows.put(ownerKey, value);
-            }
-        };
         // Enabled exactly as the CDI constructor decides it: the switch AND enforced
         // workspaces, which need authorization.
         settings = new TeamLibrarySettingsService(() -> settingsStore, () -> teamLibraryEnabled && authorization, () -> operator);
@@ -150,7 +140,8 @@ public final class TeamLibraryRestFixture {
         when(memoryStore.loadConversationMemorySnapshot(CAROL_CONV))
                 .thenAnswer(i -> ConversationMemoryUtilities.convertConversationMemory(carols));
         store.put(CAROL_FILE, "guide.pdf", "application/pdf", BYTES, CAROL_CONV);
-        rest = new RestDocumentLibrary(stores, new DocumentLibraryService(store, null).withAudit(new DocumentLibraryAudit(ledger)), guard,
+        rest = new RestDocumentLibrary(stores,
+                new DocumentLibraryService(store, null).withAudit(new DocumentLibraryAudit(ledger)).withTeamSettings(settings), guard,
                 memoryStore, DocumentSettings.of(Map.of(), null), jobs, teams, marker);
 
         seedTeam(ENG_DOC, "handbook.pdf", "carol", ENG);

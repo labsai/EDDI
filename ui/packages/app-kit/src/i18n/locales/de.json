@@ -37,6 +37,19 @@
     "signedIn": "Angemeldet",
     "initFailedBodyWorkforce": "Workforce konnte die Anmeldung nicht abschließen. Der Anmeldedienst ist möglicherweise nicht erreichbar oder Ihre Sitzung wurde abgelehnt."
   },
+  "changeNote": {
+    "labelOptional": "Grund für diese Änderung (optional)",
+    "labelRequired": "Grund für diese Änderung (erforderlich)",
+    "placeholder": "Zum Beispiel: Temperatur für den Support-Bot senken",
+    "hint": "Wird mit Ihrem Namen im Änderungsverlauf gespeichert. Geben Sie keine Passwörter oder Schlüssel ein.",
+    "missing": "Geben Sie vor dem Speichern an, warum Sie diese Änderung vornehmen.",
+    "tooLong": "Der Grund darf höchstens {{max}} Zeichen lang sein.",
+    "cancelled": "Diese Änderung wurde nicht vorgenommen: Diese Installation verlangt für jede Änderung einen Grund.",
+    "promptTitle": "Warum nehmen Sie diese Änderung vor?",
+    "promptText": "Diese Installation speichert zu jeder Konfigurationsänderung einen Grund.",
+    "promptConfirm": "Weiter",
+    "refusedCredential": "Dieser Grund scheint ein Passwort oder einen Schlüssel zu enthalten. Beschreiben Sie die Änderung ohne diese Angabe."
+  },
   "nav": {
     "modeManager": "Manager",
     "modeWorkforce": "Workforce",
@@ -561,6 +574,53 @@
     "rerunOnlyLast": "Nur der letzte Durchlauf kann erneut ausgeführt werden."
   },
   "groups": {
+    "hitlCadence": {
+      "title": "Dauerhaftes Team: geplante Läufe",
+      "hint": "Nur für ein Team, das nach Zeitplan ein Backlog abarbeitet.",
+      "paused": "Pausierte Läufe, die warten dürfen, während neue starten",
+      "pausedHelp": "0 (Standard): Ein Lauf, der auf eine Person wartet, hält jeden späteren Lauf dieses Teams auf. Mit einer höheren Zahl wird der wartende Lauf zur Seite gelegt, und der nächste übernimmt die übrigen Aufgaben. Jeder zur Seite gelegte Lauf kann weiterlaufen und Kosten verursachen.",
+      "pausedRange": "Eine ganze Zahl von 0 bis {{max}}.",
+      "keep": "Ein gestoppter Lauf behält seine fertigen Aufgaben",
+      "keepHelp": "Aus (Standard): Wird ein Lauf abgebrochen, läuft ab oder schlägt fehl, gehen alle seine Aufgaben ins Backlog zurück. Ein: Verifizierte Aufgaben bleiben erledigt, nur der Rest geht zurück. Von einer Person freigegebene Aufgaben bleiben ebenfalls erledigt, wenn „Freigabe gilt im Backlog als erledigt“ eingeschaltet ist. Lehnt eine Person eine ganze Phase ab, geht in jedem Fall alles zurück.",
+      "sumPaused": "Zur Seite gelegte Läufe",
+      "sumKeep": "Gestoppter Lauf behält fertige Aufgaben",
+      "yes": "Ja"
+    },
+    "negotiationConfig": {
+      "title": "Eigene Verhandlungsgrenzen",
+      "custom": "In einer Verhandlung wird jedes Zugeständnis in einem Protokoll festgehalten, das spätere Beiträge lesen. Diese Grenzen legen fest, wie viel geschrieben und gelesen wird; die ältesten Einträge bleiben erhalten, und was nicht mehr hineinpasst, wird gezählt.",
+      "defaults": "Das Protokoll ist immer begrenzt. Ohne eigene Werte gelten {{perMove}} Zugeständnisse pro Beitrag, {{ledger}} insgesamt, und jeder Beitrag sieht die neuesten {{rendered}}.",
+      "perMove": "Zugeständnisse, die ein Beitrag festhalten darf",
+      "ledger": "Zugeständnisse insgesamt",
+      "rendered": "Neueste Zugeständnisse, die jeder Beitrag liest",
+      "def": "(Standard {{n}}, höchstens {{max}})",
+      "atLeast": "Mindestens 1, oder leer lassen für den Standard.",
+      "atMost": "Höchstens {{max}}.",
+      "summary": "Verhandlungsgrenzen",
+      "summaryValue": "{{perMove}}/Beitrag, {{ledger}} insgesamt, {{rendered}} gelesen pro Beitrag"
+    },
+    "groupTargets": {
+      "incomplete": "Nicht alle Teams sind aufgeführt. Geben Sie die ID eines fehlenden Teams ein.",
+      "choose": "Team auswählen…",
+      "team": "Team",
+      "title": "Diskussion eines anderen Teams starten",
+      "hint": "Mitglieder dürfen eine Frage an eines dieser Teams weitergeben. Dieses Team diskutiert sie mit seinem eigenen Budget und schickt seine Antwort zurück.",
+      "needs": "Bei jedem Mitglieds-Agenten müssen außerdem die eingebauten Tools eingeschaltet sein, darunter delegate_to_group, und die Person in der Konversation muss das andere Team verwenden dürfen.",
+      "off": "Noch ohne Wirkung: Schalten Sie zuerst „Dynamische Agenten“ und „Delegierung erlauben“ ein, unter „Name, Mitglieder und Einstellungen bearbeiten“.",
+      "none": "Kein Team eingetragen, daher können Mitglieder keine Diskussion eines anderen Teams starten.",
+      "label": "Teams, die Mitglieder starten dürfen",
+      "add": "Team hinzufügen…",
+      "noMore": "Kein weiteres Team vorhanden",
+      "remove": "{{name}} entfernen",
+      "unknown": "Nicht unter den für Sie sichtbaren Teams",
+      "self": "Das ist das Team selbst: Mitglieder können es nicht aus seiner eigenen Diskussion heraus starten.",
+      "loading": "Teams werden geladen…",
+      "error": "Die Liste der Teams konnte nicht geladen werden.",
+      "forbidden": "Sie dürfen keine Teams auflisten, daher kann hier keines hinzugefügt werden.",
+      "limit": "Höchstens {{max}} Teams.",
+      "wait": "Mitglieder warten bis zu {{wait}} Sekunden auf das andere Team, ihr eigener Beitrag endet aber nach {{turn}} Sekunden. Stellen Sie das Delegierungs-Timeout kürzer als das Beitrags-Timeout ein, sonst kommt die Antwort zu spät.",
+      "summary": "Darf Teams starten"
+    },
     "attachmentConfig": {
       "title": "Mitglieder dürfen Dateien teilen",
       "hint": "Bietet Mitgliedern das Werkzeug shareWithGroup an, das eine Datei ihrer eigenen Unterhaltung an die Diskussion übergibt. Jeder Mitglieds-Agent muss zudem in seinem Abschnitt „Dokumente“ das Weitergeben von Dateien an Delegierte erlauben. Eine Datei wird abgelehnt, solange die Gruppe ein HUMAN-Mitglied hat, das nicht ihr Eigentümer ist.",
@@ -569,6 +629,8 @@
       "summary": "max. {{n}} Dateien/Diskussion"
     },
     "documentSplit": {
+      "retry": "Ein fehlgeschlagenes Kapitel mit einem anderen Mitglied wiederholen",
+      "retryHint": "Standardmäßig an: Ein fehlgeschlagenes Kapitel versucht das nächste Mitglied noch einmal. Aus: Es gilt sofort die Fehlerregel oben.",
       "title": "Ein Dokument im Team aufteilen",
       "hint": "Legt für jedes Kapitel des PDFs, mit dem die Diskussion gestartet wird, eine Aufgabe an – in Dokumentreihenfolge, ohne Planungsrunde. Läuft in der PLAN- oder EXECUTE-Phase, wenn genau ein gespeichertes PDF angehängt ist.",
       "instruction": "Anweisung pro Kapitel",
@@ -1059,7 +1121,25 @@
     "createAllAgents": "Dieses Feld weiß nicht, zu welchem Agent es gehört, deshalb wird das Secret für alle Agents angelegt. Schränken Sie es anschließend unter Secrets ein.",
     "literalNudge": "Das sieht nach einem im Klartext eingegebenen Secret aus. Es würde in der Konfiguration, ihrem Versionsverlauf und in Exporten gespeichert. Legen Sie es besser im Tresor ab und verweisen Sie darauf.",
     "literalStoreInVault": "Im Tresor ablegen",
-    "literalKeepPlain": "Als Klartext behalten"
+    "literalKeepPlain": "Als Klartext behalten",
+    "askAdmin": "Administrator fragen",
+    "copyRequest": "Anfrage für einen Administrator kopieren",
+    "noVault": "Auf diesem System können noch keine API-Schlüssel gespeichert werden. Bitten Sie einen Administrator, den Vault einzurichten.",
+    "keysLoadFailed": "Die gespeicherten Schlüssel konnten nicht geladen werden. Laden Sie die Seite neu, um es erneut zu versuchen.",
+    "literalNudgeAuthor": "Das sieht nach einem Geheimnis im Klartext aus. Es würde in der Konfiguration, ihrem Versionsverlauf und in Exporten gespeichert. Wählen Sie einen gespeicherten Schlüssel oder bitten Sie einen Administrator, diesen zu speichern.",
+    "mustBeReferenceAuthor": "Dieses Feld erwartet einen Verweis auf einen gespeicherten Schlüssel, nicht das Geheimnis selbst. Wählen Sie einen Schlüssel oder bitten Sie einen Administrator, ihn zu speichern.",
+    "requestCopied": "Anfrage kopiert",
+    "requestCopyFailed": "Die Anfrage konnte nicht kopiert werden",
+    "lockedNotGranted": "„{{key}}“ ist bestimmten Agenten vorbehalten. Bitten Sie einen Administrator um Zugriff.",
+    "lockedNoHostLimit": "„{{key}}“ könnte an jeden Server gesendet werden. Ein Administrator muss zuerst die erlaubten Hosts einschränken.",
+    "noneAvailable": "Für Sie sind noch keine Schlüssel freigegeben. Wenden Sie sich an einen Administrator.",
+    "requestGrant": "Bitte erlauben Sie dem Agenten {{agent}}, den Vault-Schlüssel „{{key}}“ zu verwenden.",
+    "requestGrantAnyAgent": "Ich möchte den Vault-Schlüssel „{{key}}“ für einen Agenten verwenden. Können Sie das freigeben?",
+    "lockedKnowledgeBase": "„{{key}}“ ist bestimmten Agenten vorbehalten. Eine Wissensdatenbank braucht einen Schlüssel, den jeder Agent verwenden darf.",
+    "requestKnowledgeBase": "Ich brauche einen Vault-Schlüssel für eine Wissensdatenbank. „{{key}}“ ist bestimmten Agenten vorbehalten, eine Wissensdatenbank braucht aber einen Schlüssel, den jeder Agent verwenden darf.",
+    "ownKeyHint": "Sie können auch einen eigenen Schlüssel auf der Seite „Workspaces“ speichern und seinen Verweis hier eingeben.",
+    "requestHostLimit": "Bitte schränken Sie ein, an welche Hosts der Vault-Schlüssel „{{key}}“ gesendet werden darf, damit ich ihn verwenden kann.",
+    "keysUnavailable": "Die Liste der gespeicherten Schlüssel ist für Sie nicht verfügbar. Fragen Sie einen Administrator nach dem Namen des Schlüssels und geben Sie {{example}} ein."
   },
   "Workforce": {
     "advisor": {
@@ -1216,6 +1296,7 @@
     "message": "Dein Team-Setup, einschließlich eingegebener Prompts und API-Schlüssel, wurde noch nicht erstellt und geht verloren."
   },
   "grantRequired": {
+    "loadFailed": "Die Frage zum Vault-Schlüssel konnte nicht geladen werden, daher wurde das Deployment abgebrochen. Laden Sie die Seite neu und versuchen Sie es erneut.",
     "title": "Diesem Agenten sind seine Vault-Schlüssel nicht freigegeben",
     "titleRefused": "Bereitstellung abgelehnt: Vault-Schlüssel nicht freigegeben",
     "copied": "Anfrage kopiert — senden Sie sie an einen Administrator",

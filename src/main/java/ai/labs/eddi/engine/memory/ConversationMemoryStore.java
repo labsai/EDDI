@@ -17,6 +17,7 @@ import ai.labs.eddi.engine.memory.model.ConversationGenerationCandidate;
 import ai.labs.eddi.engine.memory.model.GenerationUpgradeOutcome;
 import ai.labs.eddi.engine.memory.model.ConversationListingSummary;
 import ai.labs.eddi.engine.memory.model.ConversationState;
+import ai.labs.eddi.engine.memory.model.ContinuationWithdrawal;
 import ai.labs.eddi.engine.memory.model.PendingContinuation;
 import ai.labs.eddi.engine.memory.model.PendingContinuationCandidate;
 import ai.labs.eddi.engine.memory.model.PendingToolCallBatch;
@@ -71,6 +72,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
@@ -128,6 +130,9 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
     private static final String KEY_CONVERSATION_STEPS = "conversationSteps";
     /** The self-continuation outbox record — see {@link PendingContinuation}. */
     private static final String KEY_PENDING_CONTINUATION = "pendingContinuation";
+    /** What was withdrawn — see {@link ContinuationWithdrawal}. */
+    private static final String KEY_CONTINUATION_WITHDRAWAL = "continuationWithdrawal";
+    private static final String KEY_CONTINUATION_WITHDRAWAL_VERSION = KEY_CONTINUATION_WITHDRAWAL + ".version";
     private static final String KEY_PENDING_CONTINUATION_DECIDED_AT = KEY_PENDING_CONTINUATION + ".decidedAt";
     private static final String KEY_PENDING_CONTINUATION_SWEEP_AT = KEY_PENDING_CONTINUATION + ".sweepAt";
     private static final String KEY_PENDING_CONTINUATION_SWEEP_ATTEMPTS = KEY_PENDING_CONTINUATION + ".sweepAttempts";
@@ -158,10 +163,11 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
      * Keys the append path handles with a dedicated operator, so they must not also
      * be {@code $set} or {@code $unset}: the two step/output arrays are pushed to,
      * {@code _rev} is incremented, and {@code _id} is the filter (MongoDB refuses
-     * to update it).
+     * to update it). {@code continuationWithdrawal} is left as it is stored: only a
+     * withdrawal writes it.
      */
     private static final Set<String> APPEND_HANDLED_KEYS = Set.of(OBJECT_ID, KEY_REVISION, KEY_HISTORY_REVISION,
-            KEY_CONVERSATION_STEPS, KEY_CONVERSATION_OUTPUTS, KEY_FENCE);
+            KEY_CONVERSATION_STEPS, KEY_CONVERSATION_OUTPUTS, KEY_FENCE, KEY_CONTINUATION_WITHDRAWAL);
     /**
      * States a say turn's append must never be applied over — see
      * {@link #appendPreconditions(long)}.
@@ -359,7 +365,8 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
     private boolean replaceKeepingFence(Bson filter, ConversationMemorySnapshot snapshot) {
         Long fenceToken = snapshot.getFenceToken();
         for (int attempt = 0;; attempt++) {
-            Bson guarded = Filters.and(withFence(filter, fenceToken), fenceNotAbove(snapshot.getFence()));
+            Bson guarded = Filters.and(withFence(filter, fenceToken), fenceNotAbove(snapshot.getFence()),
+                    withdrawalNotAbove(snapshot.getContinuationWithdrawal()));
             // replaceOne drops every field the snapshot lacks, and the A2A peer mark may
             // have been set since it was loaded: miss on a marked document instead.
             boolean marked = Boolean.TRUE.equals(snapshot.getA2aPeer());
@@ -372,6 +379,12 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
             if (!marked && isA2aPeer(snapshot.getConversationId())) {
                 snapshot.setA2aPeer(Boolean.TRUE);
                 // Not a fence adoption: does not use up one of those attempts.
+                attempt--;
+                continue;
+            }
+            if (adoptNewerWithdrawal(snapshot, storedWithdrawal(snapshot.getConversationId()))) {
+                // A cancel landed since the load. It must not fail this write, and this
+                // write must not undo it: keep what it recorded and try again.
                 attempt--;
                 continue;
             }
@@ -396,6 +409,50 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
             return Filters.or(Filters.exists(KEY_FENCE, false), Filters.eq(KEY_FENCE, null));
         }
         return Filters.or(Filters.exists(KEY_FENCE, false), Filters.eq(KEY_FENCE, null), Filters.lte(KEY_FENCE, written));
+    }
+
+    /**
+     * The stored withdrawal is absent or not newer than the one a write carries, so
+     * the write neither lowers it nor brings back a decision it withdrew.
+     */
+    private static Bson withdrawalNotAbove(ContinuationWithdrawal loaded) {
+        Bson absent = Filters.eq(KEY_CONTINUATION_WITHDRAWAL_VERSION, null);
+        return loaded == null ? absent : Filters.or(absent, Filters.lte(KEY_CONTINUATION_WITHDRAWAL_VERSION, loaded.version()));
+    }
+
+    /**
+     * Takes a stored withdrawal newer than the loaded one into {@code snapshot},
+     * and drops the snapshot's pending continuation when it covers it.
+     *
+     * @return whether the snapshot changed, so a write that missed may be retried
+     */
+    private static boolean adoptNewerWithdrawal(ConversationMemorySnapshot snapshot, ContinuationWithdrawal stored) {
+        ContinuationWithdrawal loaded = snapshot.getContinuationWithdrawal();
+        if (stored == null || loaded != null && stored.version() <= loaded.version()) {
+            return false;
+        }
+        snapshot.setContinuationWithdrawal(stored);
+        if (stored.covers(snapshot.getPendingContinuation())) {
+            snapshot.setPendingContinuation(null);
+        }
+        return true;
+    }
+
+    private ContinuationWithdrawal storedWithdrawal(String conversationId) {
+        Document stored = conversationCollectionDocument.find(scoped(Filters.eq(OBJECT_ID, new ObjectId(conversationId))))
+                .projection(new Document(KEY_CONTINUATION_WITHDRAWAL, 1)).first();
+        return stored != null ? continuationWithdrawalOf(stored.get(KEY_CONTINUATION_WITHDRAWAL)) : null;
+    }
+
+    private static ContinuationWithdrawal continuationWithdrawalOf(Object value) {
+        if (!(value instanceof Document stored)) {
+            return null;
+        }
+        List<String> withdrawn = new ArrayList<>();
+        if (stored.get("withdrawn") instanceof List<?> ids) {
+            ids.forEach(id -> withdrawn.add(String.valueOf(id)));
+        }
+        return new ContinuationWithdrawal(longOrUnversioned(stored.get("epoch")), longOrUnversioned(stored.get("version")), withdrawn);
     }
 
     /**
@@ -528,11 +585,15 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
 
         long attemptRevision = loadedRevision;
         for (int attempt = 1;; attempt++) {
-            var filter = withFence(Filters.and(revisionFilter(conversationId, attemptRevision), appendPreconditions(loadedRevision)),
-                    fenceToken);
+            Bson preconditions = Filters.and(revisionFilter(conversationId, attemptRevision), appendPreconditions(loadedRevision));
+            if (snapshot.getPendingContinuation() != null) {
+                // Only a turn that decided to continue can bring a withdrawn decision back.
+                preconditions = Filters.and(preconditions, withdrawalNotAbove(snapshot.getContinuationWithdrawal()));
+            }
+            var filter = withFence(preconditions, fenceToken);
             var result = conversationCollectionDocument.updateOne(scoped(filter), update);
             if (result.getMatchedCount() > 0) {
-                if (attempt == 1) {
+                if (attemptRevision == loadedRevision) {
                     snapshot.setRevision(loadedRevision + 1);
                     snapshot.setPersistedStepCount(totalSteps);
                 } else {
@@ -542,7 +603,7 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
             }
             boolean sizeBound = maxDocumentBytes != null && maxDocumentBytes > 0;
             var projection = new Document(KEY_REVISION, 1).append(KEY_HISTORY_REVISION, 1).append(KEY_CONVERSATION_STATE, 1)
-                    .append(KEY_FENCE, 1);
+                    .append(KEY_FENCE, 1).append(KEY_CONTINUATION_WITHDRAWAL, 1);
             if (sizeBound) {
                 projection.append(KEY_STORED_SIZE, new Document("$bsonSize", "$$ROOT"));
             }
@@ -582,6 +643,11 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
                 if (merged > maxDocumentBytes) {
                     throw new ConversationTooLargeException(conversationId, merged, maxDocumentBytes);
                 }
+            }
+            if (adoptNewerWithdrawal(snapshot, continuationWithdrawalOf(stored.get(KEY_CONTINUATION_WITHDRAWAL)))) {
+                // A cancel landed since the load: the turn is stored all the same, without
+                // the continuation the cancel withdrew.
+                update = rawAppendUpdate(encodeWithTailOnlyRaw(snapshot, baseline), fenceToken).update();
             }
             // Every write since our load was itself an append, so our history is still a
             // prefix of the stored one: re-apply the SAME push after the winner's steps.
@@ -1577,13 +1643,16 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
             return new StateAndRevision(null, null);
         }
         Document stored = conversationCollectionDocument.find(scoped(Filters.eq(OBJECT_ID, new ObjectId(conversationId))))
-                .projection(new Document(KEY_CONVERSATION_STATE, 1).append(KEY_REVISION, 1).append(KEY_FENCE, 1)).first();
+                .projection(new Document(KEY_CONVERSATION_STATE, 1).append(KEY_REVISION, 1).append(KEY_FENCE, 1)
+                        .append(KEY_CONTINUATION_WITHDRAWAL, 1))
+                .first();
         if (stored == null) {
             return new StateAndRevision(null, null);
         }
         Object state = stored.get(KEY_CONVERSATION_STATE);
         return new StateAndRevision(state != null ? ConversationState.valueOf(state.toString()) : null,
-                longOrUnversioned(stored.get(KEY_REVISION)), stored.get(KEY_FENCE) instanceof Number fence ? fence.longValue() : null);
+                longOrUnversioned(stored.get(KEY_REVISION)), stored.get(KEY_FENCE) instanceof Number fence ? fence.longValue() : null,
+                continuationWithdrawalOf(stored.get(KEY_CONTINUATION_WITHDRAWAL)));
     }
 
     @Override
@@ -1936,6 +2005,78 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
         return before != null && before.get(KEY_PENDING_CONTINUATION) instanceof Document record && record.get("decidedAt") != null;
     }
 
+    @Override
+    public boolean withdrawContinuations(String conversationId, long epochAtLeast, Collection<String> scheduleIds) {
+        if (!isStorableId(conversationId)) {
+            return false;
+        }
+        var pending = "$" + KEY_PENDING_CONTINUATION;
+        // A record without an epoch can only be recognised by its name later on.
+        var unnumbered = new Document("$cond", Arrays.asList(
+                new Document("$and", Arrays.asList(
+                        new Document("$eq", Arrays.asList(new Document("$type", pending + ".decisionId"), "string")),
+                        new Document("$lte", Arrays.asList(pending + ".epoch", null)))),
+                List.of(pending + ".decisionId"), List.of()));
+        var epoch = new Document("$max", Arrays.asList(epochAtLeast,
+                new Document("$add", Arrays.asList(withdrawalNumber("epoch"), 1L))));
+        return withdraw(Filters.eq(OBJECT_ID, new ObjectId(conversationId)), epoch,
+                new Document("$concatArrays", Arrays.asList(unnumbered, new Document("$literal", List.copyOf(scheduleIds)))), "$$REMOVE");
+    }
+
+    @Override
+    public boolean withdrawContinuation(String conversationId, int number, String decisionId, String scheduleId) {
+        if (!isStorableId(conversationId)) {
+            return false;
+        }
+        var pending = "$" + KEY_PENDING_CONTINUATION;
+        var named = new Document("$and", Arrays.asList(
+                new Document("$eq", Arrays.asList(pending + ".number", number)),
+                new Document("$eq", Arrays.asList(new Document("$ifNull", Arrays.asList(pending + ".decisionId", null)),
+                        new Document("$literal", decisionId)))));
+        Bson id = Filters.eq(OBJECT_ID, new ObjectId(conversationId));
+        Document before = withdrawReturningRecord(id, withdrawalNumber("epoch"),
+                new Document("$literal", List.of(decisionId != null ? decisionId : scheduleId)),
+                new Document("$cond", Arrays.asList(named, "$$REMOVE", pending)));
+        return before != null && Objects.equals(before.get("decisionId"), decisionId)
+                && before.get("number") instanceof Number stored && stored.intValue() == number && before.get("decidedAt") != null;
+    }
+
+    private boolean withdraw(Bson filter, Object epoch, Object withdrawnIds, Object pending) {
+        Document before = withdrawReturningRecord(filter, epoch, withdrawnIds, pending);
+        return before != null && before.get("decidedAt") != null;
+    }
+
+    /**
+     * One update that records the withdrawal and removes the record it withdrew;
+     * neither {@code _rev} nor {@code _fence} moves, so a turn in flight still
+     * stores.
+     *
+     * @return the outbox record as it was before, or {@code null}
+     */
+    private Document withdrawReturningRecord(Bson filter, Object epoch, Object withdrawnIds, Object pending) {
+        var ids = new Document("$slice", Arrays.asList(
+                new Document("$concatArrays", Arrays.asList(
+                        new Document("$ifNull", Arrays.asList("$" + KEY_CONTINUATION_WITHDRAWAL + ".withdrawn", List.of())), withdrawnIds)),
+                -ContinuationWithdrawal.MAX_WITHDRAWN));
+        var withdrawal = new Document("epoch", epoch)
+                .append("version", new Document("$max", Arrays.asList(System.currentTimeMillis(),
+                        new Document("$add", Arrays.asList(withdrawalNumber("version"), 1L)))))
+                .append("withdrawn", ids);
+        Document before = conversationCollectionDocument.findOneAndUpdate(scoped(filter),
+                List.of(new Document("$set", new Document(KEY_CONTINUATION_WITHDRAWAL, withdrawal).append(KEY_PENDING_CONTINUATION, pending))),
+                new FindOneAndUpdateOptions().projection(Projections.include(KEY_PENDING_CONTINUATION)).returnDocument(ReturnDocument.BEFORE));
+        return before != null && before.get(KEY_PENDING_CONTINUATION) instanceof Document record ? record : null;
+    }
+
+    private static Document withdrawalNumber(String field) {
+        return new Document("$ifNull", Arrays.asList("$" + KEY_CONTINUATION_WITHDRAWAL + "." + field, 0L));
+    }
+
+    @Override
+    public ContinuationWithdrawal readContinuationWithdrawal(String conversationId) {
+        return isStorableId(conversationId) ? storedWithdrawal(conversationId) : null;
+    }
+
     /**
      * The conversation's record; with a number, only while it names that number and
      * decision. {@code eq(field, null)} also matches a record without a decision
@@ -1962,6 +2103,7 @@ public class ConversationMemoryStore implements IConversationMemoryStore, IResou
                 record.get("booking") instanceof String booking ? booking : null);
         pending.setSweepAt(record.get("sweepAt") instanceof Number sweepAt ? sweepAt.longValue() : null);
         pending.setSweepAttempts(record.get("sweepAttempts") instanceof Number attempts ? attempts.intValue() : null);
+        pending.setEpoch(record.get("epoch") instanceof Number epoch ? epoch.longValue() : null);
         return pending;
     }
 

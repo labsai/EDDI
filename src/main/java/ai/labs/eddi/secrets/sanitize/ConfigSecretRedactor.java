@@ -29,15 +29,16 @@ import java.util.regex.Pattern;
  * document to a caller who is not an {@code eddi-admin}.
  * <p>
  * <h3>Why it exists</h3> Editors author configurations, but the credentials in
- * them are the administrator's: {@code /secretstore} is admin-only and the
- * Manager never shows a vault value. A store that returns a plaintext literal
- * verbatim undoes that — an editor who could not read the vault reads the key
- * straight out of an LLM, MCP, channel, RAG or httpcalls document instead. The
- * LLM store was the first to redact (L12 of the 2026-10-15 review); the
- * 2026-10-17 review (M1) found the same literal readable in every other kind of
- * document, and in the LLM fields that fix did not reach. One shared walk
- * replaces the per-store patches, so a new credential field in any of them is
- * covered by the same rules rather than by whoever remembers to add it.
+ * them are the administrator's: {@code /secretstore/secrets} is admin-only and
+ * the Manager never shows a vault value. A store that returns a plaintext
+ * literal verbatim undoes that — an editor who could not read the vault reads
+ * the key straight out of an LLM, MCP, channel, RAG or httpcalls document
+ * instead. The LLM store was the first to redact (L12 of the 2026-10-15
+ * review); the 2026-10-17 review (M1) found the same literal readable in every
+ * other kind of document, and in the LLM fields that fix did not reach. One
+ * shared walk replaces the per-store patches, so a new credential field in any
+ * of them is covered by the same rules rather than by whoever remembers to add
+ * it.
  * <p>
  * <h3>What is redacted</h3>
  * <ul>

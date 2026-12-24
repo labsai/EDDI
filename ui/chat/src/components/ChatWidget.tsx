@@ -33,6 +33,7 @@ import {
   fetchAgentProfile,
   defaultHttp,
   setBaseUrl,
+  attachmentLimitsAreFor,
   setAuthToken,
   parseRatingProfile,
   parseConversationControls,
@@ -45,7 +46,7 @@ import {
 import { parseAllowedTokenOrigins, startEmbedAuth } from "@/api/embed-auth";
 import { agentAccent, shownAgentName } from "@/api/brand";
 import { readUrlToken } from "@/api/chat-config";
-import { isDemoMode, createDemoTransport, demoRatingClient, DEMO_RATING_PROFILE } from "@/api/demo-api";
+import type * as DemoApi from "@/api/demo-api";
 import { httpRatingClient } from "@/api/rating-api";
 import { useRatings } from "@/hooks/useRatings";
 import { useHitlPolling } from "@/hooks/useHitlPolling";
@@ -255,7 +256,8 @@ export function parseConfigFromQuery(params: URLSearchParams): Partial<ChatConfi
   return cfg;
 }
 
-export function ChatWidget() {
+/** `demo`: the showcase script to play instead of a server (ChatRoute). */
+export function ChatWidget({ demo }: { demo?: typeof DemoApi } = {}) {
   const state = useChatState();
   const dispatch = useChatDispatch();
   const controller = useChatController();
@@ -302,7 +304,7 @@ export function ChatWidget() {
     userIdParam ?? searchParams.get("userId") ?? undefined;
   const apiServer = searchParams.get("apiServer");
   const isManagedAgent = !!intent;
-  const isDemo = isDemoMode(environment, agentId);
+  const isDemo = !!demo;
 
   const initializedRef = useRef(false);
   /** Inline "start a new conversation?" confirmation is showing. */
@@ -333,7 +335,9 @@ export function ChatWidget() {
 
   /* ─── Set base URL + auth on mount ──────────── */
   useEffect(() => {
-    setBaseUrl(sanitizeApiServer(apiServer) ?? state.config.apiBaseUrl ?? "");
+    const server = sanitizeApiServer(apiServer) ?? state.config.apiBaseUrl ?? "";
+    setBaseUrl(server);
+    attachmentLimitsAreFor(server);
     defaultHttp.setIdempotencyKeys(state.config.idempotencyKeys === true);
   }, [apiServer, state.config.apiBaseUrl, state.config.idempotencyKeys]);
 
@@ -410,7 +414,7 @@ export function ChatWidget() {
     // A new target starts without the previous one's notice, and a slower answer
     // for the previous target cannot overwrite the new one's.
     dispatch({ type: "SET_REVIEW_NOTICE", notice: null });
-    dispatch({ type: "SET_RATING_PROFILE", profile: isDemo ? DEMO_RATING_PROFILE : null });
+    dispatch({ type: "SET_RATING_PROFILE", profile: demo?.DEMO_RATING_PROFILE ?? null });
     dispatch({ type: "SET_AGENT_APPEARANCE", appearance: null });
     setControls(DEFAULT_CONTROLS);
     if (!tokenReady) {
@@ -452,12 +456,12 @@ export function ChatWidget() {
     return () => {
       cancelled = true;
     };
-  }, [profileAgentId, environment, isDemo, dispatch, tokenReady]);
+  }, [profileAgentId, environment, demo, isDemo, dispatch, tokenReady]);
 
   /* ─── Ratings ───────────────────────────────── */
   // Nothing renders unless the agent's profile asks for ratings.
   const ratings = useRatings({
-    client: isDemo ? demoRatingClient : httpRatingClient,
+    client: demo?.demoRatingClient ?? httpRatingClient,
     conversationId: state.conversationId,
     profile: controls.rating ? state.ratingProfile : null,
     messages: state.messages,
@@ -484,11 +488,11 @@ export function ChatWidget() {
 
   /* ─── The route, as the controller's transport ─ */
   const transport = useMemo(() => {
-    if (isDemo) return createDemoTransport();
+    if (demo) return demo.createDemoTransport();
     if (isManagedAgent && intent && userId) return createManagedTransport({ intent, userId });
     if (environment && agentId) return createConversationTransport({ environment, agentId, userId });
     return null;
-  }, [isDemo, isManagedAgent, intent, userId, environment, agentId]);
+  }, [demo, isManagedAgent, intent, userId, environment, agentId]);
 
   // Before any effect below can open, send or poll: a layout effect runs ahead
   // of every passive one.

@@ -12,6 +12,7 @@ import ai.labs.eddi.engine.alerts.TurnOutcome;
 import ai.labs.eddi.engine.alerts.model.ErrorKind;
 import ai.labs.eddi.engine.api.IConversationService;
 import ai.labs.eddi.engine.api.IConversationService.ConversationNotFoundException;
+import ai.labs.eddi.engine.delegation.DelegationLedger;
 import ai.labs.eddi.engine.lifecycle.IConversation;
 import ai.labs.eddi.engine.lifecycle.exceptions.LifecycleException;
 import ai.labs.eddi.engine.memory.ConcurrentConversationModificationException;
@@ -64,6 +65,7 @@ import java.util.function.UnaryOperator;
 import static ai.labs.eddi.utils.LogSanitizer.sanitize;
 import static ai.labs.eddi.engine.memory.ConversationMemoryUtilities.convertConversationMemory;
 import static ai.labs.eddi.engine.memory.ConversationMemoryUtilities.convertConversationMemorySnapshot;
+import static ai.labs.eddi.engine.memory.ConversationMemoryUtilities.refreshContinuationWithdrawal;
 
 /**
  * Running one conversation turn (R3 step 2): dispatch the step onto the
@@ -641,6 +643,12 @@ class ConversationStepRunner {
             }
         }
 
+        if (reloaded == null && persisted != null) {
+            // A cancel moves no revision, so this turn was not reloaded over one that
+            // landed while it was queued; what it decides must count as decided after it.
+            refreshContinuationWithdrawal(conversationMemory, persisted.withdrawal());
+        }
+
         // Zombie-pause guard: the state loaded WITH the snapshot at request
         // time — on a backend whose snapshot state diverged from the CAS'd
         // state column, this can still claim AWAITING_HUMAN even though the
@@ -660,6 +668,20 @@ class ConversationStepRunner {
         // is unregistered straight away.
         boolean abandoned = true;
         try {
+            // A continuation withdrawn (cancel, end) while its turn was queued: its fire
+            // checked before that, and the withdrawal moves no revision, so nothing above
+            // sees it. Asked only now that the turn is registered: a cancel writes the
+            // withdrawal and then looks for a registered turn once more, so one of the two
+            // always sees the other.
+            if (conversationMemory.isContinuationWithdrawn()) {
+                abandoned = false;
+                conversationService.contextLogger.setLoggingContext(loggingContext);
+                LOGGER.infof("Skipping queued continuation of conversation %s: it was withdrawn", sanitize(conversationId));
+                if (skipNotifier != null) {
+                    skipNotifier.accept(conversationMemory);
+                }
+                return null;
+            }
             if (lease != null && lease.fence() != null) {
                 // Cluster mode (inside the try for the reason given below): every write of
                 // this turn carries the lease's fencing token, so the store refuses it if
@@ -1307,17 +1329,18 @@ class ConversationStepRunner {
                                     }
                                     // Written, then the turn's long-term memory writes (A5) — the
                                     // marker clean-up waits until the caller has its answer (F3).
-                                    storeOnly(conversationMemory, environment, true);
+                                    // Marked stored as soon as the write is in: if the agent timeout
+                                    // runs out in what follows it, the backstop flush delivers this
+                                    // turn as stored — never as fenced or outcome_unknown.
+                                    storeOnly(conversationMemory, environment, true, () -> {
+                                        if (processingTurn != null) {
+                                            processingTurn.deferredDelivery.markStored(null);
+                                        }
+                                    });
                                     written = true;
                                     committed.set(true);
                                 } finally {
                                     commitLock.unlock();
-                                }
-                                // Stored: if the agent timeout runs out during the long-term
-                                // writes below, the backstop flush delivers this turn as
-                                // stored — never as fenced or outcome_unknown.
-                                if (processingTurn != null) {
-                                    processingTurn.deferredDelivery.markStored(null);
                                 }
                                 clearMarkers = runDeferredWork(conversationMemory);
                                 conversationService.armContinuation(conversationId, conversationMemory, environment);
@@ -2401,12 +2424,24 @@ class ConversationStepRunner {
      *            apply {@link #requireWithinDocumentLimit}
      */
     String storeOnly(IConversationMemory conversationMemory, Environment environment, boolean sizeGuarded) throws ResourceStoreException {
+        return storeOnly(conversationMemory, environment, sizeGuarded, () -> {
+        });
+    }
+
+    /**
+     * As above; {@code onWritten} runs as soon as the snapshot is written, before
+     * anything that follows the write.
+     */
+    String storeOnly(IConversationMemory conversationMemory, Environment environment, boolean sizeGuarded, Runnable onWritten)
+            throws ResourceStoreException {
         var memorySnapshot = convertConversationMemory(conversationMemory);
         memorySnapshot.setEnvironment(environment);
         if (sizeGuarded) {
             requireWithinDocumentLimit(memorySnapshot);
         }
         var conversationId = conversationMemoryStore.storeConversationMemorySnapshot(memorySnapshot);
+        onWritten.run();
+        DelegationLedger.callerStored(conversationMemory, memorySnapshot);
         // The store stamped the revision it created. Carry it back so a second write
         // from this same live memory (a start turn that stores and is then stored
         // again, a resume that commits twice) presents the revision it just created
@@ -2528,6 +2563,7 @@ class ConversationStepRunner {
             if (onStored != null) {
                 onStored.run();
             }
+            DelegationLedger.callerStored(conversationMemory, memorySnapshot);
             // A resumed turn's long-term writes (A5).
             if (runDeferredWork(conversationMemory)) {
                 clearOwedMarkers(conversationMemory, environment);

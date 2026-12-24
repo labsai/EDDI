@@ -521,6 +521,10 @@ single deterministic skip condition) ⑤ *Synthesis*.
 "negotiationConfig": { "maxConcessionsPerMove": 5, "maxLedgerConcessions": 50, "maxRenderedConcessions": 20 }
 ```
 
+In the Manager the limits are under the team's collaboration settings, for a team that negotiates: "Custom
+negotiation limits". Unticked, the form names the defaults that apply. It refuses a number above its ceiling;
+the API accepts one and lowers it to the ceiling.
+
 ## Retro → group memory
 
 A `RETRO` phase stops discussions from evaporating: the group reviews how it
@@ -699,7 +703,9 @@ is legitimate for a team whose approver really is always available.
 **A paused run need not hold the team.** By the rule above, one run waiting on a
 person blocks every later fire of that team until somebody decides or the claim
 TTL reclaims it — and the reclaim then returns all its work to `PENDING`. Two
-group switches change that, both off by default:
+group switches change that, both off by default. In the Manager they are on the group page under **Human
+Approval**, **Edit**, "Standing team: scheduled runs"; they need no approval phase, because a run can also wait
+for a human member, fail or be cancelled:
 
 ```json
 "hitlConfig": {
@@ -739,7 +745,8 @@ group switches change that, both off by default:
   waiting for a decision, return to `PENDING`, untouched and without retry
   feedback. A reject at a `PHASE` pause keeps today's rule — that person declined
   the phase's whole output — and so does a discussion that was deleted, which has
-  no task list to keep anything from. A discussion that fails to read for any
+  no task list to keep anything from. A stopped discussion that
+  [lost its email approval gate](email-integration.md) keeps nothing. A discussion that fails to read for any
   other reason is not treated as deleted: its run keeps its claim and its tasks
   stay `IN_PROGRESS` while each fire retries the read; past the claim TTL it is
   also cancelled, and it is written back once it reads as ended. Deleting such a
@@ -1210,12 +1217,15 @@ verifies nothing: every task of that pass is failed with the note *"Not verified
 cannot honour — which would be skipped again, so the tasks are failed once and no rework starts). A missing
 verdict is never a pass.
 
-**An unparseable verdict** (the verifier answered, but with no JSON array of verdict objects, or with two of
-them) auto-verifies every task of that pass by default, as before. The verdict is the one balanced JSON array in the
-reply that parses and holds an object naming a `subject`, so prose around it — including bracketed asides such as
-`Checked [details]: [...]` and unrelated arrays such as a list of sources — does not make it unparseable. A second
-such array does: the engine cannot tell which of the two the verifier meant, so the reply is unparseable and the
-policy below applies. It is no longer silent: it is logged as a warning naming the group and counted by
+**An unparseable verdict** (the verifier answered, but the reply holds no one JSON array of verdict objects to read)
+auto-verifies every task of that pass by default, as before. The verdict is the one balanced JSON array in the reply
+that parses and holds an object naming a `subject`, so prose around it — including bracketed asides such as
+`Checked [details]: [...]` and unrelated arrays such as a list of sources — does not make it unparseable. Lists that
+only refer to tasks do not compete with a list that carries `passed` (see below). Without such a list, a second array
+naming a `subject` does: the engine cannot tell which of the two the verifier meant, so the reply is unparseable and
+the policy below applies. Two or more lists that each carry a `passed` on a task are unreadable under `FAIL` only;
+under `PASS` their rejections and unrejected passes are applied, and unnamed tasks stay `COMPLETED`. An unparseable
+verdict is no longer silent: it is logged as a warning naming the group and counted by
 `eddi_group_verify_unparseable_total`. A steady rate means the moderator's model ignores the verdict format.
 
 That default fails open: a verifier that a reviewed result talks out of the format approves everything. Set
@@ -1225,8 +1235,22 @@ entry with no `passed` field also counts as not passed, where the default reads 
 readable verdict does not name is failed too (the default leaves it `COMPLETED`, unchecked). The VERIFICATION
 transcript entry renders the verdict as applied, with a line for every task the policy failed.
 
+**A verdict is matched by task id.** The built-in VERIFY prompt shows each task's `TASK ID` and asks for it back as
+`"id"`; an entry with the id of a task under review settles that task. When the reply holds a list with a `passed` on a
+task, lists that only refer to tasks (by id, or repeating their labels) are ignored; a list of labels without any
+`passed` is read as the verdict only when no other list decides. Should its `subject`
+be the label of a different task, the entry contradicts itself: a pass then approves none of the tasks it points at, and
+a `"passed": false` fails all of them. When several entries name one task and at least one does so by id, a rejection
+wins over a pass, in whatever order they stand. A reply with two or more lists that each carry a `passed` on a task is
+not read as one verdict: under `PASS` every `"passed": false` in any of them is applied, a pass is applied only where
+none of them rejects the task, and tasks none of them names stay `COMPLETED`; under `FAIL` the reply counts as
+unreadable and every task fails. A custom VERIFY
+`inputTemplate` can show it as `{task.id}` (inside `{#for task in completedTasks}`). An entry without an id, or with
+one that names no task under review, is matched by its `subject`, so custom prompts and models that return only the
+label keep working.
+
 **Two tasks shown with the same label** (`Review\nlogs` and `Review logs` both show as "Review logs") cannot be
-told apart by the verifier, so a verdict naming that label settles neither by name. Under either policy, a
+told apart by that label, so a verdict naming only the label settles neither. Under either policy, a
 `"passed": false` on it fails every task shown that way (each goes back for rework), and a `"passed": true` on it
 approves none of them — the VERIFICATION transcript entry says so (*"Not applied — 2 tasks are shown with this
 label"*) instead of reporting a pass. Such a reply is still a readable verdict, so the `PASS` default never
@@ -1239,7 +1263,7 @@ they are failed).
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `taskListConfig.onUnparseableVerdict` | `PASS` \| `FAIL` | `PASS` | What VERIFY does with the tasks a verdict left unsettled. After an **unreadable** verdict, `PASS` auto-verifies every task of the pass (the behaviour before 6.7) and `FAIL` fails them. After a **readable** one, a task it did not name, or named only by a label it shares with another task, stays `COMPLETED` and unchecked under `PASS` and is failed under `FAIL`; `FAIL` also reads an entry without `passed` as not passed |
+| `taskListConfig.onUnparseableVerdict` | `PASS` \| `FAIL` | `PASS` | What VERIFY does with the tasks a verdict left unsettled. After an **unreadable** verdict, `PASS` auto-verifies every task of the pass (the behaviour before 6.7) and `FAIL` fails them. Two rival lists that decide on tasks are the exception under `PASS`: every rejection and each pass no list rejects is applied, and unnamed tasks stay `COMPLETED`. After a **readable** one, a task it did not name, or named only by a label it shares with another task, stays `COMPLETED` and unchecked under `PASS` and is failed under `FAIL`; `FAIL` also reads an entry without `passed` as not passed |
 
 Task results reach the verifier, and a dependency's result reaches the task that depends on it, inside a
 ` ``` ` fence (a fence inside the result is broken), under the line that tells the model fenced text is quoted
@@ -1417,9 +1441,9 @@ The model accepts the keys, so a client may send the full shape.
 
 **In the Manager.** A TASK_FORCE or CUSTOM group's collaboration settings (the group page, **Edit**) hold the panel
 "Split a document across the team": the switch, the instruction with its three placeholders as buttons, assignment,
-merge, chapters per member, parallel chapters, the cost ceiling per chapter and the failure policy, plus the
-capacity rule for the group's members. A field left empty is not written, so the default applies; `split.*`,
-`waitForStructure` and `retryOnOtherMember` have no control and are kept as stored. Turning the switch off removes
+merge, chapters per member, parallel chapters, the cost ceiling per chapter, the failure policy and the retry on
+another member, plus the capacity rule for the group's members. A field left empty is not written, so the default
+applies; `split.*` and `waitForStructure` have no control and are kept as stored. Turning the switch off removes
 the block. Two blocks stay, because their split still decides how configured tasks' file parts resolve: one that sets
 `split` is saved with `enabled: false`, and one that was already off when loaded is kept as stored. The estimate is not shown there: there is no endpoint for it, and a run above the ceiling is refused when
 it starts.
@@ -1676,6 +1700,7 @@ Guardrails for dynamic agent creation are configured per-group via `AgentGroupCo
 | `maxCreatedAgentsPerDiscussion` | `5` | Cap on new agents created per discussion — counted across **all** members, not per member, including members whose turns run in parallel (each creation claims its slot on the live discussion before the agent is set up); a torn-down agent frees its slot |
 | `maxRecruitedAgentsPerDiscussion` | `10` | Cap on recruited agents per discussion |
 | `delegationTimeoutSeconds` | `60` | How long a delegating agent waits for its delegate's turn. Non-positive falls back to the default |
+| `delegationBudgetShare` | `0.8` | How much of what the caller has left under its cost ceiling one delegation is handed, above `0` up to `1`. With `1`, a delegation that times out ends the caller's turn at its next model round. Ignored without a ceiling; a value out of range falls back to the default |
 | `maxDelegationsPerTask` | `3` | Cap on delegations per task |
 | `maxDelegationDepth` | `3` | How deep a delegation chain may nest before it is refused. The ceiling travels with the chain: each hop applies the stricter of its own limit and the one it was handed, so a delegate with a higher limit cannot extend a chain the originator capped |
 | `allowedDelegationTargets` | `null` (any deployed agent) | Whitelist of agent ids a member may delegate to |
@@ -1792,10 +1817,10 @@ A delegated turn — `converse_with_agent`, or `create_sub_agent`'s initial mess
 — runs in a conversation of its own, and its spend is held to the caller's
 ceilings:
 
-- **Passed down.** What the caller has left under its effective ceiling
+- **Passed down.** A share (`delegationBudgetShare`, default `0.8`) of what the caller has left under its effective ceiling
   (`maxCostPerConversationUsd`, tightened by a schedule's `maxCostPerFire` or by a
   delegation that reached the caller) — after its recorded spend, the allowances
-  other delegations of the turn still hold, and what the calling tool loop has
+  its other delegations still hold, and what the calling tool loop has
   spent in this run and not yet recorded — travels as the reserved context
   `delegationMaxCostUsd`; the callee's turn is held to it, or to its own ceiling
   when that is tighter. A caller with nothing left does not delegate at all.
@@ -1807,21 +1832,64 @@ ceilings:
 
 A new callee conversation's start turn and its message turn share one allowance:
 what the start turn spent is subtracted before the message turn is sent. A message
-that is skipped on a continued conversation is not charged. A delegation that times out is charged what the callee had recorded when the caller gave up, and the rest of the allowance it handed down is held for the remainder of that caller turn, so the same money is not handed out twice in the turn. That hold is not persisted: spend the callee makes after the caller's turn has ended is not charged back to the caller's conversation (it is still metered to the tenant, and the callee stays held to the allowance passed down).
+that is skipped on a continued conversation is not charged.
 
-A delegated turn that pauses for human approval (`AWAITING_HUMAN`) is not over: a reviewer can resume it within the allowance it was handed. It is charged what it spent so far, and the rest of its allowance stays held for the caller's turn, as for a timeout. A start turn that pauses is reported as `PAUSED_FOR_APPROVAL` with the conversation id, and the message is not sent — also when the start used up the whole allowance.
+**Outstanding allowances.** Under a ceiling, each delegation's allowance is stored (`delegation_allowances`,
+MongoDB collection or PostgreSQL table) when it is admitted, and the record is deleted once the caller's stored
+conversation carries the whole charge (its steps note which delegation was charged how much,
+`audit:delegation_charges`). Until then, what those steps do not carry counts against the caller's ceiling — for the
+caller's next model rounds, for its later turns, and for whoever delegated to the caller:
 
-A start that fails without returning a conversation (its memory or descriptor could not be stored after the start turn ran) holds the whole allowance for the rest of the caller's turn, since its spend cannot be read; a start refused before it ran (agent not ready, processing restricted, quota, capacity, shutting down) releases it. A continued conversation whose message is refused before it runs is charged nothing.
+- **Timed out, or paused for approval** (`AWAITING_HUMAN`). The caller is charged what the callee has recorded, and
+  the rest of the allowance stays outstanding. Once the callee's turn has finished — late, or after a reviewer
+  resumed it — only what it really spent counts, from the caller's next turn on. That amount stays with the
+  record rather than in `audit:delegated_cost`, so the ceiling counts it but the conversation's reported cost does
+  not. A delegated turn whose write was never confirmed (`outcome_unknown`, `store_failure`) is treated as a pause.
+- **The caller's turn is not stored** (its write was refused, or its node died after the callee had answered). The
+  charge is lost with the turn, and the record counts what the callee spent.
+- **Nested.** What the callee's own delegations may still cost is counted into the callee's delegation. When the
+  callee returns while one of them is open, the caller keeps holding that part; while that cannot be read, it holds
+  the rest of the allowance.
+- **Cut off by the tool's own timeout** (`defaultToolTimeoutMs` or a `toolTimeoutsMs` entry shorter than
+  `delegationTimeoutSeconds`). Nothing is charged to the caller's step, which may already have been stored; the
+  record accounts for the whole delegation.
+- **A callee that never finishes** (its node died, its turn was discarded). The allowance stops counting after
+  `eddi.delegation.allowance-ttl` (default one hour) from the time the caller stopped waiting; what the callee had
+  stored by then is what counts. A callee that waits for an approval keeps its allowance for as long as it waits.
 
-**Known limits of the ceiling.** Holds live in the caller's memory for one turn and are not persisted, so in five cases the caller's ceiling can be exceeded by the allowance of a delegation whose outcome it never saw — and in three of them repeatedly:
+A start turn that pauses is reported as `PAUSED_FOR_APPROVAL` with the conversation id, and the message is not sent — also when the start used up the whole allowance. A start that fails without returning a conversation (its memory or descriptor could not be stored after the start turn ran) leaves the whole allowance outstanding until it expires, since its spend cannot be read; a start refused before it ran (agent not ready, processing restricted, quota, capacity, shutting down) releases it. A continued conversation whose message is refused before it runs is charged nothing.
 
-- a later caller turn, while a timed-out callee is still spending (above): each later turn can hand the same money out again while that callee runs;
-- a later caller turn, while a paused callee waits for its reviewer: the hold ends with the caller's turn (a delegated turn whose write was never confirmed, `outcome_unknown` or `store_failure`, is settled as a pause, since it may have been stored paused), so a later turn can hand the same money out again, and what the callee spends once resumed is not charged back to the caller (a later continuation reads its baseline after the resume);
-- the caller's own next model rounds in the same turn: the tool loop's per-round check counts recorded spend, not holds, so after a timeout the model keeps the turn and can spend up to the held amount while the callee may too;
-- a nested delegation: when the callee's own delegation timed out and the callee then returned, the caller charges only what the callee recorded, not the allowance the callee still holds for its own callee, and releases its own hold; this can repeat for every further delegation of the turn, up to `maxDelegationsPerTask`.
-- a delegation cut off by the tool's own execution timeout (`defaultToolTimeoutMs` or a `toolTimeoutsMs` entry shorter than the delegation timeout; with the defaults, 120 s against 60 s, it is not): the caller's turn goes on without waiting for the cancelled call to settle, so what the callee had spent is charged to the caller's live memory only, and is lost if the caller's step was stored first. Keep a delegating tool's execution timeout above its `delegationTimeoutSeconds`.
+If the allowance cannot be stored, the delegation is refused. So is a message to a continued conversation whose id
+cannot be recorded with the allowance. A delegated turn the callee's user undid and replaced still counts for its
+delegation. A conversation without a ceiling stores nothing. The
+records hold conversation ids and amounts. Deleting a conversation, or erasing its user, deletes those of its own
+delegations and settles those of delegations to it at what it spent; if that cannot be read, the conversation is kept
+for a retry. When a deleted callee still has a delegation of its own open, that record is kept without the deleted
+conversation's id until its cost is final, since the original caller counts it.
 
-The charge-back of a continued conversation is the growth of its total between the ownership check and the turn's answer, so a turn another client ran on that conversation in between is charged too — an overcharge, which errs toward stopping early. Closing these gaps needs holds that outlive the turn and are visible to the round check and to the caller of a nested delegation. Until then these five cases are a known limit of the ceiling, accepted by the maintainers; the fix (an outstanding allowance per delegation that is persisted, counted by the round check, by later caller turns and by a nested delegation's caller, and settled when the callee's turn finishes) is tracked in [issue #1615](https://github.com/labsai/EDDI/issues/1615). Do not rely on `maxCostPerConversationUsd` or `maxCostPerFire` as a hard cap for an agent that delegates while these cases can occur; the tenant's monthly budget still meters every callee turn.
+If the stored allowances cannot be read, a conversation under a ceiling makes no paid call: the task serves its
+fallback answer (`llm:spend_refused:<taskId>` with `reason: delegation_accounting_unavailable`), a running tool loop
+stops, and delegations are refused. A read that fails at once is tried a second time first; after that the store is
+asked again after 5 seconds. Conversations without a ceiling are not affected.
+
+**Known limits of the ceiling.**
+
+- A call that is admitted below the ceiling completes, so a conversation can end above its ceiling by one call, and
+  so can each callee above its allowance.
+- A new callee conversation has its id only once its start turn ran. If the id cannot be recorded with the
+  allowance (two attempts), it is sent no message. Only when its start turn paused for approval, or its spend could
+  not be read, can what it spends later go uncounted after the allowance expires.
+- A callee that is still running when its allowance expires can spend after that without it being counted. Keep
+  `eddi.delegation.allowance-ttl` above the longest turn you expect.
+- Delegations made by a conversation's start turn (`CONVERSATION_START`) are held for that turn only: the
+  conversation has no id yet to store an allowance under. What such a callee spends after the caller stopped
+  waiting is not counted.
+- If a callee's own turn is not stored although it answered, what its finished delegations cost can count twice for
+  the original caller, which errs toward stopping early.
+- The charge-back of a continued conversation is the growth of its total between the ownership check and the turn's
+  answer, so a turn another client ran on it in between is charged too, which errs toward stopping early.
+
+The tenant's monthly budget meters every callee turn in any case.
 
 #### Sub-agents outside a group discussion
 
@@ -2667,6 +2735,12 @@ A standalone conversation (no group policy) never gets the tool: it has no
 |---|---|---|
 | `allowedGroupTargets` | `null` (none: the tool is absent) | Group ids this group's members may start a discussion with. At most 50 entries and no blank ids, checked at save. A group stored before the field existed keeps working unchanged: no tool |
 
+**In the UI.** Two places edit the list, both by picking teams by name: the team's settings in Workforce
+(**Dynamic Agents**, below the delegation limits, where the two switches are as well) and the collaboration
+settings of the group page in the Manager. A stored team that no longer exists, or that you cannot see, stays
+in the list, marked, until you remove it. The form warns when `delegationTimeoutSeconds` is not shorter than
+the member's own turn.
+
 When the model calls it, the tool checks, in this order: dynamic agents and delegation enabled;
 the group is on `allowedGroupTargets`; it is not the group of the discussion the
 turn belongs to; the conversation's user may **use** the group (the same USE check
@@ -2694,6 +2768,9 @@ with its status, never as an answer. The wait also runs inside the calling membe
 own turn, which the calling group bounds with `protocol.agentTimeoutSeconds` (180 s by
 default): keep `delegationTimeoutSeconds` below it, or the member's turn ends before
 the tool can answer.
+
+The discussion views of the Manager and Workforce mark such a discussion as started by a member of another team
+(`delegated: true`); the record does not say which team.
 
 A delegated discussion runs one level deep, so it is a nested discussion for user events: a pause for approval or human input emits no event to the user and cannot be continued or followed up as a nested child; the tool's PAUSED answer is the only signal, and a person must act on it through the group conversation itself.
 

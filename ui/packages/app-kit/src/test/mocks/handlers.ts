@@ -799,6 +799,32 @@ function verdictConversation() {
  * A deployment that records ownership but does not enforce it — the backend's
  * own default, and therefore this suite's.
  */
+const CONFIG_CHANGES = [
+  {
+    resourceVersion: 2,
+    kind: "UPDATE",
+    at: "2026-12-20T09:15:00.123Z",
+    origin: "API",
+    actorLabel: "Alice Example",
+    note: "Lower temperature for the support bot",
+    client: "manager",
+    changesetId: "0f8e6c1e-2b8d-4d5e-9a57-3c1f4b0a9e21",
+    basedOnVersion: 1,
+    redacted: false,
+  },
+  {
+    resourceVersion: 1,
+    kind: "CREATE",
+    at: "2026-12-19T08:00:00.000Z",
+    origin: "IMPORT",
+    actorLabel: "anonymous",
+    syntheticActor: "anonymous",
+    via: "zip import",
+    changesetId: "7c0c2d3a-8f1b-4c55-b1de-2f60a1f3c9d4",
+    redacted: false,
+  },
+];
+
 const WORKSPACES_DISABLED = {
   enabled: false,
   // `principal` and `defaultSpace` are deliberately ABSENT rather than null.
@@ -807,6 +833,8 @@ const WORKSPACES_DISABLED = {
   // nulls would let a `=== null` check pass here and fail in production.
   spaces: [] as { id: string; kind: string; label: string }[],
   seesEverything: true,
+  // `eddi.config-changes.note.*` at its defaults.
+  changeNotes: { mode: "optional", maxLength: 280 },
 };
 
 /** Where an E2E spec plants the workspace context it wants. */
@@ -1148,6 +1176,12 @@ export const handlers = [
   // reads a seed from localStorage, which a spec plants with
   // `page.addInitScript` before the app boots. Confined to the mock layer on
   // purpose — the application code has no idea this exists.
+  // `ConfigChangeView`, NON_NULL: an absent field is left out of the row. As an
+  // editor who is not an administrator reads it.
+  http.get("*/:store/:plural/:id/changes", ({ request }) =>
+    HttpResponse.json(new URL(request.url).searchParams.get("index") === "0" ? CONFIG_CHANGES : []),
+  ),
+
   http.get("*/workspaces", () => HttpResponse.json(readWorkspaceSeed() ?? WORKSPACES_DISABLED)),
 
   // The sharing family, keyed by resource id. Answers for an unshared,
@@ -4644,6 +4678,27 @@ function findMockSecret(tenantId: unknown, keyName: unknown): MockSecret | undef
 }
 
 export const secretsHandlers = [
+  // The author's view: names and a state, as `RestSecretKeys` derives it.
+  http.get("*/secretstore/keys", ({ request }) => {
+    const query = new URL(request.url).searchParams;
+    const usage = query.get("usage") ?? "agent";
+    // A knowledge base is built outside any agent, so only an open grant admits it.
+    const agentId = usage === "knowledge-base" ? null : query.get("agentId");
+    const keys = secretsState
+      .filter((s) => s.tenantId === "default")
+      .map((s) => {
+        // Agent grants do not apply to a channel's credentials or a signing secret,
+        // and a signing secret is never sent anywhere, so it needs no host limit.
+        const open =
+          usage === "channel" || usage === "signing" || !s.allowedAgents?.length || s.allowedAgents.includes("*");
+        const granted = open || (agentId !== null && s.allowedAgents.includes(agentId));
+        const sendable = usage === "signing" || Boolean(s.allowedHosts?.length);
+        const state = !granted ? "AGENT_NOT_GRANTED" : sendable ? "AVAILABLE" : "NO_HOST_LIMIT";
+        return { keyName: s.keyName, state, ...(state === "AVAILABLE" ? { description: s.description } : {}) };
+      });
+    return HttpResponse.json({ keys, incomplete: false, workspacesEnforced: false });
+  }),
+
   // List secrets (tenant-scoped, no agentId)
   http.get("*/secretstore/secrets/:tenantId", ({ params, request }) => {
     // Skip the health endpoint
@@ -5038,6 +5093,21 @@ export const auditHandlers = [
 
   // Administrative actions (EDDI 6.6+) — before `/:conversationId`, which would
   // otherwise match the literal segment. `actor` is the server's only filter.
+  // `IRestAuditCheckpoints.StatusView` as a deployment with the default settings
+  // answers it: switched off, nothing stored, both sinks off. NON_NULL, so
+  // `latest` is absent.
+  http.get("*/auditstore/checkpoints/status", () =>
+    HttpResponse.json({
+      enabled: false,
+      intervalSeconds: 3600,
+      checkpoints: 0,
+      keys: [],
+      publications: [
+        { sink: "log", enabled: false },
+        { sink: "webhook", enabled: false },
+      ],
+    }),
+  ),
   http.get("*/auditstore/admin-actions", ({ request }) => {
     const url = new URL(request.url);
     const actor = url.searchParams.get("actor");
@@ -5909,6 +5979,17 @@ export const backupSyncHandlers = [
     );
   }),
 
+  // RestAttachmentUpload.AttachmentLimits, as a deployment with large uploads off answers.
+  http.get("*/conversations/attachment-limits", () => {
+    return HttpResponse.json({
+      maxSizeBytes: 20 * 1024 * 1024,
+      maxPerTurn: 5,
+      largeMaxSizeBytes: 0,
+      largeMimeTypes: [],
+      urlUploads: false,
+    });
+  }),
+
   http.get("*/conversations/:conversationId/attachments", ({ params }) => {
     return HttpResponse.json(
       [
@@ -5921,6 +6002,23 @@ export const backupSyncHandlers = [
         },
       ].filter((file) => !isSavedToLibrary(params.conversationId, file.storageRef)),
     );
+  }),
+
+  // RestAttachmentUpload.StructureResponse of an ordinary PDF: never read in the background.
+  http.get("*/conversations/:conversationId/attachments/:storageRef/structure", () => {
+    return HttpResponse.json({
+      fileName: "document.pdf",
+      mimeType: "application/pdf",
+      sizeBytes: 102400,
+      pageCount: null,
+      state: "not_started",
+      message: "not started yet.",
+      pagesDone: 0,
+      pagesTotal: null,
+      failedWindows: [],
+      outline: [],
+      units: [],
+    });
   }),
 
   http.delete("*/conversations/:conversationId/attachments/:storageRef", ({ params }) => {
