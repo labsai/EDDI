@@ -110,6 +110,8 @@ public class JetStreamEventBus implements IClusterEventBus, ClusterStartable {
     private final MeterRegistry meterRegistry;
 
     private final Map<String, List<Consumer<ClusterEvent>>> handlers = new ConcurrentHashMap<>();
+    /** The {@link #handlers} registered with {@link #subscribeIdempotent}. */
+    private final Map<String, List<Consumer<ClusterEvent>>> idempotentHandlers = new ConcurrentHashMap<>();
     private final List<Runnable> resyncs = new CopyOnWriteArrayList<>();
     private final ConcurrentLinkedDeque<byte[][]> outbox = new ConcurrentLinkedDeque<>();
     private final AtomicInteger outboxCount = new AtomicInteger();
@@ -372,6 +374,12 @@ public class JetStreamEventBus implements IClusterEventBus, ClusterStartable {
     }
 
     @Override
+    public void subscribeIdempotent(String type, Consumer<ClusterEvent> handler) {
+        subscribe(type, handler);
+        idempotentHandlers.computeIfAbsent(type, t -> new CopyOnWriteArrayList<>()).add(handler);
+    }
+
+    @Override
     public void onResync(Runnable flush) {
         resyncs.add(flush);
     }
@@ -613,6 +621,12 @@ public class JetStreamEventBus implements IClusterEventBus, ClusterStartable {
                 // rate-limited resync below, never one flush per copy.
                 resyncAfterCapacityRefusal();
             }
+            if (verdict.rejection() == ClusterMessageSigner.Rejection.NONCE_CAPACITY) {
+                // The resync reloads caches. What an event tells a handler that keeps no
+                // cache is in no database read, so those get the event itself. Not for an
+                // expired one: a captured copy of it could be sent again for ever.
+                handleRefused(event);
+            }
             return;
         }
         if (event.v() > ClusterEvent.VERSION && newerVersionWarned.compareAndSet(false, true)) {
@@ -667,13 +681,38 @@ public class JetStreamEventBus implements IClusterEventBus, ClusterStartable {
         }
     }
 
+    /**
+     * Runs the {@link #subscribeIdempotent idempotent} handlers of a genuine event
+     * whose nonce could not be remembered.
+     */
+    private void handleRefused(ClusterEvent event) {
+        List<Consumer<ClusterEvent>> idempotent = idempotentHandlers.getOrDefault(event.type(), List.of());
+        if (idempotent.isEmpty()) {
+            return;
+        }
+        try {
+            control.execute(() -> {
+                meterRegistry.counter("eddi.cluster.events.consumed", "type", event.type()).increment();
+                run(idempotent, event);
+            });
+        } catch (RejectedExecutionException full) {
+            meterRegistry.counter("eddi.cluster.events.dropped").increment();
+            LOGGER.warnf("A %s event from node %s was not handled: the replay cache and the dispatch queue are both full", event.type(),
+                    event.originNode());
+        }
+    }
+
     private void handle(ClusterEvent event) {
         meterRegistry.counter("eddi.cluster.events.consumed", "type", event.type()).increment();
         if (ClusterEvent.RESYNC_ALL.equals(event.type())) {
             resync("requested by " + event.originNode());
             return;
         }
-        for (Consumer<ClusterEvent> handler : handlers.getOrDefault(event.type(), List.of())) {
+        run(handlers.getOrDefault(event.type(), List.of()), event);
+    }
+
+    private static void run(List<Consumer<ClusterEvent>> handlers, ClusterEvent event) {
+        for (Consumer<ClusterEvent> handler : handlers) {
             try {
                 handler.accept(event);
             } catch (RuntimeException e) {

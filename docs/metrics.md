@@ -555,7 +555,8 @@ eddi_continuation_deferred_total            # Fires deferred behind a newer deci
 `group_member`, `schedule_failed`, and — decided when the schedule fires —
 `ended`, `awaiting_human`, `gone` (deleted or erased), `restricted` (GDPR Art.
 18), `undeployed`, `interrupted`, `duplicate`, `superseded` (a newer turn decided again since
-the schedule was armed) and `owner_mismatch` (the schedule's
+the schedule was armed), `withdrawn` (a cancel or an end withdrew it, and its schedule was still there or already claimed)
+and `owner_mismatch` (the schedule's
 user does not own the conversation — a schedule the engine did not mint; alert on
 any) and `access_revoked` (enforced workspaces: the owner may no longer use the
 agent). Every reason except
