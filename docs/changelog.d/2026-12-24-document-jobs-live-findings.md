@@ -22,7 +22,7 @@ Live tests on MongoDB and PostgreSQL ran the document tools, the team libraries 
 - **What a summary spent during a store outage is no longer forgotten.** When the check broke during a model call, the cost was missing from the job, from `maxCostPerDocument` and from the user's daily ceiling. Before the user is charged after such a check, the job is read once more: when it is gone, as after an erasure, no spend is recorded for that user. A summary part the store could not take now postpones the job on both databases; PostgreSQL blamed the model.
 - **MongoDB and PostgreSQL agree on an outage in the index stage**, also when the driver has just given the server up. A postponement that could not be written in time takes back the end the staleness rule wrote, as a finished state already did.
 - **A job whose time ends while it indexes says so**, not that it read only a part of the document. A range read of a large stored file reports missing bytes instead of ending early.
-- **Downloading a large file whose bytes are gone answers `ATTACHMENT_STORE_ERROR`**, as a small one does, instead of a server error without a code.
+- **Downloading a large file whose bytes are gone answers with an error before the response starts:** `ATTACHMENT_STORE_ERROR` from a conversation, as for a small file, and "could not be read right now" from a document library, which also no longer records it as downloaded.
 - `docs/metrics.md` lists the `index` stage.
 
 ### Design decisions

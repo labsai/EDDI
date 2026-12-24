@@ -519,6 +519,10 @@ class PostgresAttachmentStoreIT extends PostgresTestBase
         assertThrows(AttachmentDamagedException.class, () -> store.load(root, OWNER));
         assertThrows(AttachmentDamagedException.class, () -> store.open(root, OWNER));
         assertThrows(AttachmentDamagedException.class, () -> store.openRange(root, OWNER, 0, 2));
+        store.maxSizeBytes = 5;
+        assertThrows(AttachmentDamagedException.class, () -> store.open(root, OWNER), "above a guard lowered since");
+        assertThrows(AttachmentDamagedException.class, () -> store.openRange(root, OWNER, 0, 2));
+        store.maxSizeBytes = 1_048_576;
 
         execute("UPDATE attachments SET owner_scope = 'USER', owner_key = 'space-lost', library_slug = 'lost' WHERE storage_ref = ?", root);
         assertThrows(AttachmentDamagedException.class, () -> store.openLibraryRange("space-lost", root, 0, 2));
