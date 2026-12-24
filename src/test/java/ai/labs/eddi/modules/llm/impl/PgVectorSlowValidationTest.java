@@ -59,8 +59,7 @@ class PgVectorSlowValidationTest {
         }
 
         private void serve(Socket socket) {
-            try (socket) {
-                DataInputStream in = new DataInputStream(socket.getInputStream());
+            try (socket; DataInputStream in = new DataInputStream(socket.getInputStream())) {
                 OutputStream out = socket.getOutputStream();
                 // SSL and GSS encryption requests are refused until the startup message
                 // arrives

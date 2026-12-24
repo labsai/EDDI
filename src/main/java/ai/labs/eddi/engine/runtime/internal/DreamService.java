@@ -767,6 +767,8 @@ public class DreamService {
                 break;
             }
             SummarizationService.SummarizationResult llmResult;
+            // Counted before the call: one that fails may have been billed all the same.
+            llmCallsMade++;
             try {
                 llmResult = summarizationService.summarizeWithUsage(
                         content, instructions,
@@ -793,7 +795,6 @@ public class DreamService {
                         "Memory consolidation LLM call failed (" + config.getLlmProvider() + "/" + config.getLlmModel() + "): "
                                 + e.getMessage());
             }
-            llmCallsMade++;
             estimatedCostAccumulated += estimateCost(llmResult, content.length(), config.getInputPricePer1M(), config.getOutputPricePer1M());
             meterTenantCost(llmResult, content.length(), config);
 
@@ -837,10 +838,10 @@ public class DreamService {
                     if (policy == SummaryCitations.OnValidationFailure.retry_once && estimatedCostAccumulated < config.getMaxCostPerRun()
                             && !(config.isMaxSummarizationCallsSet() && llmCallsMade >= config.getMaxSummarizationCalls())
                             && !tenantBudgetSpent(userId)) {
+                        llmCallsMade++;
                         try {
                             var second = summarizationService.summarizeWithUsage(content, instructions + citationRetryFeedback(check),
                                     config.getLlmProvider(), config.getLlmModel(), config.getParameters(), SecretAccess.agent(agentId));
-                            llmCallsMade++;
                             estimatedCostAccumulated += estimateCost(second, content.length(), config.getInputPricePer1M(),
                                     config.getOutputPricePer1M());
                             meterTenantCost(second, content.length(), config);

@@ -1123,6 +1123,27 @@ class DreamServiceTest {
     }
 
     /**
+     * A call that failed may still have been billed, so it uses up the hard call
+     * ceiling a configuration sets explicitly.
+     */
+    @Test
+    void summarize_transientLlmFailure_countsTowardAnExplicitCallCeiling() throws Exception {
+        enableSummarization();
+        dreamConfig.setSummarizeGroupBy("category");
+        dreamConfig.setMaxSummarizationCalls(1);
+        var entries = new ArrayList<UserMemoryEntry>(makeEntries(6, "fact", "agent-1"));
+        entries.addAll(makeEntries(6, "preference", "agent-1"));
+        when(store.getAllEntries("user-1")).thenReturn(entries);
+        when(summarizationService.summarizeWithUsage(anyString(), anyString(), anyString(), anyString(), any(), any()))
+                .thenThrow(new RuntimeException("llm call failed", new IOException("HTTP/1.1 header parser received no bytes")));
+
+        var result = dreamService.process("user-1", "agent-1", dreamConfig);
+
+        assertTrue(result.isSuccess(), "a dropped connection must not fail the cycle, got: " + result.error());
+        verify(summarizationService, times(1)).summarizeWithUsage(anyString(), anyString(), anyString(), anyString(), any(), any());
+    }
+
+    /**
      * Even when every group hits the same transient failure the cycle must not be
      * marked failed — otherwise a minutes-long provider outage across three cron
      * fires dead-letters the schedule permanently.
