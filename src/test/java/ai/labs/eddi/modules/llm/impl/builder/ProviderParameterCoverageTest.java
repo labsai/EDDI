@@ -562,6 +562,27 @@ class ProviderParameterCoverageTest {
         }
 
         @Test
+        @DisplayName("reasoningEffort and customParameters reach the request body")
+        void reasoningEffortAndCustomParameters() {
+            RecordingHttpClient http = new RecordingHttpClient();
+            send(builder.build(params("apiKey", "k", "modelName", "mistral-large-4-0", "reasoningEffort", "high",
+                    "customParameters", "{\"service_tier\":\"auto\",\"top_k\":40}"), http), hello());
+
+            assertEquals("high", http.body().path("reasoning_effort").asText(), http.body().toString());
+            assertEquals("auto", http.body().path("service_tier").asText(), http.body().toString());
+            assertEquals(40, http.body().path("top_k").asInt(), http.body().toString());
+        }
+
+        @Test
+        @DisplayName("without them neither field is sent")
+        void noReasoningEffortByDefault() {
+            RecordingHttpClient http = new RecordingHttpClient();
+            send(builder.build(params("apiKey", "k", "modelName", "mistral-small"), http), hello());
+
+            assertTrue(http.body().path("reasoning_effort").isMissingNode(), http.body().toString());
+        }
+
+        @Test
         @DisplayName("malformed values fall back to the provider default")
         void malformedValuesFallBack() {
             var defaults = (MistralAiChatRequestParameters) builder.build(params("apiKey", "k", "topP", "?", "seed", "x",

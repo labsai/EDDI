@@ -23,6 +23,7 @@ import static ai.labs.eddi.modules.llm.impl.builder.ModelParameterValues.boolean
 import static ai.labs.eddi.modules.llm.impl.builder.ModelParameterValues.doubleValue;
 import static ai.labs.eddi.modules.llm.impl.builder.ModelParameterValues.intValue;
 import static ai.labs.eddi.modules.llm.impl.builder.ModelParameterValues.longValue;
+import static ai.labs.eddi.modules.llm.impl.builder.ModelParameterValues.objectMap;
 import static ai.labs.eddi.modules.llm.impl.builder.ModelParameterValues.stringList;
 import static ai.labs.eddi.modules.llm.impl.builder.ModelParameterValues.stringMap;
 import static ai.labs.eddi.modules.llm.impl.builder.ModelParameterValues.stringValue;
@@ -32,11 +33,10 @@ import static ai.labs.eddi.utils.RuntimeUtilities.isNullOrEmpty;
  * Mistral AI chat completions.
  * <p>
  * Parameters are read once into a {@link Settings} and applied to the
- * synchronous and the streaming client alike. Mistral's
- * {@code reasoning_effort}, {@code service_tier}, {@code top_k},
- * {@code min_tokens} and {@code prompt_mode} cannot be configured: langchain4j
- * 1.23.0 has no setter for them and its Mistral client offers no way to add raw
- * body fields.
+ * synchronous and the streaming client alike. A request field without a key of
+ * its own ({@code service_tier}, {@code top_k}, {@code min_tokens},
+ * {@code prompt_mode}) goes into {@code customParameters}, which langchain4j
+ * adds to the top level of the request body.
  */
 @ApplicationScoped
 public class MistralAiLanguageModelBuilder implements ILanguageModelBuilder {
@@ -67,13 +67,15 @@ public class MistralAiLanguageModelBuilder implements ILanguageModelBuilder {
     static final String KEY_RETURN_THINKING = "returnThinking";
     static final String KEY_SEND_THINKING = "sendThinking";
     static final String KEY_CUSTOM_HEADERS = "customHeaders";
+    static final String KEY_REASONING_EFFORT = "reasoningEffort";
+    static final String KEY_CUSTOM_PARAMETERS = "customParameters";
 
     @Override
     public Set<String> recognisedParameters() {
         return Set.of(KEY_API_KEY, KEY_MODEL_NAME, KEY_TEMPERATURE, KEY_MAX_TOKENS, KEY_TIMEOUT, KEY_LOG_REQUESTS,
                 KEY_LOG_RESPONSES, KEY_BASE_URL, KEY_TOP_P, KEY_SEED, KEY_SAFE_PROMPT, KEY_STOP_SEQUENCES,
                 KEY_FREQUENCY_PENALTY, KEY_PRESENCE_PENALTY, KEY_STRICT_JSON_SCHEMA, KEY_RETURN_THINKING,
-                KEY_SEND_THINKING, KEY_CUSTOM_HEADERS);
+                KEY_SEND_THINKING, KEY_CUSTOM_HEADERS, KEY_REASONING_EFFORT, KEY_CUSTOM_PARAMETERS);
     }
 
     /** langchain4j's endpoint when no {@code baseUrl} is configured. */
@@ -95,7 +97,7 @@ public class MistralAiLanguageModelBuilder implements ILanguageModelBuilder {
     private record Settings(String baseUrl, String apiKey, String modelName, Double temperature, Double topP, Integer maxTokens,
             Integer randomSeed, Boolean safePrompt, List<String> stop, Double frequencyPenalty, Double presencePenalty,
             Boolean strictJsonSchema, Boolean returnThinking, Boolean sendThinking, Long timeoutMs, Boolean logRequests,
-            Boolean logResponses, Map<String, String> customHeaders) {
+            Boolean logResponses, Map<String, String> customHeaders, String reasoningEffort, Map<String, Object> customParameters) {
     }
 
     private static Settings read(Map<String, String> p, OutboundTargetPolicy targetPolicy) {
@@ -111,7 +113,7 @@ public class MistralAiLanguageModelBuilder implements ILanguageModelBuilder {
                 stringList(p, KEY_STOP_SEQUENCES), doubleValue(p, KEY_FREQUENCY_PENALTY), doubleValue(p, KEY_PRESENCE_PENALTY),
                 booleanOrNull(p, KEY_STRICT_JSON_SCHEMA), booleanOrNull(p, KEY_RETURN_THINKING), booleanOrNull(p, KEY_SEND_THINKING),
                 longValue(p, KEY_TIMEOUT), booleanOrNull(p, KEY_LOG_REQUESTS), booleanOrNull(p, KEY_LOG_RESPONSES),
-                stringMap(p, KEY_CUSTOM_HEADERS));
+                stringMap(p, KEY_CUSTOM_HEADERS), stringValue(p, KEY_REASONING_EFFORT), objectMap(p, KEY_CUSTOM_PARAMETERS));
     }
 
     /**
@@ -125,7 +127,7 @@ public class MistralAiLanguageModelBuilder implements ILanguageModelBuilder {
         return MistralAiChatRequestParameters.builder().modelName(s.modelName()).temperature(s.temperature()).topP(s.topP())
                 .maxOutputTokens(s.maxTokens()).randomSeed(s.randomSeed()).safePrompt(s.safePrompt()).stopSequences(s.stop())
                 .frequencyPenalty(s.frequencyPenalty()).presencePenalty(s.presencePenalty()).returnThinking(s.returnThinking())
-                .sendThinking(s.sendThinking()).build();
+                .sendThinking(s.sendThinking()).reasoningEffort(s.reasoningEffort()).customParameters(s.customParameters()).build();
     }
 
     @Override

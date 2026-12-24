@@ -1209,6 +1209,12 @@ public class McpToolProviderManager {
      * which discovery then cached as "this server has no tools" and never reported.
      */
     private static ToolProviderResult listTools(McpClient client) {
+        // The client keeps its own copy of the list, dropped only when the server
+        // announces a change. Without this a discovery after EDDI's own tool-cache TTL
+        // got that copy back, and eddi.mcp.tool-cache.ttl-ms refreshed nothing.
+        if (client instanceof DefaultMcpClient defaultClient) {
+            defaultClient.evictToolListCache();
+        }
         McpToolProvider toolProvider = McpToolProvider.builder().mcpClients(List.of(client)).failIfOneServerFails(true)
                 .returnToolResultAttributes(RETURN_TOOL_RESULT_ATTRIBUTES).build();
         return toolProvider.provideTools(null);
@@ -1275,8 +1281,8 @@ public class McpToolProviderManager {
         //
         // autoHealthCheck(false): langchain4j otherwise gives every client its own
         // single-thread scheduler pinging the server every 30 s for as long as the
-        // client lives — one thread per URL ever named. A dead session is noticed on
-        // the next request instead, and the transport reconnects then.
+        // client lives — one thread per URL ever named. The next request notices a
+        // dead session instead, and the transport initializes a new one then.
         try {
             return buildClient(transport);
         } catch (RuntimeException | Error e) {
@@ -2774,7 +2780,7 @@ public class McpToolProviderManager {
         if (sanitized.equals(description)) {
             return spec;
         }
-        return ToolSpecification.builder().name(spec.name()).description(sanitized).parameters(spec.parameters()).build();
+        return ToolSpecification.builder().name(spec.name()).description(sanitized).parameters(spec.parameters()).metadata(spec.metadata()).build();
     }
 
     /**
