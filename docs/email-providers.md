@@ -168,8 +168,8 @@ cannot.
   request round or for the life of the delta token. EDDI therefore starts a new delta once 2,500 messages were
   listed and it has caught up, 1,000 of them new or a day after it caught up, reaching back seven days before the last poll that had read everything (less when
   `eddi.email.ledger-retention` is shorter); the ledger drops the repeats. Mail received more than seven
-  days ago and moved into the folder after that is not picked up. If 5,000 come back before it has caught up, for
-  example after a long outage, it logs a warning and lists again from the same start, as far back as
+  days ago and moved into the folder after that is not picked up. If 5,000 come back before a new delta has caught
+  up for the first time, it logs a warning and lists again from the same start, as far back as
   the ledger remembers, which returns the mail not yet moved: at once the first time, then an hour after each listing.
   This cannot help while 5,000 mails or more stay in the folder because moving them fails: allow the app to move mail.
 - `429`/`503` are retried after `Retry-After` within `eddi.microsoft.graph.max-retries` /
