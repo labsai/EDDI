@@ -2911,7 +2911,12 @@ public class IngestionPipeline {
     private void drainDeletions(SourceConnector connector, SourceContext context, String ragConfigId,
                                 IngestionSource source, String sourceKey, String runId, Collector collector, Instant claimUntil,
                                 Set<String> processed) {
-        if (!collector.mayDelete() || !clock.get().isBefore(collector.deadline)) {
+        if (!collector.mayDelete()) {
+            return;
+        }
+        if (!clock.get().isBefore(collector.deadline)) {
+            // Whether a deletion is among what is queued is not looked at.
+            collector.deletionsLeft = true;
             return;
         }
         // What the stopped run still holds goes back first, so that the deletions
@@ -2931,8 +2936,11 @@ public class IngestionPipeline {
                 return;
             }
             for (WorkClaim claim : batch) {
-                if (!IngestionWorkQueue.DELETE_TOKEN.equals(claim.versionToken()) || !collector.mayDelete()
-                        || !clock.get().isBefore(collector.deadline)) {
+                if (!IngestionWorkQueue.DELETE_TOKEN.equals(claim.versionToken()) || !collector.mayDelete()) {
+                    return;
+                }
+                if (!clock.get().isBefore(collector.deadline)) {
+                    collector.deletionsLeft = true;
                     return;
                 }
                 if (!armed && continuations != null && collector.mayContinue()) {
@@ -3131,6 +3139,20 @@ public class IngestionPipeline {
                 Instant soonest = now.plus(CONTINUATION_DELAY);
                 continuations.arm(ragConfigId, source.effectiveId(), retry.isAfter(soonest) ? retry : soonest);
                 return;
+            }
+            // Also what a size-refused run had no time for, or still owes: no chain of
+            // its own ceiling will come back for it, and documents it may not embed can
+            // stay queued, so "nothing outstanding" never says it.
+            if (REFUSED_SIZE.equals(collector.costCeiling) && counts.outstanding() > 0 && collector.storeRefused == null
+                    && collector.providerRefused == null) {
+                if (collector.deletionsLeft) {
+                    continuations.arm(ragConfigId, source.effectiveId(), now.plus(CONTINUATION_DELAY));
+                    return;
+                }
+                if (!stateStore.owedRemovals(sourceKey).isEmpty()) {
+                    continuations.arm(ragConfigId, source.effectiveId(), now.plus(MAX_WORK_RETRY_BACKOFF));
+                    return;
+                }
             }
             if (counts.outstanding() == 0 || runBudgetStop || collector.storeRefused != null
                     || collector.providerRefused != null) {
@@ -3727,6 +3749,8 @@ public class IngestionPipeline {
          * The claims the drain left could not be released, so rows may still be held.
          */
         private boolean claimsKept;
+        /** The run's time ended with queued deletions possibly still due. */
+        private boolean deletionsLeft;
         private boolean replaceUnsupported;
         /**
          * Set by {@code embed} when the superseded chunks could not be removed because

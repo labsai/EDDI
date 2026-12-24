@@ -2774,16 +2774,16 @@ public class RagSourceIngestionService {
         if (purged == IIngestionStateStore.PurgeOutcome.CLAIM_LOST) {
             return claimLost(cleanup, pinned, source, sourceKey);
         }
-        if (forgetAccount) {
-            // As forgetSource does for a removal made at once. Whatever the source's
-            // kind: the record kept of a removed source no longer says.
-            stateStore.purgeSource(IngestionPipeline.accountKey(sourceKey));
-        }
         if (!lease.held()) {
             // The state went under the claim; acknowledging the vectors and deleting the
             // files waits for a retry that holds one. Repeating the delete then is
             // harmless.
             return cleanup;
+        }
+        if (forgetAccount) {
+            // As forgetSource does for a removal made at once. Whatever the source's
+            // kind: the record kept of a removed source no longer says.
+            stateStore.purgeSource(IngestionPipeline.accountKey(sourceKey));
         }
         PendingCleanup owed = cleanup.withVectorsRemoved();
         try {

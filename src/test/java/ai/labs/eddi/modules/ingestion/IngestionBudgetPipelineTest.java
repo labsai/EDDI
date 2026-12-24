@@ -1022,6 +1022,50 @@ class IngestionBudgetPipelineTest {
         assertTrue(embedded.isEmpty());
     }
 
+    @Test
+    @DisplayName("a source refused for its size wakes for deletions its run had no time for")
+    void aRefusedRunOutOfTimeWakesForTheDeletionsLeft() {
+        list("a", "b", "c");
+        run(source(null, null));
+        String run = stateStore.startRun(sourceKey()).orElseThrow();
+        for (String id : List.of("a", "b")) {
+            stateStore.enqueueWork(sourceKey(), run, new IngestionWorkQueue.WorkRequest(id, IngestionWorkQueue.DELETE_TOKEN,
+                    WorkPayloads.encode(WorkItem.delete(id, Partition.IMPLICIT))), clock);
+        }
+        stateStore.finishRun(new IngestionRun(run, sourceKey(), IngestionRun.Status.COMPLETED, null, Instant.now(),
+                0, 0, 0, 0, 0, 0, 0.0, null));
+        armed.clear();
+        IngestionSource refused = source(null, null);
+        refused.settings().setTimeBudgetMinutes(10);
+        embeddingStore.beforeNextRemoval(() -> clock = clock.plus(Duration.ofMinutes(30)));
+
+        pipeline().run(KB, oversized(refused), refused, Mode.INGEST, null, IngestionRun.Trigger.CONTINUATION);
+
+        assertEquals(1, counts().queued(), "one deletion was not reached");
+        assertEquals(clock.plus(IngestionPipeline.CONTINUATION_DELAY), armed.getLast());
+    }
+
+    @Test
+    @DisplayName("a source refused for its size wakes for a removal it still owes, though documents wait")
+    void aRefusedRunWakesForAnOwedRemoval() {
+        list("a", "b");
+        run(source(null, null));
+        String run = stateStore.startRun(sourceKey()).orElseThrow();
+        stateStore.enqueueWork(sourceKey(), run, new IngestionWorkQueue.WorkRequest("b", "v2",
+                WorkPayloads.encode(WorkItem.upsert("b", "v2", Partition.IMPLICIT, Map.of(), null))), clock);
+        stateStore.finishRun(new IngestionRun(run, sourceKey(), IngestionRun.Status.COMPLETED, null, Instant.now(),
+                0, 0, 0, 0, 0, 0, 0.0, null));
+        stateStore.oweRemovals(sourceKey(), null, List.of(IIngestionStateStore.OwedRemoval.run(run)));
+        armed.clear();
+        embeddingStore.withFailingRemoval();
+        IngestionSource refused = source(null, null);
+
+        pipeline().run(KB, oversized(refused), refused, Mode.INGEST, null, IngestionRun.Trigger.CONTINUATION);
+
+        assertEquals(1, stateStore.owedRemovals(sourceKey()).size());
+        assertEquals(clock.plus(IngestionPipeline.MAX_WORK_RETRY_BACKOFF), armed.getLast());
+    }
+
     // === the tenant's spend event, and the turn of the day ===
 
     @Test

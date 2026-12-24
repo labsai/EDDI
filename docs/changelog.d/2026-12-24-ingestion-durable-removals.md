@@ -29,7 +29,8 @@
 
 - Settling an owed removal locks the run row on PostgreSQL, so a run reaped meanwhile settles nothing.
 - Deleting an uploaded file keeps it when the delete lost its claim at the vector store.
-- A run refused for its size still arms the continuation for a deletion that waits for its retry.
+- A run refused for its size still arms the continuation for a deletion that waits for its retry, that
+  the run had no time for, or that the source still owes.
 - A page that fails to queue owes only the deletions that are still its last request for a document.
 - With no run listed (after a purge), a failed late delete owes that run's chunks only, not the source's.
 - A retry reads the announced record again after the knowledge base's version, so a listing older than
