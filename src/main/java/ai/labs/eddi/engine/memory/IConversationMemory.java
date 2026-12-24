@@ -120,8 +120,22 @@ public interface IConversationMemory extends Serializable {
         return null;
     }
 
-    /** Sets (or, with {@code null}, clears) {@link #getDiscussionTurnOf()}. */
-    default void setDiscussionTurnOf(String groupConversationId) {
+    /**
+     * Whether the engine started this turn for a standing team's scheduled run.
+     * Kept from the start of the turn, so it still holds for a turn that outlives
+     * its run. Transient like {@link #getDiscussionTurnOf()}.
+     *
+     * @since 6.8.0
+     */
+    default boolean isCadenceTurn() {
+        return false;
+    }
+
+    /**
+     * Sets (or, with {@code null} and {@code false}, clears)
+     * {@link #getDiscussionTurnOf()} and {@link #isCadenceTurn()}.
+     */
+    default void setDiscussionTurn(String groupConversationId, boolean cadenceTurn) {
         // no-op by default
     }
 

@@ -715,7 +715,7 @@ class TeamHandoffFilesProviderTest {
             LlmConfiguration.Task reader = task(null, List.of(TEAM), List.of("self"));
             ConversationMemory runMemory = memory(CONV_2, "team-creator");
             runMemory.setResolutionProvenance(Provenance.SELF_ASSERTED); // as a schedule's run has it
-            runMemory.setDiscussionTurnOf("gc-run");
+            runMemory.setDiscussionTurn("gc-run", true);
             ToolContribution contribution = new LibraryToolsProvider(store, library, DocumentSettings.none(), env)
                     .contribute(new ToolAssemblyContext(runMemory, reader, null, null, "team-creator", AGENT, "gc-run"));
             var request = ToolExecutionRequest.builder().id("o").name("openLibraryDocument").arguments("{\"name\":\"" + name + "\"}").build();

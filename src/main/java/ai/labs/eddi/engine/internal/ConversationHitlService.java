@@ -1108,7 +1108,7 @@ class ConversationHitlService {
 
             // The group engine's own rejection of a member's gated call continues the
             // member's turn; anybody else's decision does not.
-            memory.setDiscussionTurnOf(IConversationService.discussionTurnOf(handler));
+            memory.setDiscussionTurn(IConversationService.discussionTurnOf(handler), IConversationService.isCadenceTurn(handler));
 
             // A streamed resume reports the continued turn through the same sink a
             // streamed say installs, so task, tool and token events reach the client.

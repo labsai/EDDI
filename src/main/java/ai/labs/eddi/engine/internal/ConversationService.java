@@ -2083,6 +2083,11 @@ public class ConversationService implements IConversationService, UserErasurePar
                     }
 
                     @Override
+                    public boolean cadenceTurn() {
+                        return IConversationService.isCadenceTurn(responseHandler);
+                    }
+
+                    @Override
                     public void callerGone(SimpleConversationMemorySnapshot snapshot) {
                         responseHandler.onCallerGone(snapshot);
                     }
@@ -2201,6 +2206,11 @@ public class ConversationService implements IConversationService, UserErasurePar
          */
         default String discussionTurnOf() {
             return null;
+        }
+
+        /** Whether that discussion is a standing team's scheduled run. */
+        default boolean cadenceTurn() {
+            return false;
         }
 
         /** The pipeline failed inside the turn (after admission). */
@@ -2555,7 +2565,7 @@ public class ConversationService implements IConversationService, UserErasurePar
                 memory.setToolCeiling(turnCeiling);
                 memory.setA2aPeer(turnFromA2aPeer);
                 // Always assigned: only a turn the group engine started carries it.
-                memory.setDiscussionTurnOf(listener.discussionTurnOf());
+                memory.setDiscussionTurn(listener.discussionTurnOf(), listener.cadenceTurn());
                 adoptResolvedAgentVersion(memory, agent);
                 applyTurnDeadline(memory, agent, inputData, Clock.systemUTC(), arrivalEpochMs);
                 // A streamed turn reports its progress through the sink on memory, which

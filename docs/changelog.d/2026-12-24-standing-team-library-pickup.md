@@ -10,7 +10,7 @@ A live test handed a file to a standing team. The team's cadence pulled the task
 - `TeamLibraryEnvironment` calls a discussion a cadence run only when the asking conversation belongs to a member of the discussion running now, a cadence started it, and it is in its first round. Before, the stored flag of any discussion named in the turn's context was enough, and it stays set when a person continues the finished discussion. It is also stored only when the run pauses or ends, so the running discussion is the only source now.
 - In a cadence run, a HUMAN member with the id of the cadence's creator no longer counts as a verified member.
 - The run is admitted only when the cadence's creator is an administrator or in the team. Their teams are those recorded with the schedule, less the ones their last sign-in no longer listed (`ScheduleFireExecutor.currentCreatorTeams`), and each fire asks again. `TeamCadenceService` puts the admitted team space, and nothing else about the creator, on the discussion (`cadenceLibrarySpace`), where it survives a pause.
-- A member's turn counts as the run's only when the group engine started it (`IConversationService.DiscussionTurnHandler`). A rerun of a member's conversation during the run gets no library.
+- A member's turn counts as the run's only when the group engine started it (`IConversationService.DiscussionTurnHandler`). A rerun of a member's conversation during the run gets no library. The mark also says that the turn was started for a cadence run, so a member's turn that outlives the run (a timeout that skips the member) gets none either.
 - Whether a turn belongs to a cadence run is decided before the user's identity. A member who starts after the cadence's creator approved a phase would otherwise have read that person's own library, and so would any member with `eddi.documents.library.allow-self-asserted` on. Such a member also recalls no memory card.
 - HUMAN members of the configuration the running discussion was started with count too, in every discussion.
 - `DocumentLibraryService` takes such a run as a `TeamRun`, which holds no user id. Its audit records name `system:team-cadence` and the discussion ([Audit Ledger](../audit-ledger.md#team-library-records)).
@@ -18,6 +18,7 @@ A live test handed a file to a standing team. The team's cadence pulled the task
 **Decisions**
 
 - The creator's membership is consulted only to narrow. They own the discussion, so without it somebody who left the team, or who was only given EDIT on its group, could have had a cadence read team documents to them.
+- A paused run keeps the answer about its creator from its start: the discussion does not hold the schedule it would have to ask again.
 - A cadence without a record of its creator's teams is refused, and creating it again fixes that. Such runs never had library tools, so nothing is taken away.
 - A person's continuation or follow-up of a cadence discussion is not the schedule's run and gets no team documents without their own membership; that now holds for a signed-in creator who continues the discussion too. A run that paused for the approval of a phase and goes on is still the schedule's run.
 - A failed tool call does not fail a task. That is how every task works, so it is documented and not changed here ([Team Handoff](../team-handoff.md#files-with-a-handoff)).

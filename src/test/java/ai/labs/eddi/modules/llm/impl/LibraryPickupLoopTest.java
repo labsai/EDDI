@@ -282,7 +282,8 @@ class LibraryPickupLoopTest {
             GroupConversation running = stored(String.valueOf(input.getContext().get("groupConversationId").getValue()));
             try {
                 var memory = turn(inv.getArgument(2), running.getUserId(), started.get(inv.<String>getArgument(2)), input.getContext());
-                memory.setDiscussionTurnOf(IConversationService.discussionTurnOf(inv.getArgument(8)));
+                memory.setDiscussionTurn(IConversationService.discussionTurnOf(inv.getArgument(8)),
+                        IConversationService.isCadenceTurn(inv.getArgument(8)));
                 memberTurn.accept(memory, running.getId());
             } catch (Throwable t) {
                 failures.add(t);
@@ -668,7 +669,7 @@ class LibraryPickupLoopTest {
                 assertNoLibraryTool(offered(turn(MEMBER_CONV, CREATOR, Provenance.SELF_ASSERTED, Map.of()), teamTask()),
                         "a message sent straight into the member conversation");
                 var peer = turn(MEMBER_CONV, CREATOR, Provenance.SELF_ASSERTED, inDiscussion(id));
-                peer.setDiscussionTurnOf(id);
+                peer.setDiscussionTurn(id, true);
                 assertTrue(offered(peer, teamTask()).contains("openLibraryDocument"), "the control");
                 peer.setA2aPeer(true);
                 assertNoLibraryTool(offered(peer, teamTask()), "an A2A peer");
@@ -802,10 +803,28 @@ class LibraryPickupLoopTest {
                     // A rerun keeps the step's context, the discussion's id included.
                     var rerun = turn(memory.getConversationId(), CREATOR, provenance, inDiscussion(id));
                     assertNoLibraryTool(offered(rerun, teamTask()), "a rerun, " + provenance);
-                    rerun.setDiscussionTurnOf("gc-other");
+                    rerun.setDiscussionTurn("gc-other", false);
                     assertNoLibraryTool(offered(rerun, teamTask()), "another discussion's turn, " + provenance);
                 }
             });
+        }
+
+        @Test
+        @DisplayName("a member's turn that outlives the run gets no library, not even its creator's own")
+        void turnThatOutlivesTheRun() throws Exception {
+            var late = new ArrayList<ConversationMemory>();
+            GroupConversation gc = cadenceRun((memory, id) -> {
+                assertTrue(offered(memory, teamTask()).contains("openLibraryDocument"));
+                late.add(memory);
+            });
+            assertTrue(registry.get(gc.getId()).isEmpty(), "the run has ended");
+            assertNoLibraryTool(offered(late.get(0), teamTask()), "the turn as the engine started it");
+
+            var verified = turn(MEMBER_CONV, CREATOR, Provenance.VERIFIED, inDiscussion(gc.getId()));
+            verified.setDiscussionTurn(gc.getId(), true);
+            assertNoLibraryTool(offered(verified, teamTask()), "in a conversation started after the creator's approval");
+            verified.setDiscussionTurn(gc.getId(), false);
+            assertTrue(offered(verified, teamTask()).contains("saveToLibrary"), "an ordinary discussion's late turn keeps its tools");
         }
 
         @Test

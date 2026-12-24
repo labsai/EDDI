@@ -378,11 +378,14 @@ class LibraryToolsProvider implements ToolSourceProvider {
         if (!config.enabled()) {
             return;
         }
-        if (teamEnvironment != null && teamEnvironment.isCadenceMember(groupConversationId, memory.getConversationId())) {
+        if (memory.isCadenceTurn()
+                || (teamEnvironment != null && teamEnvironment.isCadenceMember(groupConversationId, memory.getConversationId()))) {
             // Asked before the user is: a standing team's scheduled run has no library
             // user, although its conversations carry the id of the cadence's creator, and
             // count as theirs, verified, when they approved the phase before. The run may
-            // read its team's documents and never anybody's own.
+            // read its team's documents and never anybody's own. A turn the run started
+            // may outlive it (a timeout that skips the member); the run is no longer
+            // running then, so such a turn is offered nothing.
             addTeamRunToolsIfAdmitted(tools, config, effectiveSettings, memory, groupConversationId);
             return;
         }

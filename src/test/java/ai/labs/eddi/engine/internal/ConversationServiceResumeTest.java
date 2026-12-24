@@ -446,7 +446,7 @@ class ConversationServiceResumeTest {
         void resumeCarriesTheDiscussionOnlyForTheGroupEngine() throws Exception {
             doReturn(true).when(conversationMemoryStore).compareAndSetState(
                     CONVERSATION_ID, ConversationState.AWAITING_HUMAN, ConversationState.IN_PROGRESS);
-            IConversationService.ConversationResponseHandler engine = new IConversationService.DiscussionTurnHandler("gc-1") {
+            IConversationService.ConversationResponseHandler engine = new IConversationService.DiscussionTurnHandler("gc-1", true) {
                 @Override
                 public void onComplete(SimpleConversationMemorySnapshot snapshot) {
                     // not looked at
@@ -463,7 +463,9 @@ class ConversationServiceResumeTest {
                 IAgent agent = mock(IAgent.class);
                 doReturn(agent).when(agentFactory).getAgent(ENV, AGENT_ID, AGENT_VERSION);
                 doAnswer(inv -> {
-                    carried.add(inv.<IConversationMemory>getArgument(0).getDiscussionTurnOf());
+                    IConversationMemory resumed = inv.getArgument(0);
+                    assertEquals(resumed.getDiscussionTurnOf() != null, resumed.isCadenceTurn());
+                    carried.add(resumed.getDiscussionTurnOf());
                     return mock(IConversation.class);
                 }).when(agent).continueConversation(any(IConversationMemory.class), any(), any());
                 HitlDecision decision = new HitlDecision();

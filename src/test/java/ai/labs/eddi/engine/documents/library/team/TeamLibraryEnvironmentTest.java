@@ -125,7 +125,7 @@ class TeamLibraryEnvironmentTest {
 
     private static ConversationMemory turn(String conversationId, String discussionTurnOf) {
         var memory = new ConversationMemory(conversationId, "agent-1", 1, "alice");
-        memory.setDiscussionTurnOf(discussionTurnOf);
+        memory.setDiscussionTurn(discussionTurnOf, true);
         return memory;
     }
 

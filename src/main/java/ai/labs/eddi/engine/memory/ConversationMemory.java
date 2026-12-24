@@ -139,6 +139,7 @@ public class ConversationMemory implements IConversationMemory {
     private transient ConversationEventSink eventSink;
     private transient Consumer<String> toolCallObserver;
     private transient String discussionTurnOf;
+    private transient boolean cadenceTurn;
 
     /**
      * Transient — never serialized. The running turn's deadline, set per turn.
@@ -719,8 +720,14 @@ public class ConversationMemory implements IConversationMemory {
     }
 
     @Override
-    public void setDiscussionTurnOf(String groupConversationId) {
+    public boolean isCadenceTurn() {
+        return cadenceTurn;
+    }
+
+    @Override
+    public void setDiscussionTurn(String groupConversationId, boolean cadenceTurn) {
         this.discussionTurnOf = groupConversationId;
+        this.cadenceTurn = cadenceTurn;
     }
 
     @Override

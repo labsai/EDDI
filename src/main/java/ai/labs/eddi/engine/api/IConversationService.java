@@ -299,6 +299,19 @@ public interface IConversationService {
     interface DiscussionTurn {
         /** The discussion's id. */
         String discussionTurnOf();
+
+        /**
+         * Whether the discussion was a standing team's scheduled run when the engine
+         * started the turn. A turn can outlive its run, so this is not asked again.
+         */
+        boolean cadenceTurn();
+    }
+
+    /**
+     * Whether {@code handler}'s turn is taken for a standing team's scheduled run.
+     */
+    static boolean isCadenceTurn(ConversationResponseHandler handler) {
+        return handler instanceof DiscussionTurn turn && turn.cadenceTurn();
     }
 
     /**
@@ -311,9 +324,16 @@ public interface IConversationService {
     /** A handler of a member's turn in the discussion {@code discussionId}. */
     abstract class DiscussionTurnHandler implements ConversationResponseHandler, DiscussionTurn {
         private final String discussionId;
+        private final boolean cadenceTurn;
 
-        protected DiscussionTurnHandler(String discussionId) {
+        protected DiscussionTurnHandler(String discussionId, boolean cadenceTurn) {
             this.discussionId = discussionId;
+            this.cadenceTurn = cadenceTurn;
+        }
+
+        @Override
+        public final boolean cadenceTurn() {
+            return cadenceTurn;
         }
 
         @Override
@@ -355,6 +375,11 @@ public interface IConversationService {
         @Override
         public String discussionTurnOf() {
             return IConversationService.discussionTurnOf(delegate);
+        }
+
+        @Override
+        public boolean cadenceTurn() {
+            return IConversationService.isCadenceTurn(delegate);
         }
     }
 

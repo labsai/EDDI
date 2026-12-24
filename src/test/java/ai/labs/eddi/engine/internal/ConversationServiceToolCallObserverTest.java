@@ -167,7 +167,11 @@ class ConversationServiceToolCallObserverTest {
      * A member's turn of the discussion {@code id}, as the group engine starts it.
      */
     private static ConversationResponseHandler memberTurnOf(String id) {
-        return new IConversationService.DiscussionTurnHandler(id) {
+        return memberTurnOf(id, false);
+    }
+
+    private static ConversationResponseHandler memberTurnOf(String id, boolean cadence) {
+        return new IConversationService.DiscussionTurnHandler(id, cadence) {
             @Override
             public void onComplete(SimpleConversationMemorySnapshot snapshot) {
                 // not looked at
@@ -179,6 +183,11 @@ class ConversationServiceToolCallObserverTest {
     @DisplayName("a member's turn carries its discussion, with a tool-call observer or without one")
     void memberTurnCarriesItsDiscussion() throws Exception {
         assertEquals("gc-1", driveSay(memberTurnOf("gc-1")).getDiscussionTurnOf());
+        assertFalse(driveSay(memberTurnOf("gc-1")).isCadenceTurn());
+        assertTrue(driveSay(memberTurnOf("gc-1", true)).isCadenceTurn());
+        assertTrue(driveSay(IConversationService.observing(name -> {
+        }, memberTurnOf("gc-1", true))).isCadenceTurn());
+        assertFalse(driveSay(mock(ConversationResponseHandler.class)).isCadenceTurn());
 
         Consumer<String> observer = name -> {
         };

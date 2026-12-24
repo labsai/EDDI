@@ -616,7 +616,8 @@ public class MemberTurnExecutor {
                     // Outside the ledger's monitor by construction — see announceCost.
                     announceCost(gc, convKey, member.displayName(), listener);
                 };
-                ConversationResponseHandler memberHandler = new DiscussionTurnHandler(gc.getId()) {
+                ConversationResponseHandler memberHandler = new DiscussionTurnHandler(gc.getId(),
+                        LiveDiscussionRegistry.isCadenceRun(gc)) {
                     @Override
                     public void onComplete(SimpleConversationMemorySnapshot snapshot) {
                         // The turn was processed (not merely queued, and not skipped): only
@@ -1088,7 +1089,7 @@ public class MemberTurnExecutor {
             // dynamic-agent tracking keys, so agents created during the resumed run
             // would never reach the group's cleanup registry.
             conversationService.resumeConversation(convId, decision,
-                    new DiscussionTurnHandler(gc.getId()) {
+                    new DiscussionTurnHandler(gc.getId(), LiveDiscussionRegistry.isCadenceRun(gc)) {
                         @Override
                         public void onComplete(SimpleConversationMemorySnapshot snapshot) {
                             try {
