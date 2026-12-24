@@ -194,6 +194,10 @@ public class TeamsSigningKeys {
         }
         boolean accepted = false;
         try {
+            // Org hand-off: the keys are Microsoft's public ones, one set for the whole
+            // instance, and one fetch serves every waiting request. It touches no
+            // organisation data, so it needs no organisation binding
+            // (OrgHandOffGuardTest lists this class).
             background.execute(() -> {
                 try {
                     fetchKeys();

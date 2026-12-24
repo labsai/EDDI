@@ -9,3 +9,4 @@
 - **Less traffic from unknown keys:** a token with an unknown key id refetches at most every 5 minutes (was 1), and every minute only while the last fetch failed.
 - **`@since`** of the Teams classes says 6.8.0, the first release that will have them.
 - **Why the tests missed it:** they replaced the download itself, so the limit never applied, and the fake server of the live test served a small document. `TeamsSigningKeysTest` now enforces the limit of each request against a document twice today's size.
+- **Org hand-off guard:** the background fetch loads public keys shared by the whole instance, so it needs no organisation binding; `TeamsSigningKeys` is listed in `OrgHandOffGuardTest` and says why.
