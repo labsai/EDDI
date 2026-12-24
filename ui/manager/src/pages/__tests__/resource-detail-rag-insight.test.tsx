@@ -224,6 +224,45 @@ describe("RAG ingestion — while and after a run", () => {
     );
   });
 
+  it("shows a run stopped by its time budget as paused, unless documents failed", async () => {
+    server.use(
+      http.get("*/ragstore/rags/:id/sources/:sourceId/runs", () =>
+        HttpResponse.json([
+          {
+            ...COMPLETED_RUN,
+            runId: "run-t",
+            documentsFailed: 0,
+            documentsThrottled: 0,
+            stopReason: "TIME_LIMIT",
+            resumeAfter: null,
+          },
+          {
+            ...COMPLETED_RUN,
+            runId: "run-f",
+            documentsFailed: 2,
+            documentsThrottled: 0,
+            stopReason: "TIME_LIMIT",
+            resumeAfter: null,
+          },
+        ]),
+      ),
+    );
+    const user = userEvent.setup();
+    renderRagPage();
+    await openFirstSource(user);
+
+    const paused = await screen.findByTestId("ingestion-source-0-run-run-t");
+    expect(paused.querySelector(".lucide-circle-pause")).toBeInTheDocument();
+    const failed = screen.getByTestId("ingestion-source-0-run-run-f");
+    expect(failed.querySelector(".lucide-circle-pause")).not.toBeInTheDocument();
+    expect(failed.querySelector(".lucide-circle-alert")).toBeInTheDocument();
+
+    await user.click(screen.getByTestId("ingestion-source-0-run-run-t-toggle"));
+    expect(screen.getByTestId("ingestion-source-0-run-run-t-stop-reason")).toHaveTextContent(
+      "Queued documents continue automatically",
+    );
+  });
+
   it("says what the server answered when a run cannot start", async () => {
     server.use(
       http.get("*/ragstore/rags/:id/sources/:sourceId/runs", () => HttpResponse.json([])),

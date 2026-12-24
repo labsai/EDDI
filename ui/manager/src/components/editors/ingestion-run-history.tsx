@@ -331,6 +331,7 @@ function StatusIcon({ run }: { run: IngestionRun }) {
   }
   if (
     run.status === "COMPLETED" &&
+    run.documentsFailed === 0 &&
     (run.stopReason === "THROTTLED" || run.stopReason === "BUDGET_EXHAUSTED" || run.stopReason === "TIME_LIMIT")
   ) {
     // Paused by the provider, the source's budget or the time limit, not failed: the rest waits.
@@ -491,7 +492,7 @@ function stopReasonText(t: TFunction, reason: string, resumeAfter?: string | nul
     case "BYTE_LIMIT":
       return t("ragEditor.runs.stopByteLimit", "Stopped at the size limit — nothing was treated as deleted");
     case "TIME_LIMIT":
-      return t("ragEditor.runs.stopTimeLimit", "Stopped at its time budget — the rest is picked up later. Documents are treated as deleted only after a complete listing");
+      return t("ragEditor.runs.stopTimeLimit", "Stopped at its time budget. Queued documents continue automatically; anything not listed yet waits for the next run");
     case "CANCELLED":
       return t(
         "ragEditor.runs.stopCancelled",

@@ -30,5 +30,5 @@
   is affected. Change the file, or run the source once with media off and once with it on.
 - Other callers with a refused OAuth token (httpcalls, MCP, A2A, IMAP and SMTP logins) do not retry; they fail
   until the token expires.
-- Running a knowledge base version that still has images on, while the current one has them off, lists the source
-  in full each time.
+- Running a knowledge base version that still has images on, while the current one has them off or has a lower
+  `maxMediaBytes`, lists the source in full each time, and reads the images over the lower limit again.

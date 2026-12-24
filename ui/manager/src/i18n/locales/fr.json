@@ -3180,7 +3180,7 @@
       "stopPageLimit": "Arrêtée à la limite de pages — rien n'a été considéré comme supprimé",
       "stopFetchLimit": "Arrêtée à la limite de requêtes — rien n'a été considéré comme supprimé",
       "stopByteLimit": "Arrêtée à la limite de taille — rien n'a été considéré comme supprimé",
-      "stopTimeLimit": "Arrêtée à son budget de temps — le reste sera traité plus tard. Les documents ne sont considérés comme supprimés qu'après un listage complet",
+      "stopTimeLimit": "Arrêtée à son budget de temps. Les documents en file d'attente continuent automatiquement ; ce qui n'est pas encore listé attend la prochaine exécution",
       "stopCancelled": "Arrêtée tôt — annulée, remplacée, ou budget de fragments atteint",
       "throttled": "En attente (limite de débit)",
       "waitingBudget": "En attente (budget)",

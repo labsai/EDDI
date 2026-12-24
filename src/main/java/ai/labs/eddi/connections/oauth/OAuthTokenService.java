@@ -1327,15 +1327,19 @@ public class OAuthTokenService implements AccessTokenSupplier {
         if (obtained != null && obtained.plus(MIN_REJECTED_AGE).isAfter(Instant.now())) {
             return false;
         }
-        Instant lease = grant.getRefreshLeaseExpiresAt();
-        if (grant.getRefreshInProgress() != null && lease != null && lease.isAfter(Instant.now())) {
-            // Being replaced already, and the refresh needs the row. A claim whose lease
-            // ran
-            // out belongs to a node that died.
+        // Under the refresh claim, as a refresh needs the row: whoever holds it is
+        // replacing the token already.
+        String claimId = newClaimId();
+        if (!grantStore.claimRefresh(tenantId, connection.getName(), principal, claimId, REFRESH_LEASE)) {
             return true;
         }
         // Only this token: one stored meanwhile stays.
-        grantStore.deleteIfSealedWith(tenantId, connection.getName(), principal, grant.getAccessTokenIv());
+        ConnectionGrant claimed = grantStore.find(tenantId, connection.getName(), principal).orElse(null);
+        if (claimed == null || !grantStore.deleteIfClaimed(tenantId, connection.getName(), principal, claimId, claimed.getVersion(),
+                grant.getAccessTokenIv())) {
+            grantStore.releaseRefresh(tenantId, connection.getName(), principal, claimId);
+            return true;
+        }
         increment("eddi.connection.token.refresh.count", "outcome", "rejected_early");
         LOGGER.infof("The provider refused the stored access token of connection '%s' before it expired; a new one is requested",
                 sanitize(connection.getName()));

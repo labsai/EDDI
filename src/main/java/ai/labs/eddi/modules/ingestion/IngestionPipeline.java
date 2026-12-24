@@ -2678,8 +2678,13 @@ public class IngestionPipeline {
         }
         // Only work that was due: a document waiting out a backoff was not cut off by
         // the deadline.
-        collector.drainTimedOut = !clock.get().isBefore(collector.deadline)
-                && stateStore.workCounts(sourceKey, clock.get()).queued() > 0;
+        try {
+            collector.drainTimedOut = !clock.get().isBefore(collector.deadline)
+                    && stateStore.workCounts(sourceKey, clock.get()).queued() > 0;
+        } catch (RuntimeException e) {
+            // Only the run's stop reason depends on it.
+            LOGGER.warnf(e, "Could not count what run %s left queued", LogSanitizer.sanitize(runId));
+        }
     }
 
     /**
