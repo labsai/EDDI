@@ -1096,7 +1096,8 @@ class ToolLoopResumer {
             if (current == null || current.fingerprint() == null) {
                 return "the request could no longer be resolved for comparison";
             }
-            if (!current.fingerprint().equals(c.getRequestFingerprint())) {
+            var approvedPreview = c.getRequestPreview();
+            if (!current.matchesApproved(c.getRequestFingerprint(), approvedPreview == null ? null : approvedPreview.getHeaders())) {
                 return "the resolved request no longer matches the approved fingerprint";
             }
             return null;

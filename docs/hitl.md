@@ -561,6 +561,29 @@ Since 6.6.0 the same gate also covers what the agent id alone left open (securit
 
 **Headers are fingerprinted redacted; the body is fingerprinted raw.** For **headers** the fingerprint deliberately covers the redacted form: `ApiCallExecutor` resolves `${caller:token}` into `Authorization` at execution time, and the approver is routinely a different person than whoever's turn raised the pause — fingerprinting the live header would mismatch on every cross-user approval (the normal case) and the check would have to be disabled. Redacting first makes the fingerprint answer what approval is actually about — *what the request does* — and leaves *whose credentials carry it* to authentication, which the fingerprint does not participate in.
 
+**EDDI's own default User-Agent is shown, not pinned.** Unless the endpoint configures one, EDDI's HTTP client sends `User-Agent: EDDI.TECHNOLOGY/<version>`. That value names the running release, not the request, so it stays in `requestPreview.headers` but is not part of the fingerprint. Releases up to 6.7.1 did fingerprint it, and so refused such a call when it was approved after an upgrade. A `User-Agent` the agent designer configures is pinned like any other header: adding, changing or removing it while a call waits refuses the call. (One exception: removing a configured value that reads exactly like EDDI's default, `EDDI.TECHNOLOGY/` and a version, cannot be told apart from an upgrade and is allowed.)
+
+**Approvals that wait across an upgrade.** For an `http` call that carries the default User-Agent, the result depends on which release stored the pause and which one carries out the decision:
+
+| Pause stored by | Decision carried out by | Result |
+| --- | --- | --- |
+| 6.7.1 or earlier | 6.8.0 or later | Runs if the call still resolves to the same request. The fingerprint is rebuilt with the default User-Agent recorded in the pause's preview and must then match exactly; any other difference is refused. |
+| 6.8.0 or later | 6.8.0 or later, any version | Runs if the call still resolves to the same request. |
+| 6.8.0 or later | 6.7.1 or earlier (an old pod during a rolling upgrade, or after a rollback) | **Refused**, nothing runs. The old release fingerprints its own User-Agent and cannot recognise the new fingerprint. |
+| 6.7.1 or earlier | a different release up to 6.7.1 | **Refused**, as it always was. |
+
+A refused decision still answers `200` and uses up the pause; the refusal is in the call's result and in the log (`hitl.tool.request_changed`). In a rolling upgrade, therefore, finish the rollout before deciding approvals that a new pod raised, or send decisions only to upgraded pods.
+
+A pause from an old release is also refused when 6.8.0 builds or fingerprints the same configuration differently. That includes calls with:
+
+- `${caller:userId}` in a header or query value, which is now pinned unresolved;
+- a JSON body with a tool argument that needs escaping, such as a quote or a line break, which is now escaped;
+- a header value that is now redacted and was not before, such as a literal key in a custom `…-Key` header;
+- a target that is this deployment itself, when the pause was stored before 6.7.0 or the target was not recognised as such then: the request now carries `X-EDDI-Agent-Call`;
+- the default User-Agent, when `systemRuntime.projectDomain` (the part before the `/`) was changed together with the upgrade.
+
+Nothing runs in these cases either. Ask the agent again to get a new approval.
+
 The **body** has no such legitimate variance (`${caller:token}` is rejected outside headers, and a `${vault:…}` reference resolves identically at gate time and at execution), so it is hashed as resolved and only the *stored* copy is redacted. Redacting before hashing would collapse two different credentials to one marker and therefore to one fingerprint, letting a swapped secret pass the pre-execution re-check unnoticed.
 
 The fingerprint is never returned through the client API — but it is a SHA-256 digest, not encryption, and it *is* persisted on the pause record. Treat the stored value as sensitive internal data: for a predictable body it supports offline guessing, and equal digests reveal that two requests were identical. It is excluded from every client-facing projection for that reason, not merely because it is meaningless to a human.
