@@ -76,12 +76,36 @@ public record DriveRetrievalScope(String driveId, Set<String> roots, Set<String>
      * The scope of a SharePoint or OneDrive source, whose chunks carry the same
      * kind of chain. The library's root is in no chain, so {@value #LIBRARY_ROOT}
      * stands for it.
+     * <p>
+     * It never widens on what is not known, unlike a Drive scope. Every run of a
+     * scoped source records the root, so without it nothing has been resolved since
+     * the ingestion state began (a new scope, a purged state), and a scope with a
+     * path or an exclusion admits nothing. An exclusion by a path not resolved yet
+     * admits nothing either, a folder to read by such a path adds nothing, and
+     * excluding the root excludes everything.
      */
     public static DriveRetrievalScope of(Microsoft365FilesSource files, String recordedState) {
-        DriveRetrievalScope scope = of(LIBRARY_ROOT, files.getFolders(), files.getExcludeFolders(), files.isIncludeSubfolders(),
-                recordedState);
-        String rootId = DriveScope.recordedPaths(recordedState).get(RECORDED_ROOT);
-        return rootId == null ? scope : scope.withRootNamed(rootId);
+        Map<String, String> recorded = DriveScope.recordedPaths(recordedState);
+        String rootId = recorded.get(RECORDED_ROOT);
+        List<DriveFolder> included = files.getFolders().stream().filter(folder -> resolved(folder, true, recorded)).toList();
+        // Without the root's id an exclusion cannot be checked against it, and a path
+        // says nothing yet. Folders to read by id apply as they are written.
+        boolean rootNeeded = !files.getExcludeFolders().isEmpty()
+                || files.getFolders().stream().anyMatch(folder -> folder.getPath() != null);
+        if (rootId == null && rootNeeded || !files.getExcludeFolders().stream().allMatch(folder -> resolved(folder, false, recorded))
+                || included.isEmpty() && !files.getFolders().isEmpty()) {
+            return nothing();
+        }
+        DriveRetrievalScope scope = of(LIBRARY_ROOT, included, files.getExcludeFolders(), files.isIncludeSubfolders(), recordedState);
+        if (rootId == null) {
+            return scope;
+        }
+        return scope.excluded().contains(rootId) ? nothing() : scope.withRootNamed(rootId);
+    }
+
+    private static boolean resolved(DriveFolder folder, boolean include, Map<String, String> recorded) {
+        return folder.getId() != null && !folder.getId().isBlank()
+                || folder.getPath() != null && recorded.containsKey(recordedKey(folder, include));
     }
 
     /**

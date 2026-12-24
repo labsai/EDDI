@@ -510,7 +510,67 @@ class Microsoft365FolderScopePipelineTest {
 
         files().setFolders(List.of(DriveFolder.ofId("POL")));
         assertTrue(new FolderScopeRetrievalFilter(broken).forKnowledgeBase(KB, knowledgeBase).admits(chunk),
-                "ids need no state");
+                "folders to read by id need no state");
+        files().setExcludeFolders(List.of(DriveFolder.ofId("ROOT")));
+        assertFalse(new FolderScopeRetrievalFilter(broken).forKnowledgeBase(KB, knowledgeBase).admits(chunk),
+                "which id the root has cannot be told, so an exclusion cannot be checked");
+    }
+
+    @Test
+    @DisplayName("after the state is purged a scoped source answers nothing until a run resolves its folders again")
+    void purgedStateFailsClosed() {
+        files().setFolders(paths("Policies"));
+        files().setExcludeFolders(paths("Policies/HR"));
+        completed();
+        assertTrue(retrievable("pol"));
+        var chunk = embeddingStore.segmentsOf("pol").getFirst().metadata();
+
+        stateStore.purgeSource(IngestionPipeline.stateKey(KB, source));
+
+        assertFalse(retrievable("pol"));
+        var knowledgeBase = new RagConfiguration();
+        knowledgeBase.setSources(List.of(source));
+        var scopes = new FolderScopeRetrievalFilter(stateStore).forKnowledgeBase(KB, knowledgeBase);
+        assertFalse(scopes.admits(chunk.copy().remove(SourceMetadataKeys.FOLDER_IDS)), "a chunk without a chain too");
+
+        completed();
+        assertTrue(retrievable("pol"));
+    }
+
+    @Test
+    @DisplayName("a path added since the last run opens nothing until it is resolved: an include adds nothing, an exclude closes")
+    void unresolvedPathNeverWidens() {
+        files().setFolders(paths("Policies"));
+        completed();
+        files().setFolders(paths("Finance"));
+        assertFalse(retrievable("pol"), "no longer in scope, and the new folder is not resolved yet");
+
+        files().setFolders(paths("Policies", "Finance"));
+        assertTrue(retrievable("pol"), "the resolved folder keeps answering");
+
+        files().setExcludeFolders(paths("Policies/HR"));
+        assertFalse(retrievable("pol"), "what to leave out cannot be told yet");
+    }
+
+    @Test
+    @DisplayName("a source that never had a folder scope needs no recorded state")
+    void unscopedSourceIsUnaffected() {
+        completed();
+        stateStore.purgeSource(IngestionPipeline.stateKey(KB, source));
+        assertTrue(retrievable("pol"));
+    }
+
+    @Test
+    @DisplayName("excluding the library's root by its id stops retrieval at once")
+    void rootExclusionAppliesToRetrieval() {
+        files().setFolders(List.of(DriveFolder.ofId("POL")));
+        completed();
+        assertTrue(retrievable("leave"));
+
+        files().setExcludeFolders(List.of(DriveFolder.ofId("ROOT")));
+
+        assertFalse(retrievable("leave"));
+        assertFalse(retrievable("pol"));
     }
 
     @Test

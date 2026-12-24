@@ -149,21 +149,17 @@ final class Microsoft365FolderScope {
     }
 
     private void resolveRoots() throws SourceException {
-        if (config.getFolders().isEmpty()) {
-            JsonNode root = item("/drives/" + driveId + "/root" + ITEM_FIELDS);
-            if (excluded.contains(root.path("id").asText())) {
-                throw rejected("microsoft365Files.excludeFolders names the library's root, which excludes everything");
-            }
-            roots.add(new Root(root.path("id").asText(), "/", "the library's root"));
-            return;
+        // Asked for on every scoped run: the root is in no chain, so an exclusion
+        // naming it by id would miss every folder named below it, and retrieval
+        // cannot ask Graph which id it has.
+        String rootId = item("/drives/" + driveId + "/root" + ITEM_FIELDS).path("id").asText();
+        if (excluded.contains(rootId)) {
+            throw rejected("microsoft365Files.excludeFolders names the library's root, which excludes everything");
         }
-        // The root is in no chain, so an exclusion naming it by id would miss every
-        // folder named below it: asked for only when something is excluded.
-        if (!excluded.isEmpty()) {
-            String rootId = item("/drives/" + driveId + "/root" + ITEM_FIELDS).path("id").asText();
-            if (excluded.contains(rootId)) {
-                throw rejected("microsoft365Files.excludeFolders names the library's root, which excludes everything");
-            }
+        resolved.put(DriveRetrievalScope.RECORDED_ROOT, rootId);
+        if (config.getFolders().isEmpty()) {
+            roots.add(new Root(rootId, "/", "the library's root"));
+            return;
         }
         for (DriveFolder folder : config.getFolders()) {
             JsonNode item = includedFolder(folder);
@@ -172,10 +168,6 @@ final class Microsoft365FolderScope {
             if (excluded.contains(id) || chain.stream().anyMatch(excluded::contains)) {
                 warnings.add(describe(folder) + " lies inside microsoft365Files.excludeFolders and is not read");
                 continue;
-            }
-            if (chain.isEmpty()) {
-                // Retrieval cannot ask Graph which id the root has, so it is recorded.
-                resolved.put(DriveRetrievalScope.RECORDED_ROOT, id);
             }
             roots.add(new Root(id, chain.isEmpty() ? "/" : "/" + String.join("/", chain) + "/", describe(folder)));
         }
